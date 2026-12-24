@@ -75,7 +75,8 @@ type fakeGitHub struct {
 	requests     []recorded
 	core         quota
 	codeSearch   quota
-	otherPerCall int // core quota other jobs spend per crawler call
+	otherPerCall int         // core quota other jobs spend per crawler call
+	searchStatus map[int]int // forced status by search page
 }
 
 func newFakeGitHub(t *testing.T, clock *fakeClock) *fakeGitHub {
@@ -245,6 +246,9 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		header.Set("X-RateLimit-Remaining", strconv.Itoa(github.codeSearch.Remaining))
 		query := request.URL.Query().Get("q")
 		page, _ := strconv.Atoi(request.URL.Query().Get("page"))
+		if status := github.searchStatus[page]; status != 0 {
+			return respond(status, []byte(`{"message":"forced"}`))
+		}
 		hits := github.search[query]
 		start := min((page-1)*100, len(hits))
 		return jsonResponse(searchPage{Total: github.total[query], Items: hits[start:min(start+100, len(hits))]})

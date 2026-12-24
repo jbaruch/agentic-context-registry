@@ -335,3 +335,24 @@ func TestRefreshWarnsOnFullCheckBacklog(t *testing.T) {
 		t.Fatalf("alerts = %v, want backlog warning at zero progress", report.Alerts)
 	}
 }
+
+func TestRefreshStopsOnCredentialRejectionDuringDiscovery(t *testing.T) {
+	for name, reject := range map[string]func(*fakeGitHub, *fakeRepository){
+		"first search page":  func(g *fakeGitHub, _ *fakeRepository) { g.searchStatus = map[int]int{1: http.StatusUnauthorized} },
+		"second search page": func(g *fakeGitHub, _ *fakeRepository) { g.searchStatus = map[int]int{2: http.StatusUnauthorized} },
+		"consumer file":      func(_ *fakeGitHub, app *fakeRepository) { app.status["contents/agents.yaml"] = http.StatusUnauthorized },
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			github := newFakeGitHub(t, clock)
+			app := github.repository("user/app", 20)
+			app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/one\n"
+			github.addSearch(consumerQuery, 150, hit("user/app", 20, "agents.yaml", false))
+			reject(github, app)
+
+			if _, _, err := Refresh(context.Background(), emptyCatalog(), testOptions(github, clock)); !errors.Is(err, ErrCredentials) {
+				t.Fatalf("error = %v, want ErrCredentials and no snapshot", err)
+			}
+		})
+	}
+}

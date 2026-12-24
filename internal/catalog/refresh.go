@@ -129,6 +129,15 @@ func (c *crawler) remove(source, reason string) {
 	}
 }
 
+// rejected records a credential rejection as fatal and reports it.
+func (c *crawler) rejected(err error) bool {
+	if status(err) != http.StatusUnauthorized {
+		return false
+	}
+	c.fatal = ErrCredentials
+	return true
+}
+
 // deferOne keeps a prior row unchanged after an inconclusive read.
 func (c *crawler) deferOne() {
 	c.partial = true
@@ -251,6 +260,9 @@ func (c *crawler) search(ctx context.Context, queries ...string) [][]searchHit {
 	pages := make([]int, len(queries))
 	for index, query := range queries {
 		first, err := c.api.search(ctx, query, 1)
+		if c.rejected(err) {
+			return hits
+		}
 		if err != nil {
 			c.partial = true
 			c.count("deferred.search")
@@ -265,6 +277,9 @@ func (c *crawler) search(ctx context.Context, queries ...string) [][]searchHit {
 			continue
 		}
 		next, err := c.api.search(ctx, query, 2+int(c.day%int64(pages[index]-1)))
+		if c.rejected(err) {
+			return hits
+		}
 		if err != nil {
 			c.partial = true
 			continue
@@ -314,6 +329,9 @@ func (c *crawler) consumerSources(ctx context.Context, hit searchHit) []string {
 		return nil
 	}
 	contents, present, err := c.api.file(ctx, repository, hit.Path, c.limits.ConsumerFileBytes)
+	if c.rejected(err) {
+		return nil
+	}
 	if err != nil || !present {
 		c.count("consumer.unreadable")
 		return nil
