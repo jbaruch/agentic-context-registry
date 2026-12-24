@@ -65,7 +65,7 @@ func TestFinalizeMapsPackageToDeclaredSource(t *testing.T) {
 }
 
 // A declared local row maps whole: its path survives the coexistence
-// migration, and finalize stops on the effective diff without touching it.
+// migration, and finalize stops on its missing-in-acr difference without touching it.
 func TestFinalizeKeepsLocalDeclarationPath(t *testing.T) {
 	t.Parallel()
 	for _, dryRun := range []bool{true, false} {
@@ -76,7 +76,7 @@ func TestFinalizeKeepsLocalDeclarationPath(t *testing.T) {
 		}
 		_, stderr, exit := runCLI(t, app, args...)
 		const line = `Mapped "example/orphan" → "github:example/orphan" (declared in agents.yaml, path "package")`
-		if exit != cli.ExitConflict || !strings.Contains(stderr, "blocked by 1 condition(s): effective-diff") || !strings.Contains(stderr, line) {
+		if exit != cli.ExitConflict || !strings.Contains(stderr, "blocked by 1 condition(s): effective-diff") || !strings.Contains(stderr, "missing-in-acr") || !strings.Contains(stderr, line) {
 			t.Fatalf("dryRun=%t: exit=%d stderr=%q", dryRun, exit, stderr)
 		}
 		state, err := dependency.LoadState(root)
