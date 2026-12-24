@@ -232,10 +232,11 @@ var haltAdvice = map[string]string{
 }
 
 // report adds request, byte and the core quota signal to counts: utilization
-// so far, use by the crawler and by other jobs, the projection to reset at
-// the current pace and its run-out. It returns the run-out as a UTC time, or
-// "none" when the quota lasts until the reset, and the stop and
-// projected-exhaustion alerts.
+// so far, use by the crawler and by other jobs, and the projection to reset
+// at the current pace of all use in the quota window, the crawler's
+// included. It returns when that pace runs the quota out, as a UTC time, or
+// "none" when the quota lasts until the reset, and the stop and run-out
+// alerts.
 func (b *budget) report(counts map[string]int) (string, []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -247,15 +248,15 @@ func (b *budget) report(counts map[string]int) (string, []string) {
 	counts["core.affordable"] = b.allowed
 	counts["core.remaining"] = b.remaining
 	crawler := b.requests["core"] - b.windowStart
+	used := crawler + b.otherUsed
 	counts["core.used.crawler"] = crawler
 	counts["core.used.other"] = b.otherUsed
-	if limit := b.remaining + crawler + b.otherUsed; limit > 0 {
-		counts["core.utilization_percent"] = (crawler + b.otherUsed) * 100 / limit
+	if limit := b.remaining + used; limit > 0 {
+		counts["core.utilization_percent"] = used * 100 / limit
 	}
-	projected := b.remaining - b.projectedOther(now)
-	counts["core.projected_at_reset"] = projected
-	rate := b.otherPerSecond(now)
-	counts["core.other_per_hour"] = int(math.Round(rate * 3600))
+	rate := float64(used) / max(now.Sub(b.reset.Add(-time.Hour)), time.Minute).Seconds()
+	counts["core.per_hour"] = int(math.Round(rate * 3600))
+	counts["core.projected_at_reset"] = b.remaining - int(math.Ceil(rate*max(b.reset.Sub(now), 0).Seconds()))
 	runOut := "none"
 	switch {
 	case b.remaining <= 0:
@@ -269,8 +270,8 @@ func (b *budget) report(counts map[string]int) (string, []string) {
 	if b.halted != "" {
 		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+haltAdvice[b.halted])
 	}
-	if projected < b.limits.CoreReserve {
-		alerts = append(alerts, "core quota projected below the reserve before reset (run-out "+runOut+"); slow the jobs behind core.used.other or give the crawler its own token")
+	if runOut != "none" {
+		alerts = append(alerts, "core quota projected to run out at "+runOut+", before its reset at "+formatUTC(b.reset)+"; slow the jobs behind core.used.other or give the crawler its own token")
 	}
 	return runOut, alerts
 }

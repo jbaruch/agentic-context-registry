@@ -216,7 +216,7 @@ func TestRefreshPacesWithinTheSharedQuota(t *testing.T) {
 		report.Counts["deferred"] != 1 || report.Counts["skipped"] != 3 {
 		t.Fatalf("counts=%v requests=%v partial=%t", report.Counts, github.requests, value.Partial)
 	}
-	if !slices.ContainsFunc(report.Alerts, func(alert string) bool { return strings.HasPrefix(alert, "core quota projected below the reserve") }) ||
+	if !slices.ContainsFunc(report.Alerts, func(alert string) bool { return strings.HasPrefix(alert, "core quota projected to run out at ") }) ||
 		!slices.ContainsFunc(report.Alerts, func(alert string) bool { return strings.HasPrefix(alert, "fetching stopped: core quota headroom; ") }) {
 		t.Fatalf("alerts = %v", report.Alerts)
 	}
