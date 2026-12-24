@@ -14,9 +14,10 @@
 //
 // On success it exits 0 and prints the pass report to stdout as
 // newline-delimited key=value lines: partial=true or partial=false, then one
-// count=integer line per count in key order, then one alert=text line per
-// owner alert. Diagnostics go to stderr. Failures exit 1 and usage errors
-// exit 2.
+// count=integer line per count in key order, then core.run_out= with the UTC
+// time the core quota runs out at the current pace or none, then one
+// alert=text line per owner alert. Diagnostics go to stderr. Failures exit 1
+// and usage errors exit 2.
 package main
 
 import (
@@ -103,6 +104,7 @@ func formatReport(partial bool, report catalog.Report) []byte {
 	for _, key := range slices.Sorted(maps.Keys(report.Counts)) {
 		fmt.Fprintf(&buffer, "%s=%d\n", key, report.Counts[key])
 	}
+	fmt.Fprintf(&buffer, "core.run_out=%s\n", report.QuotaRunOut)
 	for _, alert := range report.Alerts {
 		fmt.Fprintf(&buffer, "alert=%s\n", alert)
 	}

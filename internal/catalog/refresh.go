@@ -55,7 +55,10 @@ func (systemClock) Sleep(ctx context.Context, duration time.Duration) error {
 // names, paths, response bodies or raw errors.
 type Report struct {
 	Counts map[string]int
-	Alerts []string
+	// QuotaRunOut is when the core quota runs out at the current pace: a UTC
+	// RFC 3339 time, or "none" when it lasts until its reset.
+	QuotaRunOut string
+	Alerts      []string
 }
 
 // ErrCredentials reports a missing or rejected crawl credential.
@@ -281,7 +284,7 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	if err != nil {
 		return Catalog{}, Report{}, err
 	}
-	alerts := c.budget.report(c.counts)
+	runOut, alerts := c.budget.report(c.counts)
 	if omitted {
 		c.partial = true
 		c.counts["overflow"] = len(rows) - len(plugins)
@@ -289,7 +292,7 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	}
 	c.counts["published"] = len(plugins)
 	value := Catalog{SchemaVersion: schemaVersion, GeneratedAt: generated, Partial: c.partial, Plugins: plugins}
-	return value, Report{Counts: c.counts, Alerts: alerts}, nil
+	return value, Report{Counts: c.counts, QuotaRunOut: runOut, Alerts: alerts}, nil
 }
 
 func repositoryID(id int64) string { return strconv.FormatInt(id, 10) }
