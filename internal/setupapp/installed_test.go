@@ -616,43 +616,49 @@ func TestInstalledAgentNoticeIsLimitedToSuccessfulCommands(t *testing.T) {
 	}
 }
 
-// Commands that realize, and check, name the unselected installed agents once
-// with the exact command. An interactive update asks, and its notice remains
-// when declined. freshness run reports and never asks. list, outdated and verify never report.
-func TestRealizingCommandsReportUnselectedAgentsOnce(t *testing.T) {
+// Only commands that apply the stored selection can act on a yes.
+func TestCommandsReportUnselectedAgentsOnce(t *testing.T) {
 	t.Parallel()
 
-	for command, reports := range map[string]bool{"install": true, "realize": true, "uninstall": true, "resume": true, "check": true,
-		"update": true, "freshness": true,
-		"outdated": false, "list": false, "verify": false} {
+	for command, want := range map[string]struct {
+		notices int
+		asks    bool
+	}{
+		"install":                          {1, true},
+		"update":                           {1, true},
+		"uninstall owner/repo":             {1, true},
+		"realize":                          {1, true},
+		"resume owner/repo":                {1, false},
+		"install --lock-only":              {1, false},
+		"update --lock-only":               {1, false},
+		"uninstall owner/repo --lock-only": {1, false},
+		"check":                            {1, false},
+		"freshness run":                    {1, false},
+		"outdated":                         {},
+		"list":                             {},
+		"verify":                           {},
+	} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
 			root := storedProject(t)
 			prompter := &recordingPrompter{interactive: true}
 			application := installedApplication(succeeding(), prompter, nil, "claude", "codex")
-			args := []string{command, "--project", root}
-			if command == "resume" || command == "uninstall" {
-				args = []string{command, "owner/repo", "--project", root}
-			}
-			if command == "freshness" {
-				args = []string{command, "run", "--project", root}
+			args := append(strings.Fields(command), "--project", root)
+
+			_, stderr, exitCode := runSetupCLI(t, application, args...)
+			if exitCode != cli.ExitSuccess {
+				t.Fatalf("exit = %d, stderr = %q", exitCode, stderr)
 			}
 
-			_, stderr, _ := runSetupCLI(t, application, args...)
-
-			want := 0
-			if reports {
-				want = 1
+			if got := strings.Count(stderr, "installed_agent_not_selected"); got != want.notices {
+				t.Fatalf("%s stderr = %q, want %d notices", command, stderr, want.notices)
 			}
-			if got := strings.Count(stderr, "installed_agent_not_selected"); got != want {
-				t.Fatalf("%s stderr = %q, want %d notices", command, stderr, want)
-			}
-			if reports && !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
+			if want.notices > 0 && !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
 				t.Fatalf("%s stderr = %q, want the exact command", command, stderr)
 			}
 			_, asked := prompter.question("unselected-agents")
-			if want := reports && command != "check" && command != "freshness"; asked != want {
-				t.Fatalf("%s asked = %v, want %v", command, asked, want)
+			if asked != want.asks {
+				t.Fatalf("%s asked = %v, want %v", command, asked, want.asks)
 			}
 		})
 	}

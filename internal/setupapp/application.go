@@ -28,9 +28,8 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host) *
 	return &Application{inner: inner, prompter: prompter, detect: detectProject, host: host}
 }
 
-// Execute asks whatever the invocation needs, then delegates. A command that
-// realizes and succeeded, freshness, or a check that reported drift, also
-// names installed agents the project does not select.
+// Execute asks whatever the invocation needs, then delegates. Eligible
+// commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	invocation, err := application.expandAllAgents(ctx, invocation)
 	if err != nil {
@@ -153,32 +152,28 @@ func (application *Application) interactive(invocation cli.Invocation) bool {
 	return application.prompter.Interactive() && !invocation.NonInteractive && invocation.Output != cli.OutputJSON
 }
 
-// realizesProject lists the commands that realize agents.yaml's selection,
-// so an agent added on yes is covered by the run itself.
+// realizesProject lists commands that apply the stored selection by default.
 func realizesProject(command cli.Command) bool {
 	switch command {
-	case cli.CommandInstall, cli.CommandUpdate, cli.CommandResume, cli.CommandUninstall, cli.CommandRealize:
+	case cli.CommandInstall, cli.CommandUpdate, cli.CommandUninstall, cli.CommandRealize:
 		return true
 	}
 	return false
 }
 
-// reportsUnselected adds check, which reports drift against the selection, and
-// freshness, whose session-start run reconciles and realizes it, to the
-// commands that realize it. They report but never ask. list, outdated and
-// verify stay silent; list's --json output must stay parseable.
+// resume stops after writing state, check reports drift, and freshness runs
+// from a session hook. All three report unselected agents without asking.
 func reportsUnselected(command cli.Command) bool {
-	return realizesProject(command) || command == cli.CommandCheck || command == cli.CommandFreshness
+	return realizesProject(command) || command == cli.CommandResume || command == cli.CommandCheck || command == cli.CommandFreshness
 }
 
-// offerUnselected asks, before the command runs, whether to add installed
-// agents realization accepts, so the command already covers them on yes. It
-// never asks in a non-interactive or JSON run, a dry run, or a realize that
-// --agent narrows, where a yes would not apply; the notice after the command carries
-// the command.
-// Declining, or any conflict, leaves agents.yaml as it was.
+// offerUnselected asks only when the run can realize the additions.
+// On a configured project --agent narrows realize but install ignores it.
 func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) error {
-	if !realizesProject(invocation.Command) || invocation.DryRun || (invocation.Command == cli.CommandRealize && len(invocation.Agents) != 0) || !application.interactive(invocation) {
+	if !realizesProject(invocation.Command) || invocation.DryRun || invocation.LockOnly || !application.interactive(invocation) {
+		return nil
+	}
+	if invocation.Command == cli.CommandRealize && len(invocation.Agents) != 0 {
 		return nil
 	}
 	offer, ok := application.unselectedFor(invocation.ProjectDirectory)
