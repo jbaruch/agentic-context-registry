@@ -78,8 +78,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	return result, err
 }
 
-// setupFirstInstall (ran reports that the first-run setup was resolved) answers the init questions before the first acr install
-// SOURCE of a project that has no agents.yaml. Absence, not an empty agents
+// setupFirstInstall answers the init questions before the first acr install
+// SOURCE of a project that has no agents.yaml. ran reports that it did. Absence, not an empty agents
 // list, is the trigger: a project that deliberately selected nothing must not
 // be asked again on every install. A bare acr install reconciles declarations
 // a project without an agents.yaml does not have, so it asks nothing.
