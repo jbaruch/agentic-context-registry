@@ -17,6 +17,8 @@ func declaredSourceApp(t *testing.T, local bool) (*Application, string) {
 	target := "github:example/orphan@v1.0.0"
 	if local {
 		target = "./package"
+		// A local install records an authorization under the state home.
+		t.Setenv("ACR_STATE_HOME", t.TempDir())
 		for name, content := range map[string]string{
 			"agent-plugin.yaml": "schemaVersion: 1\nname: example/orphan\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/orphan\nartifacts:\n  rules:\n    - id: always\n      path: rules/always.md\n      activation:\n        mode: always\n",
 			"rules/always.md":   "Always.\n",
@@ -67,7 +69,6 @@ func TestFinalizeMapsPackageToDeclaredSource(t *testing.T) {
 // A declared local row maps whole: its path survives the coexistence
 // migration, and finalize stops on its missing-in-acr difference without touching it.
 func TestFinalizeKeepsLocalDeclarationPath(t *testing.T) {
-	t.Parallel()
 	for _, dryRun := range []bool{true, false} {
 		app, root := declaredSourceApp(t, true)
 		args := []string{"migrate", "tessl", "--finalize", "--freshness", "install", "--non-interactive", "--project", root}
