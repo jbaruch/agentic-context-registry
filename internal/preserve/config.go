@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -302,6 +303,9 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 			}
 		}
 		ownerKey := configOwnerKey(entry.Source, entry.ArtifactID, entry.Adapter)
+		if len(matches) == 0 && format == adapter.ConfigJSON {
+			matches = rewrittenJSONMatches(format, document, locations, entry, ownerKey, desired)
+		}
 		if len(matches) == 0 {
 			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content%s", entry.ArtifactID, configDifference(format, document, entry, desired)))
 		}
@@ -327,7 +331,7 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 			if location.managed || location.tableContinuation() != "" {
 				continue
 			}
-			matched := ownedEntryMatches(format, location, managedHash)
+			matched := ownedEntryMatches(format, location, managedHash) || sameJSONValue(format, location, entry, raw)
 			if !matched && target.Previous == nil && location.kind == entry.Kind && slices.Equal(location.container, entry.Container) && (entry.Kind == adapter.ConfigElement || entry.Key == location.key) {
 				value := location.raw
 				if compact, changed := compactJSON(format, value); changed {
@@ -352,6 +356,53 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 		}
 	}
 	return previous, nil
+}
+
+// rewrittenJSONMatches finds the unchanged ledger entry after a foreign tool
+// reordered its keys. The ledger keeps only a digest, so the entry is
+// recognized when ACR's current rendering still hashes to the recorded digest
+// and a location holds that same JSON value. Upgraded entries cannot be
+// recovered this way and conflict as edited.
+func rewrittenJSONMatches(format adapter.ConfigFormat, document configDocument, locations []*configLocation, recorded realize.Entry, ownerKey string, desired []adapter.ConfigEntry) []*configLocation {
+	for _, entry := range desired {
+		if desiredOwnerKey(entry) != ownerKey {
+			continue
+		}
+		raw, err := document.written(entry)
+		if err != nil || structuredEntryHash(format, entry.Container, entry.Kind, entry.Key, raw) != recorded.ManagedHash {
+			return nil
+		}
+		var matches []*configLocation
+		for _, location := range locations {
+			if sameJSONValue(format, location, entry, raw) {
+				matches = append(matches, location)
+			}
+		}
+		return matches
+	}
+	return nil
+}
+
+// sameJSONValue reports whether location holds the entry at its address with
+// the JSON value raw, whatever the key order or layout.
+func sameJSONValue(format adapter.ConfigFormat, location *configLocation, entry adapter.ConfigEntry, raw []byte) bool {
+	if format != adapter.ConfigJSON || location.managed || location.kind != entry.Kind || !slices.Equal(location.container, entry.Container) || (entry.Kind == adapter.ConfigField && location.key != entry.Key) {
+		return false
+	}
+	return sameJSONBytes(location.raw, raw)
+}
+
+// sameJSONBytes compares two JSON values by content, so key order and layout
+// do not matter.
+func sameJSONBytes(a, b []byte) bool {
+	var have, want any
+	return decodeJSONNumbers(a, &have) && decodeJSONNumbers(b, &want) && reflect.DeepEqual(have, want)
+}
+
+func decodeJSONNumbers(raw []byte, value *any) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return decoder.Decode(value) == nil && !decoder.More()
 }
 
 // entryHashes includes the exact bytes and equivalent spellings emitted by

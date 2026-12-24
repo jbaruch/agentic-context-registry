@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -386,5 +387,66 @@ func TestRealizePreservesRewrittenHookNeighbors(t *testing.T) {
 		if got := readFile(t, path); !bytes.Equal(got, want) {
 			t.Errorf("realize changed the rewritten %s", path)
 		}
+	}
+}
+
+// A foreign tool that re-serializes a JSON config sorts object keys and
+// re-indents it, changing no value. Every JSON adapter's managed hook, which
+// shares its file with project content, must survive. Grok refuses to share a
+// checkout with Claude Code or Cursor.
+func TestRealizePreservesKeyReorderedHooks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		agents []string
+		path   string
+		seed   string
+	}{
+		{[]string{"claude-code"}, ".claude/settings.json", `{"permissions": {"deny": [], "allow": []}}`},
+		{[]string{"cursor"}, ".cursor/hooks.json", `{"version": 1, "hooks": {"stop": []}}`},
+		{[]string{"grok"}, ".grok/hooks/acr.json", `{"hooks": {"stop": []}, "note": {"b": 1, "a": 2}}`},
+		{[]string{"copilot"}, ".github/hooks/acr.json", `{"version": 1, "hooks": {"stop": []}}`},
+		{[]string{"codex", "antigravity"}, ".agent/hooks.json", `{"note": {"b": 1, "a": 2}}`},
+	} {
+		t.Run(tc.agents[len(tc.agents)-1], func(t *testing.T) {
+			t.Parallel()
+			project, state, app := hookCheckout(t)
+			state.Project.Agents = tc.agents
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("git", "-C", project, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v: %s", err, out)
+			}
+			path := filepath.Join(project, tc.path)
+			writeFixture(t, path, []byte(tc.seed), 0o644)
+			if stdout, stderr, code := runCLI(t, app, "realize", "--project", project); code != cli.ExitSuccess {
+				t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+			}
+			realized := readFile(t, path)
+			if !bytes.Contains(realized, []byte("start")) {
+				t.Fatalf("realize did not write the hook into %s: %s", tc.path, realized)
+			}
+			var value any
+			if err := json.Unmarshal(realized, &value); err != nil {
+				t.Fatal(err)
+			}
+			rewritten, err := json.MarshalIndent(value, "", "\t")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(rewritten, realized) {
+				t.Fatal("the rewrite changed no file layout")
+			}
+			writeFixture(t, path, rewritten, 0o644)
+			requireRealizedAndCurrent(t, app, project)
+			if got := readFile(t, path); !bytes.Equal(got, rewritten) {
+				t.Errorf("realize changed the rewritten %s:\n%s", tc.path, got)
+			}
+			edited := bytes.Replace(rewritten, []byte("start.sh"), []byte("other.sh"), 1)
+			writeFixture(t, path, edited, 0o644)
+			if _, _, code := runCLI(t, app, "realize", "--project", project); code == cli.ExitSuccess {
+				t.Errorf("realize accepted a changed handler in %s", tc.path)
+			}
+		})
 	}
 }

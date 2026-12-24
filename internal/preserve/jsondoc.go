@@ -144,10 +144,10 @@ func (document *jsonDocument) apply(desired []adapter.ConfigEntry, previous map[
 		currentIdentity := adapter.CanonicalEntryKey(location.container, location.kind, location.key)
 		sameLocation := identity == currentIdentity || (entry.Kind == adapter.ConfigElement && location.kind == adapter.ConfigElement && sameContainer(entry.Container, location.container))
 		if sameLocation {
-			if compact, changed := compactJSON(adapter.ConfigJSON, location.raw); changed && bytes.Equal(compact, entry.EncodedValue) {
-				// The same value in another tool's layout: keep it as written rather than fight that
-				// tool's formatter, but record the compact value so any later layout still matches.
-				rawByIdentity[identity] = compact
+			if keepForeignLayout(location.raw, entry.EncodedValue) {
+				// The same value in another tool's layout or key order: keep it as written rather
+				// than fight that tool's formatter, but record ACR's value so any later layout still matches.
+				rawByIdentity[identity] = append([]byte(nil), entry.EncodedValue...)
 				delete(desiredByOwner, owner)
 				continue
 			}
@@ -675,4 +675,17 @@ func renderJSONBuildNode(out *bytes.Buffer, node *jsonBuildNode) {
 // field, so a whole-member removal needs no separate span.
 func (document *jsonDocument) tableSpan([]string) ([]configEdit, []*configLocation, bool) {
 	return nil, nil, false
+}
+
+// keepForeignLayout reports whether raw is ACR's value in another tool's
+// layout or key order. Literal <, > and & restore ACR's Go-escaped spelling.
+func keepForeignLayout(raw, written []byte) bool {
+	if bytes.Equal(raw, written) || !sameJSONBytes(raw, written) {
+		return false
+	}
+	escaped, changed := canonicalJSON(adapter.ConfigJSON, raw)
+	if compact, isCompact := compactJSON(adapter.ConfigJSON, raw); isCompact && bytes.Equal(compact, written) {
+		return true
+	}
+	return !changed || !bytes.Equal(escaped, written)
 }

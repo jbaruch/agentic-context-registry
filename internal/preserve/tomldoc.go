@@ -791,6 +791,9 @@ func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[
 		}
 		edits = append(edits, configEdit{start: len(document.content), end: len(document.content), data: inserted.Bytes()})
 	}
+	if len(edits) == 0 {
+		return document.content, rawByIdentity, nil
+	}
 	candidate, err := applyConfigEdits(document.content, edits)
 	if err != nil {
 		return nil, nil, conflict(CodeConfigConflict, document.path, err.Error())
