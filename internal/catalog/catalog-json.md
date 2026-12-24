@@ -16,11 +16,11 @@ cursors, archive cache or history.
 | `partial` | Boolean. True when the pass skipped work, deferred an inconclusive read, read truncated or incomplete search results, or omitted rows to fit the size limit. |
 | `plugins` | Array of plugin rows sorted by `source`, unique. May be empty. |
 
-Each plugin row is one fully verified latest stable GitHub Release.
+Each plugin row is one fully verified latest stable GitHub Release. The
+document `schema_version` fixes the shape of every row.
 
 | Field | Contract |
 | --- | --- |
-| `schema_version` | Integer `1`. |
 | `source` | Canonical `github:owner/repo` or `github:owner/repo#slug`. |
 | `repository_id` | GitHub repository ID as a positive decimal string. Detects moves and name reuse. |
 | `version` | SemVer from the verified `agent-plugin.yaml`. |

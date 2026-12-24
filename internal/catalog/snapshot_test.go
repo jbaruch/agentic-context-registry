@@ -11,7 +11,7 @@ import (
 
 func validRow(source string) Plugin {
 	return Plugin{
-		SchemaVersion: 1, Source: source, RepositoryID: "42", Version: "1.2.3", Tag: "v1.2.3",
+		Source: source, RepositoryID: "42", Version: "1.2.3", Tag: "v1.2.3",
 		Commit: strings.Repeat("a", 40), CheckedAt: "2026-12-20T03:17:00Z", Description: "Finds facts.",
 		Skills: []string{"advocate"}, Rules: []string{}, Scripts: []string{}, Hooks: [][2]string{{"start", "session-start"}},
 	}
@@ -39,7 +39,6 @@ func TestSnapshotRoundTrip(t *testing.T) {
 func TestSnapshotRejectsInvalidDocuments(t *testing.T) {
 	for name, mutate := range map[string]func(map[string]any){
 		"unknown schema":        func(doc map[string]any) { doc["schema_version"] = 2 },
-		"unknown row schema":    func(doc map[string]any) { row(doc)["schema_version"] = 2 },
 		"unknown field":         func(doc map[string]any) { doc["cursor"] = "x" },
 		"non-UTC time":          func(doc map[string]any) { doc["generated_at"] = "2026-12-24T03:17:00+01:00" },
 		"missing plugins":       func(doc map[string]any) { delete(doc, "plugins") },

@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	// SchemaVersion is the only catalog.json document and row version.
+	// SchemaVersion is the only catalog.json document version.
 	SchemaVersion = 1
 	// MaxBytes bounds the complete serialized document, newline included.
 	MaxBytes = 500_000
@@ -38,19 +38,18 @@ type Catalog struct {
 
 // Plugin is one fully verified release of one installable source.
 type Plugin struct {
-	SchemaVersion int         `json:"schema_version"`
-	Source        string      `json:"source"`
-	RepositoryID  string      `json:"repository_id"`
-	Version       string      `json:"version"`
-	Tag           string      `json:"tag"`
-	Commit        string      `json:"commit"`
-	CheckedAt     string      `json:"checked_at"`
-	Description   string      `json:"description,omitempty"`
-	OS            []string    `json:"os,omitempty"`
-	Skills        []string    `json:"skills"`
-	Rules         []string    `json:"rules"`
-	Scripts       []string    `json:"scripts"`
-	Hooks         [][2]string `json:"hooks"`
+	Source       string      `json:"source"`
+	RepositoryID string      `json:"repository_id"`
+	Version      string      `json:"version"`
+	Tag          string      `json:"tag"`
+	Commit       string      `json:"commit"`
+	CheckedAt    string      `json:"checked_at"`
+	Description  string      `json:"description,omitempty"`
+	OS           []string    `json:"os,omitempty"`
+	Skills       []string    `json:"skills"`
+	Rules        []string    `json:"rules"`
+	Scripts      []string    `json:"scripts"`
+	Hooks        [][2]string `json:"hooks"`
 }
 
 var (
@@ -136,9 +135,6 @@ func (value Catalog) Validate() error {
 }
 
 func (plugin Plugin) validate(generated time.Time) error {
-	if plugin.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("unsupported schema_version %d", plugin.SchemaVersion)
-	}
 	if !strings.HasPrefix(plugin.Source, "github:") {
 		return errors.New("source must be a canonical github: source")
 	}
