@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -138,4 +139,27 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 		return Result{}, err
 	}
 	return result, nil
+}
+
+// SelectAgents replaces only the stored agents, and only while they still
+// equal expected, so a selection another acr init wrote meanwhile is kept. It
+// returns the agents stored when it returns and whether it wrote them.
+func SelectAgents(ctx context.Context, root string, expected, agents []string) (stored []string, written bool, err error) {
+	project, release, err := realize.ClaimSetupMutation(ctx, root, false)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { err = errors.Join(err, release()) }()
+	state, _, err := dependency.LoadRootStateFiles(project)
+	if err != nil {
+		return nil, false, err
+	}
+	if !slices.Equal(state.Project.Agents, expected) {
+		return state.Project.Agents, false, nil
+	}
+	state.Project.Agents = append([]string(nil), agents...)
+	if err := dependency.WriteRootState(project, state); err != nil {
+		return nil, false, err
+	}
+	return state.Project.Agents, true, nil
 }

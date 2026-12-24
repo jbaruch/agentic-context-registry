@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -53,10 +52,11 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track,
 		}
 	}
-	var offered *offerRestore
+	var accepted []string
+	var changed []cli.Notice
 	if !setupRan {
 		// A first install just asked which agents to select, so the user chose.
-		offered, err = application.offerUnselected(ctx, invocation)
+		accepted, changed, err = application.offerUnselected(ctx, invocation)
 		if err != nil {
 			return cli.Result{}, setupError(err)
 		}
@@ -65,16 +65,14 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
 		result, err = application.chooseDowngrade(ctx, invocation)
 	}
-	if err != nil && offered != nil {
-		if restoreErr := offered.restore(ctx); restoreErr != nil {
-			// The command's typed error renders alone, so a failed reset gets
-			// its own notice.
-			result.Notices = append(result.Notices, cli.Notice{Code: cli.CodeAgentsYAMLRestoreFailed, Message: "The command failed and " + dependency.ProjectFilename + " could not be reset (" + restoreErr.Error() + "), so it still selects " + strings.Join(offered.selected, ", ") + ". " + restoreCommand(offered.prior)})
-		} else {
-			result.Notices = append(result.Notices, cli.Notice{Code: cli.CodeAgentsYAMLRestored, Message: "The command failed, so the agents in " + dependency.ProjectFilename + " are back to what they were before the offer."})
-		}
+	if err != nil && accepted != nil {
+		// The command's typed error renders alone, so the kept yes gets a notice.
+		result.Notices = append(result.Notices, cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: dependency.ProjectFilename + " now selects " + strings.Join(accepted, ", ") + "; run 'acr realize' in the project directory after fixing the error."})
 	}
-	if reportsUnselected(invocation.Command) && (err == nil || reportsDrift(err)) {
+	switch {
+	case changed != nil:
+		result.Notices = append(result.Notices, changed...)
+	case reportsUnselected(invocation.Command) && (err == nil || reportsDrift(err)):
 		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)...)
 	}
 	return result, err
@@ -176,10 +174,15 @@ func realizesProject(command cli.Command) bool {
 	return false
 }
 
-// resume stops after writing state, check reports drift, and freshness runs
-// from a session hook. All three report unselected agents without asking.
+// resume stops after writing state, check, outdated and verify only read, and
+// freshness runs from a session hook. They report unselected agents without
+// asking. list stays silent.
 func reportsUnselected(command cli.Command) bool {
-	return realizesProject(command) || command == cli.CommandResume || command == cli.CommandCheck || command == cli.CommandFreshness
+	switch command {
+	case cli.CommandResume, cli.CommandCheck, cli.CommandOutdated, cli.CommandVerify, cli.CommandFreshness:
+		return true
+	}
+	return realizesProject(command)
 }
 
 // asks reports whether this run can realize additions and may prompt. On a
@@ -189,16 +192,22 @@ func (application *Application) asks(invocation cli.Invocation) bool {
 	return realizesProject(invocation.Command) && !invocation.DryRun && !invocation.LockOnly && !narrowed && application.interactive(invocation)
 }
 
-// offerUnselected asks to add installed agents the project does not select. On
-// a yes it returns a function that resets the agents field to its prior
-// value, for a command that then fails.
-func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) (*offerRestore, error) {
+// offerUnselected asks to add installed agents the project does not select
+// and writes a yes before the command runs, changing only the agents field and
+// only if it still holds what was offered against. It returns the selection a
+// yes wrote, or, when another acr init changed agents.yaml meanwhile, the
+// notice that replaces the usual one. A pending journal that blocks the write
+// leaves the offer to the notice: realization owns that recovery.
+func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) (accepted []string, changed []cli.Notice, err error) {
 	if !application.asks(invocation) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	offer, ok := application.unselectedFor(invocation.ProjectDirectory)
 	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {
-		return nil, nil
+		return nil, nil, nil
+	}
+	if realize.CheckSetupMutation(invocation.ProjectDirectory, false) != nil {
+		return nil, nil, nil
 	}
 	answer, err := application.prompter.Ask(ctx, Question{
 		ID:     "unselected-agents",
@@ -211,46 +220,18 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		},
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	if _, err := setup.Apply(ctx, invocation.ProjectDirectory, setup.Selection{
-		Agents: offer.proposed, Freshness: offer.stored.Freshness, Track: offer.stored.Track,
-	}, false); err != nil {
-		return nil, err
+	stored, written, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, offer.stored.Agents, offer.proposed)
+	if err != nil || written {
+		return stored, nil, err
 	}
-	return &offerRestore{selected: offer.proposed, prior: offer.stored.Agents, restore: func(ctx context.Context) error {
-		// Ctrl-C or SIGTERM that failed the command must not stop the reset.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
-		defer cancel()
-		// Reset only the agents: the failed command may already have declared
-		// a dependency the lock records.
-		current, err := setup.Stored(invocation.ProjectDirectory)
-		if err != nil {
-			return err
-		}
-		current.Agents = offer.stored.Agents
-		_, err = setup.Apply(ctx, invocation.ProjectDirectory, current, false)
-		return err
-	}}, nil
-}
-
-const restoreTimeout = 30 * time.Second
-
-// offerRestore undoes an accepted offer: selected is what it left in
-// agents.yaml, prior what restore puts back.
-type offerRestore struct {
-	selected, prior []string
-	restore         func(context.Context) error
-}
-
-// restoreCommand tells how to put the prior agents back. An empty prior list
-// has no --agent form, so it is set by hand.
-func restoreCommand(prior []string) string {
-	if len(prior) == 0 {
-		return "To fix it, set `agents: []` in " + dependency.ProjectFilename + " by hand."
+	changed = application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)
+	if len(changed) != 0 {
+		changed[0].Message = dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + strings.Join(stored, ", ") + ".\n" + changed[0].Message
 	}
-	return "To fix it, run in the project directory:\nacr init " + agentFlags(prior)
+	return nil, changed, nil
 }
