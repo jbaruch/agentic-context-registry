@@ -29,7 +29,7 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host) *
 }
 
 // Execute asks whatever the invocation needs, then delegates. A realize or
-// check that succeeded, or a check that reported drift, also names installed
+// command that reads agents.yaml and succeeded, or a check that reported drift, also names installed
 // agents the project does not select.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	invocation, err := application.expandAllAgents(ctx, invocation)
@@ -53,11 +53,14 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track,
 		}
 	}
+	if err := application.offerUnselected(ctx, invocation); err != nil {
+		return cli.Result{}, setupError(err)
+	}
 	result, err := application.inner.Execute(ctx, invocation)
 	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
 		result, err = application.chooseDowngrade(ctx, invocation)
 	}
-	if (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandCheck) && (err == nil || reportsDrift(err)) {
+	if readsProjectAgents(invocation.Command) && (err == nil || reportsDrift(err)) {
 		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)...)
 	}
 	return result, err
@@ -148,4 +151,51 @@ func downgradeChoiceRequired(err error) bool {
 // inner application already returns.
 func (application *Application) interactive(invocation cli.Invocation) bool {
 	return application.prompter.Interactive() && !invocation.NonInteractive && invocation.Output != cli.OutputJSON
+}
+
+// readsProjectAgents lists the commands that read agents.yaml. Each reports
+// installed agents the project does not select.
+func readsProjectAgents(command cli.Command) bool {
+	switch command {
+	case cli.CommandInstall, cli.CommandRealize, cli.CommandVerify, cli.CommandList, cli.CommandOutdated,
+		cli.CommandFreshness, cli.CommandUpdate, cli.CommandResume, cli.CommandUninstall, cli.CommandCheck:
+		return true
+	}
+	return false
+}
+
+// offerUnselected asks, before the command runs, whether to add installed
+// agents realization accepts, so the command already covers them on yes. It
+// never asks in a non-interactive or JSON run, a dry run, or a freshness or
+// session-start run, where the notice after the command carries the command.
+// Declining, or any conflict, leaves agents.yaml as it was.
+func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) error {
+	if !readsProjectAgents(invocation.Command) || invocation.Command == cli.CommandFreshness || invocation.IfMissing ||
+		invocation.DryRun || !application.interactive(invocation) {
+		return nil
+	}
+	offer, ok := application.unselectedFor(invocation.ProjectDirectory)
+	if !ok || !offer.offerable() {
+		return nil
+	}
+	answer, err := application.prompter.Ask(ctx, Question{
+		ID:     "unselected-agents",
+		Prompt: "Installed but not selected in " + dependency.ProjectFilename + ": " + strings.Join(offer.missing, ", ") + ". Add to agents.yaml now?",
+		Kind:   QuestionSingleChoice,
+		Cancel: "no",
+		Options: []Option{
+			{Value: "yes", Label: "yes — select " + strings.Join(offer.proposed, ", ")},
+			{Value: "no", Label: "no — leave agents.yaml as it is", Selected: true},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
+		return nil
+	}
+	_, err = setup.Apply(ctx, invocation.ProjectDirectory, setup.Selection{
+		Agents: offer.proposed, Freshness: offer.stored.Freshness, Track: offer.stored.Track,
+	}, false)
+	return err
 }

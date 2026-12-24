@@ -588,7 +588,7 @@ func TestInstalledAgentNoticeIsEchoedInJSON(t *testing.T) {
 	}
 }
 
-func TestInstalledAgentNoticeIsLimitedToSuccessfulRealizeAndCheck(t *testing.T) {
+func TestInstalledAgentNoticeIsLimitedToSuccessfulCommands(t *testing.T) {
 	t.Parallel()
 
 	failed := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: "boom"}}}}
@@ -597,7 +597,7 @@ func TestInstalledAgentNoticeIsLimitedToSuccessfulRealizeAndCheck(t *testing.T) 
 		args  []string
 	}{
 		"failed realize": {inner: failed, args: []string{"realize"}},
-		"other command":  {inner: succeeding(), args: []string{"list"}},
+		"failed install": {inner: failed, args: []string{"install"}},
 	}
 	for name, test := range tests {
 		test := test
@@ -612,5 +612,119 @@ func TestInstalledAgentNoticeIsLimitedToSuccessfulRealizeAndCheck(t *testing.T) 
 				t.Fatalf("stderr = %q, want no installed-agent notice", stderr)
 			}
 		})
+	}
+}
+
+// Every command that reads agents.yaml names the unselected installed agents
+// once per run, with the exact command; before this a direct install, update
+// or list said nothing.
+func TestEveryAgentsYamlCommandReportsUnselectedAgentsOnce(t *testing.T) {
+	t.Parallel()
+
+	for _, command := range []string{"install", "update", "realize", "uninstall", "outdated", "list", "verify", "check", "resume"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			root := storedProject(t)
+			application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude", "codex")
+			args := []string{command, "--project", root}
+			if command == "resume" || command == "uninstall" {
+				args = []string{command, "owner/repo", "--project", root}
+			}
+
+			_, stderr, _ := runSetupCLI(t, application, args...)
+
+			if got := strings.Count(stderr, "installed_agent_not_selected"); got != 1 {
+				t.Fatalf("%s stderr = %q, want one notice", command, stderr)
+			}
+			if !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
+				t.Fatalf("%s stderr = %q, want the exact command", command, stderr)
+			}
+		})
+	}
+}
+
+func TestUnselectedAgentNoticeCarriesStructuredFieldsInJSON(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
+
+	stdout, _, _ := runSetupCLI(t, application, "list", "--project", root, "--json")
+
+	for _, want := range []string{`"agents":["claude-code"]`, `"command":"acr init --agent claude-code --agent codex"`} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout = %q, want %s", stdout, want)
+		}
+	}
+}
+
+func TestUnselectedAgentConflictNamesReasonInsteadOfCommand(t *testing.T) {
+	t.Parallel()
+
+	root := configuredProject(t, "schemaVersion: 2\nagents:\n  - claude-code\nfreshness: outdated\n")
+	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude", "grok")
+
+	stdout, _, _ := runSetupCLI(t, application, "outdated", "--project", root, "--json")
+
+	if !strings.Contains(stdout, "grok") || !strings.Contains(stdout, "Not offered: grok, because") || strings.Contains(stdout, `"command":"acr init`) {
+		t.Fatalf("stdout = %q, want the grok reason and no command", stdout)
+	}
+}
+
+func TestInteractiveRunOffersToAddUnselectedAgents(t *testing.T) {
+	t.Parallel()
+
+	for _, answer := range []string{"yes", "no"} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			root := storedProject(t)
+			inner := succeeding()
+			prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{answer}}}}
+			application := installedApplication(inner, prompter, nil, "claude")
+
+			_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
+
+			if exitCode != cli.ExitSuccess || len(inner.calls) != 1 {
+				t.Fatalf("exit = %d, calls = %d, stderr = %q", exitCode, len(inner.calls), stderr)
+			}
+			if _, asked := prompter.question("unselected-agents"); !asked {
+				t.Fatal("want the offer to add the agent")
+			}
+			got := loadedProject(t, root).Agents
+			if answer == "yes" && !reflect.DeepEqual(got, []string{"claude-code", "codex"}) {
+				t.Fatalf("agents = %#v, want claude-code added", got)
+			}
+			if answer == "no" && !reflect.DeepEqual(got, []string{"codex"}) {
+				t.Fatalf("agents = %#v, want them unchanged", got)
+			}
+			if (answer == "yes") == strings.Contains(stderr, "installed_agent_not_selected") {
+				t.Fatalf("answer %s stderr = %q: notice must remain only when declined", answer, stderr)
+			}
+		})
+	}
+}
+
+func TestOfferIsNeverAskedForConflictsDryRunsOrFreshness(t *testing.T) {
+	t.Parallel()
+
+	for name, args := range map[string][]string{"dry run": {"realize", "--dry-run"}, "freshness": {"freshness", "run"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := storedProject(t)
+			prompter := &recordingPrompter{interactive: true}
+			application := installedApplication(succeeding(), prompter, nil, "claude")
+
+			runSetupCLI(t, application, append(args, "--project", root)...)
+
+			if len(prompter.asked) != 0 {
+				t.Fatalf("asked %#v, want no prompt", prompter.asked)
+			}
+		})
+	}
+	root := configuredProject(t, "schemaVersion: 2\nagents:\n  - claude-code\nfreshness: outdated\n")
+	prompter := &recordingPrompter{interactive: true}
+	runSetupCLI(t, installedApplication(succeeding(), prompter, nil, "claude", "grok"), "list", "--project", root)
+	if len(prompter.asked) != 0 {
+		t.Fatalf("asked %#v for a conflicting agent, want the notice only", prompter.asked)
 	}
 }
