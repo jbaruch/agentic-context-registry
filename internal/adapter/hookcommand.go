@@ -108,42 +108,28 @@ func SortedEvents() []manifest.HookEvent {
 //
 //   - Grok sets GROK_HOOK_EVENT on every hook process it starts:
 //     https://docs.grok.com/build/features/hooks.md ("Environment Variables").
+//     It sets neither CLAUDECODE nor CURSOR_VERSION (grok 1.0.116), so a
+//     Claude Code or Cursor started from a Grok hook still runs its copy.
 //   - Cursor sets CURSOR_VERSION on every hook process, imported Claude Code
 //     hooks included. Claude Code sets CLAUDECODE=1 on its own hook
 //     processes, so a CURSOR_VERSION inherited from a Cursor terminal cannot
 //     silence a hook Claude Code runs.
 var hookStandDowns = []struct{ host, clause string }{
-	{"grok", `[ -z "${GROK_HOOK_EVENT-}" ] || exit 0; `},
+	{"grok", `[ -z "${GROK_HOOK_EVENT-}" ] || [ -n "${CLAUDECODE-}${CURSOR_VERSION-}" ] || exit 0; `},
 	{"cursor", `[ -z "${CURSOR_VERSION-}" ] || [ -n "${CLAUDECODE-}" ] || exit 0; `},
 }
 
-// HookHost is another host that runs an adapter's hook file and dispatches
-// the hooks it binds itself. Hooks nil means it binds every hook, as a
-// selected host does; a host an --agent subset keeps binds only its listed
-// hooks.
-type HookHost struct {
-	Agent string
-	Hooks []HookKey
-}
-
-// HookKey names one package hook.
-type HookKey struct{ Source, ArtifactID string }
-
-func (host HookHost) binds(owner OwnerRef) bool {
-	return host.Hooks == nil || slices.Contains(host.Hooks, HookKey{Source: owner.Source, ArtifactID: owner.ArtifactID})
-}
-
 // HookStandDown returns the POSIX shell prefix that makes the command for
-// owner exit 0 without output when one of hosts that binds owner runs it. It
-// is empty when none does. The built-in freshness advisory keeps running
-// under Grok, which writes no native copy of it.
-func HookStandDown(owner OwnerRef, hosts []HookHost) string {
+// owner exit 0 without output when one of hosts runs it. It is empty when
+// hosts names none. The built-in freshness advisory keeps running under Grok,
+// which writes no native copy of it.
+func HookStandDown(owner OwnerRef, hosts []string) string {
 	var prefix strings.Builder
 	for _, standDown := range hookStandDowns {
 		if standDown.host == "grok" && IsBuiltinFreshnessHook(owner.Source, owner.ArtifactID, owner.SourcePath) {
 			continue
 		}
-		if slices.ContainsFunc(hosts, func(host HookHost) bool { return host.Agent == standDown.host && host.binds(owner) }) {
+		if slices.Contains(hosts, standDown.host) {
 			prefix.WriteString(standDown.clause)
 		}
 	}

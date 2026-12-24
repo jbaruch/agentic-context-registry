@@ -131,13 +131,14 @@ func TestTranslatedHookCommands(t *testing.T) {
 }
 
 // Grok also runs .cursor/hooks.json entries. Beside Grok, ACR's Cursor
-// command exits silently under Grok and still translates under Cursor.
+// command exits silently under Grok and still translates under Cursor, also
+// when Cursor was started from a Grok hook.
 func TestHookStandsDownUnderGrok(t *testing.T) {
 	root := t.TempDir()
 	packageRoot := t.TempDir()
 	writeFixtureFile(t, packageRoot, "hooks/start.sh", []byte("#!/bin/sh\ncat >/dev/null\nprintf ran >\"$CLAUDE_PROJECT_DIR/marker\"\n"), 0o755)
 	pkg := adapter.Package{Source: "github:example/all-agents", Root: os.DirFS(packageRoot), Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Hooks: []manifest.HookArtifact{{ID: "start", Event: manifest.HookSessionStart, Path: "hooks/start.sh"}}}}}
-	applyNative(t, cursor.Adapter{StandDown: []adapter.HookHost{{Agent: "grok"}}}, root, []adapter.Package{pkg})
+	applyNative(t, cursor.Adapter{StandDown: []string{"grok"}}, root, []adapter.Package{pkg})
 	var document struct {
 		Hooks map[string][]struct {
 			Command string `json:"command"`
@@ -157,7 +158,7 @@ func TestHookStandsDownUnderGrok(t *testing.T) {
 		cmd := exec.Command("sh", "-c", document.Hooks["sessionStart"][0].Command)
 		cmd.Dir = root
 		for _, variable := range os.Environ() {
-			if name, _, _ := strings.Cut(variable, "="); name != "GROK_HOOK_EVENT" {
+			if name, _, _ := strings.Cut(variable, "="); name != "GROK_HOOK_EVENT" && name != "CURSOR_VERSION" && name != "CLAUDECODE" {
 				cmd.Env = append(cmd.Env, variable)
 			}
 		}
@@ -175,5 +176,8 @@ func TestHookStandsDownUnderGrok(t *testing.T) {
 	}
 	if out, ran := run("GROK_HOOK_EVENT=session_start"); ran || out != "" {
 		t.Fatalf("Grok ran the Cursor copy: ran = %t, stdout = %q", ran, out)
+	}
+	if _, ran := run("GROK_HOOK_EVENT=session_start", "CURSOR_VERSION=2026.12.23"); !ran {
+		t.Fatal("Cursor started from a Grok hook did not run its own hook")
 	}
 }

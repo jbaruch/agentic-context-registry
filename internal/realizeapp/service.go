@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
-	"maps"
 	"os"
 	"reflect"
 	"runtime"
@@ -395,10 +394,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, errNoAgentsSelected
 		}
 	}
-	// A hook stands down only under a host whose own binding runs it: one
-	// this run selects, or one whose hook entries an --agent subset keeps.
-	retainedHooks := retainedHookHosts(projectDirectory, carried)
-	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, visible, retainedHooks)
+	// A hook stands down only under a selected host, whose own binding this
+	// run writes.
+	hookHosts := adapter.Selection{Agents: agentIDs}
+	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, visible, hookHosts)
 	if err != nil {
 		return Result{}, err
 	}
@@ -553,6 +552,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err := refuseCopilotOverlap(visible, agentIDs, state.Project.Agents, ownsShared, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
+		// A subset that keeps another host's hook entries would leave that
+		// binding as it was, so it must select that host too.
+		if err := refuseKeptHookImporters(agentIDs, packages, carried); err != nil {
+			return Result{}, err
+		}
 		for i, candidate := range adapters {
 			if service.publicationLayout || (runtime.GOOS != "darwin" && runtime.GOOS != "linux") {
 				continue
@@ -585,6 +589,20 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				copilotHookLayout = found && prefix == ""
 				native.GitRoot = copilotHookLayout
 				adapters[i] = native
+			}
+		}
+		// Without its own hook binding Grok dispatches nothing, so the copies
+		// it imports keep running under it.
+		if !grokHookLayout {
+			for i, candidate := range adapters {
+				switch native := candidate.(type) {
+				case claudecode.Adapter:
+					native.StandDown = withoutGrok(native.StandDown)
+					adapters[i] = native
+				case cursor.Adapter:
+					native.StandDown = withoutGrok(native.StandDown)
+					adapters[i] = native
+				}
 			}
 		}
 		if hookPackage, present := freshness.HookPackage(policy); present {
@@ -912,44 +930,34 @@ func refuseWithoutHostAgents(selected, present []string, id, name string, produc
 	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s reads the files that agent realizes\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), name, strings.Join(missing, " --agent "))
 }
 
-// retainedHookHosts names, per agent, the hooks whose native entries a subset
-// run keeps in a hook config that still holds its recorded bytes. A deleted or
-// edited config may no longer run them, and a hook added since is not there.
-func retainedHookHosts(project string, carried realize.Ledger) map[string][]adapter.HookKey {
-	hosts := make(map[string][]adapter.HookKey)
-	for _, target := range carried.Targets {
-		current := realize.Ledger{SchemaVersion: carried.SchemaVersion, Targets: []realize.Target{target}}
-		verified := false
-		for _, entry := range target.Entries {
-			if entry.ArtifactKind != realize.ArtifactStructuredEntry {
-				continue
-			}
-			if !verified {
-				if realize.VerifyLedgerFiles(project, current) != nil {
-					break
-				}
-				verified = true
-			}
-			hosts[entry.Adapter] = append(hosts[entry.Adapter], adapter.HookKey{Source: entry.Source, ArtifactID: entry.ArtifactID})
-		}
-	}
-	return hosts
+func withoutGrok(hosts []string) []string {
+	return slices.DeleteFunc(slices.Clone(hosts), func(host string) bool { return host == "grok" })
 }
 
-// hookStandDowns names the hosts that dispatch id's hooks themselves: each
-// selected importer for every hook, and each kept importer for the hooks its
-// retained config binds.
-func hookStandDowns(id string, selected []string, retained map[string][]adapter.HookKey) []adapter.HookHost {
-	var hosts []adapter.HookHost
-	for _, host := range (adapter.Selection{Agents: selected}).HookImporters(id) {
-		hosts = append(hosts, adapter.HookHost{Agent: host})
+// refuseKeptHookImporters refuses a subset that rewrites hooks another
+// host also runs while it keeps that host's own hook entries. Standing the
+// rewritten hooks down there could skip a hook the kept binding lacks, and
+// leaving them running would dispatch the rest twice.
+func refuseKeptHookImporters(selected []string, packages []adapter.Package, carried realize.Ledger) error {
+	if !slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 }) {
+		return nil
 	}
-	for _, host := range (adapter.Selection{Agents: slices.Sorted(maps.Keys(retained))}).HookImporters(id) {
-		if !slices.Contains(selected, host) {
-			hosts = append(hosts, adapter.HookHost{Agent: host, Hooks: retained[host]})
+	var kept []string
+	for _, target := range carried.Targets {
+		for _, entry := range target.Entries {
+			if entry.ArtifactKind == realize.ArtifactStructuredEntry && !slices.Contains(kept, entry.Adapter) {
+				kept = append(kept, entry.Adapter)
+			}
 		}
 	}
-	return hosts
+	for _, id := range selected {
+		for _, host := range (adapter.Selection{Agents: kept}).HookImporters(id) {
+			if !slices.Contains(selected, host) {
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s runs the hooks %s realizes and keeps its own copy of them\nrun without --agent or add --agent %s", id, host, host, id, host)
+			}
+		}
+	}
+	return nil
 }
 
 // retainedOutputs names the agents whose outputs a subset run keeps, and
@@ -1140,7 +1148,7 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 
 var errNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters selected"), "set agents in "+dependency.ProjectFilename+" or pass --agent")
 
-func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Selection, retainedHooks map[string][]adapter.HookKey) ([]adapter.Adapter, []string, error) {
+func selectAdapters(agentIDs []string, sharedSkills bool, visible, hookHosts adapter.Selection) ([]adapter.Adapter, []string, error) {
 	ids := append([]string(nil), agentIDs...)
 	sort.Strings(ids)
 	var adapters []adapter.Adapter
@@ -1153,11 +1161,11 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 			rules := len(adapter.Selection{Agents: ids}.AntigravityRuleProducers()) != 0
 			adapters = append(adapters, antigravity.Adapter{Rules: rules, Skills: sharedSkills, Scripts: rules || slices.Contains(ids, "cursor")})
 		case "claude-code":
-			adapters = append(adapters, claudecode.Adapter{StandDown: hookStandDowns(id, agentIDs, retainedHooks)})
+			adapters = append(adapters, claudecode.Adapter{StandDown: hookHosts.HookImporters(id)})
 		case "codex":
 			adapters = append(adapters, codex.New())
 		case "cursor":
-			adapters = append(adapters, cursor.Adapter{StandDown: hookStandDowns(id, agentIDs, retainedHooks)})
+			adapters = append(adapters, cursor.Adapter{StandDown: hookHosts.HookImporters(id)})
 		case "grok":
 			skills := grok.SkillsRoot
 			if grokTrees := visible.GrokSkillTrees(); len(grokTrees) != 0 {

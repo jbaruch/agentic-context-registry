@@ -230,14 +230,14 @@ func TestRenderRejectsUnencodableHookArguments(t *testing.T) {
 // Grok and Cursor also run .claude/settings.json hooks beside their own
 // native copy. ACR's command exits silently under them and still runs under
 // Claude Code, Copilot, and a Claude Code session started from a Cursor
-// terminal that leaked CURSOR_VERSION.
+// terminal or a Grok hook that leaked its variable.
 func TestHookStandsDownUnderImportingHosts(t *testing.T) {
 	project := spacedProjectDir(t)
 	pkg := hookProbePackage(t, "hooks/session-start.sh")
 	ledger := applyNative(t, claudecode.New(), project, []adapter.Package{pkg})
 	plain, _ := sessionStartHook(t, readProjectFile(t, project, claudeSettingsPath))
 
-	native := claudecode.Adapter{StandDown: []adapter.HookHost{{Agent: "cursor"}, {Agent: "grok"}}}
+	native := claudecode.Adapter{StandDown: []string{"cursor", "grok"}}
 	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), native)
 	if err != nil {
 		t.Fatal(err)
@@ -264,6 +264,7 @@ func TestHookStandsDownUnderImportingHosts(t *testing.T) {
 		{"Grok", []string{"GROK_HOOK_EVENT=session_start"}, false},
 		{"Cursor", []string{"CURSOR_VERSION=2026.12.23"}, false},
 		{"Claude Code from a Cursor terminal", []string{"CURSOR_VERSION=2026.12.23", "CLAUDECODE=1"}, true},
+		{"Claude Code from a Grok hook", []string{"GROK_HOOK_EVENT=session_start", "CLAUDECODE=1"}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			output := runWithHostEnv(t, project, command, test.env)
