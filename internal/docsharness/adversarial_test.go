@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -69,7 +70,7 @@ func injections() []injection {
 			},
 			pkg:   "./cmd/acr",
 			test:  "TestDocumentedCommands",
-			names: []string{"console fence cannot be non-executable", "docs/cli.md:72"},
+			names: []string{"console fence cannot be non-executable", "docs/cli.md:" + firstConsoleFenceLine()},
 		},
 		{
 			name: "undocumented parsed flag",
@@ -353,4 +354,18 @@ func moduleRoot(t *testing.T) string {
 		t.Fatal("resolve adversarial harness path")
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(filename), "..", ".."))
+}
+
+// firstConsoleFenceLine is the line of the console fence the injection above
+// rewrites, so documentation edits above it do not move the expectation.
+func firstConsoleFenceLine() string {
+	content, err := os.ReadFile(filepath.Join("..", "..", "docs", "cli.md"))
+	if err != nil {
+		return "unreadable: " + err.Error()
+	}
+	before, _, found := strings.Cut(string(content), "```console\n")
+	if !found {
+		return "no console fence"
+	}
+	return strconv.Itoa(strings.Count(before, "\n") + 1)
 }
