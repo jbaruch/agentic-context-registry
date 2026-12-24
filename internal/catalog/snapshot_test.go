@@ -147,7 +147,7 @@ func TestPackSkipsRowsThatDoNotFit(t *testing.T) {
 	}
 	rows := []Plugin{validRow("github:owner/d"), oversized, validRow("github:owner/a")}
 
-	kept, omitted, err := pack("2025-12-24T03:17:00Z", rows)
+	kept, omitted, err := pack("2025-12-24T03:17:00Z", false, rows)
 
 	if err != nil || !omitted || !slices.Equal(rowSources(kept), []string{"github:owner/a", "github:owner/d"}) {
 		t.Fatalf("pack kept %v omitted=%t err=%v", rowSources(kept), omitted, err)
@@ -158,7 +158,7 @@ func TestPackFillsExactlyToTheSizeLimit(t *testing.T) {
 	for size, fits := range map[int]bool{499_999: true, 500_000: true, 500_001: false} {
 		value := catalogOfSize(t, size, 2)
 
-		kept, omitted, err := pack(value.GeneratedAt, value.Plugins)
+		kept, omitted, err := pack(value.GeneratedAt, value.Partial, value.Plugins)
 		_, encodeErr := Encode(value)
 
 		if err != nil || omitted == fits || (len(kept) == 2) != fits || (encodeErr == nil) != fits {
