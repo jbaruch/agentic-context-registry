@@ -20,12 +20,12 @@ import (
 )
 
 const (
-	// SchemaVersion is the only catalog.json document and row version.
-	SchemaVersion = 1
-	// MaxBytes bounds the complete serialized document, newline included.
-	MaxBytes = 500_000
-	// MaxDescriptionRunes bounds one displayed description.
-	MaxDescriptionRunes = 512
+	// schemaVersion is the only catalog.json document and row version.
+	schemaVersion = 1
+	// maxBytes bounds the complete serialized document, newline included.
+	maxBytes = 500_000
+	// maxDescriptionRunes bounds one displayed description.
+	maxDescriptionRunes = 512
 )
 
 // Catalog is the catalog.json document. See catalog-json.md.
@@ -60,7 +60,7 @@ var (
 	hookEvents          = []string{"post-tool-use", "pre-tool-use", "session-end", "session-start", "stop", "user-prompt-submit"}
 	operatingSystems    = []string{"darwin", "linux", "windows"}
 	// Text that looks like a credential or a local path is never published.
-	unsafeDescription = regexp.MustCompile(`(?i)gh[opsur]_[0-9a-z]{20,}|github_pat_|xox[abprs]-|\bAKIA[0-9A-Z]{12,}|-----BEGIN|\bsk-[0-9a-z_-]{16,}|(?:^|[\s"'(=])(?:/Users/|/home/|/root/|~/|[a-z]:\\)`)
+	unsafeDescription = regexp.MustCompile(`(?i)gh[opsur]_[0-9a-z]{20,}|github_pat_|xox[abprs]-|\bAKIA[0-9A-Z]{12,}|-----BEGIN|\bsk-[0-9a-z_-]{16,}|(?:^|[\s"'(=])(?:/[^/\s]|~/|[a-z]:\\)`)
 )
 
 // Decode reads and validates one catalog document. Any failure means the
@@ -68,12 +68,12 @@ var (
 // writes are accepted, so a case-variant or duplicate key, an extra array
 // element, a null or missing field, trailing data or invalid UTF-8 is corrupt.
 func Decode(reader io.Reader) (Catalog, error) {
-	contents, err := io.ReadAll(io.LimitReader(reader, MaxBytes+1))
+	contents, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
 	if err != nil {
 		return Catalog{}, fmt.Errorf("read catalog: %w", err)
 	}
-	if len(contents) > MaxBytes {
-		return Catalog{}, fmt.Errorf("catalog exceeds %d bytes", MaxBytes)
+	if len(contents) > maxBytes {
+		return Catalog{}, fmt.Errorf("catalog exceeds %d bytes", maxBytes)
 	}
 	var value Catalog
 	if err := json.Unmarshal(contents, &value); err != nil {
@@ -89,25 +89,25 @@ func Decode(reader io.Reader) (Catalog, error) {
 	return value, nil
 }
 
-// Encode validates and serializes the document within MaxBytes.
+// Encode validates and serializes the document within maxBytes.
 func Encode(value Catalog) ([]byte, error) {
-	if err := value.Validate(); err != nil {
+	if err := value.validate(); err != nil {
 		return nil, err
 	}
 	contents, err := marshal(value)
 	if err != nil {
 		return nil, fmt.Errorf("encode catalog: %w", err)
 	}
-	if len(contents) > MaxBytes {
-		return nil, fmt.Errorf("catalog exceeds %d bytes", MaxBytes)
+	if len(contents) > maxBytes {
+		return nil, fmt.Errorf("catalog exceeds %d bytes", maxBytes)
 	}
 	return contents, nil
 }
 
-// Validate checks the version, types, bounds, dates, ordering and grammar of
+// validate checks the version, types, bounds, dates, ordering and grammar of
 // the document and every row.
-func (value Catalog) Validate() error {
-	if value.SchemaVersion != SchemaVersion {
+func (value Catalog) validate() error {
+	if value.SchemaVersion != schemaVersion {
 		return fmt.Errorf("unsupported catalog schema_version %d", value.SchemaVersion)
 	}
 	generated, err := parseUTC(value.GeneratedAt)
@@ -129,7 +129,7 @@ func (value Catalog) Validate() error {
 }
 
 func (plugin Plugin) validate(generated time.Time) error {
-	if plugin.SchemaVersion != SchemaVersion {
+	if plugin.SchemaVersion != schemaVersion {
 		return fmt.Errorf("unsupported row schema_version %d", plugin.SchemaVersion)
 	}
 	if scheme, err := dependency.SourceScheme(plugin.Source); err != nil || scheme != dependency.SchemeGitHub {
@@ -180,7 +180,7 @@ func (plugin Plugin) validate(generated time.Time) error {
 }
 
 // safeDescription returns text fit for publication: whitespace collapsed,
-// at most MaxDescriptionRunes, and empty when it holds controls, format
+// at most maxDescriptionRunes, and empty when it holds controls, format
 // characters, suspected credentials or local paths.
 func safeDescription(text string) string {
 	text = strings.Join(strings.Fields(text), " ")
@@ -189,8 +189,8 @@ func safeDescription(text string) string {
 	}) {
 		return ""
 	}
-	if runes := []rune(text); len(runes) > MaxDescriptionRunes {
-		text = strings.TrimSpace(string(runes[:MaxDescriptionRunes]))
+	if runes := []rune(text); len(runes) > maxDescriptionRunes {
+		text = strings.TrimSpace(string(runes[:maxDescriptionRunes]))
 	}
 	return text
 }
@@ -235,12 +235,12 @@ func compareHooks(left, right [2]string) int {
 	return strings.Compare(left[1], right[1])
 }
 
-// pack fits rows into MaxBytes in source order. A row that does not fit is
+// pack fits rows into maxBytes in source order. A row that does not fit is
 // skipped whole and later smaller rows still try. It reports whether any row
 // was omitted.
 func pack(generatedAt string, rows []Plugin) ([]Plugin, bool, error) {
-	// Size the envelope with the longer "false" so either flag fits.
-	envelope, err := marshal(Catalog{SchemaVersion: SchemaVersion, GeneratedAt: generatedAt, Plugins: []Plugin{}})
+	// A snapshot-only pass always publishes a partial result.
+	envelope, err := marshal(Catalog{SchemaVersion: schemaVersion, GeneratedAt: generatedAt, Partial: true, Plugins: []Plugin{}})
 	if err != nil {
 		return nil, false, err
 	}
@@ -258,7 +258,7 @@ func pack(generatedAt string, rows []Plugin) ([]Plugin, bool, error) {
 		if len(kept) > 0 {
 			size++ // separator
 		}
-		if used+size > MaxBytes {
+		if used+size > maxBytes {
 			omitted = true
 			continue
 		}

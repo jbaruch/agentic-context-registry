@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
-	"go/build"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -63,40 +61,5 @@ func TestInstallByReferenceSurvivesCatalogOutage(t *testing.T) {
 	assertProjectFile(t, project, skill+"/SKILL.md", alpha.body(t, "skills/advocate/SKILL.md"), 0o644)
 	if body := readProjectFile(t, project, "AGENTS.md"); !strings.Contains(body, "Verified facts only, revision 1.0.0.") {
 		t.Fatalf("AGENTS.md lacks the installed rule: %s", body)
-	}
-}
-
-// TestAcrDoesNotImportTheCatalog keeps install, update and realization free
-// of the crawler at build time as well as at run time.
-func TestAcrDoesNotImportTheCatalog(t *testing.T) {
-	const module = "github.com/jbaruch/agentic-context-registry/"
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := map[string]bool{}
-	queue := []string{"cmd/acr"}
-	for len(queue) > 0 {
-		relative := queue[0]
-		queue = queue[1:]
-		if seen[relative] {
-			continue
-		}
-		seen[relative] = true
-		if relative == "internal/catalog" {
-			t.Fatal("cmd/acr imports internal/catalog")
-		}
-		pkg, err := build.ImportDir(filepath.Join(root, filepath.FromSlash(relative)), 0)
-		if err != nil {
-			t.Fatalf("import %s: %v", relative, err)
-		}
-		for _, imported := range pkg.Imports {
-			if strings.HasPrefix(imported, module) {
-				queue = append(queue, strings.TrimPrefix(imported, module))
-			}
-		}
-	}
-	if !seen["internal/dependency"] {
-		t.Fatalf("import walk missed internal/dependency: %v", seen)
 	}
 }

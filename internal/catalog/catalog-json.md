@@ -39,6 +39,8 @@ starting with a letter.
 | `skills`, `rules`, `scripts` | Required sorted lists of unique artifact IDs. Empty means none. |
 | `hooks` | Required list of unique `[id, event]` pairs of exactly two strings, sorted by ID then event. The ID is an artifact ID; the event is one of `post-tool-use`, `pre-tool-use`, `session-end`, `session-start`, `stop`, `user-prompt-submit`. Empty means none. |
 
+Readers display descriptions as untrusted plain text.
+
 Unknown fields are invalid. Every read and write validates types, bounds,
 dates, ordering, uniqueness, source grammar, SemVer and the tag–version match.
 A missing, corrupt or unsupported snapshot is unavailable: the crawler stops

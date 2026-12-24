@@ -18,7 +18,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,16 +26,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/catalog"
 )
 
 func main() {
-	os.Exit(run(context.Background(), os.Args[1:], nil, os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], time.Now(), os.Stdout, os.Stderr))
 }
 
-func run(ctx context.Context, args []string, clock catalog.Clock, stdout, stderr io.Writer) int {
+func run(args []string, now time.Time, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("acr-catalog", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	priorPath := flags.String("prior", "", "validated catalog.json from the previous pass")
@@ -53,9 +52,9 @@ func run(ctx context.Context, args []string, clock catalog.Clock, stdout, stderr
 		fmt.Fprintf(stderr, "error: prior catalog unavailable: %v\nRepair or restore it, then retry.\n", err)
 		return 1
 	}
-	next, report, err := catalog.Refresh(ctx, prior, catalog.Options{Clock: clock})
+	next, report, err := catalog.Refresh(prior, now)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: refresh catalog: %v\nNothing was written and the live snapshot stays published; retry the pass.\n", err)
+		fmt.Fprintf(stderr, "error: refresh catalog: %v\nNothing was written and the live snapshot stays published.\n", err)
 		return 1
 	}
 	contents, err := catalog.Encode(next)
@@ -89,7 +88,7 @@ func formatReport(partial bool, report catalog.Report) []byte {
 		fmt.Fprintf(&buffer, "%s=%d\n", key, report.Counts[key])
 	}
 	for _, alert := range report.Alerts {
-		fmt.Fprintf(&buffer, "alert=%s\n", strings.ReplaceAll(alert, "\n", " "))
+		fmt.Fprintf(&buffer, "alert=%s\n", alert)
 	}
 	return buffer.Bytes()
 }
@@ -100,11 +99,13 @@ func writeAtomic(target string, contents []byte) error {
 		return err
 	}
 	_, writeErr := file.Write(contents)
-	closeErr := file.Close()
-	if err := errors.Join(writeErr, closeErr); err != nil {
-		return errors.Join(err, os.Remove(file.Name()))
+	if writeErr == nil {
+		writeErr = file.Chmod(0o644)
 	}
-	if err := os.Chmod(file.Name(), 0o644); err != nil {
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
+	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return errors.Join(err, os.Remove(file.Name()))
 	}
 	if err := os.Rename(file.Name(), target); err != nil {

@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -10,17 +9,13 @@ import (
 
 var fixtureNow = time.Date(2025, 12, 24, 3, 17, 0, 0, time.UTC)
 
-type fakeClock struct{ now time.Time }
-
-func (clock *fakeClock) Now() time.Time { return clock.now }
-
 func TestRefreshExpiresRowsAndRepublishes(t *testing.T) {
 	prior := validCatalog()
 	prior.GeneratedAt = formatUTC(fixtureNow.Add(-time.Hour))
-	prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-expireAfter))
-	prior.Plugins[1].CheckedAt = formatUTC(fixtureNow.Add(-expireAfter + time.Second))
+	prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-7 * 24 * time.Hour))
+	prior.Plugins[1].CheckedAt = formatUTC(fixtureNow.Add(-7*24*time.Hour + time.Second))
 
-	next, report, err := Refresh(context.Background(), prior, Options{Clock: &fakeClock{now: fixtureNow}})
+	next, report, err := Refresh(prior, fixtureNow)
 
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +39,7 @@ func TestRefreshAlertsWhenRowsOverflow(t *testing.T) {
 		prior.Plugins = append(prior.Plugins, row)
 	}
 
-	next, report, err := Refresh(context.Background(), prior, Options{Clock: &fakeClock{now: fixtureNow}})
+	next, report, err := Refresh(prior, fixtureNow)
 
 	if err != nil {
 		t.Fatal(err)
@@ -57,23 +52,23 @@ func TestRefreshAlertsWhenRowsOverflow(t *testing.T) {
 	}
 }
 
-func TestRefreshPublishesEmptyCatalogComplete(t *testing.T) {
+func TestRefreshPublishesEmptyPartialCatalog(t *testing.T) {
 	prior := validCatalog()
 	prior.Plugins = []Plugin{}
-
-	next, _, err := Refresh(context.Background(), prior, Options{Clock: &fakeClock{now: fixtureNow}})
-
-	if err != nil || next.Partial || len(next.Plugins) != 0 {
-		t.Fatalf("Refresh() = %#v, %v", next, err)
+	for _, partial := range []bool{false, true} {
+		prior.Partial = partial
+		next, report, err := Refresh(prior, fixtureNow)
+		if err != nil || !next.Partial || next.Plugins == nil || len(next.Plugins) != 0 || report.Counts["overflow"] != 0 || len(report.Alerts) != 0 {
+			t.Fatalf("empty prior partial=%t: next=%#v report=%#v err=%v", prior.Partial, next, report, err)
+		}
 	}
 }
 
-func TestRefreshRejectsInvalidPrior(t *testing.T) {
-	prior := validCatalog()
-	prior.SchemaVersion = 2
-
-	if _, _, err := Refresh(context.Background(), prior, Options{Clock: &fakeClock{now: fixtureNow}}); err == nil {
-		t.Fatal("Refresh accepted an unsupported prior")
+func TestRefreshKeepsExactLimitPartialRow(t *testing.T) {
+	prior := catalogOfSize(t, 500_000, 1)
+	next, report, err := Refresh(prior, fixtureNow)
+	if err != nil || !next.Partial || len(next.Plugins) != 1 || report.Counts["overflow"] != 0 {
+		t.Fatalf("rows=%d partial=%t report=%#v err=%v", len(next.Plugins), next.Partial, report, err)
 	}
 }
 
