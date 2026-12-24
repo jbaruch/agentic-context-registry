@@ -453,7 +453,7 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	if omitted {
 		c.partial = true
 		c.counts["overflow"] = len(carried) + len(added) - len(plugins)
-		alerts = append(alerts, "snapshot size limit omitted rows")
+		alerts = append(alerts, "snapshot size limit omitted rows; they stay unlisted until found again: if overflow recurs, raise maxBytes in internal/catalog and catalog-json.md")
 	}
 	c.counts["published"] = len(plugins)
 	c.counts["warnings"] = c.warnings.count()
@@ -461,7 +461,7 @@ func (c *crawler) publish() (Catalog, Report, error) {
 		// At the observed completions per pass, would the oldest due row
 		// reach expiry before its turn?
 		if c.full == 0 || !c.now.Add(time.Duration((due+c.full-1)/c.full)*24*time.Hour).Before(oldestDue.Add(expireAfter)) {
-			alerts = append(alerts, fmt.Sprintf("full-check backlog: %d due rows at %d completions per pass", due, c.full))
+			alerts = append(alerts, fmt.Sprintf("full-check backlog: %d due rows at %d completions per pass; due rows will expire unpublished: check the deferred and requests.core counts, then raise Limits.CoreCalls or run passes more often", due, c.full))
 		}
 	}
 	value := Catalog{SchemaVersion: schemaVersion, GeneratedAt: generated, Partial: c.partial, Plugins: plugins}

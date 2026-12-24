@@ -214,6 +214,8 @@ func TestRefreshStopsWhenTheTokenIsSpentElsewhere(t *testing.T) {
 	}
 }
 
+const overflowAlert = "snapshot size limit omitted rows; they stay unlisted until found again: if overflow recurs, raise maxBytes in internal/catalog and catalog-json.md"
+
 func TestRefreshAlertsWhenRowsOverflow(t *testing.T) {
 	github := newFakeGitHub(t)
 	prior := listedCatalog(42)
@@ -229,7 +231,7 @@ func TestRefreshAlertsWhenRowsOverflow(t *testing.T) {
 
 	next, report := refresh(t, prior, testOptions(github, &fakeClock{now: fixtureNow}))
 
-	if len(next.Plugins) != 2 || !next.Partial || report.Counts["overflow"] != 1 || !slices.Contains(report.Alerts, "snapshot size limit omitted rows") {
+	if len(next.Plugins) != 2 || !next.Partial || report.Counts["overflow"] != 1 || !slices.Contains(report.Alerts, overflowAlert) {
 		t.Fatalf("kept %v partial=%t report=%#v", sources(next), next.Partial, report)
 	}
 }
@@ -524,7 +526,7 @@ func TestRefreshWarnsOnFullCheckBacklog(t *testing.T) {
 
 	_, report := refresh(t, first, testOptions(github, clock))
 
-	if !slices.ContainsFunc(report.Alerts, func(alert string) bool { return strings.HasPrefix(alert, "full-check backlog") }) {
+	if !slices.Contains(report.Alerts, "full-check backlog: 1 due rows at 0 completions per pass; due rows will expire unpublished: check the deferred and requests.core counts, then raise Limits.CoreCalls or run passes more often") {
 		t.Fatalf("alerts = %v, want backlog warning at zero progress", report.Alerts)
 	}
 }
