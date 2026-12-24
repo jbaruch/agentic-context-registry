@@ -12,6 +12,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // projectConfig is the project-authored content each shared config file holds
@@ -327,5 +328,63 @@ func TestPartialUninstallAfterUnmanagedRemoval(t *testing.T) {
 	}
 	if _, stderr, code := runCLI(t, application, "check", "--project", project); code != cli.ExitSuccess {
 		t.Fatalf("check after partial uninstall exit = %d, stderr = %q", code, stderr)
+	}
+}
+
+func TestRealizePreservesRewrittenHookNeighbors(t *testing.T) {
+	t.Parallel()
+	project, _, app := hookCheckout(t)
+	configs := []struct{ path, event, foreign string }{
+		{".claude/settings.json", "SessionStart", `{"hooks":[{"type":"command","command":"tessl-dispatcher"}]}`},
+		{".cursor/hooks.json", "sessionStart", `{"command":"tessl-dispatcher"}`},
+	}
+	for _, config := range configs {
+		writeFixture(t, filepath.Join(project, config.path), []byte(`{"hooks":{"`+config.event+`":[`+config.foreign+`]}}`), 0o644)
+	}
+	codex := filepath.Join(project, ".codex/config.toml")
+	writeFixture(t, codex, []byte("[[hooks.SessionStart]]\nhooks = [{type='command', command='tessl-dispatcher'}]\n"), 0o644)
+	requireRealizedAndCurrent(t, app, project)
+
+	var config map[string]map[string][]map[string]any
+	if err := toml.Unmarshal(readFile(t, codex), &config); err != nil {
+		t.Fatal(err)
+	}
+	groups := config["hooks"]["SessionStart"]
+	if len(groups) != 2 {
+		t.Fatalf("expected both SessionStart groups, got %d", len(groups))
+	}
+	groups[0], groups[1] = groups[1], groups[0]
+	serialized, err := toml.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewrites := map[string][]byte{codex: serialized}
+	writeFixture(t, codex, serialized, 0o644)
+	for _, config := range configs {
+		path := filepath.Join(project, config.path)
+		var doc struct {
+			Hooks   map[string][]json.RawMessage `json:"hooks"`
+			Version int                          `json:"version,omitempty"`
+		}
+		if err := json.Unmarshal(readFile(t, path), &doc); err != nil {
+			t.Fatal(err)
+		}
+		handlers := doc.Hooks[config.event]
+		if len(handlers) != 2 || string(handlers[0]) != config.foreign {
+			t.Fatalf("unexpected initial %s handlers: %s", config.path, handlers)
+		}
+		handlers[0], handlers[1] = handlers[1], bytes.Replace(handlers[0], []byte("dispatcher"), []byte("plugin-path-hook"), 1)
+		content, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rewrites[path] = content
+		writeFixture(t, path, content, 0o644)
+	}
+	requireRealizedAndCurrent(t, app, project)
+	for path, want := range rewrites {
+		if got := readFile(t, path); !bytes.Equal(got, want) {
+			t.Errorf("realize changed the rewritten %s", path)
+		}
 	}
 }

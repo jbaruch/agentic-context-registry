@@ -32,6 +32,7 @@ type configLocation struct {
 	ownerKey    string
 	managed     bool
 	formatData  any
+	hashes      []string // cached for this immutable parsed value
 }
 
 type configEdit struct {
@@ -282,6 +283,13 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 	if target.Previous != nil {
 		entries = target.Previous.Entries
 	}
+	if target.Observed == nil && len(entries) != 0 {
+		var artifacts []string
+		for _, entry := range entries {
+			artifacts = append(artifacts, entry.ArtifactID)
+		}
+		return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned config file is missing: restore the file containing %s and retry", strings.Join(artifacts, ", ")))
+	}
 	previous := make(map[string]*configLocation, len(entries))
 	for _, entry := range entries {
 		if entry.ArtifactKind != realize.ArtifactStructuredEntry {
@@ -295,10 +303,10 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 		}
 		ownerKey := configOwnerKey(entry.Source, entry.ArtifactID, entry.Adapter)
 		if len(matches) == 0 {
-			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content%s", entry.ArtifactID, expectedEntry(desired, ownerKey)))
+			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content%s", entry.ArtifactID, configDifference(format, document, entry, desired)))
 		}
 		if len(matches) > 1 {
-			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one current entry matches managed hash %s", entry.ManagedHash))
+			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one current entry matches %s (managed hash %s)", entry.ArtifactID, entry.ManagedHash))
 		}
 		matches[0].managed = true
 		matches[0].ownerKey = ownerKey
@@ -316,7 +324,7 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 		managedHash := structuredEntryHash(format, entry.Container, entry.Kind, entry.Key, raw)
 		var matches []*configLocation
 		for _, location := range locations {
-			if location.managed {
+			if location.managed || location.tableContinuation() != "" {
 				continue
 			}
 			matched := ownedEntryMatches(format, location, managedHash)
@@ -346,15 +354,12 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 	return previous, nil
 }
 
-// entryHashes returns every managed hash that identifies a current entry: its
-// exact raw value and, for JSON, its whitespace-compacted value and its
-// canonical value. Another tool that rewrites a shared JSON file, such as a
-// formatter re-indenting .claude/settings.json, changes an entry's whitespace without
-// changing its value. Another tool may also write <, > and & literally where
-// Cursor's json.Marshal wrote \u003c, \u003e and \u0026, which changes no value.
-// ACR records the Go-marshaled form, so any layout of an unchanged entry still
-// carries the recorded hash. Every ownership check uses this one matcher.
+// entryHashes includes the exact bytes and equivalent spellings emitted by
+// ACR's writers. Realization and foreign removal use the same ownership proof.
 func entryHashes(format adapter.ConfigFormat, location *configLocation) []string {
+	if location.hashes != nil {
+		return location.hashes
+	}
 	hashes := []string{structuredEntryHash(format, location.container, location.kind, location.key, location.raw)}
 	if compact, changed := compactJSON(format, location.raw); changed {
 		hashes = append(hashes, structuredEntryHash(format, location.container, location.kind, location.key, compact))
@@ -362,6 +367,17 @@ func entryHashes(format adapter.ConfigFormat, location *configLocation) []string
 	if canonical, changed := canonicalJSON(format, location.raw); changed {
 		hashes = append(hashes, structuredEntryHash(format, location.container, location.kind, location.key, canonical))
 	}
+	if format == adapter.ConfigTOML {
+		if rendered := canonicalTOMLHook(location); rendered != nil {
+			// Existing ledgers hash the line endings of the original host.
+			for _, spelling := range [][]byte{rendered, bytes.ReplaceAll(rendered, []byte("\n"), []byte("\r\n"))} {
+				if !bytes.Equal(spelling, location.raw) {
+					hashes = append(hashes, structuredEntryHash(format, location.container, location.kind, location.key, spelling))
+				}
+			}
+		}
+	}
+	location.hashes = hashes
 	return hashes
 }
 
@@ -381,7 +397,7 @@ func canonicalJSON(format adapter.ConfigFormat, raw []byte) ([]byte, bool) {
 }
 
 func ownedEntryMatches(format adapter.ConfigFormat, location *configLocation, managedHash string) bool {
-	return slices.Contains(entryHashes(format, location), managedHash)
+	return location.tableContinuation() == "" && slices.Contains(entryHashes(format, location), managedHash)
 }
 
 func ownedByAny(format adapter.ConfigFormat, location *configLocation, managed map[string]struct{}) bool {
@@ -404,21 +420,6 @@ func compactJSON(format adapter.ConfigFormat, raw []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return buffer.Bytes(), !bytes.Equal(buffer.Bytes(), raw)
-}
-
-// expectedEntry names where the current release would write an owner's entry
-// and what it would write, so a real conflict can be resolved by hand.
-func expectedEntry(desired []adapter.ConfigEntry, ownerKey string) string {
-	for _, entry := range desired {
-		if desiredOwnerKey(entry) == ownerKey {
-			where := "the document root"
-			if len(entry.Container) > 0 {
-				where = strings.Join(entry.Container, ".")
-			}
-			return fmt.Sprintf("; ACR would write %s in %s", entry.EncodedValue, where)
-		}
-	}
-	return ""
 }
 
 func configOwnerKey(source, artifactID, adapterID string) string {
