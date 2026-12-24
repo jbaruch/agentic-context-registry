@@ -252,11 +252,6 @@ func (envelope resultEnvelope) MarshalJSON() ([]byte, error) {
 
 func (r *Runner) renderNotices(notices []Notice, human bool) int {
 	for _, notice := range notices {
-		if !human && len(notice.Agents) != 0 {
-			// Its fields are in the JSON result; stderr merged by a caller
-			// (2>&1) would break parsing.
-			continue
-		}
 		message := notice.Message
 		if human && notice.TextMessage != "" {
 			message = notice.TextMessage

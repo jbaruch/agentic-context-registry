@@ -314,7 +314,6 @@ func agentFlags(agents []string) string {
 // installed on this machine, and how to add it.
 type unselectedOffer struct {
 	stored   setup.Selection
-	layout   setup.Layout
 	omitted  []string
 	missing  []string
 	proposed []string
@@ -367,7 +366,7 @@ func (application *Application) unselectedFor(projectDirectory string) (unselect
 		}
 	}
 	proposed := setup.Union(stored.Agents, missing)
-	return unselectedOffer{stored: stored, layout: layout, omitted: omitted, missing: missing, proposed: proposed, withheld: withheld, conflicts: layout.Conflicts(proposed)}, true
+	return unselectedOffer{stored: stored, omitted: omitted, missing: missing, proposed: proposed, withheld: withheld, conflicts: layout.Conflicts(proposed)}, true
 }
 
 // unselectedNotices renders the offer as the installed_agent_not_selected
@@ -409,12 +408,12 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 	// The command is printed only when the whole selection it names has no
 	// conflict; one the stored selection or the project's instruction files
 	// already cause would make realization refuse the command's result too.
-	notice := cli.Notice{Code: "installed_agent_not_selected", Agents: omitted}
+	notice := cli.Notice{Code: "installed_agent_not_selected"}
 	if remaining := offer.conflicts; len(missing) != 0 && len(remaining) != 0 {
 		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
 	} else if len(missing) != 0 {
-		notice.Command = "acr init " + agentFlags(proposed)
-		message += fmt.Sprintf(" To add %s, run '%s' and then 'acr realize' in the project directory.", strings.Join(missing, ", "), notice.Command)
+		command := "acr init " + agentFlags(proposed)
+		message += fmt.Sprintf(" To add %s, run '%s' and then 'acr realize' in the project directory.", strings.Join(missing, ", "), command)
 	}
 	for _, reason := range reasons {
 		message += fmt.Sprintf(" Not offered: %s, because %s.", strings.Join(held[reason], ", "), reason)

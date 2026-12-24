@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -181,7 +180,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 // already reported, such as the local-dependency notice both steps emit.
 func mergeNotices(resolved, realized []cli.Notice) []cli.Notice {
 	for _, notice := range realized {
-		if !slices.ContainsFunc(resolved, func(have cli.Notice) bool { return reflect.DeepEqual(have, notice) }) {
+		if !slices.Contains(resolved, notice) {
 			resolved = append(resolved, notice)
 		}
 	}

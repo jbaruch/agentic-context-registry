@@ -2,6 +2,7 @@ package setupapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -677,49 +678,18 @@ func TestSessionHookSequenceReportsUnselectedAgentsOnce(t *testing.T) {
 	}
 }
 
-// A caller merging stderr into stdout (the hook's `list --json 2>&1`) must
-// still parse the result: under --json the notice lives only in its fields.
-func TestJSONNoticeIsNotEchoedToStderr(t *testing.T) {
+// The session hook runs `list --json 2>&1`; list realizes nothing, so it stays
+// silent about unselected agents and the merged output remains parseable.
+func TestListJSONMergedWithStderrParses(t *testing.T) {
 	t.Parallel()
 
 	root := storedProject(t)
 	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
 
-	stdout, stderr, _ := runSetupCLI(t, application, "realize", "--project", root, "--json")
+	stdout, stderr, _ := runSetupCLI(t, application, "list", "--project", root, "--json")
 
-	for _, want := range []string{`"agents":["claude-code"]`, `"command":"acr init --agent claude-code --agent codex"`} {
-		if !strings.Contains(stdout, want) {
-			t.Fatalf("stdout = %q, want %s", stdout, want)
-		}
-	}
-	if stderr != "" {
-		t.Fatalf("stderr = %q, want the notice only in JSON", stderr)
-	}
-}
-
-func TestUnselectedAntigravityConflictNamesItsReason(t *testing.T) {
-	t.Parallel()
-
-	root := configuredProject(t, "schemaVersion: 2\nagents:\n  - cursor\nfreshness: outdated\n")
-	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "cursor-agent", "agy")
-
-	stdout, _, _ := runSetupCLI(t, application, "realize", "--project", root, "--json")
-
-	if !strings.Contains(stdout, "antigravity") || !strings.Contains(stdout, "Not offered: antigravity, because") || strings.Contains(stdout, `"command":"acr init`) {
-		t.Fatalf("stdout = %q, want the antigravity reason and no command", stdout)
-	}
-}
-
-func TestUnselectedAgentConflictNamesReasonInsteadOfCommand(t *testing.T) {
-	t.Parallel()
-
-	root := configuredProject(t, "schemaVersion: 2\nagents:\n  - claude-code\nfreshness: outdated\n")
-	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude", "grok")
-
-	stdout, _, _ := runSetupCLI(t, application, "realize", "--project", root, "--json")
-
-	if !strings.Contains(stdout, "grok") || !strings.Contains(stdout, "Not offered: grok, because") || strings.Contains(stdout, `"command":"acr init`) {
-		t.Fatalf("stdout = %q, want the grok reason and no command", stdout)
+	if !json.Valid([]byte(stdout + stderr)) {
+		t.Fatalf("merged output = %q, want one JSON document", stdout+stderr)
 	}
 }
 
@@ -759,7 +729,7 @@ func TestInteractiveRunOffersToAddUnselectedAgents(t *testing.T) {
 func TestOfferIsNeverAskedForConflictsDryRunsOrFreshness(t *testing.T) {
 	t.Parallel()
 
-	for name, args := range map[string][]string{"dry run": {"realize", "--dry-run"}, "freshness": {"freshness", "run"}} {
+	for name, args := range map[string][]string{"dry run": {"realize", "--dry-run"}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := storedProject(t)

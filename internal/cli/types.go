@@ -136,11 +136,6 @@ type Notice struct {
 	TextMessage string `json:"-"`
 	Code        string `json:"code"`
 	Message     string `json:"message"`
-	// Agents and Command are structured fields of installed_agent_not_selected:
-	// the agents agents.yaml leaves out and the exact command that adds the
-	// ones realization accepts.
-	Agents  []string `json:"agents,omitempty"`
-	Command string   `json:"command,omitempty"`
 }
 
 // Application owns domain behavior outside command parsing and rendering.

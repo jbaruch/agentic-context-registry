@@ -305,7 +305,7 @@ func checkRollbackFixtureSuccess(t *testing.T, application *Application, result 
 		wantNotices = append(wantNotices, cli.Notice{Code: cli.CodeLocalDependency, Message: message})
 		fmt.Fprintf(&wantStderr, "%s: %s\n", cli.CodeLocalDependency, message)
 	}
-	if !reflect.DeepEqual(advisory.Notices, wantNotices) || stderr != wantStderr.String() {
+	if !slices.Equal(advisory.Notices, wantNotices) || stderr != wantStderr.String() {
 		t.Fatalf("%s: notices = %+v, stderr = %q, want notices %+v and stderr %q", args[0], advisory.Notices, stderr, wantNotices, wantStderr.String())
 	}
 }
