@@ -1,9 +1,10 @@
 # Catalog snapshot (catalog.json, schema 1)
 
 Owner: `internal/catalog`, run by `cmd/acr-catalog`. The crawler is the only
-writer and the only migrator. Readers are the next crawl and the website
-search. Install, update, verification, freshness and realization never read
-this file or contact its host.
+writer and the only migrator, and its next pass reads the file back. A display
+reader, such as a website search page, may read it under the lighter checks
+below. Install, update, verification, freshness and realization never read this
+file or contact its host.
 
 The snapshot is one UTF-8 JSON document of at most 500,000 bytes, including
 the trailing newline. There is no other state: no leads, consumer graph,
@@ -39,13 +40,22 @@ starting with a letter.
 | `skills`, `rules`, `scripts` | Required sorted lists of unique artifact IDs. Empty means none. |
 | `hooks` | Required list of unique `[id, event]` pairs of exactly two strings, sorted by ID then event. The ID is an artifact ID; the event is one of `post-tool-use`, `pre-tool-use`, `session-end`, `session-start`, `stop`, `user-prompt-submit`. Empty means none. |
 
-Readers display descriptions as untrusted plain text.
-
-Unknown fields are invalid. Every read and write validates types, bounds,
+Unknown fields are invalid. Every Go read and write validates types, bounds,
 dates, ordering, uniqueness, source grammar, SemVer and the tag–version match.
 A missing, corrupt or unsupported snapshot is unavailable: the crawler stops
 without writing, the live site stays published, and the operator repairs or
 restores the file.
+
+A display reader is exempt from that full validation, because only the
+crawler publishes the file and it validates before writing. The display reader
+must still:
+
+- treat a document that is not JSON, or whose document or any row
+  `schema_version` is not `1`, as unavailable;
+- check `source` and `commit` against the grammar above before putting them in
+  a link or command, and leave out a row that fails;
+- render descriptions and every other string as untrusted text, never as HTML.
+  The filter above is defence in depth, not sanitization.
 
 Lifecycle per pass:
 
