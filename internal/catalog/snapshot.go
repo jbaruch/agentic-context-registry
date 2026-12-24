@@ -10,7 +10,6 @@ import (
 	"io"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -214,10 +213,6 @@ func parseUTC(value string) (time.Time, error) {
 	return parsed, nil
 }
 
-func formatUTC(value time.Time) string {
-	return value.UTC().Truncate(time.Second).Format(time.RFC3339)
-}
-
 func sortedUnique(values []string, valid func(string) bool) bool {
 	for index, value := range values {
 		if !valid(value) || index > 0 && values[index-1] >= value {
@@ -272,5 +267,3 @@ func pack(generatedAt string, carried, added []Plugin) ([]Plugin, bool, error) {
 	}
 	return kept, omitted, nil
 }
-
-func repositoryID(id int64) string { return strconv.FormatInt(id, 10) }
