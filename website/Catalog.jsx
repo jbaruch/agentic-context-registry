@@ -21,11 +21,10 @@ function Row({ plugin, now }) {
   // Fields are not validated here, so show anything unexpected as text.
   /** @param {unknown} value */
   const list = value => Array.isArray(value) ? value.map(item => Array.isArray(item) ? item[0] + ' (' + item[1] + ')' : String(item)) : []
-  const installable = isInstallable(plugin)
   /** @type {Record<string, string[]>} */
   const lists = { skills: list(plugin.skills), rules: list(plugin.rules), scripts: list(plugin.scripts), hooks: list(plugin.hooks) }
   return <li className="plugin">
-    <h3>{installable ? <a href={treeURL(plugin)}>{String(plugin.source)}</a> : String(plugin.source)}</h3>
+    <h3><a href={treeURL(plugin)}>{String(plugin.source)}</a></h3>
     {plugin.description && <p>{String(plugin.description)}</p>}
     <dl>
       <div><dt>Version</dt><dd>{String(plugin.version)}</dd></div>
@@ -38,11 +37,11 @@ function Row({ plugin, now }) {
         <dd>{lists[type].length ? lists[type].join(', ') : 'None'}</dd>
       </div>)}
     </dl>
-    {installable && <div className="install">
+    <div className="install">
       <code>{command}</code>
       <button type="button" onClick={copyCommand} aria-label={'Copy install command for ' + plugin.source}>Copy</button>
       <span role="status">{copy}</span>
-    </div>}
+    </div>
   </li>
 }
 
@@ -79,7 +78,7 @@ export function Catalog() {
   } else if (catalog === 'loading') {
     body = <p className="state" role="status">Loading the catalog…</p>
   } else if (catalog) {
-    const rows = catalog.plugins
+    const rows = catalog.plugins.filter(isInstallable)
     const matches = search(rows, query, type)
     let status = 'The catalog lists no plugins right now.'
     if (matches.length) status = `Showing ${matches.length} ${matches.length === 1 ? 'plugin' : 'plugins'}.`

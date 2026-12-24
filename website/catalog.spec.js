@@ -79,6 +79,8 @@ test('search matches source, description and artifact IDs with an artifact filte
     ['ACME', ['github:acme/hooks-kit', 'github:acme/tools#review']],
     ['AGENTIC-UNIFI', [unifi]],
     ['#review', ['github:acme/tools#review']],
+    ['github:acme/hooks-kit', ['github:acme/hooks-kit']],
+    ['acr install github:acme/hooks-kit', ['github:acme/hooks-kit']],
     ['unifi network', [unifi]],
     ['shell', ['github:acme/hooks-kit']],
     ['pr-review', ['github:acme/tools#review']],
@@ -266,21 +268,20 @@ test('a failed response with a valid body leaves the catalog unavailable', async
   await expect(catalog.getByRole('listitem')).toHaveCount(0)
 })
 
-test('a row with a bad source or commit renders as text, never a link or command', async ({ page }) => {
+test('a row with a bad source or commit is left out', async ({ page }) => {
   await serveCatalog(page, catalog => ({
     ...catalog,
     plugins: [
       { ...catalog.plugins[0], source: 'github:acme/x" onclick="alert(1)', hooks: 'junk', description: 7 },
       { ...catalog.plugins[1], commit: '../../evil' },
+      catalog.plugins[2],
     ],
   }))
   await visit(page)
   const catalog = catalogSection(page)
   await searchFor(page, '')
-  await expect(catalog.getByRole('listitem')).toHaveCount(2)
-  await expect(catalog.getByRole('listitem').filter({ hasText: 'onclick' })).toContainText('github:acme/x" onclick="alert(1)')
-  await expect(catalog.getByRole('listitem').getByRole('link')).toHaveCount(0)
-  await expect(catalog.locator('.install')).toHaveCount(0)
+  await expect(catalog.getByRole('listitem').getByRole('heading')).toHaveText([unifi])
+  await expect(catalog.getByText('onclick')).toHaveCount(0)
 })
 
 test('a redirected request is unavailable and not followed', async ({ page }) => {
@@ -353,6 +354,8 @@ test('only a well-formed source and commit are installable', () => {
   for (const source of ['npm:left-pad', 'github:Acme/tools', 'github:acme/tools#BAD_NAME', "github:acme/x'; rm -rf ~; '", 'github:acme/tools.', 7]) {
     expect(isInstallable(/** @type {any} */ ({ ...row, source }))).toBe(false)
   }
+  expect(isInstallable(/** @type {any} */ ({ ...row, source: 'github:acme/' + 'a'.repeat(100) }))).toBe(true)
+  expect(isInstallable(/** @type {any} */ ({ ...row, source: 'github:acme/' + 'a'.repeat(101) }))).toBe(false)
   for (const commit of ['abc123', 'A'.repeat(40), '../../evil', undefined]) {
     expect(isInstallable(/** @type {any} */ ({ ...row, commit }))).toBe(false)
   }
@@ -362,5 +365,5 @@ test('search and age tolerate rows with unexpected fields', () => {
   const rows = /** @type {any[]} */ ([row, { ...row, source: 7, skills: 'x' }, { ...row, skills: ['a'] }])
   expect(search(rows, 'REVIEW', '')).toHaveLength(2)
   expect(search(rows, '', 'skills')).toHaveLength(1)
-  expect(age('not a time', Date.now())).toBe('at an unknown time')
+  expect(age('not a time', now.getTime())).toBe('at an unknown time')
 })

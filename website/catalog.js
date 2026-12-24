@@ -17,7 +17,7 @@ export const types = ['skills', 'rules', 'scripts', 'hooks']
  */
 
 // internal/packageref/source.go: GitHubRepositoryPattern and GitHubPluginSlugPattern.
-const source = /^github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?$/
+const source = /^github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9](?:[a-z0-9._-]{0,98}[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?$/
 const commit = /^[0-9a-f]{40}$/
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
@@ -76,7 +76,7 @@ export function isStale(catalog, now) {
  * @param {string} type one of `types`, or empty for any
  */
 export function search(rows, query, type) {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const terms = query.toLowerCase().replace(/^\s*acr\s+install\s+/, '').split(/\s+/).map(term => term.replace(/^github:/, '')).filter(Boolean)
   return rows.filter(row => {
     const list = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (row))[type]
     if (type && !(Array.isArray(list) && list.length)) return false
