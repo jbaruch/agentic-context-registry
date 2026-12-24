@@ -165,8 +165,8 @@ test('the discovery notice and static guidance work without scripts', async ({ b
   await expect(catalog).toContainText('Discovery only. No security review. Inspect the source first. Hooks and scripts can run code.')
   await expect(catalog).toContainText('Search needs scripts')
   await expect(catalog).toContainText('acr install owner/repo')
-  await expect(catalog.getByRole('link', { name: 'publish or withdraw a listing' })).toHaveAttribute(
-    'href', /docs\/plugin-authoring\.md#publish-to-and-withdraw-from-the-catalog$/)
+  await expect(catalog.getByRole('link', { name: 'read about the catalog' })).toHaveAttribute(
+    'href', /docs\/plugin-authoring\.md#the-plugin-catalog$/)
   await page.close()
 })
 

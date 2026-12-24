@@ -312,56 +312,15 @@ requires a latest stable release. ACR release metadata is additive evidence, not
 a prerequisite for every existing package. See [publishing](publishing.md) and
 [installation policies](dependencies.md).
 
-## Publish to and withdraw from the catalog
+## The plugin catalog
 
-The plugin catalog, launching on [context.supply](https://context.supply/), is a
-daily search snapshot of public GitHub plugins. It is for discovery only: it does no security review,
-and install, update, verification and realization never read it. If the catalog
-is down, `acr install owner/repo` works as before. There is nothing to submit,
-and no account or fee.
-
-**To be listed**, keep the repository public and publish a stable GitHub Release
-whose tag names the `version` in the package's `agent-plugin.yaml` (`v1.2.0` for
-`1.2.0`). Keep that manifest at the repository root, or at
-`plugins/<slug>/agent-plugin.yaml` for a plugin that installs as
-`github:owner/repo#slug`. The crawler lists the latest stable release only, and
-only after it fully verifies the release archive. Commit-only projects,
-tag-only repositories, prereleases, older versions and `plugin.json`-only
-packages are not listed, though users can still install them by reference or by
-commit. Discovery can take a day or more, and search cannot find every
-repository, so put the install command in your README too.
-
-**What visitors see** is the source, version, tag, commit, last full check, OS
-limits, skill, rule, script and hook IDs with hook events, and a plain-text
-description of up to 512 characters. Hooks and scripts can run code, so the
-page links each listing to the exact commit's source tree and warns visitors to
-inspect it. The copyable command is the unpinned `acr install github:owner/repo`
-(with `#slug` for a nested plugin), so installers follow your later releases;
-the commit shown is the one that was checked. A listing whose description holds control characters, credentials
-or local paths appears without the description.
-
-**To update a listing**, publish a new release. A new tag or commit is verified
-at the next pass. Otherwise the listing is fully rechecked about every five
-days. The crawler drops a listing whose last full check is older than seven
-days. If the crawler stops, the page keeps showing its last snapshot and warns
-when that snapshot is more than 48 hours old.
-
-**To withdraw a listing**, do either of these and wait for the next daily pass:
-
-- Remove `agent-plugin.yaml` (or `plugins/<slug>/agent-plugin.yaml`) from the
-  default branch, delete the repository's stable releases or the tag, or make
-  the repository private or delete it. A nonpublic or missing repository, a
-  withdrawn path or release, or a release that no longer validates removes the
-  row.
-- Archiving the repository alone does not withdraw it while its releases stay
-  readable.
-
-Old releases and their tags can remain on GitHub after withdrawal, and anyone can
-still install a commit pin. Withdrawal removes only the search listing. Copies
-that visitors already downloaded or searched stay until they refresh, and an
-installed plugin is unaffected. A moved or renamed repository is relisted under
-its new name after verification. To publish the release itself, see
-[publishing](publishing.md).
+A searchable catalog of public GitHub plugins is planned for
+[context.supply](https://context.supply/). It is not live: the website's search
+section is hidden and nothing is listed yet. It will be for discovery only. It
+will not review security, and install, update, verification and realization will
+never read it, so `acr install owner/repo` works as it does today. Until then,
+put the install command in your README. Follow [issue #430](https://github.com/jbaruch/agentic-context-registry/issues/430)
+for the design and for how listing and withdrawal will work.
 
 ## Diagnose concrete failures
 
