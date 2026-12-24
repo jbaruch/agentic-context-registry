@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
-	"golang.org/x/mod/semver"
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
 const (
@@ -55,7 +55,6 @@ type Plugin struct {
 var (
 	commitPattern       = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	repositoryIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
-	versionPattern      = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 	artifactIDPattern   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 	hookEvents          = []string{"post-tool-use", "pre-tool-use", "session-end", "session-start", "stop", "user-prompt-submit"}
 	operatingSystems    = []string{"darwin", "linux", "windows"}
@@ -64,7 +63,9 @@ var (
 )
 
 // Decode reads and validates one catalog document. Any failure means the
-// snapshot is unavailable; it is never repaired.
+// snapshot is unavailable; it is never repaired. Only the exact bytes Encode
+// writes are accepted, so a case-variant or duplicate key, an extra array
+// element, a null or missing field, trailing data or invalid UTF-8 is corrupt.
 func Decode(reader io.Reader) (Catalog, error) {
 	contents, err := io.ReadAll(io.LimitReader(reader, MaxBytes+1))
 	if err != nil {
@@ -73,23 +74,16 @@ func Decode(reader io.Reader) (Catalog, error) {
 	if len(contents) > MaxBytes {
 		return Catalog{}, fmt.Errorf("catalog exceeds %d bytes", MaxBytes)
 	}
-	if !utf8.Valid(contents) {
-		return Catalog{}, errors.New("catalog is not UTF-8")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(contents))
-	decoder.DisallowUnknownFields()
 	var value Catalog
-	if err := decoder.Decode(&value); err != nil {
+	if err := json.Unmarshal(contents, &value); err != nil {
 		return Catalog{}, fmt.Errorf("decode catalog: %w", err)
 	}
-	if decoder.More() {
-		return Catalog{}, errors.New("catalog has trailing data")
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return Catalog{}, errors.New("catalog has trailing data")
-	}
-	if err := value.Validate(); err != nil {
+	canonical, err := Encode(value)
+	if err != nil {
 		return Catalog{}, err
+	}
+	if !bytes.Equal(canonical, contents) {
+		return Catalog{}, errors.New("catalog is not in canonical form")
 	}
 	return value, nil
 }
@@ -99,11 +93,10 @@ func Encode(value Catalog) ([]byte, error) {
 	if err := value.Validate(); err != nil {
 		return nil, err
 	}
-	contents, err := json.Marshal(value)
+	contents, err := marshal(value)
 	if err != nil {
 		return nil, fmt.Errorf("encode catalog: %w", err)
 	}
-	contents = append(contents, '\n')
 	if len(contents) > MaxBytes {
 		return nil, fmt.Errorf("catalog exceeds %d bytes", MaxBytes)
 	}
@@ -135,16 +128,13 @@ func (value Catalog) Validate() error {
 }
 
 func (plugin Plugin) validate(generated time.Time) error {
-	if !strings.HasPrefix(plugin.Source, "github:") {
-		return errors.New("source must be a canonical github: source")
-	}
 	if scheme, err := dependency.SourceScheme(plugin.Source); err != nil || scheme != dependency.SchemeGitHub {
 		return errors.New("source must be a canonical github: source")
 	}
 	if !repositoryIDPattern.MatchString(plugin.RepositoryID) {
 		return errors.New("repository_id must be a positive decimal string")
 	}
-	if !versionPattern.MatchString(plugin.Version) || !semver.IsValid("v"+plugin.Version) {
+	if !packageref.TesslVersion.MatchString(plugin.Version) {
 		return errors.New("version must be SemVer")
 	}
 	if !dependency.TagMatchesVersion(plugin.Tag, plugin.Version) {
@@ -190,7 +180,7 @@ func (plugin Plugin) validate(generated time.Time) error {
 // characters, suspected credentials or local paths.
 func SafeDescription(text string) string {
 	text = strings.Join(strings.Fields(text), " ")
-	if !utf8.ValidString(text) || unsafeDescription.MatchString(text) || strings.ContainsFunc(text, func(r rune) bool {
+	if unsafeDescription.MatchString(text) || strings.ContainsFunc(text, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError
 	}) {
 		return ""
@@ -201,12 +191,24 @@ func SafeDescription(text string) string {
 	return text
 }
 
+// parseUTC accepts only whole-second UTC RFC 3339 times ending in Z.
 func parseUTC(value string) (time.Time, error) {
 	parsed, err := time.Parse(time.RFC3339, value)
-	if err != nil || !strings.HasSuffix(value, "Z") {
-		return time.Time{}, errors.New("must be a UTC RFC 3339 time")
+	if err != nil || parsed.UTC().Format(time.RFC3339) != value {
+		return time.Time{}, errors.New("must be a whole-second UTC RFC 3339 time ending in Z")
 	}
 	return parsed, nil
+}
+
+// marshal serializes without HTML escaping and ends with a newline.
+func marshal(value any) ([]byte, error) {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return buffer.Bytes(), nil
 }
 
 func sortedUnique(values []string, valid func(string) bool) bool {
@@ -230,22 +232,22 @@ func compareHooks(left, right [2]string) int {
 // rows still try. It reports whether any row was omitted.
 func pack(generatedAt string, carried, added []Plugin) ([]Plugin, bool, error) {
 	// Size the envelope with the longer "false" so either flag fits.
-	envelope, err := json.Marshal(Catalog{SchemaVersion: SchemaVersion, GeneratedAt: generatedAt, Plugins: []Plugin{}})
+	envelope, err := marshal(Catalog{SchemaVersion: SchemaVersion, GeneratedAt: generatedAt, Plugins: []Plugin{}})
 	if err != nil {
 		return nil, false, err
 	}
-	used := len(envelope) + 1 // trailing newline
+	used := len(envelope) // includes the trailing newline
 	var kept []Plugin
 	omitted := false
 	for _, group := range [][]Plugin{carried, added} {
 		group = slices.Clone(group)
 		slices.SortFunc(group, func(left, right Plugin) int { return strings.Compare(left.Source, right.Source) })
 		for _, plugin := range group {
-			row, err := json.Marshal(plugin)
+			row, err := marshal(plugin)
 			if err != nil {
 				return nil, false, err
 			}
-			size := len(row)
+			size := len(row) - 1 // without the newline
 			if len(kept) > 0 {
 				size++ // separator
 			}
