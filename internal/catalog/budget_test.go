@@ -365,33 +365,42 @@ func TestBudgetQuotaSignal(t *testing.T) {
 	const advice = "; slow the jobs behind core.used.other or give the crawler its own token"
 	// Nothing is affordable, so the first call stops at the cap.
 	const capStop = "fetching stopped: core call cap; the next pass continues; raise Limits.CoreCalls only if core.utilization_percent leaves room"
+	runOut := func(after, reset time.Duration) string {
+		return "core quota projected to run out at " + formatUTC(fixtureNow.Add(after)) + ", before its reset at " + formatUTC(fixtureNow.Add(reset)) + advice
+	}
 	for name, test := range map[string]struct {
-		core   quota
-		calls  int // crawler calls, after which GitHub reports 10 more used by others
-		counts map[string]int
-		runOut string
-		alerts []string
+		core     quota
+		calls    int   // crawler calls
+		observed []int // remaining and used GitHub reports after them
+		counts   map[string]int
+		runOut   string // offset from fixtureNow, or none
+		alerts   []string
 	}{
 		// 600 outside calls in 20 minutes run the last 1,000 out at 33m20s.
-		"run-out before reset": {
-			quota{Remaining: 1000, Used: 600, Reset: fixtureNow.Add(40 * time.Minute).Unix()}, 0,
-			map[string]int{"core.used.crawler": 0, "core.used.other": 600, "core.utilization_percent": 37, "core.projected_at_reset": -200, "core.other_per_hour": 1800},
+		"others run it out before reset": {
+			quota{Remaining: 1000, Used: 600, Reset: fixtureNow.Add(40 * time.Minute).Unix()}, 0, nil,
+			map[string]int{"core.used.crawler": 0, "core.used.other": 600, "core.utilization_percent": 37, "core.projected_at_reset": -200, "core.per_hour": 1800},
 			formatUTC(fixtureNow.Add(33*time.Minute + 20*time.Second)),
-			[]string{capStop,
-				"core quota projected below the reserve before reset (run-out " + formatUTC(fixtureNow.Add(33*time.Minute+20*time.Second)) + ")" + advice},
+			[]string{capStop, runOut(33*time.Minute+20*time.Second, 40*time.Minute)},
 		},
-		// Nobody else is calling, so the low quota never runs out.
-		"idle quota below the reserve": {
-			quota{Remaining: 50, Reset: fixtureNow.Add(time.Hour).Unix()}, 0,
-			map[string]int{"core.used.other": 0, "core.utilization_percent": 0, "core.projected_at_reset": 50},
-			"none",
-			[]string{capStop,
-				"core quota projected below the reserve before reset (run-out none)" + advice},
+		// Nobody is calling, so the low quota lasts until its reset.
+		"idle low quota lasts": {
+			quota{Remaining: 50, Reset: fixtureNow.Add(time.Hour).Unix()}, 0, nil,
+			map[string]int{"core.used.other": 0, "core.utilization_percent": 0, "core.projected_at_reset": 50, "core.per_hour": 0},
+			"none", []string{capStop},
 		},
+		// 13 calls in the first minute of the window project 780 an hour.
 		"crawler and others attributed": {
-			quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, 3,
-			map[string]int{"core.used.crawler": 3, "core.used.other": 10, "core.utilization_percent": 0, "core.remaining": 4987},
+			quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, 3, []int{4987, 13},
+			map[string]int{"core.used.crawler": 3, "core.used.other": 10, "core.utilization_percent": 0, "core.remaining": 4987, "core.per_hour": 780, "core.projected_at_reset": 4207},
 			"none", nil,
+		},
+		// The crawler's own call counts: one a minute runs five out in five.
+		"crawler alone runs it out": {
+			quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, 1, []int{5, 1},
+			map[string]int{"core.used.crawler": 1, "core.used.other": 0, "core.utilization_percent": 16, "core.per_hour": 60, "core.projected_at_reset": -55},
+			formatUTC(fixtureNow.Add(5 * time.Minute)),
+			[]string{runOut(5*time.Minute, time.Hour)},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -406,8 +415,8 @@ func TestBudgetQuotaSignal(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if test.calls > 0 {
-				b.observe(coreHeader(test.core.Remaining-test.calls-10, test.calls+10))
+			if test.observed != nil {
+				b.observe(coreHeader(test.observed[0], test.observed[1]))
 			}
 
 			counts := map[string]int{}
