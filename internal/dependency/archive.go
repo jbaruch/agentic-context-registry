@@ -36,6 +36,12 @@ type verifiedPackage struct {
 }
 
 func verifyPackageArchive(ctx context.Context, contents []byte, repository Repository, plugin string, locked LockedDependency, warnings io.Writer) (verifiedPackage, error) {
+	verified, _, err := verifyPackageManifest(ctx, contents, repository, plugin, locked, warnings)
+	return verified, err
+}
+
+// verifyPackageManifest also returns the manifest that verified the archive.
+func verifyPackageManifest(ctx context.Context, contents []byte, repository Repository, plugin string, locked LockedDependency, warnings io.Writer) (verifiedPackage, manifest.Manifest, error) {
 	// Keep the canonical bare source unquoted in verification diagnostics.
 	source := repository.String()
 	if plugin != "" {
@@ -43,12 +49,12 @@ func verifyPackageArchive(ctx context.Context, contents []byte, repository Repos
 	}
 	pkg, hash, cleanup, err := materializePackageArchive(ctx, contents, repository, plugin, source, "verification", locked, warnings)
 	if err != nil {
-		return verifiedPackage{}, err
+		return verifiedPackage{}, manifest.Manifest{}, err
 	}
 	if err := cleanup(); err != nil {
-		return verifiedPackage{}, err
+		return verifiedPackage{}, manifest.Manifest{}, err
 	}
-	return verifiedPackage{Version: pkg.Manifest.Version, ContentHash: hash, ManifestFilename: pkg.manifestFilename}, nil
+	return verifiedPackage{Version: pkg.Manifest.Version, ContentHash: hash, ManifestFilename: pkg.manifestFilename}, pkg.Manifest, nil
 }
 
 func materializePackageArchive(ctx context.Context, contents []byte, repository Repository, plugin, diagnosticSource, purpose string, locked LockedDependency, warnings io.Writer) (_ MaterializedPackage, _ string, _ func() error, err error) {
