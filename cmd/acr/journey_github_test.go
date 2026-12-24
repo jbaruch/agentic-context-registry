@@ -280,7 +280,7 @@ func segments(path string) []string {
 }
 
 func (fixture *journeyGitHub) serveAPI(writer http.ResponseWriter, request *http.Request) bool {
-	parts := segments(request.URL.Path)
+	parts := segments(request.URL.EscapedPath())
 	if len(parts) < 4 || parts[0] != "repos" {
 		return false
 	}
@@ -321,7 +321,7 @@ func (fixture *journeyGitHub) serveAPI(writer http.ResponseWriter, request *http
 	case request.Method == http.MethodGet && len(rest) == 2 && rest[0] == "commits":
 		commit, ok := resolveJourneyReference(repository, rest[1])
 		if !ok {
-			return writeJourneyJSON(writer, http.StatusNotFound, map[string]string{"message": "No commit found"})
+			return writeJourneyJSON(writer, http.StatusUnprocessableEntity, map[string]string{"message": "No commit found for SHA: " + rest[1]})
 		}
 		return writeJourneyJSON(writer, http.StatusOK, map[string]string{"sha": commit})
 	case request.Method == http.MethodGet && len(rest) == 4 && rest[0] == "git" && rest[1] == "ref" && rest[2] == "tags":
@@ -525,6 +525,9 @@ func (repository *journeyRepository) tag(name string) (string, bool) {
 // resolveJourneyReference peels a tag, accepts a full commit, and resolves an
 // abbreviated commit the way GitHub does.
 func resolveJourneyReference(repository *journeyRepository, reference string) (string, bool) {
+	if tag, qualified := strings.CutPrefix(reference, "refs/tags/"); qualified {
+		return repository.tag(tag)
+	}
 	if commit, ok := repository.tag(reference); ok {
 		return commit, true
 	}

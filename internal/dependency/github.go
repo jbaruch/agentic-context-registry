@@ -686,6 +686,10 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 		advice = "verify the source or run 'gh auth login' for private repositories"
 	default:
 		switch {
+		case response.StatusCode == http.StatusUnprocessableEntity && strings.HasPrefix(payload.Message, "No commit found"):
+			// The commits endpoint answers 422 for a tag or commit that does not exist.
+			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
+			advice = "verify the tag or commit exists in the repository"
 		case response.StatusCode >= http.StatusInternalServerError:
 			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
 			advice = "retry the request"

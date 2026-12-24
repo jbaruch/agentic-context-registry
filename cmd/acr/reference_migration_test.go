@@ -113,7 +113,7 @@ func seedReferenceRelease(remote *dependencytest.Remote, pkg referencePackage, a
 	release := dependency.Release{ID: pkg.release, Tag: "v1.0.0"}
 	remote.Latest[pkg.source()] = release
 	remote.Releases[pkg.source()+"@v1.0.0"] = release
-	remote.Commits[pkg.source()+"@v1.0.0"] = pkg.commit
+	remote.Commits[pkg.source()+"@refs/tags/v1.0.0"] = pkg.commit
 	remote.Archives[pkg.source()+"@"+pkg.commit] = archive
 }
 

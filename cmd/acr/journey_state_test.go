@@ -24,7 +24,7 @@ func TestCLIGitHubOfflineRetry(t *testing.T) {
 	pkg := newJourneySmallPackage(t, "example/design", "1.0.0")
 	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
 	repoPath := "/repos/" + pkg.fullName
-	commitPath := repoPath + "/commits/" + pkg.tag
+	commitPath := repoPath + "/commits/refs/tags/" + pkg.tag
 	archivePath := repoPath + "/tarball/" + pkg.commit
 
 	// Route the default acr executable through the composed CLI for recovery.

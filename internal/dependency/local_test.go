@@ -499,7 +499,7 @@ func TestLocalReplacementRevokesAuthorizationWithoutLockRow(t *testing.T) {
 	}
 	commit := strings.Repeat("a", 40)
 	remote.latest = Release{ID: 1, Tag: "v1.0.0"}
-	remote.commits = map[string]string{"v1.0.0": commit}
+	remote.commits = map[string]string{"refs/tags/v1.0.0": commit}
 	remote.archives = map[string][]byte{commit: packageArchive(t, "1.0.0", "original\n")}
 	if _, err := service.Install(ctx, project, declaration.Source, "latest", DowngradeUnset, false); err != nil {
 		t.Fatal(err)

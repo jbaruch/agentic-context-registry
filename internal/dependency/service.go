@@ -638,7 +638,19 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 		if current && declaration.Hold == nil {
 			continue
 		}
-		decision, err := service.holds.Resolve(ctx, declaration, existing, release)
+		var decision HoldDecision
+		_, projectPolicy := service.holds.(projectHolds)
+		if hold := declaration.Hold; hold != nil && projectPolicy && (existing == nil || !lockMatchesReference(*existing, hold.Pin)) {
+			// The project policy's held lock is missing: report from release
+			// metadata instead of downloading and verifying the held archive only
+			// to discard it. Other policies decide for themselves.
+			decision.Skip = true
+			if beyondBarrier(release, existing, hold) {
+				decision.Notice, decision.NoticeText = resumeSuggestion(declaration.Source, hold, release.Tag)
+			}
+		} else {
+			decision, err = service.holds.Resolve(ctx, declaration, existing, release)
+		}
 		if err != nil {
 			return OutdatedReport{}, &ResolutionError{Source: declaration.Source, Err: fmt.Errorf("resolve hold for %s: %w", declaration.Source, err)}
 		}

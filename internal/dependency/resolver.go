@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -207,8 +208,11 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 	if release.ID <= 0 || release.Tag == "" || release.Draft || release.Prerelease {
 		return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("release candidate for %s is not stable", declaration.Source), "publish a stable GitHub Release and retry")
 	}
-	commit, err := resolver.github.ResolveCommit(ctx, repository, release.Tag)
+	commit, err := resolver.github.ResolveCommit(ctx, repository, "refs/tags/"+release.Tag)
 	if err != nil {
+		if declaration.Requested == "latest" {
+			err = untaggedLatest(err, declaration.Source, release.Tag)
+		}
 		return LockedDependency{}, &ResolutionError{Source: declaration.Source, LatestLookup: declaration.Requested == "latest", Err: err}
 	}
 	locked := LockedDependency{
@@ -495,9 +499,32 @@ func (resolver *Resolver) latestIdentity(ctx context.Context, source string) (re
 	if err != nil {
 		return resolutionCandidate{}, "", err
 	}
-	commit, err := resolver.github.ResolveCommit(ctx, repository, candidate.github.Tag)
+	commit, err := resolver.github.ResolveCommit(ctx, repository, "refs/tags/"+candidate.github.Tag)
+	if err != nil {
+		err = untaggedLatest(err, source, candidate.github.Tag)
+	}
 	return candidate, commit, err
 }
+
+// untaggedLatest replaces GitHub's 422 for a latest release whose tag does not
+// exist (422 "No commit found"; any other 422 keeps its diagnostic). The user named no tag, so only the publisher can fix it.
+func untaggedLatest(err error, source, tag string) error {
+	var api *GitHubAPIError
+	if !errors.As(err, &api) || api.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(api.Message, "No commit found") {
+		return err
+	}
+	return diagnostic.WithAdvice(&untaggedLatestError{display: fmt.Sprintf("latest release %s of %s has no matching tag", cli.DiagnosticToken(tag), cli.DiagnosticToken(source)), original: err}, "ask the publisher to re-tag the release or publish a new one")
+}
+
+// untaggedLatestError displays the publisher diagnostic while keeping the
+// original GitHub error in its unwrap chain.
+type untaggedLatestError struct {
+	display  string
+	original error
+}
+
+func (err *untaggedLatestError) Error() string { return err.display }
+func (err *untaggedLatestError) Unwrap() error { return err.original }
 
 func skillsSHDigestMismatch(lock LockedDependency) error {
 	return diagnostic.WithAdvice(fmt.Errorf("content hash mismatch for %s at immutable commit %s", lock.Source, lock.Commit), "inspect the selected skill before retrying")
