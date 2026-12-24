@@ -240,10 +240,11 @@ func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cl
 // declaredMapping maps a package to the GitHub source the project declares
 // under its identity, keeping the declared request. Under freshness: install
 // the installed Tessl version is discarded, so a declared pin never conflicts.
+// A local row is skipped: the mapping cannot carry its path.
 func declaredMapping(pkg PackageReport, declared []dependency.Declaration) (Mapping, bool) {
 	source := "github:" + pkg.TesslIdentity
 	for _, declaration := range declared {
-		if declaration.Source == source {
+		if declaration.Source == source && declaration.Requested != dependency.RequestedLocal {
 			return Mapping{From: pkg.TesslIdentity, Source: source, Requested: declaration.Requested, Origin: MappingOriginDeclared, Explicit: true}, true
 		}
 	}

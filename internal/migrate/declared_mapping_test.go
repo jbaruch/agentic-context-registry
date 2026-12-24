@@ -28,6 +28,14 @@ func TestDeclaredSourceMapping(t *testing.T) {
 		t.Fatalf("other repository: want tessl fallback, got %#v, %v", got, err)
 	}
 
+	// A local row has no source to adopt: its path would be lost, so the
+	// package falls through to the --map remedy path (tessl fallback here).
+	local := []dependency.Declaration{{Source: "github:example/alpha", Requested: dependency.RequestedLocal, Path: "./alpha"}}
+	got, err = ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, nil, false, nil, local, true)
+	if err != nil || got[0].Origin == MappingOriginDeclared || got[0].Source != "tessl:example/alpha" {
+		t.Fatalf("local declared row must not map: %#v, %v", got, err)
+	}
+
 	// --map wins over a declaration that would otherwise map the package.
 	declared := declare("github:example/alpha", "v9.9.9")
 	cli, err := ParseInlineMappings([]string{"example/alpha=github:cli/alpha"})
