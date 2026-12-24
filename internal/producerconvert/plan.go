@@ -1230,11 +1230,13 @@ func prefixArtifacts(m *manifest.Manifest, prefix string) {
 	if prefix == "." || m.Exclude == nil {
 		return
 	}
+	// Quote the path prefix so only the carried pattern supplies glob syntax.
+	patternPrefix := strings.NewReplacer(`\`, `\\`, `[`, `\[`, `*`, `\*`, `?`, `\?`).Replace(prefix) + "/"
 	exclude := make([]string, len(m.Exclude))
 	for i, pattern := range m.Exclude {
 		exclude[i] = pattern
 		if body, directory := strings.CutSuffix(pattern, "/"); strings.Contains(body, "/") {
-			exclude[i] = prefix + "/" + strings.TrimPrefix(body, "/")
+			exclude[i] = patternPrefix + strings.TrimPrefix(body, "/")
 			if directory {
 				exclude[i] += "/"
 			}
