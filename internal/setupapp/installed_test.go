@@ -633,6 +633,9 @@ func TestRealizingCommandsReportUnselectedAgentsOnce(t *testing.T) {
 			if command == "resume" || command == "uninstall" {
 				args = []string{command, "owner/repo", "--project", root}
 			}
+			if command == "freshness" {
+				args = []string{command, "run", "--project", root}
+			}
 
 			_, stderr, _ := runSetupCLI(t, application, args...)
 
@@ -646,8 +649,9 @@ func TestRealizingCommandsReportUnselectedAgentsOnce(t *testing.T) {
 			if reports && !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
 				t.Fatalf("%s stderr = %q, want the exact command", command, stderr)
 			}
-			if _, asked := prompter.question("unselected-agents"); asked && (command == "check" || !reports) {
-				t.Fatalf("%s asked to add agents, but it does not realize", command)
+			_, asked := prompter.question("unselected-agents")
+			if want := reports && command != "check"; asked != want {
+				t.Fatalf("%s asked = %v, want %v", command, asked, want)
 			}
 		})
 	}
@@ -683,23 +687,13 @@ func TestJSONNoticeIsNotEchoedToStderr(t *testing.T) {
 
 	stdout, stderr, _ := runSetupCLI(t, application, "realize", "--project", root, "--json")
 
-	if !strings.Contains(stdout, `"command":"acr init --agent claude-code --agent codex"`) || stderr != "" {
-		t.Fatalf("stdout = %q, stderr = %q, want the notice only in JSON", stdout, stderr)
-	}
-}
-
-func TestUnselectedAgentNoticeCarriesStructuredFieldsInJSON(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
-
-	stdout, _, _ := runSetupCLI(t, application, "realize", "--project", root, "--json")
-
 	for _, want := range []string{`"agents":["claude-code"]`, `"command":"acr init --agent claude-code --agent codex"`} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("stdout = %q, want %s", stdout, want)
 		}
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want the notice only in JSON", stderr)
 	}
 }
 
@@ -779,10 +773,34 @@ func TestOfferIsNeverAskedForConflictsDryRunsOrFreshness(t *testing.T) {
 			}
 		})
 	}
-	root := configuredProject(t, "schemaVersion: 2\nagents:\n  - claude-code\nfreshness: outdated\n")
+	root := configuredProject(t, "schemaVersion: 7\nagents:\n  - claude-code\n  - grok\nfreshness: outdated\n")
 	prompter := &recordingPrompter{interactive: true}
-	runSetupCLI(t, installedApplication(succeeding(), prompter, nil, "claude", "grok"), "realize", "--project", root)
+	_, stderr, _ := runSetupCLI(t, installedApplication(succeeding(), prompter, nil, "claude", "grok", "copilot"), "realize", "--project", root)
 	if len(prompter.asked) != 0 {
-		t.Fatalf("asked %#v for a conflicting agent, want the notice only", prompter.asked)
+		t.Fatalf("asked %#v for a stored selection that already conflicts, want the notice only", prompter.asked)
+	}
+	if !strings.Contains(stderr, "Cannot add copilot") || strings.Contains(stderr, "acr init --agent") {
+		t.Fatalf("stderr = %q, want the conflict and no command", stderr)
+	}
+}
+
+// An interactive terminal never asks inside a machine-readable or
+// non-interactive run.
+func TestOfferIsNeverAskedUnderJSONOrNonInteractive(t *testing.T) {
+	t.Parallel()
+
+	for _, flag := range []string{"--json", "--non-interactive"} {
+		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+			root := storedProject(t)
+			prompter := &recordingPrompter{interactive: true}
+			application := installedApplication(succeeding(), prompter, nil, "claude")
+
+			runSetupCLI(t, application, "realize", "--project", root, flag)
+
+			if len(prompter.asked) != 0 {
+				t.Fatalf("asked %#v under %s, want no question", prompter.asked, flag)
+			}
+		})
 	}
 }
