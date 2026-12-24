@@ -200,6 +200,10 @@ func parseUTC(value string) (time.Time, error) {
 	return parsed, nil
 }
 
+func formatUTC(value time.Time) string {
+	return value.UTC().Truncate(time.Second).Format(time.RFC3339)
+}
+
 // marshal serializes without HTML escaping and ends with a newline.
 func marshal(value any) ([]byte, error) {
 	var buffer bytes.Buffer
