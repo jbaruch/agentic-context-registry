@@ -3,43 +3,44 @@ package migrate
 import (
 	"errors"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
 func TestDeclaredSourceMapping(t *testing.T) {
 	t.Parallel()
 	pkg := PackageReport{TesslIdentity: "example/alpha", Version: "1.2.3"}
-	declared := map[string]string{"github:example/alpha": "latest"}
-
-	got, err := ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, nil, false, nil, declared, true)
-	if err != nil || len(got) != 1 || got[0].Source != "github:example/alpha" || got[0].Requested != "latest" || got[0].Origin != MappingOriginDeclared {
-		t.Fatalf("declared source not used: %#v, %v", got, err)
+	declare := func(source, requested string) []dependency.Declaration {
+		return []dependency.Declaration{{Source: source, Requested: requested}}
 	}
 
-	for name, declared := range map[string]map[string]string{
-		"other pin":  {"github:example/alpha": "v9.9.9"},
-		"other repo": {"github:other/alpha": "latest"},
-	} {
-		got, err = ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, nil, false, nil, declared, true)
-		if err != nil || got[0].Source != "tessl:example/alpha" {
-			t.Fatalf("%s: want tessl fallback, got %#v, %v", name, got, err)
+	// A declared pin is kept whatever Tessl installed: install freshness
+	// discards the installed version.
+	for _, requested := range []string{"latest", "v1.2.3", "v9.9.9"} {
+		got, err := ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, nil, false, nil, declare("github:example/alpha", requested), true)
+		if err != nil || len(got) != 1 || got[0].Source != "github:example/alpha" || got[0].Requested != requested || got[0].Origin != MappingOriginDeclared {
+			t.Fatalf("declared %s not kept: %#v, %v", requested, got, err)
 		}
 	}
-	matching := map[string]string{"github:example/alpha": "v1.2.3"}
-	if got, _ = ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, nil, false, nil, matching, true); got[0].Requested != "v1.2.3" {
-		t.Fatalf("matching pin = %#v", got)
+
+	got, err := ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, nil, false, nil, declare("github:other/alpha", "latest"), true)
+	if err != nil || got[0].Source != "tessl:example/alpha" {
+		t.Fatalf("other repository: want tessl fallback, got %#v, %v", got, err)
 	}
 
+	// --map wins over a declaration that would otherwise map the package.
+	declared := declare("github:example/alpha", "v9.9.9")
 	cli, err := ParseInlineMappings([]string{"example/alpha=github:cli/alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, _ = ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, cli, false, nil, declared, true)
-	if got[0].Source != "github:cli/alpha" {
+	if got[0].Source != "github:cli/alpha" || got[0].Origin != MappingOriginCLI {
 		t.Fatalf("explicit map must win: %#v", got)
 	}
 
 	var unmapped *UnmappedPackageError
-	if _, err = ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, nil, false, nil, map[string]string{"github:example/alpha": "latest"}, false); !errors.As(err, &unmapped) {
+	if _, err = ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, nil, false, nil, declared, false); !errors.As(err, &unmapped) {
 		t.Fatalf("without install policy the package stays unmapped, got %v", err)
 	}
 }

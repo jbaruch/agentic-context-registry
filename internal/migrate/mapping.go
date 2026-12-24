@@ -177,10 +177,9 @@ func ResolveMappingsWithVendor(packages []PackageReport, fileMappings, cliMappin
 // ResolveMappingsWithVendorSources also preserves already-vendored package
 // identities when a later migration invocation omits --vendor-unmapped.
 //
-// declared maps each GitHub source the project already declares to its
-// request. With installLatest, a package no mapping tier names resolves to the
+// declared holds the project's current declarations. With installLatest, a package no mapping tier names resolves to the
 // declared source of the same identity instead of a colliding tessl: source.
-func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cliMappings []Mapping, vendorUnmapped bool, existing map[string]bool, declared map[string]string, installLatest bool) ([]Mapping, error) {
+func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cliMappings []Mapping, vendorUnmapped bool, existing map[string]bool, declared []dependency.Declaration, installLatest bool) ([]Mapping, error) {
 	fileTier, err := canonicalTier(fileMappings, MappingOriginFile)
 	if err != nil {
 		return nil, err
@@ -239,18 +238,16 @@ func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cl
 }
 
 // declaredMapping maps a package to the GitHub source the project declares
-// under its identity. It declines when that declaration pins a version other
-// than the one Tessl installed, so the operator chooses which pin wins.
-func declaredMapping(pkg PackageReport, declared map[string]string) (Mapping, bool) {
+// under its identity, keeping the declared request. Under freshness: install
+// the installed Tessl version is discarded, so a declared pin never conflicts.
+func declaredMapping(pkg PackageReport, declared []dependency.Declaration) (Mapping, bool) {
 	source := "github:" + pkg.TesslIdentity
-	requested, ok := declared[source]
-	if !ok {
-		return Mapping{}, false
+	for _, declaration := range declared {
+		if declaration.Source == source {
+			return Mapping{From: pkg.TesslIdentity, Source: source, Requested: declaration.Requested, Origin: MappingOriginDeclared, Explicit: true}, true
+		}
 	}
-	if requested != "latest" && strings.TrimPrefix(requested, "v") != pkg.Version {
-		return Mapping{}, false
-	}
-	return Mapping{From: pkg.TesslIdentity, Source: source, Requested: requested, Origin: MappingOriginDeclared, Explicit: true}, true
+	return Mapping{}, false
 }
 
 func effectiveRequested(mapping Mapping, tesslVersion string) string {
