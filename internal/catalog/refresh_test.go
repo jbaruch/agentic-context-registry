@@ -356,3 +356,40 @@ func TestRefreshStopsOnCredentialRejectionDuringDiscovery(t *testing.T) {
 		})
 	}
 }
+
+func TestRefreshMarksIncompleteConsumerReadsPartial(t *testing.T) {
+	for name, limit := range map[string]func(*Options, *fakeRepository){
+		"transient read":      func(_ *Options, app *fakeRepository) { app.status["contents/agents.yaml"] = http.StatusBadGateway },
+		"oversized file":      func(options *Options, _ *fakeRepository) { options.Limits.ConsumerFileBytes = 16 },
+		"per-file source cap": func(options *Options, _ *fakeRepository) { options.Limits.LeadsPerFile = 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			github := newFakeGitHub(t, clock)
+			app := github.repository("user/app", 20)
+			app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/one\n  - source: github:dep/two\n"
+			github.publish(github.repository("dep/one", 30), "1.0.0", []string{""})
+			github.publish(github.repository("dep/two", 40), "1.0.0", []string{""})
+			github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+			options := testOptions(github, clock)
+			limit(&options, app)
+
+			value, _ := refresh(t, emptyCatalog(), options)
+
+			if !value.Partial {
+				t.Fatalf("incomplete consumer read published partial=false: %v", sources(value))
+			}
+		})
+	}
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t, clock)
+	app := github.repository("user/app", 20)
+	app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/one\n"
+	github.publish(github.repository("dep/one", 30), "1.0.0", []string{""})
+	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+	options := testOptions(github, clock)
+	options.Limits.LeadsPerFile = 1
+	if value, _ := refresh(t, emptyCatalog(), options); value.Partial || !slices.Equal(sources(value), []string{"github:dep/one"}) {
+		t.Fatalf("a file exactly at the cap was marked partial: %#v", value)
+	}
+}

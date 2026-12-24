@@ -332,7 +332,13 @@ func (c *crawler) consumerSources(ctx context.Context, hit searchHit) []string {
 	if c.rejected(err) {
 		return nil
 	}
-	if err != nil || !present {
+	if err != nil {
+		// Inconclusive or over the size bound: its declarations were skipped.
+		c.partial = true
+		c.count("consumer.unreadable")
+		return nil
+	}
+	if !present {
 		c.count("consumer.unreadable")
 		return nil
 	}
@@ -348,12 +354,14 @@ func (c *crawler) consumerSources(ctx context.Context, hit searchHit) []string {
 	}
 	var sources []string
 	for _, declaration := range project.Dependencies {
+		if scheme, err := dependency.SourceScheme(declaration.Source); err != nil || scheme != dependency.SchemeGitHub || slices.Contains(sources, declaration.Source) {
+			continue
+		}
 		if len(sources) >= c.limits.LeadsPerFile {
+			c.partial = true
 			break
 		}
-		if scheme, err := dependency.SourceScheme(declaration.Source); err == nil && scheme == dependency.SchemeGitHub && !slices.Contains(sources, declaration.Source) {
-			sources = append(sources, declaration.Source)
-		}
+		sources = append(sources, declaration.Source)
 	}
 	c.count("consumer.files")
 	return sources
