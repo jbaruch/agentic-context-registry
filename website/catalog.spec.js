@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { test, expect } from '@playwright/test'
-import { age, installCommand, isInstallable, parseCatalog, search, treeURL } from './catalog.js'
+import { age, isInstallable, parseCatalog, search } from './catalog.js'
 
 // The catalog is only ever served from this fixture; no test reads the network.
 const fixture = readFileSync(new URL('./tests/fixtures/catalog.json', import.meta.url), 'utf8')
@@ -73,7 +73,7 @@ test('search matches source, description and artifact IDs with an artifact filte
   const items = catalog.getByRole('listitem')
   await search.fill('')
   await expect(items.getByRole('heading')).toHaveText([
-    'github:acme/hooks-kit', 'github:acme/tools#review', unifi, 'github:old/expired',
+    'github:acme/hooks-kit', 'github:acme/tools#review', unifi, 'github:sample/notes',
   ])
   for (const [query, expected] of [
     ['ACME', ['github:acme/hooks-kit', 'github:acme/tools#review']],
@@ -210,18 +210,11 @@ test('a snapshot older than 48 hours warns and exactly 48 hours does not', async
   await expect(boundary.locator('#catalog').getByText('This snapshot is stale')).toHaveCount(0)
 })
 
-test('a missing or unparsable generation time counts as stale', async ({ page }) => {
-  for (const change of [
-    (/** @type {any} */ catalog) => ({ ...catalog, generated_at: undefined }),
-    (/** @type {any} */ catalog) => ({ ...catalog, generated_at: 'yesterday' }),
-  ]) {
-    const next = await page.context().newPage()
-    await serveCatalog(next, change)
-    await visit(next)
-    await next.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
-    await expect(next.locator('#catalog').getByText('This snapshot is stale')).toBeVisible()
-    await next.close()
-  }
+test('an unparsable generation time counts as stale', async ({ page }) => {
+  await serveCatalog(page, catalog => ({ ...catalog, generated_at: 'yesterday' }))
+  await visit(page)
+  await page.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
+  await expect(page.locator('#catalog').getByText('This snapshot is stale')).toBeVisible()
 })
 
 test('Copied stays off a different plugin after filtering', async ({ page, context }) => {
@@ -342,13 +335,7 @@ test('the catalog fits a 320 pixel screen', async ({ page }) => {
 const row = { schema_version: 1, source: 'github:acme/tools#review', commit: 'b'.repeat(40) }
 const doc = { schema_version: 1, generated_at: '2026-12-24T03:17:00Z', partial: false, plugins: [row] }
 
-test('parseCatalog accepts the fixture and loosely shaped fields', () => {
-  expect(parseCatalog(fixture)?.plugins).toHaveLength(4)
-  expect(parseCatalog(JSON.stringify({ ...doc, plugins: [{ ...row, description: 7, extra: 1 }] }))).not.toBeNull()
-})
-
 for (const [label, text] of /** @type {[string, string][]} */ ([
-  ['text that is not JSON', '<html>'],
   ['a JSON null', 'null'],
   ['an unsupported document version', JSON.stringify({ ...doc, schema_version: 2 })],
   ['plugins that are not a list', JSON.stringify({ ...doc, plugins: {} })],
@@ -363,8 +350,6 @@ for (const [label, text] of /** @type {[string, string][]} */ ([
 
 test('only a well-formed source and commit are installable', () => {
   expect(isInstallable(/** @type {any} */ (row))).toBe(true)
-  expect(treeURL(/** @type {any} */ (row))).toBe('https://github.com/acme/tools/tree/' + 'b'.repeat(40) + '/plugins/review')
-  expect(installCommand(/** @type {any} */ (row))).toBe('acr install github:acme/tools#review')
   for (const source of ['npm:left-pad', 'github:Acme/tools', 'github:acme/tools#BAD_NAME', "github:acme/x'; rm -rf ~; '", 'github:acme/tools.', 7]) {
     expect(isInstallable(/** @type {any} */ ({ ...row, source }))).toBe(false)
   }

@@ -4,7 +4,7 @@
 // versions are 1, and a source or commit it puts in a link or command is
 // well formed. React renders every other field as text.
 
-export const staleAfterMs = 48 * 3_600_000
+const staleAfterMs = 48 * 3_600_000
 export const types = ['skills', 'rules', 'scripts', 'hooks']
 
 /**
@@ -53,20 +53,11 @@ export function isInstallable(plugin) {
     typeof plugin.commit === 'string' && commit.test(plugin.commit)
 }
 
-/**
- * Splits a source into owner, repository and selector.
- * @param {string} source validated canonical source
- */
-export function parts(source) {
-  const [path, slug] = source.slice('github:'.length).split('#')
-  const [org, repo] = path.split('/')
-  return { owner: org, repo, slug }
-}
-
 /** @param {Plugin} plugin */
 export function treeURL(plugin) {
-  const { owner: org, repo, slug } = parts(plugin.source)
-  return `https://github.com/${org}/${repo}/tree/${plugin.commit}` + (slug ? `/plugins/${slug}` : '')
+  const [path, slug] = plugin.source.slice('github:'.length).split('#')
+  const [owner, repo] = path.split('/')
+  return `https://github.com/${owner}/${repo}/tree/${plugin.commit}` + (slug ? `/plugins/${slug}` : '')
 }
 
 /** @param {Plugin} plugin */

@@ -47,10 +47,8 @@ function Row({ plugin, now }) {
 }
 
 export function Catalog() {
-  /** @type {React.RefObject<Promise<void> | null>} */
-  const started = useRef(null)
-  const [catalog, setCatalog] = useState(/** @type {Catalog | 'unavailable' | null} */ (null))
-  const [loading, setLoading] = useState(false)
+  const started = useRef(false)
+  const [catalog, setCatalog] = useState(/** @type {Catalog | 'loading' | 'unavailable' | null} */ (null))
   const [query, setQuery] = useState('')
   const [type, setType] = useState('')
   const now = Date.now()
@@ -58,8 +56,9 @@ export function Catalog() {
   // Download the snapshot once, the first time the visitor uses the form.
   function load() {
     if (started.current) return
-    setLoading(true)
-    started.current = (async () => {
+    started.current = true
+    setCatalog('loading')
+    void (async () => {
       let result = /** @type {Catalog | 'unavailable'} */ ('unavailable')
       try {
         const response = await fetch('catalog.json', { redirect: 'error' })
@@ -77,6 +76,8 @@ export function Catalog() {
   let body = null
   if (catalog === 'unavailable') {
     body = <p className="state" role="alert"><b>The catalog is unavailable.</b> Installing by reference does not depend on it: run <code>acr install owner/repo</code> with the repository from its README.</p>
+  } else if (catalog === 'loading') {
+    body = <p className="state" role="status">Loading the catalog…</p>
   } else if (catalog) {
     const rows = catalog.plugins
     const matches = search(rows, query, type)
@@ -87,10 +88,8 @@ export function Catalog() {
       {isStale(catalog, now) && <p className="state warn"><b>This snapshot is stale.</b> It was generated {age(catalog.generated_at, now)}. Listings may be out of date or withdrawn.</p>}
       {catalog.partial && <p className="state warn"><b>This snapshot is partial.</b> Some plugins may be missing or out of date.</p>}
       <p className="state" role="status">{status}</p>
-      {matches.length > 0 && <ul className="plugins">{matches.map(plugin => <Row key={rows.indexOf(plugin)} plugin={plugin} now={now} />)}</ul>}
+      {matches.length > 0 && <ul className="plugins">{matches.map(plugin => <Row key={String(plugin.source)} plugin={plugin} now={now} />)}</ul>}
     </>
-  } else if (loading) {
-    body = <p className="state" role="status">Loading the catalog…</p>
   }
 
   return <>
