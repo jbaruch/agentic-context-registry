@@ -188,16 +188,24 @@ func (c *crawler) checkKnown(ctx context.Context) {
 		}
 		return 0
 	})
-	// A repository with more than KnownSources sources is never rechecked:
-	// its rows expire and return as new leads. Raising that is a budget call.
+	// A repository larger than the remaining slots is checked oldest first as
+	// far as they reach; the rest wait for a later pass, before they expire.
 	slots := c.limits.KnownSources
 	for _, key := range repositories {
 		sources := byRepository[key]
 		slices.Sort(sources)
-		if len(sources) > slots || c.budget.Halted() != "" || c.fatal != nil {
+		if slots <= 0 || c.budget.Halted() != "" || c.fatal != nil {
 			c.partial = true
 			c.counts["skipped"] += len(sources)
 			continue
+		}
+		if len(sources) > slots {
+			slices.SortStableFunc(sources, func(left, right string) int {
+				return c.checkedAt(c.prior[left]).Compare(c.checkedAt(c.prior[right]))
+			})
+			c.partial = true
+			c.counts["skipped"] += len(sources) - slots
+			sources = sources[:slots]
 		}
 		slots -= len(sources)
 		repository, _ := dependency.ParseSource(key)
@@ -423,7 +431,7 @@ func manifestPath(source string) string {
 	return manifest.Filename
 }
 
-// checkRepository applies light checks to every source of one repository and
+// checkRepository applies light checks to every given source of one repository and
 // fully verifies the new, changed and due ones.
 func (c *crawler) checkRepository(ctx context.Context, repository dependency.Repository, sources []string) {
 	verdict, id := c.identity(ctx, repository)

@@ -399,3 +399,46 @@ func TestRefreshMarksIncompleteConsumerReadsPartial(t *testing.T) {
 		t.Fatalf("a file exactly at the cap was marked partial: %#v", value)
 	}
 }
+
+func TestRefreshRechecksRepositoryLargerThanKnownSources(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t, clock)
+	big := github.repository("owner/big", 10)
+	github.publish(big, "1.0.0", []string{"a", "b", "c", "d", "e"})
+	var hits []searchHit
+	for _, root := range []string{"a", "b", "c", "d", "e"} {
+		hits = append(hits, hit("owner/big", 10, "plugins/"+root+"/agent-plugin.yaml", false))
+	}
+	github.addSearch(producerQuery, len(hits), hits...)
+	options := testOptions(github, clock)
+	options.Limits.KnownSources = 2
+	prior, _ := refresh(t, emptyCatalog(), options)
+	delete(github.search, producerQuery)
+	if len(prior.Plugins) != 5 {
+		t.Fatalf("seed listed %v", sources(prior))
+	}
+
+	for day := 1; day <= 10; day++ {
+		github.resetRequests()
+		clock.now = fixtureNow.Add(time.Duration(day) * 24 * time.Hour)
+		next, report := refresh(t, prior, options)
+		if len(next.Plugins) != 5 || report.Counts["expired"] != 0 || github.count("api.github.com/repos/owner/big/") == 0 {
+			t.Fatalf("day %d: rows=%v counts=%v", day, sources(next), report.Counts)
+		}
+		prior = next
+	}
+	for _, row := range prior.Plugins {
+		if clock.now.Sub(parseTime(t, row.CheckedAt)) >= expireAfter {
+			t.Fatalf("row %s was not rechecked: checked_at %s", row.Source, row.CheckedAt)
+		}
+	}
+}
+
+func parseTime(t *testing.T, value string) time.Time {
+	t.Helper()
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed
+}
