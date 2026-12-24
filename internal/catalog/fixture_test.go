@@ -3,7 +3,9 @@ package catalog
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +23,8 @@ type fakeRepository struct {
 	private    bool
 	visibility string
 	files      map[string]string // default-branch files
+	links      map[string]string // path -> in-repository target of a symlink
+	submodules map[string]bool   // paths that are submodules
 	status     map[string]int    // path suffix -> forced status
 }
 
@@ -46,7 +50,8 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 func (github *fakeGitHub) repository(fullName string, id int64, slugs ...string) *fakeRepository {
 	repository := &fakeRepository{
 		id: id, fullName: fullName, visibility: "public",
-		files: map[string]string{"agent-plugin.yaml": "present"}, status: map[string]int{},
+		files: map[string]string{"agent-plugin.yaml": "present"}, links: map[string]string{}, submodules: map[string]bool{},
+		status: map[string]int{},
 	}
 	for _, slug := range slugs {
 		repository.files["plugins/"+slug+"/agent-plugin.yaml"] = "present"
@@ -95,11 +100,21 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		return jsonResponse(map[string]any{"id": repository.id, "full_name": repository.fullName, "private": repository.private, "visibility": repository.visibility})
 	case strings.HasPrefix(rest, "contents/"):
 		name := strings.TrimPrefix(rest, "contents/")
-		body, ok := repository.files[name]
+		if repository.submodules[name] {
+			return jsonResponse(map[string]any{"type": "submodule", "path": name, "sha": strings.Repeat("c", 40)})
+		}
+		// Like GitHub, a symlink to a regular file reports type "file" with
+		// the target's content, but the sha of the link's own blob.
+		blob, target := repository.files[name], name
+		if link, ok := repository.links[name]; ok {
+			blob, target = link, link
+		}
+		body, ok := repository.files[target]
 		if !ok {
 			return respond(http.StatusNotFound, nil)
 		}
-		return jsonResponse(contentsFile{Type: "file", Path: name, Size: len(body), Encoding: "base64", Content: base64.StdEncoding.EncodeToString([]byte(body))})
+		hash := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(blob), blob)))
+		return jsonResponse(contentsFile{Type: "file", Path: name, SHA: hex.EncodeToString(hash[:]), Size: len(body), Encoding: "base64", Content: base64.StdEncoding.EncodeToString([]byte(body))})
 	}
 	github.t.Errorf("unimplemented GitHub route %s", route)
 	return respond(http.StatusNotFound, nil)
