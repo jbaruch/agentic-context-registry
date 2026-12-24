@@ -189,8 +189,10 @@ func TestGitHubClientReleasePublishingContracts(t *testing.T) {
 			writeTestResponse(t, writer, `{"id":77,"tag_name":"v1.2.3","target_commitish":"`+commit+`","draft":true,"prerelease":false,"assets":[]}`)
 		case request.Method == http.MethodGet && request.URL.Path == "/repos/owner/plugin/git/ref/tags/v1.2.3":
 			writeTestResponse(t, writer, `{"object":{"type":"tag","sha":"`+tagObject+`"}}`)
-		case request.Method == http.MethodGet && request.URL.Path == "/repos/owner/plugin/commits/v1.2.3":
+		case request.Method == http.MethodGet && request.URL.Path == "/repos/owner/plugin/commits/refs/tags/v1.2.3":
 			writeTestResponse(t, writer, `{"sha":"`+commit+`"}`)
+		case request.Method == http.MethodGet && request.URL.Path == "/repos/owner/plugin/commits/v1.2.3":
+			writeTestResponse(t, writer, `{"sha":"`+strings.Repeat("d", 40)+`"}`)
 		case request.Method == http.MethodPost && request.URL.Path == "/repos/owner/plugin/releases":
 			var payload struct {
 				Body       string `json:"body"`
