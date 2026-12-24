@@ -32,9 +32,9 @@ var versionOwner = adapter.OwnerRef{
 
 // Adapter renders Cursor native layouts.
 type Adapter struct {
-	// StandDown names the other selected hosts that also run
-	// .cursor/hooks.json hooks and dispatch their own native copy.
-	StandDown []string
+	// StandDown names the other hosts that also run .cursor/hooks.json hooks
+	// and dispatch their own native copy of the hooks they bind.
+	StandDown []adapter.HookHost
 }
 
 // New returns the Cursor adapter.

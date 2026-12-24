@@ -117,17 +117,33 @@ var hookStandDowns = []struct{ host, clause string }{
 	{"cursor", `[ -z "${CURSOR_VERSION-}" ] || [ -n "${CLAUDECODE-}" ] || exit 0; `},
 }
 
+// HookHost is another host that runs an adapter's hook file and dispatches
+// the hooks it binds itself. Hooks nil means it binds every hook, as a
+// selected host does; a host an --agent subset keeps binds only its listed
+// hooks.
+type HookHost struct {
+	Agent string
+	Hooks []HookKey
+}
+
+// HookKey names one package hook.
+type HookKey struct{ Source, ArtifactID string }
+
+func (host HookHost) binds(owner OwnerRef) bool {
+	return host.Hooks == nil || slices.Contains(host.Hooks, HookKey{Source: owner.Source, ArtifactID: owner.ArtifactID})
+}
+
 // HookStandDown returns the POSIX shell prefix that makes the command for
-// owner exit 0 without output when one of hosts runs it. It is empty when
-// hosts names none. The built-in freshness advisory keeps running under Grok,
-// which writes no native copy of it.
-func HookStandDown(owner OwnerRef, hosts []string) string {
+// owner exit 0 without output when one of hosts that binds owner runs it. It
+// is empty when none does. The built-in freshness advisory keeps running
+// under Grok, which writes no native copy of it.
+func HookStandDown(owner OwnerRef, hosts []HookHost) string {
 	var prefix strings.Builder
 	for _, standDown := range hookStandDowns {
 		if standDown.host == "grok" && IsBuiltinFreshnessHook(owner.Source, owner.ArtifactID, owner.SourcePath) {
 			continue
 		}
-		if slices.Contains(hosts, standDown.host) {
+		if slices.ContainsFunc(hosts, func(host HookHost) bool { return host.Agent == standDown.host && host.binds(owner) }) {
 			prefix.WriteString(standDown.clause)
 		}
 	}

@@ -24,9 +24,9 @@ const (
 
 // Adapter renders Claude Code native layouts.
 type Adapter struct {
-	// StandDown names the other selected hosts that also run
-	// .claude/settings.json hooks and dispatch their own native copy.
-	StandDown []string
+	// StandDown names the other hosts that also run .claude/settings.json
+	// hooks and dispatch their own native copy of the hooks they bind.
+	StandDown []adapter.HookHost
 }
 
 // New returns the Claude Code adapter.

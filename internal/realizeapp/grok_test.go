@@ -122,6 +122,51 @@ func TestGrokCompanionHooksStandDown(t *testing.T) {
 	}
 }
 
+// A hook the locked package gained after Grok's kept config was written has
+// no Grok binding, so a subset leaves its imported copy running under Grok
+// while the hook Grok binds still stands down.
+func TestGrokSubsetStandsDownOnlyForBoundHooks(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Grok native hook projection is scoped to Linux and macOS")
+	}
+	projectRoot, packageRoot, state, value := realizationFixture(t)
+	writeFixture(t, filepath.Join(packageRoot, "hooks", "deny.sh"), []byte("#!/bin/sh\nexit 2\n"), 0o755)
+	writeFixture(t, filepath.Join(packageRoot, "hooks", "added.sh"), []byte("#!/bin/sh\nexit 2\n"), 0o755)
+	value.Artifacts.Hooks = []manifest.HookArtifact{{ID: "deny", Path: "hooks/deny.sh", Event: manifest.HookPreToolUse}}
+	state.Project.Agents, state.Project.Freshness = []string{"claude-code", "grok"}, "none"
+	if err := dependency.WriteState(projectRoot, state); err != nil {
+		t.Fatal(err)
+	}
+	initRepository(t, projectRoot)
+	realizeProject(t, &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}, projectRoot)
+	value.Artifacts.Hooks = append(value.Artifacts.Hooks, manifest.HookArtifact{ID: "added", Path: "hooks/added.sh", Event: manifest.HookPreToolUse})
+	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	if stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", "claude-code"); exitCode != cli.ExitSuccess {
+		t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+	}
+	var settings struct {
+		Hooks map[string][]struct {
+			Hooks []struct{ Command string }
+		}
+	}
+	if err := json.Unmarshal(readProjectFile(t, projectRoot, ".claude/settings.json"), &settings); err != nil {
+		t.Fatal(err)
+	}
+	standsDown := map[string]bool{}
+	for _, group := range settings.Hooks["PreToolUse"] {
+		for _, hook := range group.Hooks {
+			for _, id := range []string{"deny", "added"} {
+				if strings.Contains(hook.Command, "/hooks/acr__example__first__"+id+"/") || strings.Contains(hook.Command, "__"+id+"/") {
+					standsDown[id] = strings.Contains(hook.Command, "GROK_HOOK_EVENT")
+				}
+			}
+		}
+	}
+	if want := map[string]bool{"deny": true, "added": false}; !reflect.DeepEqual(standsDown, want) {
+		t.Fatalf("stands down under Grok = %v, want %v", standsDown, want)
+	}
+}
+
 // Codex hooks live in .codex/config.toml, which Grok does not load, so a
 // package guard still realizes for Codex beside Grok. The generated freshness
 // hook beside Claude Code only reports stale packages, so it still realizes.

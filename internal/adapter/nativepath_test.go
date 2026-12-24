@@ -500,14 +500,14 @@ func TestHookSignatureAdoptsAcrossStandDown(t *testing.T) {
 		}
 		return []byte(`{"hooks":[{"type":"command","command":` + string(command) + `}]}`)
 	}
-	both := HookStandDown(OwnerRef{}, []string{"grok", "cursor"})
+	both := HookStandDown(OwnerRef{}, []HookHost{{Agent: "grok"}, {Agent: "cursor"}})
 	for _, tc := range []struct {
 		name              string
 		adapter           string
 		current, observed []byte
 	}{
-		{"cursor gains grok", "cursor", encodeCursor(HookStandDown(OwnerRef{}, []string{"grok"}) + cursorCommand), encodeCursor(cursorCommand)},
-		{"cursor loses grok", "cursor", encodeCursor(cursorCommand), encodeCursor(HookStandDown(OwnerRef{}, []string{"grok"}) + cursorCommand)},
+		{"cursor gains grok", "cursor", encodeCursor(HookStandDown(OwnerRef{}, []HookHost{{Agent: "grok"}}) + cursorCommand), encodeCursor(cursorCommand)},
+		{"cursor loses grok", "cursor", encodeCursor(cursorCommand), encodeCursor(HookStandDown(OwnerRef{}, []HookHost{{Agent: "grok"}}) + cursorCommand)},
 		{"claude gains companions", "claude-code", claudeGroup(both), claudeGroup("")},
 		{"claude loses companions", "claude-code", claudeGroup(""), claudeGroup(both)},
 	} {
@@ -525,11 +525,25 @@ func TestHookSignatureAdoptsAcrossStandDown(t *testing.T) {
 // copies keep running under Grok while package hooks stand down.
 func TestHookStandDownKeepsFreshnessUnderGrok(t *testing.T) {
 	freshness := OwnerRef{Source: "github:jbaruch/agentic-context-registry", ArtifactID: "freshness-session-start", SourcePath: "internal/freshness/session-start.sh"}
-	hosts := []string{"grok", "cursor"}
+	hosts := []HookHost{{Agent: "grok"}, {Agent: "cursor"}}
 	if got := HookStandDown(freshness, hosts); strings.Contains(got, "GROK_HOOK_EVENT") || !strings.Contains(got, "CURSOR_VERSION") {
 		t.Fatalf("freshness stand-down = %q", got)
 	}
 	if got := HookStandDown(OwnerRef{Source: "github:example/pkg", ArtifactID: "guard"}, hosts); !strings.Contains(got, "GROK_HOOK_EVENT") {
 		t.Fatalf("package stand-down = %q", got)
+	}
+}
+
+// A host an --agent subset keeps dispatches only the hooks its kept config
+// binds, so a hook added since still runs from the imported copy.
+func TestHookStandDownOnlyForBoundHooks(t *testing.T) {
+	bound := OwnerRef{Source: "github:example/pkg", ArtifactID: "guard"}
+	added := OwnerRef{Source: "github:example/pkg", ArtifactID: "new-guard"}
+	hosts := []HookHost{{Agent: "grok", Hooks: []HookKey{{Source: bound.Source, ArtifactID: bound.ArtifactID}}}}
+	if got := HookStandDown(bound, hosts); !strings.Contains(got, "GROK_HOOK_EVENT") {
+		t.Fatalf("bound hook stand-down = %q", got)
+	}
+	if got := HookStandDown(added, hosts); got != "" {
+		t.Fatalf("added hook stand-down = %q, want none", got)
 	}
 }

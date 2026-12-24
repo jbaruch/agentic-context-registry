@@ -137,7 +137,7 @@ func TestHookStandsDownUnderGrok(t *testing.T) {
 	packageRoot := t.TempDir()
 	writeFixtureFile(t, packageRoot, "hooks/start.sh", []byte("#!/bin/sh\ncat >/dev/null\nprintf ran >\"$CLAUDE_PROJECT_DIR/marker\"\n"), 0o755)
 	pkg := adapter.Package{Source: "github:example/all-agents", Root: os.DirFS(packageRoot), Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Hooks: []manifest.HookArtifact{{ID: "start", Event: manifest.HookSessionStart, Path: "hooks/start.sh"}}}}}
-	applyNative(t, cursor.Adapter{StandDown: []string{"grok"}}, root, []adapter.Package{pkg})
+	applyNative(t, cursor.Adapter{StandDown: []adapter.HookHost{{Agent: "grok"}}}, root, []adapter.Package{pkg})
 	var document struct {
 		Hooks map[string][]struct {
 			Command string `json:"command"`

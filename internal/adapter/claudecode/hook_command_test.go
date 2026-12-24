@@ -237,7 +237,7 @@ func TestHookStandsDownUnderImportingHosts(t *testing.T) {
 	ledger := applyNative(t, claudecode.New(), project, []adapter.Package{pkg})
 	plain, _ := sessionStartHook(t, readProjectFile(t, project, claudeSettingsPath))
 
-	native := claudecode.Adapter{StandDown: []string{"cursor", "grok"}}
+	native := claudecode.Adapter{StandDown: []adapter.HookHost{{Agent: "cursor"}, {Agent: "grok"}}}
 	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), native)
 	if err != nil {
 		t.Fatal(err)
