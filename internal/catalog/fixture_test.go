@@ -8,9 +8,11 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeRepository is one repository's remote state on the synthetic GitHub.
@@ -37,10 +39,13 @@ type fakeGitHub struct {
 	mu           sync.Mutex
 	repositories map[string]*fakeRepository
 	requests     []recorded
+	core         quota
+	otherPerCall int // core quota other jobs spend per crawler call
+	rateStatus   int // forced rate_limit status
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
-	return &fakeGitHub{t: t, repositories: map[string]*fakeRepository{}}
+	return &fakeGitHub{t: t, repositories: map[string]*fakeRepository{}, core: quota{Remaining: 1000, Reset: fixtureNow.Add(time.Hour).Unix()}}
 }
 
 // repository adds a public repository with a root manifest and one for each
@@ -78,6 +83,18 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		return nil, fmt.Errorf("unexpected host %s", request.URL.Host)
 	}
 	route := request.URL.Path
+	if route == "/rate_limit" {
+		if github.rateStatus != 0 {
+			return respond(github.rateStatus, nil)
+		}
+		return jsonResponse(map[string]any{"resources": map[string]any{"core": github.core}})
+	}
+	github.core.Remaining -= 1 + github.otherPerCall
+	github.core.Used += 1 + github.otherPerCall
+	header.Set("X-RateLimit-Resource", "core")
+	header.Set("X-RateLimit-Remaining", strconv.Itoa(github.core.Remaining))
+	header.Set("X-RateLimit-Used", strconv.Itoa(github.core.Used))
+	header.Set("X-RateLimit-Reset", strconv.FormatInt(github.core.Reset, 10))
 	parts := strings.SplitN(strings.TrimPrefix(route, "/repos/"), "/", 3)
 	if len(parts) < 2 {
 		return respond(http.StatusNotFound, nil)

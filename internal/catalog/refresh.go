@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -29,14 +30,26 @@ type Options struct {
 	Limits Limits
 }
 
-// Clock supplies time so tests control it.
+// Clock supplies time and waiting so tests control pacing.
 type Clock interface {
 	Now() time.Time
+	Sleep(context.Context, time.Duration) error
 }
 
 type systemClock struct{}
 
 func (systemClock) Now() time.Time { return time.Now() }
+
+func (systemClock) Sleep(ctx context.Context, duration time.Duration) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
 
 // Report is the pass summary: aggregate counts and owner alerts only, never
 // names, paths, response bodies or raw errors.
@@ -97,6 +110,14 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 		c.prior[plugin.Source] = plugin
 		c.rows[plugin.Source] = plugin
 	}
+	core, err := c.api.rateLimit(ctx)
+	if c.rejected(err) {
+		return Catalog{}, Report{}, c.fatal
+	}
+	if err != nil {
+		return Catalog{}, Report{}, diagnostic.WithAdvice(fmt.Errorf("read rate limits: %w", err), "retry the pass later")
+	}
+	b.plan(core)
 	c.checkKnown(ctx)
 	if c.fatal != nil {
 		return Catalog{}, Report{}, c.fatal
@@ -245,7 +266,7 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 }
 
 // publish drops rows seven days past their full verification, packs the
-// rest within the size limit and reports budget alerts.
+// rest within the size limit and reports budget and quota alerts.
 func (c *crawler) publish() (Catalog, Report, error) {
 	var rows []Plugin
 	for _, plugin := range c.rows {

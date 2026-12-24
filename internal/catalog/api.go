@@ -14,9 +14,9 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
-// api performs the crawler's own GitHub reads: repository identity and
-// default-branch tree entries. Errors carry only the status, never a
-// response body.
+// api performs the crawler's own GitHub reads: rate limits, repository
+// identity and default-branch tree entries. Errors carry only the status,
+// never a response body.
 type api struct {
 	client *http.Client
 	token  string
@@ -59,6 +59,22 @@ func (a *api) get(ctx context.Context, path string, limit int64, target any) err
 		return errors.New("GitHub response exceeds its size limit")
 	}
 	return json.Unmarshal(contents, target)
+}
+
+// rateLimit reads the core quota once per pass, before any core call.
+func (a *api) rateLimit(ctx context.Context) (quota, error) {
+	var response struct {
+		Resources struct {
+			Core *quota `json:"core"`
+		} `json:"resources"`
+	}
+	if err := a.get(ctx, "/rate_limit", 1<<20, &response); err != nil {
+		return quota{}, err
+	}
+	if response.Resources.Core == nil {
+		return quota{}, errors.New("GitHub rate_limit response has no core quota")
+	}
+	return *response.Resources.Core, nil
 }
 
 type repositoryInfo struct {
