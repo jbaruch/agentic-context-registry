@@ -82,20 +82,15 @@ func fixture(t *testing.T) (string, Options) {
 func TestNestedPackageExcludeUsesLiteralPrefix(t *testing.T) {
 	for _, selected := range []string{"plugins/[slug]", "!slug", " slug"} {
 		t.Run(selected, func(t *testing.T) {
-			root, opts := fixture(t)
-			packageRoot := filepath.Join(root, selected)
-			if err := os.Rename(opts.PackageRoot, packageRoot); err != nil {
-				t.Fatal(err)
-			}
-			opts.PackageRoot = packageRoot
-			publisher := strings.Replace(fixturePublisher, "plugins/orbit", fmt.Sprintf("%q", selected), 1)
-			put(t, root, ".github/workflows/publish.yml", publisher+independentTestJob, 0o644)
+			root, opts := selfInstallFixture(t, selected)
 			put(t, root, selected+"/.tesslignore", "/skills/check/*.tmp\n", 0o644)
 			ignored := selected + "/skills/check/local.tmp"
+			kept := selected + "/skills/check/data.txt"
 			put(t, root, ignored, "local notes\n", 0o644)
+			put(t, root, kept, "fixed data\n", 0o644)
 
-			if _, err := Convert(opts); err != nil {
-				t.Fatal(err)
+			if report, err := Convert(opts); err != nil {
+				t.Fatalf("conversion failed: %v\n%s", err, FormatText(report))
 			}
 			_, files, err := manifest.LoadListed(root, nil)
 			if err != nil {
@@ -104,8 +99,8 @@ func TestNestedPackageExcludeUsesLiteralPrefix(t *testing.T) {
 			if slices.Contains(files, ignored) {
 				t.Fatalf("converted package publishes excluded file %q", ignored)
 			}
-			if !slices.Contains(files, selected+"/skills/check/data.txt") {
-				t.Fatal("converted package omits the neighboring skill file")
+			if !slices.Contains(files, kept) {
+				t.Fatalf("converted package omits neighboring skill file %q", kept)
 			}
 		})
 	}
