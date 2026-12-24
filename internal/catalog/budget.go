@@ -135,23 +135,42 @@ func (b *budget) haltReason() string {
 	return b.halted
 }
 
-// affords reports whether the pass can still make calls more core calls
-// within its cap, quota headroom and deadline, so discovery spends only
-// when its leads can land.
-func (b *budget) affords(calls int) bool {
+// spare reports how many more core calls the pass can make within its cap,
+// quota headroom and deadline, so discovery spends only when its leads can
+// land.
+func (b *budget) spare() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.affordsFrom(calls, b.clock.Now())
+	return b.spareFrom(b.clock.Now())
 }
 
-// affordsFrom is affords for core calls paced from start. The caller holds
-// b.mu.
-func (b *budget) affordsFrom(calls int, start time.Time) bool {
+// spareAfterSearch is spare once the next search's pacing wait has passed.
+func (b *budget) spareAfterSearch() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	start := b.clock.Now()
+	if b.nextFind.After(start) {
+		start = b.nextFind
+	}
+	return b.spareFrom(start)
+}
+
+// spareFrom is spare for core calls paced from start. The caller holds b.mu.
+func (b *budget) spareFrom(start time.Time) int {
+	if b.halted != "" {
+		return 0
+	}
 	left := min(b.allowed-b.requests["core"], b.remaining-b.limits.CoreReserve-b.projectedPrior(start))
 	if b.nextCore.After(start) {
 		start = b.nextCore
 	}
-	return b.halted == "" && left >= calls && start.Add(time.Duration(calls-1)*b.interval).Before(b.deadline)
+	if !start.Before(b.deadline) || left <= 0 {
+		return 0
+	}
+	if b.interval <= 0 {
+		return left
+	}
+	return min(left, int((b.deadline.Sub(start)-1)/b.interval)+1)
 }
 
 type budgetError struct{ reason string }
@@ -176,13 +195,12 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 			return 0, errors.New("crawl budget: rate_limit is read once per pass")
 		}
 	case "search":
-		if b.nextFind.After(now) {
-			start = b.nextFind
-		}
-		// A search whose leads could no longer be verified is wasted.
-		if b.requests[class] >= b.limits.SearchCalls || b.searchRemaining <= b.limits.SearchReserve || !b.affordsFrom(verifyCalls, start) {
+		if b.requests[class] >= b.limits.SearchCalls || b.searchRemaining <= b.limits.SearchReserve {
 			b.mu.Unlock()
 			return 0, errSearchSpent
+		}
+		if b.nextFind.After(now) {
+			start = b.nextFind
 		}
 	case "core":
 		if b.requests[class] >= b.allowed {

@@ -143,7 +143,7 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 	b.plan(core, search)
 	c.checkKnown(ctx)
 	if c.fatal == nil {
-		if b.affords(verifyCalls) {
+		if b.spare() >= verifyCalls {
 			c.checkLeads(ctx, c.discover(ctx))
 		} else {
 			// No lead could be verified, so its search would be wasted.
@@ -258,11 +258,18 @@ func (c *crawler) checkKnown(ctx context.Context) {
 	}
 }
 
-// discover reads the producer and consumer search channels and returns new
-// sources in admission order, at most NewSources of them.
+// discover reads the producer and consumer search channels one page at a
+// time and returns new sources in admission order, at most NewSources of
+// them. Each admitted lead reserves its verification calls, and no search
+// page, consumer file or further lead is read once its leads could no
+// longer be verified behind the reserved ones.
 func (c *crawler) discover(ctx context.Context) []string {
 	var leads []string
 	seen := map[string]bool{}
+	queued := map[string]bool{} // repositories with an admitted lead
+	reserved := 0
+	// admit queues source if its verification still fits and reports
+	// whether a further lead could.
 	admit := func(source string) bool {
 		if seen[source] || c.prior[source].Source != "" {
 			return true
@@ -275,81 +282,106 @@ func (c *crawler) discover(ctx context.Context) []string {
 			return false
 		}
 		seen[source] = true
+		key, _, _ := strings.Cut(source, "#")
+		cost := 1 // one more manifest read for a queued repository
+		if !queued[key] {
+			cost = verifyCalls
+		}
+		if c.budget.spare() < reserved+cost {
+			c.partial = true
+			c.count("skipped")
+			return c.budget.spare() > reserved
+		}
+		queued[key] = true
+		reserved += cost
 		leads = append(leads, source)
 		return true
 	}
-	channels := c.search(ctx, producerQuery, consumerQuery)
-	for _, hit := range channels[0] {
-		if source, ok := producerSource(hit); ok && !admit(source) {
-			break
-		}
-	}
 	files := 0
-	for _, hit := range channels[1] {
-		if len(leads) >= c.limits.NewSources || c.budget.haltReason() != "" || c.fatal != nil {
-			c.partial = true
-			break
-		}
-		if !publicHit(hit) || path.Base(hit.Path) != dependency.ProjectFilename || !cleanPath(hit.Path) {
-			continue
-		}
-		if files >= c.limits.ConsumerFiles {
-			c.partial = true
-			break
-		}
-		if !c.budget.affords(consumerReadCalls + verifyCalls) {
-			// Reading the file would leave too little to verify a lead from it.
-			c.partial = true
-			c.count("skipped.consumer")
-			break
-		}
-		files++
-		for _, source := range c.consumerSources(ctx, hit) {
-			if !admit(source) {
-				break
+	visit := func(channel int, hits []searchHit) bool {
+		for _, hit := range hits {
+			if len(leads) >= c.limits.NewSources || c.fatal != nil {
+				c.partial = true
+				return false
+			}
+			if channel == 0 {
+				if source, ok := producerSource(hit); ok && !admit(source) {
+					return false
+				}
+				continue
+			}
+			if !publicHit(hit) || path.Base(hit.Path) != dependency.ProjectFilename || !cleanPath(hit.Path) {
+				continue
+			}
+			if files >= c.limits.ConsumerFiles {
+				c.partial = true
+				return false
+			}
+			if c.budget.spare() < reserved+consumerReadCalls+verifyCalls {
+				// Reading the file would leave too little to verify a lead from it.
+				c.partial = true
+				c.count("skipped.consumer")
+				return false
+			}
+			files++
+			for _, source := range c.consumerSources(ctx, hit) {
+				if !admit(source) {
+					return false
+				}
 			}
 		}
+		return true
 	}
+	more := func() bool {
+		if len(leads) >= c.limits.NewSources || c.fatal != nil || c.budget.spareAfterSearch() < reserved+verifyCalls {
+			c.partial = true
+			return false
+		}
+		return true
+	}
+	c.search(ctx, more, visit, producerQuery, consumerQuery)
 	c.counts["leads"] = len(leads)
 	return leads
 }
 
-// search samples page one of every channel, then one extra page per
-// channel rotated by UTC day while the search budget lasts. Unread or
-// incomplete results mark the pass partial.
-func (c *crawler) search(ctx context.Context, queries ...string) [][]searchHit {
-	hits := make([][]searchHit, len(queries))
+// search reads page one of every channel, then one extra page per channel
+// rotated by UTC day, while the search budget lasts and more allows. Each
+// page goes to visit before the next is read; visit returns false to stop.
+// Unread or incomplete results mark the pass partial.
+func (c *crawler) search(ctx context.Context, more func() bool, visit func(int, []searchHit) bool, queries ...string) {
 	pages := make([]int, len(queries))
-	for index, query := range queries {
-		first, err := c.api.search(ctx, query, 1)
+	read := func(index, page int) bool {
+		if !more() {
+			return false
+		}
+		result, err := c.api.search(ctx, queries[index], page)
 		if c.rejected(err) {
-			return hits
+			return false
 		}
 		if err != nil {
 			c.partial = true
-			c.count("deferred.search")
-			continue
+			if page == 1 {
+				c.count("deferred.search")
+			}
+			return true
 		}
-		hits[index] = first.Items
-		pages[index] = min((min(first.Total, 1000)+99)/100, 10)
-		c.partial = c.partial || first.Incomplete || pages[index] > 2
+		if page == 1 {
+			pages[index] = min((min(result.Total, 1000)+99)/100, 10)
+			c.partial = c.partial || pages[index] > 2
+		}
+		c.partial = c.partial || result.Incomplete
+		return visit(index, result.Items)
 	}
-	for index, query := range queries {
-		if pages[index] < 2 {
-			continue
+	for index := range queries {
+		if !read(index, 1) {
+			return
 		}
-		next, err := c.api.search(ctx, query, 2+int(c.day%int64(pages[index]-1)))
-		if c.rejected(err) {
-			return hits
-		}
-		if err != nil {
-			c.partial = true
-			continue
-		}
-		hits[index] = append(hits[index], next.Items...)
-		c.partial = c.partial || next.Incomplete
 	}
-	return hits
+	for index := range queries {
+		if pages[index] >= 2 && !read(index, 2+int(c.day%int64(pages[index]-1))) {
+			return
+		}
+	}
 }
 
 func publicHit(hit searchHit) bool {
@@ -441,9 +473,10 @@ func (c *crawler) checkLeads(ctx context.Context, leads []string) {
 		byRepository[key] = append(byRepository[key], source)
 	}
 	for _, key := range repositories {
-		// A group that cannot finish verification would spend for nothing;
-		// a smaller later group may still fit.
-		if c.fatal != nil || !c.budget.affords(verifyCalls-1+len(byRepository[key])) {
+		// Discovery reserved each group's calls, but outside use of the
+		// token may have spent them since. A group that cannot finish would spend for
+		// nothing; a smaller later group may still fit.
+		if c.fatal != nil || c.budget.spare() < verifyCalls-1+len(byRepository[key]) {
 			c.partial = true
 			c.counts["skipped"] += len(byRepository[key])
 			continue

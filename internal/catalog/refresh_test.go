@@ -424,7 +424,7 @@ func TestRefreshReservesVerificationBeforeConsumerReads(t *testing.T) {
 	}
 }
 
-func TestRefreshSkipsLeadGroupsItCannotVerify(t *testing.T) {
+func TestRefreshAdmitsOnlyTheSelectorsThatFit(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	github := newFakeGitHub(t)
 	multi := github.repository("owner/multi", 10)
@@ -434,13 +434,55 @@ func TestRefreshSkipsLeadGroupsItCannotVerify(t *testing.T) {
 		hit("owner/multi", 10, "plugins/alpha/agent-plugin.yaml", false),
 		hit("owner/multi", 10, "plugins/beta/agent-plugin.yaml", false),
 	)
-	// Three selectors need seven calls: identity, three manifests, release,
-	// tag and one shared archive.
+	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+	// Six calls verify two selectors: identity, two manifests, release, tag
+	// and one shared archive. The third selector would need a seventh.
 	github.core = quota{Remaining: 106, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
 
 	value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
 
-	if github.count("owner/multi") != 0 || !value.Partial || report.Counts["skipped"] != 3 {
+	if !slices.Equal(sources(value), []string{"github:owner/multi", "github:owner/multi#alpha"}) || !value.Partial || report.Counts["skipped"] != 1 {
+		t.Fatalf("sources=%v partial=%t counts=%v", sources(value), value.Partial, report.Counts)
+	}
+	if github.count("/search/") != 1 || github.count("plugins/beta") != 0 {
+		t.Fatalf("spent on results that could not land: %v", github.requests)
+	}
+}
+
+func TestRefreshStopsReadingOnceLeadsAreFull(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	github.publish(github.repository("dep/one", 30), "1.0.0", []string{""})
+	github.addSearch(producerQuery, 1, hit("dep/one", 30, "agent-plugin.yaml", false))
+	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+	options := testOptions(github, clock)
+	options.Limits.NewSources = 1
+
+	value, _ := refresh(t, emptyCatalog(), options)
+
+	if github.count("/search/") != 1 || !value.Partial || !slices.Equal(sources(value), []string{"github:dep/one"}) {
+		t.Fatalf("searches=%d partial=%t sources=%v", github.count("/search/"), value.Partial, sources(value))
+	}
+}
+
+func TestRefreshSkipsALeadGroupOtherJobsLeftNoRoomFor(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	multi := github.repository("owner/multi", 10)
+	github.publish(multi, "1.0.0", []string{"", "alpha", "beta"})
+	one := github.repository("user/one", 20)
+	one.files["agents.yaml"] = "dependencies:\n  - source: github:owner/multi\n  - source: github:owner/multi#alpha\n  - source: github:owner/multi#beta\n"
+	two := github.repository("user/two", 21)
+	two.files["agents.yaml"] = "dependencies:\n  - source: github:owner/multi\n"
+	github.addSearch(consumerQuery, 2, hit("user/one", 20, "agents.yaml", false), hit("user/two", 21, "agents.yaml", false))
+	// The group is admitted after the first file, but outside use of the
+	// token spends five calls per crawler call while the second file is read.
+	github.core = quota{Remaining: 130, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+	github.outsidePerCall = 5
+
+	value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
+
+	if github.count("owner/multi") != 0 || !value.Partial || report.Counts["skipped"] != 3 || report.Counts["leads"] != 3 {
 		t.Fatalf("partial=%t counts=%v requests=%v", value.Partial, report.Counts, github.requests)
 	}
 }
@@ -454,9 +496,10 @@ func TestRefreshStopsSearchingWhenNoLeadCouldLand(t *testing.T) {
 	github.addSearch(producerQuery, 1, hit("dep/one", 30, "agent-plugin.yaml", false))
 	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
 	options := testOptions(github, clock)
-	// Five core calls 4 s apart fit a 20 s pass from its start, but not
-	// after the 7 s wait for a second search.
-	options.Limits.CoreCalls, options.Limits.Window, options.Limits.SearchGap = 5, 20*time.Second, 7*time.Second
+	// Ten core calls are 4 s apart. One verification fits a 20 s pass from
+	// its start, but the queued one and another do not fit after the 7 s
+	// wait for a second search.
+	options.Limits.CoreCalls, options.Limits.Window, options.Limits.SearchGap = 10, 20*time.Second, 7*time.Second
 
 	value, report := refresh(t, emptyCatalog(), options)
 
