@@ -203,6 +203,7 @@ The refusal code `git_access_failed` can also accompany a successful `acr init`.
 | `duplicate-effect` | A Tessl hook and ACR hook have the same event and may both run during coexistence. |
 | `freshness_busy` | Another freshness operation owns the machine-local lock; this attempt wrote no project state. |
 | `freshness_outdated` | At least one eligible `latest` dependency has a newer stable release. |
+| `freshness_updated` | Install-mode freshness moved the listed dependencies without changing native files. No agent restart is needed. |
 | `lock_policy_conflict` | Git state ACR does not own contradicts the [lockfile rule](dependencies.md#committing-the-lockfile) for the project's `freshness` policy: an ignore rule, named as `<file>:<line>`, or a lock already in the index. ACR edited neither. Apply the remedy in the message, then run `acr init`. |
 | `gitignored_state` | An ignore rule covers named ACR state; the notice includes its `<file>:<line>` evidence. |
 | `local_dependency` | A local package is user/machine-specific; the message reports its path and authorization. Keep local rows out of commits; run `acr install github:owner/plugin` to switch to a release. |

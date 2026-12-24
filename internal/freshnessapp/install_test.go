@@ -44,14 +44,15 @@ func (github *heldGitHub) DownloadReleaseAsset(context.Context, dependency.Repos
 }
 
 type fakeReconciler struct {
-	calls int
-	err   error
+	calls    int
+	versions []dependency.VersionChange
+	err      error
 }
 
 func (reconciler *fakeReconciler) ReconcileForFreshness(_ context.Context, _ string, _ func(*os.Root, dependency.State, []realize.StateFile) error) (dependency.ChangeResult, error) {
 	reconciler.calls++
 
-	return dependency.ChangeResult{Changed: true}, reconciler.err
+	return dependency.ChangeResult{Changed: true, Versions: reconciler.versions}, reconciler.err
 }
 
 type fakeRealizer struct {
@@ -120,6 +121,57 @@ func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 	// Files changed without a version change, so the notice names only agents.
 	if want := "Restart affected agents to load freshness changes: claude-code."; result.Notices[0].Message != want || len(result.Versions) != 0 {
 		t.Fatalf("notice = %q, versions = %v, want %q and no versions", result.Notices[0].Message, result.Versions, want)
+	}
+}
+
+func TestInstallModeReportsMovedVersions(t *testing.T) {
+	t.Parallel()
+
+	moved := dependency.VersionChange{Source: "github:example/alpha", From: "v1.0.0", To: "v1.1.0", Changed: true}
+	unchanged := dependency.VersionChange{Source: "github:example/beta", From: "v1.0.0", To: "v1.0.0"}
+	native := realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationMerge, Path: ".claude/settings.json"}}}
+	tests := []struct {
+		name     string
+		versions []dependency.VersionChange
+		plan     realize.Plan
+		code     string
+		text     string
+	}{
+		{name: "native files changed", versions: []dependency.VersionChange{moved, unchanged}, plan: native, code: "restart_required",
+			text: "Restart affected agents to load freshness changes: claude-code\ngithub:example/alpha v1.0.0 -> v1.1.0"},
+		{name: "lock only", versions: []dependency.VersionChange{moved, unchanged}, plan: realize.Plan{LedgerChanged: true}, code: "freshness_updated",
+			text: "github:example/alpha v1.0.0 -> v1.1.0"},
+		{name: "nothing changed", versions: []dependency.VersionChange{unchanged}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			project := t.TempDir()
+			writeFreshnessProjectState(t, project)
+			executor := installExecutor{
+				reconciler: &fakeReconciler{versions: test.versions},
+				realizer:   &fakeRealizer{result: realizeapp.Result{Plan: test.plan}},
+			}
+			result, err := executor.execute(context.Background(), project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.code == "" {
+				if len(result.Notices) != 0 || len(result.Versions) != 0 {
+					t.Fatalf("notices = %v, versions = %v, want none", result.Notices, result.Versions)
+				}
+				return
+			}
+			if len(result.Notices) != 1 || result.Notices[0].Code != test.code || result.Notices[0].TextMessage != test.text {
+				t.Fatalf("notices = %#v, want %s: %s", result.Notices, test.code, test.text)
+			}
+			if restart := test.code == "restart_required"; result.RestartRequired != restart {
+				t.Fatalf("restart required = %t, want %t", result.RestartRequired, restart)
+			}
+			if len(result.Versions) != 1 || result.Versions[0].Source != moved.Source {
+				t.Fatalf("versions = %v, want only the moved dependency", result.Versions)
+			}
+		})
 	}
 }
 

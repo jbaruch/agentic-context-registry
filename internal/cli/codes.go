@@ -175,6 +175,7 @@ var NoticeCodes = []string{
 	"duplicate-effect",
 	"freshness_busy",
 	"freshness_outdated",
+	"freshness_updated",
 	"gitignored_state",
 	"installed_agent_not_selected",
 	"skill_path_unknown",

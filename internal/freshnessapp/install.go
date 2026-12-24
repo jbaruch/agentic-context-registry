@@ -13,7 +13,11 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 )
 
-const CodeRestartRequired = "restart_required"
+const (
+	CodeRestartRequired = "restart_required"
+	// CodeUpdated reports locks that moved without changing native files.
+	CodeUpdated = "freshness_updated"
+)
 
 type dependencyReconciler interface {
 	ReconcileForFreshness(context.Context, string, func(*os.Root, dependency.State, []realize.StateFile) error) (dependency.ChangeResult, error)
@@ -72,19 +76,22 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 			result.Versions = append(result.Versions, version)
 		}
 	}
+	lines := strings.Repeat("\n%s", len(result.Versions))
+	args := make([]any, len(result.Versions))
+	for i, version := range result.Versions {
+		args[i] = version
+	}
 	affected := affectedAgents(realized.Plan, previous)
 	if len(affected) != 0 {
 		result.RestartRequired = true
 		result.RestartAgents = affected
-		format, args := "Restart affected agents to load freshness changes: %s", []any{strings.Join(affected, ", ")}
-		if len(result.Versions) == 0 {
-			format += "."
+		if len(args) == 0 {
+			lines = "."
 		}
-		for _, version := range result.Versions {
-			format += "\n%s"
-			args = append(args, version)
-		}
-		result.Notices = append(result.Notices, noticef(CodeRestartRequired, format, args...))
+		args = append([]any{strings.Join(affected, ", ")}, args...)
+		result.Notices = append(result.Notices, noticef(CodeRestartRequired, "Restart affected agents to load freshness changes: %s"+lines, args...))
+	} else if len(args) != 0 {
+		result.Notices = append(result.Notices, noticef(CodeUpdated, strings.TrimPrefix(lines, "\n"), args...))
 	}
 	return result, nil
 }
