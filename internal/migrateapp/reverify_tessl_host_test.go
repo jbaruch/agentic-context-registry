@@ -167,15 +167,20 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 				}
 			}
 
-			cursorRule := reverifyReadFile(t, project, ".cursor/rules/acr__example__alpha__always-rule.mdc")
-			if !bytes.Contains(cursorRule, []byte("# Always")) {
-				t.Errorf("Cursor host rule = %q, want the migrated rule body", cursorRule)
+			// Cursor loads the rules from AGENTS.md and the Claude Code and
+			// Codex skill copies, so it keeps no copy of its own.
+			if !bytes.Contains(agents, []byte("# Always")) {
+				t.Errorf("AGENTS.md = %q, want the migrated rule body Cursor loads", agents)
 			}
 			tree := hashTreeWithModes(t, project)
+			for _, absent := range []string{".cursor/rules/acr__example__alpha__always-rule.mdc", ".cursor/skills/acr__example__alpha__review-change/SKILL.md"} {
+				if _, ok := tree[absent]; ok {
+					t.Errorf("Cursor kept a second copy at %s", absent)
+				}
+			}
 			for _, native := range []string{
 				".claude/skills/acr__example__alpha__review-change/SKILL.md",
 				".codex/skills/acr__example__alpha__review-change/SKILL.md",
-				".cursor/skills/acr__example__alpha__review-change/SKILL.md",
 			} {
 				if _, ok := tree[native]; !ok {
 					t.Errorf("agent tree lost its ACR native %s", native)

@@ -152,7 +152,7 @@ func TestCleanProducerFunctionFixturePaths(t *testing.T) {
 			if tc.want == fullWant {
 				cli.run(0, "install", "file:"+root, "--agent", "codex", "--agent", "claude-code", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 				cli.run(0, "realize")
-				for _, agent := range []string{".codex", ".claude", ".cursor"} {
+				for _, agent := range []string{".codex", ".claude"} { // Cursor loads these copies.
 					mount := nativeSkillDirectory(agent, target, "alpha")
 					wantNative := strings.ReplaceAll(tc.want, selected+"/skills/alpha/", mount+"/")
 					assertProjectFile(t, cli, nativeSkillDirectory(agent, target, "alphabet")+"/tests/test_paths.py", wantNative, 0o755)

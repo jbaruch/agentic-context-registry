@@ -12,7 +12,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-const bindingTarget = ".codex/skills/acr__example__first__skill0/references/notes.md"
+const bindingTarget = ".claude/skills/acr__example__first__skill0/references/notes.md"
 
 func marshalAppliedLedger(data []byte, ledger realize.Ledger) ([]byte, error) {
 	var receipt realize.AppliedReceipt

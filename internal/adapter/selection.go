@@ -7,8 +7,6 @@ import (
 	"io/fs"
 	"regexp"
 	"slices"
-
-	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // Selection is an agent set in a project layout, and what the packages
@@ -22,17 +20,14 @@ type Selection struct {
 	Agents []string
 	// SharedSkills is the sharedSkills layout of agents.yaml.
 	SharedSkills bool
-	// Rules and Skills report whether a package ships that kind.
-	Rules, Skills bool
+	// Rules reports whether a package ships a rule.
+	Rules bool
 }
 
 // ConflictKind names one reason realization refuses a selection.
 type ConflictKind string
 
 const (
-	// ConflictAntigravitySkills: Antigravity loads package skills only from
-	// the shared skill surface.
-	ConflictAntigravitySkills ConflictKind = "antigravity_skills"
 	// ConflictAntigravityRules: Antigravity loads package rules only through
 	// the instruction host of codex or claude-code.
 	ConflictAntigravityRules ConflictKind = "antigravity_rules"
@@ -41,16 +36,10 @@ const (
 	// ConflictAntigravityRuleContent: the root already exceeds the rule limit
 	// or includes content whose expanded size cannot be verified.
 	ConflictAntigravityRuleContent ConflictKind = "antigravity_rule_content"
-	// ConflictCursorRules: Cursor would load the rules Antigravity needs in
-	// root AGENTS.md a second time from .cursor/rules.
-	ConflictCursorRules ConflictKind = "cursor_rules"
-	// ConflictGrokSkillTrees: Grok loads more than one realized skill tree.
-	ConflictGrokSkillTrees ConflictKind = "grok_skill_trees"
 	// ConflictGrokRuleHost: package rules land in a file Grok does not load,
 	// or in two files it loads both of.
-	ConflictGrokRuleHost      ConflictKind = "grok_rule_host"
-	ConflictCopilotSkillTrees ConflictKind = "copilot_skill_trees"
-	ConflictCopilotRuleHost   ConflictKind = "copilot_rule_host"
+	ConflictGrokRuleHost    ConflictKind = "grok_rule_host"
+	ConflictCopilotRuleHost ConflictKind = "copilot_rule_host"
 )
 
 // AntigravityRuleFile is the only file Antigravity reads package rules from.
@@ -78,12 +67,6 @@ func (selection Selection) present(agents ...string) []string {
 	return slices.DeleteFunc(agents, func(agent string) bool { return !selection.has(agent) })
 }
 
-// GrokHookCompanions lists the selected agents whose hook files Grok also
-// discovers.
-func (selection Selection) GrokHookCompanions() []string {
-	return selection.present("claude-code", "cursor")
-}
-
 // HookImporters lists the other selected hosts that also run the package
 // hooks agent writes. Grok runs .claude/settings.json and .cursor/hooks.json
 // entries, and Cursor runs .claude/settings.json entries; each also runs its
@@ -98,35 +81,6 @@ func (selection Selection) HookImporters(agent string) []string {
 	return nil
 }
 
-// GrokSkillTrees lists the skill trees that other agents or the shared
-// surface write and that Grok also loads. grok 1.0.92 inspect listed an ACR
-// skill once per tree, so Grok keeps one of them instead of its own.
-func (selection Selection) GrokSkillTrees() []string {
-	var trees []string
-	if selection.has("claude-code") {
-		trees = append(trees, ".claude/skills")
-	}
-	if selection.has("cursor") {
-		trees = append(trees, ".cursor/skills")
-	}
-	if selection.SharedSkills {
-		trees = append(trees, realize.SharedSurfaceRoot)
-	}
-	return trees
-}
-
-// CopilotSkillTrees lists the skill trees Copilot can reuse.
-func (selection Selection) CopilotSkillTrees() []string {
-	var trees []string
-	if selection.has("claude-code") {
-		trees = append(trees, ".claude/skills")
-	}
-	if selection.SharedSkills {
-		trees = append(trees, realize.SharedSurfaceRoot)
-	}
-	return trees
-}
-
 // AntigravityRuleProducers lists the selected agents whose instruction host
 // can carry package rules to Antigravity.
 func (selection Selection) AntigravityRuleProducers() []string {
@@ -135,33 +89,12 @@ func (selection Selection) AntigravityRuleProducers() []string {
 
 // Conflicts lists the refusals that follow from the agent set, the layout and
 // the shipped artifact kinds alone. RuleHostConflicts adds the ones that
-// depend on the project's instruction files. Antigravity's own requirements
-// come first: a selection that drops Antigravity for them has no Cursor
-// conflict left.
+// depend on the project's instruction files.
 func (selection Selection) Conflicts() []SelectionConflict {
-	var conflicts []SelectionConflict
-	if selection.has("antigravity") {
-		if selection.Skills && !selection.SharedSkills {
-			conflicts = append(conflicts, SelectionConflict{Kind: ConflictAntigravitySkills, Agents: []string{"antigravity"}})
-		}
-		if selection.Rules && len(selection.AntigravityRuleProducers()) == 0 {
-			conflicts = append(conflicts, SelectionConflict{Kind: ConflictAntigravityRules, Agents: []string{"antigravity"}})
-		}
-		if selection.Rules && len(selection.AntigravityRuleProducers()) != 0 && selection.has("cursor") {
-			conflicts = append(conflicts, SelectionConflict{Kind: ConflictCursorRules, Agents: []string{"cursor", "antigravity"}})
-		}
+	if selection.has("antigravity") && selection.Rules && len(selection.AntigravityRuleProducers()) == 0 {
+		return []SelectionConflict{{Kind: ConflictAntigravityRules, Agents: []string{"antigravity"}}}
 	}
-	if selection.has("grok") {
-		if selection.Skills && len(selection.GrokSkillTrees()) > 1 {
-			conflicts = append(conflicts, SelectionConflict{Kind: ConflictGrokSkillTrees, Agents: append([]string{"grok"}, selection.GrokHookCompanions()...)})
-		}
-	}
-	if selection.has("copilot") && selection.has("claude-code") {
-		if selection.Skills && len(selection.CopilotSkillTrees()) > 1 {
-			conflicts = append(conflicts, SelectionConflict{Kind: ConflictCopilotSkillTrees, Agents: []string{"copilot", "claude-code"}})
-		}
-	}
-	return conflicts
+	return nil
 }
 
 // Refuses reports whether Conflicts holds a conflict of kind.

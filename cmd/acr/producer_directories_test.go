@@ -226,7 +226,7 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			consumer := newJourneyProject(t, nil)
 			consumer.runBinary(binary, 0, "install", "file:"+root, "--agent", "codex", "--agent", "claude-code", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 			consumer.runBinary(binary, 0, "realize")
-			for _, agent := range []string{".codex", ".claude", ".cursor"} {
+			for _, agent := range []string{".codex", ".claude"} { // Cursor loads these copies.
 				alpha := nativeSkillDirectory(agent, target, "alpha")
 				alphabet := nativeSkillDirectory(agent, target, "alphabet")
 				assertProjectFile(t, consumer, alphabet+"/tests/test_mount.py", strings.ReplaceAll(wantFixture, canonical+"/", alpha+"/"), 0o755)
@@ -439,8 +439,8 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 		consumer.runBinary(binary, 0, "install", "file:"+root, "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 		consumer.runBinary(binary, 0, "realize")
 		for _, rendered := range []struct{ file, agent string }{
+			// Cursor loads these rules from AGENTS.md and writes no .mdc.
 			{"AGENTS.md", ".codex"},
-			{".cursor/rules/" + nativeArtifactName(target, "scope") + ".mdc", ".cursor"},
 		} {
 			alpha := nativeSkillDirectory(rendered.agent, target, "alpha")
 			want := "# Scope\nRead—` " + alpha + "/bin/run.py `.\n" + strings.Replace(descriptive, "skills/alpha", alpha+"/", 1)
@@ -639,8 +639,8 @@ func TestCleanProducerNestedRuleFallbackNativeContext(t *testing.T) {
 				consumer.runBinary(binary, 0, "install", "file:"+root, "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 				consumer.runBinary(binary, 0, "realize")
 				for _, render := range []struct{ file, agent string }{
+					// Cursor loads these rules from AGENTS.md and writes no .mdc.
 					{"AGENTS.md", ".codex"},
-					{".cursor/rules/" + nativeArtifactName(target, "scope") + ".mdc", ".cursor"},
 				} {
 					destination := nativeSkillDirectory(render.agent, target, "alpha") + "/bin/run.py"
 					operand := destination

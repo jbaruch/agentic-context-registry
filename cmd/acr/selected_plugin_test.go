@@ -81,9 +81,9 @@ func TestLongSelectedPluginInstallRealizeRetry(t *testing.T) {
 			t.Fatalf("missing hook registration for %s", hook)
 		}
 		skill := name(source, "advocate") + "/SKILL.md"
-		rule := ".cursor/rules/" + name(source, "boundaries") + ".mdc"
+		// Cursor loads the AGENTS.md rules and the shared skills.
 		for file, reference := range map[string]string{
-			rule:                      ".cursor/skills/" + skill,
+			"AGENTS.md":               ".agents/skills/" + skill,
 			".agents/skills/" + skill: ".agents/skills/" + skill,
 		} {
 			if !strings.Contains(readProjectFile(t, project, file), "`"+reference+"`") {

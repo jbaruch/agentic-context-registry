@@ -329,12 +329,14 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 			t.Fatalf("receipt ledger version = %d, want %d", receipt.Ledger.Version, wantLedger)
 		}
 	}
-	reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 4\nagents: [codex]\nfreshness: outdated\nsharedSkills: true\n", 0o644)
+	reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 4\nagents: [claude-code, codex]\nfreshness: outdated\nsharedSkills: true\n", 0o644)
 	project.run(0, "install", gitPkg.source)
 	project.run(0, "realize")
 	gitLock := npmJourneyLock(t, project, gitPkg.source)
-	gitSkill := ".codex/skills/acr___npm__acme__demo__advocate/references/guide.md"
-	gitSharedSkill := strings.Replace(gitSkill, ".codex/", ".agents/", 1)
+	gitSkill := ".claude/skills/acr___npm__acme__demo__advocate/references/guide.md"
+	gitSharedSkill := strings.Replace(gitSkill, ".claude/", ".agents/", 1)
+	// Beside the shared tree Codex loads .agents/skills, so Claude Code holds the native copy.
+	npmSkillDir := strings.Replace(journeyNPMSkillDir, ".codex/", ".claude/", 1)
 	npmSharedSkill := strings.Replace(journeyNPMSkillDir, ".codex/", ".agents/", 1)
 	gitInstructions := readProjectFile(t, project, "AGENTS.md")
 	if !strings.Contains(gitInstructions, " source=github:npm/acme#demo ") {
@@ -362,7 +364,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 	npm.seed("2.0.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "2.0.0", "2.0.0\n")))
 	project.run(0, "realize")
 	npm.assertCalls(t, journeyNPMPackage+"/1.10.0", "/@acme/demo/-/demo-1.10.0.tgz")
-	assertProjectFile(t, project, journeyNPMSkillDir+"/references/guide.md", "1.10.0\n", 0o644)
+	assertProjectFile(t, project, npmSkillDir+"/references/guide.md", "1.10.0\n", 0o644)
 	assertProjectFile(t, project, gitSharedSkill, gitPkg.body(t, "skills/advocate/references/guide.md"), 0o644)
 	assertProjectFile(t, project, gitSkill, gitPkg.body(t, "skills/advocate/references/guide.md"), 0o644)
 	assertProjectFile(t, project, npmSharedSkill+"/references/guide.md", "1.10.0\n", 0o644)
@@ -409,7 +411,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 
 	project.run(0, "freshness", "run", "--policy", "install", "--json")
 	npm.assertCalls(t, journeyNPMPackage, "/@acme/demo/-/demo-2.0.0.tgz", journeyNPMPackage+"/2.0.0", "/@acme/demo/-/demo-2.0.0.tgz")
-	assertProjectFile(t, project, journeyNPMSkillDir+"/references/guide.md", "2.0.0\n", 0o644)
+	assertProjectFile(t, project, npmSkillDir+"/references/guide.md", "2.0.0\n", 0o644)
 	project.run(0, "install", journeyNPMSource+"@1.10.0", "--hold", "--non-interactive", "--lock-only")
 	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage+"/1.10.0", "/@acme/demo/-/demo-1.10.0.tgz")
 	row = npmJourneyLock(t, project, journeyNPMSource)
@@ -429,7 +431,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 	}
 	project.run(0, "resume", journeyNPMSource)
 	project.run(0, "realize")
-	assertProjectFile(t, project, journeyNPMSkillDir+"/references/guide.md", "3.0.0\n", 0o644)
+	assertProjectFile(t, project, npmSkillDir+"/references/guide.md", "3.0.0\n", 0o644)
 	project.run(0, "uninstall", journeyNPMSource)
 	checkReceiptVersion(3)
 	project.run(0, "check")
@@ -440,7 +442,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 	assertProjectFile(t, project, gitSharedSkill, gitPkg.body(t, "skills/advocate/references/guide.md"), 0o644)
 	assertProjectFile(t, project, gitSkill, gitPkg.body(t, "skills/advocate/references/guide.md"), 0o644)
 	files := project.snapshot()
-	for _, name := range []string{journeyNPMSkillDir + "/SKILL.md", journeyNPMSkillDir + "/references/guide.md", npmSharedSkill + "/SKILL.md", npmSharedSkill + "/references/guide.md"} {
+	for _, name := range []string{npmSkillDir + "/SKILL.md", npmSkillDir + "/references/guide.md", npmSharedSkill + "/SKILL.md", npmSharedSkill + "/references/guide.md"} {
 		if _, found := files[name]; found {
 			t.Fatalf("uninstall did not remove %s", name)
 		}

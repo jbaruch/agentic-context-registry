@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -183,10 +184,12 @@ func TestGrokShowsOneSkillCopyPerCombination(t *testing.T) {
 		{name: "cursor", agents: []string{"cursor", "grok"}, tree: ".cursor/skills", host: "AGENTS.md", link: ".cursor/skills"},
 		{name: "shared", agents: []string{"grok"}, shared: true, tree: ".agents/skills", host: "AGENTS.md", link: ".agents/skills"},
 		{name: "codex", agents: []string{"codex", "grok"}, tree: ".grok/skills", host: "AGENTS.md", link: ".codex/skills"},
+		{name: "claude-code and cursor", agents: []string{"claude-code", "cursor", "grok"}, tree: ".claude/skills", host: "CLAUDE.md", link: ".claude/skills"},
+		{name: "cursor and shared", agents: []string{"cursor", "grok"}, shared: true, tree: ".agents/skills", host: "AGENTS.md", link: ".agents/skills"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			projectRoot, application := grokSkillFixture(t, test.agents, test.shared)
-			if stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot); exitCode != cli.ExitSuccess {
+			if stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot); exitCode != cli.ExitSuccess || strings.Contains(stderr, adapter.CodeSkillLayout) {
 				t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 			}
 			var visible []string
@@ -211,38 +214,6 @@ func TestGrokShowsOneSkillCopyPerCombination(t *testing.T) {
 			}
 			if stdout, stderr, exitCode := runCLI(t, application, "check", "--project", projectRoot); exitCode != cli.ExitSuccess {
 				t.Fatalf("check exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-			}
-		})
-	}
-}
-
-func TestGrokRefusesTwoSkillTreesItLoads(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		agents []string
-		shared bool
-		trees  string
-	}{
-		{name: "claude-code and cursor", agents: []string{"claude-code", "cursor", "grok"}, trees: ".claude/skills and .cursor/skills"},
-		{name: "cursor and shared", agents: []string{"cursor", "grok"}, shared: true, trees: ".cursor/skills and .agents/skills"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			projectRoot, application := grokSkillFixture(t, test.agents, test.shared)
-			before := hashProjectTree(t, projectRoot)
-			stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--json")
-			var reply struct {
-				Error struct{ Code, Message string }
-			}
-			if err := json.Unmarshal([]byte(stderr), &reply); err != nil || stdout != "" {
-				t.Fatalf("stdout = %q, stderr = %q (%v)", stdout, stderr, err)
-			}
-			if exitCode != cli.ExitConflict || reply.Error.Code != "unsupported_adapter_capability" ||
-				!strings.Contains(reply.Error.Message, "Grok loads "+test.trees) ||
-				!strings.Contains(reply.Error.Message, "Keep only one of claude-code, cursor and sharedSkills beside grok") {
-				t.Fatalf("realize exit = %d, error = %#v", exitCode, reply.Error)
-			}
-			if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(after, before) {
-				t.Fatalf("refused realization changed the project:\nbefore %v\nafter %v", before, after)
 			}
 		})
 	}
@@ -389,9 +360,13 @@ func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
 		projectRoot, application := grokSkillFixture(t, []string{"grok"}, false)
 		realizeGrokSubset(t, application, projectRoot)
 		before := hashProjectTree(t, projectRoot)
-		for _, agent := range []string{"claude-code", "codex", "cursor"} {
+		for agent, detail := range map[string]string{
+			"claude-code": "claude-code would add a second copy",
+			"codex":       "codex would add a second copy",
+			"cursor":      "keeps the grok skills already realized in .grok/skills and would add the .cursor/skills copy",
+		} {
 			stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", agent)
-			if exitCode != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, agent+" would add a second copy") || !strings.Contains(stderr, "add --agent grok") {
+			if exitCode != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, detail) || !strings.Contains(stderr, "add --agent grok") {
 				t.Fatalf("--agent %s exit = %d, stdout = %q, stderr = %q", agent, exitCode, stdout, stderr)
 			}
 		}
@@ -433,7 +408,7 @@ func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
 		}
 		before := hashProjectTree(t, projectRoot)
 		stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", "codex")
-		if exitCode != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, "sharedSkills would add a second copy") {
+		if exitCode != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, "keeps the grok skills already realized in .grok/skills and would add the .agents/skills copy") {
 			t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 		}
 		if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(after, before) {

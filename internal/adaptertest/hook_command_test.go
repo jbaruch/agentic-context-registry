@@ -47,7 +47,7 @@ func TestCompleteExampleRendersAndRuns(t *testing.T) {
 		{"claude-code", []adapter.Adapter{claudecode.New()}},
 		{"codex", []adapter.Adapter{codex.New()}},
 		{"cursor", []adapter.Adapter{cursor.New()}},
-		{"codex-and-antigravity", []adapter.Adapter{codex.New(), antigravity.Adapter{Rules: true, Skills: true, Scripts: true}}},
+		{"codex-and-antigravity", []adapter.Adapter{codex.New(), antigravity.Adapter{Rules: true, Scripts: true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

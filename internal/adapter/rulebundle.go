@@ -29,19 +29,21 @@ type instructionRoot struct {
 	path      string
 }
 
-// buildRuleBundles plans package rule blocks for the selected adapters.
+// buildRuleBundles plans package rule blocks for the selected adapters and
+// reports whether this run writes them into root AGENTS.md.
 // visible names every agent whose instruction files the project keeps:
-// configured, selected and retained. Grok and Copilot read their files, so when
-// either is visible the hosts are planned across every visible Markdown adapter
-// and refused there, while only selected adapters receive outputs. That keeps
-// an --agent subset from writing a copy the whole project would refuse.
-func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, visible, configured []string, compiler SharedCompiler, source []byte) (map[string]ruleBundleContributions, error) {
+// configured, selected and retained. Grok and Copilot read their files, and
+// Cursor reads root AGENTS.md, so when one of them is visible or selected the
+// hosts are planned across every visible Markdown adapter and refused there,
+// while only selected adapters receive outputs. That keeps an --agent subset
+// from writing a copy the whole project would refuse.
+func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, visible, configured []string, compiler SharedCompiler, source []byte) (map[string]ruleBundleContributions, bool, error) {
 	selected := make(map[string]bool)
 	for _, candidate := range adapters {
 		selected[candidate.Descriptor().ID] = true
 	}
 	planned := selected
-	if len(source) != 0 || selected["grok"] || selected["copilot"] || slices.Contains(visible, "grok") || slices.Contains(visible, "copilot") {
+	if len(source) != 0 || selected["grok"] || selected["copilot"] || selected["cursor"] || slices.Contains(visible, "grok") || slices.Contains(visible, "copilot") {
 		planned = maps.Clone(selected)
 		for _, id := range visible {
 			planned[id] = true
@@ -52,7 +54,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	if len(source) != 0 {
 		candidates := sourceCandidates(source, planned)
 		if _, err := planRuleHosts(project, planned, compiler, candidates); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, id := range []string{"codex", "claude-code", "grok", "copilot", "cursor", "antigravity"} {
 			if !slices.Contains(configured, id) && (len(configured) > 0 || !selected[id]) {
@@ -62,9 +64,9 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 				addProjectBlock(result, id, "AGENTS.md", "project-instructions", source)
 			} else if len(selected) != 0 {
 				if _, _, err := readRuleInstructionRoot(project, "AGENTS.md"); errors.Is(err, fs.ErrNotExist) {
-					return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full acr realize or include its owner with --agent %s", id))
+					return nil, false, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full acr realize or include its owner with --agent %s", id))
 				} else if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 			}
 			if id != "cursor" {
@@ -77,19 +79,19 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 		}
 	} else {
 		if !planned["claude-code"] && !planned["codex"] && !planned["grok"] && !planned["copilot"] {
-			return nil, nil
+			return nil, false, nil
 		}
 		hasRules := false
 		for _, pkg := range packages {
 			hasRules = hasRules || len(pkg.Manifest.Artifacts.Rules) != 0
 		}
 		if !hasRules {
-			return nil, nil
+			return nil, false, nil
 		}
 		var err error
 		hosts, err = planRuleHosts(project, planned, compiler, nil)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	for _, target := range hosts {
@@ -104,11 +106,11 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			}
 			references, err := PackageSkillReferences(pkg, nativeSkillsRoot(adapters, ownerAdapter))
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			body, err := renderRuleBundle(pkg, references)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			owner := OwnerRef{
 				Source: pkg.Source, ArtifactID: packageRulesID(pkg.Source), SourcePath: manifest.Filename, Kind: ArtifactRule,
@@ -129,7 +131,10 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 		})
 		result[adapterID] = bundle
 	}
-	return result, nil
+	// Only a host this run writes delivers the rules; an omitted owner's root
+	// file is credited from its carried ledger by the caller.
+	rootRules := slices.ContainsFunc(hosts, func(host ruleHost) bool { return host.path == AntigravityRuleFile && selected[host.owner] })
+	return result, rootRules, nil
 }
 
 // ProjectInstructionSource reads the opt-in file in a Git worktree.
@@ -488,7 +493,13 @@ func renderRuleBundle(pkg Package, references SkillReferences) ([]byte, error) {
 	return body.Bytes(), nil
 }
 
+const packageRulesPrefix = "package-rules-"
+
 func packageRulesID(source string) string {
 	digest := sha256.Sum256([]byte(source))
-	return "package-rules-" + hex.EncodeToString(digest[:])
+	return packageRulesPrefix + hex.EncodeToString(digest[:])
 }
+
+// IsPackageRulesID reports whether a ledger artifact ID names a package's
+// rule block.
+func IsPackageRulesID(id string) bool { return strings.HasPrefix(id, packageRulesPrefix) }

@@ -337,7 +337,7 @@ func TestAcceptanceCleanRootPackageThroughAllAdapters(t *testing.T) {
 	consumer.runSubprocess(0, "install", "github:"+acceptanceTarget, "--non-interactive")
 	consumer.runSubprocess(0, "realize")
 	consumer.runSubprocess(0, "check")
-	for _, agent := range []string{".claude", ".codex", ".cursor"} {
+	for _, agent := range []string{".claude", ".codex"} { // Cursor loads these copies.
 		probe := nativeSkillDirectory(agent, acceptanceTarget, "probe")
 		light := nativeSkillDirectory(agent, acceptanceTarget, "light")
 		body := readProjectFile(t, consumer, probe+"/SKILL.md")

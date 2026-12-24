@@ -46,6 +46,10 @@ func (coordinator *Coordinator) SeeAgents(agents, configured []string) {
 	coordinator.configured = configured
 }
 
+// rootRuleReader is an adapter that also loads package rules from root
+// AGENTS.md and writes no copy of its own when they land there.
+type rootRuleReader interface{ WithRootRules() Adapter }
+
 type adapterRun struct {
 	adapter    Adapter
 	descriptor Descriptor
@@ -121,13 +125,16 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 	if len(combinations) != 0 {
 		return nil, nil, &UnsupportedError{Combinations: combinations}
 	}
-	ruleBundles, err := buildRuleBundles(project, packages, coordinator.adapters, coordinator.visible, coordinator.configured, coordinator.compiler, coordinator.ProjectInstructions)
+	ruleBundles, rootRules, err := buildRuleBundles(project, packages, coordinator.adapters, coordinator.visible, coordinator.configured, coordinator.compiler, coordinator.ProjectInstructions)
 	if err != nil {
 		return nil, nil, diagnostic.WithContext("plan shared instruction hosts", err)
 	}
 
 	runs := make([]adapterRun, 0, len(coordinator.adapters))
 	for _, candidate := range coordinator.adapters {
+		if reader, ok := candidate.(rootRuleReader); ok && rootRules {
+			candidate = reader.WithRootRules()
+		}
 		descriptor := candidate.Descriptor()
 		plan, err := candidate.Plan(ctx, PlanRequest{Project: project, Packages: packages, Previous: previous})
 		if err != nil {

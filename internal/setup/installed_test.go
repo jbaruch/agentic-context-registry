@@ -90,7 +90,7 @@ func TestInstalledIgnoresAHomeEntryThatIsNotADirectory(t *testing.T) {
 func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 	t.Parallel()
 
-	all := []string{"antigravity", "claude-code", "codex", "cursor", "grok"}
+	all := []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}
 	override := func(agents []string) []adapter.SelectionConflict {
 		if slices.Contains(agents, "grok") {
 			return []adapter.SelectionConflict{{Kind: adapter.ConflictGrokRuleHost, Agents: []string{"grok"}}}
@@ -112,38 +112,24 @@ func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 			candidates: []string{"codex", "grok"}, layout: Layout{RuleHosts: override},
 			wantSelected: []string{"codex"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictGrokRuleHost},
 		},
-		"antigravity without sharedSkills": {candidates: []string{"antigravity", "codex"}, wantSelected: []string{"codex"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictAntigravitySkills}},
-		"antigravity with sharedSkills":    {candidates: []string{"antigravity", "codex"}, layout: Layout{SharedSkills: true}, wantSelected: []string{"antigravity", "codex"}},
-		"antigravity without a rule host":  {candidates: []string{"antigravity", "grok"}, layout: Layout{SharedSkills: true}, wantSelected: []string{"grok"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictAntigravityRules}},
+		"antigravity without sharedSkills": {candidates: []string{"antigravity", "codex"}, wantSelected: []string{"antigravity", "codex"}},
+		"antigravity without a rule host":  {candidates: []string{"antigravity", "grok"}, wantSelected: []string{"grok"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictAntigravityRules}},
 		"cursor beside antigravity and codex": {
-			candidates: []string{"antigravity", "codex", "cursor"}, layout: Layout{SharedSkills: true},
-			wantSelected: []string{"antigravity", "codex"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictCursorRules},
+			candidates: []string{"antigravity", "codex", "cursor"}, wantSelected: []string{"antigravity", "codex", "cursor"},
 		},
-		"every agent": {candidates: all, wantSelected: []string{"claude-code", "codex", "cursor"}, wantWithheld: map[string]adapter.ConflictKind{
-			"antigravity": adapter.ConflictAntigravitySkills, "grok": adapter.ConflictGrokSkillTrees,
-		}},
-		"every agent with sharedSkills": {candidates: all, layout: Layout{SharedSkills: true}, wantSelected: []string{"antigravity", "claude-code", "codex"}, wantWithheld: map[string]adapter.ConflictKind{
-			"cursor": adapter.ConflictCursorRules, "grok": adapter.ConflictGrokSkillTrees,
-		}},
+		"every agent":                   {candidates: all, wantSelected: []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}},
+		"every agent with sharedSkills": {candidates: all, layout: Layout{SharedSkills: true}, wantSelected: []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}},
 		// A kept selection is never shrunk, and a refusal it already causes
 		// withholds nobody.
 		"kept grok admits a hook companion": {kept: []string{"codex", "grok"}, candidates: []string{"claude-code"}, wantSelected: []string{"claude-code", "codex", "grok"}},
-		"kept conflict stays":               {kept: []string{"claude-code", "grok"}, candidates: []string{"codex"}, wantSelected: []string{"claude-code", "codex", "grok"}},
-		"kept conflict does not admit a second companion": {
-			kept: []string{"claude-code", "grok"}, candidates: []string{"cursor"},
-			wantSelected: []string{"claude-code", "grok"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictGrokSkillTrees},
+		"kept grok admits both companions": {
+			kept: []string{"claude-code", "grok"}, candidates: []string{"cursor"}, wantSelected: []string{"claude-code", "cursor", "grok"},
 		},
-		"kept antigravity withholds cursor": {
-			kept: []string{"antigravity", "codex"}, candidates: []string{"cursor"}, layout: Layout{SharedSkills: true},
-			wantSelected: []string{"antigravity", "codex"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictCursorRules},
+		"kept antigravity admits cursor": {
+			kept: []string{"antigravity", "codex"}, candidates: []string{"cursor"}, wantSelected: []string{"antigravity", "codex", "cursor"},
 		},
-		"kept antigravity without sharedSkills still withholds cursor": {
-			kept: []string{"antigravity", "codex"}, candidates: []string{"cursor"},
-			wantSelected: []string{"antigravity", "codex"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictCursorRules},
-		},
-		"kept cursor withholds antigravity": {
-			kept: []string{"codex", "cursor"}, candidates: []string{"antigravity"}, layout: Layout{SharedSkills: true},
-			wantSelected: []string{"codex", "cursor"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictCursorRules},
+		"kept antigravity without a rule host stays": {
+			kept: []string{"antigravity"}, candidates: []string{"grok"}, wantSelected: []string{"antigravity", "grok"},
 		},
 		"kept antigravity gains its rule host": {
 			kept: []string{"antigravity"}, candidates: []string{"codex"}, layout: Layout{SharedSkills: true},
