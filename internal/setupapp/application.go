@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -38,7 +39,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInit {
 		return application.initialize(ctx, invocation)
 	}
-	selection, err := application.setupFirstInstall(ctx, invocation)
+	selection, setupRan, err := application.setupFirstInstall(ctx, invocation)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
@@ -52,17 +53,23 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track,
 		}
 	}
-	restore, err := application.offerUnselected(ctx, invocation)
-	if err != nil {
-		return cli.Result{}, setupError(err)
+	var offered *offerRestore
+	if !setupRan {
+		// A first install just asked which agents to select, so the user chose.
+		offered, err = application.offerUnselected(ctx, invocation)
+		if err != nil {
+			return cli.Result{}, setupError(err)
+		}
 	}
 	result, err := application.inner.Execute(ctx, invocation)
 	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
 		result, err = application.chooseDowngrade(ctx, invocation)
 	}
-	if err != nil && restore != nil {
-		if restoreErr := restore(); restoreErr != nil {
-			err = errors.Join(err, restoreErr)
+	if err != nil && offered != nil {
+		if restoreErr := offered.restore(ctx); restoreErr != nil {
+			// The command's typed error renders alone, so a failed reset gets
+			// its own notice.
+			result.Notices = append(result.Notices, cli.Notice{Code: "agents_yaml_restore_failed", Message: "The command failed and " + dependency.ProjectFilename + " could not be reset (" + restoreErr.Error() + "), so it still selects " + strings.Join(offered.selected, ", ") + ". To fix it, run in the project directory:\nacr init " + agentFlags(offered.prior)})
 		} else {
 			result.Notices = append(result.Notices, cli.Notice{Code: "agents_yaml_restored", Message: "The command failed, so the agents in " + dependency.ProjectFilename + " are back to what they were before the offer."})
 		}
@@ -73,38 +80,38 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	return result, err
 }
 
-// setupFirstInstall answers the init questions before the first acr install
+// setupFirstInstall (ran reports that the first-run setup was resolved) answers the init questions before the first acr install
 // SOURCE of a project that has no agents.yaml. Absence, not an empty agents
 // list, is the trigger: a project that deliberately selected nothing must not
 // be asked again on every install. A bare acr install reconciles declarations
 // a project without an agents.yaml does not have, so it asks nothing.
-func (application *Application) setupFirstInstall(ctx context.Context, invocation cli.Invocation) (setup.Selection, error) {
+func (application *Application) setupFirstInstall(ctx context.Context, invocation cli.Invocation) (selection setup.Selection, ran bool, err error) {
 	if invocation.Command != cli.CommandInstall || (invocation.Source == "" && invocation.LocalPath == "") {
-		return setup.Selection{}, nil
+		return setup.Selection{}, false, nil
 	}
 	configured, err := setup.Configured(invocation.ProjectDirectory)
 	if err != nil || configured {
-		return setup.Selection{}, err
+		return setup.Selection{}, false, err
 	}
 	if err := dependency.ValidateInstallSource(invocation); err != nil {
-		return setup.Selection{}, err
+		return setup.Selection{}, false, err
 	}
-	selection, err := application.chooseSetup(ctx, invocation, configured)
+	selection, err = application.chooseSetup(ctx, invocation, configured)
 	if err != nil {
-		return setup.Selection{}, err
+		return setup.Selection{}, true, err
 	}
 	if strings.Contains(invocation.Source, "#") || strings.HasPrefix(invocation.Source, "npm:") {
 		// Install persists this selection with the dependency only after resolution.
-		return selection, nil
+		return selection, true, nil
 	}
 	if _, err := setup.Apply(ctx, invocation.ProjectDirectory, selection, invocation.DryRun); err != nil {
-		return setup.Selection{}, err
+		return setup.Selection{}, true, err
 	}
 	if invocation.DryRun {
 		// Nothing was written, so the preview carries the selection instead.
-		return selection, nil
+		return selection, true, nil
 	}
-	return setup.Selection{}, nil
+	return setup.Selection{}, true, nil
 }
 
 // chooseDowngrade asks the three-option rollback question and re-invokes the
@@ -183,9 +190,9 @@ func (application *Application) asks(invocation cli.Invocation) bool {
 }
 
 // offerUnselected asks to add installed agents the project does not select. On
-// a yes it returns a function that puts agents.yaml back to its prior bytes,
-// for a command that then fails.
-func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) (func() error, error) {
+// a yes it returns a function that resets the agents field to its prior
+// value, for a command that then fails.
+func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) (*offerRestore, error) {
 	if !application.asks(invocation) {
 		return nil, nil
 	}
@@ -214,7 +221,10 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	}, false); err != nil {
 		return nil, err
 	}
-	return func() error {
+	return &offerRestore{selected: offer.proposed, prior: offer.stored.Agents, restore: func(ctx context.Context) error {
+		// Ctrl-C or SIGTERM that failed the command must not stop the reset.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
+		defer cancel()
 		// Reset only the agents: the failed command may already have declared
 		// a dependency the lock records.
 		current, err := setup.Stored(invocation.ProjectDirectory)
@@ -224,5 +234,14 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		current.Agents = offer.stored.Agents
 		_, err = setup.Apply(ctx, invocation.ProjectDirectory, current, false)
 		return err
-	}, nil
+	}}, nil
+}
+
+const restoreTimeout = 30 * time.Second
+
+// offerRestore undoes an accepted offer: selected is what it left in
+// agents.yaml, prior what restore puts back.
+type offerRestore struct {
+	selected, prior []string
+	restore         func(context.Context) error
 }

@@ -865,3 +865,92 @@ func TestYesIsKeptWhenInstallSucceedsAfterADowngradeChoice(t *testing.T) {
 		t.Fatalf("agents = %#v, want the yes kept", got)
 	}
 }
+
+// funcApplication runs a function as the inner application.
+type funcApplication func(context.Context, cli.Invocation) (cli.Result, error)
+
+func (run funcApplication) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	return run(ctx, invocation)
+}
+
+func yesPrompter() *recordingPrompter {
+	return &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{"yes"}}}}
+}
+
+// A signal that cancels the command must not stop the reset of a yes.
+func TestCancelledCommandStillResetsTheAgentsAfterYes(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	inner := funcApplication(func(context.Context, cli.Invocation) (cli.Result, error) {
+		cancel()
+		return cli.Result{}, context.Canceled
+	})
+	application := installedApplication(inner, yesPrompter(), nil, "claude")
+
+	invocation := installInvocation(root)
+	invocation.Command = cli.CommandUpdate
+	invocation.Source = ""
+	_, err := application.Execute(ctx, invocation)
+
+	if err == nil {
+		t.Fatal("want the cancelled command's error")
+	}
+	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
+		t.Fatalf("agents = %#v, want the reset to survive the cancelled command", got)
+	}
+}
+
+// A reset that fails is reported on its own: the command's typed error alone
+// would hide it.
+func TestFailedResetIsReportedWithItsOwnNotice(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	inner := funcApplication(func(context.Context, cli.Invocation) (cli.Result, error) {
+		if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(":\tnot yaml"), 0o644); err != nil {
+			t.Error(err)
+		}
+		return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed"}.WithMessage("fetch interrupted")
+	})
+	application := installedApplication(inner, yesPrompter(), nil, "claude")
+
+	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
+
+	if exitCode == cli.ExitSuccess {
+		t.Fatalf("exit = %d, want the command's failure", exitCode)
+	}
+	for _, want := range []string{"agents_yaml_restore_failed", "still selects claude-code, codex", "acr init --agent codex"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr = %q, want %q", stderr, want)
+		}
+	}
+}
+
+// The first-run setup question already settled the selection.
+func TestFirstInstallDoesNotOfferAgentsTheSetupQuestionJustLeftOut(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{
+		"agents":            {Values: []string{"codex"}},
+		"freshness":         {Values: []string{"outdated"}},
+		"unselected-agents": {Values: []string{"yes"}},
+	}}
+	application := installedApplication(succeeding(), prompter, nil, "claude")
+
+	if _, err := application.Execute(t.Context(), installInvocation(root)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, asked := prompter.question("agents"); !asked {
+		t.Fatal("want the first-run agents question")
+	}
+	if _, asked := prompter.question("unselected-agents"); asked {
+		t.Fatalf("asked %#v, want no offer right after the setup question", prompter.asked)
+	}
+	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
+		t.Fatalf("agents = %#v, want the setup answer", got)
+	}
+}
