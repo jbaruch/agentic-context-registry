@@ -507,10 +507,10 @@ func (resolver *Resolver) latestIdentity(ctx context.Context, source string) (re
 }
 
 // untaggedLatest replaces GitHub's 422 for a latest release whose tag does not
-// exist. The user named no tag, so only the publisher can fix it.
+// exist (422 "No commit found"; any other 422 keeps its diagnostic). The user named no tag, so only the publisher can fix it.
 func untaggedLatest(err error, source, tag string) error {
 	var api *GitHubAPIError
-	if !errors.As(err, &api) || api.StatusCode != http.StatusUnprocessableEntity {
+	if !errors.As(err, &api) || api.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(api.Message, "No commit found") {
 		return err
 	}
 	return diagnostic.WithAdvice(fmt.Errorf("latest release %s of %s has no matching tag", cli.DiagnosticToken(tag), cli.DiagnosticToken(source)), "ask the publisher to re-tag the release or publish a new one")

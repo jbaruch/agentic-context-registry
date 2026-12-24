@@ -702,3 +702,24 @@ func TestResolveLatestWithoutTagAdvisesPublisher(t *testing.T) {
 		t.Fatalf("Resolve(latest) error = %v, want publisher advice replacing the generic one", err)
 	}
 }
+
+func TestResolveLatestOtherUnprocessableKeepsGenericDiagnostic(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/repos/owner/plugin/releases/latest" {
+			writeTestResponse(t, writer, `{"id":42,"tag_name":"v1.2.3"}`)
+			return
+		}
+		writer.WriteHeader(http.StatusUnprocessableEntity)
+		writeTestResponse(t, writer, `{"message":"Validation Failed"}`)
+	}))
+	defer server.Close()
+	client := newGitHubClient(server.URL, server.Client())
+	client.tokenOnce.Do(func() {})
+
+	_, err := NewResolver(client).Resolve(context.Background(), Declaration{Source: "github:owner/plugin", Requested: "latest"})
+	if err == nil || strings.Contains(err.Error(), "has no matching tag") || !strings.Contains(err.Error(), "Validation Failed") {
+		t.Fatalf("Resolve(latest) error = %v, want the generic 422 diagnostic", err)
+	}
+}

@@ -258,3 +258,32 @@ func TestOutdatedHeldWithoutLockDownloadsNothing(t *testing.T) {
 		t.Fatalf("report = %#v, want a beyond-barrier row with a resume notice", report.Dependencies)
 	}
 }
+
+// A substituted hold policy decides a held dependency with no lock; outdated
+// must still consult it instead of assuming the project policy.
+func TestOutdatedHeldWithoutLockHonorsConfiguredPolicy(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	state := State{Project: Project{SchemaVersion: CurrentSchemaVersion, Dependencies: []Declaration{{
+		Source: heldSource, Requested: "latest", Hold: &Hold{Pin: heldTag, Rejected: rejectedTag},
+	}}}, Lock: Lockfile{SchemaVersion: CurrentSchemaVersion}}
+	if err := WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	remote := &fakeGitHub{
+		latest:  Release{ID: 2048, Tag: "v1.5.0"},
+		commits: map[string]string{"refs/tags/v1.5.0": strings.Repeat("a", 40)},
+	}
+
+	report, err := NewServiceWithHoldPolicy(NewResolver(remote), nil).OutdatedReport(context.Background(), root)
+	if err != nil {
+		t.Fatalf("OutdatedReport() error = %v", err)
+	}
+	if remote.downloadCalls != 0 {
+		t.Fatalf("outdated downloaded %d archives, want none", remote.downloadCalls)
+	}
+	if len(report.Dependencies) != 1 || report.Dependencies[0].Status != OutdatedUpdate {
+		t.Fatalf("report = %#v, want an update row under noHolds", report.Dependencies)
+	}
+}

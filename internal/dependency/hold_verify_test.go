@@ -230,9 +230,7 @@ func TestInstallOverHoldRefusesOperationallyInJSON(t *testing.T) {
 
 	pinCommit := strings.Repeat("1", 40)
 	root := writeVerifyHeldProject(t, pinCommit)
-	remote := &verifyRemote{
-		latest: map[string]Release{verifySource: {ID: 23, Tag: verifyNewer}},
-	}
+	remote := &verifyRemote{}
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	exitCode := cli.New(&stdout, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(context.Background(), []string{
