@@ -167,17 +167,20 @@ func reportsUnselected(command cli.Command) bool {
 	return realizesProject(command) || command == cli.CommandResume || command == cli.CommandCheck || command == cli.CommandFreshness
 }
 
-// offerUnselected asks only when the run can realize the additions.
-// On a configured project --agent narrows realize but install ignores it.
+// asks reports whether this run can realize additions and may prompt. On a
+// configured project --agent narrows realize but install ignores it.
+func (application *Application) asks(invocation cli.Invocation) bool {
+	narrowed := invocation.Command == cli.CommandRealize && len(invocation.Agents) != 0
+	return realizesProject(invocation.Command) && !invocation.DryRun && !invocation.LockOnly && !narrowed && application.interactive(invocation)
+}
+
+// offerUnselected asks to add installed agents the project does not select.
 func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) error {
-	if !realizesProject(invocation.Command) || invocation.DryRun || invocation.LockOnly || !application.interactive(invocation) {
-		return nil
-	}
-	if invocation.Command == cli.CommandRealize && len(invocation.Agents) != 0 {
+	if !application.asks(invocation) {
 		return nil
 	}
 	offer, ok := application.unselectedFor(invocation.ProjectDirectory)
-	if !ok || !offer.offerable() {
+	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {
 		return nil
 	}
 	answer, err := application.prompter.Ask(ctx, Question{

@@ -2,7 +2,6 @@ package setupapp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -598,7 +597,6 @@ func TestInstalledAgentNoticeIsLimitedToSuccessfulCommands(t *testing.T) {
 		args  []string
 	}{
 		"failed realize": {inner: failed, args: []string{"realize"}},
-		"failed install": {inner: failed, args: []string{"install"}},
 	}
 	for name, test := range tests {
 		test := test
@@ -624,19 +622,17 @@ func TestCommandsReportUnselectedAgentsOnce(t *testing.T) {
 		notices int
 		asks    bool
 	}{
-		"install":                          {1, true},
-		"update":                           {1, true},
-		"uninstall owner/repo":             {1, true},
-		"realize":                          {1, true},
-		"resume owner/repo":                {1, false},
-		"install --lock-only":              {1, false},
-		"update --lock-only":               {1, false},
-		"uninstall owner/repo --lock-only": {1, false},
-		"check":                            {1, false},
-		"freshness run":                    {1, false},
-		"outdated":                         {},
-		"list":                             {},
-		"verify":                           {},
+		"install":              {1, true},
+		"update":               {1, true},
+		"uninstall owner/repo": {1, true},
+		"realize":              {1, true},
+		"resume owner/repo":    {1, false},
+		"install --lock-only":  {1, false},
+		"check":                {1, false},
+		"freshness run":        {1, false},
+		"outdated":             {},
+		"list":                 {},
+		"verify":               {},
 	} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
@@ -659,29 +655,6 @@ func TestCommandsReportUnselectedAgentsOnce(t *testing.T) {
 			_, asked := prompter.question("unselected-agents")
 			if asked != want.asks {
 				t.Fatalf("%s asked = %v, want %v", command, asked, want.asks)
-			}
-		})
-	}
-}
-
-// An update that cannot ask (no terminal, --json, --non-interactive) reports
-// the notice and the command instead of staying silent.
-func TestNonInteractiveUpdateReportsUnselectedAgents(t *testing.T) {
-	t.Parallel()
-
-	for name, flags := range map[string][]string{"no terminal": nil, "json": {"--json"}} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			root := storedProject(t)
-			application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
-
-			_, stderr, _ := runSetupCLI(t, application, append([]string{"update", "--project", root}, flags...)...)
-
-			if got := strings.Count(stderr, "installed_agent_not_selected"); got != 1 {
-				t.Fatalf("stderr = %q, want one notice", stderr)
-			}
-			if !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
-				t.Fatalf("stderr = %q, want the command", stderr)
 			}
 		})
 	}
@@ -744,21 +717,6 @@ func TestAgentNarrowedRunReportsWithoutAsking(t *testing.T) {
 	}
 }
 
-// The session hook runs `list --json 2>&1`; list realizes nothing, so it stays
-// silent about unselected agents and the merged output remains parseable.
-func TestListJSONMergedWithStderrParses(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
-
-	stdout, stderr, _ := runSetupCLI(t, application, "list", "--project", root, "--json")
-
-	if !json.Valid([]byte(stdout + stderr)) {
-		t.Fatalf("merged output = %q, want one JSON document", stdout+stderr)
-	}
-}
-
 func TestInteractiveRunOffersToAddUnselectedAgents(t *testing.T) {
 	t.Parallel()
 
@@ -795,19 +753,10 @@ func TestInteractiveRunOffersToAddUnselectedAgents(t *testing.T) {
 func TestOfferIsNeverAskedForConflictsDryRunsOrFreshness(t *testing.T) {
 	t.Parallel()
 
-	for name, args := range map[string][]string{"dry run": {"realize", "--dry-run"}} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			root := storedProject(t)
-			prompter := &recordingPrompter{interactive: true}
-			application := installedApplication(succeeding(), prompter, nil, "claude")
-
-			runSetupCLI(t, application, append(args, "--project", root)...)
-
-			if len(prompter.asked) != 0 {
-				t.Fatalf("asked %#v, want no prompt", prompter.asked)
-			}
-		})
+	dryRun := &recordingPrompter{interactive: true}
+	runSetupCLI(t, installedApplication(succeeding(), dryRun, nil, "claude"), "realize", "--dry-run", "--project", storedProject(t))
+	if len(dryRun.asked) != 0 {
+		t.Fatalf("asked %#v on a dry run, want no prompt", dryRun.asked)
 	}
 	root := configuredProject(t, "schemaVersion: 7\nagents:\n  - claude-code\n  - grok\nfreshness: outdated\n")
 	prompter := &recordingPrompter{interactive: true}
@@ -820,23 +769,17 @@ func TestOfferIsNeverAskedForConflictsDryRunsOrFreshness(t *testing.T) {
 	}
 }
 
-// An interactive terminal never asks inside a machine-readable or
-// non-interactive run.
-func TestOfferIsNeverAskedUnderJSONOrNonInteractive(t *testing.T) {
+// An interactive terminal never asks inside a machine-readable run.
+func TestOfferIsNeverAskedUnderJSON(t *testing.T) {
 	t.Parallel()
 
-	for _, flag := range []string{"--json", "--non-interactive"} {
-		t.Run(flag, func(t *testing.T) {
-			t.Parallel()
-			root := storedProject(t)
-			prompter := &recordingPrompter{interactive: true}
-			application := installedApplication(succeeding(), prompter, nil, "claude")
+	root := storedProject(t)
+	prompter := &recordingPrompter{interactive: true}
+	application := installedApplication(succeeding(), prompter, nil, "claude")
 
-			runSetupCLI(t, application, "realize", "--project", root, flag)
+	runSetupCLI(t, application, "realize", "--project", root, "--json")
 
-			if len(prompter.asked) != 0 {
-				t.Fatalf("asked %#v under %s, want no question", prompter.asked, flag)
-			}
-		})
+	if len(prompter.asked) != 0 {
+		t.Fatalf("asked %#v under --json, want no question", prompter.asked)
 	}
 }

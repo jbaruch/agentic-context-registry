@@ -323,12 +323,6 @@ type unselectedOffer struct {
 	conflicts []adapter.SelectionConflict
 }
 
-// offerable reports whether adding the missing agents is a selection
-// realization accepts.
-func (offer unselectedOffer) offerable() bool {
-	return len(offer.missing) != 0 && len(offer.conflicts) == 0
-}
-
 // unselectedFor reads agents.yaml and names every agent installed on this
 // machine that it does not select. The agents realization accepts beside the
 // stored selection are missing; the rest are withheld with the reason. An
@@ -410,8 +404,7 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 	if remaining := offer.conflicts; len(missing) != 0 && len(remaining) != 0 {
 		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
 	} else if len(missing) != 0 {
-		command := "acr init " + agentFlags(proposed)
-		message += fmt.Sprintf(" To add %s, run '%s' and then 'acr realize' in the project directory.", strings.Join(missing, ", "), command)
+		message += fmt.Sprintf(" To add %s, run 'acr init %s' and then 'acr realize' in the project directory.", strings.Join(missing, ", "), agentFlags(proposed))
 	}
 	for _, reason := range reasons {
 		message += fmt.Sprintf(" Not offered: %s, because %s.", strings.Join(held[reason], ", "), reason)
