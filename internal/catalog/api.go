@@ -2,7 +2,9 @@ package catalog
 
 import (
 	"context"
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,13 +79,16 @@ func (a *api) repository(ctx context.Context, repository dependency.Repository) 
 type contentsFile struct {
 	Type     string `json:"type"`
 	Path     string `json:"path"`
+	SHA      string `json:"sha"`
 	Size     int    `json:"size"`
 	Encoding string `json:"encoding"`
 	Content  string `json:"content"`
 }
 
 // file reads one regular file on the default branch. A directory, link or
-// submodule at the path is not a file.
+// submodule at the path is not a file. GitHub reports a symlink to a regular
+// file as type "file" with the target's content but the link blob's sha, so
+// only content whose Git blob hash equals sha is the file itself.
 func (a *api) file(ctx context.Context, repository dependency.Repository, filePath string, maxBytes int) ([]byte, bool, error) {
 	segments := strings.Split(filePath, "/")
 	for index, segment := range segments {
@@ -106,6 +111,9 @@ func (a *api) file(ctx context.Context, repository dependency.Repository, filePa
 	contents, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
 	if err != nil || len(contents) != file.Size {
 		return nil, true, errors.New("file content is malformed")
+	}
+	if hash := sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(contents), contents)); hex.EncodeToString(hash[:]) != file.SHA {
+		return nil, false, nil
 	}
 	return contents, true, nil
 }

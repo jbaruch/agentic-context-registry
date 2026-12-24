@@ -35,7 +35,8 @@ func (github *publicGitHub) RoundTrip(request *http.Request) (*http.Response, er
 	parts := strings.Split(strings.TrimPrefix(request.URL.Path, "/repos/"), "/")
 	body := `{"id":42,"full_name":"` + parts[0] + "/" + parts[1] + `","private":false,"visibility":"public"}`
 	if len(parts) > 2 {
-		body = `{"type":"file","path":"agent-plugin.yaml","size":0,"encoding":"base64","content":""}`
+		// e69de29b… is the Git blob hash of empty content.
+		body = `{"type":"file","path":"agent-plugin.yaml","sha":"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391","size":0,"encoding":"base64","content":""}`
 	}
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 }

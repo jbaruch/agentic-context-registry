@@ -31,6 +31,14 @@ func TestRefreshLightChecks(t *testing.T) {
 		{"move", func(_ *fakeGitHub, r *fakeRepository) { r.fullName = "owner/renamed" }, "removed.moved", false, false},
 		{"reuse", func(_ *fakeGitHub, r *fakeRepository) { r.id = 99 }, "removed.reused", false, false},
 		{"withdrawal", func(_ *fakeGitHub, r *fakeRepository) { delete(r.files, "agent-plugin.yaml") }, "removed.withdrawn", false, false},
+		{"symlinked manifest", func(_ *fakeGitHub, r *fakeRepository) {
+			r.files["real.yaml"] = r.files["agent-plugin.yaml"]
+			r.links["agent-plugin.yaml"] = "real.yaml"
+		}, "removed.withdrawn", false, false},
+		{"submodule manifest", func(_ *fakeGitHub, r *fakeRepository) {
+			delete(r.files, "agent-plugin.yaml")
+			r.submodules["agent-plugin.yaml"] = true
+		}, "removed.withdrawn", false, false},
 		{"nonpublic", func(_ *fakeGitHub, r *fakeRepository) { r.private, r.visibility = true, "private" }, "removed.nonpublic", false, false},
 		{"missing", func(g *fakeGitHub, _ *fakeRepository) { delete(g.repositories, "owner/plugin") }, "removed.missing", false, false},
 		{"transient identity", func(_ *fakeGitHub, r *fakeRepository) { r.status[""] = http.StatusBadGateway }, "deferred", true, true},
