@@ -701,6 +701,11 @@ func TestResolveLatestWithoutTagAdvisesPublisher(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "has no matching tag") || !strings.Contains(err.Error(), "ask the publisher") || strings.Contains(err.Error(), "verify the tag or commit") {
 		t.Fatalf("Resolve(latest) error = %v, want publisher advice replacing the generic one", err)
 	}
+	var remote *RemoteError
+	var api *GitHubAPIError
+	if !errors.As(err, &remote) || !errors.As(err, &api) || api.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("Resolve(latest) error = %v, want the wrapped RemoteError and GitHubAPIError with status 422", err)
+	}
 }
 
 func TestResolveLatestOtherUnprocessableKeepsGenericDiagnostic(t *testing.T) {

@@ -513,8 +513,18 @@ func untaggedLatest(err error, source, tag string) error {
 	if !errors.As(err, &api) || api.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(api.Message, "No commit found") {
 		return err
 	}
-	return diagnostic.WithAdvice(fmt.Errorf("latest release %s of %s has no matching tag", cli.DiagnosticToken(tag), cli.DiagnosticToken(source)), "ask the publisher to re-tag the release or publish a new one")
+	return diagnostic.WithAdvice(&untaggedLatestError{display: fmt.Sprintf("latest release %s of %s has no matching tag", cli.DiagnosticToken(tag), cli.DiagnosticToken(source)), original: err}, "ask the publisher to re-tag the release or publish a new one")
 }
+
+// untaggedLatestError displays the publisher diagnostic while keeping the
+// original GitHub error in its unwrap chain.
+type untaggedLatestError struct {
+	display  string
+	original error
+}
+
+func (err *untaggedLatestError) Error() string { return err.display }
+func (err *untaggedLatestError) Unwrap() error { return err.original }
 
 func skillsSHDigestMismatch(lock LockedDependency) error {
 	return diagnostic.WithAdvice(fmt.Errorf("content hash mismatch for %s at immutable commit %s", lock.Source, lock.Commit), "inspect the selected skill before retrying")
