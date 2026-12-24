@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
 import { age, installCommand, isStale, parseCatalog, search, treeURL, types, visibleRows } from './catalog.js'
 
 /** @typedef {import('./catalog.js').Catalog} Catalog */
@@ -51,10 +51,21 @@ export function Catalog() {
   const started = useRef(null)
   const [catalog, setCatalog] = useState(/** @type {Catalog | 'unavailable' | null} */ (null))
   const [loading, setLoading] = useState(false)
-  const [now, setNow] = useState(0)
   const [query, setQuery] = useState('')
   const [type, setType] = useState('')
   const [shown, setShown] = useState(pageSize)
+  const [, refresh] = useReducer(count => count + 1, 0)
+
+  // Ages and expiry follow the clock: each render reads it, and a returning
+  // visitor gets a fresh render of the snapshot already downloaded.
+  useEffect(() => {
+    function resume() {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    document.addEventListener('visibilitychange', resume)
+    return () => document.removeEventListener('visibilitychange', resume)
+  }, [])
+  const now = Date.now()
 
   // Download the snapshot once, the first time the visitor uses the form.
   function load() {
@@ -63,13 +74,14 @@ export function Catalog() {
     started.current = (async () => {
       let result = /** @type {Catalog | 'unavailable'} */ ('unavailable')
       try {
-        const response = await fetch('catalog.json')
-        if (response.ok) result = parseCatalog(await response.text()) ?? 'unavailable'
-      } catch {
-        // Network failure and a corrupt body both mean unavailable.
+        const response = await fetch('catalog.json', { redirect: 'error' })
+        if (response.ok) result = parseCatalog(new Uint8Array(await response.arrayBuffer())) ?? 'unavailable'
+      } catch (error) {
+        // fetch and body reads reject with TypeError on network failure or a redirect.
+        if (!(error instanceof TypeError)) throw error
+      } finally {
+        setCatalog(result)
       }
-      setNow(Date.now())
-      setCatalog(result)
     })()
   }
 

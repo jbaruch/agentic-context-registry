@@ -1,5 +1,6 @@
-// Reader for catalog.json schema 1. The crawler writes the document; this file
-// applies the same checks so a corrupt or unsupported snapshot is unavailable.
+// Reader for catalog.json schema 1 (internal/catalog/catalog-json.md). The
+// crawler writes the document; this file applies the same checks and accepts
+// only its canonical bytes, so a corrupt or unsupported snapshot is unavailable.
 
 export const maxBytes = 500_000
 export const staleAfterMs = 48 * 3_600_000
@@ -15,114 +16,126 @@ export const types = ['skills', 'rules', 'scripts', 'hooks']
  * @typedef {{ schema_version: 1, generated_at: string, partial: boolean, plugins: Plugin[] }} Catalog
  */
 
-const documentKeys = ['schema_version', 'generated_at', 'partial', 'plugins']
-const required = ['source', 'repository_id', 'version', 'tag', 'commit', 'checked_at', 'skills', 'rules', 'scripts', 'hooks']
-const optional = ['description', 'os']
 const events = ['post-tool-use', 'pre-tool-use', 'session-end', 'session-start', 'stop', 'user-prompt-submit']
 const systems = ['darwin', 'linux', 'windows']
 const time = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/
-const id = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/
-const owner = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/
-const name = /^[A-Za-z0-9._-]{1,100}$/
+const id = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
+// internal/packageref/source.go: GitHubRepositoryPattern and GitHubPluginSlugPattern.
+const source = /^github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?$/
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+// Go's unicode.IsSpace, which strings.Fields and strings.TrimSpace use.
+const space = '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]'
+// Go's unsafeDescription in internal/catalog, with RE2's ASCII \s spelled out.
+const unsafe = /gh[opsur]_[0-9a-z]{20,}|github_pat_|xox[abprs]-|\bAKIA[0-9A-Z]{12,}|-----BEGIN|\bsk-[0-9a-z_-]{16,}|(?:^|[\t\n\f\r "'(=])(?:\/Users\/|\/home\/|\/root\/|~\/|[a-z]:\\)/iu
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
 function isObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** @param {string} value */
+/** @param {unknown} value */
 function parseTime(value) {
-  if (!time.test(value)) return NaN
+  if (typeof value !== 'string' || !time.test(value)) return NaN
   const ms = Date.parse(value)
   return Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 19) + 'Z' !== value ? NaN : ms
 }
 
-/** @param {unknown} value */
-function isStrings(value) {
-  return Array.isArray(value) && value.every(item => typeof item === 'string')
-}
-
-/** @param {string[]} list */
-function sortedUnique(list) {
-  return list.every((item, i) => i === 0 || list[i - 1] < item)
-}
-
-/** @param {unknown} value */
-function isIds(value) {
-  return isStrings(value) && sortedUnique(/** @type {string[]} */ (value)) &&
-    /** @type {string[]} */ (value).every(item => id.test(item))
+/** @param {unknown} value @param {(item: string) => boolean} valid */
+function sortedUnique(value, valid) {
+  return Array.isArray(value) && value.every((item, i) =>
+    typeof item === 'string' && valid(item) && (i === 0 || value[i - 1] < item))
 }
 
 /** @param {unknown} value */
 function isHooks(value) {
   if (!Array.isArray(value)) return false
   return value.every((pair, i) => {
-    if (!isStrings(pair) || pair.length !== 2 || !id.test(pair[0]) || !events.includes(pair[1])) return false
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || !id.test(pair[0]) || !events.includes(pair[1])) return false
     if (i === 0) return true
     const [before, event] = value[i - 1]
     return before < pair[0] || (before === pair[0] && event < pair[1])
   })
 }
 
-/** @param {string} source */
-function validSource(source) {
-  const match = /^github:([^/#]+)\/([^/#]+)(?:#([^/#]+))?$/.exec(source)
-  if (!match) return false
-  const [, org, repo, slug] = match
-  const dots = (/** @type {string} */ part) => part === '.' || part === '..'
-  return owner.test(org) && name.test(repo) && !dots(repo) &&
-    (slug === undefined || (name.test(slug) && !dots(slug)))
+/**
+ * Mirrors SafeDescription in internal/catalog: whitespace collapsed, at most
+ * 512 code points, and empty when it holds controls, format characters,
+ * replacement or unpaired surrogate characters, credentials or local paths.
+ * @param {string} text
+ */
+export function safeDescription(text) {
+  text = text.split(new RegExp(space + '+', 'u')).filter(Boolean).join(' ')
+  if (unsafe.test(text) || /[\p{Cc}\p{Cf}\p{Cs}\ufffd]/u.test(text)) return ''
+  const points = [...text]
+  if (points.length > 512) text = points.slice(0, 512).join('').replace(new RegExp(`^${space}+|${space}+$`, 'gu'), '')
+  return text
 }
 
 /** @param {unknown} row @param {number} generated */
 function validPlugin(row, generated) {
   if (!isObject(row)) return false
-  const keys = Object.keys(row)
-  if (!required.every(key => keys.includes(key)) || !keys.every(key => required.includes(key) || optional.includes(key))) return false
-  const { source, repository_id: repo, version, tag, commit, checked_at: checked, description, os, hooks } = row
-  if (typeof source !== 'string' || !validSource(source)) return false
-  if (typeof repo !== 'string' || !/^[1-9]\d{0,18}$/.test(repo)) return false
-  if (typeof version !== 'string' || !semver.test(version)) return false
-  if (typeof tag !== 'string' || (tag !== version && tag !== 'v' + version)) return false
-  if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit)) return false
-  if (typeof checked !== 'string' || !(parseTime(checked) <= generated)) return false
-  if (description !== undefined) {
-    if (typeof description !== 'string' || description === '' || [...description].length > 512) return false
-    if (/[\p{C}\p{Z}]/u.test(description.replaceAll(' ', '')) || /^ | $|  /.test(description)) return false
-  }
-  if (os !== undefined && !(isStrings(os) && os.length > 0 && sortedUnique(os) && os.every(item => systems.includes(item)))) return false
-  return isIds(row.skills) && isIds(row.rules) && isIds(row.scripts) && isHooks(hooks)
+  const { repository_id: repo, version, tag, commit, description, os } = row
+  return typeof row.source === 'string' && source.test(row.source) &&
+    typeof repo === 'string' && /^[1-9][0-9]{0,18}$/.test(repo) &&
+    typeof version === 'string' && semver.test(version) &&
+    (tag === version || tag === 'v' + version) &&
+    typeof commit === 'string' && /^[0-9a-f]{40}$/.test(commit) &&
+    parseTime(row.checked_at) <= generated &&
+    (description === undefined || (typeof description === 'string' && safeDescription(description) === description)) &&
+    (os === undefined || sortedUnique(os, item => systems.includes(item))) &&
+    sortedUnique(row.skills, item => id.test(item)) && sortedUnique(row.rules, item => id.test(item)) &&
+    sortedUnique(row.scripts, item => id.test(item)) && isHooks(row.hooks)
 }
 
 /**
- * Returns the catalog, or null when the text is missing, corrupt or unsupported.
- * @param {string} text
+ * The bytes internal/catalog Encode writes: compact JSON in struct field
+ * order, description and os omitted when empty, U+2028 and U+2029 escaped,
+ * no HTML escaping and one trailing newline.
+ * @param {Catalog} catalog validated
+ */
+function encode(catalog) {
+  const plugins = catalog.plugins.map(row => ({
+    source: row.source, repository_id: row.repository_id, version: row.version, tag: row.tag,
+    commit: row.commit, checked_at: row.checked_at,
+    ...(row.description ? { description: row.description } : {}),
+    ...(row.os?.length ? { os: row.os } : {}),
+    skills: row.skills, rules: row.rules, scripts: row.scripts, hooks: row.hooks,
+  }))
+  const document = { schema_version: catalog.schema_version, generated_at: catalog.generated_at, partial: catalog.partial, plugins }
+  return JSON.stringify(document).replace(/[\u2028\u2029]/g, c => '\\u' + c.charCodeAt(0).toString(16)) + '\n'
+}
+
+/**
+ * Returns the catalog, or null when the bytes are missing, corrupt,
+ * unsupported or not in the canonical form the crawler writes.
+ * @param {Uint8Array} bytes
  * @returns {Catalog | null}
  */
-export function parseCatalog(text) {
-  if (new Blob([text]).size > maxBytes) return null
+export function parseCatalog(bytes) {
+  if (bytes.length > maxBytes) return null
+  /** @type {string} */
+  let text
   /** @type {unknown} */
   let data
   try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch (error) {
+    if (error instanceof TypeError) return null // malformed UTF-8
+    throw error
+  }
+  try {
     data = JSON.parse(text)
-  } catch {
-    return null
+  } catch (error) {
+    if (error instanceof SyntaxError) return null
+    throw error
   }
   if (!isObject(data)) return null
-  const keys = Object.keys(data)
-  if (keys.length !== documentKeys.length || !documentKeys.every(key => keys.includes(key))) return null
-  const { schema_version: version, generated_at: generatedAt, partial, plugins } = data
-  if (version !== 1 || typeof generatedAt !== 'string' || typeof partial !== 'boolean' || !Array.isArray(plugins)) return null
-  const generated = parseTime(generatedAt)
-  if (Number.isNaN(generated)) return null
-  let previous = ''
-  for (const row of plugins) {
-    if (!validPlugin(row, generated)) return null
-    if (!(previous < row.source)) return null
-    previous = row.source
-  }
-  return /** @type {Catalog} */ (data)
+  const { schema_version: version, partial, plugins } = data
+  const generated = parseTime(data.generated_at)
+  if (version !== 1 || Number.isNaN(generated) || typeof partial !== 'boolean' || !Array.isArray(plugins)) return null
+  if (!plugins.every((row, i) => validPlugin(row, generated) && (i === 0 || plugins[i - 1].source < row.source))) return null
+  const catalog = /** @type {Catalog} */ (data)
+  return encode(catalog) === text ? catalog : null
 }
 
 /**
@@ -147,12 +160,12 @@ export function installCommand(plugin) {
 }
 
 /**
- * Rows fully checked within seven days, and how many were hidden.
+ * Rows fully checked less than seven days ago, and how many were hidden.
  * @param {Catalog} catalog
  * @param {number} now
  */
 export function visibleRows(catalog, now) {
-  const rows = catalog.plugins.filter(row => now - Date.parse(row.checked_at) <= expiredAfterMs)
+  const rows = catalog.plugins.filter(row => now - Date.parse(row.checked_at) < expiredAfterMs)
   return { rows, hidden: catalog.plugins.length - rows.length }
 }
 
