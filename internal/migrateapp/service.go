@@ -301,7 +301,13 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			existingVendors[identity.FullName()] = true
 		}
 	}
-	mappings, err := migrate.ResolveMappingsWithVendorSources(automaticPackages, options.FileMappings, options.CLIMappings, options.VendorUnmapped, existingVendors, base.Project.Freshness == string(freshness.PolicyInstall))
+	declaredGitHub := make(map[string]string)
+	for _, declaration := range existing.Project.Dependencies {
+		if strings.HasPrefix(declaration.Source, "github:") {
+			declaredGitHub[declaration.Source] = declaration.Requested
+		}
+	}
+	mappings, err := migrate.ResolveMappingsWithVendorSources(automaticPackages, options.FileMappings, options.CLIMappings, options.VendorUnmapped, existingVendors, declaredGitHub, base.Project.Freshness == string(freshness.PolicyInstall))
 	if err != nil {
 		var unmapped *migrate.UnmappedPackageError
 		var conflict *migrate.MappingConflictError
@@ -973,6 +979,9 @@ func validateSourceCollisions(declarations []dependency.Declaration, mappedFrom 
 					from = fromSecond
 				}
 				remedy = fmt.Sprintf("revise the mapping for Tessl package %s to use a non-conflicting target (for example with --map or --mapping-file)", migrate.DiagnosticToken(from)) + retryWithRevisedMapping
+				if accepted := declaredMapRemedy(declarations, identity, from); accepted != "" {
+					remedy = fmt.Sprintf("map Tessl package %s to the source this project already declares with %s", migrate.DiagnosticToken(from), accepted) + retryWithRevisedMapping
+				}
 			default:
 				remedy = fmt.Sprintf("if you intend to remove one of the existing dependencies, preview uninstalling the full source %s or %s by passing both --dry-run and --project for the migration project to acr uninstall. After removing the intended dependency from that project, repeat the original migration invocation with the same options", first, second)
 			}
@@ -981,6 +990,30 @@ func validateSourceCollisions(declarations []dependency.Declaration, mappedFrom 
 		seen[identity] = declaration.Source
 	}
 	return nil
+}
+
+// declaredMapRemedy returns the exact --map that keeps the GitHub declaration
+// the project already holds for identity, or "" when that declaration is not
+// the one colliding with a tessl: target.
+func declaredMapRemedy(declarations []dependency.Declaration, identity, from string) string {
+	var tesslMapped, declared *dependency.Declaration
+	for index := range declarations {
+		declaration := &declarations[index]
+		switch declaration.Source {
+		case "tessl:" + identity:
+			tesslMapped = declaration
+		case "github:" + identity:
+			declared = declaration
+		}
+	}
+	if tesslMapped == nil || declared == nil || from != identity {
+		return ""
+	}
+	target := declared.Source
+	if declared.Requested != "" && declared.Requested != "latest" {
+		target += "@" + declared.Requested
+	}
+	return "--map " + from + "=" + target
 }
 
 func (service *Service) resolveMapping(ctx context.Context, existing dependency.State, mapping migrate.Mapping) (string, dependency.LockedDependency, *dependency.Release, bool, error) {
