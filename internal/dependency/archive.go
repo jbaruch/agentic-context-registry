@@ -33,6 +33,7 @@ type verifiedPackage struct {
 	Version          string
 	ContentHash      string
 	ManifestFilename string
+	Manifest         manifest.Manifest
 }
 
 func verifyPackageArchive(ctx context.Context, contents []byte, repository Repository, plugin string, locked LockedDependency, warnings io.Writer) (verifiedPackage, error) {
@@ -48,7 +49,7 @@ func verifyPackageArchive(ctx context.Context, contents []byte, repository Repos
 	if err := cleanup(); err != nil {
 		return verifiedPackage{}, err
 	}
-	return verifiedPackage{Version: pkg.Manifest.Version, ContentHash: hash, ManifestFilename: pkg.manifestFilename}, nil
+	return verifiedPackage{Version: pkg.Manifest.Version, ContentHash: hash, ManifestFilename: pkg.manifestFilename, Manifest: pkg.Manifest}, nil
 }
 
 func materializePackageArchive(ctx context.Context, contents []byte, repository Repository, plugin, diagnosticSource, purpose string, locked LockedDependency, warnings io.Writer) (_ MaterializedPackage, _ string, _ func() error, err error) {
