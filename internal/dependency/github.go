@@ -265,7 +265,7 @@ func WithHTTPClient(httpClient *http.Client) ClientOption {
 }
 
 // WithTokenProvider replaces credential discovery with provider and makes
-// every request fail before networking when it supplies no token. Ambient
+// every authenticated request fail before networking when it supplies no token. Ambient
 // environment, gh and Git credentials are never consulted.
 func WithTokenProvider(provider func(context.Context) string) ClientOption {
 	return func(client *GitHubClient) {

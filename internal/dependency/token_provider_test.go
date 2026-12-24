@@ -9,8 +9,12 @@ import (
 )
 
 func TestExplicitTokenProviderFailsClosed(t *testing.T) {
+	// Failing gh and git stubs lead PATH: a provider that fell back to
+	// discovery would run one and leave a trace entry.
+	trace := credentialFixture(t, fakeCommandShell(t), "printf 'ambient-gh\\n'\nexit 1\n", "printf 'ambient-git\\n'\nexit 1\n")
 	t.Setenv("GH_TOKEN", "ambient-gh")
 	t.Setenv("GITHUB_TOKEN", "ambient-github")
+	defer assertProbeTrace(t, trace, "")
 	for name, provider := range map[string]func(context.Context) string{
 		"nil":   nil,
 		"empty": func(context.Context) string { return "  " },
