@@ -305,7 +305,11 @@ func FormatCoexistenceText(report MigrationReport) string {
 	}
 	for _, mapping := range report.Mappings {
 		if mapping.Origin == MappingOriginDeclared {
-			fmt.Fprintf(&builder, "Mapped %s → %s (declared in agents.yaml)\n", DiagnosticToken(mapping.From), DiagnosticToken(mapping.Source))
+			origin := "declared in agents.yaml"
+			if mapping.LocalPath != "" {
+				origin += ", path " + DiagnosticToken(mapping.LocalPath)
+			}
+			fmt.Fprintf(&builder, "Mapped %s → %s (%s)\n", DiagnosticToken(mapping.From), DiagnosticToken(mapping.Source), origin)
 		}
 	}
 	if report.DryRun && len(report.Project.Agents) != 0 {

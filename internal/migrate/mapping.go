@@ -33,6 +33,8 @@ type Mapping struct {
 	Origin       string   `json:"origin,omitempty" yaml:"-"`
 	Overrides    []string `json:"overrides,omitempty" yaml:"-"`
 	Explicit     bool     `json:"-" yaml:"-"`
+	// LocalPath is the declared local row's path, set only for a declared mapping.
+	LocalPath string `json:"-" yaml:"-"`
 }
 
 type mappingDocument struct {
@@ -245,7 +247,11 @@ func declaredMapping(pkg PackageReport, declared []dependency.Declaration) (Mapp
 	source := "github:" + pkg.TesslIdentity
 	for _, declaration := range declared {
 		if declaration.Source == source {
-			return Mapping{From: pkg.TesslIdentity, Source: source, Requested: declaration.Requested, Origin: MappingOriginDeclared, Explicit: true}, true
+			mapping := Mapping{From: pkg.TesslIdentity, Source: source, Requested: declaration.Requested, Origin: MappingOriginDeclared, Explicit: true}
+			if declaration.Requested == dependency.RequestedLocal {
+				mapping.LocalPath = declaration.Path
+			}
+			return mapping, true
 		}
 	}
 	return Mapping{}, false

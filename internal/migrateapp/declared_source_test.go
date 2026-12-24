@@ -75,7 +75,7 @@ func TestFinalizeKeepsLocalDeclarationPath(t *testing.T) {
 			args = append(args, "--dry-run")
 		}
 		_, stderr, exit := runCLI(t, app, args...)
-		const line = `Mapped "example/orphan" → "github:example/orphan" (declared in agents.yaml)`
+		const line = `Mapped "example/orphan" → "github:example/orphan" (declared in agents.yaml, path "package")`
 		if exit != cli.ExitConflict || !strings.Contains(stderr, "blocked by 1 condition(s): effective-diff") || !strings.Contains(stderr, line) {
 			t.Fatalf("dryRun=%t: exit=%d stderr=%q", dryRun, exit, stderr)
 		}
