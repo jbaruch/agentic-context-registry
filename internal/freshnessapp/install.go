@@ -67,14 +67,24 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 		}
 		result.Notices = append(result.Notices, Notice{Code: notice.Code, Message: notice.Message})
 	}
+	for _, version := range reconciled.Versions {
+		if version.Changed {
+			result.Versions = append(result.Versions, version)
+		}
+	}
 	affected := affectedAgents(realized.Plan, previous)
 	if len(affected) != 0 {
 		result.RestartRequired = true
 		result.RestartAgents = affected
-		result.Notices = append(result.Notices, Notice{
-			Code:    CodeRestartRequired,
-			Message: fmt.Sprintf("Restart affected agents to load freshness changes: %s.", strings.Join(affected, ", ")),
-		})
+		format, args := "Restart affected agents to load freshness changes: %s", []any{strings.Join(affected, ", ")}
+		if len(result.Versions) == 0 {
+			format += "."
+		}
+		for _, version := range result.Versions {
+			format += "\n%s"
+			args = append(args, version)
+		}
+		result.Notices = append(result.Notices, noticef(CodeRestartRequired, format, args...))
 	}
 	return result, nil
 }
