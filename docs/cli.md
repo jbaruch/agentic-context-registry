@@ -47,8 +47,8 @@ are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, and `copilot`. With
   the Claude Code or Codex host when selected. A host outside those three files or
   multiple hosts causes `realization_failed` before any write.
 - **Grok skills.** Grok writes `.grok/skills/<name>/`. When Claude Code, Cursor, or
-  `sharedSkills: true` writes a tree Grok loads, Grok links to that tree and skips
-  writing its own. See [skill layout](adapters.md#skill-layout).
+  `sharedSkills: true` writes a tree Grok can read with its current compatibility settings, Grok can reuse it.
+  An unreadable setting gives Grok a native copy and a `skill_layout` notice. See [skill layout](adapters.md#skill-layout).
 - **Grok overrides.** `--agent grok` must also name any `claude-code`, `codex`, or
   `cursor` that is configured or keeps outputs. An override that omits Grok must
   avoid creating a second copy of its retained rules or skills. Violations exit

@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -45,8 +46,8 @@ var skillSwitches = map[string][]skillSwitch{
 		trees:   []string{".claude/skills", ".codex/skills", ".grok/skills"},
 	}},
 	"grok": {
-		{setting: "[compat.claude] skills in ~/.grok/config.toml", trees: []string{".claude/skills"}},
-		{setting: "[compat.cursor] skills in ~/.grok/config.toml", trees: []string{".cursor/skills"}},
+		{setting: "[compat.claude] skills (overridden by GROK_CLAUDE_SKILLS_ENABLED)", trees: []string{".claude/skills"}},
+		{setting: "[compat.cursor] skills (overridden by GROK_CURSOR_SKILLS_ENABLED)", trees: []string{".cursor/skills"}},
 	},
 }
 
@@ -63,7 +64,8 @@ var agentNames = map[string]string{
 // SkillLayout is where package skills land for one agent set.
 type SkillLayout struct {
 	// loaded maps each agent to the written trees it loads, its own first.
-	loaded map[string][]string
+	loaded   map[string][]string
+	problems map[string]error
 }
 
 // OwnSkillTree is the tree agent writes when the layout gives it one, or ""
@@ -105,10 +107,11 @@ func (layout SkillLayout) Writes(agent string) bool {
 // fewest extra copies it prefers copies a user setting can remove, then
 // agents reading their copy without depending on such a setting, then fewer
 // trees. The shared surface is written whenever sharedSkills is on.
-func (selection Selection) SkillLayout() SkillLayout {
+func (selection Selection) SkillLayout(ctx context.Context) SkillLayout {
 	agents := slices.DeleteFunc(slices.Clone(selection.Agents), func(agent string) bool { return skillReaders[agent] == nil })
 	slices.Sort(agents)
 	agents = slices.Compact(agents)
+	readers, problems := skillDiscovery(ctx, agents)
 	var best []string
 	var bestScore [4]int
 	for mask := 0; mask < 1<<len(agents); mask++ {
@@ -121,29 +124,29 @@ func (selection Selection) SkillLayout() SkillLayout {
 				written = append(written, OwnSkillTree(agent))
 			}
 		}
-		score, ok := scoreSkillLayout(agents, written)
+		score, ok := scoreSkillLayout(agents, written, readers)
 		if ok && (best == nil || slices.Compare(score[:], bestScore[:]) < 0) {
 			best, bestScore = written, score
 		}
 	}
-	layout := SkillLayout{loaded: map[string][]string{}}
+	layout := SkillLayout{loaded: map[string][]string{}, problems: problems}
 	for _, agent := range agents {
-		layout.loaded[agent] = loadedTrees(agent, best)
+		layout.loaded[agent] = loadedTrees(readers[agent], best)
 	}
 	return layout
 }
 
-func loadedTrees(agent string, written []string) []string {
-	return slices.DeleteFunc(slices.Clone(skillReaders[agent]), func(tree string) bool { return !slices.Contains(written, tree) })
+func loadedTrees(reads, written []string) []string {
+	return slices.DeleteFunc(slices.Clone(reads), func(tree string) bool { return !slices.Contains(written, tree) })
 }
 
 // scoreSkillLayout counts extra copies, extra copies no user setting removes,
 // agents whose only copy a user setting removes, and written trees. A layout
 // where some agent loads nothing fails.
-func scoreSkillLayout(agents, written []string) ([4]int, bool) {
+func scoreSkillLayout(agents, written []string, readers map[string][]string) ([4]int, bool) {
 	score := [4]int{3: len(written)}
 	for _, agent := range agents {
-		loaded := loadedTrees(agent, written)
+		loaded := loadedTrees(readers[agent], written)
 		switch {
 		case len(loaded) == 0:
 			return score, false
@@ -190,20 +193,27 @@ func resolvingSettings(agent string, loaded []string) ([]string, bool) {
 }
 
 // Notices tells the operator about each agent that loads a package skill
-// more than once, or only through a user setting.
+// more than once, borrows its only copy through a user setting, or needs
+// its native tree because that setting could not be determined.
 func (layout SkillLayout) Notices() []Notice {
 	var notices []Notice
 	for _, agent := range slices.Sorted(maps.Keys(layout.loaded)) {
 		loaded, name := layout.loaded[agent], agentNames[agent]
+		if err := layout.problems[agent]; err != nil {
+			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be read (%s). Using %s so package skills remain available. Extra copies may be visible. Check the setting and run acr realize again.", name, err, OwnSkillTree(agent))})
+			continue
+		}
 		if len(loaded) == 1 {
 			if setting := switchFor(agent, loaded[0]); setting != "" {
-				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s loads package skills only from %s, which it reads while %s is on, the default. A copy of its own would show each skill twice there; with the setting off, %s loads no package skills.", name, loaded[0], setting, name)})
+				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s loads package skills only from %s, which it reads while %s is on, the default. Run acr realize after changing the setting to refresh its skill tree.", name, loaded[0], setting)})
 			}
 			continue
 		}
 		message := fmt.Sprintf("%s loads each package skill from %s, and the agents selected beside it leave no layout with one copy.", name, strings.Join(loaded, " and "))
 		if settings, ok := resolvingSettings(agent, loaded); ok {
 			message += " Turn off " + strings.Join(settings, " and ") + " to load each once."
+		} else if agent == "cursor" {
+			message += " Turn off " + skillSwitches[agent][0].setting + " and run acr realize to use .cursor/skills."
 		} else {
 			message += fmt.Sprintf(" No %s setting leaves exactly one copy.", name)
 		}
