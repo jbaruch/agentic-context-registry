@@ -2,12 +2,15 @@ package adapter
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
 func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
+	defaultSkillSettings(t)
 	tests := map[string]struct {
 		agents  []string
 		shared  bool
@@ -32,7 +35,7 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 		"grok reads cursor": {
 			agents:  []string{"cursor", "grok"},
 			trees:   map[string]string{"cursor": ".cursor/skills", "grok": ".cursor/skills"},
-			notices: []string{"Grok loads package skills only from .cursor/skills, which it reads while [compat.cursor] skills in ~/.grok/config.toml is on, the default."},
+			notices: []string{"Grok loads package skills only from .cursor/skills, which it reads while [compat.cursor] skills (overridden by GROK_CURSOR_SKILLS_ENABLED) is on, the default."},
 		},
 		"antigravity writes its own tree beside codex": {
 			agents: []string{"antigravity", "codex"},
@@ -49,8 +52,8 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 				"copilot": ".claude/skills", "cursor": ".claude/skills", "grok": ".claude/skills",
 			},
 			notices: []string{
-				"Cursor loads each package skill from .claude/skills and .codex/skills, and the agents selected beside it leave no layout with one copy. No Cursor setting leaves exactly one copy.",
-				"Grok loads package skills only from .claude/skills, which it reads while [compat.claude] skills in ~/.grok/config.toml is on, the default.",
+				`Cursor loads each package skill from .claude/skills and .codex/skills, and the agents selected beside it leave no layout with one copy. Turn off Cursor's "Include Third-Party Plugins, Skills, and Other Configs" setting and run acr realize to use .cursor/skills.`,
+				"Grok loads package skills only from .claude/skills, which it reads while [compat.claude] skills (overridden by GROK_CLAUDE_SKILLS_ENABLED) is on, the default.",
 			},
 		},
 		"all six with sharedSkills": {
@@ -62,13 +65,13 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 			notices: []string{
 				"Copilot loads each package skill from .agents/skills and .claude/skills, and the agents selected beside it leave no layout with one copy. No Copilot setting leaves exactly one copy.",
 				`Cursor loads each package skill from .agents/skills and .claude/skills, and the agents selected beside it leave no layout with one copy. Turn off Cursor's "Include Third-Party Plugins, Skills, and Other Configs" setting to load each once.`,
-				"Grok loads each package skill from .agents/skills and .claude/skills, and the agents selected beside it leave no layout with one copy. Turn off [compat.claude] skills in ~/.grok/config.toml to load each once.",
+				"Grok loads each package skill from .agents/skills and .claude/skills, and the agents selected beside it leave no layout with one copy. Turn off [compat.claude] skills (overridden by GROK_CLAUDE_SKILLS_ENABLED) to load each once.",
 			},
 		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			layout := Selection{Agents: test.agents, SharedSkills: test.shared}.SkillLayout()
+			layout := Selection{Agents: test.agents, SharedSkills: test.shared}.SkillLayout(t.Context())
 			for _, agent := range slices.Sorted(maps.Keys(test.trees)) {
 				if got := layout.Tree(agent); got != test.trees[agent] {
 					t.Errorf("%s tree = %q, want %q", agent, got, test.trees[agent])
@@ -94,6 +97,7 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 // each agent left loading more than one, or loading its only copy through a
 // user setting.
 func TestSkillLayoutServesEverySelection(t *testing.T) {
+	defaultSkillSettings(t)
 	agents := slices.Sorted(maps.Keys(skillReaders))
 	for mask := 1; mask < 1<<len(agents); mask++ {
 		var selected []string
@@ -103,7 +107,7 @@ func TestSkillLayoutServesEverySelection(t *testing.T) {
 			}
 		}
 		for _, shared := range []bool{false, true} {
-			layout := Selection{Agents: selected, SharedSkills: shared}.SkillLayout()
+			layout := Selection{Agents: selected, SharedSkills: shared}.SkillLayout(t.Context())
 			notices := layout.Notices()
 			for _, agent := range selected {
 				loaded := layout.loaded[agent]
@@ -123,6 +127,93 @@ func TestSkillLayoutServesEverySelection(t *testing.T) {
 					t.Fatalf("%v shared=%t: %s loads only %v through a setting, notices %+v", selected, shared, agent, loaded, notices)
 				}
 			}
+		}
+	}
+}
+
+func defaultSkillSettings(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("AppData", home)
+	t.Setenv("CURSOR_USER_DATA_DIR", "")
+	t.Setenv("GROK_HOME", filepath.Join(home, ".grok"))
+	for _, key := range []string{"GROK_CURSOR_SKILLS_ENABLED", "GROK_CLAUDE_SKILLS_ENABLED"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestGrokSkillSourcesAndSharedLayout(t *testing.T) {
+	defaultSkillSettings(t)
+	dir := t.TempDir()
+	t.Setenv("GROK_HOME", dir)
+	file := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selection := Selection{Agents: []string{"claude-code", "cursor", "grok"}}
+	file("managed_config.toml", "[compat.claude]\nskills = false\n[compat.cursor]\nskills = false\n")
+	if got := selection.SkillLayout(t.Context()).Tree("grok"); got != ".grok/skills" {
+		t.Fatalf("managed defaults: got %s", got)
+	}
+	file("config.toml", "[compat.claude]\nskills = true\n")
+	if got := selection.SkillLayout(t.Context()).Tree("grok"); got != ".claude/skills" {
+		t.Fatalf("user override: got %s", got)
+	}
+	file("requirements.toml", "[compat.claude]\nskills = false\n")
+	if got := selection.SkillLayout(t.Context()).Tree("grok"); got != ".grok/skills" {
+		t.Fatalf("requirements: got %s", got)
+	}
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	if got := selection.SkillLayout(t.Context()).Tree("grok"); got != ".claude/skills" {
+		t.Fatalf("environment override: got %s", got)
+	}
+	selection.Agents = []string{"cursor", "grok"}
+	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "true")
+	if got := selection.SkillLayout(t.Context()).Tree("grok"); got != ".cursor/skills" {
+		t.Fatalf("Cursor compatibility enabled: got %s", got)
+	}
+	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "0")
+	if got := selection.SkillLayout(t.Context()).Tree("grok"); got != ".grok/skills" {
+		t.Fatalf("Cursor compatibility disabled: got %s", got)
+	}
+	selection.SharedSkills = true
+	if got := selection.SkillLayout(t.Context()).Tree("grok"); got != ".agents/skills" {
+		t.Fatalf("shared tree with compatibility disabled: got %s", got)
+	}
+	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "broken")
+	layout := selection.SkillLayout(t.Context())
+	if !layout.Writes("grok") || !slices.ContainsFunc(layout.Notices(), func(n Notice) bool {
+		return n.Code == CodeSkillLayout && strings.Contains(n.Message, "invalid GROK_CURSOR_SKILLS_ENABLED")
+	}) {
+		t.Fatalf("uncertain shared layout: %+v", layout)
+	}
+}
+
+func TestGrokConditionalSkillSetting(t *testing.T) {
+	defaultSkillSettings(t)
+	config := filepath.Join(os.Getenv("GROK_HOME"), "config.toml")
+	if err := os.MkdirAll(filepath.Dir(config), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const patch = "[[version_overrides]]\nminimum_version = '1.0.116'\n"
+	for _, test := range []struct{ body, tree string }{
+		{patch + "[version_overrides.compat.claude]\nhooks = false\n", ".claude/skills"},
+		{patch + "[version_overrides.compat.claude]\nskills = false\n", ".grok/skills"},
+	} {
+		if err := os.WriteFile(config, []byte(test.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		layout := Selection{Agents: []string{"claude-code", "grok"}}.SkillLayout(t.Context())
+		if tree := layout.Tree("grok"); tree != test.tree {
+			t.Fatalf("tree = %s, want %s", tree, test.tree)
 		}
 	}
 }

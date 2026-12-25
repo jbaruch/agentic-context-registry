@@ -5,6 +5,7 @@ package realizeapp
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -342,6 +343,94 @@ func TestSubsetNeedsTheAgentsItReadsFrom(t *testing.T) {
 			}
 			if stdout, stderr, status := runCLI(t, application, args...); status != cli.ExitSuccess {
 				t.Fatalf("realize with every owner exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
+			}
+		})
+	}
+}
+
+// Changing either host's setting must reconcile the actual package tree on
+// disk, including its support files, in both directions on the same project.
+func TestRealizeSkillsAfterCompatibilityChange(t *testing.T) {
+	for _, agent := range []string{"cursor", "grok"} {
+		t.Run(agent, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			root, packageRoot, state, value := realizationFixture(t)
+			initRepository(t, root)
+			policyPackage(t, packageRoot, &value)
+			value.Artifacts.Rules, value.Artifacts.Hooks = nil, nil
+			state.Project.Agents, state.Project.Freshness = []string{"claude-code", agent}, "none"
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			writeFixture(t, filepath.Join(root, ".grok/config.toml"), []byte("[compat.claude]\nskills = false\n"), 0o600)
+			service := NewService(fixtureLoader{root: packageRoot, manifest: value})
+			native := "." + agent + "/skills/acr__example__all-agents__release"
+			requireLayout := func(nativeExists bool, problem string) {
+				t.Helper()
+				result, err := service.Run(t.Context(), root, nil, realize.ModeApply)
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireExists(t, root, nativeExists, native+"/SKILL.md", native+"/references/contract.md")
+				requireExists(t, root, true, ".claude/skills/acr__example__all-agents__release/SKILL.md")
+				var warning string
+				for _, notice := range result.Notices {
+					if notice.Code == adapter.CodeSkillLayout && strings.Contains(notice.Message, "could not be read") {
+						warning = notice.Message
+					}
+				}
+				if problem == "" && warning != "" || problem != "" && (!strings.Contains(warning, problem) || !strings.Contains(warning, "."+agent+"/skills")) {
+					t.Fatalf("unexpected fallback notice %q for problem %q", warning, problem)
+				}
+			}
+			requireLayout(false, "") // no user config
+			if agent == "cursor" {
+				configDir, err := os.UserConfigDir()
+				if err != nil {
+					t.Fatal(err)
+				}
+				db := filepath.Join(configDir, "Cursor/User/globalStorage/state.vscdb")
+				if err := os.MkdirAll(filepath.Dir(db), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				sql := func(statement string) {
+					t.Helper()
+					if out, err := exec.Command("sqlite3", "-batch", "-init", os.DevNull, db, statement).CombinedOutput(); err != nil {
+						t.Fatalf("fixture database: %v: %s", err, out)
+					}
+				}
+				sql("CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value BLOB)")
+				requireLayout(false, "") // existing database, absent key
+				sql("INSERT INTO ItemTable VALUES ('cursor/thirdPartyExtensibilityEnabled','false')")
+				requireLayout(true, "")
+				sql("UPDATE ItemTable SET value = 'true'")
+				requireLayout(false, "")
+				sql("UPDATE ItemTable SET value = 'invalid'")
+				requireLayout(true, "thirdPartyExtensibilityEnabled")
+				writeFixture(t, db, []byte("invalid sqlite database"), 0o600)
+				requireLayout(true, "state.vscdb")
+				// A separate profile has its own setting (absent defaults on).
+				t.Setenv("CURSOR_USER_DATA_DIR", filepath.Join(home, "second profile"))
+				requireLayout(false, "")
+			} else {
+				config := filepath.Join(home, ".grok/config.toml")
+				writeFixture(t, config, []byte("[compat.claude]\nskills = false\n"), 0o600)
+				requireLayout(true, "")
+				writeFixture(t, config, []byte("[compat.claude]\nskills = true\n"), 0o600)
+				requireLayout(false, "")
+				writeFixture(t, config, []byte("[compat.claude]\nskills = 'true'\n"), 0o600)
+				requireLayout(true, "compat.claude.skills")
+				writeFixture(t, config, []byte("["), 0o600)
+				requireLayout(true, "invalid TOML")
+				if err := os.Remove(config); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(config, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				requireLayout(true, "config.toml")
 			}
 		})
 	}
