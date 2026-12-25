@@ -1,0 +1,115 @@
+// Command acr-catalog refreshes the public plugin catalog snapshot.
+//
+// Usage:
+//
+//	acr-catalog -prior FILE -out FILE
+//
+// It validates the prior catalog.json, runs one pass and writes the next
+// snapshot to -out atomically. A missing, corrupt or unsupported prior is
+// unavailable: the command writes nothing and the live snapshot stays
+// published.
+//
+// On success it exits 0 and prints the pass report to stdout as
+// newline-delimited key=value lines: partial=true or partial=false, then one
+// count=integer line per count in key order, then one alert=text line per
+// owner alert. Diagnostics go to stderr. Failures exit 1 and usage errors
+// exit 2.
+package main
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/catalog"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], time.Now(), os.Stdout, os.Stderr))
+}
+
+func run(args []string, now time.Time, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("acr-catalog", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	priorPath := flags.String("prior", "", "validated catalog.json from the previous pass")
+	outPath := flags.String("out", "", "where to write the refreshed catalog.json")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if *outPath == "" || *priorPath == "" || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: acr-catalog -prior FILE -out FILE")
+		return 2
+	}
+	prior, err := readPrior(*priorPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: prior catalog unavailable: %v\nRepair or restore it, then retry.\n", err)
+		return 1
+	}
+	next, report, err := catalog.Refresh(prior, now)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: refresh catalog: %v\nNothing was written and the live snapshot stays published.\n", err)
+		return 1
+	}
+	contents, err := catalog.Encode(next)
+	if err == nil {
+		err = writeAtomic(*outPath, contents)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "error: write catalog: %v\nMake sure the -out directory exists and is writable, then retry.\n", err)
+		return 1
+	}
+	if _, err := stdout.Write(formatReport(next.Partial, report)); err != nil {
+		fmt.Fprintf(stderr, "error: write report: %v\nThe catalog was written; rerun the pass to see its report.\n", err)
+		return 1
+	}
+	return 0
+}
+
+func readPrior(path string) (catalog.Catalog, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return catalog.Catalog{}, err
+	}
+	value, err := catalog.Decode(file)
+	return value, errors.Join(err, file.Close())
+}
+
+func formatReport(partial bool, report catalog.Report) []byte {
+	var buffer bytes.Buffer
+	fmt.Fprintf(&buffer, "partial=%t\n", partial)
+	for _, key := range slices.Sorted(maps.Keys(report.Counts)) {
+		fmt.Fprintf(&buffer, "%s=%d\n", key, report.Counts[key])
+	}
+	for _, alert := range report.Alerts {
+		fmt.Fprintf(&buffer, "alert=%s\n", alert)
+	}
+	return buffer.Bytes()
+}
+
+func writeAtomic(target string, contents []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(target), ".catalog-*.json")
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(contents)
+	if writeErr == nil {
+		writeErr = file.Chmod(0o644)
+	}
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return errors.Join(err, os.Remove(file.Name()))
+	}
+	if err := os.Rename(file.Name(), target); err != nil {
+		return errors.Join(err, os.Remove(file.Name()))
+	}
+	return nil
+}
