@@ -18,6 +18,8 @@ const (
 	CodeMappingConflict              = "mapping_conflict"
 	CodeAgentPluginWarning           = "agent_plugin_warning"
 	CodeArchiveCacheUnavailable      = "package_archive_cache_unavailable"
+	CodeSelectedAgentsNotRealized    = "selected_agents_not_realized"
+	CodeSelectedAgentsChanged        = "selected_agents_changed"
 	CodePendingTransaction           = "pending_transaction"
 	CodeProjectStateConflict         = "project_state_conflict"
 	CodeRecoveryConflict             = "recovery_conflict"
@@ -160,7 +162,8 @@ var RefusalCodes = []string{
 }
 
 // NoticeCodes is the complete, stable set of machine-readable codes that
-// describe an exit-zero observation.
+// describe an observation: an exit-zero notice, or one that accompanies an
+// application error.
 var NoticeCodes = []string{
 	"adapter_hook_skipped",
 	"ambiguous_legacy_git_exclusion",
@@ -169,6 +172,8 @@ var NoticeCodes = []string{
 	"applied_evidence_unavailable",
 	CodeDependencyHoldResumable,
 	"detected_agent_not_selected",
+	CodeSelectedAgentsNotRealized,
+	CodeSelectedAgentsChanged,
 	developmentBuildCode,
 	"directory_cleanup_skipped",
 	CodeTesslSnapshotPin,

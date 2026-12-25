@@ -28,9 +28,8 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host) *
 	return &Application{inner: inner, prompter: prompter, detect: detectProject, host: host}
 }
 
-// Execute asks whatever the invocation needs, then delegates. A realize or
-// check that succeeded, or a check that reported drift, also names installed
-// agents the project does not select.
+// Execute asks whatever the invocation needs, then delegates. Eligible
+// commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	invocation, err := application.expandAllAgents(ctx, invocation)
 	if err != nil {
@@ -39,7 +38,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInit {
 		return application.initialize(ctx, invocation)
 	}
-	selection, err := application.setupFirstInstall(ctx, invocation)
+	selection, setupRan, err := application.setupFirstInstall(ctx, invocation)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
@@ -53,48 +52,64 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track,
 		}
 	}
+	var accepted []string
+	var changed []cli.Notice
+	if !setupRan {
+		// A first install just asked which agents to select, so the user chose.
+		accepted, changed, err = application.offerUnselected(ctx, invocation)
+		if err != nil {
+			return cli.Result{}, setupError(err)
+		}
+	}
 	result, err := application.inner.Execute(ctx, invocation)
 	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
 		result, err = application.chooseDowngrade(ctx, invocation)
 	}
-	if (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandCheck) && (err == nil || reportsDrift(err)) {
+	if err != nil && accepted != nil {
+		// The command's typed error renders alone, so the kept yes gets a notice.
+		result.Notices = append(result.Notices, application.notRealizedNotice(invocation.ProjectDirectory, accepted))
+	}
+	switch {
+	case changed != nil:
+		result.Notices = append(result.Notices, changed...)
+	case reportsUnselected(invocation.Command) && (err == nil || reportsDrift(err)):
 		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)...)
 	}
 	return result, err
 }
 
 // setupFirstInstall answers the init questions before the first acr install
-// SOURCE of a project that has no agents.yaml. Absence, not an empty agents
+// SOURCE of a project that has no agents.yaml. ran reports that it did. Absence, not an empty agents
 // list, is the trigger: a project that deliberately selected nothing must not
 // be asked again on every install. A bare acr install reconciles declarations
 // a project without an agents.yaml does not have, so it asks nothing.
-func (application *Application) setupFirstInstall(ctx context.Context, invocation cli.Invocation) (setup.Selection, error) {
+func (application *Application) setupFirstInstall(ctx context.Context, invocation cli.Invocation) (selection setup.Selection, ran bool, err error) {
 	if invocation.Command != cli.CommandInstall || (invocation.Source == "" && invocation.LocalPath == "") {
-		return setup.Selection{}, nil
+		return setup.Selection{}, false, nil
 	}
 	configured, err := setup.Configured(invocation.ProjectDirectory)
 	if err != nil || configured {
-		return setup.Selection{}, err
+		return setup.Selection{}, false, err
 	}
 	if err := dependency.ValidateInstallSource(invocation); err != nil {
-		return setup.Selection{}, err
+		return setup.Selection{}, false, err
 	}
-	selection, err := application.chooseSetup(ctx, invocation, configured)
+	selection, err = application.chooseSetup(ctx, invocation, configured)
 	if err != nil {
-		return setup.Selection{}, err
+		return setup.Selection{}, true, err
 	}
 	if strings.Contains(invocation.Source, "#") || strings.HasPrefix(invocation.Source, "npm:") {
 		// Install persists this selection with the dependency only after resolution.
-		return selection, nil
+		return selection, true, nil
 	}
 	if _, err := setup.Apply(ctx, invocation.ProjectDirectory, selection, invocation.DryRun); err != nil {
-		return setup.Selection{}, err
+		return setup.Selection{}, true, err
 	}
 	if invocation.DryRun {
 		// Nothing was written, so the preview carries the selection instead.
-		return selection, nil
+		return selection, true, nil
 	}
-	return setup.Selection{}, nil
+	return setup.Selection{}, true, nil
 }
 
 // chooseDowngrade asks the three-option rollback question and re-invokes the
@@ -148,4 +163,113 @@ func downgradeChoiceRequired(err error) bool {
 // inner application already returns.
 func (application *Application) interactive(invocation cli.Invocation) bool {
 	return application.prompter.Interactive() && !invocation.NonInteractive && invocation.Output != cli.OutputJSON
+}
+
+// realizesProject lists commands that apply the stored selection by default.
+func realizesProject(command cli.Command) bool {
+	switch command {
+	case cli.CommandInstall, cli.CommandUpdate, cli.CommandUninstall, cli.CommandRealize:
+		return true
+	}
+	return false
+}
+
+// resume stops after writing state, check, outdated and verify only read, and
+// freshness runs from a session hook. They report unselected agents without
+// asking. list stays silent.
+func reportsUnselected(command cli.Command) bool {
+	switch command {
+	case cli.CommandResume, cli.CommandCheck, cli.CommandOutdated, cli.CommandVerify, cli.CommandFreshness:
+		return true
+	}
+	return realizesProject(command)
+}
+
+// asks reports whether this run can realize additions and may prompt. On a
+// configured project --agent narrows realize but install ignores it.
+func (application *Application) asks(invocation cli.Invocation) bool {
+	narrowed := invocation.Command == cli.CommandRealize && len(invocation.Agents) != 0
+	return realizesProject(invocation.Command) && !invocation.DryRun && !invocation.LockOnly && !narrowed && application.interactive(invocation)
+}
+
+// offerUnselected asks to add installed agents the project does not select
+// and writes a yes before the command runs, changing only the agents field and
+// only if agents.yaml still holds the bytes read before asking. It returns the selection a
+// yes wrote, or, when another acr init changed agents.yaml meanwhile, the
+// notice that replaces the usual one. A pending journal that blocks the write
+// leaves the offer to the notice: realization owns that recovery.
+func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) (accepted []string, changed []cli.Notice, err error) {
+	if !application.asks(invocation) {
+		return nil, nil, nil
+	}
+	configured, err := setup.Configured(invocation.ProjectDirectory)
+	if err != nil || !configured {
+		return nil, nil, nil
+	}
+	stored, snapshot, err := setup.StoredSnapshot(invocation.ProjectDirectory)
+	if err != nil {
+		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix the file it names, then run 'acr init' in the project directory."}}, nil
+	}
+	offer, ok := application.unselectedFrom(invocation.ProjectDirectory, stored)
+	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {
+		return nil, nil, nil
+	}
+	if realize.CheckSetupMutation(invocation.ProjectDirectory, false) != nil {
+		return nil, nil, nil
+	}
+	answer, err := application.prompter.Ask(ctx, Question{
+		ID:     "unselected-agents",
+		Prompt: "Installed but not selected in " + dependency.ProjectFilename + ": " + strings.Join(offer.missing, ", ") + ". Add to agents.yaml now?",
+		Kind:   QuestionSingleChoice,
+		Cancel: "no",
+		Options: []Option{
+			{Value: "yes", Label: "yes — select " + strings.Join(offer.proposed, ", ")},
+			{Value: "no", Label: "no — leave agents.yaml as it is", Selected: true},
+		},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
+		return nil, nil, nil
+	}
+	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track)
+	selected, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, snapshot, offer.proposed, layout)
+	if err != nil || selected.Written {
+		return selected.Stored, nil, err
+	}
+	changed = application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)
+	reason := dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + selectionText(selected.Stored) + "."
+	if len(selected.Conflicts) != 0 {
+		reason = "the yes was not written, because " + refusedSelection(selected.Conflicts, "")
+	}
+	if len(changed) == 0 {
+		changed = []cli.Notice{{Code: "installed_agent_not_selected", Message: reason}}
+	} else {
+		changed[0].Message = reason + "\n" + changed[0].Message
+	}
+	return nil, changed, nil
+}
+
+// notRealizedNotice reports the live selection after a failed command. The
+// realize advice holds only while the accepted agents are still selected.
+func (application *Application) notRealizedNotice(projectDirectory string, accepted []string) cli.Notice {
+	live, err := setup.Stored(projectDirectory)
+	if err != nil {
+		return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: "could not re-read " + dependency.ProjectFilename + " after the error (" + err.Error() + "), so the accepted agents may no longer be selected; check which agents it selects before running 'acr realize'."}
+	}
+	for _, agent := range accepted {
+		if !contains(live.Agents, agent) {
+			return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: dependency.ProjectFilename + " changed after you accepted " + strings.Join(accepted, ", ") + " and now selects " + selectionText(live.Agents) + "; the accepted agents are no longer all selected."}
+		}
+	}
+	return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: dependency.ProjectFilename + " now selects " + strings.Join(live.Agents, ", ") + "; run 'acr realize' in the project directory after fixing the error."}
+}
+
+// selectionText names a selection, saying so when it is empty.
+func selectionText(agents []string) string {
+	if len(agents) == 0 {
+		return "no agents"
+	}
+	return strings.Join(agents, ", ")
 }

@@ -310,23 +310,39 @@ func agentFlags(agents []string) string {
 	return "--agent " + strings.Join(agents, " --agent ")
 }
 
-// unselectedNotices names every agent installed on this machine that
-// agents.yaml does not select. The agents realization accepts beside the
-// stored selection get the acr init command, when the selection it names has
-// no conflict; the rest get the reason they are not in it. An agents.yaml that
-// selects nothing omits every installed agent, so only a project without the
-// file stays silent. The stored selection is read after the command ran, so a
-// read that fails here is a concurrent edit; the advisory is dropped instead
-// of failing a command that already did its work.
-func (application *Application) unselectedNotices(projectDirectory string, output cli.OutputFormat) []cli.Notice {
+// unselectedOffer is what the stored selection lacks among the agents
+// installed on this machine, and how to add it.
+type unselectedOffer struct {
+	stored   setup.Selection
+	omitted  []string
+	missing  []string
+	proposed []string
+	withheld []setup.Withheld
+	// conflicts is why the proposed selection cannot be written. It is empty
+	// when the command is safe to print or run.
+	conflicts []adapter.SelectionConflict
+}
+
+// unselectedFor reads agents.yaml and names every agent installed on this
+// machine that it does not select. The agents realization accepts beside the
+// stored selection are missing; the rest are withheld with the reason. An
+// agents.yaml that selects nothing omits every installed agent, so only a
+// project without the file stays silent. A read that fails is dropped: the
+// advisory must not fail a command.
+func (application *Application) unselectedFor(projectDirectory string) (unselectedOffer, bool) {
 	configured, err := setup.Configured(projectDirectory)
 	if err != nil || !configured {
-		return nil
+		return unselectedOffer{}, false
 	}
 	stored, err := setup.Stored(projectDirectory)
 	if err != nil {
-		return nil
+		return unselectedOffer{}, false
 	}
+	return application.unselectedFrom(projectDirectory, stored)
+}
+
+// unselectedFrom judges an already-read stored selection.
+func (application *Application) unselectedFrom(projectDirectory string, stored setup.Selection) (unselectedOffer, bool) {
 	var omitted []string
 	for _, agent := range setup.Installed(application.host) {
 		if !contains(stored.Agents, agent) {
@@ -334,7 +350,7 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 		}
 	}
 	if len(omitted) == 0 {
-		return nil
+		return unselectedOffer{}, false
 	}
 	omitted = setup.Union(omitted)
 	// The stored selection is kept whole: the suggested command repeats every
@@ -349,15 +365,26 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 		}
 	}
 	proposed := setup.Union(stored.Agents, missing)
+	return unselectedOffer{stored: stored, omitted: omitted, missing: missing, proposed: proposed, withheld: withheld, conflicts: layout.Conflicts(proposed)}, true
+}
+
+// unselectedNotices renders the offer as the installed_agent_not_selected
+// notice.
+func (application *Application) unselectedNotices(projectDirectory string, output cli.OutputFormat) []cli.Notice {
+	offer, ok := application.unselectedFor(projectDirectory)
+	if !ok {
+		return nil
+	}
+	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
 	if output != cli.OutputJSON {
 		lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
 		if len(missing) != 0 {
-			if remaining := layout.Conflicts(proposed); len(remaining) != 0 {
+			if remaining := offer.conflicts; len(remaining) != 0 {
 				for _, conflict := range remaining {
 					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict).label+".")
 				}
 			} else {
-				lines = append(lines, "In the project directory, run:", "acr init "+agentFlags(proposed), "acr realize")
+				lines = append(lines, "To add "+strings.Join(missing, ", ")+", run in the project directory:", "acr init "+agentFlags(proposed), "acr realize")
 			}
 		}
 		for _, entry := range withheld {
@@ -379,11 +406,10 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 	// The command is printed only when the whole selection it names has no
 	// conflict; one the stored selection or the project's instruction files
 	// already cause would make realization refuse the command's result too.
-	if remaining := layout.Conflicts(proposed); len(missing) != 0 && len(remaining) != 0 {
+	if remaining := offer.conflicts; len(missing) != 0 && len(remaining) != 0 {
 		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
 	} else if len(missing) != 0 {
-		message += fmt.Sprintf(" To add %s, run 'acr init %s' and then 'acr realize' in the project directory.",
-			strings.Join(missing, ", "), agentFlags(proposed))
+		message += fmt.Sprintf(" To add %s, run 'acr init %s' and then 'acr realize' in the project directory.", strings.Join(missing, ", "), agentFlags(proposed))
 	}
 	for _, reason := range reasons {
 		message += fmt.Sprintf(" Not offered: %s, because %s.", strings.Join(held[reason], ", "), reason)
