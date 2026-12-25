@@ -19,20 +19,40 @@ const apiOrigin = "https://api.github.com"
 
 // Limits bounds one crawl pass. DefaultLimits holds the production values.
 type Limits struct {
-	CoreCalls      int           // core API calls, failures included
-	Bytes          int64         // every response body byte
-	Window         time.Duration // pacing window and fetching deadline
-	RequestTimeout time.Duration // one request, excluding its pacing wait
-	CoreReserve    int           // core quota a pass leaves unspent
-	KnownSources   int           // listed sources checked per pass
+	CoreCalls         int           // core API calls, failures included
+	SearchCalls       int           // code search pages
+	Bytes             int64         // every response body byte
+	Window            time.Duration // pacing window and fetching deadline
+	RequestTimeout    time.Duration // one request, excluding its pacing wait
+	SearchGap         time.Duration // minimum spacing of search pages
+	CoreReserve       int           // core quota a pass leaves unspent
+	SearchReserve     int           // code search quota a pass leaves unspent
+	KnownSources      int           // listed sources checked per pass
+	NewSources        int           // new sources admitted per pass
+	ConsumerFiles     int           // consumer files read per pass
+	LeadsPerFile      int           // unique sources taken from one consumer file
+	ConsumerFileBytes int           // one consumer file
 }
 
 // DefaultLimits returns the budget the approved design allots to one pass.
 func DefaultLimits() Limits {
-	return Limits{CoreCalls: 400, Bytes: 512 << 20, Window: 11 * time.Minute, RequestTimeout: 2 * time.Minute, CoreReserve: 100, KnownSources: 40}
+	return Limits{
+		CoreCalls: 400, SearchCalls: 4, Bytes: 512 << 20, Window: 11 * time.Minute, RequestTimeout: 2 * time.Minute, SearchGap: 7 * time.Second,
+		CoreReserve: 100, SearchReserve: 2, KnownSources: 40, NewSources: 10, ConsumerFiles: 20, LeadsPerFile: 20,
+		ConsumerFileBytes: 384 << 10,
+	}
 }
 
-// quota is GitHub's core rate-limit resource as rate_limit reports it.
+// verifyCalls is the fewest core calls that can admit one new source:
+// identity, manifest, latest release, tag commit and archive. Each further
+// selector of the same repository adds one manifest read.
+const verifyCalls = 5
+
+// consumerReadCalls is the core cost of reading one consumer file: its
+// repository identity and its Contents.
+const consumerReadCalls = 2
+
+// quota is one GitHub rate-limit resource as rate_limit reports it.
 type quota struct {
 	Remaining int   `json:"remaining"`
 	Used      int   `json:"used"`
@@ -49,6 +69,7 @@ type budget struct {
 	allowed   int // affordable core calls
 	interval  time.Duration
 	nextCore  time.Time
+	nextFind  time.Time
 	bytes     int64
 	readFails int
 	halted    string
@@ -58,6 +79,8 @@ type budget struct {
 	reset       time.Time
 	priorUsed   int // the token's calls in the quota window before this pass's own
 	windowStart int // requests["core"] when the current window began
+	// Code search quota from rate_limit, then from every search response.
+	searchRemaining int
 }
 
 func newBudget(clock Clock, limits Limits) *budget {
@@ -69,9 +92,10 @@ func newBudget(clock Clock, limits Limits) *budget {
 // reserve. Calls are paced evenly across the time left until the reset, and
 // never faster than the local cap spread across the window; the cap and the
 // pass deadline truncate the batch.
-func (b *budget) plan(core quota) {
+func (b *budget) plan(core, search quota) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.searchRemaining = search.Remaining
 	now := b.clock.Now()
 	b.remaining, b.reset, b.priorUsed = core.Remaining, time.Unix(core.Reset, 0), core.Used
 	b.windowStart = b.requests["core"]
@@ -111,6 +135,44 @@ func (b *budget) haltReason() string {
 	return b.halted
 }
 
+// spare reports how many more core calls the pass can make within its cap,
+// quota headroom and deadline, so discovery spends only when its leads can
+// land.
+func (b *budget) spare() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.spareFrom(b.clock.Now())
+}
+
+// spareAfterSearch is spare once the next search's pacing wait has passed.
+func (b *budget) spareAfterSearch() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	start := b.clock.Now()
+	if b.nextFind.After(start) {
+		start = b.nextFind
+	}
+	return b.spareFrom(start)
+}
+
+// spareFrom is spare for core calls paced from start. The caller holds b.mu.
+func (b *budget) spareFrom(start time.Time) int {
+	if b.halted != "" {
+		return 0
+	}
+	left := min(b.allowed-b.requests["core"], b.remaining-b.limits.CoreReserve-b.projectedPrior(start))
+	if b.nextCore.After(start) {
+		start = b.nextCore
+	}
+	if !start.Before(b.deadline) || left <= 0 {
+		return 0
+	}
+	if b.interval <= 0 {
+		return left
+	}
+	return min(left, int((b.deadline.Sub(start)-1)/b.interval)+1)
+}
+
 type budgetError struct{ reason string }
 
 func (err *budgetError) Error() string { return "crawl budget: " + err.reason }
@@ -132,6 +194,14 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 			b.mu.Unlock()
 			return 0, errors.New("crawl budget: rate_limit is read once per pass")
 		}
+	case "search":
+		if b.requests[class] >= b.limits.SearchCalls || b.searchRemaining <= b.limits.SearchReserve {
+			b.mu.Unlock()
+			return 0, errSearchSpent
+		}
+		if b.nextFind.After(now) {
+			start = b.nextFind
+		}
 	case "core":
 		if b.requests[class] >= b.allowed {
 			defer b.mu.Unlock()
@@ -149,8 +219,12 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 		defer b.mu.Unlock()
 		return 0, b.halt("deadline")
 	}
-	if class == "core" {
+	switch class {
+	case "core":
 		b.nextCore = start.Add(b.interval)
+	case "search":
+		b.nextFind = start.Add(b.limits.SearchGap)
+		b.searchRemaining--
 	}
 	b.requests[class]++
 	b.mu.Unlock()
@@ -176,6 +250,22 @@ func (b *budget) release(class string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.requests[class]--
+}
+
+// errSearchSpent ends discovery paging without stopping verification.
+var errSearchSpent = errors.New("crawl budget: search pages spent")
+
+// observeSearch tracks code search quota from a search response. Missing or
+// malformed quota headers halt fetching.
+func (b *budget) observeSearch(header http.Header) {
+	remaining, err := strconv.Atoi(header.Get("X-RateLimit-Remaining"))
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if header.Get("X-RateLimit-Resource") != "code_search" || err != nil {
+		b.halt("quota headers missing")
+		return
+	}
+	b.searchRemaining = remaining
 }
 
 // observe tracks core quota from a core response. Missing or malformed quota
@@ -310,6 +400,8 @@ func (t *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("refuse %s request", request.Method)
 	case origin == apiOrigin && request.URL.Path == "/rate_limit":
 		class = "rate_limit"
+	case origin == apiOrigin && strings.HasPrefix(request.URL.Path, "/search/"):
+		class = "search"
 	case origin == apiOrigin:
 		class = "core"
 	case !slices.Contains(downloadOrigins, origin):
@@ -330,8 +422,11 @@ func (t *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	response.Body = &meteredBody{ReadCloser: response.Body, budget: t.budget, cancel: cancel}
-	if class == "core" {
+	switch class {
+	case "core":
 		t.budget.observe(response.Header)
+	case "search":
+		t.budget.observeSearch(response.Header)
 	}
 	if origin == apiOrigin && throttled(response) {
 		t.budget.stop("throttled")

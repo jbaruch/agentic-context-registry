@@ -2,12 +2,12 @@
 //
 // Usage:
 //
-//	acr-catalog -prior FILE -out FILE
+//	acr-catalog (-prior FILE | -bootstrap) -out FILE
 //
 // It validates the prior catalog.json, runs one pass and writes the next
 // snapshot to -out atomically. A missing, corrupt or unsupported prior is
 // unavailable: the command writes nothing and the live snapshot stays
-// published.
+// published. Only an explicit -bootstrap starts from an empty catalog.
 //
 // It reads the GitHub credential only from ACR_CATALOG_TOKEN and never from
 // ambient GitHub, gh or Git credentials. The token must be the crawler's
@@ -50,17 +50,21 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 	flags.SetOutput(stderr)
 	priorPath := flags.String("prior", "", "validated catalog.json from the previous pass")
 	outPath := flags.String("out", "", "where to write the refreshed catalog.json")
+	bootstrap := flags.Bool("bootstrap", false, "start from an empty catalog instead of -prior")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if *outPath == "" || *priorPath == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: acr-catalog -prior FILE -out FILE")
+	if *outPath == "" || flags.NArg() != 0 || (*priorPath == "") == !*bootstrap {
+		fmt.Fprintln(stderr, "usage: acr-catalog (-prior FILE | -bootstrap) -out FILE")
 		return 2
 	}
-	prior, err := readPrior(*priorPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "error: prior catalog unavailable: %v\nRepair or restore it, then retry.\n", err)
-		return 1
+	prior := catalog.Catalog{SchemaVersion: catalog.SchemaVersion, GeneratedAt: "1970-01-01T00:00:00Z", Plugins: []catalog.Plugin{}}
+	if !*bootstrap {
+		var err error
+		if prior, err = readPrior(*priorPath); err != nil {
+			fmt.Fprintf(stderr, "error: prior catalog unavailable: %v\nRepair or restore it, or run an explicit -bootstrap, then retry.\n", err)
+			return 1
+		}
 	}
 	next, report, err := catalog.Refresh(ctx, prior, catalog.Options{
 		Token:     func(context.Context) string { return os.Getenv(tokenVariable) },

@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	// schemaVersion is the only catalog.json document and row version.
-	schemaVersion = 1
+	// SchemaVersion is the only catalog.json document and row version.
+	SchemaVersion = 1
 	// maxBytes bounds the complete serialized document, newline included.
 	maxBytes = 500_000
 	// maxDescriptionRunes bounds one displayed description.
@@ -111,7 +111,7 @@ func Encode(value Catalog) ([]byte, error) {
 // validate checks the version, types, bounds, dates, ordering and grammar of
 // the document and every row.
 func (value Catalog) validate() error {
-	if value.SchemaVersion != schemaVersion {
+	if value.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("unsupported catalog schema_version %d", value.SchemaVersion)
 	}
 	generated, err := parseUTC(value.GeneratedAt)
@@ -133,7 +133,7 @@ func (value Catalog) validate() error {
 }
 
 func (plugin Plugin) validate(generated time.Time) error {
-	if plugin.SchemaVersion != schemaVersion {
+	if plugin.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("unsupported row schema_version %d", plugin.SchemaVersion)
 	}
 	if scheme, err := dependency.SourceScheme(plugin.Source); err != nil || scheme != dependency.SchemeGitHub {
@@ -246,7 +246,7 @@ func compareHooks(left, right [2]string) int {
 // in source order. A row that does not fit is skipped whole and later smaller
 // rows still try. It reports whether any row was omitted.
 func pack(generatedAt string, partial bool, carried, added []Plugin) ([]Plugin, bool, error) {
-	envelope, err := marshal(Catalog{SchemaVersion: schemaVersion, GeneratedAt: generatedAt, Partial: partial, Plugins: []Plugin{}})
+	envelope, err := marshal(Catalog{SchemaVersion: SchemaVersion, GeneratedAt: generatedAt, Partial: partial, Plugins: []Plugin{}})
 	if err != nil {
 		return nil, false, err
 	}

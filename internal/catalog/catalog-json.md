@@ -44,7 +44,8 @@ Unknown fields are invalid. Every Go read and write validates types, bounds,
 dates, ordering, uniqueness, source grammar, SemVer and the tag–version match.
 A missing, corrupt or unsupported snapshot is unavailable: the crawler stops
 without writing, the live site stays published, and the operator repairs or
-restores the file.
+restores the file. Only an explicit `acr-catalog -bootstrap` rebuilds from
+empty within the normal pass limits.
 
 A display reader is exempt from that full validation, because only the
 crawler publishes the file and it validates before writing. The display reader
@@ -63,6 +64,9 @@ Lifecycle per pass:
   a daily rotation, as many as the pass allows. A light check confirms public
   identity, the same repository ID, the default-branch manifest, and the
   latest release and its tag. Light checks never advance `checked_at`.
+- While verification capacity remains, code search for producer manifests
+  and consumer `agents.yaml` dependencies supplies new sources. A new source
+  is listed only after full verification.
 - A row is fully verified when its tag or commit changes and when
   `checked_at` is five days old: the release archive at the tag's commit
   must pass the same verification as an install.
@@ -73,8 +77,9 @@ Lifecycle per pass:
 - Rows reach expiry seven days after `checked_at` and are not published.
 - Packing keeps surviving rows first, then new rows, each in source order,
   and skips whole rows that do not fit.
-- A pass that leaves a listed row unchecked, defers an inconclusive read or
-  omits rows is partial.
+- A pass that leaves a listed row unchecked, skips discovery, defers an
+  inconclusive read, reads truncated or incomplete search results or omits
+  rows is partial.
 
 To change the shape, bump `schema_version`, ship readers of both versions
 first, migrate through the crawler, then retire the old reader.

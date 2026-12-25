@@ -314,13 +314,57 @@ a prerequisite for every existing package. See [publishing](publishing.md) and
 
 ## The plugin catalog
 
-A searchable catalog of public GitHub plugins is planned for
-[context.supply](https://context.supply/). It is not live: the website's search
-section is hidden and nothing is listed yet. It will be for discovery only. It
-will not review security, and install, update, verification and realization will
-never read it, so `acr install owner/repo` works as it does today. Until then,
-put the install command in your README. Follow [issue #430](https://github.com/jbaruch/agentic-context-registry/issues/430)
-for the design and for how listing and withdrawal will work.
+The plugin catalog lists public GitHub plugins so developers can find them. It
+is for discovery only and is not a security review. Install, update,
+verification and realization never read it, so `acr install owner/repo` works
+whether or not a plugin is listed. There is nothing to register or submit: the
+`acr-catalog` crawler finds and checks plugins itself. Its rules are in the
+[snapshot contract](../internal/catalog/catalog-json.md). The catalog's search
+will be on [context.supply](https://context.supply/). The crawler does not run
+on a schedule yet, so the search section is hidden and nothing is listed until
+it does. Until then, put the install command in your README.
+
+How the crawler finds a plugin:
+
+- GitHub code search for `agent-plugin.yaml` files that contain `schemaVersion`
+  in public repositories. Only a root manifest (`github:owner/repo`) or one at
+  `plugins/<slug>/agent-plugin.yaml` (`github:owner/repo#slug`) counts.
+- GitHub code search for public consumer `agents.yaml` files. Each `github:`
+  dependency source in such a file is a lead, whatever its pin.
+- Each pass reads at most the first result page of each search and one more
+  page that rotates daily, producer results first. It stops reading once it has
+  10 new sources, runs out of search calls, or could not verify another source
+  within its GitHub API budget. Being found can take several passes.
+
+A source is listed only when all of these hold:
+
+- The repository is public.
+- The selected `agent-plugin.yaml` exists on the default branch as a regular
+  file, not a symlink or submodule.
+- The latest stable GitHub Release (not a draft or prerelease) has a tag naming
+  the manifest's SemVer `version`, with at most one leading `v`.
+- The release archive at that tag's commit passes the same verification as
+  `acr install`. It needs a native `agent-plugin.yaml` whose name and
+  `source.repository` match the repository.
+
+The listing shows the source, version, tag and commit. It also shows the
+manifest's `description`, `os` and artifact IDs. A description that contains
+control or format characters, a local path or something that looks like a
+credential is left out. A longer description is cut to 512 characters.
+
+Staying listed:
+
+- Listed sources are rechecked in a daily rotation. A new tag or commit, or a
+  last full verification five days old, triggers full verification again.
+- A row is removed when the repository becomes private, is deleted, moved or
+  renamed, or its name is reused. It is also removed when the manifest leaves
+  the default branch, when the release or tag disappears, or when verification
+  fails. A moved repository can be found again under its new name.
+- A row not fully verified for seven days expires.
+
+To withdraw a plugin, delete or move its `agent-plugin.yaml` on the default
+branch, or make the repository private. The row is removed at its next check,
+and in any case within seven days of its last full verification.
 
 ## Diagnose concrete failures
 
