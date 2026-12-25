@@ -10,7 +10,9 @@
 // published.
 //
 // It reads the GitHub credential only from ACR_CATALOG_TOKEN and never from
-// ambient GitHub, gh or Git credentials.
+// ambient GitHub, gh or Git credentials. The token must be the crawler's
+// alone, a GitHub App token or a fine-grained token nothing else uses: the
+// pass report counts all of the token's core quota use as the crawler's.
 //
 // On success it exits 0 and prints the pass report to stdout as
 // newline-delimited key=value lines: partial=true or partial=false, then one

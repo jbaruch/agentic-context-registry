@@ -86,7 +86,7 @@ func TestRunRechecksThePriorCatalog(t *testing.T) {
 	if err != nil || value.GeneratedAt != "2025-12-24T03:17:00Z" || len(value.Plugins) != 1 || value.Plugins[0].Source != "github:owner/fresh" {
 		t.Fatalf("catalog = %#v, %v", value, err)
 	}
-	for _, line := range []string{"partial=false\n", "confirmed=2\n", "expired=1\n", "published=1\n", "requests.core=4\n", "requests.rate_limit=1\n", "core.affordable=400\n", "core.used.crawler=4\n", "core.run_out=none\n"} {
+	for _, line := range []string{"partial=false\n", "confirmed=2\n", "expired=1\n", "published=1\n", "requests.core=4\n", "requests.rate_limit=1\n", "core.affordable=400\n", "core.used=4\n", "core.run_out=none\n"} {
 		if !strings.Contains(stdout.String(), line) {
 			t.Fatalf("report = %q, want line %q", &stdout, line)
 		}

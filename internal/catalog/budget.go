@@ -22,7 +22,7 @@ type Limits struct {
 	Bytes          int64         // every response body byte
 	Window         time.Duration // pacing window and fetching deadline
 	RequestTimeout time.Duration // one request, excluding its pacing wait
-	CoreReserve    int           // core quota left for other jobs
+	CoreReserve    int           // core quota a pass leaves unspent
 	KnownSources   int           // listed sources checked per pass
 }
 
@@ -54,7 +54,7 @@ type budget struct {
 	// Core quota from rate_limit, then from every core response.
 	remaining   int
 	reset       time.Time
-	otherUsed   int // other jobs' calls in the current quota window
+	priorUsed   int // the token's calls in the quota window before this pass's own
 	windowStart int // requests["core"] when the current window began
 }
 
@@ -63,7 +63,7 @@ func newBudget(clock Clock, limits Limits) *budget {
 }
 
 // plan derives the affordable core budget from the rate_limit reading:
-// remaining quota minus the other jobs' use projected to reset and the
+// remaining quota minus the token's earlier use projected to reset and the
 // reserve. Calls are paced evenly across the time left until the reset, and
 // never faster than the local cap spread across the window; the cap and the
 // pass deadline truncate the batch.
@@ -71,25 +71,21 @@ func (b *budget) plan(core quota) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.clock.Now()
-	b.remaining, b.reset, b.otherUsed = core.Remaining, time.Unix(core.Reset, 0), core.Used
+	b.remaining, b.reset, b.priorUsed = core.Remaining, time.Unix(core.Reset, 0), core.Used
 	b.windowStart = b.requests["core"]
-	affordable := max(core.Remaining-b.projectedOther(now)-b.limits.CoreReserve, 0)
+	affordable := max(core.Remaining-b.projectedPrior(now)-b.limits.CoreReserve, 0)
 	b.allowed = min(affordable, b.limits.CoreCalls)
 	if b.allowed > 0 {
 		b.interval = max(b.limits.Window/time.Duration(b.allowed), max(b.reset.Sub(now), 0)/time.Duration(affordable))
 	}
 }
 
-// otherPerSecond averages the other jobs' use over the elapsed part of the
-// hour-long quota window.
-func (b *budget) otherPerSecond(now time.Time) float64 {
+// projectedPrior is the token's earlier use in the quota window, averaged
+// over its elapsed part and projected to the reset. The token is the
+// crawler's alone, so this is an earlier pass's or a rerun's use.
+func (b *budget) projectedPrior(now time.Time) int {
 	elapsed := max(now.Sub(b.reset.Add(-time.Hour)), time.Minute)
-	return float64(b.otherUsed) / elapsed.Seconds()
-}
-
-// projectedOther is the other jobs' use expected before the quota resets.
-func (b *budget) projectedOther(now time.Time) int {
-	return int(math.Ceil(b.otherPerSecond(now) * max(b.reset.Sub(now), 0).Seconds()))
+	return int(math.Ceil(float64(b.priorUsed) / elapsed.Seconds() * max(b.reset.Sub(now), 0).Seconds()))
 }
 
 // halt records the first stop reason. The caller holds b.mu.
@@ -139,7 +135,7 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 			defer b.mu.Unlock()
 			return 0, b.halt("core call cap")
 		}
-		if b.remaining-b.limits.CoreReserve-b.projectedOther(now) < 1 {
+		if b.remaining-b.limits.CoreReserve-b.projectedPrior(now) < 1 {
 			defer b.mu.Unlock()
 			return 0, b.halt("core quota headroom")
 		}
@@ -197,7 +193,7 @@ func (b *budget) observe(header http.Header) {
 		b.reset, b.windowStart = resetAt, b.requests["core"]
 	}
 	b.remaining = remaining
-	b.otherUsed = max(used-(b.requests["core"]-b.windowStart), 0)
+	b.priorUsed = max(used-(b.requests["core"]-b.windowStart), 0)
 }
 
 // room returns how many body bytes the next read may take: what is left of
@@ -224,17 +220,17 @@ func (b *budget) read(count int) error {
 // haltAdvice tells the owner what to do after each stop reason.
 var haltAdvice = map[string]string{
 	"core call cap":         "the next pass continues; raise Limits.CoreCalls only if core.utilization_percent leaves room",
-	"core quota headroom":   "other jobs are near the shared quota; slow the jobs behind core.used.other or give the crawler its own token",
+	"core quota headroom":   "earlier use left too little quota; the next pass continues, and check that nothing else uses the crawler's token",
 	"deadline":              "GitHub was slow or the quota forced slow pacing; compare requests.core with core.affordable before changing Limits.Window",
 	"quota headers missing": "GitHub omitted rate-limit headers; check https://www.githubstatus.com and rerun after the reset",
 	"download byte cap":     "a response exceeded the byte budget; check bytes and raise Limits.Bytes only for a known large plugin",
-	"throttled":             "GitHub rate-limited the token; rerun after the reset and slow the jobs behind core.used.other",
+	"throttled":             "GitHub rate-limited the token; rerun after the reset, and check that nothing else uses the crawler's token",
 }
 
-// report adds request, byte and the core quota signal to counts: utilization
-// so far, use by the crawler and by other jobs, and the projection to reset
-// at the current pace of all use in the quota window, the crawler's
-// included. It returns when that pace runs the quota out, as a UTC time, or
+// report adds request, byte and the core quota signal to counts: the
+// token's use and remaining quota, utilization so far, and the projection to
+// reset at the current pace. The token is the crawler's alone, so all its use
+// is the crawler's. It returns when that pace runs the quota out, as a UTC time, or
 // "none" when the quota lasts until the reset, and the stop and run-out
 // alerts.
 func (b *budget) report(counts map[string]int) (string, []string) {
@@ -247,10 +243,8 @@ func (b *budget) report(counts map[string]int) (string, []string) {
 	counts["bytes"] = int(b.bytes)
 	counts["core.affordable"] = b.allowed
 	counts["core.remaining"] = b.remaining
-	crawler := b.requests["core"] - b.windowStart
-	used := crawler + b.otherUsed
-	counts["core.used.crawler"] = crawler
-	counts["core.used.other"] = b.otherUsed
+	used := b.requests["core"] - b.windowStart + b.priorUsed
+	counts["core.used"] = used
 	if limit := b.remaining + used; limit > 0 {
 		counts["core.utilization_percent"] = used * 100 / limit
 	}
@@ -271,7 +265,7 @@ func (b *budget) report(counts map[string]int) (string, []string) {
 		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+haltAdvice[b.halted])
 	}
 	if runOut != "none" {
-		alerts = append(alerts, "core quota projected to run out at "+runOut+", before its reset at "+formatUTC(b.reset)+"; slow the jobs behind core.used.other or give the crawler its own token")
+		alerts = append(alerts, "core quota projected to run out at "+runOut+", before its reset at "+formatUTC(b.reset)+"; lower Limits.CoreCalls, and check that nothing else uses the crawler's token")
 	}
 	return runOut, alerts
 }

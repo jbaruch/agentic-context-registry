@@ -331,7 +331,7 @@ func TestBudgetObservesCoreHeaders(t *testing.T) {
 			t.Fatalf("calls = %d, want the full batch", calls)
 		}
 	})
-	t.Run("a new window keeps the crawler's calls out of other use", func(t *testing.T) {
+	t.Run("a new window keeps this pass's calls out of prior use", func(t *testing.T) {
 		clock := &fakeClock{now: fixtureNow}
 		b := plannedBudget(clock, DefaultLimits())
 		admitCore(t, b, func(calls int) {
@@ -342,8 +342,8 @@ func TestBudgetObservesCoreHeaders(t *testing.T) {
 			}
 			if calls == 20 {
 				b.observe(coreHeader(990, 10, "X-RateLimit-Reset", strconv.FormatInt(fixtureNow.Add(2*time.Hour).Unix(), 10)))
-				if b.otherUsed != 0 || b.remaining != 990 {
-					t.Fatalf("other=%d remaining=%d after ten own calls in the new window", b.otherUsed, b.remaining)
+				if b.priorUsed != 0 || b.remaining != 990 {
+					t.Fatalf("prior=%d remaining=%d after ten own calls in the new window", b.priorUsed, b.remaining)
 				}
 			}
 		})
@@ -362,7 +362,7 @@ func TestRateLimitIsReadOncePerPass(t *testing.T) {
 }
 
 func TestBudgetQuotaSignal(t *testing.T) {
-	const advice = "; slow the jobs behind core.used.other or give the crawler its own token"
+	const advice = "; lower Limits.CoreCalls, and check that nothing else uses the crawler's token"
 	// Nothing is affordable, so the first call stops at the cap.
 	const capStop = "fetching stopped: core call cap; the next pass continues; raise Limits.CoreCalls only if core.utilization_percent leaves room"
 	runOut := func(after, reset time.Duration) string {
@@ -376,29 +376,29 @@ func TestBudgetQuotaSignal(t *testing.T) {
 		runOut   string // offset from fixtureNow, or none
 		alerts   []string
 	}{
-		// 600 outside calls in 20 minutes run the last 1,000 out at 33m20s.
-		"others run it out before reset": {
+		// 600 earlier calls in 20 minutes run the last 1,000 out at 33m20s.
+		"earlier use runs it out before reset": {
 			quota{Remaining: 1000, Used: 600, Reset: fixtureNow.Add(40 * time.Minute).Unix()}, 0, nil,
-			map[string]int{"core.used.crawler": 0, "core.used.other": 600, "core.utilization_percent": 37, "core.projected_at_reset": -200, "core.per_hour": 1800},
+			map[string]int{"core.used": 600, "core.utilization_percent": 37, "core.projected_at_reset": -200, "core.per_hour": 1800},
 			formatUTC(fixtureNow.Add(33*time.Minute + 20*time.Second)),
 			[]string{capStop, runOut(33*time.Minute+20*time.Second, 40*time.Minute)},
 		},
 		// Nobody is calling, so the low quota lasts until its reset.
 		"idle low quota lasts": {
 			quota{Remaining: 50, Reset: fixtureNow.Add(time.Hour).Unix()}, 0, nil,
-			map[string]int{"core.used.other": 0, "core.utilization_percent": 0, "core.projected_at_reset": 50, "core.per_hour": 0},
+			map[string]int{"core.used": 0, "core.utilization_percent": 0, "core.projected_at_reset": 50, "core.per_hour": 0},
 			"none", []string{capStop},
 		},
 		// 13 calls in the first minute of the window project 780 an hour.
-		"crawler and others attributed": {
+		"this pass and earlier use counted": {
 			quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, 3, []int{4987, 13},
-			map[string]int{"core.used.crawler": 3, "core.used.other": 10, "core.utilization_percent": 0, "core.remaining": 4987, "core.per_hour": 780, "core.projected_at_reset": 4207},
+			map[string]int{"core.used": 13, "core.utilization_percent": 0, "core.remaining": 4987, "core.per_hour": 780, "core.projected_at_reset": 4207},
 			"none", nil,
 		},
 		// The crawler's own call counts: one a minute runs five out in five.
-		"crawler alone runs it out": {
+		"this pass alone runs it out": {
 			quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, 1, []int{5, 1},
-			map[string]int{"core.used.crawler": 1, "core.used.other": 0, "core.utilization_percent": 16, "core.per_hour": 60, "core.projected_at_reset": -55},
+			map[string]int{"core.used": 1, "core.utilization_percent": 16, "core.per_hour": 60, "core.projected_at_reset": -55},
 			formatUTC(fixtureNow.Add(5 * time.Minute)),
 			[]string{runOut(5*time.Minute, time.Hour)},
 		},

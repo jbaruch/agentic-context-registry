@@ -35,13 +35,13 @@ type recorded struct {
 // fakeGitHub answers api.github.com in process and records every request
 // with its final outbound Authorization header.
 type fakeGitHub struct {
-	t            *testing.T
-	mu           sync.Mutex
-	repositories map[string]*fakeRepository
-	requests     []recorded
-	core         quota
-	otherPerCall int // core quota other jobs spend per crawler call
-	rateStatus   int // forced rate_limit status
+	t              *testing.T
+	mu             sync.Mutex
+	repositories   map[string]*fakeRepository
+	requests       []recorded
+	core           quota
+	outsidePerCall int // core quota spent outside the pass per crawler call
+	rateStatus     int // forced rate_limit status
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -89,8 +89,8 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		}
 		return jsonResponse(map[string]any{"resources": map[string]any{"core": github.core}})
 	}
-	github.core.Remaining -= 1 + github.otherPerCall
-	github.core.Used += 1 + github.otherPerCall
+	github.core.Remaining -= 1 + github.outsidePerCall
+	github.core.Used += 1 + github.outsidePerCall
 	header.Set("X-RateLimit-Resource", "core")
 	header.Set("X-RateLimit-Remaining", strconv.Itoa(github.core.Remaining))
 	header.Set("X-RateLimit-Used", strconv.Itoa(github.core.Used))

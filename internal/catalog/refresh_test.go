@@ -197,7 +197,7 @@ func TestRefreshRotatesKnownSourcesAcrossPasses(t *testing.T) {
 	}
 }
 
-func TestRefreshPacesWithinTheSharedQuota(t *testing.T) {
+func TestRefreshStopsWhenTheTokenIsSpentElsewhere(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	github := newFakeGitHub(t)
 	var listed []string
@@ -205,10 +205,10 @@ func TestRefreshPacesWithinTheSharedQuota(t *testing.T) {
 		github.repository(name, 10)
 		listed = append(listed, "github:"+name)
 	}
-	// A new quota window opens as the pass starts, and another job spends
-	// 50 calls alongside the crawler's first one.
+	// A new quota window opens as the pass starts, and something else
+	// spends 50 calls of the crawler's token alongside its first one.
 	github.core = quota{Remaining: 450, Reset: fixtureNow.Add(time.Hour).Unix()}
-	github.otherPerCall = 50
+	github.outsidePerCall = 50
 
 	value, report := refresh(t, listedCatalog(10, listed...), testOptions(github, clock))
 
