@@ -145,12 +145,29 @@ func TestPackSkipsRowsThatDoNotFit(t *testing.T) {
 	for index := range 40_000 {
 		oversized.Skills = append(oversized.Skills, fmt.Sprintf("skill-%05d", index))
 	}
-	rows := []Plugin{validRow("github:owner/d"), oversized, validRow("github:owner/a")}
+	carried := []Plugin{validRow("github:owner/d"), oversized, validRow("github:owner/a")}
+	added := []Plugin{validRow("github:owner/c")}
 
-	kept, omitted, err := pack("2025-12-24T03:17:00Z", false, rows)
+	kept, omitted, err := pack("2025-12-24T03:17:00Z", false, carried, added)
 
-	if err != nil || !omitted || !slices.Equal(rowSources(kept), []string{"github:owner/a", "github:owner/d"}) {
+	if err != nil || !omitted || !slices.Equal(rowSources(kept), []string{"github:owner/a", "github:owner/c", "github:owner/d"}) {
 		t.Fatalf("pack kept %v omitted=%t err=%v", rowSources(kept), omitted, err)
+	}
+}
+
+func TestPackPrefersSurvivingRows(t *testing.T) {
+	large := func(source string) Plugin {
+		plugin := validRow(source)
+		for index := range 25_000 {
+			plugin.Skills = append(plugin.Skills, fmt.Sprintf("skill-%05d", index))
+		}
+		return plugin
+	}
+
+	kept, omitted, err := pack("2025-12-24T03:17:00Z", false, []Plugin{large("github:owner/z")}, []Plugin{large("github:owner/a")})
+
+	if err != nil || !omitted || !slices.Equal(rowSources(kept), []string{"github:owner/z"}) {
+		t.Fatalf("pack kept %v omitted=%t err=%v, want the surviving row", rowSources(kept), omitted, err)
 	}
 }
 
@@ -158,7 +175,7 @@ func TestPackFillsExactlyToTheSizeLimit(t *testing.T) {
 	for size, fits := range map[int]bool{499_999: true, 500_000: true, 500_001: false} {
 		value := catalogOfSize(t, size, 2)
 
-		kept, omitted, err := pack(value.GeneratedAt, value.Partial, value.Plugins)
+		kept, omitted, err := pack(value.GeneratedAt, value.Partial, value.Plugins, nil)
 		_, encodeErr := Encode(value)
 
 		if err != nil || omitted == fits || (len(kept) == 2) != fits || (encodeErr == nil) != fits {

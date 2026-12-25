@@ -1,19 +1,31 @@
 package catalog
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+type file struct {
+	path       string
+	body       string
+	executable bool
+}
 
 // fakeRepository is one repository's remote state on the synthetic GitHub.
 type fakeRepository struct {
@@ -25,15 +37,26 @@ type fakeRepository struct {
 	links      map[string]string // symlink path -> in-repository target
 	submodules map[string]bool   // paths that are submodules
 	truncated  bool              // tree listings are truncated and empty
-	status     map[string]int    // path suffix -> forced status
+	release    *fakeRelease      // latest stable release
+	tagRefs    map[string]string // refs/tags/<tag> -> commit
+	bareRefs   map[string]string // ambiguous /commits/<name> -> commit (a branch)
+	archives   map[string][]byte
+	assets     map[int64][]byte
+	status     map[string]int // path suffix -> forced status; 403 is a secondary rate limit
+}
+
+type fakeRelease struct {
+	ID     int64
+	Tag    string
+	Assets []map[string]any
 }
 
 type recorded struct {
 	host, path, authorization string
 }
 
-// fakeGitHub answers api.github.com in process and records every request
-// with its final outbound Authorization header.
+// fakeGitHub answers api.github.com, codeload and asset origins in process
+// and records every request with its final outbound Authorization header.
 type fakeGitHub struct {
 	t              *testing.T
 	mu             sync.Mutex
@@ -48,19 +71,106 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	return &fakeGitHub{t: t, repositories: map[string]*fakeRepository{}, core: quota{Remaining: 1000, Reset: fixtureNow.Add(time.Hour).Unix()}}
 }
 
-// repository adds a public repository with a root manifest and one for each
-// given selector slug.
+// repository adds a public repository whose latest release 1.2.3 at the
+// commit listedCatalog rows carry has a root package and one package for
+// each given selector slug.
 func (github *fakeGitHub) repository(fullName string, id int64, slugs ...string) *fakeRepository {
 	repository := &fakeRepository{
-		id: id, fullName: fullName, visibility: "public",
-		files: map[string]string{"agent-plugin.yaml": "present"}, links: map[string]string{}, submodules: map[string]bool{},
-		status: map[string]int{},
-	}
-	for _, slug := range slugs {
-		repository.files["plugins/"+slug+"/agent-plugin.yaml"] = "present"
+		id: id, fullName: fullName, visibility: "public", files: map[string]string{},
+		links: map[string]string{}, submodules: map[string]bool{},
+		tagRefs: map[string]string{}, bareRefs: map[string]string{}, archives: map[string][]byte{},
+		assets: map[int64][]byte{}, status: map[string]int{},
 	}
 	github.repositories[fullName] = repository
+	github.release(repository, "1.2.3", strings.Repeat("a", 40), append([]string{""}, slugs...))
 	return repository
+}
+
+// publish makes version the latest release of a package rooted at each of
+// roots ("" for the repository root, else a selector slug).
+func (github *fakeGitHub) publish(repository *fakeRepository, version string, roots []string, extra ...file) string {
+	commit := fixtureCommit(repository.fullName, version, fmt.Sprint(extra))
+	github.release(repository, version, commit, roots, extra...)
+	return commit
+}
+
+func (github *fakeGitHub) release(repository *fakeRepository, version, commit string, roots []string, extra ...file) {
+	var files []file
+	for _, root := range roots {
+		prefix := ""
+		if root != "" {
+			prefix = "plugins/" + root + "/"
+		}
+		files = append(files, packageFiles(prefix, repository.fullName, version)...)
+		repository.files[prefix+"agent-plugin.yaml"] = "present"
+	}
+	files = append(files, extra...)
+	repository.archives[commit] = archive(github.t, repository.fullName, commit, files)
+	tag := "v" + version
+	repository.release = &fakeRelease{ID: int64(len(version)*1000) + repository.id, Tag: tag}
+	repository.tagRefs[tag] = commit
+}
+
+func fixtureCommit(parts ...string) string {
+	digest := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(digest[:])[:40]
+}
+
+func manifestYAML(fullName, version, extra string) string {
+	return "schemaVersion: 1\nname: " + fullName + "\nversion: " + version + "\n" + extra +
+		"source:\n  repository: https://github.com/" + fullName + "\n" +
+		"artifacts:\n  rules:\n    - id: guide\n      path: rules/guide.md\n      activation:\n        mode: always\n" +
+		"  skills:\n    - id: helper\n      path: skills/helper\n"
+}
+
+func packageFiles(prefix, fullName, version string) []file {
+	return []file{
+		{path: prefix + "agent-plugin.yaml", body: manifestYAML(fullName, version, "description: Finds facts.\n")},
+		{path: prefix + "rules/guide.md", body: "# Guide " + version + "\n"},
+		{path: prefix + "skills/helper/SKILL.md", body: "---\nname: helper\ndescription: Helps.\n---\nRevision " + version + ".\n"},
+	}
+}
+
+func archive(t *testing.T, fullName, commit string, files []file) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	gz := gzip.NewWriter(&buffer)
+	writer := tar.NewWriter(gz)
+	root := strings.ReplaceAll(fullName, "/", "-") + "-" + commit[:7]
+	directories := map[string]bool{}
+	sort.Slice(files, func(i, j int) bool { return files[i].path < files[j].path })
+	addDirectory := func(name string) {
+		if !directories[name] {
+			directories[name] = true
+			if err := writer.WriteHeader(&tar.Header{Name: name + "/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	addDirectory(root)
+	for _, entry := range files {
+		parts := strings.Split(entry.path, "/")
+		for index := 1; index < len(parts); index++ {
+			addDirectory(root + "/" + strings.Join(parts[:index], "/"))
+		}
+		mode := int64(0o644)
+		if entry.executable {
+			mode = 0o755
+		}
+		if err := writer.WriteHeader(&tar.Header{Name: root + "/" + entry.path, Typeflag: tar.TypeReg, Mode: mode, Size: int64(len(entry.body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(writer, entry.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.Bytes()
 }
 
 func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -78,7 +188,27 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		}
 		return respond(http.StatusOK, contents)
 	}
-	if request.URL.Host != "api.github.com" {
+	redirect := func(location string) (*http.Response, error) {
+		header.Set("Location", location)
+		return respond(http.StatusFound, nil)
+	}
+	switch request.URL.Host {
+	case "codeload.github.com":
+		parts := strings.Split(request.URL.Path, "/")
+		if repository := github.repositories[parts[1]+"/"+parts[2]]; repository != nil && repository.archives[parts[len(parts)-1]] != nil {
+			return respond(http.StatusOK, repository.archives[parts[len(parts)-1]])
+		}
+		return respond(http.StatusNotFound, nil)
+	case "objects.githubusercontent.com":
+		id, _ := strconv.ParseInt(path.Base(request.URL.Path), 10, 64)
+		for _, repository := range github.repositories {
+			if contents, ok := repository.assets[id]; ok {
+				return respond(http.StatusOK, contents)
+			}
+		}
+		return respond(http.StatusNotFound, nil)
+	case "api.github.com":
+	default:
 		github.t.Errorf("request reached unexpected host %s", request.URL.Host)
 		return nil, fmt.Errorf("unexpected host %s", request.URL.Host)
 	}
@@ -107,7 +237,9 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 	if len(parts) == 3 {
 		rest = parts[2]
 	}
-	if status := repository.status[rest]; status != 0 {
+	if status := repository.status[rest]; status == http.StatusForbidden {
+		return respond(status, []byte(`{"message":"You have exceeded a secondary rate limit."}`))
+	} else if status != 0 {
 		return respond(status, []byte(`{"message":"forced"}`))
 	}
 	switch {
@@ -142,6 +274,29 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 			return respond(http.StatusNotFound, nil)
 		}
 		return jsonResponse(map[string]any{"truncated": false, "tree": entries})
+	case rest == "releases/latest":
+		if repository.release == nil {
+			return respond(http.StatusNotFound, nil)
+		}
+		return jsonResponse(map[string]any{"id": repository.release.ID, "tag_name": repository.release.Tag, "assets": repository.release.Assets})
+	case strings.HasPrefix(rest, "commits/refs/tags/"):
+		if commit, ok := repository.tagRefs[strings.TrimPrefix(rest, "commits/refs/tags/")]; ok {
+			return jsonResponse(map[string]string{"sha": commit})
+		}
+		return respond(http.StatusNotFound, nil)
+	case strings.HasPrefix(rest, "commits/tags/"):
+		// GitHub refuses this spelling for annotated tags.
+		return respond(http.StatusUnprocessableEntity, nil)
+	case strings.HasPrefix(rest, "commits/"):
+		if commit, ok := repository.bareRefs[strings.TrimPrefix(rest, "commits/")]; ok {
+			return jsonResponse(map[string]string{"sha": commit})
+		}
+		return respond(http.StatusNotFound, nil)
+	case strings.HasPrefix(rest, "tarball/"):
+		commit := strings.TrimPrefix(rest, "tarball/")
+		return redirect("https://codeload.github.com/" + parts[0] + "/" + parts[1] + "/legacy.tar.gz/" + commit)
+	case strings.HasPrefix(rest, "releases/assets/"):
+		return redirect("https://objects.githubusercontent.com/assets/" + path.Base(rest))
 	}
 	github.t.Errorf("unimplemented GitHub route %s", route)
 	return respond(http.StatusNotFound, nil)
@@ -179,6 +334,18 @@ func listedCatalog(id int64, sources ...string) Catalog {
 		value.Plugins = append(value.Plugins, row)
 	}
 	slices.SortFunc(value.Plugins, func(left, right Plugin) int { return strings.Compare(left.Source, right.Source) })
+	return value
+}
+
+// listed returns the row a full verification listed for a known
+// repository's latest release, with the request log cleared.
+func listed(t *testing.T, github *fakeGitHub, clock *fakeClock, fullName string, id int64) Catalog {
+	t.Helper()
+	value, report := refresh(t, listedCatalog(id, "github:"+fullName), testOptions(github, clock))
+	if len(value.Plugins) != 1 || report.Counts["verified"] != 1 {
+		t.Fatalf("seed pass listed %v with %v", sources(value), report.Counts)
+	}
+	github.resetRequests()
 	return value
 }
 

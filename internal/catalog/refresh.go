@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -15,7 +17,10 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-const expireAfter = 7 * 24 * time.Hour
+const (
+	fullCheckEvery = 5 * 24 * time.Hour
+	expireAfter    = 7 * 24 * time.Hour
+)
 
 // Options configures one crawl pass.
 type Options struct {
@@ -69,16 +74,20 @@ func credentialError() error {
 }
 
 type crawler struct {
-	limits  Limits
-	now     time.Time
-	day     int64
-	budget  *budget
-	api     *api
-	prior   map[string]Plugin
-	rows    map[string]Plugin // published candidates by source
-	partial bool
-	fatal   error
-	counts  map[string]int
+	limits   Limits
+	now      time.Time
+	day      int64
+	budget   *budget
+	api      *api
+	github   *dependency.GitHubClient
+	warnings *countingWriter
+	prior    map[string]Plugin
+	rows     map[string]Plugin // published candidates by source
+	added    map[string]bool   // rows admitted or replaced from scratch
+	partial  bool
+	fatal    error
+	counts   map[string]int
+	full     int // successful full verifications
 }
 
 // Refresh runs one pass over the validated prior snapshot and returns the
@@ -104,10 +113,14 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 		return Catalog{}, Report{}, credentialError()
 	}
 	b := newBudget(options.Clock, options.Limits)
+	httpClient := newHTTPClient(options.Transport, b)
 	c := &crawler{
 		limits: options.Limits, now: now, day: now.Unix() / 86400, budget: b,
-		api:   &api{client: newHTTPClient(options.Transport, b), token: token},
-		prior: map[string]Plugin{}, rows: map[string]Plugin{}, counts: map[string]int{},
+		api: &api{client: httpClient, token: token},
+		github: dependency.NewGitHubClient(dependency.WithHTTPClient(httpClient),
+			dependency.WithTokenProvider(func(context.Context) string { return token })),
+		warnings: &countingWriter{}, prior: map[string]Plugin{}, rows: map[string]Plugin{},
+		added: map[string]bool{}, counts: map[string]int{},
 	}
 	for _, plugin := range prior.Plugins {
 		c.prior[plugin.Source] = plugin
@@ -131,8 +144,12 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 func (c *crawler) count(key string) { c.counts[key]++ }
 
 func (c *crawler) remove(source, reason string) {
-	delete(c.rows, source)
-	c.count("removed." + reason)
+	if _, listed := c.rows[source]; listed {
+		delete(c.rows, source)
+		c.count("removed." + reason)
+	} else {
+		c.count("rejected." + reason)
+	}
 }
 
 // rejected records a credential rejection as fatal and reports it.
@@ -164,8 +181,8 @@ func (c *crawler) rotate(values []string) []string {
 	return slices.Concat(values[shift:], values[:shift])
 }
 
-// checkKnown revisits listed sources by repository in a daily rotation,
-// within the known-source slots.
+// checkKnown revisits listed sources by repository, due full checks oldest
+// first, then the rest in a daily rotation, within the known-source slots.
 func (c *crawler) checkKnown(ctx context.Context) {
 	byRepository := map[string][]string{}
 	var repositories []string
@@ -177,10 +194,32 @@ func (c *crawler) checkKnown(ctx context.Context) {
 		byRepository[key] = append(byRepository[key], source)
 	}
 	slices.Sort(repositories)
-	// A repository larger than the remaining slots is checked in rotation
-	// as far as they reach; the rest wait for a later pass.
+	repositories = c.rotate(repositories)
+	oldest := func(key string) time.Time {
+		first := c.now
+		for _, source := range byRepository[key] {
+			if checked := c.checkedAt(c.prior[source]); checked.Before(first) {
+				first = checked
+			}
+		}
+		return first
+	}
+	due := func(key string) bool { return c.now.Sub(oldest(key)) >= fullCheckEvery }
+	slices.SortStableFunc(repositories, func(left, right string) int {
+		switch leftDue, rightDue := due(left), due(right); {
+		case leftDue && rightDue:
+			return oldest(left).Compare(oldest(right))
+		case leftDue:
+			return -1
+		case rightDue:
+			return 1
+		}
+		return 0
+	})
+	// A repository larger than the remaining slots is checked oldest first,
+	// then in rotation, as far as they reach; the rest wait for a later pass.
 	slots := c.limits.KnownSources
-	for _, key := range c.rotate(repositories) {
+	for _, key := range repositories {
 		sources := byRepository[key]
 		slices.Sort(sources)
 		if slots <= 0 || c.budget.haltReason() != "" || c.fatal != nil {
@@ -190,6 +229,9 @@ func (c *crawler) checkKnown(ctx context.Context) {
 		}
 		if len(sources) > slots {
 			sources = c.rotate(sources)
+			slices.SortStableFunc(sources, func(left, right string) int {
+				return c.checkedAt(c.prior[left]).Compare(c.checkedAt(c.prior[right]))
+			})
 			c.partial = true
 			c.counts["skipped"] += len(sources) - slots
 			sources = sources[:slots]
@@ -230,9 +272,9 @@ func manifestPath(source string) string {
 	return manifest.Filename
 }
 
-// checkRepository light-checks the given listed sources of one repository:
-// public identity, the same repository ID and the default-branch manifest.
-// A light check never advances checked_at.
+// checkRepository light-checks the given sources of one repository: public
+// identity, the same repository ID and the default-branch manifest. It
+// fully verifies the latest release of new, changed and due ones.
 func (c *crawler) checkRepository(ctx context.Context, repository dependency.Repository, sources []string) {
 	verdict, id := c.identity(ctx, repository)
 	switch verdict {
@@ -248,51 +290,237 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 		}
 		return
 	}
+	priorRows := map[string]Plugin{}
 	for _, source := range sources {
-		if c.prior[source].RepositoryID != repositoryID(id) {
-			// The name now belongs to another repository.
-			c.remove(source, "reused")
-			continue
+		if plugin, ok := c.prior[source]; ok {
+			if plugin.RepositoryID != repositoryID(id) {
+				// The name now belongs to another repository: retire the
+				// old row and revalidate the replacement from scratch.
+				c.remove(source, "reused")
+				continue
+			}
+			priorRows[source] = plugin
 		}
+	}
+	var present []string
+	for _, source := range sources {
 		exists, err := c.api.regularFile(ctx, repository, manifestPath(source))
 		switch {
 		case c.rejected(err):
 			return
 		case exists:
 			c.count("confirmed")
+			present = append(present, source)
 		case err != nil:
 			c.deferOne()
 		default:
 			c.remove(source, "withdrawn")
 		}
 	}
+	if len(present) == 0 {
+		return
+	}
+	release, err := c.github.LatestRelease(ctx, repository)
+	commit := ""
+	if err == nil {
+		commit, err = c.github.ResolveCommit(ctx, repository, "refs/tags/"+release.Tag)
+	}
+	if err != nil {
+		for _, source := range present {
+			c.failed(source, err, "no_release")
+		}
+		return
+	}
+	cache := &repositoryCache{GitHub: c.github, archives: map[string][]byte{}, assets: map[int64][]byte{}}
+	resolver := dependency.NewResolverWithWarnings(cache, c.warnings)
+	for _, source := range present {
+		previous, known := priorRows[source]
+		if known && previous.Tag == release.Tag && previous.Commit == commit && c.now.Sub(c.checkedAt(previous)) < fullCheckEvery {
+			c.count("unchanged")
+			continue
+		}
+		if c.budget.haltReason() != "" {
+			c.deferOne()
+			continue
+		}
+		failures := c.budget.readFailures()
+		verified, err := resolver.VerifyReleaseAt(ctx, dependency.Declaration{Source: source, Requested: "latest"}, release, commit)
+		if err == nil && verified.ManifestFilename != manifest.Filename {
+			err = errors.New("package has no native manifest")
+		}
+		if err != nil {
+			if c.budget.readFailures() != failures {
+				c.deferOne()
+			} else {
+				c.failed(source, err, "invalid")
+			}
+			continue
+		}
+		row := c.row(source, id, verified)
+		if err := row.validate(c.now); err != nil {
+			c.remove(source, "invalid")
+			continue
+		}
+		c.rows[source] = row
+		if known {
+			c.count("verified")
+		} else {
+			c.added[source] = true
+			c.count("admitted")
+		}
+		c.full++
+	}
+}
+
+// failed removes a source on a definitive answer and defers it otherwise.
+func (c *crawler) failed(source string, err error, reason string) {
+	var remote *dependency.RemoteError
+	switch {
+	case dependency.IsGitHubStatus(err, http.StatusUnauthorized):
+		c.fatal = credentialError()
+	case dependency.IsGitHubStatus(err, http.StatusNotFound), dependency.IsGitHubStatus(err, http.StatusUnprocessableEntity):
+		c.remove(source, reason)
+	case c.budget.haltReason() != "", errors.As(err, &remote), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		c.deferOne()
+	case reason == "no_release":
+		// A malformed release answer is inconclusive.
+		c.deferOne()
+	default:
+		c.remove(source, reason)
+	}
+}
+
+func (c *crawler) row(source string, id int64, verified dependency.VerifiedRelease) Plugin {
+	value := verified.Manifest
+	plugin := Plugin{
+		SchemaVersion: schemaVersion, Source: source, RepositoryID: repositoryID(id),
+		Version: verified.Lock.PackageVersion, Tag: verified.Lock.Tag, Commit: verified.Lock.Commit,
+		CheckedAt: formatUTC(c.now), Description: safeDescription(value.Description),
+		Skills: []string{}, Rules: []string{}, Scripts: []string{}, Hooks: [][2]string{},
+	}
+	if len(value.OS) > 0 {
+		plugin.OS = slices.Compact(slices.Sorted(slices.Values(value.OS)))
+	}
+	for _, skill := range value.Artifacts.Skills {
+		plugin.Skills = append(plugin.Skills, skill.ID)
+	}
+	for _, rule := range value.Artifacts.Rules {
+		plugin.Rules = append(plugin.Rules, rule.ID)
+	}
+	for _, script := range value.Artifacts.Scripts {
+		plugin.Scripts = append(plugin.Scripts, script.ID)
+	}
+	for _, hook := range value.Artifacts.Hooks {
+		plugin.Hooks = append(plugin.Hooks, [2]string{hook.ID, string(hook.Event)})
+	}
+	slices.Sort(plugin.Skills)
+	slices.Sort(plugin.Rules)
+	slices.Sort(plugin.Scripts)
+	slices.SortFunc(plugin.Hooks, compareHooks)
+	return plugin
 }
 
 // publish drops rows seven days past their full verification, packs the
-// rest within the size limit and reports budget and quota alerts.
+// survivors before new rows, and reports backlog, budget and quota alerts.
 func (c *crawler) publish() (Catalog, Report, error) {
-	var rows []Plugin
-	for _, plugin := range c.rows {
-		if c.now.Sub(c.checkedAt(plugin)) >= expireAfter {
+	var carried, added []Plugin
+	var oldestDue time.Time
+	due := 0
+	for source, plugin := range c.rows {
+		age := c.now.Sub(c.checkedAt(plugin))
+		if age >= expireAfter {
 			c.count("expired")
 			continue
 		}
-		rows = append(rows, plugin)
+		if age >= fullCheckEvery {
+			due++
+			if oldestDue.IsZero() || c.checkedAt(plugin).Before(oldestDue) {
+				oldestDue = c.checkedAt(plugin)
+			}
+		}
+		if c.added[source] {
+			added = append(added, plugin)
+		} else {
+			carried = append(carried, plugin)
+		}
 	}
 	generated := formatUTC(c.now)
-	plugins, omitted, err := pack(generated, c.partial, rows)
+	plugins, omitted, err := pack(generated, c.partial, carried, added)
 	if err != nil {
 		return Catalog{}, Report{}, err
 	}
 	runOut, alerts := c.budget.report(c.counts)
 	if omitted {
 		c.partial = true
-		c.counts["overflow"] = len(rows) - len(plugins)
-		alerts = append(alerts, "snapshot size limit omitted rows")
+		c.counts["overflow"] = len(carried) + len(added) - len(plugins)
+		alerts = append(alerts, "snapshot size limit omitted rows; they stay unlisted until found again: if overflow recurs, raise maxBytes in internal/catalog and catalog-json.md")
 	}
 	c.counts["published"] = len(plugins)
+	c.counts["warnings"] = c.warnings.count()
+	if due > 0 {
+		// At the observed completions per pass, would the oldest due row
+		// reach expiry before its turn?
+		if c.full == 0 || !c.now.Add(time.Duration((due+c.full-1)/c.full)*24*time.Hour).Before(oldestDue.Add(expireAfter)) {
+			alerts = append(alerts, fmt.Sprintf("full-check backlog: %d due rows at %d completions per pass; due rows will expire unpublished: check the deferred and requests.core counts, then raise Limits.CoreCalls or run passes more often", due, c.full))
+		}
+	}
 	value := Catalog{SchemaVersion: schemaVersion, GeneratedAt: generated, Partial: c.partial, Plugins: plugins}
 	return value, Report{Counts: c.counts, QuotaRunOut: runOut, Alerts: alerts}, nil
+}
+
+// repositoryCache shares immutable downloads across the selectors of one
+// repository for one pass, and rebuilds release asset endpoints from the
+// validated repository and asset ID instead of supplied links.
+type repositoryCache struct {
+	dependency.GitHub
+	archives map[string][]byte
+	assets   map[int64][]byte
+}
+
+func (cache *repositoryCache) DownloadArchive(ctx context.Context, repository dependency.Repository, commit string) ([]byte, error) {
+	if archive, ok := cache.archives[commit]; ok {
+		return archive, nil
+	}
+	archive, err := cache.GitHub.DownloadArchive(ctx, repository, commit)
+	if err == nil {
+		cache.archives[commit] = archive
+	}
+	return archive, err
+}
+
+func (cache *repositoryCache) DownloadReleaseAsset(ctx context.Context, repository dependency.Repository, asset dependency.ReleaseAsset) ([]byte, error) {
+	if asset.ID <= 0 {
+		return nil, errors.New("release asset has no ID")
+	}
+	if contents, ok := cache.assets[asset.ID]; ok {
+		return contents, nil
+	}
+	asset.URL = fmt.Sprintf("%s/repos/%s/%s/releases/assets/%d", apiOrigin, repository.Owner, repository.Name, asset.ID)
+	contents, err := cache.GitHub.DownloadReleaseAsset(ctx, repository, asset)
+	if err == nil {
+		cache.assets[asset.ID] = contents
+	}
+	return contents, err
+}
+
+// countingWriter counts resolver warnings and discards their text, which may
+// name untrusted repository content.
+type countingWriter struct {
+	mu    sync.Mutex
+	lines int
+}
+
+func (writer *countingWriter) Write(contents []byte) (int, error) {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	writer.lines += bytes.Count(contents, []byte("\n"))
+	return len(contents), nil
+}
+
+func (writer *countingWriter) count() int {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	return writer.lines
 }
 
 func repositoryID(id int64) string { return strconv.FormatInt(id, 10) }

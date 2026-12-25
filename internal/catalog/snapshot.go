@@ -242,10 +242,10 @@ func compareHooks(left, right [2]string) int {
 	return strings.Compare(left[1], right[1])
 }
 
-// pack fits rows into maxBytes in source order. A row that does not fit is
-// skipped whole and later smaller rows still try. It reports whether any row
-// was omitted.
-func pack(generatedAt string, partial bool, rows []Plugin) ([]Plugin, bool, error) {
+// pack fits rows into maxBytes: carried rows first, then new rows, each group
+// in source order. A row that does not fit is skipped whole and later smaller
+// rows still try. It reports whether any row was omitted.
+func pack(generatedAt string, partial bool, carried, added []Plugin) ([]Plugin, bool, error) {
 	envelope, err := marshal(Catalog{SchemaVersion: schemaVersion, GeneratedAt: generatedAt, Partial: partial, Plugins: []Plugin{}})
 	if err != nil {
 		return nil, false, err
@@ -253,26 +253,29 @@ func pack(generatedAt string, partial bool, rows []Plugin) ([]Plugin, bool, erro
 	used := len(envelope) // the brackets and trailing newline stay in the document
 	kept := []Plugin{}
 	omitted := false
-	rows = slices.Clone(rows)
-	slices.SortFunc(rows, func(left, right Plugin) int { return strings.Compare(left.Source, right.Source) })
-	for _, plugin := range rows {
-		row, err := marshal(plugin)
-		if err != nil {
-			return nil, false, err
-		}
-		size := len(row) - 1 // without the newline
-		if len(kept) > 0 {
-			size++ // separator
-		}
-		if used+size > maxBytes {
-			if !partial && !omitted {
-				used-- // The first omission changes false to true in the published envelope.
+	for _, group := range [][]Plugin{carried, added} {
+		group = slices.Clone(group)
+		slices.SortFunc(group, func(left, right Plugin) int { return strings.Compare(left.Source, right.Source) })
+		for _, plugin := range group {
+			row, err := marshal(plugin)
+			if err != nil {
+				return nil, false, err
 			}
-			omitted = true
-			continue
+			size := len(row) - 1 // without the newline
+			if len(kept) > 0 {
+				size++ // separator
+			}
+			if used+size > maxBytes {
+				if !partial && !omitted {
+					used-- // The first omission changes false to true in the published envelope.
+				}
+				omitted = true
+				continue
+			}
+			used += size
+			kept = append(kept, plugin)
 		}
-		used += size
-		kept = append(kept, plugin)
 	}
+	slices.SortFunc(kept, func(left, right Plugin) int { return strings.Compare(left.Source, right.Source) })
 	return kept, omitted, nil
 }

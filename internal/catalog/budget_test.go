@@ -76,7 +76,7 @@ func TestTransportGuards(t *testing.T) {
 	if _, err := client.Do(post); err == nil || !strings.Contains(err.Error(), "refuse POST") {
 		t.Fatalf("POST error = %v", err)
 	}
-	for _, location := range []string{"https://example.com/x", "http://api.github.com/x", "https://codeload.github.com/owner/plugin/legacy.tar.gz/abc"} {
+	for _, location := range []string{"https://example.com/x", "http://api.github.com/x", "https://github.com/owner/plugin"} {
 		if _, err := get(client, location); err == nil || !strings.Contains(err.Error(), "untrusted origin") {
 			t.Fatalf("GET %s error = %v", location, err)
 		}
@@ -93,6 +93,18 @@ func TestTransportGuards(t *testing.T) {
 	response.Body.Close()
 	if len(reached) != 1 || reached[0].Header.Get("Authorization") != "Bearer crawl-token" {
 		t.Fatalf("API request lost its Authorization: %v", reached)
+	}
+	for _, origin := range downloadOrigins {
+		request, _ := http.NewRequest(http.MethodGet, origin+"/owner/plugin/legacy.tar.gz/abc", nil)
+		request.Header.Set("Authorization", "Bearer crawl-token")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if sent := reached[len(reached)-1]; sent.URL.Host != request.URL.Host || sent.Header.Get("Authorization") != "" {
+			t.Fatalf("download to %s carried Authorization %q", sent.URL.Host, sent.Header.Get("Authorization"))
+		}
 	}
 }
 
@@ -300,6 +312,19 @@ func TestBudgetSleepsWithoutTheLock(t *testing.T) {
 	}
 	if !slept {
 		t.Fatal("the second call was not paced")
+	}
+}
+
+func TestDownloadsLeaveQuotaAndThrottlingAlone(t *testing.T) {
+	b := plannedBudget(&fakeClock{now: fixtureNow}, DefaultLimits())
+	b.observe(coreHeader(10, 990))
+	client := newHTTPClient(respondWith(http.StatusForbidden, coreHeader(1000, 0, "Retry-After", "60"), ""), b)
+
+	if _, err := get(client, "https://codeload.github.com/owner/plugin/legacy.tar.gz/abc"); err != nil {
+		t.Fatal(err)
+	}
+	if b.remaining != 10 || b.haltReason() != "" {
+		t.Fatalf("a download response changed API quota: remaining=%d halted=%q", b.remaining, b.haltReason())
 	}
 }
 

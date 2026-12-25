@@ -34,8 +34,9 @@ const fresh = `{"schema_version":1,"source":"github:owner/fresh","repository_id"
 	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + `","checked_at":"2025-12-23T03:17:00Z","skills":[],"rules":[],"scripts":[],"hooks":[]}`
 
 // publicGitHub answers a full quota that resets an hour after fixtureNow,
-// and every repository as public with ID 42 and a root manifest. It records
-// each request with its Authorization header.
+// and every repository as public with ID 42, a root manifest and latest
+// release v1.0.0 at the commit the fresh row lists, except owner/stale, which
+// has no release. It records each request with its Authorization header.
 type publicGitHub struct{ requests []string }
 
 func (github *publicGitHub) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -43,8 +44,14 @@ func (github *publicGitHub) RoundTrip(request *http.Request) (*http.Response, er
 	reset := strconv.FormatInt(fixtureNow.Add(time.Hour).Unix(), 10)
 	header := http.Header{"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"999"}, "X-Ratelimit-Used": {"1"}, "X-Ratelimit-Reset": {reset}}
 	parts := strings.Split(strings.TrimPrefix(request.URL.Path, "/repos/"), "/")
-	var body string
+	status, body := http.StatusOK, ""
 	switch {
+	case strings.HasSuffix(request.URL.Path, "/releases/latest") && parts[1] == "stale":
+		status = http.StatusNotFound
+	case strings.HasSuffix(request.URL.Path, "/releases/latest"):
+		body = `{"id":1,"tag_name":"v1.0.0"}`
+	case strings.HasSuffix(request.URL.Path, "/commits/refs/tags/v1.0.0"):
+		body = `{"sha":"` + strings.Repeat("a", 40) + `"}`
 	case request.URL.Path == "/rate_limit":
 		body = `{"resources":{"core":{"remaining":1000,"used":0,"reset":` + reset + `}}}`
 	case len(parts) == 2:
@@ -52,7 +59,7 @@ func (github *publicGitHub) RoundTrip(request *http.Request) (*http.Response, er
 	default:
 		body = `{"truncated":false,"tree":[{"path":"agent-plugin.yaml","mode":"100644","type":"blob"}]}`
 	}
-	return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 }
 
 func writePrior(t *testing.T, directory, contents string) string {
@@ -69,8 +76,8 @@ func TestRunRechecksThePriorCatalog(t *testing.T) {
 	t.Setenv(tokenVariable, "job-token")
 	github := &publicGitHub{}
 	directory := t.TempDir()
-	expired := strings.NewReplacer("owner/fresh", "owner/stale", "2025-12-23", "2025-12-17").Replace(fresh)
-	prior := writePrior(t, directory, `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[`+fresh+","+expired+"]}\n")
+	stale := strings.NewReplacer("owner/fresh", "owner/stale", "2025-12-23", "2025-12-17").Replace(fresh)
+	prior := writePrior(t, directory, `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[`+fresh+","+stale+"]}\n")
 	out := filepath.Join(directory, "catalog.json")
 	var stdout, stderr bytes.Buffer
 
@@ -86,7 +93,7 @@ func TestRunRechecksThePriorCatalog(t *testing.T) {
 	if err != nil || value.GeneratedAt != "2025-12-24T03:17:00Z" || len(value.Plugins) != 1 || value.Plugins[0].Source != "github:owner/fresh" {
 		t.Fatalf("catalog = %#v, %v", value, err)
 	}
-	for _, line := range []string{"partial=false\n", "confirmed=2\n", "expired=1\n", "published=1\n", "requests.core=4\n", "requests.rate_limit=1\n", "core.affordable=400\n", "core.used=4\n", "core.run_out=none\n"} {
+	for _, line := range []string{"partial=false\n", "confirmed=2\n", "unchanged=1\n", "removed.no_release=1\n", "published=1\n", "requests.core=7\n", "requests.rate_limit=1\n", "core.affordable=400\n", "core.used=7\n", "core.run_out=none\n"} {
 		if !strings.Contains(stdout.String(), line) {
 			t.Fatalf("report = %q, want line %q", &stdout, line)
 		}
