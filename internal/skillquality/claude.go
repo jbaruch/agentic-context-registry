@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -59,47 +60,25 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, r.executable, "-p", "--restricted", "--tools", "",
-		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "",
-		"--no-session-persistence", "--output-format", "stream-json", "--verbose")
-	cmd.Dir = dir
-	// Keep the schema in the prompt so the native session needs no output tool.
-	cmd.Stdin = io.MultiReader(strings.NewReader("Return one JSON object matching the following schema, without Markdown.\n"),
-		bytes.NewReader(reviewSchema), strings.NewReader("\n"), bytes.NewReader(prompt))
-	cmd.WaitDelay = time.Second
-	// Own the pipe so cancellation also interrupts reads if a descendant holds stdout.
-	stdout, writer, err := os.Pipe()
-	if err != nil {
-		return nil, "", diagnostic.WithAdvice(errors.New("cannot open Claude Code output pipe"), "check available file descriptors")
+	err = agentexec.Run(ctx, agentexec.Command{
+		Name: "Claude Code",
+		Path: r.executable,
+		Args: []string{"-p", "--restricted", "--tools", "",
+			"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "",
+			"--no-session-persistence", "--output-format", "stream-json", "--verbose"},
+		Dir: dir,
+		// Keep the schema in the prompt so the native session needs no output tool.
+		Stdin: io.MultiReader(strings.NewReader("Return one JSON object matching the following schema, without Markdown.\n"),
+			bytes.NewReader(reviewSchema), strings.NewReader("\n"), bytes.NewReader(prompt)),
+	}, func(stdout io.Reader) (err error) {
+		response, model, err = readClaudeReview(stdout)
+		return err
+	})
+	if errors.Is(err, agentexec.ErrExited) {
+		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code exited unsuccessfully"), "check the native login and restricted mode support")
 	}
-	defer stdout.Close()
-	stop := context.AfterFunc(ctx, func() { stdout.Close() })
-	defer stop()
-	cmd.Stdout = writer
-	err = cmd.Start()
-	writer.Close()
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, "", ctx.Err()
-		}
-		return nil, "", diagnostic.WithAdvice(errors.New("cannot start Claude Code"), "check the native installation")
-	}
-	response, model, err = readClaudeReview(stdout)
-	if err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		cancel()
-	}
-	waitErr := cmd.Wait()
 	if err != nil {
 		return nil, "", err
-	}
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
-	}
-	if waitErr != nil {
-		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code exited unsuccessfully"), "check the native login and restricted mode support")
 	}
 	return response, model, nil
 }
