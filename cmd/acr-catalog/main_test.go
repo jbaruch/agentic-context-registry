@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,8 +19,26 @@ import (
 
 var fixtureNow = time.Date(2025, 12, 24, 3, 17, 0, 0, time.UTC)
 
+type fixedClock struct{}
+
+func (fixedClock) Now() time.Time { return fixtureNow }
+
 const fresh = `{"schema_version":1,"source":"github:owner/fresh","repository_id":"42","version":"1.0.0","tag":"v1.0.0","commit":"` +
 	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + `","checked_at":"2025-12-23T03:17:00Z","skills":[],"rules":[],"scripts":[],"hooks":[]}`
+
+// publicGitHub answers every repository as public with ID 42 and a root
+// manifest, and records each request with its Authorization header.
+type publicGitHub struct{ requests []string }
+
+func (github *publicGitHub) RoundTrip(request *http.Request) (*http.Response, error) {
+	github.requests = append(github.requests, request.URL.Path+" "+request.Header.Get("Authorization"))
+	parts := strings.Split(strings.TrimPrefix(request.URL.Path, "/repos/"), "/")
+	body := `{"id":42,"full_name":"` + parts[0] + "/" + parts[1] + `","private":false,"visibility":"public"}`
+	if len(parts) > 2 {
+		body = `{"truncated":false,"tree":[{"path":"agent-plugin.yaml","mode":"100644","type":"blob"}]}`
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+}
 
 func writePrior(t *testing.T, directory, contents string) string {
 	t.Helper()
@@ -28,14 +49,17 @@ func writePrior(t *testing.T, directory, contents string) string {
 	return path
 }
 
-func TestRunRepublishesThePriorCatalog(t *testing.T) {
+func TestRunRechecksThePriorCatalog(t *testing.T) {
+	t.Setenv("GH_TOKEN", "ambient-gh")
+	t.Setenv(tokenVariable, "job-token")
+	github := &publicGitHub{}
 	directory := t.TempDir()
 	expired := strings.NewReplacer("owner/fresh", "owner/stale", "2025-12-23", "2025-12-17").Replace(fresh)
 	prior := writePrior(t, directory, `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[`+fresh+","+expired+"]}\n")
 	out := filepath.Join(directory, "catalog.json")
 	var stdout, stderr bytes.Buffer
 
-	if exit := run([]string{"-prior", prior, "-out", out}, fixtureNow, &stdout, &stderr); exit != 0 {
+	if exit := run(context.Background(), []string{"-prior", prior, "-out", out}, fixedClock{}, github, &stdout, &stderr); exit != 0 {
 		t.Fatalf("exit = %d, stderr = %s", exit, &stderr)
 	}
 	file, err := os.Open(out)
@@ -47,12 +71,21 @@ func TestRunRepublishesThePriorCatalog(t *testing.T) {
 	if err != nil || value.GeneratedAt != "2025-12-24T03:17:00Z" || len(value.Plugins) != 1 || value.Plugins[0].Source != "github:owner/fresh" {
 		t.Fatalf("catalog = %#v, %v", value, err)
 	}
-	if want := "partial=true\nexpired=1\npublished=1\nskipped=2\n"; stdout.String() != want {
-		t.Fatalf("report = %q, want %q", &stdout, want)
+	for _, line := range []string{"partial=false\n", "confirmed=2\n", "expired=1\n", "published=1\n", "requests.core=4\n"} {
+		if !strings.Contains(stdout.String(), line) {
+			t.Fatalf("report = %q, want line %q", &stdout, line)
+		}
+	}
+	for _, request := range github.requests {
+		if !strings.HasSuffix(request, " Bearer job-token") {
+			t.Fatalf("request used another credential: %s", request)
+		}
 	}
 }
 
 func TestRunRefusesUnavailablePrior(t *testing.T) {
+	t.Setenv(tokenVariable, "job-token")
+	github := &publicGitHub{}
 	directory := t.TempDir()
 	out := filepath.Join(directory, "catalog.json")
 	for name, path := range map[string]string{
@@ -61,29 +94,50 @@ func TestRunRefusesUnavailablePrior(t *testing.T) {
 		"unsupported": writePrior(t, t.TempDir(), `{"schema_version":2,"generated_at":"2025-12-24T03:17:00Z","partial":false,"plugins":[]}`+"\n"),
 	} {
 		var stdout, stderr bytes.Buffer
-		if exit := run([]string{"-prior", path, "-out", out}, fixtureNow, &stdout, &stderr); exit != 1 {
+		if exit := run(context.Background(), []string{"-prior", path, "-out", out}, fixedClock{}, github, &stdout, &stderr); exit != 1 {
 			t.Fatalf("%s: exit = %d", name, exit)
 		}
 		if !strings.Contains(stderr.String(), "Repair or restore it") || stdout.Len() != 0 {
 			t.Fatalf("%s: stderr = %q, stdout = %q", name, &stderr, &stdout)
 		}
 	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) || len(github.requests) != 0 {
+		t.Fatalf("an unavailable prior still crawled or wrote: %v %v", err, github.requests)
+	}
+}
+
+func TestRunRefusesWithoutTheExplicitToken(t *testing.T) {
+	t.Setenv("GH_TOKEN", "ambient-gh")
+	t.Setenv("GITHUB_TOKEN", "ambient-github")
+	t.Setenv(tokenVariable, "")
+	github := &publicGitHub{}
+	directory := t.TempDir()
+	prior := writePrior(t, directory, `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[`+fresh+"]}\n")
+	out := filepath.Join(directory, "catalog.json")
+	var stdout, stderr bytes.Buffer
+
+	if exit := run(context.Background(), []string{"-prior", prior, "-out", out}, fixedClock{}, github, &stdout, &stderr); exit != 1 ||
+		!strings.Contains(stderr.String(), tokenVariable) || len(github.requests) != 0 {
+		t.Fatalf("exit = %d, stderr = %q, requests = %v", exit, &stderr, github.requests)
+	}
 	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("an unavailable prior still wrote a catalog: %v", err)
+		t.Fatalf("catalog written without a token: %v", err)
 	}
 }
 
 func TestRunReportsOutputFailures(t *testing.T) {
+	t.Setenv(tokenVariable, "job-token")
+	github := &publicGitHub{}
 	directory := t.TempDir()
 	prior := writePrior(t, directory, `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[]}`+"\n")
 	var stdout, stderr bytes.Buffer
-	if exit := run([]string{"-prior", prior, "-out", filepath.Join(directory, "absent", "catalog.json")}, fixtureNow, &stdout, &stderr); exit != 1 ||
+	if exit := run(context.Background(), []string{"-prior", prior, "-out", filepath.Join(directory, "absent", "catalog.json")}, fixedClock{}, github, &stdout, &stderr); exit != 1 ||
 		!strings.Contains(stderr.String(), "write catalog") {
 		t.Fatalf("unwritable -out: exit = %d, stderr = %q", exit, &stderr)
 	}
 
 	stderr.Reset()
-	if exit := run([]string{"-prior", prior, "-out", filepath.Join(directory, "catalog.json")}, fixtureNow, failingWriter{}, &stderr); exit != 1 ||
+	if exit := run(context.Background(), []string{"-prior", prior, "-out", filepath.Join(directory, "catalog.json")}, fixedClock{}, github, failingWriter{}, &stderr); exit != 1 ||
 		!strings.Contains(stderr.String(), "write report") {
 		t.Fatalf("broken stdout: exit = %d, stderr = %q", exit, &stderr)
 	}
@@ -98,7 +152,7 @@ func TestRunRejectsIncompleteUsage(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if exit := run(args, fixtureNow, &stdout, &stderr); exit != 2 || stderr.Len() == 0 || stdout.Len() != 0 {
+			if exit := run(context.Background(), args, fixedClock{}, &publicGitHub{}, &stdout, &stderr); exit != 2 || stderr.Len() == 0 || stdout.Len() != 0 {
 				t.Fatalf("exit=%d stdout=%q stderr=%q", exit, &stdout, &stderr)
 			}
 		})

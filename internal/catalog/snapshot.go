@@ -245,9 +245,8 @@ func compareHooks(left, right [2]string) int {
 // pack fits rows into maxBytes in source order. A row that does not fit is
 // skipped whole and later smaller rows still try. It reports whether any row
 // was omitted.
-func pack(generatedAt string, rows []Plugin) ([]Plugin, bool, error) {
-	// A snapshot-only pass always publishes a partial result.
-	envelope, err := marshal(Catalog{SchemaVersion: schemaVersion, GeneratedAt: generatedAt, Partial: true, Plugins: []Plugin{}})
+func pack(generatedAt string, partial bool, rows []Plugin) ([]Plugin, bool, error) {
+	envelope, err := marshal(Catalog{SchemaVersion: schemaVersion, GeneratedAt: generatedAt, Partial: partial, Plugins: []Plugin{}})
 	if err != nil {
 		return nil, false, err
 	}
@@ -266,6 +265,9 @@ func pack(generatedAt string, rows []Plugin) ([]Plugin, bool, error) {
 			size++ // separator
 		}
 		if used+size > maxBytes {
+			if !partial && !omitted {
+				used-- // The first omission changes false to true in the published envelope.
+			}
 			omitted = true
 			continue
 		}

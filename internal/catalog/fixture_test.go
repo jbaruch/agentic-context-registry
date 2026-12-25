@@ -1,0 +1,191 @@
+package catalog
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// fakeRepository is one repository's remote state on the synthetic GitHub.
+type fakeRepository struct {
+	id         int64
+	fullName   string // what GitHub reports, which differs after a move
+	private    bool
+	visibility string
+	files      map[string]string // default-branch files
+	links      map[string]string // symlink path -> in-repository target
+	submodules map[string]bool   // paths that are submodules
+	truncated  bool              // tree listings are truncated and empty
+	status     map[string]int    // path suffix -> forced status
+}
+
+type recorded struct {
+	host, path, authorization string
+}
+
+// fakeGitHub answers api.github.com in process and records every request
+// with its final outbound Authorization header.
+type fakeGitHub struct {
+	t            *testing.T
+	mu           sync.Mutex
+	repositories map[string]*fakeRepository
+	requests     []recorded
+}
+
+func newFakeGitHub(t *testing.T) *fakeGitHub {
+	return &fakeGitHub{t: t, repositories: map[string]*fakeRepository{}}
+}
+
+// repository adds a public repository with a root manifest and one for each
+// given selector slug.
+func (github *fakeGitHub) repository(fullName string, id int64, slugs ...string) *fakeRepository {
+	repository := &fakeRepository{
+		id: id, fullName: fullName, visibility: "public",
+		files: map[string]string{"agent-plugin.yaml": "present"}, links: map[string]string{}, submodules: map[string]bool{},
+		status: map[string]int{},
+	}
+	for _, slug := range slugs {
+		repository.files["plugins/"+slug+"/agent-plugin.yaml"] = "present"
+	}
+	github.repositories[fullName] = repository
+	return repository
+}
+
+func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, error) {
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	github.requests = append(github.requests, recorded{host: request.URL.Host, path: request.URL.Path, authorization: request.Header.Get("Authorization")})
+	header := http.Header{}
+	respond := func(status int, body []byte) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Status: http.StatusText(status), Header: header, Body: io.NopCloser(bytes.NewReader(body)), Request: request}, nil
+	}
+	jsonResponse := func(value any) (*http.Response, error) {
+		contents, err := json.Marshal(value)
+		if err != nil {
+			github.t.Fatal(err)
+		}
+		return respond(http.StatusOK, contents)
+	}
+	if request.URL.Host != "api.github.com" {
+		github.t.Errorf("request reached unexpected host %s", request.URL.Host)
+		return nil, fmt.Errorf("unexpected host %s", request.URL.Host)
+	}
+	route := request.URL.Path
+	parts := strings.SplitN(strings.TrimPrefix(route, "/repos/"), "/", 3)
+	if len(parts) < 2 {
+		return respond(http.StatusNotFound, nil)
+	}
+	repository := github.repositories[parts[0]+"/"+parts[1]]
+	if repository == nil {
+		return respond(http.StatusNotFound, []byte(`{"message":"Not Found"}`))
+	}
+	rest := ""
+	if len(parts) == 3 {
+		rest = parts[2]
+	}
+	if status := repository.status[rest]; status != 0 {
+		return respond(status, []byte(`{"message":"forced"}`))
+	}
+	switch {
+	case rest == "":
+		return jsonResponse(map[string]any{"id": repository.id, "full_name": repository.fullName, "private": repository.private, "visibility": repository.visibility})
+	case strings.HasPrefix(rest, "git/trees/HEAD"):
+		directory := strings.TrimPrefix(strings.TrimPrefix(rest, "git/trees/HEAD"), ":")
+		if directory != "" {
+			directory += "/"
+		}
+		var entries []map[string]string
+		add := func(name, mode, kind string) {
+			if entry, ok := strings.CutPrefix(name, directory); ok && !strings.Contains(entry, "/") {
+				entries = append(entries, map[string]string{"path": entry, "mode": mode, "type": kind})
+			}
+		}
+		for name := range repository.files {
+			if _, linked := repository.links[name]; !linked {
+				add(name, "100644", "blob")
+			}
+		}
+		for name := range repository.links {
+			add(name, "120000", "blob")
+		}
+		for name := range repository.submodules {
+			add(name, "160000", "commit")
+		}
+		if repository.truncated {
+			return jsonResponse(map[string]any{"truncated": true, "tree": []any{}})
+		}
+		if entries == nil && directory != "" {
+			return respond(http.StatusNotFound, nil)
+		}
+		return jsonResponse(map[string]any{"truncated": false, "tree": entries})
+	}
+	github.t.Errorf("unimplemented GitHub route %s", route)
+	return respond(http.StatusNotFound, nil)
+}
+
+func (github *fakeGitHub) count(fragment string) int {
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	total := 0
+	for _, request := range github.requests {
+		if strings.Contains(request.host+request.path, fragment) {
+			total++
+		}
+	}
+	return total
+}
+
+func (github *fakeGitHub) resetRequests() {
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	github.requests = nil
+}
+
+func testOptions(github *fakeGitHub, clock *fakeClock) Options {
+	return Options{Token: func(context.Context) string { return "crawl-token" }, Transport: github, Clock: clock, Limits: DefaultLimits()}
+}
+
+// listedCatalog lists the given sources as fully verified at fixtureNow in
+// a repository with the given ID.
+func listedCatalog(id int64, sources ...string) Catalog {
+	value := Catalog{SchemaVersion: schemaVersion, GeneratedAt: formatUTC(fixtureNow), Plugins: []Plugin{}}
+	for _, source := range sources {
+		row := validRow(source)
+		row.RepositoryID, row.CheckedAt = repositoryID(id), formatUTC(fixtureNow)
+		value.Plugins = append(value.Plugins, row)
+	}
+	slices.SortFunc(value.Plugins, func(left, right Plugin) int { return strings.Compare(left.Source, right.Source) })
+	return value
+}
+
+func refresh(t *testing.T, prior Catalog, options Options) (Catalog, Report) {
+	t.Helper()
+	next, report, err := Refresh(context.Background(), prior, options)
+	if err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	contents, err := Encode(next)
+	if err != nil {
+		t.Fatalf("Encode(refreshed) error = %v", err)
+	}
+	if _, err := Decode(bytes.NewReader(contents)); err != nil {
+		t.Fatalf("Decode(refreshed) error = %v", err)
+	}
+	return next, report
+}
+
+func find(value Catalog, source string) (Plugin, bool) {
+	for _, plugin := range value.Plugins {
+		if plugin.Source == source {
+			return plugin, true
+		}
+	}
+	return Plugin{}, false
+}
