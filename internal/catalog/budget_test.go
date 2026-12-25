@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -14,6 +16,29 @@ import (
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// coreHeader is a complete core quota header set with remaining calls left,
+// used calls spent and the reset an hour after fixtureNow, plus any extra
+// pairs.
+func coreHeader(remaining, used int, pairs ...string) http.Header {
+	header := http.Header{}
+	header.Set("X-RateLimit-Resource", "core")
+	header.Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+	header.Set("X-RateLimit-Used", strconv.Itoa(used))
+	header.Set("X-RateLimit-Reset", strconv.FormatInt(fixtureNow.Add(time.Hour).Unix(), 10))
+	for index := 0; index < len(pairs); index += 2 {
+		header.Set(pairs[index], pairs[index+1])
+	}
+	return header
+}
+
+// plannedBudget is a budget planned on a full quota that resets an hour
+// after the clock's time.
+func plannedBudget(clock Clock, limits Limits) *budget {
+	b := newBudget(clock, limits)
+	b.plan(quota{Remaining: 5000, Reset: clock.Now().Add(time.Hour).Unix()})
+	return b
+}
 
 func respondWith(status int, header http.Header, body string) roundTripFunc {
 	return func(request *http.Request) (*http.Response, error) {
@@ -43,9 +68,9 @@ func TestTransportGuards(t *testing.T) {
 	var reached []*http.Request
 	base := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		reached = append(reached, request)
-		return respondWith(http.StatusOK, http.Header{}, "{}")(request)
+		return respondWith(http.StatusOK, coreHeader(999, 1), "{}")(request)
 	})
-	client := newHTTPClient(base, newBudget(&fakeClock{now: fixtureNow}, DefaultLimits()))
+	client := newHTTPClient(base, plannedBudget(&fakeClock{now: fixtureNow}, DefaultLimits()))
 
 	post, _ := http.NewRequest(http.MethodPost, apiOrigin+"/repos/owner/plugin", nil)
 	if _, err := client.Do(post); err == nil || !strings.Contains(err.Error(), "refuse POST") {
@@ -75,7 +100,7 @@ func TestBudgetCaps(t *testing.T) {
 	t.Run("core calls", func(t *testing.T) {
 		limits := DefaultLimits()
 		limits.CoreCalls = 2
-		client := newHTTPClient(respondWith(http.StatusOK, http.Header{}, "{}"), newBudget(&fakeClock{now: fixtureNow}, limits))
+		client := newHTTPClient(respondWith(http.StatusOK, coreHeader(999, 1), "{}"), plannedBudget(&fakeClock{now: fixtureNow}, limits))
 		for call := 1; call <= 2; call++ {
 			if _, err := get(client, apiOrigin+"/rate"); err != nil {
 				t.Fatalf("call %d: %v", call, err)
@@ -87,7 +112,7 @@ func TestBudgetCaps(t *testing.T) {
 	})
 	t.Run("deadline", func(t *testing.T) {
 		clock := &fakeClock{now: fixtureNow}
-		client := newHTTPClient(respondWith(http.StatusOK, http.Header{}, "{}"), newBudget(clock, DefaultLimits()))
+		client := newHTTPClient(respondWith(http.StatusOK, coreHeader(999, 1), "{}"), plannedBudget(clock, DefaultLimits()))
 		clock.now = fixtureNow.Add(DefaultLimits().Window)
 		if _, err := get(client, apiOrigin+"/rate"); stopReason(err) != "deadline" {
 			t.Fatalf("error = %v, want the pass deadline", err)
@@ -98,9 +123,9 @@ func TestBudgetCaps(t *testing.T) {
 			limits := DefaultLimits()
 			limits.Bytes = 8
 			body := &countingReader{Reader: strings.NewReader(strings.Repeat("x", size))}
-			b := newBudget(&fakeClock{now: fixtureNow}, limits)
+			b := plannedBudget(&fakeClock{now: fixtureNow}, limits)
 			client := newHTTPClient(roundTripFunc(func(request *http.Request) (*http.Response, error) {
-				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body), Request: request}, nil
+				return &http.Response{StatusCode: http.StatusOK, Header: coreHeader(999, 1), Body: io.NopCloser(body), Request: request}, nil
 			}), b)
 
 			_, err := get(client, apiOrigin+"/rate")
@@ -127,13 +152,7 @@ func (reader *countingReader) Read(buffer []byte) (int, error) {
 }
 
 func TestTransportHaltsOnThrottling(t *testing.T) {
-	headers := func(pairs ...string) http.Header {
-		header := http.Header{}
-		for index := 0; index < len(pairs); index += 2 {
-			header.Set(pairs[index], pairs[index+1])
-		}
-		return header
-	}
+	headers := func(pairs ...string) http.Header { return coreHeader(900, 100, pairs...) }
 	for name, test := range map[string]struct {
 		status int
 		header http.Header
@@ -148,7 +167,7 @@ func TestTransportHaltsOnThrottling(t *testing.T) {
 		"404 naming the rate limit": {http.StatusNotFound, headers(), `{"message":"secondary rate limit"}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := newBudget(&fakeClock{now: fixtureNow}, DefaultLimits())
+			b := plannedBudget(&fakeClock{now: fixtureNow}, DefaultLimits())
 			client := newHTTPClient(respondWith(test.status, test.header, test.body), b)
 
 			body, err := get(client, apiOrigin+"/repos/owner/plugin")
@@ -173,13 +192,272 @@ func TestRequestDeadlineStopsAtThePassDeadline(t *testing.T) {
 		client := newHTTPClient(roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			<-request.Context().Done()
 			return nil, request.Context().Err()
-		}), newBudget(systemClock{}, limits))
+		}), plannedBudget(systemClock{}, limits))
 		time.Sleep(50 * time.Second)
 
 		_, err := get(client, apiOrigin+"/repos/owner/plugin")
 
 		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != limits.Window {
 			t.Fatalf("error = %v after %s, want the deadline at %s", err, time.Since(start), limits.Window)
+		}
+	})
+}
+
+// admitCore admits core calls until the budget refuses, returning how many
+// were admitted and the refusal reason.
+func admitCore(t *testing.T, b *budget, after func(int)) (int, string) {
+	t.Helper()
+	for calls := 0; calls < 1000; calls++ {
+		_, err := b.admit(context.Background(), "core")
+		if reason := stopReason(err); reason != "" {
+			return calls, reason
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		after(calls + 1)
+	}
+	t.Fatal("budget never refused")
+	return 0, ""
+}
+
+func TestBudgetPacing(t *testing.T) {
+	reset := fixtureNow.Add(time.Hour)
+	for name, test := range map[string]struct {
+		core  quota
+		after func(*fakeClock, *budget, int)
+		calls int
+		stop  string
+	}{
+		// 400 calls 1.65 s apart end just inside the 11-minute window; the
+		// 4,900 affordable calls would allow 0.73 s over the hour.
+		"full batch": {quota{Remaining: 5000, Reset: reset.Unix()}, nil, 400, "core call cap"},
+		// 350 affordable calls spread over the hour to reset are 10.3 s
+		// apart, so the 11-minute deadline ends the batch after 65.
+		"tight quota paced to reset": {quota{Remaining: 450, Reset: reset.Unix()}, nil, 65, "deadline"},
+		// The same quota resetting in five minutes may go at the window pace.
+		"tight quota near reset": {quota{Remaining: 450, Reset: fixtureNow.Add(5 * time.Minute).Unix()}, nil, 350, "core call cap"},
+		"distant reset":          {quota{Remaining: 700, Used: 300, Reset: fixtureNow.Add(50 * time.Minute).Unix()}, nil, 0, "core call cap"},
+		"slow responses":         {quota{Remaining: 1000, Reset: reset.Unix()}, func(clock *fakeClock, _ *budget, _ int) { clock.now = clock.now.Add(2 * time.Minute) }, 6, "deadline"},
+		// Others match each call. Remaining stays far above the reserve, but
+		// their pace projects past it.
+		"others keep pace": {quota{Remaining: 1000, Reset: reset.Unix()}, func(_ *fakeClock, b *budget, calls int) {
+			b.observe(coreHeader(1000-2*calls, 2*calls))
+		}, 15, "core quota headroom"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			b := newBudget(clock, DefaultLimits())
+			b.plan(test.core)
+
+			calls, reason := admitCore(t, b, func(calls int) {
+				if test.after != nil {
+					test.after(clock, b, calls)
+				}
+			})
+
+			if calls != test.calls || reason != test.stop {
+				t.Fatalf("calls=%d reason=%q, want %d then %q", calls, reason, test.calls, test.stop)
+			}
+			if elapsed := clock.now.Sub(fixtureNow); name == "full batch" && (elapsed >= 11*time.Minute || elapsed < 10*time.Minute) {
+				t.Fatalf("full batch took %s", elapsed)
+			}
+		})
+	}
+}
+
+func TestBudgetNeverSleepsPastTheDeadline(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	b := plannedBudget(clock, DefaultLimits())
+	clock.now = fixtureNow.Add(DefaultLimits().Window - time.Second)
+	if _, err := b.admit(context.Background(), "core"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := b.admit(context.Background(), "core")
+
+	if stopReason(err) != "deadline" || clock.now != fixtureNow.Add(DefaultLimits().Window-time.Second) {
+		t.Fatalf("error = %v, slept until %s", err, clock.now)
+	}
+}
+
+func TestBudgetSleepsWithoutTheLock(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	b := plannedBudget(clock, DefaultLimits())
+	slept := false
+	clock.onSleep = func() {
+		slept = true
+		if !b.mu.TryLock() {
+			t.Fatal("admit holds the budget lock while it sleeps")
+		}
+		b.mu.Unlock()
+	}
+
+	for range 2 {
+		if _, err := b.admit(context.Background(), "core"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slept {
+		t.Fatal("the second call was not paced")
+	}
+}
+
+func TestBudgetObservesCoreHeaders(t *testing.T) {
+	t.Run("missing or malformed headers halt", func(t *testing.T) {
+		for name, header := range map[string]http.Header{
+			"none":            {},
+			"no used":         coreHeader(900, 100, "X-RateLimit-Used", ""),
+			"malformed reset": coreHeader(900, 100, "X-RateLimit-Reset", "soon"),
+			"other resource":  coreHeader(900, 100, "X-RateLimit-Resource", "search"),
+		} {
+			b := plannedBudget(&fakeClock{now: fixtureNow}, DefaultLimits())
+			b.observe(header)
+			if b.haltReason() != "quota headers missing" {
+				t.Fatalf("%s: halted = %q", name, b.haltReason())
+			}
+		}
+	})
+	t.Run("one early outside call does not stop the pass", func(t *testing.T) {
+		clock := &fakeClock{now: fixtureNow}
+		b := newBudget(clock, DefaultLimits())
+		b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(30 * time.Minute).Unix()})
+		calls, _ := admitCore(t, b, func(calls int) {
+			header := coreHeader(1000-calls-1, calls+1)
+			header.Set("X-RateLimit-Reset", strconv.FormatInt(fixtureNow.Add(30*time.Minute).Unix(), 10))
+			b.observe(header)
+		})
+		if calls != 400 {
+			t.Fatalf("calls = %d, want the full batch", calls)
+		}
+	})
+	t.Run("a new window keeps this pass's calls out of prior use", func(t *testing.T) {
+		clock := &fakeClock{now: fixtureNow}
+		b := plannedBudget(clock, DefaultLimits())
+		admitCore(t, b, func(calls int) {
+			if calls == 10 {
+				header := coreHeader(1000, 0)
+				header.Set("X-RateLimit-Reset", strconv.FormatInt(fixtureNow.Add(2*time.Hour).Unix(), 10))
+				b.observe(header)
+			}
+			if calls == 20 {
+				b.observe(coreHeader(990, 10, "X-RateLimit-Reset", strconv.FormatInt(fixtureNow.Add(2*time.Hour).Unix(), 10)))
+				if b.priorUsed != 0 || b.remaining != 990 {
+					t.Fatalf("prior=%d remaining=%d after ten own calls in the new window", b.priorUsed, b.remaining)
+				}
+			}
+		})
+	})
+}
+
+func TestRateLimitIsReadOncePerPass(t *testing.T) {
+	b := newBudget(&fakeClock{now: fixtureNow}, DefaultLimits())
+	client := newHTTPClient(respondWith(http.StatusFound, http.Header{"Location": {apiOrigin + "/rate_limit"}}, ""), b)
+
+	_, err := get(client, apiOrigin+"/rate_limit")
+
+	if err == nil || !strings.Contains(err.Error(), "rate_limit is read once per pass") || b.requests["rate_limit"] != 1 {
+		t.Fatalf("redirected probe: error = %v, probes = %d", err, b.requests["rate_limit"])
+	}
+}
+
+func TestBudgetQuotaSignal(t *testing.T) {
+	const advice = "; lower Limits.CoreCalls, and check that nothing else uses the crawler's token"
+	// Nothing is affordable, so the first call stops at the cap.
+	const capStop = "fetching stopped: core call cap; the next pass continues; raise Limits.CoreCalls only if core.utilization_percent leaves room"
+	runOut := func(after, reset time.Duration) string {
+		return "core quota projected to run out at " + formatUTC(fixtureNow.Add(after)) + ", before its reset at " + formatUTC(fixtureNow.Add(reset)) + advice
+	}
+	for name, test := range map[string]struct {
+		core     quota
+		calls    int   // crawler calls
+		observed []int // remaining and used GitHub reports after them
+		counts   map[string]int
+		runOut   string // offset from fixtureNow, or none
+		alerts   []string
+	}{
+		// 600 earlier calls in 20 minutes run the last 1,000 out at 33m20s.
+		"earlier use runs it out before reset": {
+			quota{Remaining: 1000, Used: 600, Reset: fixtureNow.Add(40 * time.Minute).Unix()}, 0, nil,
+			map[string]int{"core.used": 600, "core.utilization_percent": 37, "core.projected_at_reset": -200, "core.per_hour": 1800},
+			formatUTC(fixtureNow.Add(33*time.Minute + 20*time.Second)),
+			[]string{capStop, runOut(33*time.Minute+20*time.Second, 40*time.Minute)},
+		},
+		// Nobody is calling, so the low quota lasts until its reset.
+		"idle low quota lasts": {
+			quota{Remaining: 50, Reset: fixtureNow.Add(time.Hour).Unix()}, 0, nil,
+			map[string]int{"core.used": 0, "core.utilization_percent": 0, "core.projected_at_reset": 50, "core.per_hour": 0},
+			"none", []string{capStop},
+		},
+		// 13 calls in the first minute of the window project 780 an hour.
+		"this pass and earlier use counted": {
+			quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, 3, []int{4987, 13},
+			map[string]int{"core.used": 13, "core.utilization_percent": 0, "core.remaining": 4987, "core.per_hour": 780, "core.projected_at_reset": 4207},
+			"none", nil,
+		},
+		// The crawler's own call counts: one a minute runs five out in five.
+		"this pass alone runs it out": {
+			quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, 1, []int{5, 1},
+			map[string]int{"core.used": 1, "core.utilization_percent": 16, "core.per_hour": 60, "core.projected_at_reset": -55},
+			formatUTC(fixtureNow.Add(5 * time.Minute)),
+			[]string{runOut(5*time.Minute, time.Hour)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			b := newBudget(clock, DefaultLimits())
+			b.plan(test.core)
+			if test.calls == 0 {
+				b.admit(context.Background(), "core")
+			}
+			for range test.calls {
+				if _, err := b.admit(context.Background(), "core"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.observed != nil {
+				b.observe(coreHeader(test.observed[0], test.observed[1]))
+			}
+
+			counts := map[string]int{}
+			runOut, alerts := b.report(counts)
+
+			for key, want := range test.counts {
+				if got, ok := counts[key]; !ok || got != want {
+					t.Errorf("%s = %d (present %t), want %d", key, got, ok, want)
+				}
+			}
+			if runOut != test.runOut || !slices.Equal(alerts, test.alerts) {
+				t.Fatalf("run-out = %q, alerts = %q", runOut, alerts)
+			}
+		})
+	}
+}
+
+// TestRequestTimeoutExcludesPacing runs on synctest's fake clock, which
+// also drives context deadlines.
+func TestRequestTimeoutExcludesPacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		limits := DefaultLimits()
+		limits.CoreCalls, limits.Window, limits.RequestTimeout = 2, 2*time.Second, 300*time.Millisecond
+		var timeouts []time.Duration
+		start := time.Now()
+		client := newHTTPClient(roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			deadline, _ := request.Context().Deadline()
+			timeouts = append(timeouts, time.Until(deadline))
+			header := coreHeader(999, 1, "X-RateLimit-Reset", strconv.FormatInt(start.Add(time.Hour).Unix(), 10))
+			return respondWith(http.StatusOK, header, "{}")(request)
+		}), plannedBudget(systemClock{}, limits))
+
+		for call := 1; call <= 2; call++ {
+			// The second call waits one second for its slot.
+			if _, err := get(client, apiOrigin+"/repos/owner/plugin"); err != nil {
+				t.Fatalf("call %d: %v", call, err)
+			}
+		}
+
+		if time.Since(start) != time.Second || !slices.Equal(timeouts, []time.Duration{300 * time.Millisecond, 300 * time.Millisecond}) {
+			t.Fatalf("elapsed %s, request timeouts %v", time.Since(start), timeouts)
 		}
 	})
 }

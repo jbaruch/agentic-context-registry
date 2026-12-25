@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -29,20 +30,35 @@ type Options struct {
 	Limits Limits
 }
 
-// Clock supplies time so tests control it.
+// Clock supplies time and waiting so tests control pacing.
 type Clock interface {
 	Now() time.Time
+	Sleep(context.Context, time.Duration) error
 }
 
 type systemClock struct{}
 
 func (systemClock) Now() time.Time { return time.Now() }
 
+func (systemClock) Sleep(ctx context.Context, duration time.Duration) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // Report is the pass summary: aggregate counts and owner alerts only, never
 // names, paths, response bodies or raw errors.
 type Report struct {
 	Counts map[string]int
-	Alerts []string
+	// QuotaRunOut is when the core quota runs out at the current pace: a UTC
+	// RFC 3339 time, or "none" when it lasts until its reset.
+	QuotaRunOut string
+	Alerts      []string
 }
 
 // ErrCredentials reports a missing or rejected crawl credential.
@@ -97,6 +113,14 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 		c.prior[plugin.Source] = plugin
 		c.rows[plugin.Source] = plugin
 	}
+	core, err := c.api.rateLimit(ctx)
+	if c.rejected(err) {
+		return Catalog{}, Report{}, c.fatal
+	}
+	if err != nil {
+		return Catalog{}, Report{}, diagnostic.WithAdvice(fmt.Errorf("read rate limits: %w", err), "retry the pass later")
+	}
+	b.plan(core)
 	c.checkKnown(ctx)
 	if c.fatal != nil {
 		return Catalog{}, Report{}, c.fatal
@@ -245,7 +269,7 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 }
 
 // publish drops rows seven days past their full verification, packs the
-// rest within the size limit and reports budget alerts.
+// rest within the size limit and reports budget and quota alerts.
 func (c *crawler) publish() (Catalog, Report, error) {
 	var rows []Plugin
 	for _, plugin := range c.rows {
@@ -260,7 +284,7 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	if err != nil {
 		return Catalog{}, Report{}, err
 	}
-	alerts := c.budget.report(c.counts)
+	runOut, alerts := c.budget.report(c.counts)
 	if omitted {
 		c.partial = true
 		c.counts["overflow"] = len(rows) - len(plugins)
@@ -268,7 +292,7 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	}
 	c.counts["published"] = len(plugins)
 	value := Catalog{SchemaVersion: schemaVersion, GeneratedAt: generated, Partial: c.partial, Plugins: plugins}
-	return value, Report{Counts: c.counts, Alerts: alerts}, nil
+	return value, Report{Counts: c.counts, QuotaRunOut: runOut, Alerts: alerts}, nil
 }
 
 func repositoryID(id int64) string { return strconv.FormatInt(id, 10) }
