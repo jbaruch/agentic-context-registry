@@ -200,7 +200,7 @@ func (layout SkillLayout) Notices() []Notice {
 	for _, agent := range slices.Sorted(maps.Keys(layout.loaded)) {
 		loaded, name := layout.loaded[agent], agentNames[agent]
 		if err := layout.problems[agent]; err != nil {
-			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be read (%s). Using %s so package skills remain available. Extra copies may be visible. Check the setting and run acr realize again.", name, err, OwnSkillTree(agent))})
+			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. Extra copies may be visible. Check the setting and run acr realize again.", name, err, OwnSkillTree(agent))})
 			continue
 		}
 		if len(loaded) == 1 {

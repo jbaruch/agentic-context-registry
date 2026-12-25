@@ -90,15 +90,25 @@ func grokDisabledSkillTrees() ([]string, error) {
 	onByHost := map[string]bool{"claude": true, "cursor": true}
 	for _, path := range []string{
 		"/etc/grok/managed_config.toml", filepath.Join(dir, "managed_config.toml"),
-		filepath.Join(dir, "config.toml"), filepath.Join(dir, "requirements.toml"), "/etc/grok/requirements.toml",
+		filepath.Join(dir, "config.toml"),
 	} {
 		if err := readGrokSkillSettings(path, onByHost); err != nil {
+			return nil, err
+		}
+	}
+	requirements := map[string]bool{}
+	for _, path := range []string{filepath.Join(dir, "requirements.toml"), "/etc/grok/requirements.toml"} {
+		if err := readGrokSkillSettings(path, requirements); err != nil {
 			return nil, err
 		}
 	}
 	var disabled []string
 	for _, host := range []string{"claude", "cursor"} {
 		on := onByHost[host]
+		required, pinned := requirements[host]
+		if pinned {
+			on = required
+		}
 		key := "GROK_" + strings.ToUpper(host) + "_SKILLS_ENABLED"
 		if value, ok := os.LookupEnv(key); ok {
 			switch strings.ToLower(strings.TrimSpace(value)) {
@@ -108,6 +118,11 @@ func grokDisabledSkillTrees() ([]string, error) {
 				on = false
 			default:
 				return nil, fmt.Errorf("invalid %s (expected true, false, 1 or 0)", key)
+			}
+			// Enterprise policy documents pins winning. Grok 1.0.116 also
+			// accepts an environment override of a local requirements file.
+			if pinned && on != required {
+				return nil, fmt.Errorf("%s conflicts with compat.%s.skills in requirements.toml", key, host)
 			}
 		}
 		if !on {
