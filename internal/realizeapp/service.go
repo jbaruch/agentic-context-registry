@@ -847,8 +847,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	} else {
 		plan, runErr = service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
-	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
-		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
+	if runErr == nil && project != nil && mode == realize.ModeApply && !tracked {
+		cleanup := realize.UnneededDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan)
+		if removal != nil {
+			// Uninstall prunes after it updates the local source grant.
+			removal.cleanup = cleanup
+		} else {
+			notices = append(notices, directoryNotices(cleanup.Prune(project))...)
+		}
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.
@@ -871,6 +877,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	return Result{Agents: agentIDs, Plan: plan, Notices: notices}, runErr
+}
+
+func directoryNotices(notes []realize.TransactionNote) []adapter.Notice {
+	var notices []adapter.Notice
+	for _, note := range notes {
+		notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
+	}
+	return notices
 }
 
 // coversConfiguredAgents reports whether this invocation's selection includes
