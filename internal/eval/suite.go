@@ -1,0 +1,206 @@
+package eval
+
+import (
+	json "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+)
+
+const maxFileBytes = 256 << 10
+
+// maxTotalScore keeps a scenario's summed weights far from integer overflow.
+const maxTotalScore = 1_000_000
+
+type scenario struct {
+	ID       string      `json:"id"`
+	Skill    *string     `json:"skill"`
+	Criteria []criterion `json:"criteria"`
+}
+
+type criterion struct {
+	ID     string `json:"id"`
+	Weight int    `json:"weight"`
+}
+
+func discover(root *os.Root, pkg manifest.Manifest, skill string) ([]scenario, error) {
+	dir, err := pkg.EvalsPath()
+	if err != nil {
+		return nil, err
+	}
+	// Open each component separately. os.Root confines symlinks but follows them.
+	for component := range strings.SplitSeq(dir, "/") {
+		info, err := root.Lstat(component)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("add at least one scenario under %s", dir)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("%q must be a directory without symlinks", dir)
+		}
+		child, err := root.OpenRoot(component)
+		if err != nil {
+			return nil, err
+		}
+		defer child.Close()
+		root = child
+	}
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	var scenarios []scenario
+	for _, entry := range entries {
+		name := entry.Name()
+		switch name {
+		case "README.md":
+			if info, err := root.Lstat(name); err != nil {
+				return nil, err
+			} else if !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("%q must be a regular file without symlinks", name)
+			}
+		case "skills":
+			if !entry.IsDir() {
+				return nil, errors.New("skills is reserved for skill directories")
+			}
+			skills, err := fs.ReadDir(root.FS(), name)
+			if err != nil {
+				return nil, err
+			}
+			for _, folder := range skills {
+				id := folder.Name()
+				if !folder.IsDir() || !slices.ContainsFunc(pkg.Artifacts.Skills, func(s manifest.SkillArtifact) bool { return s.ID == id }) {
+					return nil, fmt.Errorf("skills/%q must be a directory named for a declared skill", id)
+				}
+				cases, err := fs.ReadDir(root.FS(), path.Join(name, id))
+				if err != nil {
+					return nil, err
+				}
+				for _, item := range cases {
+					s, err := loadScenario(root, path.Join(name, id, item.Name()), &id)
+					if err != nil {
+						return nil, err
+					}
+					scenarios = append(scenarios, s)
+				}
+			}
+		default:
+			s, err := loadScenario(root, name, nil)
+			if err != nil {
+				return nil, err
+			}
+			scenarios = append(scenarios, s)
+		}
+	}
+	// Validate every scenario before narrowing the plan.
+	if skill != "" {
+		scenarios = slices.DeleteFunc(scenarios, func(s scenario) bool { return s.Skill == nil || *s.Skill != skill })
+		if len(scenarios) == 0 {
+			return nil, fmt.Errorf("no scenarios for --skill %q under %s/skills", skill, dir)
+		}
+	}
+	if len(scenarios) == 0 {
+		return nil, fmt.Errorf("add at least one scenario under %s", dir)
+	}
+	slices.SortFunc(scenarios, func(a, b scenario) int { return strings.Compare(a.ID, b.ID) })
+	return scenarios, nil
+}
+
+func loadScenario(root *os.Root, id string, skill *string) (scenario, error) {
+	if !utf8.ValidString(id) {
+		return scenario{}, errors.New("use UTF-8 scenario names")
+	}
+	info, err := root.Lstat(id)
+	if err != nil {
+		return scenario{}, err
+	}
+	if !info.IsDir() {
+		return scenario{}, fmt.Errorf("%q must be a scenario directory without symlinks", id)
+	}
+	entries, err := fs.ReadDir(root.FS(), id)
+	if err != nil {
+		return scenario{}, err
+	}
+	if len(entries) != 2 || entries[0].Name() != "criteria.json" || entries[1].Name() != "task.md" {
+		return scenario{}, fmt.Errorf("%q must contain exactly criteria.json and task.md", id)
+	}
+	if _, err := readFile(root, path.Join(id, "task.md")); err != nil {
+		return scenario{}, err
+	}
+	filename := path.Join(id, "criteria.json")
+	data, err := readFile(root, filename)
+	if err != nil {
+		return scenario{}, err
+	}
+	criteria, err := decodeCriteria(data)
+	if err != nil {
+		return scenario{}, fmt.Errorf("%s: %w", filename, err)
+	}
+	return scenario{ID: id, Skill: skill, Criteria: criteria}, nil
+}
+
+func readFile(root *os.Root, name string) ([]byte, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q must be a regular file without symlinks", name)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxFileBytes || !utf8.Valid(data) {
+		return nil, fmt.Errorf("%q must be UTF-8 and at most 256 KiB", name)
+	}
+	return data, nil
+}
+
+func decodeCriteria(data []byte) ([]criterion, error) {
+	var rubric struct {
+		Context   *string `json:"context"`
+		Type      string  `json:"type"`
+		Checklist []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			MaxScore    int    `json:"max_score"`
+		} `json:"checklist"`
+	}
+	// JSON v2 also rejects duplicate keys, case variants and trailing input.
+	if err := json.Unmarshal(data, &rubric, json.RejectUnknownMembers(true)); err != nil {
+		return nil, fmt.Errorf("expected one strict weighted checklist: %w", err)
+	}
+	if rubric.Context == nil || rubric.Type != "weighted_checklist" || len(rubric.Checklist) < 1 || len(rubric.Checklist) > 10 {
+		return nil, errors.New("provide a context string, type weighted_checklist and 1 to 10 checklist items")
+	}
+	seen := map[string]bool{}
+	total := 0
+	var criteria []criterion
+	for i, row := range rubric.Checklist {
+		if strings.TrimSpace(row.Name) == "" || seen[row.Name] || strings.TrimSpace(row.Description) == "" || row.MaxScore <= 0 {
+			return nil, fmt.Errorf("checklist[%d] needs a unique name, a description and a positive integer max_score", i)
+		}
+		if total += row.MaxScore; total > maxTotalScore {
+			return nil, fmt.Errorf("checklist max_score values must total at most %d", maxTotalScore)
+		}
+		seen[row.Name] = true
+		criteria = append(criteria, criterion{ID: row.Name, Weight: row.MaxScore})
+	}
+	return criteria, nil
+}

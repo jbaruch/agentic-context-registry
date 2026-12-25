@@ -1,0 +1,223 @@
+package eval
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+)
+
+const rubric = `{"context":"route","type":"weighted_checklist","checklist":[{"name":"transfer","description":"names a station","max_score":2}]}`
+
+func write(t *testing.T, dir, name, body string) {
+	t.Helper()
+	dest := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, []byte(body), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkout(t *testing.T, ids ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, dir, "agent-plugin.yaml", `schemaVersion: 2
+name: example/routes
+version: 1.2.3
+source:
+  repository: https://github.com/example/routes
+artifacts:
+  skills:
+    - id: search
+      path: skills/search
+  hooks:
+    - id: check
+      event: stop
+      path: hooks/check.sh
+`)
+	write(t, dir, "skills/search/SKILL.md", "---\nname: search\ndescription: Find routes.\n---\n# Search\n")
+	write(t, dir, "hooks/check.sh", "#!/bin/sh\necho hook >> \"$STARTED\"\n")
+	write(t, dir, "evals/README.md", "Suite notes")
+	for _, id := range ids {
+		write(t, dir, "evals/"+id+"/task.md", "Find a route.")
+		write(t, dir, "evals/"+id+"/criteria.json", rubric)
+	}
+	return dir
+}
+
+func invoke(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var out, stderr bytes.Buffer
+	app := cli.ApplicationFunc(func(_ context.Context, input cli.Invocation) (cli.Result, error) { return Execute(input) })
+	code := cli.New(&out, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), append([]string{"eval"}, args...))
+	return code, out.String(), stderr.String()
+}
+
+func TestOfflinePreview(t *testing.T) {
+	dir := checkout(t, "z", "skills/search/b", "a")
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "started")
+	t.Setenv("STARTED", marker)
+	t.Setenv("PATH", bin)
+	for _, exe := range []string{"claude", "codex", "cursor-agent", "agy", "grok", "copilot"} {
+		write(t, bin, exe, "#!/bin/sh\necho agent >> \"$STARTED\"\n")
+	}
+	for _, tc := range []struct {
+		args  []string
+		count int
+		agent any
+		skill any
+	}{
+		{nil, 36, nil, nil},
+		{[]string{"--repeats", "4"}, 48, nil, nil},
+		{[]string{"--repeats=5"}, 60, nil, nil},
+		{[]string{"--skill", "search", "--runner", "grok"}, 12, "grok", "search"},
+	} {
+		args := append([]string{"--project", filepath.Dir(dir), filepath.Base(dir), "--json"}, tc.args...)
+		code, out, stderr := invoke(t, args...)
+		var env struct {
+			OK      bool
+			Command string
+			Result  map[string]any
+		}
+		if err := json.Unmarshal([]byte(out), &env); err != nil || code != 0 || !env.OK || env.Command != "eval" {
+			t.Fatalf("%v: %d %s %s %v", args, code, out, stderr, err)
+		}
+		p := env.Result
+		for key, want := range map[string]any{"package": "example/routes", "version": "1.2.3", "agent": tc.agent, "agentVersion": nil, "model": nil, "judgeModel": nil, "skill": tc.skill, "invocations": float64(tc.count), "maxAgentMinutes": float64(tc.count * 15 / 2)} {
+			if got, ok := p[key]; !ok || got != want {
+				t.Errorf("%s = %v, want %v in %s", key, got, want, out)
+			}
+		}
+		if fmt.Sprint(p["runners"]) != "[claude-code codex cursor antigravity grok copilot]" {
+			t.Errorf("runners = %v", p["runners"])
+		}
+		rows := p["scenarios"].([]any)
+		want := []string{"a", "skills/search/b", "z"}
+		if tc.skill != nil {
+			want = want[1:2]
+		}
+		if len(rows) != len(want) {
+			t.Fatalf("scenarios: %v", rows)
+		}
+		for i, row := range rows {
+			s := row.(map[string]any)
+			_, runs := s["runs"]
+			skill, present := s["skill"]
+			if runs || !present || s["id"] != want[i] || (skill == "search") != strings.HasPrefix(want[i], "skills/") || fmt.Sprint(s["criteria"]) != "[map[id:transfer weight:2]]" {
+				t.Fatalf("scenario: %v", s)
+			}
+		}
+		if run, ok := p["run"]; !ok || run != false {
+			t.Errorf("run = %v in %s", run, out)
+		}
+		if !strings.Contains(fmt.Sprint(p["notices"]), "adapter_hook_skipped") || !strings.Contains(fmt.Sprint(p["hooks"]), "id:check") {
+			t.Fatal(out)
+		}
+	}
+	code, out, stderr := invoke(t, dir, "--runner", "grok")
+	out += stderr
+	for _, part := range []string{"36 invocations", "270 minutes", "check (stop)", "host code", "judge model", "detached", "read-only", "activation unverified", "your own login", "3 scenarios", "(1 criterion)"} {
+		if code != 0 || !strings.Contains(strings.ToLower(out), strings.ToLower(part)) {
+			t.Errorf("missing %q: %s %s", part, out, stderr)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("agent or hook started: %v", err)
+	}
+}
+
+func TestEvalRunnerAliases(t *testing.T) {
+	dir := checkout(t, "a")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", dir)
+	write(t, dir, ".codex/config.toml", "")
+	for _, exe := range []string{"cursor", "antigravity"} {
+		write(t, bin, exe, "#!/bin/sh\nexit 1\n")
+	}
+	code, out, stderr := invoke(t, dir, "--json")
+	if code != 0 || !strings.Contains(out, `"runners":["cursor","antigravity"]`) {
+		t.Fatalf("executable aliases on PATH: %d %s %s", code, out, stderr)
+	}
+}
+
+func TestEvalRunnerSelection(t *testing.T) {
+	dir := checkout(t, "a")
+	t.Setenv("PATH", t.TempDir())
+	code, out, errout := invoke(t, dir, "--runner", "claude")
+	if code != cli.ExitUsage || !strings.Contains(errout, "claude-code") {
+		t.Fatalf("review alias: %d %s %s", code, out, errout)
+	}
+	code, out, errout = invoke(t, dir, "--runner", "codex")
+	out += errout
+	if code != 0 || !strings.Contains(out, "Runner: codex") || !strings.Contains(out, "No supported runners detected") || !strings.Contains(out, "default model") || strings.Contains(out, "skips hook") {
+		t.Fatalf("offline selection: %d %s %s", code, out, errout)
+	}
+}
+
+func TestInvalidSuite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ids  []string
+		args []string
+	}{
+		{"empty", nil, nil},
+		{"reserved", []string{"skills"}, nil},
+		{"unknown", []string{"skills/other/a"}, nil},
+		{"no matching skill", []string{"a"}, []string{"--skill", "search"}},
+		{"last invalid even when filtered", []string{"skills/search/a", "z"}, []string{"--skill", "search"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := checkout(t, tc.ids...)
+			if slices.Contains(tc.ids, "z") {
+				write(t, dir, "evals/z/criteria.json", "{}")
+			}
+			code, out, stderr := invoke(t, append([]string{dir, "--json"}, tc.args...)...)
+			if code != 1 || !strings.Contains(stderr, `"code":"invalid_evals"`) || out != "" {
+				t.Fatalf("%d %s %s", code, out, stderr)
+			}
+		})
+	}
+}
+
+func TestPreviewNoticesOnDevelopmentBuild(t *testing.T) {
+	dir := checkout(t, "a")
+	t.Setenv("PATH", t.TempDir())
+	var out, stderr bytes.Buffer
+	app := cli.ApplicationFunc(func(_ context.Context, input cli.Invocation) (cli.Result, error) { return Execute(input) })
+	code := cli.New(&out, &stderr, app, cli.Build{Version: "1.0.0-dev"}).Run(t.Context(), []string{"eval", dir, "--json"})
+	var env struct {
+		Result struct{ Notices []cli.Notice }
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil || code != 0 {
+		t.Fatalf("%d %s %s %v", code, out.String(), stderr.String(), err)
+	}
+	var codes []string
+	for _, n := range env.Result.Notices {
+		codes = append(codes, n.Code)
+	}
+	if !slices.Contains(codes, "eval_preview") || !slices.Contains(codes, "development_build") {
+		t.Fatalf("notices = %v", codes)
+	}
+}
+
+func TestMissingSuiteDirectory(t *testing.T) {
+	dir := checkout(t, "a")
+	if err := os.RemoveAll(filepath.Join(dir, "evals")); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := invoke(t, dir)
+	if code != 1 || !strings.Contains(stderr, "add at least one scenario under evals") || strings.Contains(stderr, "no such file") {
+		t.Fatalf("%d %s", code, stderr)
+	}
+}

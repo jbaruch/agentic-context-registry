@@ -26,6 +26,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
 | `acr review [PATH] [--runner claude] [--json]` | List detected runners or score project skills with an explicit runner | Available |
+| `acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Validate a package suite and preview the invocation count offline | Preview only |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
 | `acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]` | Convert a Tessl plugin package to `agent-plugin.yaml` | Available |
@@ -410,6 +411,33 @@ inform the score. A valid low score still exits 0. An unavailable runner,
 failed invocation, or five-minute timeout exits 1 with
 `review_runner_unavailable`. An unusable response exits 1 with
 `review_response_invalid`. Neither failure returns a quality score.
+
+## Package evals
+
+`acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
+previews a [package suite](plugin-authoring.md#package-evals) on macOS or Linux.
+Use the package checkout, resolved under `--project` like `acr validate`.
+The preview reads local files and checks PATH for executables. It starts zero
+agents or hooks, uses no network and writes no files. Execution is planned.
+
+The whole package includes package and skill scenarios. `--skill NAME` selects
+one declared skill's scenarios after validating the entire suite. Its comparison
+includes that skill and package hooks against an empty baseline. Hooks depending
+on other artifacts may fail. Select `--runner` by adapter ID, one of
+`claude-code`, `codex`, `cursor`, `antigravity`, `grok` and `copilot`.
+Preview works even if the selected executable is absent.
+
+Each repeat plans a solve and a judge both without and with the package.
+Three scenarios at the default three repeats give 36 invocations and up to
+270 minutes of agent time, allowing ten minutes per solve and five per judge
+plus separate setup and cleanup. `--repeats` accepts 3, 4 or 5. Agent use
+would draw on your own login. Package code may incur additional costs.
+See the [JSON contract](compatibility.md#eval-preview).
+
+Only execute packages you trust. Hooks can run host code with your credentials
+and a detached process can survive cleanup. Solver edits may be restricted.
+The judge receives eligible new answer files, including files hooks write.
+Keep secrets out of those files.
 
 ## Publishing
 

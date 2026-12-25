@@ -148,6 +148,7 @@ If `acr realize` or `acr uninstall` refuses with `invalid_include` or `unresolve
 | One or more project skill reviews fail | 1 | `skill_review_failed` | Fix the per-skill errors and rerun `acr review --runner claude` | [Skill quality](cli.md#skill-quality) |
 | A skill path is invalid, inaccessible, or too large | 1 | `skill_read_failed` | Supply an accessible UTF-8 `SKILL.md` of at most 256 KiB or its containing directory | [Skill quality](cli.md#skill-quality) |
 | The lint inspection root is unavailable | 1 | `skill_root_failed` | Point `--root` at an accessible package directory | [Skill quality](cli.md#skill-quality) |
+| Suite location, skill selection or scenario files are invalid | 1 | `invalid_evals` | Correct the indicated path or checklist and retry `acr eval PATH` | [Package evals](cli.md#package-evals) |
 | Claude Code cannot start or complete a review | 1 | `review_runner_unavailable` | Install Claude Code with restricted mode support, verify your native login, then retry with `acr review PATH --runner claude` | [Skill quality](cli.md#skill-quality) |
 | Claude Code returns an invalid structured review | 1 | `review_response_invalid` | Check native CLI compatibility before rerunning `acr review PATH --runner claude` | [Skill quality](cli.md#skill-quality) |
 | Stdout rejects a text or JSON write | 1 | `output_failed` | Make stdout writable, then retry the original `acr` command | [Output contract](cli.md#output-contract) |
@@ -213,6 +214,8 @@ The refusal code `git_access_failed` can also accompany a successful `acr init`.
 | `agent_plugin_warning` | ACR skipped an invalid skill or ignored a field in `plugin.json`. Review the message for the skill or field name. |
 | `package_archive_cache_unavailable` | The verified archive cache could not be used. Check cache permissions or set `ACR_STATE_HOME` to a writable directory outside the project. Package downloads still require verification. |
 | `restart_required` | Install-mode freshness changed native files for the named agents. |
+| `eval_activation_unverified` | Preview leaves the installed agent version and skill activation support unverified. |
+| `eval_preview` | Preview describes package scope, solver restrictions and which answer files go to the judge. |
 | `adapter_hook_skipped` | Antigravity skipped an event it cannot deliver. Select a compatible adapter to deliver it. Grok skips `Stop`, the built-in freshness advisory, and all hooks outside a Linux or macOS Git checkout. Rules and skills still realize. Grok refuses package hooks beside Claude Code or Cursor. See [Grok](adapters.md#grok). Copilot skips every hook when the project is not the Git worktree root on Linux or macOS, and skips the built-in freshness advisory. Rules and skills still realize. See [Copilot](adapters.md#copilot). |
 | `shared_file_requires_commit` | A generated target became authoritative shared source and should be committed. Other checkouts adopt its Markdown managed block or config entries even when the lock is not committed. See [Markdown blocks](preservation.md#markdown-blocks) and [JSON and TOML](preservation.md#json-and-toml). |
 | `stale_transaction_staging` | An incomplete staging directory exists; only a mutating command under the project claim removes it. |

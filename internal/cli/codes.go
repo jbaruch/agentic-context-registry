@@ -83,6 +83,7 @@ var RefusalCodes = []string{
 	"invalid_artifact_type",
 	"invalid_executable_mode",
 	"invalid_exclude",
+	"invalid_evals",
 	"invalid_hook_tool",
 	"invalid_include",
 	"invalid_native_event",
@@ -163,6 +164,8 @@ var RefusalCodes = []string{
 // describe an exit-zero observation.
 var NoticeCodes = []string{
 	"adapter_hook_skipped",
+	"eval_preview",
+	"eval_activation_unverified",
 	"ambiguous_legacy_git_exclusion",
 	CodeLocalDependency,
 	"ambiguous",

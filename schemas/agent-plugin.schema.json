@@ -2,14 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/jbaruch/agentic-context-registry/main/schemas/agent-plugin.schema.json",
   "title": "Agent Plugin Manifest",
-  "description": "Version 1, 2, 3 and 4 contracts for GitHub-hosted agent plugins.",
+  "description": "Version 1, 2, 3, 4 and 5 contracts for GitHub-hosted agent plugins.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "name", "version", "source", "artifacts"],
   "properties": {
     "schemaVersion": {
       "type": "integer",
-      "enum": [1, 2, 3, 4]
+      "enum": [1, 2, 3, 4, 5]
     },
     "name": {
       "$ref": "#/$defs/packageName"
@@ -31,6 +31,7 @@
         "enum": ["darwin", "linux", "windows"]
       }
     },
+    "evals": { "$ref": "#/$defs/relativePath" },
     "exclude": {
       "type": "array",
       "minItems": 1,
@@ -45,6 +46,10 @@
     }
   },
   "allOf": [
+    {
+      "if": { "properties": { "schemaVersion": { "enum": [1, 2, 3, 4] } } },
+      "then": { "properties": { "evals": false } }
+    },
     {
       "if": {
         "properties": { "schemaVersion": { "const": 1 } }

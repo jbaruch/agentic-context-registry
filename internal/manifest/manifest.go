@@ -31,6 +31,8 @@ const (
 	SchemaVersionHookTool = 3
 	// SchemaVersionExclude is the first contract accepting exclude.
 	SchemaVersionExclude = 4
+	// SchemaVersionEvals permits a custom checkout-local suite directory.
+	SchemaVersionEvals = 5
 )
 
 // ErrorCode identifies a machine-readable manifest validation failure.
@@ -53,6 +55,7 @@ const (
 	CodeUnsupportedHookEvent    ErrorCode = "unsupported_hook_event"
 	CodeInvalidHookTool         ErrorCode = "invalid_hook_tool"
 	CodeInvalidOS               ErrorCode = "invalid_os"
+	CodeInvalidEvals            ErrorCode = "invalid_evals"
 	CodeInvalidExclude          ErrorCode = "invalid_exclude"
 	CodeDuplicateActivationPath ErrorCode = "duplicate_activation_path"
 )
@@ -88,6 +91,7 @@ type Manifest struct {
 	Description   string    `json:"description,omitempty" yaml:"description,omitempty"`
 	Source        Source    `json:"source" yaml:"source"`
 	OS            []string  `json:"os,omitempty" yaml:"os,omitempty"`
+	Evals         string    `json:"evals,omitempty" yaml:"evals,omitempty"`
 	Exclude       []string  `json:"exclude,omitempty" yaml:"exclude,omitempty"` // .gitignore-style patterns removed from declared skills
 	Artifacts     Artifacts `json:"artifacts" yaml:"artifacts"`
 }
@@ -326,6 +330,10 @@ func decodeManifest(contents []byte, root string) (Manifest, error) {
 		if rulePaths, err = projectV2ActivationPaths(&tree, manifestPath); err != nil {
 			return Manifest{}, err
 		}
+	}
+
+	if err := validateEvalsShape(tree.Content[0], *header.SchemaVersion); err != nil {
+		return Manifest{}, err
 	}
 
 	decoder := yaml.NewDecoder(bytes.NewReader(contents))
@@ -870,6 +878,7 @@ func validateArtifacts(
 		}
 	}
 	validateExclude(value, problems)
+	validateEvals(value, problems)
 }
 
 func validateIdentity(value Manifest, add func(ErrorCode, string, string, ...string)) bool {
@@ -1121,9 +1130,9 @@ func validNumericIdentifier(value string) bool {
 }
 
 func supportedSchemaVersion(version int) bool {
-	return version >= SchemaVersionV1 && version <= SchemaVersionExclude
+	return version >= SchemaVersionV1 && version <= SchemaVersionEvals
 }
 
 func unsupportedSchemaVersion(version int) *ValidationErrors {
-	return &ValidationErrors{Issues: []ValidationError{validationErrorf(CodeUnsupportedSchema, "schemaVersion", "version %d is not supported\nuse schemaVersion %d, %d, %d or %d", version, SchemaVersionV1, CurrentSchemaVersion, SchemaVersionHookTool, SchemaVersionExclude)}}
+	return &ValidationErrors{Issues: []ValidationError{validationErrorf(CodeUnsupportedSchema, "schemaVersion", "version %d is not supported\nuse schemaVersion %d, %d, %d, %d or %d", version, SchemaVersionV1, CurrentSchemaVersion, SchemaVersionHookTool, SchemaVersionExclude, SchemaVersionEvals)}}
 }

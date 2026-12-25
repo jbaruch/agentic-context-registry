@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -17,6 +18,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/eval"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
@@ -2994,4 +2997,51 @@ func blockerReasons(blockers []Blocker) []Blocker {
 		projected[i] = Blocker{Path: blocker.Path, Reason: blocker.Reason}
 	}
 	return projected
+}
+
+func TestProducerModesPreserveEvals(t *testing.T) {
+	for _, mode := range []string{"default", "--acr-only"} {
+		t.Run(mode, func(t *testing.T) {
+			root, options := fixture(t)
+			packageDir := options.PackageRoot
+			files := map[string]string{
+				"evals/README.md":       "Local scenarios\n",
+				"evals/a/task.md":       "Inspect the package.\r\n",
+				"evals/a/criteria.json": `{"context":"local","type":"weighted_checklist","checklist":[{"name":"a","description":"A","max_score":1}]}`,
+			}
+			for name, body := range files {
+				put(t, options.PackageRoot, name, body, 0644)
+			}
+			if mode == "default" {
+				if _, err := tesslplugin.Convert(tesslplugin.Options{PackageRoot: options.PackageRoot, Repository: "https://github.com/upstream/orbit"}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := Convert(options); err != nil {
+					t.Fatal(err)
+				}
+				packageDir = root
+			}
+			manifestPath := filepath.Join(packageDir, manifest.Filename)
+			text, err := os.ReadFile(manifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode != "default" {
+				// The nested suite keeps its path below the output root.
+				edited := regexp.MustCompile(`(?m)^schemaVersion: \d+$`).ReplaceAllString(string(text), "schemaVersion: 5\nevals: plugins/orbit/evals")
+				if err := os.WriteFile(manifestPath, []byte(edited), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := eval.Execute(cli.Invocation{ProjectDirectory: packageDir, ValidationPath: ".", EvalRepeats: 3}); err != nil {
+				t.Fatalf("preview from the output root: %v", err)
+			}
+			for name, body := range files {
+				if got := read(t, options.PackageRoot, name); got != body {
+					t.Errorf("%s changed to %q", name, got)
+				}
+			}
+		})
+	}
 }
