@@ -202,15 +202,19 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	if !application.asks(invocation) {
 		return nil, nil, nil
 	}
-	offer, ok := application.unselectedFor(invocation.ProjectDirectory)
+	configured, err := setup.Configured(invocation.ProjectDirectory)
+	if err != nil || !configured {
+		return nil, nil, nil
+	}
+	stored, snapshot, err := setup.StoredSnapshot(invocation.ProjectDirectory)
+	if err != nil {
+		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not read " + dependency.ProjectFilename + " (" + err.Error() + "), so ACR did not offer to add installed agents; fix the file, then run 'acr init' in the project directory."}}, nil
+	}
+	offer, ok := application.unselectedFrom(invocation.ProjectDirectory, stored)
 	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {
 		return nil, nil, nil
 	}
 	if realize.CheckSetupMutation(invocation.ProjectDirectory, false) != nil {
-		return nil, nil, nil
-	}
-	snapshot, err := setup.Snapshot(invocation.ProjectDirectory)
-	if err != nil {
 		return nil, nil, nil
 	}
 	answer, err := application.prompter.Ask(ctx, Question{
@@ -229,13 +233,20 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
 		return nil, nil, nil
 	}
-	stored, written, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, snapshot, offer.proposed)
-	if err != nil || written {
-		return stored, nil, err
+	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track)
+	selected, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, snapshot, offer.proposed, layout)
+	if err != nil || selected.Written {
+		return selected.Stored, nil, err
 	}
 	changed = application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)
-	if len(changed) != 0 {
-		changed[0].Message = dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + strings.Join(stored, ", ") + ".\n" + changed[0].Message
+	reason := dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + strings.Join(selected.Stored, ", ") + "."
+	if len(selected.Conflicts) != 0 {
+		reason = "the yes was not written, because " + refusedSelection(selected.Conflicts, "")
+	}
+	if len(changed) == 0 {
+		changed = []cli.Notice{{Code: "installed_agent_not_selected", Message: reason}}
+	} else {
+		changed[0].Message = reason + "\n" + changed[0].Message
 	}
 	return nil, changed, nil
 }
@@ -249,7 +260,7 @@ func (application *Application) notRealizedNotice(projectDirectory string, accep
 	}
 	for _, agent := range accepted {
 		if !contains(live.Agents, agent) {
-			return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: dependency.ProjectFilename + " changed after you accepted " + strings.Join(accepted, ", ") + " and now selects " + strings.Join(live.Agents, ", ") + "; the accepted agents are no longer all selected."}
+			return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: dependency.ProjectFilename + " changed after you accepted " + strings.Join(accepted, ", ") + " and now selects " + strings.Join(live.Agents, ", ") + "; the accepted agents are no longer all selected."}
 		}
 	}
 	return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: dependency.ProjectFilename + " now selects " + strings.Join(live.Agents, ", ") + "; run 'acr realize' in the project directory after fixing the error."}

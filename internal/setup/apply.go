@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -141,36 +142,61 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	return result, nil
 }
 
-// Snapshot returns the raw bytes of agents.yaml, the value SelectAgents
-// compares against.
-func Snapshot(root string) ([]byte, error) {
-	return os.ReadFile(filepath.Join(root, dependency.ProjectFilename))
+// StoredSnapshot returns the stored selection and the exact agents.yaml bytes
+// it was decoded from, so a proposal and the compare-and-set in SelectAgents
+// rest on one read.
+func StoredSnapshot(root string) (Selection, []byte, error) {
+	state, files, err := dependency.LoadStateFiles(root)
+	if err != nil {
+		return Selection{}, nil, err
+	}
+	var snapshot []byte
+	for _, file := range files {
+		if file.Path == dependency.ProjectFilename {
+			snapshot = file.BeforeContent
+		}
+	}
+	project := state.Project
+	return Selection{Agents: append([]string(nil), project.Agents...), Freshness: project.Freshness, Track: project.TrackRealized, SharedSkills: project.SharedSkills}, snapshot, nil
+}
+
+// Selected is what SelectAgents did. Stored is the agents stored when it
+// returned. Written reports that it replaced them. Conflicts is the refusal
+// that stopped the write when the live instruction layout rejects the
+// selection.
+type Selected struct {
+	Stored    []string
+	Written   bool
+	Conflicts []adapter.SelectionConflict
 }
 
 // SelectAgents replaces only the stored agents, and only while agents.yaml
-// still holds exactly the bytes of snapshot, so any change another acr init or
-// an editor made meanwhile is kept. It returns the agents stored when it
-// returns and whether it wrote them.
-func SelectAgents(ctx context.Context, root string, snapshot []byte, agents []string) (stored []string, written bool, err error) {
+// still holds exactly the bytes of snapshot and layout accepts the selection
+// under the setup claim, so any change another acr init or an editor made
+// meanwhile is kept and a selection realization would refuse is never written.
+func SelectAgents(ctx context.Context, root string, snapshot []byte, agents []string, layout Layout) (selected Selected, err error) {
 	project, release, err := realize.ClaimSetupMutation(ctx, root, false)
 	if err != nil {
-		return nil, false, err
+		return Selected{}, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
 	state, _, err := dependency.LoadRootStateFiles(project)
 	if err != nil {
-		return nil, false, err
+		return Selected{}, err
 	}
 	current, err := project.ReadFile(dependency.ProjectFilename)
 	if err != nil {
-		return nil, false, err
+		return Selected{}, err
 	}
 	if !bytes.Equal(current, snapshot) {
-		return state.Project.Agents, false, nil
+		return Selected{Stored: state.Project.Agents}, nil
+	}
+	if conflicts := layout.Conflicts(agents); len(conflicts) != 0 {
+		return Selected{Stored: state.Project.Agents, Conflicts: conflicts}, nil
 	}
 	state.Project.Agents = append([]string(nil), agents...)
 	if err := dependency.WriteRootState(project, state); err != nil {
-		return nil, false, err
+		return Selected{}, err
 	}
-	return state.Project.Agents, true, nil
+	return Selected{Stored: state.Project.Agents, Written: true}, nil
 }

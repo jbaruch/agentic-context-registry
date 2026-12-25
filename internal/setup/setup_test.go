@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
 func projectWith(t *testing.T, files map[string]string) string {
@@ -125,4 +126,45 @@ func treeNames(t *testing.T, root string) []string {
 		t.Fatal(err)
 	}
 	return names
+}
+
+// The proposal's bytes and the compare-and-set bytes come from one read.
+func TestStoredSnapshotReturnsTheDecodedBytes(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	const body = "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n"
+	if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stored, snapshot, err := StoredSnapshot(root)
+	if err != nil || string(snapshot) != body || !reflect.DeepEqual(stored.Agents, []string{"codex"}) {
+		t.Fatalf("stored = %#v, snapshot = %q, err = %v", stored, snapshot, err)
+	}
+}
+
+// A layout that refuses the selection under the claim writes nothing.
+func TestSelectAgentsWritesNothingWhenTheLayoutRefuses(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	const body = "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n"
+	if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refusal := adapter.SelectionConflict{Kind: adapter.ConflictAntigravityRuleHost, Agents: []string{"antigravity"}}
+	layout := Layout{RuleHosts: func([]string) []adapter.SelectionConflict { return []adapter.SelectionConflict{refusal} }}
+
+	selected, err := SelectAgents(t.Context(), root, []byte(body), []string{"claude-code", "codex"}, layout)
+
+	if err != nil || selected.Written || !reflect.DeepEqual(selected.Conflicts, []adapter.SelectionConflict{refusal}) {
+		t.Fatalf("selected = %#v, err = %v, want the refusal and no write", selected, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, dependency.ProjectFilename)); string(got) != body {
+		t.Fatalf("agents.yaml = %q, want it untouched", got)
+	}
+	selected, err = SelectAgents(t.Context(), root, []byte(body), []string{"claude-code", "codex"}, Layout{})
+	if err != nil || !selected.Written {
+		t.Fatalf("selected = %#v, err = %v, want the write once the layout accepts", selected, err)
+	}
 }

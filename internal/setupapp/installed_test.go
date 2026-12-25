@@ -907,8 +907,57 @@ func TestFailedCommandReportsLiveSelectionAfterChange(t *testing.T) {
 	if exitCode == cli.ExitSuccess {
 		t.Fatalf("exit = %d, want the command's failure", exitCode)
 	}
-	if !strings.Contains(stderr, "no longer all selected") || strings.Contains(stderr, "run 'acr realize'") {
+	if strings.Count(stderr, cli.CodeSelectedAgentsChanged) != 1 || strings.Contains(stderr, cli.CodeSelectedAgentsNotRealized) || !strings.Contains(stderr, "no longer all selected") || strings.Contains(stderr, "run 'acr realize'") {
 		t.Fatalf("stderr = %q, want the live selection and no realize advice", stderr)
+	}
+}
+
+// The yes is judged against the live instruction layout under the claim: a
+// layout that changed while ACR asked writes nothing and says why.
+func TestYesWritesNothingWhenTheLayoutRefusesAfterAsking(t *testing.T) {
+	t.Parallel()
+
+	root := configuredProject(t, sharedSkillsProject)
+	prompter := &racingPrompter{
+		recordingPrompter: *yesPrompter(),
+		before: func() {
+			if err := os.WriteFile(filepath.Join(root, "AGENTS.override.md"), []byte("Project notes.\n"), 0o644); err != nil {
+				t.Error(err)
+			}
+		},
+	}
+	inner := succeeding()
+	application := installedApplication(inner, prompter, nil, "agy")
+
+	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
+
+	if exitCode != cli.ExitSuccess || len(inner.calls) != 1 {
+		t.Fatalf("exit = %d, calls = %d, stderr = %q, want the command to run", exitCode, len(inner.calls), stderr)
+	}
+	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
+		t.Fatalf("agents = %#v, want nothing written", got)
+	}
+	if !strings.Contains(stderr, "the yes was not written") || strings.Count(stderr, "installed_agent_not_selected") != 1 {
+		t.Fatalf("stderr = %q, want one notice with the refusal", stderr)
+	}
+}
+
+// An agents.yaml ACR cannot read skips the offer and says so.
+func TestUnreadableAgentsFileSkipsTheOfferWithANotice(t *testing.T) {
+	t.Parallel()
+
+	root := configuredProject(t, "schemaVersion: 2\nagents: [\n")
+	prompter := yesPrompter()
+	inner := succeeding()
+	application := installedApplication(inner, prompter, nil, "claude")
+
+	_, stderr, _ := runSetupCLI(t, application, "update", "--project", root)
+
+	if _, asked := prompter.question("unselected-agents"); asked {
+		t.Fatal("asked the offer although agents.yaml could not be read")
+	}
+	if !strings.Contains(stderr, "could not read agents.yaml") || !strings.Contains(stderr, "did not offer") {
+		t.Fatalf("stderr = %q, want the skipped-offer notice", stderr)
 	}
 }
 

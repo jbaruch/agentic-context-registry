@@ -19,6 +19,7 @@ const (
 	CodeAgentPluginWarning           = "agent_plugin_warning"
 	CodeArchiveCacheUnavailable      = "package_archive_cache_unavailable"
 	CodeSelectedAgentsNotRealized    = "selected_agents_not_realized"
+	CodeSelectedAgentsChanged        = "selected_agents_changed"
 	CodePendingTransaction           = "pending_transaction"
 	CodeProjectStateConflict         = "project_state_conflict"
 	CodeRecoveryConflict             = "recovery_conflict"
@@ -172,6 +173,7 @@ var NoticeCodes = []string{
 	CodeDependencyHoldResumable,
 	"detected_agent_not_selected",
 	CodeSelectedAgentsNotRealized,
+	CodeSelectedAgentsChanged,
 	developmentBuildCode,
 	"directory_cleanup_skipped",
 	CodeTesslSnapshotPin,

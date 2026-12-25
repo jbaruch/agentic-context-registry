@@ -338,6 +338,11 @@ func (application *Application) unselectedFor(projectDirectory string) (unselect
 	if err != nil {
 		return unselectedOffer{}, false
 	}
+	return application.unselectedFrom(projectDirectory, stored)
+}
+
+// unselectedFrom judges an already-read stored selection.
+func (application *Application) unselectedFrom(projectDirectory string, stored setup.Selection) (unselectedOffer, bool) {
 	var omitted []string
 	for _, agent := range setup.Installed(application.host) {
 		if !contains(stored.Agents, agent) {
