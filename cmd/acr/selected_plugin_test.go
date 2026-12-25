@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
 	"reflect"
@@ -355,32 +354,30 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 		}
 	}
 
-	// Model a dependency edit awaiting cleanup. Cursor reads the AGENTS.md
-	// rules Codex writes, so a Cursor-only run is refused; a Codex-only run
-	// must carry the omitted Cursor and coordinator ownership for the
-	// removed plugin.
+	// Model a dependency edit awaiting cleanup. Codex and Cursor read the
+	// shared skills only a full run refreshes, so their subsets are refused.
+	// Claude Code writes its own tree, so a Claude Code-only run must carry
+	// the omitted Codex, Cursor and coordinator ownership for the removed
+	// plugin.
 	pruned, _, err := dependency.PruneDependency(tracked, beta)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pruned.Project.Agents = []string{"codex", "cursor"}
+	pruned.Project.Agents = []string{"claude-code", "codex", "cursor"}
 	if err := dependency.WriteState(project.root, pruned); err != nil {
 		t.Fatal(err)
 	}
 	before := project.snapshot()
-	if refused := project.run(cli.ExitUsage, "realize", "--agent", "cursor"); !strings.Contains(refused.stderr, "--agent cursor also needs codex") {
-		t.Fatalf("cursor subset refusal = %q", refused.stderr)
+	for _, agent := range []string{"codex", "cursor"} {
+		if refused := project.run(cli.ExitUsage, "realize", "--agent", agent); !strings.Contains(refused.stderr, "--agent "+agent+" also needs") {
+			t.Fatalf("%s subset refusal = %q", agent, refused.stderr)
+		}
+		project.assertUnchanged(before, "refused "+agent+" subset")
 	}
-	project.assertUnchanged(before, "refused cursor subset")
-	project.run(0, "realize", "--agent", "codex")
+	project.run(0, "realize", "--agent", "claude-code")
 	carried := loadJourneyState(t, project)
-	omitted := func(entries map[string]realize.Entry) map[string]realize.Entry {
-		kept := maps.Clone(entries)
-		maps.DeleteFunc(kept, func(_ string, entry realize.Entry) bool { return entry.Adapter == "codex" })
-		return kept
-	}
 	if carried.Project.SchemaVersion != 8 || carried.Lock.SchemaVersion != 7 || carried.Lock.Realization["schemaVersion"] != 3 ||
-		len(omitted(remaining[beta])) == 0 || !reflect.DeepEqual(omitted(owners()[beta]), omitted(remaining[beta])) {
+		!reflect.DeepEqual(owners()[beta], remaining[beta]) {
 		t.Fatal("subset realization lost the omitted plugin ownership or understated its version")
 	}
 	project.run(0, "realize")

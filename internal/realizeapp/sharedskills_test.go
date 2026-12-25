@@ -365,7 +365,7 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 	}
 	assertCaches()
 	beforeSubset := hashProjectTree(t, projectRoot)
-	run("realize", "--agent", "codex")
+	run("realize", "--agent", "claude-code")
 	if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(after, beforeSubset) {
 		t.Fatal("selected-adapter realize changed an unselected surface")
 	}

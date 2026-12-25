@@ -61,7 +61,7 @@ An agent writes only its own tree, and `sharedSkills: true` adds `.agents/skills
 
 Two layouts cannot give one copy. Cursor beside both Claude Code and Codex loads each skill from `.claude/skills` and `.codex/skills`, and its one third-party setting hides both. With `sharedSkills: true`, Copilot beside Claude Code loads `.agents/skills` and `.claude/skills` and has no setting for either; Cursor and Grok there load both too, and their settings above leave one copy. ACR realizes those layouts and reports each with a `skill_layout` notice naming the trees and the setting. An agent that reads another agent's copy through one of these settings, such as Cursor or Grok reading `.claude/skills`, loads no package skill while that setting is off, and ACR reports that with a `skill_layout` notice too. A copy of its own would show each skill twice under the default setting, so ACR writes none.
 
-An `--agent` subset refreshes only the trees it selects. A subset whose agent loads package skills from another agent's tree, or Cursor loading package rules from a root `AGENTS.md` another agent writes, is refused with `usage` until it also selects that agent.
+An `--agent` subset refreshes only the trees it selects, and only a run selecting every configured agent writes `.agents/skills`. A subset whose agent loads package skills from another agent's tree or, with `sharedSkills: true`, from `.agents/skills`, or Cursor loading package rules from a root `AGENTS.md` another agent writes, is refused with `usage` until it also selects the agents named.
 
 The neutral hook vocabulary maps as follows:
 

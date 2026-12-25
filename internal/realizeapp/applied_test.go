@@ -167,6 +167,17 @@ func TestAppliedReceiptRetainsUnselectedEvidenceAfterPull(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Codex and Cursor read the shared skills only a full run refreshes,
+		// so their subsets are refused and leave every record as it was.
+		if agent != "claude-code" {
+			if _, err := serviceB.Run(context.Background(), a, []string{agent}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "loads package skills from .agents/skills") {
+				t.Fatalf("--agent %s after a pull: %v", agent, err)
+			}
+			if !reflect.DeepEqual(readApplied(t, a), prior) || !reflect.DeepEqual(loadLedger(t, a), committedBefore) {
+				t.Fatalf("refused --agent %s changed the receipt or ledger", agent)
+			}
+			continue
+		}
 		if _, err := serviceB.Run(context.Background(), a, []string{agent}, realize.ModeApply); err != nil {
 			t.Fatalf("sequential --agent %s: %v", agent, err)
 		}

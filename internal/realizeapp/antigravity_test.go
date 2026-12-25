@@ -108,7 +108,9 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 
 func TestCompanionSubsetPreservesAntigravityRuleHost(t *testing.T) {
 	ctx := context.Background()
-	root, loader, service := sharedSkillFixture(t, []string{"codex", "antigravity"}, true, firstSource)
+	// Without sharedSkills each agent writes its own skill tree, so a Codex
+	// subset reaches the kept rule host.
+	root, loader, service := sharedSkillFixture(t, []string{"codex", "antigravity"}, false, firstSource)
 	pkg := loader.packages[firstSource]
 	pkg.manifest.Artifacts.Rules = []manifest.RuleArtifact{{ID: "guide", Path: "guide.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}}
 	loader.packages[firstSource] = pkg

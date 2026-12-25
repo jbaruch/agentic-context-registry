@@ -282,35 +282,53 @@ func TestSixAgentsMigrateRealizedProjects(t *testing.T) {
 	requireExists(t, root, true, ownSkill, ".cursor/rules/user.mdc")
 }
 
-// A Cursor subset that would load skills or rules another agent writes is
-// refused until it selects that agent, so a lock update or a fresh checkout
-// never leaves Cursor reading copies nothing refreshed.
-func TestCursorSubsetNeedsTheAgentsItReadsFrom(t *testing.T) {
+// A subset whose agent would load skills or rules another agent writes, or
+// the shared tree only a full run writes, is refused until it selects that
+// agent, so a lock update, a removed skill or a fresh checkout never leaves it
+// reading copies nothing refreshed.
+func TestSubsetNeedsTheAgentsItReadsFrom(t *testing.T) {
 	for _, test := range []struct {
-		name             string
-		agents           []string
-		shared, realized bool
-		refused          string
+		name                 string
+		agents               []string
+		subset               string
+		shared, realized     bool
+		noSkills, dropSkills bool
+		refused              string
 	}{
-		{name: "skills on a fresh checkout", agents: []string{"claude-code", "cursor"}, refused: "--agent cursor also needs claude-code because cursor loads package skills from .claude/skills"},
-		{name: "kept root rules", agents: []string{"codex", "cursor"}, shared: true, realized: true, refused: "--agent cursor also needs codex because cursor loads package rules from AGENTS.md"},
+		{name: "skills on a fresh checkout", agents: []string{"claude-code", "cursor"}, subset: "cursor", refused: "--agent cursor also needs claude-code because cursor loads package skills from .claude/skills"},
+		{name: "removed last skill", agents: []string{"claude-code", "cursor"}, subset: "cursor", realized: true, dropSkills: true, refused: "--agent cursor also needs claude-code because cursor loads package skills from .claude/skills"},
+		{name: "kept root rules", agents: []string{"codex", "cursor"}, subset: "cursor", realized: true, noSkills: true, refused: "--agent cursor also needs codex because cursor loads package rules from AGENTS.md"},
+		{name: "shared skills for codex", agents: []string{"claude-code", "codex"}, subset: "codex", shared: true, realized: true, refused: "--agent codex also needs claude-code because codex loads package skills from .agents/skills"},
+		{name: "shared skills for cursor", agents: []string{"claude-code", "cursor"}, subset: "cursor", shared: true, realized: true, refused: "--agent cursor also needs claude-code because cursor loads package skills from .agents/skills"},
+		{name: "shared skills for grok", agents: []string{"claude-code", "grok"}, subset: "grok", shared: true, realized: true, refused: "--agent grok also needs claude-code"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root, packageRoot, state, value := realizationFixture(t)
 			initRepository(t, root)
 			policyPackage(t, packageRoot, &value)
 			value.Artifacts.Hooks = nil
+			if test.noSkills {
+				value.Artifacts.Skills = nil
+			}
+			writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes.\n"), 0o644)
+			writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("@AGENTS.md\n"), 0o644)
 			state.Project.Agents, state.Project.SharedSkills, state.Project.Freshness = test.agents, test.shared, "none"
 			if err := dependency.WriteState(root, state); err != nil {
 				t.Fatal(err)
 			}
 			application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
 			if test.realized {
-				realizeProject(t, application, root)
+				if stdout, stderr, status := runCLI(t, application, "realize", "--project", root); status != cli.ExitSuccess {
+					t.Fatalf("full realize exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
+				}
+			}
+			if test.dropSkills {
+				value.Artifacts.Skills = nil
+				application = &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
 			}
 			before := hashProjectTree(t, root)
 			for _, command := range []string{"realize", "check"} {
-				stdout, stderr, status := runCLI(t, application, command, "--project", root, "--agent", "cursor")
+				stdout, stderr, status := runCLI(t, application, command, "--project", root, "--agent", test.subset)
 				if status != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, test.refused) {
 					t.Fatalf("%s exit = %d, stdout = %q, stderr = %q, want %q", command, status, stdout, stderr, test.refused)
 				}

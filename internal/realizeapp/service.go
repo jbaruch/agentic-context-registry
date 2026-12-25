@@ -557,7 +557,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err := refuseKeptHookImporters(agentIDs, packages, carried); err != nil {
 			return Result{}, err
 		}
-		if err := refuseBorrowedOutputs(agentIDs, packages, carried, skillLayout); err != nil {
+		if err := refuseBorrowedOutputs(agentIDs, state.Project.Agents, state.Project.SharedSkills && ownsShared, packages, carried, skillLayout); err != nil {
 			return Result{}, err
 		}
 		for i, candidate := range adapters {
@@ -1120,15 +1120,22 @@ var errNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters se
 // refuseBorrowedOutputs refuses a subset whose agent loads package skills or
 // rules another agent writes while leaving that agent out: nothing would
 // refresh them for the locked packages, or write them on a fresh checkout.
-func refuseBorrowedOutputs(selected []string, packages []adapter.Package, carried realize.Ledger, layout adapter.SkillLayout) error {
+func refuseBorrowedOutputs(selected, configured []string, writesShared bool, packages []adapter.Package, carried realize.Ledger, layout adapter.SkillLayout) error {
 	skills := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 })
 	for _, id := range selected {
-		if !skills {
-			break
-		}
 		tree := layout.Tree(id)
-		if layout.Writes(id) || tree == realize.SharedSurfaceRoot {
+		if layout.Writes(id) || !skills && !slices.ContainsFunc(carried.Targets, func(target realize.Target) bool { return strings.HasPrefix(target.Path, tree+"/") }) {
 			continue
+		}
+		if tree == realize.SharedSurfaceRoot {
+			if writesShared {
+				continue
+			}
+			missing := slices.DeleteFunc(slices.Clone(configured), func(agent string) bool { return slices.Contains(selected, agent) })
+			if len(missing) == 0 {
+				continue
+			}
+			return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which only a run selecting every configured agent writes\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), id, tree, strings.Join(missing, " --agent "))
 		}
 		for _, owner := range adapter.SkillTreeOwners(tree) {
 			if !slices.Contains(selected, owner) {
