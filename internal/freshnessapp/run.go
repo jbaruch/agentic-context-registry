@@ -45,6 +45,7 @@ type Result struct {
 	Policy          freshness.Policy                `json:"policy"`
 	Throttled       bool                            `json:"throttled,omitempty"`
 	Outdated        []dependency.OutdatedDependency `json:"outdated"`
+	Versions        []dependency.VersionChange      `json:"versions,omitempty"`
 	RestartRequired bool                            `json:"restartRequired,omitempty"`
 	Agents          []string                        `json:"agents,omitempty"`
 	RestartAgents   []string                        `json:"restartAgents,omitempty"`
