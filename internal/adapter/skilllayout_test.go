@@ -20,16 +20,19 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 			trees:  map[string]string{"claude-code": ".claude/skills", "copilot": ".claude/skills"},
 		},
 		"cursor reads claude-code": {
-			agents: []string{"claude-code", "cursor"},
-			trees:  map[string]string{"claude-code": ".claude/skills", "cursor": ".claude/skills"},
+			agents:  []string{"claude-code", "cursor"},
+			trees:   map[string]string{"claude-code": ".claude/skills", "cursor": ".claude/skills"},
+			notices: []string{`Cursor loads package skills only from .claude/skills, which it reads while Cursor's "Include Third-Party Plugins, Skills, and Other Configs" setting is on, the default.`},
 		},
 		"cursor reads codex": {
-			agents: []string{"codex", "cursor"},
-			trees:  map[string]string{"codex": ".codex/skills", "cursor": ".codex/skills"},
+			agents:  []string{"codex", "cursor"},
+			trees:   map[string]string{"codex": ".codex/skills", "cursor": ".codex/skills"},
+			notices: []string{`Cursor loads package skills only from .codex/skills, which it reads while Cursor's "Include Third-Party Plugins, Skills, and Other Configs" setting is on, the default.`},
 		},
 		"grok reads cursor": {
-			agents: []string{"cursor", "grok"},
-			trees:  map[string]string{"cursor": ".cursor/skills", "grok": ".cursor/skills"},
+			agents:  []string{"cursor", "grok"},
+			trees:   map[string]string{"cursor": ".cursor/skills", "grok": ".cursor/skills"},
+			notices: []string{"Grok loads package skills only from .cursor/skills, which it reads while [compat.cursor] skills in ~/.grok/config.toml is on, the default."},
 		},
 		"antigravity writes its own tree beside codex": {
 			agents: []string{"antigravity", "codex"},
@@ -47,6 +50,7 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 			},
 			notices: []string{
 				"Cursor loads each package skill from .claude/skills and .codex/skills, and the agents selected beside it leave no layout with one copy. No Cursor setting leaves exactly one copy.",
+				"Grok loads package skills only from .claude/skills, which it reads while [compat.claude] skills in ~/.grok/config.toml is on, the default.",
 			},
 		},
 		"all six with sharedSkills": {
@@ -87,7 +91,8 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 }
 
 // Every selection gives each agent at least one tree it loads, and names
-// each agent left loading more than one.
+// each agent left loading more than one, or loading its only copy through a
+// user setting.
 func TestSkillLayoutServesEverySelection(t *testing.T) {
 	agents := slices.Sorted(maps.Keys(skillReaders))
 	for mask := 1; mask < 1<<len(agents); mask++ {
@@ -110,6 +115,12 @@ func TestSkillLayoutServesEverySelection(t *testing.T) {
 				})
 				if (len(loaded) > 1) != named {
 					t.Fatalf("%v shared=%t: %s loads %v, notices %+v", selected, shared, agent, loaded, notices)
+				}
+				gated := slices.ContainsFunc(notices, func(notice Notice) bool {
+					return strings.HasPrefix(notice.Message, agentNames[agent]+" loads package skills only from "+loaded[0]+", which it reads while ")
+				})
+				if (len(loaded) == 1 && switchFor(agent, loaded[0]) != "") != gated {
+					t.Fatalf("%v shared=%t: %s loads only %v through a setting, notices %+v", selected, shared, agent, loaded, notices)
 				}
 			}
 		}

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -189,7 +188,7 @@ func TestGrokShowsOneSkillCopyPerCombination(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			projectRoot, application := grokSkillFixture(t, test.agents, test.shared)
-			if stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot); exitCode != cli.ExitSuccess || strings.Contains(stderr, adapter.CodeSkillLayout) {
+			if stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot); exitCode != cli.ExitSuccess || strings.Contains(stderr, "loads each package skill from") {
 				t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 			}
 			var visible []string

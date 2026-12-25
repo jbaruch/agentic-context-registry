@@ -75,6 +75,17 @@ func OwnSkillTree(agent string) string {
 	return ""
 }
 
+// SkillTreeOwners names the agents whose own tree is tree.
+func SkillTreeOwners(tree string) []string {
+	var owners []string
+	for _, agent := range slices.Sorted(maps.Keys(skillReaders)) {
+		if OwnSkillTree(agent) == tree {
+			owners = append(owners, agent)
+		}
+	}
+	return owners
+}
+
 // Tree is the tree agent reads package skills from, and links them to.
 func (layout SkillLayout) Tree(agent string) string {
 	if trees := layout.loaded[agent]; len(trees) != 0 {
@@ -179,12 +190,15 @@ func resolvingSettings(agent string, loaded []string) ([]string, bool) {
 }
 
 // Notices tells the operator about each agent that loads a package skill
-// more than once.
+// more than once, or only through a user setting.
 func (layout SkillLayout) Notices() []Notice {
 	var notices []Notice
 	for _, agent := range slices.Sorted(maps.Keys(layout.loaded)) {
 		loaded, name := layout.loaded[agent], agentNames[agent]
-		if len(loaded) < 2 {
+		if len(loaded) == 1 {
+			if setting := switchFor(agent, loaded[0]); setting != "" {
+				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s loads package skills only from %s, which it reads while %s is on, the default. A copy of its own would show each skill twice there; with the setting off, %s loads no package skills.", name, loaded[0], setting, name)})
+			}
 			continue
 		}
 		message := fmt.Sprintf("%s loads each package skill from %s, and the agents selected beside it leave no layout with one copy.", name, strings.Join(loaded, " and "))

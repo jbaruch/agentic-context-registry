@@ -398,7 +398,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	// A hook stands down only under a selected host, whose own binding this
 	// run writes.
 	hookHosts := adapter.Selection{Agents: agentIDs}
-	adapters, agentIDs, err := selectAdapters(agentIDs, hookHosts, skillLayout, carriesRootRules(carried))
+	adapters, agentIDs, err := selectAdapters(agentIDs, hookHosts, skillLayout)
 	if err != nil {
 		return Result{}, err
 	}
@@ -555,6 +555,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		// A subset that keeps another host's hook entries would leave that
 		// binding as it was, so it must select that host too.
 		if err := refuseKeptHookImporters(agentIDs, packages, carried); err != nil {
+			return Result{}, err
+		}
+		if err := refuseBorrowedOutputs(agentIDs, packages, carried, skillLayout); err != nil {
 			return Result{}, err
 		}
 		for i, candidate := range adapters {
@@ -1114,20 +1117,44 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 
 var errNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters selected"), "set agents in "+dependency.ProjectFilename+" or pass --agent")
 
-// carriesRootRules reports whether root AGENTS.md keeps package rules an
-// --agent subset leaves to an omitted agent, so Cursor already loads them.
-func carriesRootRules(carried realize.Ledger) bool {
-	return slices.ContainsFunc(carried.Targets, func(target realize.Target) bool {
-		return target.Path == adapter.AntigravityRuleFile && slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool {
-			return entry.ArtifactKind == realize.ArtifactManagedBlock && adapter.IsPackageRulesID(entry.ArtifactID)
-		})
-	})
+// refuseBorrowedOutputs refuses a subset whose agent loads package skills or
+// rules another agent writes while leaving that agent out: nothing would
+// refresh them for the locked packages, or write them on a fresh checkout.
+func refuseBorrowedOutputs(selected []string, packages []adapter.Package, carried realize.Ledger, layout adapter.SkillLayout) error {
+	skills := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 })
+	for _, id := range selected {
+		if !skills {
+			break
+		}
+		tree := layout.Tree(id)
+		if layout.Writes(id) || tree == realize.SharedSurfaceRoot {
+			continue
+		}
+		for _, owner := range adapter.SkillTreeOwners(tree) {
+			if !slices.Contains(selected, owner) {
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which %s writes\nrun without --agent or add --agent %s", id, owner, id, tree, owner, owner)
+			}
+		}
+	}
+	if !slices.Contains(selected, "cursor") {
+		return nil
+	}
+	for _, target := range carried.Targets {
+		if target.Path != adapter.AntigravityRuleFile {
+			continue
+		}
+		for _, entry := range target.Entries {
+			if entry.ArtifactKind == realize.ArtifactManagedBlock && adapter.IsPackageRulesID(entry.ArtifactID) && !slices.Contains(selected, entry.Adapter) {
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent cursor also needs %s because cursor loads package rules from %s, which %s writes\nrun without --agent or add --agent %s", entry.Adapter, target.Path, entry.Adapter, entry.Adapter)
+			}
+		}
+	}
+	return nil
 }
 
 // selectAdapters builds the adapters for agentIDs. Each loads package skills
-// from the tree layout gives it, which may be another agent's, and rootRules
-// means root AGENTS.md already carries the package rules for Cursor.
-func selectAdapters(agentIDs []string, hookHosts adapter.Selection, layout adapter.SkillLayout, rootRules bool) ([]adapter.Adapter, []string, error) {
+// from the tree layout gives it, which may be another agent's.
+func selectAdapters(agentIDs []string, hookHosts adapter.Selection, layout adapter.SkillLayout) ([]adapter.Adapter, []string, error) {
 	ids := append([]string(nil), agentIDs...)
 	sort.Strings(ids)
 	var adapters []adapter.Adapter
@@ -1144,7 +1171,7 @@ func selectAdapters(agentIDs []string, hookHosts adapter.Selection, layout adapt
 		case "codex":
 			adapters = append(adapters, codex.Adapter{Skills: layout.Tree(id)})
 		case "cursor":
-			adapters = append(adapters, cursor.Adapter{StandDown: hookHosts.HookImporters(id), Skills: layout.Tree(id), RootRules: rootRules})
+			adapters = append(adapters, cursor.Adapter{StandDown: hookHosts.HookImporters(id), Skills: layout.Tree(id)})
 		case "grok":
 			adapters = append(adapters, grok.Adapter{Skills: layout.Tree(id)})
 		case "copilot":
