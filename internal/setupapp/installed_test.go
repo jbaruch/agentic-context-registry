@@ -858,6 +858,60 @@ func TestYesKeepsASelectionChangedWhileAsking(t *testing.T) {
 	}
 }
 
+// A change to any other field while the question waits also voids the yes.
+func TestYesWritesNothingWhenAnotherFieldChangedWhileAsking(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	const newer = "schemaVersion: 2\nagents:\n  - codex\nfreshness: none\n"
+	prompter := &racingPrompter{
+		recordingPrompter: *yesPrompter(),
+		before: func() {
+			if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(newer), 0o644); err != nil {
+				t.Error(err)
+			}
+		},
+	}
+	application := installedApplication(succeeding(), prompter, nil, "claude")
+
+	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
+
+	if exitCode != cli.ExitSuccess {
+		t.Fatalf("exit = %d, stderr = %q", exitCode, stderr)
+	}
+	got, err := os.ReadFile(filepath.Join(root, dependency.ProjectFilename))
+	if err != nil || string(got) != newer {
+		t.Fatalf("agents.yaml = %q, err = %v, want the concurrent change untouched", got, err)
+	}
+	if !strings.Contains(stderr, "changed while ACR asked") || !strings.Contains(stderr, "now selects codex") {
+		t.Fatalf("stderr = %q, want the live state and command", stderr)
+	}
+}
+
+// When agents.yaml changes after a yes and the command then fails, the notice
+// reports the live selection and gives no realize advice for dropped agents.
+func TestFailedCommandReportsLiveSelectionAfterChange(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed", Message: "fetch interrupted"}}}}
+	inner.during = func() {
+		if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte("schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n"), 0o644); err != nil {
+			t.Error(err)
+		}
+	}
+	application := installedApplication(inner, yesPrompter(), nil, "claude")
+
+	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
+
+	if exitCode == cli.ExitSuccess {
+		t.Fatalf("exit = %d, want the command's failure", exitCode)
+	}
+	if !strings.Contains(stderr, "no longer all selected") || strings.Contains(stderr, "run 'acr realize'") {
+		t.Fatalf("stderr = %q, want the live selection and no realize advice", stderr)
+	}
+}
+
 // A command that fails after a yes keeps the selection and says to realize it.
 func TestFailedCommandAfterYesSaysToRealize(t *testing.T) {
 	t.Parallel()

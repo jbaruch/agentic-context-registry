@@ -1,12 +1,12 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -141,10 +141,17 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	return result, nil
 }
 
-// SelectAgents replaces only the stored agents, and only while they still
-// equal expected, so a selection another acr init wrote meanwhile is kept. It
-// returns the agents stored when it returns and whether it wrote them.
-func SelectAgents(ctx context.Context, root string, expected, agents []string) (stored []string, written bool, err error) {
+// Snapshot returns the raw bytes of agents.yaml, the value SelectAgents
+// compares against.
+func Snapshot(root string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(root, dependency.ProjectFilename))
+}
+
+// SelectAgents replaces only the stored agents, and only while agents.yaml
+// still holds exactly the bytes of snapshot, so any change another acr init or
+// an editor made meanwhile is kept. It returns the agents stored when it
+// returns and whether it wrote them.
+func SelectAgents(ctx context.Context, root string, snapshot []byte, agents []string) (stored []string, written bool, err error) {
 	project, release, err := realize.ClaimSetupMutation(ctx, root, false)
 	if err != nil {
 		return nil, false, err
@@ -154,7 +161,11 @@ func SelectAgents(ctx context.Context, root string, expected, agents []string) (
 	if err != nil {
 		return nil, false, err
 	}
-	if !slices.Equal(state.Project.Agents, expected) {
+	current, err := project.ReadFile(dependency.ProjectFilename)
+	if err != nil {
+		return nil, false, err
+	}
+	if !bytes.Equal(current, snapshot) {
 		return state.Project.Agents, false, nil
 	}
 	state.Project.Agents = append([]string(nil), agents...)

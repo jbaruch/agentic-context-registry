@@ -67,7 +67,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	}
 	if err != nil && accepted != nil {
 		// The command's typed error renders alone, so the kept yes gets a notice.
-		result.Notices = append(result.Notices, cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: dependency.ProjectFilename + " now selects " + strings.Join(accepted, ", ") + "; run 'acr realize' in the project directory after fixing the error."})
+		result.Notices = append(result.Notices, application.notRealizedNotice(invocation.ProjectDirectory, accepted))
 	}
 	switch {
 	case changed != nil:
@@ -194,7 +194,7 @@ func (application *Application) asks(invocation cli.Invocation) bool {
 
 // offerUnselected asks to add installed agents the project does not select
 // and writes a yes before the command runs, changing only the agents field and
-// only if it still holds what was offered against. It returns the selection a
+// only if agents.yaml still holds the bytes read before asking. It returns the selection a
 // yes wrote, or, when another acr init changed agents.yaml meanwhile, the
 // notice that replaces the usual one. A pending journal that blocks the write
 // leaves the offer to the notice: realization owns that recovery.
@@ -207,6 +207,10 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		return nil, nil, nil
 	}
 	if realize.CheckSetupMutation(invocation.ProjectDirectory, false) != nil {
+		return nil, nil, nil
+	}
+	snapshot, err := setup.Snapshot(invocation.ProjectDirectory)
+	if err != nil {
 		return nil, nil, nil
 	}
 	answer, err := application.prompter.Ask(ctx, Question{
@@ -225,7 +229,7 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
 		return nil, nil, nil
 	}
-	stored, written, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, offer.stored.Agents, offer.proposed)
+	stored, written, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, snapshot, offer.proposed)
 	if err != nil || written {
 		return stored, nil, err
 	}
@@ -234,4 +238,19 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		changed[0].Message = dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + strings.Join(stored, ", ") + ".\n" + changed[0].Message
 	}
 	return nil, changed, nil
+}
+
+// notRealizedNotice reports the live selection after a failed command. The
+// realize advice holds only while the accepted agents are still selected.
+func (application *Application) notRealizedNotice(projectDirectory string, accepted []string) cli.Notice {
+	live, err := setup.Stored(projectDirectory)
+	if err != nil {
+		return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: "could not re-read " + dependency.ProjectFilename + " after the error; check which agents it selects before running 'acr realize'."}
+	}
+	for _, agent := range accepted {
+		if !contains(live.Agents, agent) {
+			return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: dependency.ProjectFilename + " changed after you accepted " + strings.Join(accepted, ", ") + " and now selects " + strings.Join(live.Agents, ", ") + "; the accepted agents are no longer all selected."}
+		}
+	}
+	return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: dependency.ProjectFilename + " now selects " + strings.Join(live.Agents, ", ") + "; run 'acr realize' in the project directory after fixing the error."}
 }

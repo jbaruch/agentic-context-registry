@@ -161,7 +161,8 @@ var RefusalCodes = []string{
 }
 
 // NoticeCodes is the complete, stable set of machine-readable codes that
-// describe an exit-zero observation.
+// describe an observation: an exit-zero notice, or one that accompanies an
+// application error.
 var NoticeCodes = []string{
 	"adapter_hook_skipped",
 	"ambiguous_legacy_git_exclusion",
