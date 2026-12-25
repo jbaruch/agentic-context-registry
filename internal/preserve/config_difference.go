@@ -41,13 +41,20 @@ func configDifference(format adapter.ConfigFormat, document configDocument, reco
 		}
 		want := decodedEntry(format, expected)
 		var details []string
+		index := -1
 		for _, observed := range document.locations() {
 			if observed.kind != entry.Kind || !sameContainer(observed.container, entry.Container) || (entry.Kind == adapter.ConfigField && observed.key != entry.Key) {
 				continue
 			}
+			index++
 			where := path
 			if entry.Kind == adapter.ConfigElement {
-				where = fmt.Sprintf("%s[%d]", path, len(details))
+				// Another element is a neighbour, not the edited entry,
+				// unless it has the entry's matcher.
+				if !sameMatcher(want, decodedEntry(format, observed)) {
+					continue
+				}
+				where = fmt.Sprintf("%s[%d]", path, index)
 			}
 			if table := observed.tableContinuation(); table != "" {
 				details = append(details, where+" continues outside the entry span at "+table)
@@ -69,6 +76,14 @@ func configDifference(format adapter.ConfigFormat, document configDocument, reco
 		return "; compared with the recorded entry: " + strings.Join(details, "; ") + advice
 	}
 	return noMatch
+}
+
+// sameMatcher reports whether two decoded array elements select the same
+// events. An element without a matcher matches only another without one.
+func sameMatcher(want, got any) bool {
+	expected, ok := want.(map[string]any)
+	actual, isMap := got.(map[string]any)
+	return ok && isMap && reflect.DeepEqual(expected["matcher"], actual["matcher"])
 }
 
 func decodedEntry(format adapter.ConfigFormat, location *configLocation) any {

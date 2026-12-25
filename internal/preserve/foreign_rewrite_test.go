@@ -48,7 +48,7 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 
 	for _, tc := range []struct{ old, replacement, hint string }{
 		{"600", "601", "hooks.PreToolUse[0].hooks[0].timeout differs"},
-		{"matcher = 'Bash'", "Matcher = 'Bash'", "hooks.PreToolUse[0].matcher is missing"},
+		{"matcher = 'Bash'", "Matcher = 'Bash'", "no current element at hooks.PreToolUse"},
 		{"type = 'command'", "enabled = true\n    type = 'command'", "hooks.PreToolUse[0].hooks[0].enabled is additional"},
 		{"type = 'command'", "type = 'command' # keep", "comment"},
 		{"timeout = 600", "timeout = 600\n[other]\n[hooks.PreToolUse.hooks.extra]\nkeep = true", "continues outside the entry span at hooks.PreToolUse.hooks.extra"},
@@ -59,6 +59,10 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 			_, err := NewCompiler().CompileConfig(t.Context(), changed)
 			if err == nil || !strings.Contains(err.Error(), "hook-guard") || !strings.Contains(err.Error(), tc.hint) {
 				t.Fatalf("expected conflict identifying %s on hook-guard, got %v", tc.hint, err)
+			}
+			// The foreign dispatcher has no matcher, so it is not the guard.
+			if strings.Contains(err.Error(), "PreToolUse[1]") {
+				t.Fatalf("conflict compared the guard with a neighbour: %v", err)
 			}
 		})
 	}
