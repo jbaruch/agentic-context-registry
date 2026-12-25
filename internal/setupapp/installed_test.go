@@ -956,7 +956,7 @@ func TestUnreadableAgentsFileSkipsTheOfferWithANotice(t *testing.T) {
 	if _, asked := prompter.question("unselected-agents"); asked {
 		t.Fatal("asked the offer although agents.yaml could not be read")
 	}
-	if !strings.Contains(stderr, "could not read agents.yaml") || !strings.Contains(stderr, "did not offer") {
+	if !strings.Contains(stderr, "could not load the project state") || !strings.Contains(stderr, "did not offer") {
 		t.Fatalf("stderr = %q, want the skipped-offer notice", stderr)
 	}
 }

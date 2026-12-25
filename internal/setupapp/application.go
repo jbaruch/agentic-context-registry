@@ -208,7 +208,7 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	}
 	stored, snapshot, err := setup.StoredSnapshot(invocation.ProjectDirectory)
 	if err != nil {
-		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not read " + dependency.ProjectFilename + " (" + err.Error() + "), so ACR did not offer to add installed agents; fix the file, then run 'acr init' in the project directory."}}, nil
+		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix the file it names, then run 'acr init' in the project directory."}}, nil
 	}
 	offer, ok := application.unselectedFrom(invocation.ProjectDirectory, stored)
 	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {
@@ -239,7 +239,7 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		return selected.Stored, nil, err
 	}
 	changed = application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)
-	reason := dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + strings.Join(selected.Stored, ", ") + "."
+	reason := dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + selectionText(selected.Stored) + "."
 	if len(selected.Conflicts) != 0 {
 		reason = "the yes was not written, because " + refusedSelection(selected.Conflicts, "")
 	}
@@ -256,12 +256,20 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 func (application *Application) notRealizedNotice(projectDirectory string, accepted []string) cli.Notice {
 	live, err := setup.Stored(projectDirectory)
 	if err != nil {
-		return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: "could not re-read " + dependency.ProjectFilename + " after the error; check which agents it selects before running 'acr realize'."}
+		return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: "could not re-read " + dependency.ProjectFilename + " after the error (" + err.Error() + "), so the accepted agents may no longer be selected; check which agents it selects before running 'acr realize'."}
 	}
 	for _, agent := range accepted {
 		if !contains(live.Agents, agent) {
-			return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: dependency.ProjectFilename + " changed after you accepted " + strings.Join(accepted, ", ") + " and now selects " + strings.Join(live.Agents, ", ") + "; the accepted agents are no longer all selected."}
+			return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: dependency.ProjectFilename + " changed after you accepted " + strings.Join(accepted, ", ") + " and now selects " + selectionText(live.Agents) + "; the accepted agents are no longer all selected."}
 		}
 	}
 	return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: dependency.ProjectFilename + " now selects " + strings.Join(live.Agents, ", ") + "; run 'acr realize' in the project directory after fixing the error."}
+}
+
+// selectionText names a selection, saying so when it is empty.
+func selectionText(agents []string) string {
+	if len(agents) == 0 {
+		return "no agents"
+	}
+	return strings.Join(agents, ", ")
 }

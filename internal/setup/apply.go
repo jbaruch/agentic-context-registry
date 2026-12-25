@@ -142,18 +142,24 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	return result, nil
 }
 
-// StoredSnapshot returns the stored selection and the exact agents.yaml bytes
-// it was decoded from, so a proposal and the compare-and-set in SelectAgents
-// rest on one read.
-func StoredSnapshot(root string) (Selection, []byte, error) {
+// Snapshot is the agents.yaml before-image a proposal was built from.
+type Snapshot struct {
+	Exists  bool
+	Content []byte
+}
+
+// StoredSnapshot returns the stored selection and the exact agents.yaml
+// before-image it was decoded from, so a proposal and the compare-and-set in
+// SelectAgents rest on one read. The error names the state file that failed.
+func StoredSnapshot(root string) (Selection, Snapshot, error) {
 	state, files, err := dependency.LoadStateFiles(root)
 	if err != nil {
-		return Selection{}, nil, err
+		return Selection{}, Snapshot{}, err
 	}
-	var snapshot []byte
+	var snapshot Snapshot
 	for _, file := range files {
 		if file.Path == dependency.ProjectFilename {
-			snapshot = file.BeforeContent
+			snapshot = Snapshot{Exists: file.BeforeExists, Content: file.BeforeContent}
 		}
 	}
 	project := state.Project
@@ -171,10 +177,10 @@ type Selected struct {
 }
 
 // SelectAgents replaces only the stored agents, and only while agents.yaml
-// still holds exactly the bytes of snapshot and layout accepts the selection
+// still holds exactly the before-image snapshot (a deleted file included) and layout accepts the selection
 // under the setup claim, so any change another acr init or an editor made
 // meanwhile is kept and a selection realization would refuse is never written.
-func SelectAgents(ctx context.Context, root string, snapshot []byte, agents []string, layout Layout) (selected Selected, err error) {
+func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []string, layout Layout) (selected Selected, err error) {
 	project, release, err := realize.ClaimSetupMutation(ctx, root, false)
 	if err != nil {
 		return Selected{}, err
@@ -185,10 +191,11 @@ func SelectAgents(ctx context.Context, root string, snapshot []byte, agents []st
 		return Selected{}, err
 	}
 	current, err := project.ReadFile(dependency.ProjectFilename)
-	if err != nil {
+	exists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Selected{}, err
 	}
-	if !bytes.Equal(current, snapshot) {
+	if exists != snapshot.Exists || !bytes.Equal(current, snapshot.Content) {
 		return Selected{Stored: state.Project.Agents}, nil
 	}
 	if conflicts := layout.Conflicts(agents); len(conflicts) != 0 {
