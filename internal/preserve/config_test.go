@@ -311,7 +311,7 @@ func TestMissingTOMLConfigWithPreviousOwnership(t *testing.T) {
 		request.Target.Previous = &previous
 		_, err := NewCompiler().CompileConfig(context.Background(), request)
 		var conflictErr *ConflictError
-		if !errors.As(err, &conflictErr) || conflictErr.Code != CodeConfigConflict {
+		if !errors.As(err, &conflictErr) || conflictErr.Code != CodeConfigConflict || !strings.Contains(err.Error(), "config file is missing") {
 			t.Fatalf("CompileConfig() error = %v, want typed %s for missing shared config", err, CodeConfigConflict)
 		}
 	})
