@@ -213,7 +213,9 @@ func TestAntigravityRedirectedClaudeHostRecovery(t *testing.T) {
 
 func TestAntigravityRefusesInlineRuleIncludes(t *testing.T) {
 	ctx := context.Background()
-	root, _, app := uninstallFixture(t, []string{"codex", "antigravity"}, firstSource)
+	// Claude Code writes its own CLAUDE.md and skill tree, so a Claude Code
+	// subset keeps the AGENTS.md rule host.
+	root, _, app := uninstallFixture(t, []string{"codex", "antigravity", "claude-code"}, firstSource)
 	initRepository(t, root)
 	writeFixture(t, filepath.Join(root, "notes.md"), []byte(strings.Repeat("More instructions.\n", 1_650)), 0640)
 	const host = "AGENTS.md"
@@ -239,7 +241,7 @@ func TestAntigravityRefusesInlineRuleIncludes(t *testing.T) {
 	}
 	writeFixture(t, filepath.Join(root, host), []byte(strings.Replace(string(got), "[Imported instructions]", "@[Imported\ninstructions]", 1)), 0640)
 	before = hashProjectTree(t, root)
-	_, err := app.service.Run(ctx, root, []string{"cursor"}, realize.ModeCheck)
+	_, err := app.service.Run(ctx, root, []string{"claude-code"}, realize.ModeCheck)
 	if err == nil || !strings.Contains(err.Error(), "AGENTS.md:2: ACR cannot verify") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 		t.Fatalf("inline include in carried rule host: %v", err)
 	}
@@ -561,12 +563,11 @@ func TestAntigravityTemporaryDelegatedSelection(t *testing.T) {
 	}
 	realizeProject(t, app, root)
 	before = hashProjectTree(t, root)
-	// Cursor reads the package rules from root AGENTS.md, so a Cursor subset
-	// writes no second copy.
-	if _, err := app.service.Run(ctx, root, []string{"cursor"}, realize.ModeApply); err != nil {
-		t.Fatal(err)
+	// Cursor would read the skills and package rules Codex and Antigravity
+	// write, which the subset leaves out, so it is refused.
+	if _, err := app.service.Run(ctx, root, []string{"cursor"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "--agent cursor also needs") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("cursor subset beside kept root rules: %v", err)
 	}
-	requireExists(t, root, false, ".cursor/rules/acr__example__first__guidance.mdc")
 }
 
 // Without sharedSkills, Antigravity writes its own .agent/skills tree, which
@@ -667,8 +668,8 @@ func TestAntigravitySkippedHookRecovery(t *testing.T) {
 // copies stand down when Cursor runs them.
 func TestAntigravityMultipleCompanionRecovery(t *testing.T) {
 	ctx := context.Background()
-	for _, carried := range []string{"", "claude-code", "cursor"} {
-		t.Run("carried="+carried, func(t *testing.T) {
+	for _, carried := range [][]string{nil, {"claude-code"}, {"claude-code", "cursor"}} {
+		t.Run("carried="+strings.Join(carried, ","), func(t *testing.T) {
 			root, loader, app := uninstallFixtureWithHooks(t, []string{"antigravity", "claude-code", "cursor"}, firstSource)
 			pkg := loader.packages[firstSource]
 			pkg.manifest.Artifacts.Rules = nil
@@ -678,8 +679,8 @@ func TestAntigravityMultipleCompanionRecovery(t *testing.T) {
 				manifest.HookArtifact{ID: "prompt", Path: hookPath, Event: manifest.HookUserPromptSubmit})
 			loader.packages[firstSource] = pkg
 			initRepository(t, root)
-			if carried != "" {
-				if _, err := app.service.Run(ctx, root, []string{carried}, realize.ModeApply); err != nil {
+			if carried != nil {
+				if _, err := app.service.Run(ctx, root, carried, realize.ModeApply); err != nil {
 					t.Fatal(err)
 				}
 			}

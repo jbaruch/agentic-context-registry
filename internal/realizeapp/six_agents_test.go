@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -155,7 +156,8 @@ func skillCopies(t *testing.T, root string, trees []string, skill string) []stri
 // All six agents realize together without sharedSkills, and each host's
 // discovery set holds every package skill, rule and hook once. The one
 // exception is Cursor's skills, which it also imports from both the Claude
-// Code and the Codex trees, and a notice names that.
+// Code and the Codex trees, and a notice names that. A second notice says
+// Grok reads its only copy through its Claude compatibility setting.
 func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("Grok and Copilot hook projection is scoped to Linux and macOS")
@@ -184,7 +186,8 @@ func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
 			layout = append(layout, notice.Message)
 		}
 	}
-	if len(layout) != 1 || !strings.HasPrefix(layout[0], "Cursor loads each package skill from .claude/skills and .codex/skills") {
+	if len(layout) != 2 || !strings.HasPrefix(layout[0], "Cursor loads each package skill from .claude/skills and .codex/skills") ||
+		!strings.HasPrefix(layout[1], "Grok loads package skills only from .claude/skills, which it reads while [compat.claude] skills") {
 		t.Fatalf("skill layout notices = %q", layout)
 	}
 
@@ -277,4 +280,51 @@ func TestSixAgentsMigrateRealizedProjects(t *testing.T) {
 	realizeAgents(sixAgents, false)
 	requireExists(t, root, false, sharedSkill, cursorRule, cursorSkill)
 	requireExists(t, root, true, ownSkill, ".cursor/rules/user.mdc")
+}
+
+// A Cursor subset that would load skills or rules another agent writes is
+// refused until it selects that agent, so a lock update or a fresh checkout
+// never leaves Cursor reading copies nothing refreshed.
+func TestCursorSubsetNeedsTheAgentsItReadsFrom(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		agents           []string
+		shared, realized bool
+		refused          string
+	}{
+		{name: "skills on a fresh checkout", agents: []string{"claude-code", "cursor"}, refused: "--agent cursor also needs claude-code because cursor loads package skills from .claude/skills"},
+		{name: "kept root rules", agents: []string{"codex", "cursor"}, shared: true, realized: true, refused: "--agent cursor also needs codex because cursor loads package rules from AGENTS.md"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, packageRoot, state, value := realizationFixture(t)
+			initRepository(t, root)
+			policyPackage(t, packageRoot, &value)
+			value.Artifacts.Hooks = nil
+			state.Project.Agents, state.Project.SharedSkills, state.Project.Freshness = test.agents, test.shared, "none"
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+			if test.realized {
+				realizeProject(t, application, root)
+			}
+			before := hashProjectTree(t, root)
+			for _, command := range []string{"realize", "check"} {
+				stdout, stderr, status := runCLI(t, application, command, "--project", root, "--agent", "cursor")
+				if status != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, test.refused) {
+					t.Fatalf("%s exit = %d, stdout = %q, stderr = %q, want %q", command, status, stdout, stderr, test.refused)
+				}
+			}
+			if after := hashProjectTree(t, root); !reflect.DeepEqual(after, before) {
+				t.Fatal("refused subset changed the project")
+			}
+			args := []string{"realize", "--project", root}
+			for _, agent := range test.agents {
+				args = append(args, "--agent", agent)
+			}
+			if stdout, stderr, status := runCLI(t, application, args...); status != cli.ExitSuccess {
+				t.Fatalf("realize with every owner exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
+			}
+		})
+	}
 }
