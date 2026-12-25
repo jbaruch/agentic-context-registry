@@ -2,9 +2,9 @@
 
 Owner: `internal/catalog`, run by `cmd/acr-catalog`. The crawler is the only
 writer and the only migrator, and its next pass reads the file back. A display
-reader, such as a website search page, may read it under the lighter checks
-below. Install, update, verification, freshness and realization never read this
-file or contact its host.
+reader, such as the website's search (`website/catalog.js`), may read it under
+the lighter checks below. Install, update, verification, freshness and
+realization never read this file or contact its host.
 
 The snapshot is one UTF-8 JSON document of at most 500,000 bytes, including
 the trailing newline. There is no other state: no leads, consumer graph,
