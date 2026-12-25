@@ -17,6 +17,9 @@ import (
 
 const maxFileBytes = 256 << 10
 
+// maxTotalScore keeps a scenario's summed weights far from integer overflow.
+const maxTotalScore = 1_000_000
+
 type scenario struct {
 	ID       string      `json:"id"`
 	Skill    *string     `json:"skill"`
@@ -36,6 +39,9 @@ func discover(root *os.Root, pkg manifest.Manifest, skill string) ([]scenario, e
 	// Open each component separately. os.Root confines symlinks but follows them.
 	for component := range strings.SplitSeq(dir, "/") {
 		info, err := root.Lstat(component)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("add at least one scenario under %s", dir)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -58,8 +64,10 @@ func discover(root *os.Root, pkg manifest.Manifest, skill string) ([]scenario, e
 		name := entry.Name()
 		switch name {
 		case "README.md":
-			if _, err := readFile(root, name); err != nil {
+			if info, err := root.Lstat(name); err != nil {
 				return nil, err
+			} else if !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("%q must be a regular file without symlinks", name)
 			}
 		case "skills":
 			if !entry.IsDir() {
@@ -182,10 +190,14 @@ func decodeCriteria(data []byte) ([]criterion, error) {
 		return nil, errors.New("provide a context string, type weighted_checklist and 1 to 10 checklist items")
 	}
 	seen := map[string]bool{}
+	total := 0
 	var criteria []criterion
 	for i, row := range rubric.Checklist {
 		if strings.TrimSpace(row.Name) == "" || seen[row.Name] || strings.TrimSpace(row.Description) == "" || row.MaxScore <= 0 {
 			return nil, fmt.Errorf("checklist[%d] needs a unique name, a description and a positive integer max_score", i)
+		}
+		if total += row.MaxScore; total > maxTotalScore {
+			return nil, fmt.Errorf("checklist max_score values must total at most %d", maxTotalScore)
 		}
 		seen[row.Name] = true
 		criteria = append(criteria, criterion{ID: row.Name, Weight: row.MaxScore})

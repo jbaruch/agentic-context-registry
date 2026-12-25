@@ -34,7 +34,7 @@ host layout until they supply a nonempty regular source file.
 `acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
 supports [offline preview](cli.md#package-evals). The JSON envelope contains
 `ok: true`, `command: "eval"` and a `result` object. Its `package` and `version`
-are strings, and `repeats`, `invocations` and `maxAgentMinutes`
+are strings, `run` is always `false`, and `repeats`, `invocations` and `maxAgentMinutes`
 are integers. `skill` and `agent` are the selected IDs or null. `agentVersion`,
 `model` and `judgeModel` are null. `runners` lists detected IDs, `hooks`
 lists objects with `id` and `event`, and `notices` carries code and message pairs.

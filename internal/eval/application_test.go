@@ -117,12 +117,16 @@ func TestOfflinePreview(t *testing.T) {
 				t.Fatalf("scenario: %v", s)
 			}
 		}
+		if run, ok := p["run"]; !ok || run != false {
+			t.Errorf("run = %v in %s", run, out)
+		}
 		if !strings.Contains(fmt.Sprint(p["notices"]), "adapter_hook_skipped") || !strings.Contains(fmt.Sprint(p["hooks"]), "id:check") {
 			t.Fatal(out)
 		}
 	}
 	code, out, stderr := invoke(t, dir, "--runner", "grok")
-	for _, part := range []string{"36 invocations", "270 minutes", "check (stop)", "host code", "judge model", "detached", "read-only", "activation unverified"} {
+	out += stderr
+	for _, part := range []string{"36 invocations", "270 minutes", "check (stop)", "host code", "judge model", "detached", "read-only", "activation unverified", "your own login", "3 scenarios", "(1 criterion)"} {
 		if code != 0 || !strings.Contains(strings.ToLower(out), strings.ToLower(part)) {
 			t.Errorf("missing %q: %s %s", part, out, stderr)
 		}
@@ -155,6 +159,7 @@ func TestEvalRunnerSelection(t *testing.T) {
 		t.Fatalf("review alias: %d %s %s", code, out, errout)
 	}
 	code, out, errout = invoke(t, dir, "--runner", "codex")
+	out += errout
 	if code != 0 || !strings.Contains(out, "Runner: codex") || !strings.Contains(out, "No supported runners detected") || !strings.Contains(out, "default model") || strings.Contains(out, "skips hook") {
 		t.Fatalf("offline selection: %d %s %s", code, out, errout)
 	}
@@ -182,5 +187,37 @@ func TestInvalidSuite(t *testing.T) {
 				t.Fatalf("%d %s %s", code, out, stderr)
 			}
 		})
+	}
+}
+
+func TestPreviewNoticesOnDevelopmentBuild(t *testing.T) {
+	dir := checkout(t, "a")
+	t.Setenv("PATH", t.TempDir())
+	var out, stderr bytes.Buffer
+	app := cli.ApplicationFunc(func(_ context.Context, input cli.Invocation) (cli.Result, error) { return Execute(input) })
+	code := cli.New(&out, &stderr, app, cli.Build{Version: "1.0.0-dev"}).Run(t.Context(), []string{"eval", dir, "--json"})
+	var env struct {
+		Result struct{ Notices []cli.Notice }
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil || code != 0 {
+		t.Fatalf("%d %s %s %v", code, out.String(), stderr.String(), err)
+	}
+	var codes []string
+	for _, n := range env.Result.Notices {
+		codes = append(codes, n.Code)
+	}
+	if !slices.Contains(codes, "eval_preview") || !slices.Contains(codes, "development_build") {
+		t.Fatalf("notices = %v", codes)
+	}
+}
+
+func TestMissingSuiteDirectory(t *testing.T) {
+	dir := checkout(t, "a")
+	if err := os.RemoveAll(filepath.Join(dir, "evals")); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := invoke(t, dir)
+	if code != 1 || !strings.Contains(stderr, "add at least one scenario under evals") || strings.Contains(stderr, "no such file") {
+		t.Fatalf("%d %s", code, stderr)
 	}
 }

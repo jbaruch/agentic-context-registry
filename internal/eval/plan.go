@@ -16,20 +16,20 @@ import (
 )
 
 type preview struct {
-	Package         string       `json:"package"`
-	Version         string       `json:"version"`
-	Agent           *string      `json:"agent"`
-	AgentVersion    *string      `json:"agentVersion"`
-	Model           *string      `json:"model"`
-	JudgeModel      *string      `json:"judgeModel"`
-	Skill           *string      `json:"skill"`
-	Repeats         int          `json:"repeats"`
-	Invocations     int          `json:"invocations"`
-	MaxAgentMinutes int          `json:"maxAgentMinutes"`
-	Scenarios       []scenario   `json:"scenarios"`
-	Runners         []string     `json:"runners"`
-	Hooks           []hook       `json:"hooks"`
-	Notices         []cli.Notice `json:"notices"`
+	Run             bool       `json:"run"`
+	Package         string     `json:"package"`
+	Version         string     `json:"version"`
+	Agent           *string    `json:"agent"`
+	AgentVersion    *string    `json:"agentVersion"`
+	Model           *string    `json:"model"`
+	JudgeModel      *string    `json:"judgeModel"`
+	Skill           *string    `json:"skill"`
+	Repeats         int        `json:"repeats"`
+	Invocations     int        `json:"invocations"`
+	MaxAgentMinutes int        `json:"maxAgentMinutes"`
+	Scenarios       []scenario `json:"scenarios"`
+	Runners         []string   `json:"runners"`
+	Hooks           []hook     `json:"hooks"`
 }
 type hook struct {
 	ID    string             `json:"id"`
@@ -54,10 +54,11 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 		Invocations:     pairs * 4,
 		MaxAgentMinutes: pairs * 2 * (10 + 5),
 		Scenarios:       scenarios, Runners: detectedRunners(),
-		Hooks: []hook{}, Notices: []cli.Notice{},
+		Hooks: []hook{},
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "Preview %s %s: %d scenarios × %d repeats × 4 = %d invocations\nUp to %d minutes of agent time, excluding setup and cleanup.\n", pkg.Name, pkg.Version, len(scenarios), p.Repeats, p.Invocations, p.MaxAgentMinutes)
+	var notices []cli.Notice
+	fmt.Fprintf(&out, "Preview %s %s: %s × %d repeats × 4 = %d invocations\nUp to %d minutes of agent time, excluding setup and cleanup.\nAgent use would draw on your own login.\n", pkg.Name, pkg.Version, count(len(scenarios), "scenario", "scenarios"), p.Repeats, p.Invocations, p.MaxAgentMinutes)
 	if input.EvalRunner != "" {
 		p.Agent = &input.EvalRunner
 		fmt.Fprintf(&out, "Runner: %s\n", input.EvalRunner)
@@ -72,11 +73,10 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 		fmt.Fprintf(&out, "Skill: %s\n", diagnostic.Escape(input.EvalSkill))
 	}
 	for _, s := range scenarios {
-		fmt.Fprintf(&out, "  %s (%d criteria)\n", diagnostic.Escape(s.ID), len(s.Criteria))
+		fmt.Fprintf(&out, "  %s (%s)\n", diagnostic.Escape(s.ID), count(len(s.Criteria), "criterion", "criteria"))
 	}
 	notice := func(code, message string) {
-		p.Notices = append(p.Notices, cli.Notice{Code: code, Message: message})
-		fmt.Fprintln(&out, message)
+		notices = append(notices, cli.Notice{Code: code, Message: message})
 	}
 	notice("eval_preview", "Solver edits may be restricted or read-only. Eligible new answer files, including files written by hooks, go to the judge model. Keep secrets out of these files.")
 	if input.EvalRunner != "" {
@@ -109,7 +109,7 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 			}
 		}
 	}
-	return cli.Result{Message: strings.TrimSpace(out.String()), Value: p}
+	return cli.Result{Message: strings.TrimSpace(out.String()), Value: p, Notices: notices}
 }
 
 // Grok and Copilot have Git roots in the planned solve layout.
@@ -122,4 +122,11 @@ func skipsEvent(agent string, event manifest.HookEvent) bool {
 		return !slices.Contains(grok.Adapter{GitPrefix: &prefix}.SupportedEvents(), event)
 	}
 	return false
+}
+
+func count(n int, one, many string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", one)
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }

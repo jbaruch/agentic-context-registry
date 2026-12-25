@@ -27,13 +27,24 @@ func TestEvalsSchemaAgreement(t *testing.T) {
 
 func TestEvalsOverlap(t *testing.T) {
 	base := strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 5", 1) + "  skills:\n    - id: search\n      path: skills/search\n"
-	for _, dir := range []string{"skills", "skills/search", "skills/search/local", "rules", "agent-plugin.yaml"} {
+	for _, dir := range []string{"skills", "skills/search", "skills/search/local", "SKILLS/search/local", "Skills/search/local", "rules", "agent-plugin.yaml"} {
 		root := writeTestPackage(t, base+"evals: "+dir+"\n")
 		writeTestFile(t, root, "skills/search/SKILL.md", "# Search\n")
 		_, err := Load(root)
 		var problems *ValidationErrors
 		if !errors.As(err, &problems) || !problems.Has(CodeInvalidEvals) {
 			t.Errorf("overlap with %q: %v", dir, err)
+		}
+	}
+}
+
+func TestEvalsWrongShapes(t *testing.T) {
+	v5 := strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 5", 1)
+	for _, shape := range []string{"[]", "{}", "[a]", "{a: b}"} {
+		_, err := Load(writeTestPackage(t, v5+"evals: "+shape+"\n"))
+		var problems *ValidationErrors
+		if !errors.As(err, &problems) || !problems.Has(CodeInvalidEvals) {
+			t.Errorf("evals: %s: %v", shape, err)
 		}
 	}
 }

@@ -7,17 +7,19 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+// validateEvalsShape runs before typed decoding, which would otherwise report
+// a wrong YAML shape such as `evals: []` as an opaque decode failure.
 func validateEvalsShape(root *yaml.Node, version int) error {
 	node, present := mappingEntry(root, "evals")
 	if !present {
 		return nil
 	}
-	if version < SchemaVersionEvals {
-		return compatibilityFieldError(CodeInvalidEvals, "evals", "set schemaVersion to 5 or omit evals")
-	}
 	node = resolveAlias(node)
 	if node == nil || node.Kind != yaml.ScalarNode || node.Tag != "!!str" || node.Value == "" {
 		return compatibilityFieldError(CodeInvalidEvals, "evals", "set a non-empty package-relative directory or omit evals")
+	}
+	if version < SchemaVersionEvals {
+		return compatibilityFieldError(CodeInvalidEvals, "evals", "set schemaVersion to 5 or omit evals")
 	}
 	return nil
 }
@@ -40,11 +42,23 @@ func (value Manifest) EvalsPath() (string, error) {
 		paths = append(paths, skill.Path)
 	}
 	for _, name := range paths {
-		if name == dir || strings.HasPrefix(name, dir+"/") || strings.HasPrefix(dir, name+"/") {
+		if componentsOverlap(name, dir) {
 			return "", fmt.Errorf("evals overlaps %q\nchoose a directory separate from declared artifacts", name)
 		}
 	}
 	return dir, nil
+}
+
+// componentsOverlap reports whether one path equals or contains the other,
+// comparing components as a case-insensitive filesystem would.
+func componentsOverlap(a, b string) bool {
+	left, right := strings.Split(a, "/"), strings.Split(b, "/")
+	for i := range min(len(left), len(right)) {
+		if PortableComponentKey(left[i]) != PortableComponentKey(right[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateEvals(value Manifest, problems *ValidationErrors) {

@@ -39,6 +39,17 @@ type injection struct {
 	fault string
 }
 
+// firstFenceLine is the line of the first console fence in docs/cli.md.
+func firstFenceLine() string {
+	_, filename, _, _ := runtime.Caller(0)
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(filename), "..", "..", "docs", "cli.md"))
+	if err != nil {
+		panic(err)
+	}
+	before, _, _ := strings.Cut(string(data), "```console\n")
+	return fmt.Sprint(strings.Count(before, "\n") + 1)
+}
+
 func injections() []injection {
 	return []injection{
 		{
@@ -69,7 +80,7 @@ func injections() []injection {
 			},
 			pkg:   "./cmd/acr",
 			test:  "TestDocumentedCommands",
-			names: []string{"console fence cannot be non-executable", "docs/cli.md:72"},
+			names: []string{"console fence cannot be non-executable", "docs/cli.md:" + firstFenceLine()},
 		},
 		{
 			name: "undocumented parsed flag",

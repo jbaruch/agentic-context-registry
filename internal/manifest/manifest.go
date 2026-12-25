@@ -332,6 +332,10 @@ func decodeManifest(contents []byte, root string) (Manifest, error) {
 		}
 	}
 
+	if err := validateEvalsShape(tree.Content[0], *header.SchemaVersion); err != nil {
+		return Manifest{}, err
+	}
+
 	decoder := yaml.NewDecoder(bytes.NewReader(contents))
 	decoder.KnownFields(true)
 
@@ -352,9 +356,6 @@ func decodeManifest(contents []byte, root string) (Manifest, error) {
 		return Manifest{}, err
 	}
 	if err := validateOSShape(tree.Content[0], result.SchemaVersion); err != nil {
-		return Manifest{}, err
-	}
-	if err := validateEvalsShape(tree.Content[0], result.SchemaVersion); err != nil {
 		return Manifest{}, err
 	}
 	if err := validateExcludeShape(tree.Content[0], result.SchemaVersion); err != nil {

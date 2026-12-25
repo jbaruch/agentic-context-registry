@@ -11,7 +11,7 @@ Consumer inventory (`acr migrate tessl`) is a separate command. This page covers
 For the default mode, follow the [dual-publishing contract](publishing.md#dual-publishing). Clean mode uses the explicit tag sequence below.
 
 Both default conversion and `--acr-only` preserve an existing `evals/` tree byte for byte.
-Run `acr eval PATH` in the converted checkout to preview the suite at its default location.
+Run `acr eval PATH` in the converted checkout to preview the suite at its default location. After a nested `--acr-only` conversion the suite stays below the output root, so set `schemaVersion: 5` and `evals: PACKAGE_PATH/evals` in the root manifest first.
 
 ## Clean ACR-only conversion
 

@@ -35,9 +35,10 @@ The executable and shell command are named `acr`. The command layer parses user 
 
 Domain commands outside the [bundled skill lifecycle](#bundled-agent-skill) support `--help`, `--json`, and `--project PATH`. Except for help and usage handling, their selected project must exist and permit directory read and search access before the command runs, even with an absolute package `PATH`. Mutating commands support `--dry-run` except `prepare-exclusion` and `reconcile-exclusion`, which operate on interrupted transactions. `install` accepts the mutually exclusive `--hold` and `--pin` rollback choices described under [rollback holds](#rollback-holds). `init`, `install`, and `migrate tessl` support `--non-interactive`, which selects the default answer and never stands in for an approval. `migrate tessl --finalize` accepts `--accept-reviewed-changes TOKEN`.
 
-`init` saves the `--agent` selection. `install SOURCE|PATH` uses it only when `agents.yaml` is absent. `realize` and `check` use it for one
-invocation. Repeat the flag to select multiple agents. Supported values are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, and
-`copilot`. Without flags, `realize` and `check` use the sorted `agents` selection in `agents.yaml`.
+`init` saves the `--agent` selection. `install SOURCE|PATH` uses it only when `agents.yaml` is absent.
+`realize` and `check` use it for one invocation. Repeat the flag to select multiple agents. Supported values
+are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, and `copilot`. Without flags,
+`realize` and `check` use the sorted `agents` selection in `agents.yaml`.
 
 - **Detection.** `acr init` also detects Claude Code from `.claude/settings.local.json`
   and Grok from a regular `.grok/config.toml`. Selecting Grok requires schema version 7 or later

@@ -18,6 +18,9 @@ func TestCriteriaContract(t *testing.T) {
 		}
 		return `{"context":"","type":"weighted_checklist","checklist":[` + strings.Join(rows, ",") + `]}`
 	}
+	if _, err := decodeCriteria([]byte(strings.Replace(rubric, ":2", fmt.Sprintf(":%d", maxTotalScore), 1))); err != nil {
+		t.Fatalf("total at cap: %v", err)
+	}
 	got, err := decodeCriteria([]byte(checklist(10)))
 	if err != nil || len(got) != 10 || got[9].ID != "c9" || got[9].Weight != 1 {
 		t.Fatalf("upper boundary: %v %v", got, err)
@@ -36,6 +39,9 @@ func TestCriteriaContract(t *testing.T) {
 		"zero":                strings.Replace(rubric, ":2", ":0", 1),
 		"negative":            strings.Replace(rubric, ":2", ":-1", 1),
 		"fraction":            strings.Replace(rubric, ":2", ":1.5", 1),
+		"over cap":            strings.Replace(rubric, ":2", fmt.Sprintf(":%d", maxTotalScore+1), 1),
+		"overflow":            strings.Replace(rubric, ":2", ":9223372036854775807", 1),
+		"summed over cap":     strings.Replace(checklist(2), `"max_score":1`, fmt.Sprintf(`"max_score":%d`, maxTotalScore/2+1), 2),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := decodeCriteria([]byte(body)); err == nil {
@@ -67,10 +73,27 @@ func TestSuiteFiles(t *testing.T) {
 				if tc.file == "root" {
 					path = filepath.Join(dir, "evals")
 				}
-				if err := os.Rename(path, filepath.Join(dir, "real")); err != nil {
-					t.Fatal(err)
+				// Target another valid entry inside the suite so only the link check refuses it.
+				real := filepath.Join(dir, "evals", "b")
+				write(t, dir, "evals/b/task.md", "Find a route.")
+				write(t, dir, "evals/b/criteria.json", rubric)
+				switch tc.file {
+				case "root":
+					real = filepath.Join(dir, "evals-real")
+					if err := os.Rename(path, real); err != nil {
+						t.Fatal(err)
+					}
+				case "task.md":
+					real = filepath.Join(dir, "evals", "b", "task.md")
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					if err := os.RemoveAll(path); err != nil {
+						t.Fatal(err)
+					}
 				}
-				target, err := filepath.Rel(filepath.Dir(path), filepath.Join(dir, "real"))
+				target, err := filepath.Rel(filepath.Dir(path), real)
 				if err != nil {
 					t.Fatal(err)
 				}
