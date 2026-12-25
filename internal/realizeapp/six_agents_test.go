@@ -377,7 +377,7 @@ func TestRealizeSkillsAfterCompatibilityChange(t *testing.T) {
 				requireExists(t, root, true, ".claude/skills/acr__example__all-agents__release/SKILL.md")
 				var warning string
 				for _, notice := range result.Notices {
-					if notice.Code == adapter.CodeSkillLayout && strings.Contains(notice.Message, "could not be read") {
+					if notice.Code == adapter.CodeSkillLayout && strings.Contains(notice.Message, "could not be determined") {
 						warning = notice.Message
 					}
 				}

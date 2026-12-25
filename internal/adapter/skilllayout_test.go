@@ -172,8 +172,24 @@ func TestGrokSkillSourcesAndSharedLayout(t *testing.T) {
 		t.Fatalf("requirements: got %s", got)
 	}
 	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	requireConflict := func() {
+		t.Helper()
+		layout := selection.SkillLayout(t.Context())
+		if !layout.Writes("grok") || !slices.ContainsFunc(layout.Notices(), func(n Notice) bool {
+			return n.Code == CodeSkillLayout && strings.Contains(n.Message, "GROK_CLAUDE_SKILLS_ENABLED") && strings.Contains(n.Message, "requirements.toml")
+		}) {
+			t.Fatalf("Grok needs a native tree and a notice for conflicting requirements: %+v", layout)
+		}
+	}
+	requireConflict() // requirements off, environment on
+	file("requirements.toml", "[compat.claude]\nskills = true\n")
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "0")
+	requireConflict() // requirements on, environment off
+	file("requirements.toml", "")
+	file("config.toml", "[compat.claude]\nskills = false\n")
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
 	if got := selection.SkillLayout(t.Context()).Tree("grok"); got != ".claude/skills" {
-		t.Fatalf("environment override: got %s", got)
+		t.Fatalf("environment override of ordinary user config: got %s", got)
 	}
 	selection.Agents = []string{"cursor", "grok"}
 	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "true")
