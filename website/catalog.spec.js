@@ -107,18 +107,26 @@ test('search matches source, description and artifact IDs with an artifact filte
   await expect(items).toHaveCount(0)
 })
 
-test('the same status announces results, no matches and recovery', async ({ page }) => {
+test('the same status announces loading, results, no matches and recovery', async ({ page }) => {
   await serveCatalog(page)
   await visit(page)
-  await searchFor(page, 'acme')
   const status = catalogSection(page).getByRole('status').and(page.locator('p'))
-  await expect(status).toHaveText('Showing 2 plugins.')
+  await expect(status).toBeEmpty()
   const original = await status.elementHandle()
+  await page.route('**/catalog.json', async route => {
+    await expect(status).toHaveText('Loading the catalog…')
+    expect(await status.evaluate((node, first) => node === first, original)).toBe(true)
+    await route.fallback()
+  })
+  await searchFor(page, 'acme')
+  await expect(status).toHaveText('Showing 2 plugins.')
+  expect(await status.evaluate((node, first) => node === first, original)).toBe(true)
   await searchFor(page, 'zzz')
   await expect(status).toHaveText('No plugins match your search.')
   expect(await status.evaluate((node, first) => node === first, original)).toBe(true)
   await searchFor(page, 'unifi')
   await expect(status).toHaveText('Showing 1 plugin.')
+  expect(await status.evaluate((node, first) => node === first, original)).toBe(true)
 })
 
 test('a result shows every declared field and the exact source tree', async ({ page }) => {
@@ -176,6 +184,39 @@ test('copy offers the unpinned install command', async ({ page, context }) => {
   await expect(catalog.locator('.install code')).toHaveText(selected)
   await catalog.getByRole('button', { name: 'Copy install command for github:acme/tools#review' }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(selected)
+})
+
+for (const failure of ['denied', 'type error', 'missing clipboard']) {
+  test(`copy suggests manual selection on ${failure}`, async ({ page }) => {
+    await serveCatalog(page)
+    await visit(page)
+    await searchFor(page, 'unifi')
+    await page.evaluate(reason => {
+      const clipboard = {
+        async writeText() {
+          if (reason === 'denied') throw new DOMException('Denied', 'NotAllowedError')
+          throw new TypeError('Cannot write')
+        },
+      }
+      Object.defineProperty(navigator, 'clipboard', { value: reason === 'missing clipboard' ? undefined : clipboard })
+    }, failure)
+    const row = catalogSection(page).getByRole('listitem')
+    await row.getByRole('button').click()
+    await expect(row.getByRole('status')).toContainText('Select the command')
+    await expect(row.locator('.install code')).toHaveText(`acr install ${unifi}`)
+  })
+}
+
+test('copy propagates unexpected errors', async ({ page }) => {
+  await serveCatalog(page)
+  await visit(page)
+  await searchFor(page, 'unifi')
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new Error('Unexpected copy error') }
+  })
+  const error = page.waitForEvent('pageerror')
+  await catalogSection(page).getByRole('listitem').getByRole('button').click()
+  expect((await error).message).toBe('Unexpected copy error')
 })
 
 test('the discovery notice and static guidance work without scripts', async ({ browser }) => {

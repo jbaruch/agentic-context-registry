@@ -13,10 +13,12 @@ function Row({ plugin, now }) {
   async function copyCommand() {
     try {
       await navigator.clipboard.writeText(command)
-      setCopy('Copied')
-    } catch {
+    } catch (error) {
+      if (!(error instanceof DOMException || error instanceof TypeError)) throw error
       setCopy('Copy failed. Select the command instead.')
+      return
     }
+    setCopy('Copied')
   }
   // Fields are not validated here, so show anything unexpected as text.
   /** @param {unknown} value */
@@ -71,22 +73,22 @@ export function Catalog() {
     })()
   }
 
+  let status = ''
   /** @type {React.ReactNode} */
   let body = null
   if (catalog === 'unavailable') {
     body = <p className="state" role="alert"><b>The catalog is unavailable.</b> Installing by reference does not depend on it: run <code>acr install owner/repo</code> with the repository from its README.</p>
   } else if (catalog === 'loading') {
-    body = <p className="state" role="status">Loading the catalog…</p>
+    status = 'Loading the catalog…'
   } else if (catalog) {
     const rows = catalog.plugins.filter(isInstallable)
     const matches = search(rows, query, type)
-    let status = 'The catalog lists no plugins right now.'
     if (matches.length) status = `Showing ${matches.length} ${matches.length === 1 ? 'plugin' : 'plugins'}.`
     else if (rows.length) status = 'No plugins match your search.'
+    else status = 'The catalog lists no plugins right now.'
     body = <>
       {isStale(catalog, now) && <p className="state warn"><b>This snapshot is stale.</b> It was generated {age(catalog.generated_at, now)}. Listings may be out of date or withdrawn.</p>}
       {catalog.partial && <p className="state warn"><b>This snapshot is partial.</b> Some plugins may be missing or out of date.</p>}
-      <p className="state" role="status">{status}</p>
       {matches.length > 0 && <ul className="plugins">{matches.map(plugin => <Row key={String(plugin.source)} plugin={plugin} now={now} />)}</ul>}
     </>
   }
@@ -105,6 +107,7 @@ export function Catalog() {
       </label>
       <button type="submit">Search</button>
     </form>
+    <p className={status ? 'state' : undefined} role="status">{status}</p>
     {body}
   </>
 }
