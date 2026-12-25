@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,7 +123,7 @@ func TestCLIUpgradesEmphasizedReferences(t *testing.T) {
 			if code != cli.ExitChanges || !strings.Contains(stderr, `"code":"realization_changes"`) {
 				t.Fatalf("old check: exit %d, stdout %s, stderr %s", code, stdout, stderr)
 			}
-		} else if code != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"ledgerChanged":true`) {
+		} else if code != cli.ExitSuccess || withoutSkillLayoutText(stderr) != "" || !strings.Contains(stdout, `"ledgerChanged":true`) {
 			t.Fatalf("upgrade dry-run: exit %d, stdout %s, stderr %s", code, stdout, stderr)
 		}
 		if !reflect.DeepEqual(snapshotClaudeUpgrade(t, project), before) {
@@ -130,11 +131,27 @@ func TestCLIUpgradesEmphasizedReferences(t *testing.T) {
 		}
 	}
 	stdout, stderr, code := runCLI(t, application, "realize", "--project", project, "--json")
-	if code != cli.ExitSuccess || stderr != "" {
+	if code != cli.ExitSuccess || withoutSkillLayoutText(stderr) != "" {
 		t.Fatalf("upgrade: exit %d, stdout %s, stderr %s", code, stdout, stderr)
 	}
 	after := snapshotClaudeUpgrade(t, project)
-	for _, surface := range []string{".agents", ".claude", ".codex", ".cursor"} {
+	// Codex and Cursor now load the shared copy, so the upgrade retires theirs.
+	// The seeded install predates directory receipts, so empty folders stay.
+	for _, surface := range []string{".codex", ".cursor"} {
+		root := filepath.FromSlash(surface + "/skills/acr__jbaruch__blog-writer__blog-writer")
+		for name, entry := range after {
+			if strings.HasPrefix(name, root+string(filepath.Separator)) && entry.Mode.IsRegular() {
+				t.Fatalf("upgrade kept the retired copy %s", name)
+			}
+		}
+		for name := range before {
+			if name == root || strings.HasPrefix(name, root+string(filepath.Separator)) {
+				delete(before, name)
+				delete(after, name)
+			}
+		}
+	}
+	for _, surface := range []string{".agents", ".claude"} {
 		root := surface + "/skills/acr__jbaruch__blog-writer__blog-writer"
 		tone := root + "/references/tone-guide.md"
 		if got, want := string(readProjectFile(t, project, tone)), emphasisToneGuide(root, root); got != want {
@@ -159,13 +176,33 @@ func TestCLIUpgradesEmphasizedReferences(t *testing.T) {
 	delete(after, appliedPath)
 	delete(before, appliedIgnorePath)
 	delete(after, appliedIgnorePath)
+	// The exclusions drop the retired copies and nothing else.
+	exclude := filepath.Join(".git", "info", "exclude")
+	if strings.Contains(after[exclude].Content, ".codex/skills/") || strings.Contains(after[exclude].Content, ".cursor/skills/") ||
+		!strings.Contains(after[exclude].Content, ".claude/skills/acr__jbaruch__blog-writer__blog-writer") {
+		t.Fatalf("exclusions after upgrade = %q", after[exclude].Content)
+	}
+	delete(before, exclude)
+	delete(after, exclude)
 	if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(packageBefore, snapshotClaudeUpgrade(t, packageRoot)) {
-		t.Fatal("upgrade changed user settings, prompts, companions, modes or package sources")
+		var changed []string
+		for name, entry := range after {
+			if was, ok := before[name]; !ok || was != entry {
+				changed = append(changed, name)
+			}
+		}
+		for name := range before {
+			if _, ok := after[name]; !ok {
+				changed = append(changed, name)
+			}
+		}
+		slices.Sort(changed)
+		t.Fatalf("upgrade changed user settings, prompts, companions, modes or package sources: %v", changed)
 	}
 	current := snapshotClaudeUpgrade(t, project)
 	for _, command := range []string{"check", "realize"} {
 		stdout, stderr, code := runCLI(t, application, command, "--project", project, "--json")
-		if code != cli.ExitSuccess || stderr != "" || !reflect.DeepEqual(current, snapshotClaudeUpgrade(t, project)) {
+		if code != cli.ExitSuccess || withoutSkillLayoutText(stderr) != "" || !reflect.DeepEqual(current, snapshotClaudeUpgrade(t, project)) {
 			t.Fatalf("%s after upgrade: exit %d, stdout %s, stderr %s; must stay current and idempotent", command, code, stdout, stderr)
 		}
 	}
@@ -176,7 +213,7 @@ func TestCLIUpgradesEmphasizedReferences(t *testing.T) {
 	if !reflect.DeepEqual(loaded.Lock.Dependencies, state.Lock.Dependencies) {
 		t.Fatal("upgrade changed locked dependencies")
 	}
-	versions := map[string]string{"claude-code": "1.0.7", "codex": "1.1.1", "cursor": "1.1.2", "coordinator": "4"}
+	versions := map[string]string{"claude-code": "1.0.7", "codex": "1.1.1", "cursor": "1.2.0", "coordinator": "4"}
 	for _, target := range loadLedger(t, project).Targets {
 		for _, entry := range target.Entries {
 			if entry.AdapterVersion != versions[entry.Adapter] {

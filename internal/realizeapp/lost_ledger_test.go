@@ -233,7 +233,6 @@ func TestLostLedgerPreservesProjectContent(t *testing.T) {
 		".agents/skills/acr__example__first__demo/SKILL.md",
 		".claude/skills/acr__example__first__demo/SKILL.md",
 		".codex/scripts/acr__example__first__run/run.sh",
-		".cursor/rules/acr__example__first__guidance.mdc",
 		"CLAUDE.md", "AGENTS.md", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json",
 	} {
 		got := string(readProjectFile(t, project, name))

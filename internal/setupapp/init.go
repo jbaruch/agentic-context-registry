@@ -226,40 +226,23 @@ type explanation struct {
 // themselves are adapter.Selection's; nothing here decides a conflict.
 func explain(conflict adapter.SelectionConflict) explanation {
 	switch conflict.Kind {
-	case adapter.ConflictAntigravitySkills, adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
-		found := explanation{
-			reason: "antigravity loads package skills only with 'sharedSkills: true' in " + dependency.ProjectFilename +
-				" and package rules only from a root AGENTS.md that codex or claude-code realizes, without cursor",
-			label: "needs sharedSkills and a root AGENTS.md from codex or claude-code",
-			fix:   " once codex or claude-code realizes package rules into root AGENTS.md",
+	case adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
+		return explanation{
+			reason: "antigravity loads package rules only from a root AGENTS.md that codex or claude-code realizes",
+			label:  "needs a root AGENTS.md from codex or claude-code",
+			fix:    " once codex or claude-code realizes package rules into root AGENTS.md",
 		}
-		if conflict.Kind == adapter.ConflictAntigravitySkills {
-			found.fix = ", then add 'sharedSkills: true' to " + dependency.ProjectFilename
-		}
-		return found
 	case adapter.ConflictAntigravityRuleContent:
 		return explanation{
 			reason: "root AGENTS.md already exceeds Antigravity's 24,000-byte rule limit or contains an inline include whose expanded size cannot be verified",
 			label:  "root AGENTS.md exceeds or cannot verify Antigravity's rule limit",
 		}
-	case adapter.ConflictCursorRules:
-		return explanation{
-			reason: "cursor would load package rules twice beside antigravity, from AGENTS.md and .cursor/rules, and realization refuses that once a package ships a rule",
-			label:  "would load package rules twice beside antigravity",
-		}
 	case adapter.ConflictCopilotRuleHost:
 		return explanation{reason: "this project's instruction files put package rules where copilot would miss them or see them twice", label: "does not load this project's package rule file exactly once"}
-	case adapter.ConflictCopilotSkillTrees:
-		return explanation{reason: "copilot would discover both .claude/skills and .agents/skills", label: "copilot sees two package skill trees"}
-	case adapter.ConflictGrokRuleHost:
+	default: // adapter.ConflictGrokRuleHost
 		return explanation{
 			reason: "grok loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import, this project's instruction files put package rules where grok would miss them or see them twice, and realization refuses that once a package ships a rule",
 			label:  "does not load this project's package rule file exactly once",
-		}
-	default:
-		return explanation{
-			reason: "grok also loads the skill trees ACR realizes for claude-code and cursor and the shared .agents/skills, and realization refuses two of them once a package ships a skill",
-			label:  "grok would load two package skill trees",
 		}
 	}
 }
@@ -275,9 +258,6 @@ func explain(conflict adapter.SelectionConflict) explanation {
 // a command realization would still refuse.
 func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout) cli.Notice {
 	found := explain(held.Conflict)
-	if held.Conflict.Kind == adapter.ConflictAntigravitySkills {
-		layout.SharedSkills = true
-	}
 	wanted, dropped := setup.Compatible([]string{held.Agent}, selected, layout)
 	message := fmt.Sprintf("%s was detected but left out of the default selection: %s.", held.Agent, found.reason)
 	if remaining := layout.Conflicts(wanted); len(remaining) != 0 {

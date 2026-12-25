@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/antigravity"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
-	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -40,7 +40,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 	rootRules := map[string]bool{}
 	cursorRules := map[string]bool{}
 	var plannedRoot *realize.Intent
-	var cursorHooks, claudeHooks, nativeAntigravity bool
+	var nativeAntigravity bool
 	observe := func(target string, entries []realize.Entry, planned bool) {
 		for _, e := range entries {
 			switch {
@@ -55,12 +55,6 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 				cursorRules[e.Source] = true
 			case planned && e.Adapter == "antigravity":
 				nativeAntigravity = true
-			case e.Source == freshness.Source && e.ArtifactID == freshness.ArtifactID && e.SourcePath == freshness.SourcePath:
-				// The built-in hook shares a project lock and throttle across adapters.
-			case strings.HasPrefix(target, ".cursor/hooks/acr__") && e.ArtifactKind == realize.ArtifactFile:
-				cursorHooks = true
-			case target == ".claude/settings.json" && e.ArtifactKind == realize.ArtifactStructuredEntry:
-				claudeHooks = true
 			}
 		}
 	}
@@ -72,8 +66,8 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 		if i.Path == "AGENTS.md" {
 			plannedRoot = &i
 		}
-		if i.Owner == realize.OwnerCoordinator && path.Base(i.Path) == "SKILL.md" && path.Dir(path.Dir(i.Path)) == realize.SharedSurfaceRoot {
-			skills[i.Path] = i.Content
+		if tree := path.Dir(path.Dir(i.Path)); path.Base(i.Path) == "SKILL.md" && (tree == realize.SharedSurfaceRoot && i.Owner == realize.OwnerCoordinator || tree == antigravity.SkillsRoot) {
+			skills[path.Join(path.Base(path.Dir(i.Path)), "SKILL.md")] = i.Content
 		}
 	}
 	for _, t := range carried.Targets {
@@ -87,7 +81,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 					return err
 				}
 				sourcePath := path.Join(skill.Path, "SKILL.md")
-				content, found := skills[path.Join(realize.SharedSurfaceRoot, name, "SKILL.md")]
+				content, found := skills[path.Join(name, "SKILL.md")]
 				if !found {
 					return fmt.Errorf("Antigravity cannot load %s skill %q: include %s with name and description", p.Source, skill.ID, sourcePath)
 				}
@@ -138,11 +132,8 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 	}
 	for _, source := range slices.Sorted(maps.Keys(rootRules)) {
 		if cursorRules[source] {
-			return diagnostic.WithAdvice(fmt.Errorf("Cursor would load %s rules from AGENTS.md and .cursor/rules", source), "remove Cursor from agents.yaml and run the full configured realization")
+			return diagnostic.WithAdvice(fmt.Errorf("Cursor would load %s rules from AGENTS.md and .cursor/rules", source), "run acr realize without --agent")
 		}
-	}
-	if cursorHooks && claudeHooks {
-		return diagnostic.WithAdvice(fmt.Errorf("Cursor would read both .cursor/hooks.json and Claude imports from .claude/settings.json"), "remove Cursor or Claude Code from agents.yaml and run the full configured realization")
 	}
 	return nil
 }

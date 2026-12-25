@@ -23,7 +23,20 @@ const (
 )
 
 // Adapter renders Codex native layouts.
-type Adapter struct{}
+type Adapter struct {
+	// Skills names another realized tree Codex loads package skills from,
+	// so it writes no .codex/skills copy. Empty writes .codex/skills.
+	Skills string
+}
+
+// SkillsRoot is the tree Codex loads package skills from and a Codex-owned
+// instruction block links them to.
+func (candidate Adapter) SkillsRoot() string {
+	if candidate.Skills == "" {
+		return SkillsRoot
+	}
+	return candidate.Skills
+}
 
 // New returns the Codex adapter.
 func New() Adapter { return Adapter{} }
@@ -48,18 +61,21 @@ func (Adapter) SupportedArtifacts() []adapter.ArtifactKind {
 func (Adapter) SupportedEvents() []manifest.HookEvent { return adapter.SortedEvents() }
 
 func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (adapter.NativePlan, error) {
-	items, err := planGeneratedFiles(request.Packages)
+	items, err := planGeneratedFiles(request.Packages, candidate.SkillsRoot() == SkillsRoot)
 	if err != nil {
 		return adapter.NativePlan{}, err
 	}
 	return adapter.NativePlan{Adapter: candidate.Descriptor(), Items: items}, nil
 }
 
-func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, error) {
+func planGeneratedFiles(packages []adapter.Package, writeSkills bool) ([]adapter.PlanItem, error) {
 	var items []adapter.PlanItem
 	var windowsHooks bool
 	for _, pkg := range adapter.SortedPackages(packages) {
-		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
+		var skills []manifest.SkillArtifact
+		if writeSkills {
+			skills = append(skills, pkg.Manifest.Artifacts.Skills...)
+		}
 		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
 		for _, skill := range skills {
 			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)

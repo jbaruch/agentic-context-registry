@@ -386,6 +386,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	retainedAgents, retainedShared := retainedOutputs(carried)
 	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
 	visible := adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
+	skillLayout := visible.SkillLayout(ctx)
 
 	// A shared-only ledger can be reconciled by the coordinator alone.
 	if len(agentIDs) == 0 {
@@ -397,21 +398,23 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	// A hook stands down only under a selected host, whose own binding this
 	// run writes.
 	hookHosts := adapter.Selection{Agents: agentIDs}
-	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, visible, hookHosts)
+	adapters, agentIDs, err := selectAdapters(agentIDs, hookHosts, skillLayout)
 	if err != nil {
 		return Result{}, err
 	}
 	if err := refuseWithoutHostAgents(agentIDs, slices.Concat(state.Project.Agents, retainedAgents), "grok", "Grok", []string{"claude-code", "codex", "cursor"}); err != nil {
 		return Result{}, err
 	}
-	if err := refuseCopiesOfRetained(agentIDs, state.Project.SharedSkills && ownsShared, carried, "grok", "Grok", grok.SkillsRoot, []string{"claude-code", "codex"}, []string{"claude-code", "cursor"}); err != nil {
+	if err := refuseCopiesOfRetained(agentIDs, carried, "grok", "Grok", []string{"claude-code", "codex"}); err != nil {
 		return Result{}, err
 	}
 	if err := refuseWithoutHostAgents(agentIDs, slices.Concat(state.Project.Agents, retainedAgents), "copilot", "Copilot", []string{"claude-code", "codex", "grok"}); err != nil {
 		return Result{}, err
 	}
-	if err := refuseCopiesOfRetained(agentIDs, state.Project.SharedSkills && ownsShared, carried, "copilot", "Copilot", copilot.SkillsRoot,
-		[]string{"claude-code", "codex", "grok"}, []string{"claude-code"}); err != nil {
+	if err := refuseCopiesOfRetained(agentIDs, carried, "copilot", "Copilot", []string{"claude-code", "codex", "grok"}); err != nil {
+		return Result{}, err
+	}
+	if err := refuseRetiredSkillTrees(agentIDs, state.Project.SharedSkills && ownsShared, carried, skillLayout); err != nil {
 		return Result{}, err
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
@@ -546,15 +549,15 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	} else {
 		// The generated freshness hook is added after this check: it only
 		// reports stale packages and guards nothing.
-		if err := refuseGrokOverlap(visible, packages, carried, appliedCarried); err != nil {
-			return Result{}, err
-		}
 		if err := refuseCopilotOverlap(visible, agentIDs, state.Project.Agents, ownsShared, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
 		// A subset that keeps another host's hook entries would leave that
 		// binding as it was, so it must select that host too.
 		if err := refuseKeptHookImporters(agentIDs, packages, carried); err != nil {
+			return Result{}, err
+		}
+		if err := refuseBorrowedOutputs(agentIDs, state.Project.Agents, state.Project.SharedSkills && ownsShared, packages, carried, skillLayout); err != nil {
 			return Result{}, err
 		}
 		for i, candidate := range adapters {
@@ -634,18 +637,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	if err != nil {
-		var unsupported *adapter.UnsupportedError
-		if errors.As(err, &unsupported) {
-			for _, combination := range unsupported.Combinations {
-				if combination.AdapterID == "antigravity" && combination.Kind == adapter.ArtifactSkill {
-					if state.Project.SharedSkills {
-						return Result{}, fmt.Errorf("%w. Run acr realize without --agent to use every agent in agents.yaml", err)
-					}
-					return Result{}, fmt.Errorf("%w. Enable sharedSkills: true in agents.yaml and run acr realize", err)
-				}
-			}
-		}
 		return Result{}, err
+	}
+	if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
+		notices = append(notices, skillLayout.Notices()...)
 	}
 	if len(instructions) > 0 {
 		for _, ledger := range []realize.Ledger{committed, applied} {
@@ -690,8 +685,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		switch {
 		case len(activeCompanions) > 0:
 			recovery = fmt.Sprintf(" ACR registers this hook for %s in this realization.", strings.Join(activeCompanions, ", "))
-		case slices.Contains(state.Project.Agents, "claude-code") && slices.Contains(state.Project.Agents, "cursor"):
-			recovery = " Cursor also loads Claude Code hooks, so remove claude-code or cursor from agents.yaml and run acr realize without --agent to register this hook."
 		case slices.ContainsFunc(state.Project.Agents, deliversHooks):
 			recovery = " Run acr realize without --agent to register this hook for the compatible agents already in agents.yaml."
 		default:
@@ -710,6 +703,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		intents = append(intents, shared...)
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
+	}
+	if incompatible == nil && selectedAntigravity && skillLayout.Tree("antigravity") == realize.SharedSurfaceRoot && !(state.Project.SharedSkills && ownsShared) &&
+		slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
+		return Result{}, fmt.Errorf("Antigravity loads package skills from %s, which this --agent selection leaves as it is. Run acr realize without --agent to use every agent in agents.yaml", realize.SharedSurfaceRoot)
 	}
 	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
 		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, selectedAntigravity, selectedAntigravity && !configuredAntigravity); err != nil {
@@ -980,31 +977,46 @@ func retainedOutputs(carried realize.Ledger) ([]string, bool) {
 }
 
 // refuseCopiesOfRetained detects a subset that adds copies beside a retained
-// consumer's native rules or skills.
-func refuseCopiesOfRetained(selected []string, ownsSharedSkills bool, carried realize.Ledger, id, name, skillsRoot string, ruleProducers, skillProducers []string) error {
-	var rules, skills bool
-	for _, target := range carried.Targets {
-		for _, entry := range target.Entries {
-			if entry.Adapter != id {
-				continue
-			}
-			skills = skills || strings.HasPrefix(target.Path, skillsRoot+"/")
-			rules = rules || entry.ArtifactKind == realize.ArtifactManagedBlock
-		}
+// consumer's native rules.
+func refuseCopiesOfRetained(selected []string, carried realize.Ledger, id, name string, ruleProducers []string) error {
+	rules := slices.ContainsFunc(carried.Targets, func(target realize.Target) bool {
+		return slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool {
+			return entry.Adapter == id && entry.ArtifactKind == realize.ArtifactManagedBlock
+		})
+	})
+	if !rules {
+		return nil
 	}
 	var copies []string
 	for _, producer := range selected {
-		if rules && slices.Contains(ruleProducers, producer) || skills && slices.Contains(skillProducers, producer) {
+		if slices.Contains(ruleProducers, producer) {
 			copies = append(copies, producer)
 		}
-	}
-	if skills && ownsSharedSkills {
-		copies = append(copies, "sharedSkills")
 	}
 	if len(copies) == 0 {
 		return nil
 	}
-	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("this --agent selection keeps the %s rules or skills already realized, and %s would add a second copy that %s also loads\nadd --agent %s or run without --agent", name, strings.Join(copies, " and "), name, id)
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("this --agent selection keeps the %s rules already realized, and %s would add a second copy that %s also loads\nadd --agent %s or run without --agent", name, strings.Join(copies, " and "), name, id)
+}
+
+// refuseRetiredSkillTrees refuses a subset that keeps an omitted agent's own
+// skill tree after the skill layout moved that agent to a tree this run
+// writes, so the agent would load each skill from both.
+func refuseRetiredSkillTrees(selected []string, ownsSharedSkills bool, carried realize.Ledger, layout adapter.SkillLayout) error {
+	for _, target := range carried.Targets {
+		for _, entry := range target.Entries {
+			own := adapter.OwnSkillTree(entry.Adapter)
+			if own == "" || layout.Writes(entry.Adapter) || slices.Contains(selected, entry.Adapter) || !strings.HasPrefix(target.Path, own+"/") {
+				continue
+			}
+			tree := layout.Tree(entry.Adapter)
+			writer := slices.ContainsFunc(selected, func(agent string) bool { return adapter.OwnSkillTree(agent) == tree })
+			if writer || tree == realize.SharedSurfaceRoot && ownsSharedSkills {
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("this --agent selection keeps the %s skills already realized in %s and would add the %s copy it also loads\nadd --agent %s or run without --agent", entry.Adapter, own, tree, entry.Adapter)
+			}
+		}
+	}
+	return nil
 }
 
 func hasGrokPackageEvent(packages []adapter.Package) bool {
@@ -1016,40 +1028,6 @@ func hasGrokPackageEvent(packages []adapter.Package) bool {
 		}
 	}
 	return false
-}
-
-// Grok also loads the skill trees other agents write. A subset can retain
-// one of them.
-//
-// visible is every agent whose outputs the project holds and its shared skill
-// layout. adapter.Selection decides which of them Grok cannot sit beside, the
-// same question setup asks before any package is known.
-func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, retained ...realize.Ledger) error {
-	grokVisible := slices.Contains(visible.Agents, "grok")
-	for _, ledger := range retained {
-		for _, target := range ledger.Targets {
-			if target.Path == grok.HooksConfig && slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool {
-				return entry.Adapter == "grok" && entry.ArtifactKind == realize.ArtifactStructuredEntry
-			}) {
-				grokVisible = true
-			}
-		}
-	}
-	if !grokVisible {
-		return nil
-	}
-	visible.Agents = append(slices.Clone(visible.Agents), "grok")
-	var skills []adapter.UnsupportedCombination
-	for _, pkg := range packages {
-		for _, skill := range pkg.Manifest.Artifacts.Skills {
-			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
-		}
-	}
-	visible.Skills = len(skills) != 0
-	if visible.Refuses(adapter.ConflictGrokSkillTrees) {
-		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(visible.GrokSkillTrees(), " and "))
-	}
-	return nil
 }
 
 func loadProjectInstructions(ctx context.Context, root *os.Root, agents []string) ([]byte, error) {
@@ -1108,20 +1086,14 @@ func refuseRetainedCopilotRules(project adapter.Snapshot, intents []realize.Inte
 	return nil
 }
 
-// refuseCopilotOverlap protects against mismatched hook ownership and stale or duplicate skill trees.
+// refuseCopilotOverlap protects against mismatched hook ownership and a stale shared skill tree.
 func refuseCopilotOverlap(visible adapter.Selection, selected, configured []string, ownsShared bool, packages []adapter.Package, retained ...realize.Ledger) error {
 	if !slices.Contains(visible.Agents, "copilot") {
 		return nil
 	}
-	var skills []adapter.UnsupportedCombination
 	hasHooks := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 })
+	hasSkills := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 })
 	claudeWritesHooks := slices.Contains(selected, "claude-code") && hasHooks
-	for _, pkg := range packages {
-		for _, skill := range pkg.Manifest.Artifacts.Skills {
-			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "copilot", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
-		}
-	}
-	visible.Skills = len(skills) != 0
 	var retainedSharedSkills bool
 	for _, ledger := range retained {
 		for _, target := range ledger.Targets {
@@ -1135,12 +1107,9 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 			}
 		}
 	}
-	if visible.Refuses(adapter.ConflictCopilotSkillTrees) {
-		return fmt.Errorf("%w. Copilot loads %s. Keep only one of claude-code and sharedSkills beside copilot", &adapter.UnsupportedError{Combinations: skills}, strings.Join(visible.CopilotSkillTrees(), " and "))
-	}
 	// The coordinator refreshes shared skills only when all configured agents
 	// are selected, including when the last shared skill needs to be removed.
-	if !ownsShared && (retainedSharedSkills || visible.Skills && visible.SharedSkills) {
+	if !ownsShared && (retainedSharedSkills || hasSkills && visible.SharedSkills) {
 		return refuseWithoutHostAgents(selected, configured, "copilot", "Copilot", configured)
 	}
 	return nil
@@ -1148,7 +1117,51 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 
 var errNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters selected"), "set agents in "+dependency.ProjectFilename+" or pass --agent")
 
-func selectAdapters(agentIDs []string, sharedSkills bool, visible, hookHosts adapter.Selection) ([]adapter.Adapter, []string, error) {
+// refuseBorrowedOutputs refuses a subset whose agent loads package skills or
+// rules another agent writes while leaving that agent out: nothing would
+// refresh them for the locked packages, or write them on a fresh checkout.
+func refuseBorrowedOutputs(selected, configured []string, writesShared bool, packages []adapter.Package, carried realize.Ledger, layout adapter.SkillLayout) error {
+	skills := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 })
+	for _, id := range selected {
+		tree := layout.Tree(id)
+		if layout.Writes(id) || !skills && !slices.ContainsFunc(carried.Targets, func(target realize.Target) bool { return strings.HasPrefix(target.Path, tree+"/") }) {
+			continue
+		}
+		if tree == realize.SharedSurfaceRoot {
+			if writesShared {
+				continue
+			}
+			missing := slices.DeleteFunc(slices.Clone(configured), func(agent string) bool { return slices.Contains(selected, agent) })
+			if len(missing) == 0 {
+				continue
+			}
+			return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which only a run selecting every configured agent writes\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), id, tree, strings.Join(missing, " --agent "))
+		}
+		for _, owner := range adapter.SkillTreeOwners(tree) {
+			if !slices.Contains(selected, owner) {
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which %s writes\nrun without --agent or add --agent %s", id, owner, id, tree, owner, owner)
+			}
+		}
+	}
+	if !slices.Contains(selected, "cursor") {
+		return nil
+	}
+	for _, target := range carried.Targets {
+		if target.Path != adapter.AntigravityRuleFile {
+			continue
+		}
+		for _, entry := range target.Entries {
+			if entry.ArtifactKind == realize.ArtifactManagedBlock && adapter.IsPackageRulesID(entry.ArtifactID) && !slices.Contains(selected, entry.Adapter) {
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent cursor also needs %s because cursor loads package rules from %s, which %s writes\nrun without --agent or add --agent %s", entry.Adapter, target.Path, entry.Adapter, entry.Adapter)
+			}
+		}
+	}
+	return nil
+}
+
+// selectAdapters builds the adapters for agentIDs. Each loads package skills
+// from the tree layout gives it, which may be another agent's.
+func selectAdapters(agentIDs []string, hookHosts adapter.Selection, layout adapter.SkillLayout) ([]adapter.Adapter, []string, error) {
 	ids := append([]string(nil), agentIDs...)
 	sort.Strings(ids)
 	var adapters []adapter.Adapter
@@ -1159,25 +1172,17 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible, hookHosts ada
 		switch id {
 		case "antigravity":
 			rules := len(adapter.Selection{Agents: ids}.AntigravityRuleProducers()) != 0
-			adapters = append(adapters, antigravity.Adapter{Rules: rules, Skills: sharedSkills, Scripts: rules || slices.Contains(ids, "cursor")})
+			adapters = append(adapters, antigravity.Adapter{Rules: rules, Skills: layout.Tree(id), Scripts: rules || slices.Contains(ids, "cursor")})
 		case "claude-code":
 			adapters = append(adapters, claudecode.Adapter{StandDown: hookHosts.HookImporters(id)})
 		case "codex":
-			adapters = append(adapters, codex.New())
+			adapters = append(adapters, codex.Adapter{Skills: layout.Tree(id)})
 		case "cursor":
-			adapters = append(adapters, cursor.Adapter{StandDown: hookHosts.HookImporters(id)})
+			adapters = append(adapters, cursor.Adapter{StandDown: hookHosts.HookImporters(id), Skills: layout.Tree(id)})
 		case "grok":
-			skills := grok.SkillsRoot
-			if grokTrees := visible.GrokSkillTrees(); len(grokTrees) != 0 {
-				skills = grokTrees[0]
-			}
-			adapters = append(adapters, grok.Adapter{Skills: skills})
+			adapters = append(adapters, grok.Adapter{Skills: layout.Tree(id)})
 		case "copilot":
-			native := copilot.New()
-			if trees := visible.CopilotSkillTrees(); len(trees) != 0 {
-				native.Skills = trees[0]
-			}
-			adapters = append(adapters, native)
+			adapters = append(adapters, copilot.Adapter{Skills: layout.Tree(id)})
 		default:
 			return nil, nil, diagnostic.WithAdvice(fmt.Errorf("unsupported agent adapter %q", id), "use claude-code, codex, cursor, antigravity, grok, or copilot")
 		}

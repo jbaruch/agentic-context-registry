@@ -16,6 +16,9 @@ const CodeUnsupportedAdapterCapability = "unsupported_adapter_capability"
 // CodeHookSkipped identifies a hook whose event has no native equivalent.
 const CodeHookSkipped = "adapter_hook_skipped"
 
+// CodeSkillLayout explains skill discovery across trees and compatibility settings.
+const CodeSkillLayout = "skill_layout"
+
 // IsBuiltinFreshnessHook distinguishes the synthetic advisory from package hooks.
 func IsBuiltinFreshnessHook(source, id, path string) bool {
 	return source == "github:jbaruch/agentic-context-registry" &&

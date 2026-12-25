@@ -1,0 +1,437 @@
+//go:build !windows
+
+package realizeapp
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
+)
+
+// sixAgents are every supported agent, as the issue's coding-policy and
+// software-factory projects select them.
+var sixAgents = []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}
+
+// Each host's project discovery, stated from its docs independently of the
+// adapters: the skill trees it loads, the instruction files it reads package
+// rules from, its hook files, and the clause that makes a hook it imports
+// stand down.
+var hostDiscovery = map[string]struct {
+	skills, rules []string
+	hooks         map[string]string
+}{
+	"antigravity": {skills: []string{".agent/skills", ".agents/skills"}, rules: []string{"AGENTS.md"}, hooks: map[string]string{".agent/hooks.json": ""}},
+	"claude-code": {skills: []string{".claude/skills"}, rules: []string{"CLAUDE.md", "AGENTS.md"}, hooks: map[string]string{".claude/settings.json": ""}},
+	"codex":       {skills: []string{".codex/skills", ".agents/skills"}, rules: []string{"AGENTS.md"}, hooks: map[string]string{".codex/config.toml": ""}},
+	"copilot": {skills: []string{".github/skills", ".agents/skills", ".claude/skills"}, rules: []string{"AGENTS.md", "CLAUDE.md"},
+		hooks: map[string]string{".github/hooks/acr.json": "", ".claude/settings.json": ""}},
+	"cursor": {skills: []string{".cursor/skills", ".agents/skills", ".claude/skills", ".codex/skills", ".grok/skills"}, rules: []string{"AGENTS.md", ".cursor/rules"},
+		hooks: map[string]string{".cursor/hooks.json": "", ".claude/settings.json": "CURSOR_VERSION"}},
+	"grok": {skills: []string{".grok/skills", ".agents/skills", ".claude/skills", ".cursor/skills"}, rules: []string{"AGENTS.md", "CLAUDE.md", ".cursor/rules"},
+		hooks: map[string]string{".grok/hooks/acr.json": "", ".claude/settings.json": "GROK_HOOK_EVENT", ".cursor/hooks.json": "GROK_HOOK_EVENT"}},
+}
+
+// policyPackage shapes the fixture like coding-policy and software-factory:
+// skills with support files, an always-on and a path-scoped rule, and
+// session-start, session-end, pre-tool-use and stop hooks.
+func policyPackage(t *testing.T, packageRoot string, value *manifest.Manifest) {
+	t.Helper()
+	for _, skill := range []string{"coding-contracts", "release"} {
+		writeFixture(t, filepath.Join(packageRoot, "skills", skill, "SKILL.md"), []byte("---\nname: "+skill+"\ndescription: Use for "+skill+"\n---\nRead skills/"+skill+"/references/contract.md\n"), 0o644)
+		writeFixture(t, filepath.Join(packageRoot, "skills", skill, "references", "contract.md"), []byte("contract\n"), 0o644)
+		writeFixture(t, filepath.Join(packageRoot, "skills", skill, "check.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+		value.Artifacts.Skills = append(value.Artifacts.Skills, manifest.SkillArtifact{ID: skill, Path: "skills/" + skill})
+	}
+	writeFixture(t, filepath.Join(packageRoot, "rules", "always.md"), []byte("rule-marker-always: see skills/release/SKILL.md\n"), 0o644)
+	writeFixture(t, filepath.Join(packageRoot, "rules", "scoped.md"), []byte("rule-marker-scoped\n"), 0o644)
+	value.Artifacts.Rules = []manifest.RuleArtifact{
+		{ID: "always", Path: "rules/always.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}},
+		{ID: "scoped", Path: "rules/scoped.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationPaths, Paths: []string{"skills/**"}}},
+	}
+	writeFixture(t, filepath.Join(packageRoot, "hooks", "hook.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	value.Artifacts.Hooks = []manifest.HookArtifact{
+		{ID: "session-start", Event: manifest.HookSessionStart, Path: "hooks/hook.sh"},
+		{ID: "session-end", Event: manifest.HookSessionEnd, Path: "hooks/hook.sh"},
+		{ID: "guard", Event: manifest.HookPreToolUse, Path: "hooks/hook.sh", Tool: manifest.HookToolShell},
+		{ID: "stop", Event: manifest.HookStop, Path: "hooks/hook.sh"},
+	}
+}
+
+var tomlCommand = regexp.MustCompile(`(?m)^command = (".*")$`)
+
+// hookCommands lists every command string in a JSON or TOML hook file.
+func hookCommands(t *testing.T, root, name string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, name))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	if strings.HasSuffix(name, ".toml") {
+		for _, match := range tomlCommand.FindAllStringSubmatch(string(data), -1) {
+			var command string
+			if err := json.Unmarshal([]byte(match[1]), &command); err != nil {
+				t.Fatal(err)
+			}
+			commands = append(commands, command)
+		}
+		return commands
+	}
+	var walk func(any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case map[string]any:
+			for key, child := range typed {
+				if command, ok := child.(string); ok && key == "command" {
+					commands = append(commands, command)
+				}
+				walk(child)
+			}
+		case []any:
+			for _, child := range typed {
+				walk(child)
+			}
+		}
+	}
+	var document any
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	walk(document)
+	return commands
+}
+
+// countIn counts marker in the named files and in every file below the
+// named directories.
+func countIn(t *testing.T, root string, names []string, marker string) int {
+	t.Helper()
+	count := 0
+	for _, name := range names {
+		err := filepath.WalkDir(filepath.Join(root, name), func(path string, entry os.DirEntry, err error) error {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			count += strings.Count(string(data), marker)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return count
+}
+
+// skillCopies counts the realized copies of skill in the trees a host loads.
+func skillCopies(t *testing.T, root string, trees []string, skill string) []string {
+	t.Helper()
+	var copies []string
+	for _, tree := range trees {
+		if _, err := os.Stat(filepath.Join(root, tree, "acr__example__all-agents__"+skill, "SKILL.md")); err == nil {
+			copies = append(copies, tree)
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	return copies
+}
+
+// All six agents realize together without sharedSkills, and each host's
+// discovery set holds every package skill, rule and hook once. The one
+// exception is Cursor's skills, which it also imports from both the Claude
+// Code and the Codex trees, and a notice names that. A second notice says
+// Grok reads its only copy through its Claude compatibility setting.
+func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Grok and Copilot hook projection is scoped to Linux and macOS")
+	}
+	root, packageRoot, state, value := realizationFixture(t)
+	initRepository(t, root)
+	policyPackage(t, packageRoot, &value)
+	state.Project.Agents, state.Project.Freshness = sixAgents, "none"
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("@AGENTS.md\n"), 0o644)
+	writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes.\n"), 0o644)
+	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	stdout, stderr, status := runCLI(t, application, "realize", "--project", root, "--json")
+	if status != cli.ExitSuccess {
+		t.Fatalf("realize exit = %d, stderr = %q", status, stderr)
+	}
+	var reply struct{ Result Result }
+	if err := json.Unmarshal([]byte(stdout), &reply); err != nil {
+		t.Fatal(err)
+	}
+	var layout []string
+	for _, notice := range reply.Result.Notices {
+		if notice.Code == adapter.CodeSkillLayout {
+			layout = append(layout, notice.Message)
+		}
+	}
+	if len(layout) != 2 || !strings.HasPrefix(layout[0], "Cursor loads each package skill from .claude/skills and .codex/skills") ||
+		!strings.HasPrefix(layout[1], "Grok loads package skills only from .claude/skills, which it reads while [compat.claude] skills") {
+		t.Fatalf("skill layout notices = %q", layout)
+	}
+
+	for _, host := range sixAgents {
+		discovery := hostDiscovery[host]
+		for _, skill := range []string{"coding-contracts", "release"} {
+			copies := skillCopies(t, root, discovery.skills, skill)
+			want := 1
+			if host == "cursor" {
+				want = 2
+			}
+			if len(copies) != want {
+				t.Errorf("%s loads skill %s from %v", host, skill, copies)
+			}
+		}
+		for _, marker := range []string{"rule-marker-always", "rule-marker-scoped"} {
+			if got := countIn(t, root, discovery.rules, marker); got != 1 {
+				t.Errorf("%s loads %s %d times", host, marker, got)
+			}
+		}
+		for _, hook := range []string{"session-start", "session-end", "guard", "stop"} {
+			dispatched := 0
+			for file, standDown := range discovery.hooks {
+				for _, command := range hookCommands(t, root, file) {
+					if strings.Contains(command, "__"+hook+"/") && (standDown == "" || !strings.Contains(command, standDown)) {
+						dispatched++
+					}
+				}
+			}
+			want := 1
+			if host == "antigravity" && hook == "session-end" {
+				want = 0 // no native event; reported as adapter_hook_skipped
+			}
+			if dispatched != want {
+				t.Errorf("%s dispatches hook %s %d times", host, hook, dispatched)
+			}
+		}
+	}
+	if got := string(readProjectFile(t, root, "AGENTS.md")); !strings.Contains(got, "see .codex/skills/acr__example__all-agents__release/SKILL.md") {
+		t.Errorf("root rule block links: %s", got)
+	}
+	if result, err := application.service.Run(t.Context(), root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
+		t.Fatalf("repeat check: %v", err)
+	}
+}
+
+// Projects realized before the shared layout keep working: the next full
+// realization removes ACR's own Cursor rules and skills, and Antigravity's
+// shared copies once sharedSkills is off, and leaves user files alone.
+func TestSixAgentsMigrateRealizedProjects(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Grok and Copilot hook projection is scoped to Linux and macOS")
+	}
+	root, packageRoot, state, value := realizationFixture(t)
+	initRepository(t, root)
+	policyPackage(t, packageRoot, &value)
+	value.Artifacts.Hooks = nil
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes.\n"), 0o644)
+	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("@AGENTS.md\n"), 0o644)
+	writeFixture(t, filepath.Join(root, ".cursor/rules/user.mdc"), []byte("---\nalwaysApply: true\n---\nmine\n"), 0o644)
+	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	realizeAgents := func(agents []string, shared bool) {
+		t.Helper()
+		current, err := dependency.LoadState(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.Project.SchemaVersion = dependency.CurrentSchemaVersion
+		current.Project.Agents, current.Project.SharedSkills, current.Project.Freshness = agents, shared, "none"
+		if err := dependency.WriteState(root, current); err != nil {
+			t.Fatal(err)
+		}
+		if _, stderr, status := runCLI(t, application, "realize", "--project", root); status != cli.ExitSuccess {
+			t.Fatalf("realize %v shared=%t exit = %d, stderr = %q", agents, shared, status, stderr)
+		}
+	}
+	cursorRule := ".cursor/rules/acr__example__all-agents__always.mdc"
+	cursorSkill := ".cursor/skills/acr__example__all-agents__release/SKILL.md"
+	sharedSkill := ".agents/skills/acr__example__all-agents__release/SKILL.md"
+	ownSkill := ".agent/skills/acr__example__all-agents__release/SKILL.md"
+
+	realizeAgents([]string{"cursor"}, false)
+	requireExists(t, root, true, cursorRule, cursorSkill)
+	realizeAgents([]string{"antigravity", "codex", "cursor"}, true)
+	requireExists(t, root, false, cursorRule, cursorSkill, ownSkill)
+	requireExists(t, root, true, sharedSkill, ".cursor/rules/user.mdc")
+	realizeAgents(sixAgents, false)
+	requireExists(t, root, false, sharedSkill, cursorRule, cursorSkill)
+	requireExists(t, root, true, ownSkill, ".cursor/rules/user.mdc")
+}
+
+// A subset whose agent would load skills or rules another agent writes, or
+// the shared tree only a full run writes, is refused until it selects that
+// agent, so a lock update, a removed skill or a fresh checkout never leaves it
+// reading copies nothing refreshed.
+func TestSubsetNeedsTheAgentsItReadsFrom(t *testing.T) {
+	for _, test := range []struct {
+		name                 string
+		agents               []string
+		subset               string
+		shared, realized     bool
+		noSkills, dropSkills bool
+		refused              string
+	}{
+		{name: "skills on a fresh checkout", agents: []string{"claude-code", "cursor"}, subset: "cursor", refused: "--agent cursor also needs claude-code because cursor loads package skills from .claude/skills"},
+		{name: "removed last skill", agents: []string{"claude-code", "cursor"}, subset: "cursor", realized: true, dropSkills: true, refused: "--agent cursor also needs claude-code because cursor loads package skills from .claude/skills"},
+		{name: "kept root rules", agents: []string{"codex", "cursor"}, subset: "cursor", realized: true, noSkills: true, refused: "--agent cursor also needs codex because cursor loads package rules from AGENTS.md"},
+		{name: "shared skills for codex", agents: []string{"claude-code", "codex"}, subset: "codex", shared: true, realized: true, refused: "--agent codex also needs claude-code because codex loads package skills from .agents/skills"},
+		{name: "shared skills for cursor", agents: []string{"claude-code", "cursor"}, subset: "cursor", shared: true, realized: true, refused: "--agent cursor also needs claude-code because cursor loads package skills from .agents/skills"},
+		{name: "shared skills for grok", agents: []string{"claude-code", "grok"}, subset: "grok", shared: true, realized: true, refused: "--agent grok also needs claude-code"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, packageRoot, state, value := realizationFixture(t)
+			initRepository(t, root)
+			policyPackage(t, packageRoot, &value)
+			value.Artifacts.Hooks = nil
+			if test.noSkills {
+				value.Artifacts.Skills = nil
+			}
+			writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes.\n"), 0o644)
+			writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("@AGENTS.md\n"), 0o644)
+			state.Project.Agents, state.Project.SharedSkills, state.Project.Freshness = test.agents, test.shared, "none"
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+			if test.realized {
+				if stdout, stderr, status := runCLI(t, application, "realize", "--project", root); status != cli.ExitSuccess {
+					t.Fatalf("full realize exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
+				}
+			}
+			if test.dropSkills {
+				value.Artifacts.Skills = nil
+				application = &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+			}
+			before := hashProjectTree(t, root)
+			for _, command := range []string{"realize", "check"} {
+				stdout, stderr, status := runCLI(t, application, command, "--project", root, "--agent", test.subset)
+				if status != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, test.refused) {
+					t.Fatalf("%s exit = %d, stdout = %q, stderr = %q, want %q", command, status, stdout, stderr, test.refused)
+				}
+			}
+			if after := hashProjectTree(t, root); !reflect.DeepEqual(after, before) {
+				t.Fatal("refused subset changed the project")
+			}
+			args := []string{"realize", "--project", root}
+			for _, agent := range test.agents {
+				args = append(args, "--agent", agent)
+			}
+			if stdout, stderr, status := runCLI(t, application, args...); status != cli.ExitSuccess {
+				t.Fatalf("realize with every owner exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
+			}
+		})
+	}
+}
+
+// Changing either host's setting must reconcile the actual package tree on
+// disk, including its support files, in both directions on the same project.
+func TestRealizeSkillsAfterCompatibilityChange(t *testing.T) {
+	for _, agent := range []string{"cursor", "grok"} {
+		t.Run(agent, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			root, packageRoot, state, value := realizationFixture(t)
+			initRepository(t, root)
+			policyPackage(t, packageRoot, &value)
+			value.Artifacts.Rules, value.Artifacts.Hooks = nil, nil
+			state.Project.Agents, state.Project.Freshness = []string{"claude-code", agent}, "none"
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			writeFixture(t, filepath.Join(root, ".grok/config.toml"), []byte("[compat.claude]\nskills = false\n"), 0o600)
+			service := NewService(fixtureLoader{root: packageRoot, manifest: value})
+			native := "." + agent + "/skills/acr__example__all-agents__release"
+			requireLayout := func(nativeExists bool, problem string) {
+				t.Helper()
+				result, err := service.Run(t.Context(), root, nil, realize.ModeApply)
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireExists(t, root, nativeExists, native+"/SKILL.md", native+"/references/contract.md")
+				requireExists(t, root, true, ".claude/skills/acr__example__all-agents__release/SKILL.md")
+				var warning string
+				for _, notice := range result.Notices {
+					if notice.Code == adapter.CodeSkillLayout && strings.Contains(notice.Message, "could not be determined") {
+						warning = notice.Message
+					}
+				}
+				if problem == "" && warning != "" || problem != "" && (!strings.Contains(warning, problem) || !strings.Contains(warning, "."+agent+"/skills")) {
+					t.Fatalf("unexpected fallback notice %q for problem %q", warning, problem)
+				}
+			}
+			requireLayout(false, "") // no user config
+			if agent == "cursor" {
+				configDir, err := os.UserConfigDir()
+				if err != nil {
+					t.Fatal(err)
+				}
+				db := filepath.Join(configDir, "Cursor/User/globalStorage/state.vscdb")
+				if err := os.MkdirAll(filepath.Dir(db), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				sql := func(statement string) {
+					t.Helper()
+					if out, err := exec.Command("sqlite3", "-batch", "-init", os.DevNull, db, statement).CombinedOutput(); err != nil {
+						t.Fatalf("fixture database: %v: %s", err, out)
+					}
+				}
+				sql("CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value BLOB)")
+				requireLayout(false, "") // existing database, absent key
+				sql("INSERT INTO ItemTable VALUES ('cursor/thirdPartyExtensibilityEnabled','false')")
+				requireLayout(true, "")
+				sql("UPDATE ItemTable SET value = 'true'")
+				requireLayout(false, "")
+				sql("UPDATE ItemTable SET value = 'invalid'")
+				requireLayout(true, "thirdPartyExtensibilityEnabled")
+				writeFixture(t, db, []byte("invalid sqlite database"), 0o600)
+				requireLayout(true, "state.vscdb")
+				// A separate profile has its own setting (absent defaults on).
+				t.Setenv("CURSOR_USER_DATA_DIR", filepath.Join(home, "second profile"))
+				requireLayout(false, "")
+			} else {
+				config := filepath.Join(home, ".grok/config.toml")
+				writeFixture(t, config, []byte("[compat.claude]\nskills = false\n"), 0o600)
+				requireLayout(true, "")
+				writeFixture(t, config, []byte("[compat.claude]\nskills = true\n"), 0o600)
+				requireLayout(false, "")
+				writeFixture(t, config, []byte("[compat.claude]\nskills = 'true'\n"), 0o600)
+				requireLayout(true, "compat.claude.skills")
+				writeFixture(t, config, []byte("["), 0o600)
+				requireLayout(true, "invalid TOML")
+				if err := os.Remove(config); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(config, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				requireLayout(true, "config.toml")
+			}
+		})
+	}
+}

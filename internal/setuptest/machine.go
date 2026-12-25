@@ -92,6 +92,11 @@ func isolate(root string) error {
 			return err
 		}
 	}
+	for _, name := range []string{"XDG_CONFIG_HOME", "CURSOR_USER_DATA_DIR", "GROK_HOME", "GROK_CURSOR_SKILLS_ENABLED", "GROK_CLAUDE_SKILLS_ENABLED"} {
+		if err := os.Unsetenv(name); err != nil {
+			return err
+		}
+	}
 	if leaked := setup.Installed(setup.LocalHost()); len(leaked) != 0 {
 		return diagnostic.WithAdvice(fmt.Errorf("isolated machine still shows installed agents %v", leaked), "add their commands to setuptest.agentCommands")
 	}

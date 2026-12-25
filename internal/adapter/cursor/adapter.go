@@ -19,7 +19,7 @@ const SkillsRoot = ".cursor/skills"
 
 const (
 	adapterID      = "cursor"
-	adapterVersion = "1.1.2"
+	adapterVersion = "1.2.0"
 	hooksPath      = ".cursor/hooks.json"
 )
 
@@ -35,6 +35,28 @@ type Adapter struct {
 	// StandDown names the other selected hosts that also run
 	// .cursor/hooks.json hooks and dispatch their own native copy.
 	StandDown []string
+	// Skills names another realized tree Cursor loads package skills from,
+	// so it writes no .cursor/skills copy. Empty writes .cursor/skills.
+	Skills string
+	// RootRules reports that root AGENTS.md, which Cursor loads, carries the
+	// package rules, so it writes no .cursor/rules copy.
+	// https://docs.grok.com/build/agents-window/rules
+	RootRules bool
+}
+
+// SkillsRoot is the tree Cursor loads package skills from.
+func (candidate Adapter) SkillsRoot() string {
+	if candidate.Skills == "" {
+		return SkillsRoot
+	}
+	return candidate.Skills
+}
+
+// WithRootRules returns the adapter for a realization whose package rules
+// land in root AGENTS.md.
+func (candidate Adapter) WithRootRules() adapter.Adapter {
+	candidate.RootRules = true
+	return candidate
 }
 
 // New returns the Cursor adapter.
@@ -73,7 +95,7 @@ func (Adapter) SupportedArtifacts() []adapter.ArtifactKind {
 func (Adapter) SupportedEvents() []manifest.HookEvent { return adapter.SortedEvents() }
 
 func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (adapter.NativePlan, error) {
-	items, hookCount, err := planGeneratedFiles(request.Packages)
+	items, hookCount, err := candidate.planGeneratedFiles(request.Packages)
 	if err != nil {
 		return adapter.NativePlan{}, err
 	}
@@ -93,11 +115,12 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 	return adapter.NativePlan{Adapter: candidate.Descriptor(), Items: items}, nil
 }
 
-func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, error) {
+func (candidate Adapter) planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, error) {
 	var items []adapter.PlanItem
 	hookCount := 0
 	for _, pkg := range adapter.SortedPackages(packages) {
-		for _, rule := range sortedRules(pkg.Manifest.Artifacts.Rules) {
+		rules, skills := candidate.artifacts(pkg)
+		for _, rule := range rules {
 			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
 			if err != nil {
 				return nil, 0, err
@@ -107,8 +130,6 @@ func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, er
 				Target: path.Join(".cursor/rules", name), Kind: adapter.OutputGeneratedFile, Mode: 0o644,
 			})
 		}
-		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
-		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
 		for _, skill := range skills {
 			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
 			if err != nil {

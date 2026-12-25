@@ -61,7 +61,7 @@ func TestCleanProducerPythonCommentDirectory(t *testing.T) {
 
 			cli.run(0, "install", "file:"+root, "--agent", "codex", "--agent", "claude-code", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 			cli.run(0, "realize")
-			for _, agent := range []string{".codex", ".claude", ".cursor"} {
+			for _, agent := range []string{".codex", ".claude"} { // Cursor loads these copies.
 				mount := nativeSkillDirectory(agent, target, "alpha")
 				assertProjectFile(t, cli, mount+"/state-schema.md", schema, 0o644)
 				assertProjectFile(t, cli, nativeSkillDirectory(agent, target, "alphabet")+"/scripts/sample.py", image(mount+"/"), 0o755)
@@ -144,7 +144,7 @@ func TestCleanProducerPythonCommentPreservesBareCREncodingCookie(t *testing.T) {
 			if test.realize {
 				cli.run(0, "install", "file:"+root, "--agent", "codex", "--agent", "claude-code", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 				cli.run(0, "realize")
-				for _, agent := range []string{".codex", ".claude", ".cursor"} {
+				for _, agent := range []string{".codex", ".claude"} { // Cursor loads these copies.
 					assertProjectFile(t, cli, nativeSkillDirectory(agent, "example/renamed", "alphabet")+"/scripts/sample.py", test.want, 0o644)
 				}
 			}

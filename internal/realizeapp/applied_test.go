@@ -107,7 +107,7 @@ func TestAppliedReceiptRefusesEditsAndUnusableEvidenceAfterPull(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a, _, _, serviceB, pull := appliedPullFixture(t, true)
 			receipt := filepath.Join(a, appliedPath)
-			target := filepath.Join(a, ".codex/skills/acr__example__first__skill0/references/notes.md")
+			target := filepath.Join(a, ".claude/skills/acr__example__first__skill0/references/notes.md")
 			switch name {
 			case "edited":
 				writeFixture(t, target, []byte("user edit\n"), 0o644)
@@ -140,7 +140,7 @@ func TestAppliedReceiptRefusesEditsAndUnusableEvidenceAfterPull(t *testing.T) {
 			if exit != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, `"code":"realization_conflict"`) {
 				t.Fatalf("refusal exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
 			}
-			if !strings.Contains(stderr, ".codex/skills/acr__example__first__skill0/references/notes.md") {
+			if !strings.Contains(stderr, ".claude/skills/acr__example__first__skill0/references/notes.md") {
 				t.Fatalf("refusal omitted edited path: %s", stderr)
 			}
 			if name != "edited" && name != "mode-only" && (!strings.Contains(stderr, "last-applied evidence") || !strings.Contains(stderr, "delete only")) {
@@ -166,6 +166,17 @@ func TestAppliedReceiptRetainsUnselectedEvidenceAfterPull(t *testing.T) {
 		_, committedCarried, err := splitLedger(committedBefore, []string{agent}, false)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Codex and Cursor read the shared skills only a full run refreshes,
+		// so their subsets are refused and leave every record as it was.
+		if agent != "claude-code" {
+			if _, err := serviceB.Run(context.Background(), a, []string{agent}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "loads package skills from .agents/skills") {
+				t.Fatalf("--agent %s after a pull: %v", agent, err)
+			}
+			if !reflect.DeepEqual(readApplied(t, a), prior) || !reflect.DeepEqual(loadLedger(t, a), committedBefore) {
+				t.Fatalf("refused --agent %s changed the receipt or ledger", agent)
+			}
+			continue
 		}
 		if _, err := serviceB.Run(context.Background(), a, []string{agent}, realize.ModeApply); err != nil {
 			t.Fatalf("sequential --agent %s: %v", agent, err)

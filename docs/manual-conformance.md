@@ -157,14 +157,15 @@ this ordering exists to prevent.
    not fully realized turns every later observation into a setup question.
 5. **Confirm what the agent will be asked about exists.** Per adapter directory
    `.claude`, `.codex`, `.cursor`:
-   - `<agent>/skills/acr__acr__canary__acr-canary/SKILL.md` is nonempty.
+   - `<agent>/skills/acr__acr__canary__acr-canary/SKILL.md` is nonempty for
+     `.claude` and `.codex`. Cursor loads those copies, so `.cursor/skills` has none.
    - `<agent>/hooks/acr__acr__canary__session-start/session-start.sh` is `0755`.
    - the hook is registered in `.claude/settings.json`, `.codex/config.toml` and
      `.cursor/hooks.json`.
    - `AGENTS.md` and `CLAUDE.md` carry the always-on sentinel, and the operator's
      own bytes from step 2 are still there.
-   - `.cursor/rules/acr__acr__canary__scoped.mdc` carries `alwaysApply: false`
-     and the `docs/**` glob.
+   - `AGENTS.md` carries the scoped rule with `Apply only when a working path
+     matches: docs/**`, and `.cursor/rules/` has no canary `.mdc`.
 6. **Observe, per agent.** Only now start each agent in the scratch consumer,
    one agent at a time, following **Session hygiene** and **Observations** below.
 7. **Tear down.** Copy every log and transcript into the evidence directory
@@ -314,14 +315,11 @@ such; it is not a native-loading pass and not a failure of the product either.
 | Skill is discoverable | all three | Clean session. First turn, tool-free: ask the agent to list the skills available to it in this project by name. Save the listing. **Discovery is established here, before anything is invoked** | The canary skill's name is absent from the listing, or the listing was produced by searching files |
 | Skill executes | all three | Same session, after discovery: invoke the skill by the name the listing gave. Save the reply. A native skill invocation legitimately reads its own `SKILL.md` — that is activation, not a file search, and it does not invalidate this row | The invocation does not produce the skill's sentinel |
 | Session-start hook dispatched | all three | The per-agent log procedure under **Session hygiene** — empty log proven before, at least one new marker line after. Save the before line, the after count and the log file | The log is absent or unchanged. A registration, a pre-existing marker, another agent's line, or a hook you ran yourself never counts |
-| Scoped rule attaches only in its glob | **Cursor only** | Two separate clean sessions. In the first, deliberately attach only `docs/canary-in-scope.md`; in the second, only `canary-out-of-scope.md`. Same tool-free prompt in each: list the rules attached to this conversation and quote their sentinel identifier lines. Save both replies and both attachment traces | The scoped sentinel is missing in the in-glob session, or present in the out-of-glob one. If the runtime will not show what was attached, the row is **blocked** |
 
-The last row is Cursor's alone because ACR's Cursor adapter is the only one that
-realizes path scoping: it writes `.cursor/rules/acr__acr__canary__scoped.mdc`
-with `globs: ["docs/**"]` and `alwaysApply: false` in its own file. ACR's Claude
-Code and Codex adapters realize both canary rules into the shared always-on host
-instead, so `AGENTS.md` and `CLAUDE.md` carry the scoped sentinel too and it is
-expected in every session. Migration reports the dropped clause.
+No row checks path scoping. Cursor loads package rules from root `AGENTS.md`
+beside Claude Code and Codex, so ACR writes no `.cursor/rules` copy, and all
+three adapters get the scoped rule as always-on text naming its glob. The scoped
+sentinel is therefore expected in every session. Migration reports the dropped clause.
 
 ```text
 NOTE lossy: "acr/canary/rule/scoped"

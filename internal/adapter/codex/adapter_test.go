@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
@@ -134,4 +135,22 @@ func intentMap(intents []realize.Intent) map[string]realize.Intent {
 		result[intent.Path] = intent
 	}
 	return result
+}
+
+func TestCodexReusesAnotherSkillTree(t *testing.T) {
+	pkg := adapter.Package{Source: "github:sample/native", Root: fstest.MapFS{"skills/review/SKILL.md": &fstest.MapFile{Data: []byte("# Review\n")}}}
+	pkg.Manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "review", Path: "skills/review"}}
+	for _, native := range []codex.Adapter{codex.New(), {Skills: ".agents/skills"}} {
+		coord, err := adapter.NewCoordinator(preserve.NewCompiler(), native)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intents, err := coord.Realize(context.Background(), adapter.NewFSSnapshot(fstest.MapFS{}), []adapter.Package{pkg}, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if writes := len(intents) == 1 && intents[0].Path == ".codex/skills/acr__sample__native__review/SKILL.md"; writes != (native.SkillsRoot() == codex.SkillsRoot) {
+			t.Fatalf("%q: intents %+v", native.SkillsRoot(), intents)
+		}
+	}
 }

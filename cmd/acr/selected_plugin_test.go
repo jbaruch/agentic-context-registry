@@ -81,9 +81,9 @@ func TestLongSelectedPluginInstallRealizeRetry(t *testing.T) {
 			t.Fatalf("missing hook registration for %s", hook)
 		}
 		skill := name(source, "advocate") + "/SKILL.md"
-		rule := ".cursor/rules/" + name(source, "boundaries") + ".mdc"
+		// Cursor loads the AGENTS.md rules and the shared skills.
 		for file, reference := range map[string]string{
-			rule:                      ".cursor/skills/" + skill,
+			"AGENTS.md":               ".agents/skills/" + skill,
 			".agents/skills/" + skill: ".agents/skills/" + skill,
 		} {
 			if !strings.Contains(readProjectFile(t, project, file), "`"+reference+"`") {
@@ -354,17 +354,27 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 		}
 	}
 
-	// Model a dependency edit awaiting cleanup. The Cursor-only run must carry
-	// the omitted Codex and coordinator ownership for the removed plugin.
+	// Model a dependency edit awaiting cleanup. Codex and Cursor read the
+	// shared skills only a full run refreshes, so their subsets are refused.
+	// Claude Code writes its own tree, so a Claude Code-only run must carry
+	// the omitted Codex, Cursor and coordinator ownership for the removed
+	// plugin.
 	pruned, _, err := dependency.PruneDependency(tracked, beta)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pruned.Project.Agents = []string{"codex", "cursor"}
+	pruned.Project.Agents = []string{"claude-code", "codex", "cursor"}
 	if err := dependency.WriteState(project.root, pruned); err != nil {
 		t.Fatal(err)
 	}
-	project.run(0, "realize", "--agent", "cursor")
+	before := project.snapshot()
+	for _, agent := range []string{"codex", "cursor"} {
+		if refused := project.run(cli.ExitUsage, "realize", "--agent", agent); !strings.Contains(refused.stderr, "--agent "+agent+" also needs") {
+			t.Fatalf("%s subset refusal = %q", agent, refused.stderr)
+		}
+		project.assertUnchanged(before, "refused "+agent+" subset")
+	}
+	project.run(0, "realize", "--agent", "claude-code")
 	carried := loadJourneyState(t, project)
 	if carried.Project.SchemaVersion != 8 || carried.Lock.SchemaVersion != 7 || carried.Lock.Realization["schemaVersion"] != 3 ||
 		!reflect.DeepEqual(owners()[beta], remaining[beta]) {
