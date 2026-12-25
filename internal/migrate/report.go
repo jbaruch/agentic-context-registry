@@ -303,6 +303,15 @@ func FormatCoexistenceText(report MigrationReport) string {
 	default:
 		fmt.Fprintf(&builder, "Coexistence %s. Finalization: %s\n", state, finalization)
 	}
+	for _, mapping := range report.Mappings {
+		if mapping.Origin == MappingOriginDeclared {
+			origin := "declared in agents.yaml"
+			if mapping.LocalPath != "" {
+				origin += ", path " + DiagnosticToken(mapping.LocalPath)
+			}
+			fmt.Fprintf(&builder, "Mapped %s → %s (%s)\n", DiagnosticToken(mapping.From), DiagnosticToken(mapping.Source), origin)
+		}
+	}
 	if report.DryRun && len(report.Project.Agents) != 0 {
 		builder.WriteString("\nSelected agents\n")
 		for _, agent := range report.Project.Agents {
