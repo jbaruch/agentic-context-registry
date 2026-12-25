@@ -97,6 +97,17 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
       <p>Put <code>acr install owner/repo</code> in the README or your company handbook. The planned <a href="https://github.com/jbaruch/agentic-context-registry/issues/430">searchable catalog</a> will index public GitHub repositories only.</p>
     </details>
   </section>
+  <!-- Staged: unhide and link from the nav when catalog.json is published. -->
+  <section class="wrap" id="catalog" hidden>
+    <div class="eyebrow">Plugin catalog</div>
+    <h2>Find a plugin</h2>
+    <p class="lead">Search public GitHub plugins by owner, repository, selector, description or artifact ID. The catalog lists each plugin's latest stable release as it was last checked, and nothing else installs from it. GitHub still distributes every plugin.</p>
+    <p class="hook-note"><b>Discovery only. No security review. Inspect the source first. Hooks and scripts can run code.</b></p>
+    <div id="catalog-app">
+      <p class="state">Search needs scripts. Without them, install by reference with <code>acr install owner/repo</code> from the plugin's README, pin it with <code>acr install 'github:owner/repo@COMMIT'</code> after reading the source, or <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md#selecting-a-github-plugin">select a plugin in a repository</a>.</p>
+    </div>
+    <p class="note">The catalog is a daily snapshot of releases only. Commit-only projects, tag-only repos, prereleases and older versions are not listed. Authors can <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md#the-plugin-catalog">read about the catalog</a>. Check <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md">adapter limits</a> before you install.</p>
+  </section>
   <section class="wrap" id="trust">
     <div class="eyebrow">Trust and updates</div>
     <h2>Automatic updates include hooks</h2>
