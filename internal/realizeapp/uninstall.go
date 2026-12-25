@@ -149,9 +149,7 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 		result, err = service.uninstallState(ctx, root, project, before, dryRun, lockOnly, scheme, state, pruned, removed, &removal)
 	}
 	if err == nil && !dryRun {
-		for _, note := range removal.cleanup.Prune(project) {
-			result.Notices = append(result.Notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
-		}
+		result.Notices = append(result.Notices, directoryNotices(removal.cleanup.Prune(project))...)
 	}
 	return result, err
 }

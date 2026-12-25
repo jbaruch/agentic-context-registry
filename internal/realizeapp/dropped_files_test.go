@@ -157,7 +157,8 @@ func TestRealizeRemovesManagedFilesAnUpgradeDropped(t *testing.T) {
 	}
 	for _, agent := range []string{".claude", ".codex"} {
 		skill := agent + "/skills/" + droppedSkillRoot
-		requireExists(t, project, true, skill+"/references", skill+"/SKILL.md")
+		requireExists(t, project, true, skill+"/SKILL.md")
+		requireExists(t, project, false, skill+"/references")
 		if !owned[skill+"/SKILL.md"] {
 			t.Errorf("ledger lost %s/SKILL.md", skill)
 		}

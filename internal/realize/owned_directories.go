@@ -128,9 +128,9 @@ type DirectoryCleanup struct {
 	lock     []byte
 }
 
-// UninstallDirectories selects proven parents of the departing package's
-// physically removed or already absent generated outputs.
-func UninstallDirectories(root *os.Root, receipt, lock []byte, before, after Ledger, plan Plan, removedSource string) DirectoryCleanup {
+// UnneededDirectories selects proven parents of the plan's physically removed
+// or already absent generated outputs that no remaining output needs.
+func UnneededDirectories(root *os.Root, receipt, lock []byte, before, after Ledger, plan Plan) DirectoryCleanup {
 	bindings := boundDirectories(root, receipt)
 	if len(bindings) == 0 {
 		return DirectoryCleanup{}
@@ -149,14 +149,14 @@ func UninstallDirectories(root *os.Root, receipt, lock []byte, before, after Led
 	for _, target := range before.Targets {
 		if !removed[target.Path] {
 			walkDirectoryParents(target.Path, protect)
-		} else if slices.ContainsFunc(target.Entries, func(entry Entry) bool { return entry.Source == removedSource }) {
-			walkDirectoryParents(target.Path, func(dir string) {
-				key := directoryKey(dir)
-				if !slices.Contains(candidates[key], dir) {
-					candidates[key] = append(candidates[key], dir)
-				}
-			})
+			continue
 		}
+		walkDirectoryParents(target.Path, func(dir string) {
+			key := directoryKey(dir)
+			if !slices.Contains(candidates[key], dir) {
+				candidates[key] = append(candidates[key], dir)
+			}
+		})
 	}
 	for _, target := range after.Targets {
 		// A future file at the same path also makes removal ambiguous.
@@ -183,7 +183,7 @@ func UninstallDirectories(root *os.Root, receipt, lock []byte, before, after Led
 	return cleanup
 }
 
-// Prune runs while uninstall still holds its project claim, after product
+// Prune runs while the command still holds its project claim, after product
 // state and any vendor cleanup or local grant update have succeeded.
 func (cleanup DirectoryCleanup) Prune(project *ProjectClaim) []TransactionNote {
 	if len(cleanup.bindings) == 0 {
