@@ -145,7 +145,7 @@ func TestRunReportsOutputFailures(t *testing.T) {
 
 func TestRunHelp(t *testing.T) {
 	var out, diag bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, fixedClock{}, nil, &out, &diag); code != 0 || !strings.Contains(diag.String(), "-prior") {
+	if code := run(context.Background(), []string{"--help"}, fixedClock{}, nil, &out, &diag); code != 0 || !strings.Contains(diag.String(), "-prior") || !strings.Contains(diag.String(), "dedicated") {
 		t.Fatalf("help returned %d, %q", code, &diag)
 	}
 }

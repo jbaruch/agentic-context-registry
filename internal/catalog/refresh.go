@@ -219,6 +219,8 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 		}
 		return
 	}
+	var eligible []string
+	recursive := false
 	for i, source := range sources {
 		if c.prior[source].RepositoryID != repositoryID(id) {
 			// The name now belongs to another repository.
@@ -230,10 +232,23 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 			c.count("skipped")
 			continue
 		}
-		exists, err := c.api.regularFile(ctx, repository, manifestPath(source))
+		eligible = append(eligible, source)
+		recursive = recursive || strings.Contains(source, "#")
+	}
+	if len(eligible) == 0 {
+		return
+	}
+	tree, err := c.api.repositoryTree(ctx, repository, recursive)
+	if c.rejected(err) {
+		return
+	}
+	for _, source := range eligible {
+		if err != nil {
+			c.deferOne()
+			continue
+		}
+		exists, err := tree.regularFile(manifestPath(source))
 		switch {
-		case c.rejected(err):
-			return
 		case exists:
 			c.count("confirmed")
 		case err != nil:

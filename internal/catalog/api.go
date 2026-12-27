@@ -80,27 +80,29 @@ type treeEntry struct {
 	Type string `json:"type"`
 }
 
-// regularFile verifies a regular blob and each of its directory ancestors
-// in one default-branch tree. Resolving HEAD:<directory> directly can
-// traverse a gitlink to another commit in the same repository.
-func (a *api) regularFile(ctx context.Context, repository dependency.Repository, filePath string) (bool, error) {
+type repositoryTree struct {
+	Truncated bool        `json:"truncated"`
+	Tree      []treeEntry `json:"tree"`
+}
+
+func (a *api) repositoryTree(ctx context.Context, repository dependency.Repository, recursive bool) (repositoryTree, error) {
 	endpoint := "/repos/" + url.PathEscape(repository.Owner) + "/" + url.PathEscape(repository.Name) + "/git/trees/HEAD"
-	if strings.Contains(filePath, "/") {
+	if recursive {
 		endpoint += "?recursive=1"
 	}
-	var tree struct {
-		Truncated bool        `json:"truncated"`
-		Tree      []treeEntry `json:"tree"`
+	var tree repositoryTree
+	err := a.get(ctx, endpoint, 4<<20, &tree)
+	if status(err) == http.StatusNotFound {
+		return repositoryTree{}, nil
 	}
-	if err := a.get(ctx, endpoint, 4<<20, &tree); err != nil {
-		if status(err) == http.StatusNotFound {
-			return false, nil
-		}
-		return false, err
+	if err == nil && tree.Tree == nil {
+		err = errors.New("GitHub omitted the tree listing")
 	}
-	if tree.Tree == nil {
-		return false, errors.New("GitHub omitted the tree listing")
-	}
+	return tree, err
+}
+
+// regularFile checks the blob and its ancestors so a selector cannot traverse a gitlink.
+func (tree repositoryTree) regularFile(filePath string) (bool, error) {
 	prefix := ""
 	for component := range strings.SplitSeq(filePath, "/") {
 		prefix += component

@@ -45,6 +45,11 @@ func main() {
 func run(ctx context.Context, args []string, clock catalog.Clock, network http.RoundTripper, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("acr-catalog", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: acr-catalog -prior FILE -out FILE")
+		fmt.Fprintln(stderr, "Set ACR_CATALOG_TOKEN to a dedicated read-only crawler token.")
+		flags.PrintDefaults()
+	}
 	priorPath := flags.String("prior", "", "validated catalog.json from the previous pass")
 	outPath := flags.String("out", "", "where to write the refreshed catalog.json")
 	if err := flags.Parse(args); err != nil {
