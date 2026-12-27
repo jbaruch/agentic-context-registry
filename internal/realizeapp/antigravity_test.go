@@ -654,71 +654,57 @@ func TestAntigravitySkippedHookRecovery(t *testing.T) {
 func TestAntigravityMultipleCompanionRecovery(t *testing.T) {
 	ctx := context.Background()
 	for _, carried := range []string{"", "claude-code", "cursor"} {
-		for _, remove := range []string{"claude-code", "cursor"} {
-			t.Run("carried="+carried+"/remove="+remove, func(t *testing.T) {
-				root, loader, app := uninstallFixtureWithHooks(t, []string{"antigravity", "claude-code", "cursor"}, firstSource)
-				pkg := loader.packages[firstSource]
-				pkg.manifest.Artifacts.Rules = nil
-				hookPath := pkg.manifest.Artifacts.Hooks[0].Path
-				pkg.manifest.Artifacts.Hooks = append(pkg.manifest.Artifacts.Hooks,
-					manifest.HookArtifact{ID: "end", Path: hookPath, Event: manifest.HookSessionEnd},
-					manifest.HookArtifact{ID: "prompt", Path: hookPath, Event: manifest.HookUserPromptSubmit})
-				loader.packages[firstSource] = pkg
-				initRepository(t, root)
-				if carried != "" {
-					if _, err := app.service.Run(ctx, root, []string{carried}, realize.ModeApply); err != nil {
-						t.Fatal(err)
-					}
+		t.Run("carried="+carried, func(t *testing.T) {
+			root, loader, app := uninstallFixtureWithHooks(t, []string{"antigravity", "claude-code", "cursor"}, firstSource)
+			pkg := loader.packages[firstSource]
+			pkg.manifest.Artifacts.Rules = nil
+			hookPath := pkg.manifest.Artifacts.Hooks[0].Path
+			pkg.manifest.Artifacts.Hooks = append(pkg.manifest.Artifacts.Hooks,
+				manifest.HookArtifact{ID: "end", Path: hookPath, Event: manifest.HookSessionEnd},
+				manifest.HookArtifact{ID: "prompt", Path: hookPath, Event: manifest.HookUserPromptSubmit})
+			loader.packages[firstSource] = pkg
+			initRepository(t, root)
+			if carried != "" {
+				if _, err := app.service.Run(ctx, root, []string{carried}, realize.ModeApply); err != nil {
+					t.Fatal(err)
 				}
-				for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
-					result, err := app.service.Run(ctx, root, []string{"antigravity"}, mode)
-					if err != nil {
-						t.Fatal(err)
-					}
-					var skipped int
-					for _, notice := range result.Notices {
-						if notice.Code != adapter.CodeHookSkipped {
-							continue
-						}
-						skipped++
-						if !strings.Contains(notice.Message, "remove claude-code or cursor from agents.yaml and run acr realize without --agent") {
-							t.Fatalf("unusable recovery in %s: %s", mode, notice.Message)
-						}
-					}
-					if skipped != 2 {
-						t.Fatalf("%d skip notices in %s", skipped, mode)
-					}
-				}
-				state, err := dependency.LoadState(root)
+			}
+			for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
+				result, err := app.service.Run(ctx, root, []string{"antigravity"}, mode)
 				if err != nil {
 					t.Fatal(err)
 				}
-				state.Project.Agents = slices.DeleteFunc(state.Project.Agents, func(id string) bool { return id == remove })
-				if err := dependency.WriteState(root, state); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := app.service.Run(ctx, root, nil, realize.ModeApply); err != nil {
-					t.Fatalf("advertised recovery failed: %v", err)
-				}
-				if result, err := app.service.Run(ctx, root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
-					t.Fatalf("recovered project is not current: %v", err)
-				}
-				kept, removed, events := ".cursor/hooks.json", ".claude/settings.json", []string{"sessionEnd", "beforeSubmitPrompt"}
-				if remove == "cursor" {
-					kept, removed, events = removed, kept, []string{"SessionEnd", "UserPromptSubmit"}
-				}
-				config := string(readProjectFile(t, root, kept))
-				for _, event := range events {
-					if !strings.Contains(config, event) {
-						t.Fatalf("%s did not register %s", kept, event)
+				var skipped int
+				for _, notice := range result.Notices {
+					if notice.Code != adapter.CodeHookSkipped {
+						continue
+					}
+					skipped++
+					if !strings.Contains(notice.Message, "Run acr realize without --agent") {
+						t.Fatalf("unusable recovery in %s: %s", mode, notice.Message)
 					}
 				}
-				if data, err := os.ReadFile(filepath.Join(root, removed)); err == nil && strings.Contains(string(data), "acr__") {
-					t.Fatalf("%s kept duplicate hooks", removed)
-				} else if err != nil && !os.IsNotExist(err) {
-					t.Fatal(err)
+				if skipped != 2 {
+					t.Fatalf("%d skip notices in %s", skipped, mode)
 				}
-			})
-		}
+			}
+			if _, err := app.service.Run(ctx, root, nil, realize.ModeApply); err != nil {
+				t.Fatalf("advertised recovery failed: %v", err)
+			}
+			if result, err := app.service.Run(ctx, root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
+				t.Fatalf("recovered project is not current: %v", err)
+			}
+			for file, events := range map[string][]string{
+				".claude/settings.json": {"SessionEnd", "UserPromptSubmit", "CURSOR_VERSION"},
+				".cursor/hooks.json":    {"sessionEnd", "beforeSubmitPrompt"},
+			} {
+				config := string(readProjectFile(t, root, file))
+				for _, event := range events {
+					if !strings.Contains(config, event) {
+						t.Fatalf("%s missing %s", file, event)
+					}
+				}
+			}
+		})
 	}
 }

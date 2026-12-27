@@ -59,7 +59,7 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 			return Result{}, fmt.Errorf("realize reconciled dependencies: %w", err)
 		}
 	}
-	result := Result{Agents: append([]string(nil), realized.Agents...), Outdated: []dependency.OutdatedDependency{}}
+	result := Result{contents: realized.PackageContents, Agents: append([]string(nil), realized.Agents...), Outdated: []dependency.OutdatedDependency{}}
 	for i, notice := range reconciled.Notices {
 		result.Notices = append(result.Notices, Notice{Code: cli.CodeDependencyHoldResumable, Message: notice, TextMessage: reconciled.NoticeText(i)})
 	}

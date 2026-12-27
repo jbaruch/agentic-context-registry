@@ -81,10 +81,10 @@ func TestPublicSkillCapturedCommitAndReplay(t *testing.T) {
 		t.Fatalf("latest = %q, %v, requests %v", tip, err, transport.requests)
 	}
 	branchCommit = strings.Repeat("b", 40)
-	locked, err := resolver.resolveAt(ctx, declaration, candidate)
+	locked, contents, err := resolver.resolveAt(ctx, declaration, candidate)
 	want := LockedDependency{Source: skillSource, Requested: "latest", Kind: ResolutionCommit, Commit: skillCommit, ContentHash: skillHash}
-	if err != nil || !reflect.DeepEqual(locked, want) {
-		t.Fatalf("resolveAt = %+v, %v", locked, err)
+	if err != nil || !contents.Skills || !reflect.DeepEqual(locked, want) {
+		t.Fatalf("resolveAt = %+v, contents=%+v, %v", locked, contents, err)
 	}
 
 	// A different wrapper, unrelated content and equivalent file modes replay identically.

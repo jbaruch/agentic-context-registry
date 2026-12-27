@@ -380,6 +380,65 @@ func canonicalJSON(format adapter.ConfigFormat, raw []byte) ([]byte, bool) {
 	return escaped.Bytes(), !bytes.Equal(escaped.Bytes(), raw)
 }
 
+// ManagedSessionStartCommand checks a retained Claude or Cursor handler in
+// isolation. Hash the decoded value in its native writer's field order so
+// reformatting an operator's shared JSON file cannot change dispatch.
+func ManagedSessionStartCommand(path string, content []byte, managedHash string) (string, error) {
+	document, err := parseJSONDocument(path, content, false)
+	if err != nil {
+		return "", err
+	}
+	var matched string
+	var hasEntries bool
+	for _, location := range document.locations() {
+		if location.kind != adapter.ConfigElement || len(location.container) != 2 || location.container[0] != "hooks" {
+			continue
+		}
+		if location.container[1] != "SessionStart" && location.container[1] != "sessionStart" {
+			continue
+		}
+		hasEntries = true
+		var value map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(location.raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&value); err != nil {
+			continue
+		}
+		var command string
+		switch location.container[1] {
+		case "SessionStart":
+			hooks, _ := value["hooks"].([]any)
+			if len(hooks) != 1 {
+				continue
+			}
+			handler, _ := hooks[0].(map[string]any)
+			command, _ = handler["command"].(string)
+			if len(handler) != 2 || handler["type"] != "command" {
+				continue
+			}
+			// Claude's writer emits type before command. Keep every other
+			// member in the digest, including any operator additions.
+			hooks[0] = struct {
+				Type    string `json:"type"`
+				Command string `json:"command"`
+			}{"command", command}
+		case "sessionStart":
+			command, _ = value["command"].(string)
+		}
+		raw, err := json.Marshal(value)
+		if command != "" && err == nil && structuredEntryHash(adapter.ConfigJSON, location.container, location.kind, location.key, raw) == managedHash {
+			if matched != "" {
+				return "", conflict(CodeDuplicateConfigEntry, path, "multiple retained SessionStart entries match the freshness hook")
+			}
+			matched = command
+		}
+	}
+	if hasEntries && matched == "" {
+		return "", conflict(CodeOwnershipConflict, path, "cannot identify the retained freshness hook among the SessionStart entries")
+	}
+	return matched, nil
+}
+
 func ownedEntryMatches(format adapter.ConfigFormat, location *configLocation, managedHash string) bool {
 	return slices.Contains(entryHashes(format, location), managedHash)
 }

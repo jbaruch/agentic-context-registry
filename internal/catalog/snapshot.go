@@ -22,14 +22,16 @@ import (
 )
 
 const (
-	// schemaVersion is the only catalog.json document and row version.
-	schemaVersion = 1
+	// SchemaVersion is the only catalog.json document and row version.
+	SchemaVersion = 1
 	// maxBytes bounds the complete serialized document, newline included.
 	maxBytes = 500_000
 	// maxDescriptionRunes bounds one displayed description.
 	maxDescriptionRunes = 512
 	// maxRepositoryName is GitHub's repository name limit.
 	maxRepositoryName = 100
+	// The website reads stars as a JavaScript number.
+	maxStars = 1<<53 - 1
 )
 
 // Catalog is the catalog.json document. See catalog-json.md.
@@ -45,6 +47,7 @@ type Plugin struct {
 	SchemaVersion int         `json:"schema_version"`
 	Source        string      `json:"source"`
 	RepositoryID  string      `json:"repository_id"`
+	Stars         int64       `json:"stars"`
 	Version       string      `json:"version"`
 	Tag           string      `json:"tag"`
 	Commit        string      `json:"commit"`
@@ -113,7 +116,7 @@ func Encode(value Catalog) ([]byte, error) {
 // validate checks the version, types, bounds, dates, ordering and grammar of
 // the document and every row.
 func (value Catalog) validate() error {
-	if value.SchemaVersion != schemaVersion {
+	if value.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("unsupported catalog schema_version %d", value.SchemaVersion)
 	}
 	generated, err := parseUTC(value.GeneratedAt)
@@ -135,7 +138,7 @@ func (value Catalog) validate() error {
 }
 
 func (plugin Plugin) validate(generated time.Time) error {
-	if plugin.SchemaVersion != schemaVersion {
+	if plugin.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("unsupported row schema_version %d", plugin.SchemaVersion)
 	}
 	if scheme, err := dependency.SourceScheme(plugin.Source); err != nil || scheme != dependency.SchemeGitHub {
@@ -146,6 +149,9 @@ func (plugin Plugin) validate(generated time.Time) error {
 	}
 	if !repositoryIDPattern.MatchString(plugin.RepositoryID) {
 		return errors.New("repository_id must be a positive decimal string")
+	}
+	if plugin.Stars < 0 || plugin.Stars > maxStars {
+		return errors.New("stars must be a non-negative safe integer")
 	}
 	if !packageref.TesslVersion.MatchString(plugin.Version) || semver.Prerelease("v"+plugin.Version) != "" {
 		return errors.New("version must be stable SemVer")
@@ -244,35 +250,40 @@ func compareHooks(left, right [2]string) int {
 	return strings.Compare(left[1], right[1])
 }
 
-// pack fits rows into maxBytes in source order. A row that does not fit is
-// skipped whole and later smaller rows still try. It reports whether any row
-// was omitted.
-func pack(generatedAt string, rows []Plugin) ([]Plugin, bool, error) {
-	// A snapshot-only pass always publishes a partial result.
-	envelope, err := marshal(Catalog{SchemaVersion: schemaVersion, GeneratedAt: generatedAt, Partial: true, Plugins: []Plugin{}})
+// pack fits rows into maxBytes: carried rows first, then new rows, each group
+// in source order. A row that does not fit is skipped whole and later smaller
+// rows still try. It reports whether any row was omitted.
+func pack(generatedAt string, partial bool, carried, added []Plugin) ([]Plugin, bool, error) {
+	envelope, err := marshal(Catalog{SchemaVersion: SchemaVersion, GeneratedAt: generatedAt, Partial: partial, Plugins: []Plugin{}})
 	if err != nil {
 		return nil, false, err
 	}
 	used := len(envelope) // the brackets and trailing newline stay in the document
 	kept := []Plugin{}
 	omitted := false
-	rows = slices.Clone(rows)
-	slices.SortFunc(rows, func(left, right Plugin) int { return strings.Compare(left.Source, right.Source) })
-	for _, plugin := range rows {
-		row, err := marshal(plugin)
-		if err != nil {
-			return nil, false, err
+	for _, group := range [][]Plugin{carried, added} {
+		group = slices.Clone(group)
+		slices.SortFunc(group, func(left, right Plugin) int { return strings.Compare(left.Source, right.Source) })
+		for _, plugin := range group {
+			row, err := marshal(plugin)
+			if err != nil {
+				return nil, false, err
+			}
+			size := len(row) - 1 // without the newline
+			if len(kept) > 0 {
+				size++ // separator
+			}
+			if used+size > maxBytes {
+				if !partial && !omitted {
+					used-- // The first omission changes false to true in the published envelope.
+				}
+				omitted = true
+				continue
+			}
+			used += size
+			kept = append(kept, plugin)
 		}
-		size := len(row) - 1 // without the newline
-		if len(kept) > 0 {
-			size++ // separator
-		}
-		if used+size > maxBytes {
-			omitted = true
-			continue
-		}
-		used += size
-		kept = append(kept, plugin)
 	}
+	slices.SortFunc(kept, func(left, right Plugin) int { return strings.Compare(left.Source, right.Source) })
 	return kept, omitted, nil
 }

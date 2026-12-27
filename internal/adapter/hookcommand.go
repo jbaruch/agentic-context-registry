@@ -3,6 +3,7 @@ package adapter
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -97,4 +98,100 @@ func SortedEvents() []manifest.HookEvent {
 		manifest.HookStop,
 		manifest.HookUserPromptSubmit,
 	}
+}
+
+// These clauses also identify entries from before session-aware dispatch.
+const grokMarkerTest = `[ -z "${GROK_HOOK_EVENT-}" ] || [ -n "${CLAUDECODE-}${CURSOR_VERSION-}" ] || `
+const grokMarkerGuard = grokMarkerTest + "exit 0; "
+const cursorMarkerGuard = `[ -z "${CURSOR_VERSION-}" ] || [ -n "${CLAUDECODE-}" ] || exit 0; `
+
+// Grok treats silence from an imported failClosed Cursor hook as a denial.
+const cursorStandDown = `printf '%s\n' '{}'; exit 0`
+
+type hookGuard struct {
+	binding      string
+	hosts        string
+	markers      string
+	sessionField string
+	standDown    string
+}
+
+var hookGuards = []hookGuard{
+	{"claude-code", "grok|cursor", grokMarkerGuard + cursorMarkerGuard, "sessionId", "exit 0"},
+	{"claude-code", "grok", grokMarkerGuard, "sessionId", "exit 0"},
+	{"claude-code", "cursor", cursorMarkerGuard, "sessionId", "exit 0"},
+	{"cursor", "grok", grokMarkerTest + "{ " + cursorStandDown + "; }; ", "session_id", cursorStandDown},
+}
+
+// Only conflicting host markers require inspecting stdin. The sentinel preserves
+// trailing whitespace when replaying the original JSON to the native handler.
+const hookFunction = "acr_dispatch_hook() {\n"
+
+// Claude can reuse Grok's session_id. Grok also sends sessionId on Claude
+// bindings, while imported Cursor hooks receive only the Cursor spelling.
+func (guard hookGuard) suffix() string {
+	return `
+}
+if { [ -n "${GROK_SESSION_ID-}" ] && [ -n "${CLAUDECODE-}${CURSOR_VERSION-}" ]; } ||
+   { [ -n "${CLAUDECODE-}" ] && [ -n "${CURSOR_VERSION-}" ]; }; then
+  acr_input=$(cat && printf .) || exit 1
+  if ! acr_host=$(printf '%s' "${acr_input%.}" | python3 -I -c '
+import json, os, sys
+payload = json.load(sys.stdin.buffer)
+session = os.environ.get("GROK_SESSION_ID")
+cursor = os.environ.get("CURSOR_VERSION")
+if session and session == payload.get("` + guard.sessionField + `"):
+    print("grok")
+elif cursor and (cursor == payload.get("cursor_version") or not os.environ.get("CLAUDECODE")):
+    print("cursor")
+'); then
+    acr_host=
+    printf '%s\n' 'ACR could not identify the hook host. Check Python 3 and the hook JSON. Running the native handler.' >&2
+  fi
+  case "$acr_host" in ` + guard.hosts + `) ` + guard.standDown + `;; esac
+  printf '%s' "${acr_input%.}" | acr_dispatch_hook
+else
+  ` + guard.markers + `acr_dispatch_hook
+fi`
+}
+
+// GuardHookCommand leaves dispatch to the selected importer with its own binding.
+func GuardHookCommand(binding, command string, owner OwnerRef, hosts, freshnessHosts []string) string {
+	if IsBuiltinFreshnessHook(owner.Source, owner.ArtifactID, owner.SourcePath) {
+		hosts = freshnessHosts
+	}
+	for _, guard := range hookGuards {
+		if guard.binding == binding &&
+			slices.Contains(hosts, "grok") == strings.Contains(guard.hosts, "grok") &&
+			slices.Contains(hosts, "cursor") == strings.Contains(guard.hosts, "cursor") {
+			return hookFunction + command + guard.suffix()
+		}
+	}
+	return command
+}
+
+func splitHookGuard(command string) (string, string) {
+	body, wrapped := strings.CutPrefix(command, hookFunction)
+	if !wrapped {
+		return command, ""
+	}
+	for _, guard := range hookGuards {
+		if body, ok := strings.CutSuffix(body, guard.suffix()); ok {
+			return body, guard.hosts
+		}
+	}
+	return command, ""
+}
+
+// HookRunsUnder reports whether a retained ACR command dispatches on host.
+func HookRunsUnder(command, host string) bool {
+	_, hosts := splitHookGuard(command)
+	return command != "" && !slices.Contains(strings.Split(hosts, "|"), host)
+}
+
+// StripHookStandDown removes a current guard. Subset realization must reconcile
+// older guards before relying on them for dispatch in a retained binding.
+func StripHookStandDown(command string) string {
+	body, _ := splitHookGuard(command)
+	return body
 }

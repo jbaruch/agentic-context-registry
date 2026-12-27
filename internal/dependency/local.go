@@ -183,6 +183,29 @@ func copyLocalFile(root *os.Root, relative, destination string, limit int64) (si
 	return size, nil
 }
 
+// A local first install can need the verified copy for both the setup prompt
+// and realization. Its caller owns that copy until the single command ends.
+type localInstallSnapshot struct {
+	root    string
+	locked  LockedDependency
+	pkg     MaterializedPackage
+	cleanup func() error
+}
+
+type localInstallSnapshotKey struct{}
+
+// WithLocalInstallSnapshot keeps the explicit install's temporary inventory
+// through realization. Release it on every exit, including cancellation.
+func WithLocalInstallSnapshot(ctx context.Context) (context.Context, func() error) {
+	snapshot := &localInstallSnapshot{}
+	return context.WithValue(ctx, localInstallSnapshotKey{}, snapshot), func() error {
+		if snapshot.cleanup == nil {
+			return nil
+		}
+		return snapshot.cleanup()
+	}
+}
+
 type localPreview struct {
 	source, path, root string
 }
@@ -217,6 +240,12 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 			return MaterializedPackage{}, nil, err
 		}
 	}
+	// Path authorization still applies. Only this command's exact lock may
+	// borrow its verified inventory; the command owns its cleanup.
+	if snapshot, ok := ctx.Value(localInstallSnapshotKey{}).(*localInstallSnapshot); ok &&
+		snapshot.root == root && reflect.DeepEqual(snapshot.locked, locked) {
+		return snapshot.pkg, func() error { return nil }, nil
+	}
 	pkg, actual, cleanup, err := snapshotLocal(root)
 	if err != nil {
 		return MaterializedPackage{}, nil, localError(cli.CodeLocalSourceChanged, declaration, err)
@@ -250,12 +279,21 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	if err != nil {
 		return result, err
 	}
-	// Capability preflight may need the verified tree to render the selection.
-	// Release it before publishing the new authorization or dependency state.
+	locked.Path = localPath
+	if snapshot, ok := ctx.Value(localInstallSnapshotKey{}).(*localInstallSnapshot); ok {
+		*snapshot = localInstallSnapshot{root: root, locked: locked, pkg: pkg, cleanup: cleanup}
+		cleanup = func() error { return nil } // The outer command owns the snapshot.
+	}
 	if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 		return result, err
 	}
-	locked.Path = localPath
+	var setup *cli.InstallSetup
+	if invocation.ChooseInstallSetup != nil {
+		setup, err = invocation.ChooseInstallSetup(pkg.Manifest.Artifacts.LayoutContents())
+		if err != nil {
+			return result, err
+		}
+	}
 	opened, err := openStateRoot(project)
 	if err != nil {
 		return result, err
@@ -269,13 +307,16 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 			return err
 		}
 		before := cloneState(state)
-		if invocation.SelectedInstallSetup != nil && beforeFiles[0].BeforeExists {
-			return diagnostic.WithAdvice(fmt.Errorf("project was configured concurrently"), "retry against current state")
-		}
 		if err := ApplyOfferedAgents(&state.Project, beforeFiles[0], invocation); err != nil {
 			return err
 		}
 		state.Project.applyInstallPolicy(invocation)
+		if setup != nil {
+			if beforeFiles[0].BeforeExists {
+				return stateChanged(ProjectFilename)
+			}
+			state.Project.applyInstallSetup(setup)
+		}
 		declaration := Declaration{Source: locked.Source, Requested: RequestedLocal, Path: localPath}
 		if index, found := findDeclaration(state.Project.Dependencies, locked.Source); found {
 			previous := state.Project.Dependencies[index]
@@ -323,8 +364,10 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		}
 	}
 	apply := func() error {
-		if _, err := realize.RecoverRootTransactions(ctx, opened); err != nil {
-			return err
+		if setup == nil {
+			if _, err := realize.RecoverRootTransactions(ctx, opened); err != nil {
+				return err
+			}
 		}
 		if result.proposed == nil {
 			if err := plan(); err != nil {
@@ -333,6 +376,13 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		}
 		if !result.Changed {
 			return checkClaimedState(ctx, opened, beforeFiles)
+		}
+		if setup != nil {
+			edits, err := stateFileEdits(beforeFiles, state)
+			if err != nil {
+				return err
+			}
+			return realize.CommitSelectedInstall(ctx, opened, setup.Track, edits)
 		}
 		return writeExpectedLocalState(ctx, opened, beforeFiles, state)
 	}

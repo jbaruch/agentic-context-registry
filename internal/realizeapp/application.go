@@ -155,7 +155,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
-	return cli.Result{Message: message, Value: result, Notices: realizationNotices(result.Notices)}, nil
+	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(result.Notices)}, nil
 }
 
 // resolveThenRealize runs the dependency step, which writes agents.yaml and
@@ -163,8 +163,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 // 'acr realize' and the freshness install policy use. --lock-only stops after
 // the first step. A failed realization leaves the written state in place and
 // names the plain 'acr realize' that finishes it.
-func (application *Application) resolveThenRealize(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
-	result, err := application.fallback.Execute(ctx, invocation)
+func (application *Application) resolveThenRealize(ctx context.Context, invocation cli.Invocation) (result cli.Result, err error) {
+	if invocation.LocalPath != "" && invocation.ChooseInstallSetup != nil && !invocation.LockOnly {
+		var release func() error
+		ctx, release = dependency.WithLocalInstallSnapshot(ctx)
+		defer func() { err = dependency.WithPackageCleanup(err, release()) }()
+	}
+	result, err = application.fallback.Execute(ctx, invocation)
 	if err != nil || invocation.LockOnly {
 		return result, err
 	}
@@ -202,6 +207,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	}
 	result.Notices = mergeNotices(result.Notices, realizationNotices(realized.Notices))
 	realized.Notices = nil
+	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
 	result.Message += "\n" + message
 	return result, nil
@@ -293,9 +299,10 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		return cli.Result{}, uninstallError(ctx, err)
 	}
 	return cli.Result{
-		Message: uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
-		Value:   result,
-		Notices: realizationNotices(result.Notices),
+		PackageContents: result.contents,
+		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
+		Value:           result,
+		Notices:         realizationNotices(result.Notices),
 	}, nil
 }
 

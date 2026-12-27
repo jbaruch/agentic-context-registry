@@ -4,6 +4,8 @@ ACR separates adapter rendering from filesystem authority. An adapter inspects n
 
 Preservation-safe Markdown and structured-configuration compilation is implemented by `internal/preserve` (issue #6). Native destination choices and agent-specific rendering remain tracked in issue #12. Adapters cannot bypass the generic transaction and ownership checks described here. See [`docs/preservation.md`](preservation.md) for marker, graph, JSON, TOML, classification, and transition details.
 
+With Grok, Claude Code and Cursor selected in a trusted Linux or macOS Git checkout, Grok runs its native package hook once, including when launched inside Claude Code or Cursor. If a package ships skills, realization refuses this three-agent selection because Grok would load the skills from both companion directories. When Copilot reuses Claude Code hooks alongside Cursor, launch Copilot with `CURSOR_VERSION` unset. See [Grok hook delivery](adapters.md#grok).
+
 ## Native Windows project subset
 
 This subset is experimental and outside the 1.0 contract; see [compatibility](compatibility.md#platform-support).

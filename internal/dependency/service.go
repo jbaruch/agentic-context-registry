@@ -207,10 +207,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	var selectedSetup *cli.InstallSetup
-	if invocation != nil {
-		selectedSetup = invocation.SelectedInstallSetup
-	}
-	if selectedSetup != nil && beforeFiles[0].BeforeExists {
+	if invocation != nil && invocation.ChooseInstallSetup != nil && beforeFiles[0].BeforeExists {
 		return ChangeResult{}, diagnostic.WithAdvice(fmt.Errorf("project was configured concurrently"), "retry against current state")
 	}
 	if err := CheckWindowsProjectState(state); err != nil {
@@ -261,6 +258,13 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	if err != nil {
 		return ChangeResult{}, err
 	}
+	if invocation != nil && invocation.ChooseInstallSetup != nil {
+		selectedSetup, err = invocation.ChooseInstallSetup(outcome.contents)
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		state.Project.applyInstallSetup(selectedSetup)
+	}
 	if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
 		return ChangeResult{}, err
 	}
@@ -284,9 +288,16 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		}
 		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}, nil
 	}
-	// Selected plugins and npm installs have a journaled first-install contract.
-	// Ordinary installs use the state claim, which admits disjoint native journals.
-	if selectedSetup != nil && !dryRun && (strings.Contains(source, "#") || strings.HasPrefix(source, "npm:") || selectedSetup.Track) {
+	// Selected GitHub and npm installs reserve the recoverable publication slot.
+	// Ordinary setup may write its state beside a disjoint native journal.
+	if selectedSetup != nil && !dryRun && !strings.Contains(source, "#") && !strings.HasPrefix(source, "npm:") {
+		_, err := writeClaimedStateFrom(project, beforeFiles, state, func() (func() error, error) {
+			return realize.ClaimRootInstallState(ctx, project, selectedSetup.Track)
+		})
+		if err != nil {
+			return ChangeResult{}, err
+		}
+	} else if selectedSetup != nil && !dryRun {
 		edits, err := stateFileEdits(beforeFiles, state)
 		if err != nil {
 			return ChangeResult{}, err
@@ -734,6 +745,8 @@ func (service *Service) ResolveMissingTessl(ctx context.Context, state *State) e
 
 // resolveOutcome reports what one resolution pass did beyond the state itself.
 type resolveOutcome struct {
+	// contents describes the single verified dependency of a first install.
+	contents    cli.PackageContents
 	notices     []string
 	noticeTexts []string
 	held        []string
@@ -887,12 +900,12 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 						locked = *decision.Pin
 						err = validateHeldPin(declaration, locked)
 					default:
-						locked, err = service.resolver.resolveAt(ctx, declaration, candidate)
+						locked, outcome.contents, err = service.resolver.resolveAt(ctx, declaration, candidate)
 					}
 				}
 			}
 		} else {
-			locked, err = service.resolver.Resolve(ctx, declaration)
+			locked, outcome.contents, err = service.resolver.resolve(ctx, declaration)
 		}
 		if err != nil {
 			var resolution *ResolutionError

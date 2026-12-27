@@ -326,7 +326,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 					}
 					intents = append(intents, shared...)
 				}
-				if err := verifyAntigravitySurfaces(packages, intents, previous, realize.Ledger{}, snapshot, true, false); err != nil {
+				if err := verifyAntigravitySurfaces(packages, intents, previous, realize.Ledger{}, snapshot, ids, false); err != nil {
 					return &selectionRenderError{err}
 				}
 			}

@@ -210,7 +210,12 @@ func TestFailedFirstInstallPreservesLockPolicy(t *testing.T) {
 				}
 				message, _ = diagnostic["message"].(string)
 			}
-			if !strings.Contains(message, "no such file or directory") || strings.Contains(message, "lockfile ignore rule") {
+			for _, want := range []string{"no such file or directory", ".agents/.gitignore", "marker lines", "acr init"} {
+				if !strings.Contains(message, want) {
+					t.Errorf("diagnostic lacks %q: %s", want, message)
+				}
+			}
+			if strings.Contains(message, "could not apply the lockfile ignore rule") {
 				t.Fatalf("failed resolution: %s", message)
 			}
 

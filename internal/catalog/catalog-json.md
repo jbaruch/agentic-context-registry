@@ -2,9 +2,9 @@
 
 Owner: `internal/catalog`, run by `cmd/acr-catalog`. The crawler is the only
 writer and the only migrator, and its next pass reads the file back. A display
-reader, such as a website search page, may read it under the lighter checks
-below. Install, update, verification, freshness and realization never read this
-file or contact its host.
+reader, such as the website's search (`website/catalog.js`), may read it under
+the lighter checks below. Install, update, verification, freshness and
+realization never read this file or contact its host.
 
 The snapshot is one UTF-8 JSON document of at most 500,000 bytes, including
 the trailing newline. There is no other state: no leads, consumer graph,
@@ -19,7 +19,7 @@ array element, or a `null` or missing field is corrupt.
 | --- | --- |
 | `schema_version` | Integer `1`. Any other value is unsupported. |
 | `generated_at` | Whole-second UTC RFC 3339 time of the pass, such as `2026-12-24T03:17:00Z`. |
-| `partial` | Required boolean. True when the pass skipped work, deferred an inconclusive read, read truncated or incomplete search results, or omitted rows to fit the size limit. |
+| `partial` | Required boolean. True when the pass skipped work, deferred an inconclusive read, read truncated or incomplete search results, or omitted rows to fit the size limit. Refresh carries a prior true value forward because checking the surviving rows cannot rule out earlier omissions. |
 | `plugins` | Array of plugin rows sorted by `source`, unique. May be empty. |
 
 Each plugin row is one fully verified latest stable GitHub Release. An
@@ -31,6 +31,7 @@ starting with a letter.
 | `schema_version` | Integer `1`, equal to the document version. |
 | `source` | Canonical `github:owner/repo` or `github:owner/repo#slug`, with a repository name of at most 100 characters. |
 | `repository_id` | GitHub repository ID as a decimal string of 1 to 19 digits with no leading zero. Detects moves and name reuse. |
+| `stars` | Required integer from 0 through 9,007,199,254,740,991 (the largest safe integer in JavaScript). All plugins in a repository share its GitHub star count. |
 | `version` | SemVer 2.0 from the verified `agent-plugin.yaml`. |
 | `tag` | Release tag naming `version`, with at most one leading `v`. |
 | `commit` | 40 lowercase hex characters the tag resolved to. |
@@ -44,7 +45,8 @@ Unknown fields are invalid. Every Go read and write validates types, bounds,
 dates, ordering, uniqueness, source grammar, SemVer and the tag–version match.
 A missing, corrupt or unsupported snapshot is unavailable: the crawler stops
 without writing, the live site stays published, and the operator repairs or
-restores the file.
+restores the file. Only an explicit `acr-catalog -bootstrap` rebuilds from
+empty within the normal pass limits.
 
 A display reader is exempt from that full validation, because only the
 crawler publishes the file and it validates before writing. The display reader
@@ -52,16 +54,68 @@ must still:
 
 - treat a document that is not JSON, or whose document or any row
   `schema_version` is not `1`, as unavailable;
+- reject the document if any row lacks a non-negative safe integer `stars`;
 - check `source` and `commit` against the grammar above before putting them in
   a link or command, and leave out a row that fails;
 - render descriptions and every other string as untrusted text, never as HTML.
   The filter above is defence in depth, not sanitization.
 
-Lifecycle per pass:
+Set `ACR_CATALOG_TOKEN` to a read-only token for a dedicated GitHub App
+installation or a fine-grained token for a crawler-only account. Grant read
+access to public contents. Reserve the installation or account for the crawler
+across all jobs and tokens. When using an installation token in Actions, bind
+`GITHUB_TOKEN` to `${{ github.token }}` so the crawler can reject the job token.
+The pass report's `core.used` includes all use of that principal in the current
+quota window. `requests.core` counts attempts, including transport failures.
+After a core request without valid quota headers, the report omits usage and
+projection counts and prints `core.run_out=unavailable` until GitHub confirms
+usage again. The same report includes the independent minute-long code-search
+window under `code_search.*`. Its projection uses the last confirmed search
+reading and attributes the window’s use to the dedicated crawler principal.
+The first page in each window establishes a baseline. Later pages measure
+calls per second since that observation. Before two page observations, the
+estimate uses the window average if GitHub reports multiple calls.
+After the search window expires, one probe can refresh the core quota and the
+search allowance. The probe reports core usage from its headers. Search usage
+and projections require search response headers from the current window. Until
+then, the report prints `code_search.run_out=unavailable`.
 
+## First publication
+
+Schema 1 includes `stars` from the first published snapshot. Start the crawler
+with `-bootstrap` and publish the resulting file after the website reader is
+deployed. Use that file as `-prior` on the next pass. Discard prepublication
+test snapshots that lack counts. A missing count cannot stand in for zero
+because the page sorts and filters by the observed value.
+
+## Lifecycle per pass
+
+- Listed sources are checked, due full checks oldest first, then the rest in
+  a daily rotation, as many as the pass allows. A light check confirms public
+  identity, the same repository ID, the default-branch manifest, and the
+  latest release and its tag. Each pass applies the latest valid public
+  repository `stargazers_count` to every row with that repository ID, even
+  when the pass skips or defers a plugin check. A missing or invalid count
+  defers the check and preserves the prior count until a valid read.
+  Light checks never advance `checked_at`.
+- While verification capacity remains, code search for producer manifests
+  and consumer `agents.yaml` dependencies supplies new sources. A new source
+  is listed only after full verification.
+- A row is fully verified when its tag or commit changes and when
+  `checked_at` is five days old: the release archive at the tag's commit
+  must pass the same verification as an install.
+- Confirmed nonpublic, missing (two 404s), moved or reused repositories,
+  withdrawn manifest paths, absent releases or tags and definitive
+  validation failures remove the row. A changed repository ID ends the check for that
+  source. Its replacement can enter only through later discovery and full
+  verification as a new source. Inconclusive reads of the listed repository
+  preserve its release data and verification time.
 - Rows reach expiry seven days after `checked_at` and are not published.
-- Packing keeps rows in source order and skips whole rows that do not fit.
-- A pass that leaves a listed row unchecked is partial.
+- Packing keeps surviving rows first, then new rows, each in source order,
+  and skips whole rows that do not fit.
+- A pass that leaves a listed row unchecked, skips discovery, defers an
+  inconclusive read, reads truncated or incomplete search results or omits
+  rows is partial.
 
 To change the shape, bump `schema_version`, ship readers of both versions
 first, migrate through the crawler, then retire the old reader.

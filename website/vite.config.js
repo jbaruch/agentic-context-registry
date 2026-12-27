@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 export default defineConfig({
   base: './',
+  build: { rolldownOptions: { input: ['index.html', 'catalog/index.html'] } },
   plugins: [tailwindcss()],
   resolve: {
     alias: {

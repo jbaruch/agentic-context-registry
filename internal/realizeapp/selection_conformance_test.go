@@ -63,7 +63,7 @@ func TestSelectionPredicateMatchesRealization(t *testing.T) {
 
 					// Full realize enables the shared tree when these skills need it.
 					effectiveShared := shared || slices.Contains(selected, "antigravity")
-					conflicts := adapter.Selection{Agents: selected, SharedSkills: effectiveShared, Hooks: true, Rules: true, Skills: true}.Conflicts()
+					conflicts := adapter.Selection{Agents: selected, SharedSkills: effectiveShared, Rules: true, Skills: true}.Conflicts()
 					snapshot, err := adapter.NewRootSnapshot(projectRoot)
 					if err != nil {
 						t.Fatal(err)

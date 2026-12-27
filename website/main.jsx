@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react'
 import { TeamScene } from './TeamScene.jsx'
-import { Catalog } from './Catalog.jsx'
 import './team.css'
 import { createRoot } from 'react-dom/client'
 import { ArrowDown, Check, CircleAlert, Pause, Play, RotateCcw } from 'lucide-react'
@@ -312,4 +311,3 @@ createRoot(element('enterprise-scene')).render(
   <Walkthrough id="enterprise-scene" steps={company} names={['Nora', 'Serge']} roles={['Platform engineer', 'Service owner']} privateRepo />
 )
 createRoot(element('team-tabs')).render(<AudienceTabs />)
-createRoot(element('catalog-app')).render(<Catalog />)

@@ -164,7 +164,7 @@ func TestGrokDetectsConfigTomlOnly(t *testing.T) {
 func TestGrokRealizeRulesAndSkills(t *testing.T) {
 	project := t.TempDir()
 	native := New()
-	if got := native.Descriptor(); got.ID != "grok" || got.Version != "1.1.0" || got.Boundary != adapter.CurrentBoundaryVersion {
+	if got := native.Descriptor(); got.ID != "grok" || got.Version != "1.2.0" || got.Boundary != adapter.CurrentBoundaryVersion {
 		t.Fatalf("Descriptor() = %#v", got)
 	}
 	intents, notices := runRealize(t, project, []adapter.Adapter{native}, []adapter.Package{ruleSkillPackage(t)})

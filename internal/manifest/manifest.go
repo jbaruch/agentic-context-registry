@@ -119,6 +119,11 @@ type Artifacts struct {
 	Hooks   []HookArtifact   `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 }
 
+// LayoutContents reports the artifact kinds that constrain the agent selection.
+func (artifacts Artifacts) LayoutContents() cli.PackageContents {
+	return cli.PackageContents{Rules: len(artifacts.Rules) != 0, Skills: len(artifacts.Skills) != 0, Scripts: len(artifacts.Scripts) != 0}
+}
+
 // RuleArtifact is a Markdown instruction and its activation policy.
 type RuleArtifact struct {
 	ID         string         `json:"id" yaml:"id"`
@@ -156,6 +161,7 @@ type HookArtifact struct {
 
 // ValidationError is one actionable failure at a stable manifest field.
 type ValidationError struct {
+	cause   error
 	text    string
 	Code    ErrorCode
 	Field   string
@@ -192,6 +198,20 @@ func (e ValidationError) Error() string {
 // ValidationErrors preserves validation failures in deterministic field order.
 type ValidationErrors struct {
 	Issues []ValidationError
+}
+
+func (e *ValidationErrors) appendIssue(issue ValidationError) {
+	e.Issues = append(e.Issues, issue)
+}
+
+func (e *ValidationErrors) Unwrap() []error {
+	var causes []error
+	for _, issue := range e.Issues {
+		if issue.cause != nil {
+			causes = append(causes, issue.cause)
+		}
+	}
+	return causes
 }
 
 func (e *ValidationErrors) Error() string       { return e.message("; ") }
@@ -669,7 +689,7 @@ func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list List
 	}
 
 	if requireManifest {
-		validateFilesystemPathFS(packageFS, Filename, Filename, false, add)
+		validateFilesystemPathFS(packageFS, Filename, Filename, false, problems.appendIssue)
 	}
 
 	validPackageName := validateIdentity(value, add)
@@ -686,7 +706,7 @@ func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list List
 			} else {
 				declared = append(declared, relative)
 			}
-			valid := validateFilesystemPathFS(packageFS, relative, field, wantDirectory, add)
+			valid := validateFilesystemPathFS(packageFS, relative, field, wantDirectory, problems.appendIssue)
 			if !valid || list == nil || wantDirectory {
 				return valid
 			}
@@ -698,7 +718,7 @@ func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list List
 				return false
 			}
 			for _, name := range paths {
-				if name != relative && !validateFilesystemPathFS(packageFS, name, field, false, add) {
+				if name != relative && !validateFilesystemPathFS(packageFS, name, field, false, problems.appendIssue) {
 					valid = false
 				}
 			}
@@ -718,11 +738,11 @@ func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list List
 			}
 			for _, name := range paths {
 				// Every selected leaf and ancestor is checked without walking siblings.
-				validateFilesystemPathFS(packageFS, name, field, false, func(code ErrorCode, field, message string, advice ...string) {
-					if code != CodePathNotFound {
-						code = CodeInvalidSkillTree
+				validateFilesystemPathFS(packageFS, name, field, false, func(issue ValidationError) {
+					if issue.Code != CodePathNotFound {
+						issue.Code = CodeInvalidSkillTree
 					}
-					add(code, field, message, advice...)
+					problems.appendIssue(issue)
 				})
 			}
 			return nil
@@ -758,7 +778,7 @@ func ValidateArtifacts(packageFS fs.FS, value Manifest) error {
 	}
 	validateArtifacts(value, problems, add,
 		func(relative, field string, wantDirectory bool) bool {
-			return validateFilesystemPathFS(packageFS, relative, field, wantDirectory, add)
+			return validateFilesystemPathFS(packageFS, relative, field, wantDirectory, problems.appendIssue)
 		},
 		func(relative, _ string) error { return validateSkillTreeFS(packageFS, relative) },
 	)
@@ -842,7 +862,7 @@ func validateArtifacts(
 		}
 		validatePath(path.Join(skill.Path, "SKILL.md"), field+".path", false)
 		if err := validateSkillTree(skill.Path, field+".path"); err != nil {
-			problems.Issues = append(problems.Issues, ValidationError{Code: CodeInvalidSkillTree, Field: field + ".path", Message: err.Error(), text: diagnostic.AdviceText(err)})
+			problems.Issues = append(problems.Issues, ValidationError{cause: err, Code: CodeInvalidSkillTree, Field: field + ".path", Message: err.Error(), text: diagnostic.AdviceText(err)})
 		}
 	}
 
@@ -1009,7 +1029,7 @@ func validateFilesystemPath(root, relative, field string, wantDirectory bool, ad
 	return true
 }
 
-func validateFilesystemPathFS(packageFS fs.FS, relative, field string, wantDirectory bool, add func(ErrorCode, string, string, ...string)) bool {
+func validateFilesystemPathFS(packageFS fs.FS, relative, field string, wantDirectory bool, add func(ValidationError)) bool {
 	current := "."
 	segments := strings.Split(relative, "/")
 	for index, segment := range segments {
@@ -1017,27 +1037,29 @@ func validateFilesystemPathFS(packageFS fs.FS, relative, field string, wantDirec
 		info, err := fs.Lstat(packageFS, current)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				add(CodePathNotFound, field, fmt.Sprintf("%s does not exist in the package", cli.DiagnosticToken(relative)))
+				add(adviceIssue(CodePathNotFound, field, fmt.Sprintf("%s does not exist in the package", cli.DiagnosticToken(relative))))
 			} else {
-				add(CodeInvalidArtifactType, field, fmt.Sprintf("inspect %s: %q", cli.DiagnosticToken(relative), diagnostic.PathCause(err).Error()))
+				issue := adviceIssue(CodeInvalidArtifactType, field, fmt.Sprintf("inspect %s: %q", cli.DiagnosticToken(relative), diagnostic.PathCause(err).Error()))
+				issue.cause = err
+				add(issue)
 			}
 			return false
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			add(CodeInvalidArtifactType, field, fmt.Sprintf("%s contains a symbolic link", cli.DiagnosticToken(relative)), "package artifacts must be regular files or directories")
+			add(adviceIssue(CodeInvalidArtifactType, field, fmt.Sprintf("%s contains a symbolic link", cli.DiagnosticToken(relative)), "package artifacts must be regular files or directories"))
 			return false
 		}
 		if index < len(segments)-1 && !info.IsDir() {
-			add(CodeInvalidArtifactType, field, fmt.Sprintf("%s has a non-directory parent", cli.DiagnosticToken(relative)))
+			add(adviceIssue(CodeInvalidArtifactType, field, fmt.Sprintf("%s has a non-directory parent", cli.DiagnosticToken(relative))))
 			return false
 		}
 		if index == len(segments)-1 {
 			if wantDirectory && !info.IsDir() {
-				add(CodeInvalidArtifactType, field, fmt.Sprintf("%s must be a directory", cli.DiagnosticToken(relative)))
+				add(adviceIssue(CodeInvalidArtifactType, field, fmt.Sprintf("%s must be a directory", cli.DiagnosticToken(relative))))
 				return false
 			}
 			if !wantDirectory && !info.Mode().IsRegular() {
-				add(CodeInvalidArtifactType, field, fmt.Sprintf("%s must be a regular file", cli.DiagnosticToken(relative)))
+				add(adviceIssue(CodeInvalidArtifactType, field, fmt.Sprintf("%s must be a regular file", cli.DiagnosticToken(relative))))
 				return false
 			}
 		}

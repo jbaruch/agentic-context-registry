@@ -56,7 +56,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if preflight.check != nil && !invocation.LockOnly && (invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
 		preflight.command = invocation.Command
 		defer func() {
-			executeErr = withPackageCleanup(executeErr, preflight.release())
+			executeErr = WithPackageCleanup(executeErr, preflight.release())
 		}()
 		preflight.packages = make(map[manifestKey]adapter.Package)
 		ctx = context.WithValue(ctx, installPreflightKey{}, &preflight)
@@ -164,16 +164,16 @@ func (project *Project) applyInstallPolicy(invocation *cli.Invocation) {
 	if invocation == nil {
 		return
 	}
-	if setup := invocation.SelectedInstallSetup; setup != nil {
-		project.Agents = slices.Sorted(slices.Values(setup.Agents))
-		project.Freshness = setup.Freshness
-		if setup.Track {
-			project.EnableTrackedRealization()
-		}
-		return
-	}
 	policy, _ := freshness.Resolve(project.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit)
 	project.Freshness = string(policy)
+}
+
+func (project *Project) applyInstallSetup(setup *cli.InstallSetup) {
+	project.Agents = slices.Sorted(slices.Values(setup.Agents))
+	project.Freshness = setup.Freshness
+	if setup.Track {
+		project.EnableTrackedRealization()
+	}
 }
 
 func dependencyNotices(change ChangeResult, dryRun bool) []cli.Notice {
