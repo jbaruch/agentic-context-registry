@@ -99,7 +99,6 @@ type crawler struct {
 	partial  bool
 	fatal    error
 	counts   map[string]int
-	full     int // successful full verifications
 }
 
 // Refresh runs one pass over the validated prior snapshot, then discovers
@@ -676,7 +675,6 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 			c.added[source] = true
 			c.count("admitted")
 		}
-		c.full++
 	}
 }
 
@@ -783,8 +781,9 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	if due > 0 {
 		// At the observed completions per pass, would the oldest due row
 		// reach expiry before its turn?
-		if c.full == 0 || !c.now.Add(time.Duration((due+c.full-1)/c.full)*24*time.Hour).Before(oldestDue.Add(expireAfter)) {
-			alerts = append(alerts, fmt.Sprintf("full-check backlog: %d due rows at %d completions per pass; due rows will expire unpublished: check the deferred and requests.core counts, then raise Limits.CoreCalls or run passes more often", due, c.full))
+		completed := c.counts["verified"]
+		if completed == 0 || !c.now.Add(time.Duration((due+completed-1)/completed)*24*time.Hour).Before(oldestDue.Add(expireAfter)) {
+			alerts = append(alerts, fmt.Sprintf("full-check backlog: %d due rows at %d completions per pass; due rows will expire unpublished: check the deferred and requests.core counts, then raise Limits.CoreCalls or run passes more often", due, completed))
 		}
 	}
 	value := Catalog{SchemaVersion: SchemaVersion, GeneratedAt: generated, Partial: c.partial, Plugins: plugins}

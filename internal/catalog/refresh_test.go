@@ -908,9 +908,11 @@ func TestRefreshWarnsOnFullCheckBacklog(t *testing.T) {
 	repository.status["releases/latest"] = http.StatusBadGateway
 	clock.now = fixtureNow.Add(fullCheckEvery)
 
+	github.repository("owner/new", 20)
+	github.addSearch(producerQuery, 1, hit("owner/new", 20, "agent-plugin.yaml", false))
 	_, report := refresh(t, first, testOptions(github, clock))
 
-	if !slices.Contains(report.Alerts, "full-check backlog: 1 due rows at 0 completions per pass; due rows will expire unpublished: check the deferred and requests.core counts, then raise Limits.CoreCalls or run passes more often") {
+	if report.Counts["admitted"] != 1 || !slices.Contains(report.Alerts, "full-check backlog: 1 due rows at 0 completions per pass; due rows will expire unpublished: check the deferred and requests.core counts, then raise Limits.CoreCalls or run passes more often") {
 		t.Fatalf("alerts = %v, want backlog warning at zero progress", report.Alerts)
 	}
 }
