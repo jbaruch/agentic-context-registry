@@ -272,22 +272,14 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 		}
 		return
 	}
-	priorRows := map[string]Plugin{}
-	for _, source := range sources {
-		if plugin, ok := c.prior[source]; ok {
-			if plugin.RepositoryID != repositoryID(id) {
-				// The name now belongs to another repository: retire the
-				// old row and revalidate the replacement from scratch.
-				c.remove(source, "reused")
-				continue
-			}
-			priorRows[source] = plugin
-		}
-	}
 	var present []string
 	var eligible []string
 	recursive := false
 	for i, source := range sources {
+		if prior, known := c.prior[source]; known && prior.RepositoryID != repositoryID(id) {
+			c.remove(source, "reused")
+			continue
+		}
 		if i >= slots {
 			c.partial = true
 			c.count("skipped")
@@ -336,7 +328,7 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 	cache := &repositoryCache{GitHub: c.github, archives: map[string][]byte{}, assets: map[int64][]byte{}}
 	resolver := dependency.NewResolverWithWarnings(cache, c.warnings)
 	for _, source := range present {
-		previous, known := priorRows[source]
+		previous, known := c.prior[source]
 		if known && previous.Tag == release.Tag && previous.Commit == commit && c.now.Sub(c.checkedAt(previous)) < fullCheckEvery {
 			c.count("unchanged")
 			continue

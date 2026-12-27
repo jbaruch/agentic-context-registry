@@ -79,8 +79,10 @@ Lifecycle per pass:
   must pass the same verification as an install.
 - Confirmed nonpublic, missing (two 404s), moved or reused repositories,
   withdrawn manifest paths, absent releases or tags and definitive
-  validation failures remove the row. A reused name is verified again from
-  scratch. Inconclusive reads keep the row unchanged.
+  validation failures remove the row. A changed repository ID ends the check for that
+  source. Its replacement can enter only through later discovery and full
+  verification as a new source. Inconclusive reads of the listed repository
+  keep its row unchanged.
 - Rows reach expiry seven days after `checked_at` and are not published.
 - Packing keeps surviving rows first, then new rows, each in source order,
   and skips whole rows that do not fit.

@@ -340,9 +340,7 @@ func TestRefreshReleaseTransitions(t *testing.T) {
 		want    func(Catalog) bool
 		partial bool
 	}{
-		{"reuse", func(_ *fakeGitHub, r *fakeRepository) { r.id = 99 }, time.Hour, func(value Catalog) bool {
-			return len(value.Plugins) == 1 && value.Plugins[0].RepositoryID == "99" && value.Plugins[0].CheckedAt == formatUTC(fixtureNow.Add(time.Hour))
-		}, false},
+		{"reuse", func(_ *fakeGitHub, r *fakeRepository) { r.id = 99 }, time.Hour, empty, false},
 		{"release removed", func(_ *fakeGitHub, r *fakeRepository) { r.release = nil }, time.Hour, empty, false},
 		{"tag removed", func(_ *fakeGitHub, r *fakeRepository) { clear(r.tagRefs) }, time.Hour, empty, false},
 		{"transient failure", func(_ *fakeGitHub, r *fakeRepository) { r.status["releases/latest"] = http.StatusBadGateway }, 7*24*time.Hour - time.Second, func(value Catalog) bool {
