@@ -56,7 +56,7 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 		".tessl-plugin/plugin.json":           `{"name":"jbaruch/frequent-flyer-advocate","version":"0.9.40","description":"Frequent flyer advocacy","author":{"name":"Baruch"},"license":"MIT","skills":["skills/track"]}` + "\n",
 		"skills/track/SKILL.md":               "---\nname: track\ndescription: Track status-qualifying flights.\n---\n# Track\n",
 		".tesslignore":                        "skills/track/local.txt\n",
-		"skills/track/local.txt":               "excluded\n",
+		"skills/track/local.txt":              "excluded\n",
 		"CHANGELOG.md":                        "# Changelog\n\n## 0.9.40 — 2026-11-10\n\n- Earlier fix (#55)\n",
 		".gitignore":                          "__pycache__/\n",
 		"tests/test_track.py":                 "import unittest\n\n\nclass Track(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
