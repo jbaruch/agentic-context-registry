@@ -289,7 +289,7 @@ func (c *crawler) checkKnown(ctx context.Context) {
 func (c *crawler) discover(ctx context.Context) []string {
 	var leads []string
 	seen := map[string]bool{}
-	queued := map[string]bool{} // repositories with an admitted lead
+	queued := map[string][]string{}
 	reserved := 0
 	// admit queues source if its verification still fits and reports
 	// whether a further lead could.
@@ -306,16 +306,14 @@ func (c *crawler) discover(ctx context.Context) []string {
 		}
 		seen[source] = true
 		key, _, _ := strings.Cut(source, "#")
-		cost := 0 // siblings share the repository reads and immutable downloads
-		if !queued[key] {
-			cost = verifyCalls
-		}
+		group := append(queued[key], source)
+		cost := groupCalls(key, group) - groupCalls(key, queued[key])
 		if c.budget.spare() < reserved+cost {
 			c.partial = true
 			c.count("skipped")
 			return true // later hits may be siblings of an admitted lead
 		}
-		queued[key] = true
+		queued[key] = group
 		reserved += cost
 		leads = append(leads, source)
 		return true
@@ -515,6 +513,18 @@ func (c *crawler) consumerSources(ctx context.Context, hit searchHit, rotation i
 	return sources
 }
 
+// groupCalls reserves one verification per repository, plus a shallow root
+// lookup if a recursive tree cannot answer for both root and selectors.
+func groupCalls(repository string, sources []string) int {
+	if len(sources) == 0 {
+		return 0
+	}
+	if len(sources) > 1 && slices.Contains(sources, repository) {
+		return verifyCalls + 1
+	}
+	return verifyCalls
+}
+
 // checkLeads verifies new sources from scratch, grouped by repository.
 func (c *crawler) checkLeads(ctx context.Context, leads []string) {
 	before := c.counts["deferred"]
@@ -530,7 +540,7 @@ func (c *crawler) checkLeads(ctx context.Context, leads []string) {
 	for _, key := range repositories {
 		// Discovery reserved each group's calls, but outside use of the
 		// token may have spent them since.
-		if c.fatal != nil || c.budget.spare() < verifyCalls {
+		if c.fatal != nil || c.budget.spare() < groupCalls(key, byRepository[key]) {
 			c.partial = true
 			c.counts["skipped"] += len(byRepository[key])
 			continue
@@ -624,11 +634,22 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 		return
 	}
 	for _, source := range eligible {
-		if cache.treeErr != nil {
-			c.deferOne()
-			continue
+		file := manifestPath(source)
+		tree, err := cache.tree, cache.treeErr
+		var exists bool
+		if err == nil {
+			exists, err = tree.regularFile(file)
 		}
-		exists, err := cache.tree.regularFile(manifestPath(source))
+		if err != nil && cache.recursive && file == manifest.Filename && c.budget.haltReason() == "" {
+			// An oversized or incomplete recursive tree can still have a verifiable root.
+			tree, err = c.api.repositoryTree(ctx, repository, false)
+			if c.rejected(err) {
+				return
+			}
+			if err == nil {
+				exists, err = tree.regularFile(file)
+			}
+		}
 		switch {
 		case exists:
 			c.count("confirmed")

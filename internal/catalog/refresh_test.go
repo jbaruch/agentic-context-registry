@@ -560,26 +560,30 @@ func TestRefreshReservesVerificationBeforeConsumerReads(t *testing.T) {
 }
 
 func TestRefreshSharesReservationAcrossSelectors(t *testing.T) {
-	clock := &fakeClock{now: fixtureNow}
-	github := newFakeGitHub(t)
-	multi := github.repository("owner/multi", 10)
-	github.publish(multi, "1.0.0", []string{"", "alpha", "beta"})
-	github.addSearch(producerQuery, 3,
-		hit("owner/multi", 10, "agent-plugin.yaml", false),
-		hit("owner/multi", 10, "plugins/alpha/agent-plugin.yaml", false),
-		hit("owner/multi", 10, "plugins/beta/agent-plugin.yaml", false),
-	)
-	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
-	// Seven calls cover the repository and all three selectors.
-	github.core = quota{Remaining: 107, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+	// Seven calls cover both selectors. Including the root reserves one fallback read.
+	for allowance, want := range map[int]int{7: 2, 8: 3} {
+		t.Run(fmt.Sprintf("allowance=%d", allowance), func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			github := newFakeGitHub(t)
+			multi := github.repository("owner/multi", 10)
+			github.publish(multi, "1.0.0", []string{"", "alpha", "beta"})
+			github.addSearch(producerQuery, 3,
+				hit("owner/multi", 10, "agent-plugin.yaml", false),
+				hit("owner/multi", 10, "plugins/alpha/agent-plugin.yaml", false),
+				hit("owner/multi", 10, "plugins/beta/agent-plugin.yaml", false),
+			)
+			github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+			github.core = quota{Remaining: 100 + allowance, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
 
-	value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
+			value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
 
-	if len(value.Plugins) != 3 || report.Counts["admitted"] != 3 || !value.Partial || report.Counts["skipped"] != 0 {
-		t.Fatalf("sources=%v partial=%t counts=%v", sources(value), value.Partial, report.Counts)
-	}
-	if github.count("/search/") != 1 || github.count("git/trees/HEAD") != 1 {
-		t.Fatalf("spent on results that could not land: %v", github.requests)
+			if len(value.Plugins) != want || report.Counts["admitted"] != want || !value.Partial || report.Counts["skipped"] != 3-want {
+				t.Fatalf("sources=%v partial=%t counts=%v", sources(value), value.Partial, report.Counts)
+			}
+			if github.count("/search/") != 1 || github.count("git/trees/HEAD") != 1 {
+				t.Fatalf("spent on results that could not land: %v", github.requests)
+			}
+		})
 	}
 }
 
@@ -1231,7 +1235,7 @@ func TestRefreshSharesUnavailableReleaseMetadata(t *testing.T) {
 	g.repository("dep/third", 20)
 	g.addSearch(producerQuery, 3, hit("dep/multi", 10, "agent-plugin.yaml", false),
 		hit("dep/multi", 10, "plugins/beta/agent-plugin.yaml", false), hit("dep/third", 20, "agent-plugin.yaml", false))
-	g.core = quota{Remaining: 114, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+	g.core = quota{Remaining: 115, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
 	next, report := refresh(t, emptyCatalog(), testOptions(g, &fakeClock{now: fixtureNow}))
 	if len(next.Plugins) != 3 || report.Counts["leads"] != 3 || g.count("releases/assets/7") != 1 {
 		t.Fatalf("rows=%v counts=%v asset reads=%d", sources(next), report.Counts, g.count("releases/assets/7"))
@@ -1295,22 +1299,29 @@ func TestRefreshSharesListedRepositoryWithDiscoveredSelector(t *testing.T) {
 }
 
 func TestListedRootSurvivesOversizeRecursiveTree(t *testing.T) {
-	g := newFakeGitHub(t)
-	g.repository("owner/large", 10)
-	prior := listedCatalog(10, "github:owner/large")
-	prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-expireAfter))
-	o := testOptions(g, &fakeClock{now: fixtureNow})
-	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		resp, err := g.RoundTrip(req)
-		if err == nil && req.URL.Query().Has("recursive") {
-			resp.Body.Close()
-			resp.Body = io.NopCloser(strings.NewReader(strings.Repeat(" ", 4<<20) + `{"tree":[]}`))
-		}
-		return resp, err
-	})
-	next, report := refresh(t, prior, o)
-	if len(next.Plugins) != 1 || report.Counts["verified"] != 1 {
-		t.Fatalf("root rows=%v counts=%v", sources(next), report.Counts)
+	for mixed, deferred := range map[bool]int{false: 0, true: 1} {
+		t.Run(fmt.Sprintf("mixed=%t", mixed), func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.repository("owner/large", 10, "nested")
+			prior := listedCatalog(10, "github:owner/large")
+			if mixed {
+				prior = listedCatalog(10, "github:owner/large", "github:owner/large#nested")
+			}
+			prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-expireAfter))
+			o := testOptions(g, &fakeClock{now: fixtureNow})
+			o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp, err := g.RoundTrip(req)
+				if err == nil && req.URL.Query().Has("recursive") {
+					resp.Body.Close()
+					resp.Body = io.NopCloser(strings.NewReader(strings.Repeat(" ", 4<<20) + `{"tree":[]}`))
+				}
+				return resp, err
+			})
+			next, report := refresh(t, prior, o)
+			if _, ok := find(next, "github:owner/large"); !ok || report.Counts["verified"] != 1 || report.Counts["deferred"] != deferred {
+				t.Fatalf("root rows=%v counts=%v", sources(next), report.Counts)
+			}
+		})
 	}
 }
 
