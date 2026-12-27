@@ -354,9 +354,11 @@ NOTE gitignored_state: ".agents/registry.lock"
     ignored by ".agents/.gitignore:3"
 ```
 
-`finalization_blocked` exits `4` until mappings, equivalence, recoverability, ambiguity, adapter coverage, the shared skill surface, and the Tessl MCP entry are all proven. A replacement package that differs on purpose is not an unmet gate to reconcile: the same preview lists every reviewable difference under `acceptance` with a token, and `--accept-reviewed-changes TOKEN` finalizes exactly those differences. See [reviewed change acceptance](migration.md#reviewed-change-acceptance). The failure carries the full report: `blockers[]` names each unmet gate with its path and the remedy that clears it, in the text diagnostic and in the JSON envelope's `result`. Apply the remedies, rerun the same dry-run, then remove Tessl-owned output by dropping `--dry-run`.
+`finalization_blocked` exits `4` until mappings, equivalence, recoverability, ambiguity, adapter coverage, the shared skill surface, and the Tessl MCP entry are all proven. A replacement package that differs on purpose is not an unmet gate to reconcile: the same preview lists every reviewable difference under `acceptance` with a token, and `--accept-reviewed-changes TOKEN` finalizes exactly those differences. See [reviewed change acceptance](migration.md#reviewed-change-acceptance). For a config conflict, the text diagnostic names the retained file, reason and remedy. Use `--json` to read the full report and each unmet gate in `result.blockers[]`. Apply the remedies, rerun the same dry-run, then remove Tessl-owned output by dropping `--dry-run`.
 
 Finalization removes only positively identified Tessl files, managed spans, and objects; preserves unrelated siblings and every MCP entry it cannot prove; re-anchors affected ledger `OutputHash` values; removes `tessl.json` last and writes `.agents/registry.lock` last.
+
+Review any scripts marked “left for you to remove” before cleanup. The [finalization rules](migration.md#finalization-and-recovery) explain which scripts ACR can remove and when a repeat run is safe.
 
 When several entries are retained in one file, the text report lists the file once and numbers the entries underneath, showing each entry's reason and ID when available. The numbers start at 1 for each file and follow that file's record order in JSON, which preserves the full IDs.
 

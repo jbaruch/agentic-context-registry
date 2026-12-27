@@ -221,7 +221,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		return report, nil
 	}
 	if options.Finalize && errors.Is(manifestErr, os.ErrNotExist) && rootErr == nil {
-		return migrate.MigrationReport{}, &Error{Code: "finalization_blocked", Message: "tessl.json is missing while .tessl still exists; restore the manifest before finalization", TextMessage: "tessl.json is missing while .tessl still exists\nrestore the manifest before finalization", Cause: manifestErr, Actionable: true}
+		const reason = "Kept .tessl because tessl.json is missing."
+		const remedy = "Check for files left for manual cleanup before restoring the manifest."
+		return migrate.MigrationReport{}, &Error{
+			Code: "finalization_blocked", Message: reason + " " + remedy,
+			TextMessage: reason + "\n" + remedy, Cause: manifestErr, Actionable: true,
+		}
 	}
 	if info, err := os.Lstat(manifestPath); errors.Is(err, os.ErrNotExist) {
 		return migrate.MigrationReport{}, namedError(cli.CodeTesslManifestAbsent, "tessl.json is required to establish live Tessl package ownership", err)
