@@ -313,6 +313,7 @@ func TestNestedClaudeHookPreservesInputAndDecision(t *testing.T) {
 		missingPython, diagnostic bool
 	}{
 		{"child session", "{\"tool_input\":{\"session_id\":\"outer\"},\"session_id\":\"inner\"}\n\n", false, false},
+		{"Claude reuses Grok session ID", `{"session_id":"outer","hook_event_name":"PreToolUse"}`, false, false},
 		{"invalid JSON", "{broken\n", false, true},
 		{"missing interpreter", `{"session_id":"inner"}`, true, true},
 	} {

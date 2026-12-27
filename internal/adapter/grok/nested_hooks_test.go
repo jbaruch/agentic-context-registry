@@ -112,7 +112,16 @@ func replayNestedHook(t *testing.T, root, log, host, parent, binding string, eve
 		t.Fatal(err)
 	}
 	cmd.Stdin = strings.NewReader(string(data))
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%s: %v: %s", binding, err, output)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s: %v: %s", binding, err, stderr.String())
+	}
+	// Grok rejects empty stdout from an imported failClosed Cursor hook.
+	if host == "grok" && binding == "cursor" && (event == manifest.HookUserPromptSubmit || event == manifest.HookPreToolUse) {
+		if strings.TrimSpace(string(output)) != "{}" {
+			t.Fatalf("imported Cursor %s reply = %q, want {}", event, string(output))
+		}
 	}
 }

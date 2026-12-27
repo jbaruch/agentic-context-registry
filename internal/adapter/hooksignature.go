@@ -177,11 +177,18 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 	return true, nil
 }
 
-// Older marker-only guards still identify the handler during a full rewrite.
+// Recognize earlier guards only for ownership during a full rewrite. Their
+// session_id-only checks and silent exits are unsafe for retained dispatch.
 func stripRecordedHookGuard(command string) string {
 	for _, guard := range hookGuards {
 		if body, ok := strings.CutPrefix(command, guard.markers); ok {
 			return body
+		}
+		if body, ok := strings.CutPrefix(command, hookFunction); ok {
+			guard.sessionField = "session_id"
+			if body, ok := strings.CutSuffix(body, guard.suffix()); ok {
+				return body
+			}
 		}
 	}
 	return StripHookStandDown(command)

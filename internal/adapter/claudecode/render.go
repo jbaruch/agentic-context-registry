@@ -122,5 +122,5 @@ func (candidate Adapter) HookCommand(owner adapter.OwnerRef, target string, args
 		command.WriteByte(' ')
 		command.WriteString(adapter.SingleQuote(arg))
 	}
-	return adapter.GuardHookCommand(command.String(), owner, candidate.StandDown, candidate.FreshnessStandDown)
+	return adapter.GuardHookCommand(adapterID, command.String(), owner, candidate.StandDown, candidate.FreshnessStandDown)
 }

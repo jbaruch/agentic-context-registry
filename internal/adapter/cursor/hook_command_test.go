@@ -131,7 +131,7 @@ func TestTranslatedHookCommands(t *testing.T) {
 }
 
 // Grok also runs .cursor/hooks.json entries. Beside Grok, ACR's Cursor
-// command exits silently under Grok and still translates under Cursor, also
+// command returns an empty object under Grok and still translates under Cursor, also
 // when Cursor was started from a Grok hook.
 func TestHookStandsDownUnderGrok(t *testing.T) {
 	root := t.TempDir()
@@ -174,7 +174,7 @@ func TestHookStandsDownUnderGrok(t *testing.T) {
 	if _, ran := run("CURSOR_VERSION=2026.12.23"); !ran {
 		t.Fatal("Cursor did not run its own hook")
 	}
-	if out, ran := run("GROK_HOOK_EVENT=session_start"); ran || out != "" {
+	if out, ran := run("GROK_HOOK_EVENT=session_start"); ran || strings.TrimSpace(out) != "{}" {
 		t.Fatalf("Grok ran the Cursor copy: ran = %t, stdout = %q", ran, out)
 	}
 	if _, ran := run("GROK_HOOK_EVENT=session_start", "CURSOR_VERSION=2026.12.23"); !ran {

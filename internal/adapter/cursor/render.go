@@ -143,7 +143,7 @@ func cursorRuleContent(activation manifest.RuleActivation, body []byte) ([]byte,
 // HookCommand renders the translated invocation and its host guards.
 func (candidate Adapter) HookCommand(owner adapter.OwnerRef, target string, args []string) string {
 	command := adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, args)
-	return adapter.GuardHookCommand(command, owner, candidate.StandDown, candidate.FreshnessStandDown)
+	return adapter.GuardHookCommand(adapterID, command, owner, candidate.StandDown, candidate.FreshnessStandDown)
 }
 
 type cursorCommandHook struct {

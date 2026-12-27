@@ -501,16 +501,20 @@ func TestHookSignatureAdoptsAcrossStandDown(t *testing.T) {
 		return []byte(`{"hooks":[{"type":"command","command":` + string(command) + `}]}`)
 	}
 	plain := ClaudeHookProjectPrefix + "'.claude/hooks/acr__example__pkg__start/start.sh' 'original'"
-	both := GuardHookCommand(plain, owner, []string{"grok", "cursor"}, nil)
+	both := GuardHookCommand("claude-code", plain, owner, []string{"grok", "cursor"}, nil)
+	prior := hookGuard{hosts: "grok", markers: grokMarkerGuard, sessionField: "session_id", standDown: "exit 0"}
+	guardedCursor := GuardHookCommand("cursor", cursorCommand, owner, []string{"grok"}, nil)
 	for _, tc := range []struct {
 		name              string
 		adapter           string
 		current, observed []byte
 	}{
-		{"cursor gains grok", "cursor", encodeCursor(GuardHookCommand(cursorCommand, owner, []string{"grok"}, nil)), encodeCursor(cursorCommand)},
-		{"cursor loses grok", "cursor", encodeCursor(cursorCommand), encodeCursor(GuardHookCommand(cursorCommand, owner, []string{"grok"}, nil))},
+		{"cursor gains grok", "cursor", encodeCursor(guardedCursor), encodeCursor(cursorCommand)},
+		{"cursor loses grok", "cursor", encodeCursor(cursorCommand), encodeCursor(guardedCursor)},
 		{"upgrade Claude guard", "claude-code", claudeGroup(both), claudeGroup(grokMarkerGuard + cursorMarkerGuard + plain)},
-		{"upgrade Cursor guard", "cursor", encodeCursor(GuardHookCommand(cursorCommand, owner, []string{"grok"}, nil)), encodeCursor(grokMarkerGuard + cursorCommand)},
+		{"upgrade Cursor guard", "cursor", encodeCursor(guardedCursor), encodeCursor(grokMarkerGuard + cursorCommand)},
+		{"upgrade silent Cursor guard", "cursor", encodeCursor(guardedCursor), encodeCursor(hookFunction + cursorCommand + prior.suffix())},
+		{"upgrade shared Claude session guard", "claude-code", claudeGroup(both), claudeGroup(hookFunction + plain + prior.suffix())},
 		{"claude gains companions", "claude-code", claudeGroup(both), claudeGroup(plain)},
 		{"claude loses companions", "claude-code", claudeGroup(plain), claudeGroup(both)},
 	} {
