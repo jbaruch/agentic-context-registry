@@ -61,14 +61,24 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if err := realize.VerifyProjectRoot(root); err != nil {
 		return result, applyError(commandErr, err)
 	}
-	after, _, err := dependency.LoadRootStateFiles(root)
+	after, files, err := dependency.LoadRootStateFiles(root)
 	if err != nil {
 		return result, applyError(commandErr, err)
 	}
+	// Resolution can now fail before first-install setup is stored. Report an
+	// existing malformed ignore block alongside that error without writing it.
+	var failure *cli.Error
+	if invocation.Command == cli.CommandInstall && (invocation.Source != "" || invocation.LocalPath != "") &&
+		!files[0].BeforeExists && errors.As(commandErr, &failure) && failure.ExitCode == cli.ExitOperational {
+		file, exists, readErr := realize.ReadRootStateFile(root, IgnorePath)
+		if readErr == nil && exists {
+			_, readErr = Rewrite(file.Content, invocation.Freshness == cli.FreshnessInstall && !invocation.Track)
+		}
+		return result, applyError(commandErr, readErr)
+	}
 	policy := after.Project.Freshness
 	stored := before.Project.Freshness != policy || before.Project.TrackRealized != after.Project.TrackRealized
-	// A command that fails after storing a policy, such as a first install
-	// that cannot resolve its dependency, still leaves that policy stored, so
+	// A command that fails after storing a policy still leaves it stored, so
 	// its rule is applied and the command's own error is kept. A failed
 	// command that stored nothing, such as a rejected init, writes nothing.
 	if policy == "" || !stored && (invocation.Command != cli.CommandInit || commandErr != nil) {

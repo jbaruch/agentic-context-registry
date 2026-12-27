@@ -35,16 +35,16 @@ For skills distributed through npm, use `acr install npm:scope/package@VERSION`.
 
 | Agent (`--agent` name) | Version | Rules | Skills | Scripts | Hooks |
 | --- | --- | --- | --- | --- | --- |
-| `claude-code` | `1.0.6` | Yes | Yes | Yes | Yes |
+| `claude-code` | `1.0.7` | Yes | Yes | Yes | Yes |
 | `codex` | `1.1.1` | Yes | Yes | Yes | Yes |
-| `cursor` | `1.1.1` | Yes | Yes | Yes | Yes |
-| `grok` | `1.1.0` | Yes | Yes | No | Five events |
+| `cursor` | `1.1.2` | Yes | Yes | Yes | Yes |
+| `grok` | `1.2.0` | Yes | Yes | No | Six events |
 | GitHub Copilot CLI (`copilot`, tested with 1.0.125) | `1.0.0` | Yes | Yes | No | Six events, with Claude Code hook reuse |
 | Antigravity (`antigravity`) | `1.0.0` | Shared root `AGENTS.md` from Codex or Claude Code | Shared `.agents/skills/` with `sharedSkills: true` | Shared from a script-producing adapter | Four events |
 
 The last four columns are the kinds of content a package can carry. Claude Code, Codex, and Cursor take all four. Grok and Copilot do not support package scripts. **Version** tracks changes to the file formats each adapter writes. ACR's CLI has its own release version. See [How ACR writes each agent's files](docs/adapters.md).
 
-Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, and `PostToolUse` package hooks in trusted Git checkouts on Linux or macOS. Hooks require `/bin/bash` and `python3` ≥ 3.9 on Grok's `PATH`. ACR skips `Stop` and the built-in freshness advisory, and refuses package hooks when Grok is paired with Claude Code or Cursor. See the [Grok adapter details](docs/adapters.md#grok).
+Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop` package hooks in trusted Git checkouts on Linux or macOS. Hooks require `/bin/bash` and `python3` ≥ 3.9 on Grok's `PATH`. For a hook-only package, first install can preselect Grok, Claude Code, Cursor and Antigravity together. For a package with skills, Grok would load each skill twice if both Claude Code and Cursor wrote it. Grok runs each package hook once through its native binding, including when launched inside Claude Code or Cursor. When Copilot reuses Claude Code hooks alongside Cursor, launch Copilot from a shell with `CURSOR_VERSION` unset so those hooks run. See the [Grok adapter details](docs/adapters.md#grok).
 
 ### Deferred capabilities
 

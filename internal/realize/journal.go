@@ -517,6 +517,11 @@ func ClaimRootStateMutation(root *os.Root) (func() error, error) {
 
 // ClaimRootStateMutationContext is ClaimRootStateMutation with a cancellable lock wait.
 func ClaimRootStateMutationContext(ctx context.Context, root *os.Root) (func() error, error) {
+	return ClaimRootInstallState(ctx, root, false)
+}
+
+// ClaimRootInstallState also protects tracking decisions made during first install.
+func ClaimRootInstallState(ctx context.Context, root *os.Root, requestsTracking bool) (func() error, error) {
 	project, err := ClaimRootProjectContext(ctx, root)
 	if err != nil {
 		return nil, err
@@ -526,7 +531,7 @@ func ClaimRootStateMutationContext(ctx context.Context, root *os.Root) (func() e
 		return nil, errors.Join(err, project.Close())
 	}
 	release := func() error { return errors.Join(claim.Close(), project.Close()) }
-	if _, err := setupMutationPending(claim.project, false, false); err != nil {
+	if _, err := setupMutationPending(claim.project, requestsTracking, false); err != nil {
 		return nil, errors.Join(err, release())
 	}
 	return release, nil
@@ -1392,7 +1397,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 	return retireJournal(owner, id)
 }
 
-func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize Finalizer, vendors VendorTreeChanges, owner *transactionClaim) error {
+func (engine *Engine) applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize Finalizer, vendors VendorTreeChanges, owner *transactionClaim) error {
 	if err := owner.verifyProject(); err != nil {
 		return err
 	}
@@ -1603,6 +1608,11 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 			}
 		}
 		transactionRenameHook(prepared.operation.Path)
+	}
+	if engine.checkInputs != nil {
+		if err := engine.checkInputs(); err != nil {
+			return recoverApplyFailure(owner, id, err)
+		}
 	}
 	if finalize != nil {
 		if err := owner.verifyProject(); err != nil {

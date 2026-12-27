@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -42,6 +43,7 @@ type Notice struct {
 
 // Result is one throttled freshness attempt.
 type Result struct {
+	contents        *cli.PackageContents
 	Policy          freshness.Policy                `json:"policy"`
 	Throttled       bool                            `json:"throttled,omitempty"`
 	Outdated        []dependency.OutdatedDependency `json:"outdated"`

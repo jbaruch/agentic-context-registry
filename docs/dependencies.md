@@ -331,7 +331,10 @@ instead of the live plugin. Locked operations require the copy's manifest
 identity, version, and inventory hash to match the lock. Keep declared content
 unchanged while ACR copies it. The copy is not a point-in-time filesystem
 snapshot, and ACR does not guarantee detection of edits made during copying.
-ACR removes the copy after each operation.
+When first-install defaults depend on package skills, the prompt, lock and
+immediate realization use the same verified copy. Edits made while answering
+the prompt are picked up by a subsequent explicit path install. ACR removes
+the copy after each operation.
 There is no persistent vendor copy or symlink, and ACR does not edit the plugin.
 
 Explicit path installation authorizes the canonical directory for this project

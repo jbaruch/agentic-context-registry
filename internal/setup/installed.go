@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 // Host is the read-only view of the machine that Installed inspects. The zero
@@ -85,13 +86,13 @@ func (host Host) hasHomeDirectory(name string) bool {
 }
 
 // Layout is what setup knows of the project an agent selection is realized
-// into. Setup runs before any package is resolved, so it judges a selection
-// against a package that ships a hook, a rule and a skill: it withholds an
-// agent the first such package would make realization refuse.
+// into, including the verified package contents when available.
 type Layout struct {
 	// SharedSkills is the sharedSkills setting agents.yaml stores; a project
 	// without the file has none, and setup never writes it.
 	SharedSkills bool
+	// Contents is nil before a command has verified its packages.
+	Contents *cli.PackageContents
 	// RuleHosts reports the conflicts that depend on the project's
 	// instruction files, as adapter.RuleHostConflicts does. Nil reports none.
 	RuleHosts func(agents []string) []adapter.SelectionConflict
@@ -101,7 +102,11 @@ type Layout struct {
 // selection. An empty answer is the only one that lets setup write agents or
 // print a command that selects them.
 func (layout Layout) Conflicts(agents []string) []adapter.SelectionConflict {
-	conflicts := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Hooks: true, Rules: true, Skills: true}.Conflicts()
+	selection := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Rules: true, Skills: true}
+	if layout.Contents != nil {
+		selection.Rules, selection.Skills, selection.Scripts = layout.Contents.Rules, layout.Contents.Skills, layout.Contents.Scripts
+	}
+	conflicts := selection.Conflicts()
 	if layout.RuleHosts != nil {
 		conflicts = append(conflicts, layout.RuleHosts(agents)...)
 	}
@@ -126,28 +131,40 @@ func Compatible(kept, candidates []string, layout Layout) (selected []string, wi
 }
 
 // CompatibleDefaults prefers project agents for initial setup, but can
-// withhold a project agent when the instruction files refuse its rule delivery.
+// withhold a project agent when the verified package would conflict.
 func CompatibleDefaults(project, installed []string, layout Layout) (selected []string, withheld []Withheld) {
 	return compatible(project, installed, layout, true)
 }
 
-func compatible(kept, candidates []string, layout Layout, resolveRuleHosts bool) (selected []string, withheld []Withheld) {
+func compatible(kept, candidates []string, layout Layout, initial bool) (selected []string, withheld []Withheld) {
 	selected = Union(kept, candidates)
 	existing := layout.Conflicts(Union(kept))
 	for {
-		conflict, agent, found := firstAdded(layout.Conflicts(selected), existing, kept)
+		conflicts := layout.Conflicts(selected)
+		conflict, agent, found := firstAdded(conflicts, existing, kept)
 		if !found {
-			if !resolveRuleHosts || layout.RuleHosts == nil {
+			if !initial || len(conflicts) == 0 {
 				break
 			}
-			refusals := layout.RuleHosts(selected)
-			if len(refusals) == 0 {
-				break
+			// Before resolution, keep project detections except for conflicts
+			// with Grok skill trees or the project's instruction files.
+			conflict = conflicts[0]
+			if layout.Contents == nil {
+				index := slices.IndexFunc(conflicts, func(c adapter.SelectionConflict) bool {
+					return c.Kind == adapter.ConflictGrokSkillTrees
+				})
+				if index >= 0 {
+					conflict = conflicts[index]
+				} else if layout.RuleHosts != nil {
+					refusals := layout.RuleHosts(selected)
+					if len(refusals) == 0 {
+						break
+					}
+					conflict = refusals[0]
+				} else {
+					break
+				}
 			}
-			// The remaining rule-host refusal involves project agents.
-			// Follow its removal order and keep the other project agents
-			// preferred on the next iteration.
-			conflict = refusals[0]
 			agent = conflict.Agents[0]
 		}
 		selected = slices.DeleteFunc(selected, func(other string) bool { return other == agent })

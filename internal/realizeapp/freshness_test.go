@@ -142,6 +142,11 @@ func seedFreshnessUserConfigs(t *testing.T, root string) {
 // in diagnostics, without creating another native hook definition.
 func freshnessHookCount(t *testing.T, path string, content []byte) int {
 	t.Helper()
+	return len(freshnessCommands(t, path, content))
+}
+
+func freshnessCommands(t *testing.T, path string, content []byte) []string {
+	t.Helper()
 	var document struct {
 		Hooks map[string][]struct {
 			Command string `json:"command" toml:"command"`
@@ -159,18 +164,21 @@ func freshnessHookCount(t *testing.T, path string, content []byte) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	count := 0
-	for _, groups := range document.Hooks {
+	var commands []string
+	for event, groups := range document.Hooks {
+		if event != "SessionStart" && event != "sessionStart" {
+			continue
+		}
 		for _, group := range groups {
 			if strings.Contains(group.Command, "freshness-session-start") {
-				count++
+				commands = append(commands, group.Command)
 			}
 			for _, hook := range group.Hooks {
 				if strings.Contains(hook.Command, "freshness-session-start") {
-					count++
+					commands = append(commands, hook.Command)
 				}
 			}
 		}
 	}
-	return count
+	return commands
 }

@@ -38,23 +38,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInit {
 		return application.initialize(ctx, invocation)
 	}
-	selection, setupRan, err := application.setupFirstInstall(ctx, invocation)
+	firstPackage, err := application.setupFirstInstall(ctx, &invocation)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	if len(selection.Agents) != 0 {
-		if !invocation.DryRun {
-			if err := realize.CheckSetupMutation(invocation.ProjectDirectory, selection.Track); err != nil {
-				return cli.Result{}, setupError(err)
-			}
-		}
-		invocation.SelectedInstallSetup = &cli.InstallSetup{
-			Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track,
-		}
-	}
 	var accepted []string
 	var changed []cli.Notice
-	if !setupRan {
+	if firstPackage == nil {
 		// A first install just asked which agents to select, so the user chose.
 		accepted, changed, err = application.offerUnselected(ctx, invocation)
 		if err != nil {
@@ -73,43 +63,43 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case changed != nil:
 		result.Notices = append(result.Notices, changed...)
 	case reportsUnselected(invocation.Command) && (err == nil || reportsDrift(err)):
-		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)...)
+		contents := result.PackageContents
+		if firstPackage != nil {
+			contents = firstPackage // A lock-only first install also verified its package.
+		}
+		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, contents)...)
 	}
 	return result, err
 }
 
-// setupFirstInstall answers the init questions before the first acr install
-// SOURCE of a project that has no agents.yaml. ran reports that it did. Absence, not an empty agents
-// list, is the trigger: a project that deliberately selected nothing must not
-// be asked again on every install. A bare acr install reconciles declarations
-// a project without an agents.yaml does not have, so it asks nothing.
-func (application *Application) setupFirstInstall(ctx context.Context, invocation cli.Invocation) (selection setup.Selection, ran bool, err error) {
+// setupFirstInstall binds setup to verification of the first dependency. The
+// installer commits the accepted answers and the dependency together.
+func (application *Application) setupFirstInstall(ctx context.Context, invocation *cli.Invocation) (*cli.PackageContents, error) {
 	if invocation.Command != cli.CommandInstall || (invocation.Source == "" && invocation.LocalPath == "") {
-		return setup.Selection{}, false, nil
+		return nil, nil
 	}
 	configured, err := setup.Configured(invocation.ProjectDirectory)
 	if err != nil || configured {
-		return setup.Selection{}, false, err
+		return nil, err
 	}
-	if err := dependency.ValidateInstallSource(invocation); err != nil {
-		return setup.Selection{}, false, err
+	if err := dependency.ValidateInstallSource(*invocation); err != nil {
+		return nil, err
 	}
-	selection, err = application.chooseSetup(ctx, invocation, configured)
-	if err != nil {
-		return setup.Selection{}, true, err
+	if !invocation.DryRun {
+		if err := realize.CheckSetupMutation(invocation.ProjectDirectory, invocation.Track); err != nil {
+			return nil, err
+		}
 	}
-	if strings.Contains(invocation.Source, "#") || strings.HasPrefix(invocation.Source, "npm:") {
-		// Install persists this selection with the dependency only after resolution.
-		return selection, true, nil
+	var verified cli.PackageContents
+	invocation.ChooseInstallSetup = func(contents cli.PackageContents) (*cli.InstallSetup, error) {
+		verified = contents
+		selection, err := application.chooseSetup(ctx, *invocation, false, &verified)
+		if err != nil {
+			return nil, setupError(err)
+		}
+		return &cli.InstallSetup{Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track}, nil
 	}
-	if _, err := setup.Apply(ctx, invocation.ProjectDirectory, selection, invocation.DryRun); err != nil {
-		return setup.Selection{}, true, err
-	}
-	if invocation.DryRun {
-		// Nothing was written, so the preview carries the selection instead.
-		return selection, true, nil
-	}
-	return setup.Selection{}, true, nil
+	return &verified, nil
 }
 
 // chooseDowngrade asks the three-option rollback question and re-invokes the
@@ -210,7 +200,7 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	if err != nil {
 		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix the reported problem, then run 'acr init' in the project directory."}}, nil
 	}
-	offer, ok := application.unselectedFrom(invocation.ProjectDirectory, stored)
+	offer, ok := application.unselectedFrom(ctx, invocation.ProjectDirectory, stored, nil)
 	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {
 		return nil, nil, nil
 	}
@@ -233,15 +223,15 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
 		return nil, nil, nil
 	}
-	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track)
+	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track, nil)
 	selected, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, snapshot, offer.proposed, layout)
 	if err != nil || selected.Written {
 		return selected.Stored, nil, err
 	}
-	changed = application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)
+	changed = application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, nil)
 	reason := dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + selectionText(selected.Stored) + "."
 	if len(selected.Conflicts) != 0 {
-		reason = "the yes was not written, because " + refusedSelection(selected.Conflicts, "")
+		reason = "the yes was not written, because " + refusedSelection(selected.Conflicts, "", nil)
 	}
 	if len(changed) == 0 {
 		changed = []cli.Notice{{Code: "installed_agent_not_selected", Message: reason}}

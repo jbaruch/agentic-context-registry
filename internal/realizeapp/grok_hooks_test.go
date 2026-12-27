@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ esac
 		{ID: "prompt", Event: manifest.HookUserPromptSubmit, Path: "hooks/fixture.sh", Args: args},
 		{ID: "end", Event: manifest.HookSessionEnd, Path: "hooks/fixture.sh", Args: args},
 		{ID: "after", Event: manifest.HookPostToolUse, Path: "hooks/fixture.sh", Args: args},
-		{ID: "unverified", Event: manifest.HookStop, Path: "hooks/fixture.sh"},
+		{ID: "stop", Event: manifest.HookStop, Path: "hooks/fixture.sh", Args: args},
 	}
 	state.Project.Agents, state.Project.Freshness = []string{"grok"}, "none"
 	if err := dependency.WriteState(project, state); err != nil {
@@ -80,7 +81,7 @@ esac
 		if status != cli.ExitSuccess {
 			t.Fatalf("%s exit = %d, stdout = %q, stderr = %q", operation, status, stdout, stderr)
 		}
-		if notices := grokNotices(t, stdout); len(notices) != 1 || notices[0].Code != "adapter_hook_skipped" || !strings.Contains(notices[0].Message, "(stop)") {
+		if notices := grokNotices(t, stdout); len(notices) != 0 {
 			t.Fatalf("%s notices = %#v", operation, notices)
 		}
 	}
@@ -103,17 +104,21 @@ esac
 	if err := json.Unmarshal(config, &document); err != nil {
 		t.Fatal(err)
 	}
-	for _, event := range []string{"SessionStart", "PreToolUse", "UserPromptSubmit", "SessionEnd", "PostToolUse"} {
+	for _, event := range []string{"SessionStart", "PreToolUse", "UserPromptSubmit", "SessionEnd", "PostToolUse", "Stop"} {
 		groups := document.Hooks[event]
 		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
 			t.Fatalf("%s has unexpected handlers: %#v", event, groups)
 		}
 		hook := groups[0].Hooks[0]
-		if hook.Type != "command" || hook.Timeout != 5 || hook.FailClosed != (event == "PreToolUse" || event == "UserPromptSubmit") {
+		timeout := 5
+		if event == "Stop" {
+			timeout = 600
+		}
+		if hook.Type != "command" || hook.Timeout != timeout || hook.FailClosed != (event == "PreToolUse" || event == "UserPromptSubmit") {
 			t.Fatalf("%s handler = %#v", event, hook)
 		}
 	}
-	if len(document.Hooks) != 5 {
+	if len(document.Hooks) != 6 {
 		t.Fatalf("unexpected events: %v", document.Hooks)
 	}
 	if subdir != "" {
@@ -356,8 +361,60 @@ esac
 				t.Fatalf("%s malformed input reply = %q, diagnostic = %q", passive.event, reply, diagnostic)
 			}
 		}
+		stop := common("stop")
+		stop["stopHookActive"], stop["reason"], stop["lastAssistantMessage"] = false, "end_turn", "fixture answer"
+		writeReply("reply", "")
+		if reply, diagnostic := run("Stop", stop, workspace, searchPath); reply != "{}" || diagnostic != "" {
+			t.Fatalf("neutral stop reply = %q, diagnostic = %q", reply, diagnostic)
+		}
+		if fields := assertCanonical("Stop"); fields["stop_hook_active"] != false || fields["last_assistant_message"] != "fixture answer" {
+			t.Fatalf("canonical stop fields = %v", fields)
+		}
+		// Grok fires Stop again at session end; the package hook runs once per turn end.
+		if err := os.Remove(filepath.Join(project, "input.json")); err != nil {
+			t.Fatal(err)
+		}
+		closing := common("stop")
+		closing["reason"] = "shutdown"
+		if reply, diagnostic := run("Stop", closing, workspace, searchPath); reply != "{}" || diagnostic != "" {
+			t.Fatalf("session-end stop reply = %q, diagnostic = %q", reply, diagnostic)
+		}
+		if _, err := os.Stat(filepath.Join(project, "input.json")); !os.IsNotExist(err) {
+			t.Fatalf("session-end Stop ran the package hook: %v", err)
+		}
+		for _, test := range []struct{ mode, output, want, reason string }{
+			{"reply", `{"decision":"block","reason":"run the tests"}`, "block", "run the tests"},
+			{"exit2", "", "block", "fixture exit two"},
+			{"reply", `{"continue":false,"stopReason":"budget spent"}`, "stop", "budget spent"},
+		} {
+			writeReply(test.mode, test.output)
+			reply, _ := run("Stop", stop, workspace, searchPath)
+			var decision struct {
+				Decision, Reason, StopReason string
+				Continue                     *bool
+			}
+			if err := json.Unmarshal([]byte(reply), &decision); err != nil {
+				t.Fatalf("stop %s reply = %q (%v)", test.mode, reply, err)
+			}
+			blocked := decision.Decision == "block" && strings.Contains(decision.Reason, test.reason)
+			stopped := decision.Continue != nil && !*decision.Continue && strings.Contains(decision.StopReason, test.reason)
+			if (test.want == "block") != blocked || (test.want == "stop") != stopped {
+				t.Fatalf("stop %s reply = %q", test.mode, reply)
+			}
+		}
+		// A failing gate lets the turn end: Grok fails open on Stop either way.
+		for _, test := range []struct{ mode, output, diagnostic string }{
+			{"reply", "{", "invalid hook response"},
+			{"crash", "", "exited 7"},
+			{"reply", `{"hookSpecificOutput":{"additionalContext":"more"}}`, "dropped unsupported hook output"},
+		} {
+			writeReply(test.mode, test.output)
+			if reply, diagnostic := run("Stop", stop, workspace, searchPath); reply != "{}" || !strings.Contains(diagnostic, test.diagnostic) {
+				t.Fatalf("stop %s reply = %q, diagnostic = %q", test.mode, reply, diagnostic)
+			}
+		}
 		executables, err := filepath.Glob(filepath.Join(project, ".grok/hooks/*/fixture.sh"))
-		if err != nil || len(executables) != 5 {
+		if err != nil || len(executables) != 6 {
 			t.Fatalf("generated executables = %q (%v)", executables, err)
 		}
 		for _, executable := range executables {
@@ -383,61 +440,304 @@ esac
 	}
 }
 
-func TestGrokRefusesRetainedHookBindings(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("Grok native hook projection is scoped to Linux and macOS")
+func TestHookStandDownKeepsFreshnessUnderGrok(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows realization supports only Codex")
 	}
-	for _, test := range []struct{ first, second, target string }{
-		{"claude-code", "grok", ".claude/settings.json"},
-		{"cursor", "grok", ".cursor/hooks.json"},
-		{"grok", "claude-code", grok.HooksConfig},
-		{"grok", "cursor", grok.HooksConfig},
+	root, packageRoot, state, value := realizationFixture(t)
+	initRepository(t, root)
+	value.Artifacts.Rules = nil
+	state.Project.Agents = []string{"claude-code", "cursor", "grok"}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	realizeGrokSubset(t, application, root, "--agent", "cursor")
+	const cursorPath = ".cursor/hooks.json"
+	if config := readProjectFile(t, root, cursorPath); freshnessHookCount(t, cursorPath, config) != 1 || bytes.Contains(config, []byte("GROK_HOOK_EVENT")) {
+		t.Fatalf("Cursor must provide freshness before Claude is realized: %s", config)
+	}
+	for _, args := range [][]string{nil, {"--agent", "cursor"}} {
+		realizeGrokSubset(t, application, root, args...)
+		for _, test := range []struct {
+			path      string
+			standDown bool
+		}{
+			{".claude/settings.json", false},
+			{cursorPath, true},
+		} {
+			config := readProjectFile(t, root, test.path)
+			if freshnessHookCount(t, test.path, config) != 1 || bytes.Contains(config, []byte("GROK_HOOK_EVENT")) != test.standDown {
+				t.Errorf("realize %v: %s freshness binding under Grok: want stand-down %t, got %s", args, test.path, test.standDown, config)
+			}
+		}
+	}
+}
+
+// A subset preserves omitted bindings. Exercise the shell commands seen by
+// each host, including imports left behind by the preceding realization.
+func TestFreshnessSubsetTransitions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows realization supports only Codex")
+	}
+	probe := filepath.Join(t.TempDir(), "acr")
+	writeFixture(t, probe, []byte("#!/bin/sh\n[ \"$1 $2\" = 'freshness run' ] && printf '%s %s\\n' \"$5\" \"$6\" >> \"$dispatch_log\"\n"), 0o755)
+	for _, agents := range [][]string{{"claude-code", "cursor", "grok"}, {"claude-code", "cursor", "grok", "codex"}} {
+		var subsets [][]string
+		for mask := 1; mask < 1<<len(agents); mask++ {
+			var subset []string
+			for i, id := range agents {
+				if mask&(1<<i) != 0 {
+					subset = append(subset, id)
+				}
+			}
+			subsets = append(subsets, subset)
+		}
+		// Each refused start leaves this same empty project for its agent list.
+		for _, from := range append([][]string{nil}, subsets...) {
+			name := "empty"
+			if len(from) != 0 {
+				name = strings.Join(from, "+")
+			}
+			t.Run(strings.Join(agents, "+")+"/"+name, func(t *testing.T) {
+				start := t.TempDir()
+				state := dependency.State{
+					Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: agents, Freshness: "install"},
+					Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+				}
+				if err := dependency.WriteState(start, state); err != nil {
+					t.Fatal(err)
+				}
+				if len(from) != 0 {
+					before := hashProjectTree(t, start)
+					if !realizeFreshnessSubset(t, start, agents, from, "") {
+						if !reflect.DeepEqual(before, hashProjectTree(t, start)) {
+							t.Fatal("refused starting selection changed the project")
+						}
+						return
+					}
+				}
+				for _, to := range subsets {
+					for _, policy := range []string{"install", "outdated"} {
+						t.Run(strings.Join(to, "+")+"/"+policy, func(t *testing.T) {
+							checkFreshnessTransition(t, start, probe, agents, from, to, policy)
+						})
+					}
+				}
+			})
+		}
+	}
+}
+
+func checkFreshnessTransition(t *testing.T, start, probe string, agents, previous, to []string, policy string) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.CopyFS(root, os.DirFS(start)); err != nil {
+		t.Fatal(err)
+	}
+	if policy != "install" {
+		setFreshnessPolicy(t, root, policy)
+	}
+
+	// A retained Claude-only hook still runs in Cursor. Changing
+	// either companion's policy also needs a joint realization.
+	selectClaude, selectCursor := slices.Contains(to, "claude-code"), slices.Contains(to, "cursor")
+	keptClaude, keptCursor := slices.Contains(previous, "claude-code"), slices.Contains(previous, "cursor")
+	var companion string
+	switch {
+	case selectCursor && !selectClaude && keptClaude && (!keptCursor || policy != "install"):
+		companion = "claude-code"
+	case selectClaude && !selectCursor && keptCursor && policy != "install":
+		companion = "cursor"
+	}
+	policies := map[string]string{}
+	for _, id := range previous {
+		policies[id] = "install"
+	}
+	if realizeFreshnessSubset(t, root, agents, to, companion) {
+		for _, id := range to {
+			policies[id] = policy
+		}
+		if selectClaude && keptCursor {
+			policies["cursor"] = policy
+		}
+		if selectCursor && keptClaude {
+			policies["claude-code"] = policy
+		}
+	}
+	checkFreshnessDispatch(t, root, probe, agents, policies)
+}
+
+func realizeFreshnessSubset(t *testing.T, root string, agents, subset []string, companion string) bool {
+	t.Helper()
+	app := &Application{service: NewService(noPackageLoader{}), fallback: cli.UnavailableApplication{}}
+	args := []string{"realize", "--project", root}
+	for _, id := range subset {
+		args = append(args, "--agent", id)
+	}
+	var refusal string
+	if slices.Contains(subset, "grok") && len(subset) < len(agents) {
+		refusal = "--agent grok also needs"
+	} else if companion != "" {
+		refusal = "add --agent " + companion
+	}
+	_, stderr, code := runCLI(t, app, args...)
+	if code == cli.ExitSuccess {
+		if refusal != "" {
+			t.Errorf("realize %v succeeded, want refusal %q", subset, refusal)
+		}
+		return true
+	}
+	if refusal == "" || code != cli.ExitUsage || !strings.Contains(stderr, refusal) {
+		t.Fatalf("realize %v exit %d: %s", subset, code, stderr)
+	}
+	return false
+}
+
+func checkFreshnessDispatch(t *testing.T, root, probe string, agents []string, policies map[string]string) {
+	t.Helper()
+	configs := map[string]string{
+		"claude-code": ".claude/settings.json", "cursor": ".cursor/hooks.json",
+		"grok": grok.HooksConfig, "codex": ".codex/config.toml",
+	}
+	for _, host := range []struct {
+		id, env string
+		loads   []string
+	}{
+		{"claude-code", "CLAUDECODE=1", []string{"claude-code"}},
+		{"cursor", "CURSOR_VERSION=1", []string{"cursor", "claude-code"}},
+		{"cursor", "CURSOR_VERSION=1", []string{"cursor"}},
+		{"grok", "GROK_HOOK_EVENT=SessionStart", []string{"grok", "cursor", "claude-code"}},
+		{"codex", "", []string{"codex"}},
 	} {
-		t.Run(test.first+" to "+test.second, func(t *testing.T) {
-			root, packageRoot, state, value := realizationFixture(t)
-			initRepository(t, root)
-			value.Artifacts.Rules = nil
-			value.Artifacts.Hooks = []manifest.HookArtifact{{ID: "gate", Event: manifest.HookPreToolUse, Path: "hooks/gate.sh"}}
-			writeFixture(t, filepath.Join(packageRoot, "hooks/gate.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
-			state.Project.Agents, state.Project.Freshness = []string{test.first}, "none"
-			if err := dependency.WriteState(root, state); err != nil {
-				t.Fatal(err)
+		if !slices.Contains(agents, host.id) {
+			continue
+		}
+		log := filepath.Join(root, host.id+".log")
+		writeFixture(t, log, nil, 0o600)
+		want := ""
+		for _, owner := range host.loads {
+			// Grok has no native freshness binding. Count calls from its imports.
+			if policy := policies[owner]; owner != "grok" && policy != "" {
+				want = "--policy " + policy + "\n"
 			}
-			withHook := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-			if stdout, stderr, status := runCLI(t, withHook, "realize", "--project", root); status != cli.ExitSuccess {
-				t.Fatalf("initial realization exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
+			path := configs[owner]
+			data, err := os.ReadFile(filepath.Join(root, path))
+			if os.IsNotExist(err) {
+				continue
 			}
-			current, err := dependency.LoadState(root)
 			if err != nil {
 				t.Fatal(err)
 			}
-			current.Project.Agents = []string{test.second}
-			if err := dependency.WriteState(root, current); err != nil {
-				t.Fatal(err)
-			}
-			value.Artifacts.Hooks = nil
-			withoutHook := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-			before := hashProjectTree(t, root)
-			// Leave the previous binding scoped out.
-			args := []string{"realize", "--project", root, "--agent", test.second}
-			if test.second == "grok" {
-				// Selecting only Grok refuses the omitted imported host even
-				// before the package-sensitive retained hook check.
-				if stdout, stderr, status := runCLI(t, withoutHook, args...); status != cli.ExitUsage || !strings.Contains(stderr, "--agent grok also needs "+test.first) {
-					t.Fatalf("retained import selection exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
+			for _, command := range freshnessCommands(t, path, data) {
+				cmd := exec.Command("sh", "-c", command)
+				cmd.Dir = root
+				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ACR_BIN=" + probe, "dispatch_log=" + log}
+				if host.env != "" {
+					cmd.Env = append(cmd.Env, host.env)
 				}
-			} else if stdout, stderr, status := runCLI(t, withoutHook, args...); status != cli.ExitConflict || !strings.Contains(stderr, test.target) {
-				t.Fatalf("retained native hook selection exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
+				cmd.Stdin = strings.NewReader(`{"session_id":"fixture","source":"startup"}`)
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s running %s: %v: %s", host.id, path, err, output)
+				}
 			}
-			if after := hashProjectTree(t, root); !reflect.DeepEqual(after, before) {
-				t.Fatalf("refused selection changed the project")
+		}
+		if got := string(readProjectFile(t, root, host.id+".log")); got != want {
+			t.Errorf("%s loading %v: freshness calls = %q, want %q", host.id, host.loads, got, want)
+		}
+	}
+}
+
+// Grok, Claude Code and Cursor each register every package hook natively.
+// Grok also runs ACR's .claude/settings.json and .cursor/hooks.json entries,
+// and Cursor runs the Claude ones, so those copies carry the stand-down for
+// exactly the hosts that are selected beside them.
+func TestGrokBesideClaudeCodeAndCursorHooks(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Grok native hook projection is scoped to Linux and macOS")
+	}
+	root, packageRoot, state, value := realizationFixture(t)
+	initRepository(t, root)
+	value.Artifacts.Rules = nil
+	writeFixture(t, filepath.Join(packageRoot, "hooks/hook.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	value.Artifacts.Hooks = []manifest.HookArtifact{
+		{ID: "start", Event: manifest.HookSessionStart, Path: "hooks/hook.sh"},
+		{ID: "end", Event: manifest.HookSessionEnd, Path: "hooks/hook.sh"},
+		{ID: "guard", Event: manifest.HookPreToolUse, Path: "hooks/hook.sh", Tool: manifest.HookToolShell},
+		{ID: "seats", Event: manifest.HookStop, Path: "hooks/hook.sh"},
+	}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	realizeAgents := func(agents ...string) {
+		t.Helper()
+		current, err := dependency.LoadState(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.Project.Agents, current.Project.Freshness = agents, "none"
+		if err := dependency.WriteState(root, current); err != nil {
+			t.Fatal(err)
+		}
+		if stdout, stderr, status := runCLI(t, application, "realize", "--project", root); status != cli.ExitSuccess {
+			t.Fatalf("realize %v exit = %d, stdout = %q, stderr = %q", agents, status, stdout, stderr)
+		}
+	}
+	commands := func(path string) []string {
+		t.Helper()
+		var document struct {
+			Hooks map[string][]json.RawMessage
+		}
+		if err := json.Unmarshal(readProjectFile(t, root, path), &document); err != nil {
+			t.Fatal(err)
+		}
+		var result []string
+		for _, entries := range document.Hooks {
+			for _, raw := range entries {
+				var entry struct {
+					Command string
+					Hooks   []struct{ Command string }
+				}
+				if err := json.Unmarshal(raw, &entry); err != nil {
+					t.Fatal(err)
+				}
+				if entry.Command != "" {
+					result = append(result, entry.Command)
+				}
+				for _, hook := range entry.Hooks {
+					result = append(result, hook.Command)
+				}
 			}
-			if stdout, stderr, status := runCLI(t, withoutHook, "realize", "--project", root); status != cli.ExitSuccess {
-				t.Fatalf("full realization exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
+		}
+		if len(result) != 4 {
+			t.Fatalf("%s commands = %q, want one per package hook", path, result)
+		}
+		return result
+	}
+	standsDown := func(path, variable string, want bool) {
+		t.Helper()
+		for _, command := range commands(path) {
+			if strings.Contains(command, variable) != want {
+				t.Fatalf("%s command stands down on %s = %t, want %t: %s", path, variable, !want, want, command)
 			}
-			if _, err := os.Stat(filepath.Join(root, test.target)); !os.IsNotExist(err) {
-				t.Fatalf("full realization did not retire %s: %v", test.target, err)
-			}
-		})
+		}
+	}
+
+	realizeAgents("claude-code", "cursor", "grok")
+	standsDown(".claude/settings.json", "GROK_HOOK_EVENT", true)
+	standsDown(".claude/settings.json", "CURSOR_VERSION", true)
+	standsDown(".cursor/hooks.json", "GROK_HOOK_EVENT", true)
+	standsDown(grok.HooksConfig, "GROK_HOOK_EVENT", false)
+	if grokEvents := string(readProjectFile(t, root, grok.HooksConfig)); !strings.Contains(grokEvents, `"Stop"`) {
+		t.Fatalf("Grok binding lacks Stop: %s", grokEvents)
+	}
+
+	realizeAgents("claude-code", "cursor")
+	standsDown(".claude/settings.json", "GROK_HOOK_EVENT", false)
+	standsDown(".claude/settings.json", "CURSOR_VERSION", true)
+	standsDown(".cursor/hooks.json", "GROK_HOOK_EVENT", false)
+	if _, err := os.Stat(filepath.Join(root, grok.HooksConfig)); !os.IsNotExist(err) {
+		t.Fatalf("removing grok kept its binding: %v", err)
 	}
 }
