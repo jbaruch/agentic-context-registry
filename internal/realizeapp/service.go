@@ -761,17 +761,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return Result{}, err
 		}
-		// A pulled lock may no longer list a tree that still wins CLI discovery.
+		// A pulled lock may no longer list a tree that can still win Cursor discovery.
 		owned := make(map[string]bool, len(committed.Targets))
 		for _, target := range committed.Targets {
 			owned[target.Path] = true
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
 			if slices.Contains(projectAgents, "cursor") {
-				for _, tree := range adapter.CursorCLISkillRoots() {
-					if slices.Contains(skills[name], tree) {
-						break
-					}
+				for _, tree := range skillLayout.UnownedCursorRoots(skills[name]) {
 					filename := path.Join(tree, name, "SKILL.md")
 					if owned[filename] {
 						continue
@@ -781,12 +778,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 					} else if err != nil {
 						return Result{}, err
 					}
-					return Result{}, diagnostic.WithAdvice(fmt.Errorf("Cursor CLI selects %s outside the current ownership ledger", filename), "review and move that skill directory outside Cursor's discovery roots, then run acr realize")
+					return Result{}, diagnostic.WithAdvice(fmt.Errorf("Cursor can select %s outside the current ownership ledger", filename), "review and move that skill directory outside Cursor's discovery roots, then run acr realize")
 				}
 			}
 			actual := skillLayout.VisibleTrees(skills[name])
-			if conflicts := actual.DuplicateSkills(); len(conflicts) != 0 {
-				return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s: %s", name, conflicts[0].SkillMessage())
+			for _, conflict := range actual.DuplicateSkills() {
+				if !slices.Equal(conflict.Trees, skillLayout.Loaded(conflict.Agents[0])) {
+					return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s would retain extra copies of %s in %s. Run acr realize without --agent.", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "))
+				}
 			}
 			for _, notice := range actual.Notices() {
 				if !slices.Contains(notices, notice) {
@@ -1491,7 +1490,7 @@ func selectAdapters(agentIDs []string, layout adapter.SkillLayout) ([]adapter.Ad
 		}
 		switch id {
 		case "antigravity":
-			scripts := slices.ContainsFunc(ids, func(id string) bool { return id == "codex" || id == "cursor" || id == "claude-code" })
+			scripts := (adapter.Selection{Agents: ids}).AntigravityScripts()
 			adapters = append(adapters, antigravity.Adapter{Skills: layout.Tree(id), Scripts: scripts})
 		case "claude-code":
 			adapters = append(adapters, claudecode.New())

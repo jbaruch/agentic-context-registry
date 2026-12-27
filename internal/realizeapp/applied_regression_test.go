@@ -793,7 +793,7 @@ func TestAppliedReceiptIgnoresVersionAndExclusionClaims(t *testing.T) {
 	assertAppliedEqualsCommitted(t, a)
 }
 
-// withoutSkillLayout drops the Cursor duplicate-skill notice that every
+// withoutSkillLayout drops the Cursor skill discovery notice that every
 // claude-code, codex and cursor realization reports.
 func withoutSkillLayout(notices []adapter.Notice) []adapter.Notice {
 	var kept []adapter.Notice

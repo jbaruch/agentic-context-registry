@@ -377,7 +377,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		return nil, err
 	}
 	forward := false
-	needsSharedRoot := planned["antigravity"] || planned["cursor"] && (planned["grok"] || planned["copilot"])
+	needsSharedRoot := planned["antigravity"] || (planned["grok"] || planned["copilot"]) && slices.Contains(selectedRoots, "AGENTS.md")
 	if candidates == nil && needsSharedRoot && planned["claude-code"] && slices.Contains(selectedRoots, "CLAUDE.md") && !graph.Reachable("CLAUDE.md", "AGENTS.md") {
 		claude, _, err := readRuleInstructionRoot(project, "CLAUDE.md")
 		missing := errors.Is(err, fs.ErrNotExist)

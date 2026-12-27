@@ -29,6 +29,7 @@ const (
 	// ConflictGrokRuleHost: package rules land in a file Grok does not load,
 	// or in two files it loads both of.
 	ConflictGrokRuleHost    ConflictKind = "grok_rule_host"
+	ConflictPackageScripts  ConflictKind = "package_scripts"
 	ConflictRootRuleHost    ConflictKind = "root_rule_host"
 	ConflictCopilotRuleHost ConflictKind = "copilot_rule_host"
 )
@@ -57,6 +58,11 @@ func (selection Selection) has(agent string) bool {
 // present filters agents down to the selected ones, keeping their order.
 func (selection Selection) present(agents ...string) []string {
 	return slices.DeleteFunc(agents, func(agent string) bool { return !selection.has(agent) })
+}
+
+// AntigravityScripts reports whether a selected companion exposes standalone scripts.
+func (selection Selection) AntigravityScripts() bool {
+	return selection.has("codex") || selection.has("cursor") || selection.has("claude-code")
 }
 
 // HookImporters lists the other selected hosts that also run the package

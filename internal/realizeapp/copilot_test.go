@@ -84,13 +84,18 @@ func TestCopilotRefusesRuleHosts(t *testing.T) {
 	}
 }
 
-func TestCopilotRefusesTwoSkillTrees(t *testing.T) {
+func TestCopilotReportsRequiredSharedAndClaudeTrees(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"claude-code", "copilot"}, true)
 	stdout, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-	if code != cli.ExitUsage || !strings.Contains(stderr, `"code":"usage"`) || !strings.Contains(stderr, "Copilot would load the same skill from .agents/skills and .claude/skills") || !strings.Contains(stderr, "sharedSkills") {
+	if code != cli.ExitSuccess || !strings.Contains(stdout, "Copilot lists one entry per skill name across .agents/skills and .claude/skills.") {
 		t.Fatalf("realize exit %d: %s %s", code, stdout, stderr)
 	}
-	assertCopilotAbsent(t, root, ".github/skills", ".claude/skills", ".agents/skills")
+	assertCopilotAbsent(t, root, ".github/skills")
+	for _, tree := range []string{".agents/skills", ".claude/skills"} {
+		if _, err := os.Stat(filepath.Join(root, tree)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestCopilotReusesClaudePackageHooks(t *testing.T) {

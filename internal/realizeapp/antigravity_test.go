@@ -652,6 +652,12 @@ func TestAntigravityMultipleCompanionRecovery(t *testing.T) {
 			}
 			for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
 				result, err := app.service.Run(ctx, root, []string{"antigravity"}, mode)
+				if len(carried) == 2 {
+					if err == nil || !strings.Contains(err.Error(), "refresh both hook bindings") {
+						t.Fatalf("retained hook recovery: %v", err)
+					}
+					continue
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -684,5 +690,20 @@ func TestAntigravityMultipleCompanionRecovery(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAntigravityRefusesCarriedCursorHooks(t *testing.T) {
+	root, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code", "cursor"}, firstSource)
+	pkg := loader.packages[firstSource]
+	pkg.manifest.Artifacts.Rules = nil
+	loader.packages[firstSource] = pkg
+	initRepository(t, root)
+	realizeProject(t, app, root)
+	before := hashProjectTree(t, root)
+	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
+		if _, err := app.service.Run(context.Background(), root, []string{"antigravity"}, mode); err == nil || !strings.Contains(err.Error(), "Claude imports") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("carried Cursor/Claude duplicate in %s: %v", mode, err)
+		}
 	}
 }

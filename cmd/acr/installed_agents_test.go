@@ -150,9 +150,13 @@ func TestGrokFirstInstallDefaults(t *testing.T) {
 					}
 					want := installed
 					if skills && mask == 7 {
-						want = []string{"claude-code", "cursor"}
-						if !strings.Contains(stderr, "Grok would load the same package skill") || strings.Contains(stderr, "--agent claude-code --agent cursor --agent grok") {
-							t.Fatalf("expected the skill conflict and a compatible suggestion: %s", stderr)
+						for _, tree := range []string{".cursor/skills", ".grok/skills"} {
+							if _, err := os.Stat(filepath.Join(root, tree)); !os.IsNotExist(err) {
+								t.Fatalf("redundant tree %s: %v", tree, err)
+							}
+						}
+						if _, err := os.Stat(filepath.Join(root, ".claude/skills/acr__example__defaults__guide/SKILL.md")); err != nil {
+							t.Fatal(err)
 						}
 					}
 					if !slices.Equal(project.Agents, want) {
@@ -205,8 +209,28 @@ func firstInstallCLI(t *testing.T, skills bool, answer string, commands ...strin
 	return cli.New(io.Discard, &stderr, app, cli.Build{Version: "test"}), root, &stderr
 }
 
+// Standalone scripts exercise the verified selection's refusal and retry
+// even though Claude, Cursor and Grok now share ordinary package skills.
+func addStandaloneScript(t *testing.T, root string) {
+	t.Helper()
+	dir := filepath.Join(root, "local package")
+	manifestPath := filepath.Join(dir, "agent-plugin.yaml")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, []byte("  scripts:\n    - id: helper\n      path: helper.sh\n")...)
+	if err := os.WriteFile(manifestPath, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "helper.sh"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestVerifiedGrokExplicitRefusal(t *testing.T) {
 	runner, root, stderr := firstInstallCLI(t, true, "")
+	addStandaloneScript(t, root)
 	code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none", "--non-interactive", "--agent", "claude-code", "--agent", "cursor", "--agent", "grok"})
 	if code != cli.ExitUsage {
 		t.Errorf("refusal exit %d: %s", code, stderr)
@@ -240,8 +264,9 @@ func TestVerifiedGrokExplicitRefusal(t *testing.T) {
 
 func TestVerifiedGrokTerminalRetry(t *testing.T) {
 	runner, root, stderr := firstInstallCLI(t, true, "1 3 5\n\n", "claude", "cursor-agent", "grok")
+	addStandaloneScript(t, root)
 	code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none"})
-	if code != 0 || strings.Count(stderr.String(), "Which agents") != 2 || !strings.Contains(stderr.String(), "Grok would load the same package skill") {
+	if code != 0 || strings.Count(stderr.String(), "Which agents") != 2 || !strings.Contains(stderr.String(), "cannot load standalone package scripts") {
 		t.Fatalf("retry exit %d: %s", code, stderr)
 	}
 	project, err := dependency.LoadProject(root)
@@ -250,7 +275,7 @@ func TestVerifiedGrokTerminalRetry(t *testing.T) {
 	}
 }
 
-func TestVerifiedHookOnlySelection(t *testing.T) {
+func TestVerifiedSixAgentSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		flags []string
@@ -259,13 +284,13 @@ func TestVerifiedHookOnlySelection(t *testing.T) {
 		{"all", []string{"--agent", "all", "--non-interactive"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runner, root, stderr := firstInstallCLI(t, false, "\n", "agy", "claude", "cursor-agent", "grok")
+			runner, root, stderr := firstInstallCLI(t, true, "\n", "agy", "claude", "codex", "copilot", "cursor-agent", "grok")
 			args := []string{"install", "./local package", "--project", root, "--freshness", "none"}
 			if code := runner.Run(t.Context(), append(args, tc.flags...)); code != 0 {
 				t.Fatalf("install exit %d: %s", code, stderr)
 			}
 			project, err := dependency.LoadProject(root)
-			if err != nil || !slices.Equal(project.Agents, []string{"antigravity", "claude-code", "cursor", "grok"}) {
+			if err != nil || !slices.Equal(project.Agents, []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}) {
 				t.Fatalf("hook hosts %v: %v", project.Agents, err)
 			}
 		})
@@ -282,7 +307,7 @@ func TestVerifiedGrokSessionStartOffer(t *testing.T) {
 	}
 	for _, tc := range []struct{ policy, want string }{
 		{"install", "acr init --agent claude-code --agent cursor --agent grok"},
-		{"none", "if a package ships skills"},
+		{"none", "acr init --agent claude-code --agent cursor --agent grok"},
 	} {
 		stderr.Reset()
 		if code := runner.Run(t.Context(), []string{"freshness", "run", "--project", root, "--policy", tc.policy}); code != 0 || !strings.Contains(stderr.String(), tc.want) {

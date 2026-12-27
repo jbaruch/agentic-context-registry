@@ -88,8 +88,8 @@ func (host Host) hasHomeDirectory(name string) bool {
 // Layout is what setup knows of the project an agent selection is realized
 // into, including the verified package contents when available.
 type Layout struct {
-	// ProjectConflicts checks the project's instruction hosts and local skill
-	// discovery settings. Nil reports none.
+	Contents *cli.PackageContents
+	// ProjectConflicts checks the instruction files in the target project.
 	ProjectConflicts func(agents []string) []adapter.SelectionConflict
 }
 
@@ -97,10 +97,19 @@ type Layout struct {
 // selection. An empty answer is the only one that lets setup write agents or
 // print a command that selects them.
 func (layout Layout) Conflicts(agents []string) []adapter.SelectionConflict {
-	if layout.ProjectConflicts != nil {
-		return layout.ProjectConflicts(agents)
+	var conflicts []adapter.SelectionConflict
+	if layout.Contents != nil && layout.Contents.Scripts {
+		producer := (adapter.Selection{Agents: agents}).AntigravityScripts()
+		for _, agent := range []string{"grok", "copilot", "antigravity"} {
+			if slices.Contains(agents, agent) && (agent != "antigravity" || !producer) {
+				conflicts = append(conflicts, adapter.SelectionConflict{Kind: adapter.ConflictPackageScripts, Agents: []string{agent}})
+			}
+		}
 	}
-	return nil
+	if layout.ProjectConflicts != nil {
+		conflicts = append(conflicts, layout.ProjectConflicts(agents)...)
+	}
+	return conflicts
 }
 
 // Withheld is an agent Compatible left out and the refusal it would cause.
@@ -138,13 +147,10 @@ func compatible(kept, candidates []string, layout Layout, resolveProjectConflict
 		conflicts := layout.Conflicts(selected)
 		conflict, agent, found := firstAdded(conflicts, existing, kept)
 		if !found {
-			if !resolveProjectConflicts || layout.ProjectConflicts == nil {
+			if !resolveProjectConflicts || len(conflicts) == 0 {
 				break
 			}
-			refusals := layout.ProjectConflicts(selected)
-			if len(refusals) == 0 {
-				break
-			}
+			conflict = conflicts[0]
 			agent = conflict.Agents[0]
 		}
 		selected = slices.DeleteFunc(selected, func(other string) bool { return other == agent })

@@ -38,7 +38,7 @@ var hostDiscovery = map[string]struct {
 	"codex":       {skills: []string{".codex/skills", ".agents/skills"}, rules: []string{"AGENTS.md"}, hooks: map[string]string{".codex/config.toml": ""}},
 	"copilot": {skills: []string{".github/skills", ".agents/skills", ".claude/skills"}, rules: []string{"AGENTS.md", "CLAUDE.md"},
 		hooks: map[string]string{".github/hooks/acr.json": "", ".claude/settings.json": ""}},
-	"cursor": {skills: []string{".cursor/skills", ".agents/skills", ".claude/skills", ".codex/skills"}, rules: []string{"AGENTS.md", ".cursor/rules"},
+	"cursor": {skills: []string{".cursor/skills", ".agents/skills", ".claude/skills", ".codex/skills", ".grok/skills"}, rules: []string{"AGENTS.md", ".cursor/rules"},
 		hooks: map[string]string{".cursor/hooks.json": "", ".claude/settings.json": "CURSOR_VERSION"}},
 	"grok": {skills: []string{".grok/skills", ".agents/skills", ".claude/skills", ".cursor/skills"}, rules: []string{"AGENTS.md", "CLAUDE.md", ".cursor/rules"},
 		hooks: map[string]string{".grok/hooks/acr.json": "", ".claude/settings.json": "GROK_HOOK_EVENT", ".cursor/hooks.json": "GROK_HOOK_EVENT"}},
@@ -155,10 +155,9 @@ func skillCopies(t *testing.T, root string, trees []string, skill string) []stri
 	return copies
 }
 
-// All six agents realize together when each desktop imports a single tree.
+// All six agents use their default discovery settings.
 func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
-	adaptertest.DisableCursorImports(t)
-	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "false")
+	t.Setenv("CURSOR_USER_DATA_DIR", t.TempDir())
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("Grok and Copilot hook projection is scoped to Linux and macOS")
 	}
@@ -184,7 +183,7 @@ func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
 			layout = append(layout, notice.Message)
 		}
 	}
-	if len(layout) != 2 || !strings.HasPrefix(layout[0], "Cursor CLI uses .codex/skills while Cursor desktop uses .cursor/skills") || !strings.HasPrefix(layout[1], "Grok loads package skills only from .claude/skills") {
+	if len(layout) != 2 || !strings.HasPrefix(layout[0], "Cursor desktop lists one skill per ID across .claude/skills and .codex/skills") || !strings.HasPrefix(layout[1], "Grok loads package skills only from .claude/skills") {
 		t.Fatalf("skill layout notices = %q", layout)
 	}
 
@@ -193,15 +192,14 @@ func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
 	}
 	for _, host := range sixAgents {
 		discovery := hostDiscovery[host]
-		switch host {
-		case "cursor":
-			discovery.skills = []string{".cursor/skills", ".agents/skills"}
-		case "grok":
-			discovery.skills = []string{".grok/skills", ".claude/skills", ".agents/skills"}
-		}
 		for _, skill := range []string{"coding-contracts", "release"} {
 			copies := skillCopies(t, root, discovery.skills, skill)
-			if len(copies) != 1 {
+			if host == "cursor" {
+				// Desktop coalesces by project-relative skill ID, CLI by name.
+				if !reflect.DeepEqual(copies, []string{".claude/skills", ".codex/skills"}) {
+					t.Errorf("Cursor discovery roots = %v", copies)
+				}
+			} else if len(copies) != 1 {
 				t.Errorf("%s loads skill %s from %v", host, skill, copies)
 			}
 		}
@@ -586,16 +584,24 @@ func TestCursorSubsetRefreshesCLIWithDesktopImportsOff(t *testing.T) {
 	}
 }
 
-func TestCursorRefusesDuplicateDesktopSkills(t *testing.T) {
+func TestCursorCoalescesDesktopImports(t *testing.T) {
 	t.Setenv("CURSOR_USER_DATA_DIR", t.TempDir())
 	root, _, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, false, firstSource)
+	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".cursor/skills")); !os.IsNotExist(err) {
+		t.Fatalf("redundant Cursor skill tree: %v", err)
+	}
+	if result, err := service.Run(t.Context(), root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
+		t.Fatalf("repeat check: %v, %v", result.Plan, err)
+	}
+	const stale = ".cursor/skills/acr__example__first__skill0/SKILL.md"
+	writeFixture(t, filepath.Join(root, stale), []byte("user-owned skill"), 0644)
 	before := hashProjectTree(t, root)
-	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
-		if _, err := service.Run(t.Context(), root, nil, mode); err == nil || !strings.Contains(err.Error(), ".claude/skills") || !strings.Contains(err.Error(), ".codex/skills") || !strings.Contains(err.Error(), "Turn off") {
-			t.Fatalf("expected both desktop imports and remedy, got %v", err)
-		}
-		if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatal("duplicate layout refusal wrote files")
+	for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeApply} {
+		if _, err := service.Run(t.Context(), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("%s accepted a stale desktop skill or changed files: %v", mode, err)
 		}
 	}
 }

@@ -54,8 +54,7 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 				"antigravity": ".agent/skills", "claude-code": ".claude/skills", "codex": ".codex/skills",
 				"copilot": ".claude/skills", "cursor": ".claude/skills", "grok": ".claude/skills",
 			},
-			conflicts: []string{"cursor"},
-			notices:   []string{"Grok loads package skills only from .claude/skills, which it reads while [compat.claude] skills (overridden by GROK_CLAUDE_SKILLS_ENABLED) is on, the default."},
+			notices: []string{"Cursor desktop lists one skill per ID across .claude/skills and .codex/skills", "Grok loads package skills only from .claude/skills, which it reads while [compat.claude] skills (overridden by GROK_CLAUDE_SKILLS_ENABLED) is on, the default."},
 		},
 		"all six with sharedSkills": {
 			agents: []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}, shared: true,
@@ -63,7 +62,8 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 				"antigravity": ".agents/skills", "claude-code": ".claude/skills", "codex": ".agents/skills",
 				"copilot": ".agents/skills", "cursor": ".agents/skills", "grok": ".agents/skills",
 			},
-			conflicts: []string{"copilot", "cursor", "grok"},
+			conflicts: []string{"grok"},
+			notices:   []string{"Copilot lists one entry per skill name across .agents/skills and .claude/skills", "Cursor desktop lists one skill per ID across .agents/skills and .claude/skills", "Grok discovers skills in .agents/skills and .claude/skills"},
 		},
 	}
 	for name, test := range tests {
@@ -122,7 +122,7 @@ func TestSkillLayoutServesEverySelection(t *testing.T) {
 				named := slices.ContainsFunc(layout.DuplicateSkills(), func(c SelectionConflict) bool {
 					return c.Agents[0] == agent && slices.Equal(c.Trees, loaded)
 				})
-				if (len(loaded) > 1) != named {
+				if (agent != "cursor" && agent != "copilot" && len(loaded) > 1) != named {
 					t.Fatalf("%v shared=%t: %s loads %v, notices %+v", selected, shared, agent, loaded, notices)
 				}
 				gated := slices.ContainsFunc(notices, func(notice Notice) bool {
@@ -242,12 +242,12 @@ func TestGrokConditionalSkillSetting(t *testing.T) {
 func TestCompatibilityUsesAvailableProjectTrees(t *testing.T) {
 	defaultSkillSettings(t)
 	for _, tc := range []struct {
-		env    string
-		agents []string
-		cursor string
+		env            string
+		agents         []string
+		cursor, notice string
 	}{
-		{"GROK_CLAUDE_SKILLS_ENABLED", []string{"claude-code", "cursor", "grok"}, ".claude/skills"},
-		{"GROK_CURSOR_SKILLS_ENABLED", []string{"cursor", "grok"}, ".cursor/skills"},
+		{"GROK_CLAUDE_SKILLS_ENABLED", []string{"claude-code", "cursor", "grok"}, ".claude/skills", "Cursor CLI reads .grok/skills"},
+		{"GROK_CURSOR_SKILLS_ENABLED", []string{"cursor", "grok"}, ".grok/skills", "Cursor loads package skills only from .grok/skills"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
 			t.Setenv(tc.env, "false")
@@ -256,7 +256,7 @@ func TestCompatibilityUsesAvailableProjectTrees(t *testing.T) {
 				t.Fatalf("Cursor reads %s, Grok reads %s", layout.Tree("cursor"), layout.Tree("grok"))
 			}
 			if !slices.ContainsFunc(layout.Notices(), func(n Notice) bool {
-				return strings.Contains(n.Message, "Cursor CLI uses .grok/skills while Cursor desktop uses "+tc.cursor)
+				return strings.Contains(n.Message, tc.notice)
 			}) {
 				t.Fatalf("missing CLI discovery notice: %v", layout.Notices())
 			}

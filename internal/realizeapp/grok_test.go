@@ -317,6 +317,7 @@ func TestGrokRulesInAHostGrokLoads(t *testing.T) {
 		{name: "claude imports AGENTS.md", agents: []string{"claude-code", "grok"}, files: map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Shared notes.\n"}, host: "AGENTS.md"},
 		{name: "claude imports a guide", agents: []string{"claude-code", "grok"}, files: map[string]string{"CLAUDE.md": "@guide.md\n", "guide.md": "Imported notes.\n"}, refuse: `Grok does not load "guide.md"`},
 		{name: "codex override", agents: []string{"codex", "grok"}, files: map[string]string{"AGENTS.override.md": "Override notes.\n"}, refuse: `Grok does not load "AGENTS.override.md"`},
+		{name: "fresh Claude and Codex hosts", agents: []string{"claude-code", "codex", "grok"}, host: "AGENTS.md"},
 		{name: "two hosts", agents: []string{"claude-code", "codex", "grok"}, files: map[string]string{"CLAUDE.md": "Claude notes.\n", "AGENTS.md": "Codex notes.\n"}, refuse: "would show twice in Grok"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -328,6 +329,7 @@ func TestGrokRulesInAHostGrokLoads(t *testing.T) {
 				if stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot); exitCode != cli.ExitSuccess {
 					t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 				}
+				assertGrokSeesOneCopy(t, projectRoot, ".claude/skills", test.host)
 				for name, content := range test.files {
 					got, err := os.ReadFile(filepath.Join(projectRoot, name))
 					if err != nil {

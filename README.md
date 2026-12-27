@@ -46,7 +46,7 @@ For skills distributed through npm, use `acr install npm:scope/package@VERSION`.
 
 The last four columns are the kinds of content a package can carry. Claude Code, Codex, and Cursor take all four. Grok and Copilot do not support package scripts. **Version** tracks changes to the file formats each adapter writes. ACR's CLI has its own release version. See [How ACR writes each agent's files](docs/adapters.md).
 
-Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop` package hooks in trusted Git checkouts on Linux or macOS. Hooks require `/bin/bash` and `python3` ≥ 3.9 on Grok's `PATH`. First-time setup preselects installed Grok and Antigravity alongside the other agents when the project's instruction files allow it. Antigravity reads root `AGENTS.md` up to 24,000 bytes. Projects using all six agents with package skills need compatible [Cursor and Grok import settings](docs/adapters.md#skill-layout). In a Grok session, the imported copies stand down and Grok runs its own hook. When Copilot reuses Claude Code hooks alongside Cursor, launch Copilot from a shell with `CURSOR_VERSION` unset so those hooks run. See the [Grok adapter details](docs/adapters.md#grok).
+Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop` package hooks in trusted Git checkouts on Linux or macOS. Hooks require `/bin/bash` and `python3` ≥ 3.9 on Grok's `PATH`. First-time setup preselects installed Grok and Antigravity alongside the other agents when the package artifacts and project instruction files support the selection. Antigravity reads root `AGENTS.md` up to 24,000 bytes. With all six selected, the [default skill layout](docs/adapters.md#skill-layout) supplies one entry per agent without changing import settings. In a Grok session, the imported copies stand down and Grok runs its own hook. When Copilot reuses Claude Code hooks alongside Cursor, launch Copilot from a shell with `CURSOR_VERSION` unset so those hooks run. See the [Grok adapter details](docs/adapters.md#grok).
 
 ### Deferred capabilities
 
@@ -141,7 +141,7 @@ ACR writes the [lock rule](docs/dependencies.md#committing-the-lockfile) in `.ag
 
 ## What a real run looks like
 
-This example starts with a directory holding only `CLAUDE.md` and two lines of your own notes. In Cursor desktop, turn off “Include Third-Party Plugins, Skills, and Other Configs” so it can load a single native copy alongside Claude Code and Codex.
+This example starts with a directory holding only `CLAUDE.md` and two lines of your own notes.
 
 The run pins the version, the agents (`--agent`), and the freshness policy (`--freshness`), so the output does not depend on which agents this machine has. Those flags are optional; without them, the first install selects agents as described under [Try it](#try-it).
 
@@ -158,7 +158,7 @@ agents.yaml              your request: which agents, which packages
 .agents/registry.lock    what was installed: release tag, commit, content hash
 CLAUDE.md                your two lines, plus a block of rules ACR manages   (Claude Code reads this)
 AGENTS.md                the same rules in a block ACR manages               (Codex and Cursor read this)
-.claude/skills/  .codex/skills/  .cursor/skills/               the package's skills (Cursor CLI selects the Codex copy)
+.claude/skills/  .codex/skills/                                the package's skills (Cursor reuses these copies)
 .claude/hooks/   .codex/hooks/   .cursor/hooks/               the package's hooks
 .claude/settings.json  .codex/config.toml  .cursor/hooks.json   hook wiring, merged into any settings you already have
 ```

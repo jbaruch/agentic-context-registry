@@ -266,12 +266,7 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
 		return nil, nil, nil
 	}
-	if invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandRealize {
-		invocation.OfferedAgents = offer.proposed
-		invocation.OfferedAgainst = snapshot.Content
-		return nil, nil, nil
-	}
-	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track, nil)
+	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.Track, nil)
 	selected, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, snapshot, offer.proposed, layout)
 	if err != nil || selected.Written {
 		return selected.Stored, nil, err
@@ -279,7 +274,7 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	changed = application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, nil)
 	reason := dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + selectionText(selected.Stored) + "."
 	if len(selected.Conflicts) != 0 {
-		reason = "the yes was not written, because " + refusedSelection(selected.Conflicts, "", nil)
+		reason = "the yes was not written, because " + refusedSelection(selected.Conflicts, "")
 	}
 	if len(changed) == 0 {
 		changed = []cli.Notice{{Code: "installed_agent_not_selected", Message: reason}}

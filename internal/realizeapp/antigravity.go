@@ -10,6 +10,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/antigravity"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -41,7 +42,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 	rootRules := map[string]bool{}
 	cursorRules := map[string]bool{}
 	var plannedRoot *realize.Intent
-	var nativeAntigravity bool
+	var cursorHooks, claudeHooks, nativeAntigravity bool
 	observe := func(target string, entries []realize.Entry, planned bool) {
 		for _, e := range entries {
 			if planned && e.Adapter == "antigravity" {
@@ -57,6 +58,12 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 				}
 			case strings.HasPrefix(target, ".cursor/rules/"):
 				cursorRules[e.Source] = true
+			case e.Source == freshness.Source && e.ArtifactID == freshness.ArtifactID && e.SourcePath == freshness.SourcePath:
+				// The built-in hook shares a project lock and throttle across adapters.
+			case strings.HasPrefix(target, ".cursor/hooks/acr__") && e.ArtifactKind == realize.ArtifactFile:
+				cursorHooks = true
+			case target == ".claude/settings.json" && e.ArtifactKind == realize.ArtifactStructuredEntry:
+				claudeHooks = true
 			}
 		}
 	}
@@ -136,6 +143,11 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 		if cursorRules[source] {
 			return diagnostic.WithAdvice(fmt.Errorf("Cursor would load %s rules from AGENTS.md and .cursor/rules", source), "run acr realize without --agent")
 		}
+	}
+	// Joint rendering guards the Claude command under Cursor. A retained
+	// binding may predate that guard and needs a full render.
+	if cursorHooks && claudeHooks && !(slices.Contains(selected, "cursor") && slices.Contains(selected, "claude-code")) {
+		return diagnostic.WithAdvice(fmt.Errorf("Cursor would read both .cursor/hooks.json and Claude imports from .claude/settings.json"), "run the full configured realization to refresh both hook bindings")
 	}
 	return nil
 }

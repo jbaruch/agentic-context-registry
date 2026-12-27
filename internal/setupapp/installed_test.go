@@ -61,7 +61,6 @@ func assertNoProjectFile(t *testing.T, root string) {
 func TestFirstSetupWithholdsConflictingAgentsAndNamesThem(t *testing.T) {
 	t.Parallel()
 
-	const skills = "Grok would load the same package skill"
 	tests := map[string]struct {
 		project    []string
 		commands   []string
@@ -283,6 +282,8 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(strings.Repeat("a", 24001)), 0644); err != nil {
 					t.Fatal(err)
 				}
+			} else if err := os.WriteFile(filepath.Join(root, "CLAUDE.md"), []byte("Separate Claude instructions.\n"), 0644); err != nil {
+				t.Fatal(err)
 			}
 			inner := &scriptedApplication{}
 			application := installedApplication(inner, &recordingPrompter{interactive: true}, test.project, test.commands...)
@@ -412,7 +413,8 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 			stored: "schemaVersion: 7\nagents:\n  - grok\nfreshness: outdated\n", commands: []string{"claude", "cursor-agent", "grok"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, cursor", "claude-code, cursor", "--agent claude-code --agent cursor --agent grok"),
 		},
-		"missing grok and claude-code offer claude-code only": {
+		"a separate Claude host prevents offering Grok beside Codex": {
+			files:  map[string]string{"CLAUDE.md": "Separate Claude instructions.\n"},
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "grok"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeGrokRules+noticeHeldEnd, "claude-code, grok", "claude-code", "--agent claude-code --agent codex", "grok"),
 		},
