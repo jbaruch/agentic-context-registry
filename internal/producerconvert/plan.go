@@ -510,6 +510,8 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 		}
 	}
+	// A declared artifact can occupy the default suite location in a legacy package.
+	evalsDir, evalsErr := original.EvalsPath()
 	var exampleChecks func([]byte) (int, bool)
 	var automaticChangelog string
 	var historicalChangelog exampleHistoricalChangelog
@@ -519,6 +521,12 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			continue
 		}
 		reviewed, ok := replacements[name]
+		if evalsErr == nil && within(path.Join(selected, evalsDir), name) {
+			if ok {
+				return plan, invalidInput(name, reviewed.origins[0].field, "remove the replacement to preserve the eval suite verbatim")
+			}
+			continue
+		}
 		if !ok {
 			reviewed.content = state.Content
 		}

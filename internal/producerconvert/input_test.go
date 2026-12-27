@@ -26,6 +26,7 @@ func TestReviewedInputRefusesStaleAmbiguousAndOperationalEdits(t *testing.T) {
 		{"implicit deletion", file, original, "invalid_options", []patch{{"Set up", ""}}},
 		{"repeated", file, original, "invalid_options", []patch{{"once", "twice"}}},
 		{"overlap", file, original, "invalid_options", []patch{{"Set up", "Prepare"}, {"up once", "up twice"}}},
+		{"eval prompt", "plugins/orbit/evals/a/task.md", "Inspect data", "invalid_options", []patch{{"Inspect", "Modify"}}},
 		{"consumer", "AGENTS.md", "", "invalid_options", []patch{{"Tessl", "ACR"}}},
 		{"workflow", ".github/workflows/publish.yml", "", "invalid_options", []patch{{"Publish", "ACR"}}},
 		{"notice", "plugins/orbit/skills/check/LICENSE", "", "invalid_options", []patch{{"Original", "Replaced"}}},
@@ -35,6 +36,7 @@ func TestReviewedInputRefusesStaleAmbiguousAndOperationalEdits(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root, opts := fixture(t)
 			put(t, root, file, original, 0o644)
+			put(t, opts.PackageRoot, "evals/a/task.md", "Inspect data", 0o644)
 			before := treeAt(t, root)
 			data, err := json.Marshal(map[string][]any{"edits": {
 				map[string]any{"path": test.path, "sha256": strings.TrimPrefix(digest([]byte(test.source)), "sha256:"), "replace": test.changes},
