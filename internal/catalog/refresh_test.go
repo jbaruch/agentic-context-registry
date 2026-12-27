@@ -1376,6 +1376,24 @@ func TestRefreshDefersMalformedSearchPage(t *testing.T) {
 	}
 }
 
+func TestRefreshDiscoversSelectorAfterShallowTreeFailure(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.repository("owner/multi", 10, "new")
+	g.addSearch(producerQuery, 1, hit("owner/multi", 10, "plugins/new/agent-plugin.yaml", false))
+	o := testOptions(g, &fakeClock{now: fixtureNow})
+	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := g.RoundTrip(req)
+		if err == nil && req.URL.Path == "/repos/owner/multi/git/trees/HEAD" && !req.URL.Query().Has("recursive") {
+			resp.StatusCode = http.StatusBadGateway
+		}
+		return resp, err
+	})
+	next, report := refresh(t, listedCatalog(10, "github:owner/multi"), o)
+	if _, ok := find(next, "github:owner/multi#new"); !ok || !next.Partial || report.Counts["deferred"] != 1 || g.count("git/trees/HEAD") != 2 || g.count("legacy.tar.gz") != 1 {
+		t.Fatalf("rows=%v report=%v requests=%v", sources(next), report, g.requests)
+	}
+}
+
 func TestIncompleteSearchReportsRetryAndKeepsHits(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.incompleteSearch = true

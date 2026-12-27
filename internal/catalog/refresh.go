@@ -628,7 +628,7 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 		if _, listed := c.prior[eligible[0]]; listed {
 			c.repositories[repository] = cache
 		}
-	} else if recursive && !cache.recursive && cache.treeErr == nil {
+	} else if recursive && !cache.recursive {
 		// Discovery needs selector paths that the listed root's tree did not cover.
 		cache.tree, cache.treeErr = c.api.repositoryTree(ctx, repository, true)
 		cache.recursive = true
