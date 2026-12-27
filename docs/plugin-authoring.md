@@ -364,7 +364,8 @@ How the crawler finds a plugin:
 - GitHub code search for public consumer `agents.yaml` files. Each `github:`
   dependency source in such a file is a lead, whatever its pin.
 - Each pass reads at most the first result page of each search and one more
-  page that rotates daily, producer results first. It stops reading once it has
+  page when results span multiple pages. The crawler alternates which channel
+  goes first and rotates the page and hit it considers first. It stops once it has
   10 new sources, runs out of search calls, or could not verify another source
   within its GitHub API budget. Being found can take several passes.
 
@@ -392,11 +393,13 @@ Staying listed:
   renamed, or its name is reused. It is also removed when the manifest leaves
   the default branch, when the release or tag disappears, or when verification
   fails. A moved repository can be found again under its new name.
-- A row not fully verified for seven days expires.
+- A successful refresh drops rows whose last full verification was at least
+  seven days ago.
 
 To withdraw a plugin, delete or move its `agent-plugin.yaml` on the default
-branch, or make the repository private. The row is removed at its next check,
-and in any case within seven days of its last full verification.
+branch, or make the repository private. The next successful refresh that confirms the
+withdrawal or finds the row expired removes it. While refreshes fail, the
+website serves the last published snapshot.
 
 ## Diagnose concrete failures
 

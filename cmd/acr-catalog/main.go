@@ -17,7 +17,7 @@
 //
 // On success it exits 0 and prints the pass report to stdout as
 // newline-delimited key=value lines: partial=true or partial=false, then one
-// count=integer line per count in key order, then core.run_out= with the UTC
+// count=integer line per count in key order, then core.run_out= and code_search.run_out= with their UTC
 // run-out time, none if quota lasts, or unavailable if usage is unconfirmed, then one
 // alert=text line per owner alert. Diagnostics go to stderr. Failures exit 1
 // and usage errors exit 2.
@@ -140,6 +140,7 @@ func formatReport(partial bool, report catalog.Report) []byte {
 		fmt.Fprintf(&buffer, "%s=%d\n", key, report.Counts[key])
 	}
 	fmt.Fprintf(&buffer, "core.run_out=%s\n", report.QuotaRunOut)
+	fmt.Fprintf(&buffer, "code_search.run_out=%s\n", report.SearchRunOut)
 	for _, alert := range report.Alerts {
 		fmt.Fprintf(&buffer, "alert=%s\n", alert)
 	}

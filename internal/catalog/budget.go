@@ -43,10 +43,10 @@ func DefaultLimits() Limits {
 	}
 }
 
-// verifyCalls is the fewest core calls that can admit one new source:
-// identity, manifest, latest release, tag commit and archive. Each further
+// verifyCalls reserves the core reads for one new repository:
+// identity, manifest, latest release, tag commit, archive and optional release metadata. Each further
 // selector of the same repository adds one manifest read.
-const verifyCalls = 5
+const verifyCalls = 6
 
 // consumerReadCalls is the core cost of reading one consumer file: its
 // repository identity and its Contents.
@@ -86,7 +86,8 @@ type budget struct {
 	sampleDuration time.Duration
 	retryAfter     string // validated Retry-After advice for a throttled pass
 	// Code search quota from rate_limit, then from every search response.
-	searchRemaining int
+	search         quota
+	searchObserved time.Time
 }
 
 func newBudget(clock Clock, limits Limits) *budget {
@@ -100,7 +101,8 @@ func newBudget(clock Clock, limits Limits) *budget {
 func (b *budget) plan(core, search quota) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.searchRemaining = search.Remaining
+	b.search = search
+	b.searchObserved = b.clock.Now()
 	now := b.clock.Now()
 	b.remaining, b.reset = core.Remaining, time.Unix(core.Reset, 0)
 	b.used, b.quotaCurrent = core.Used, true
@@ -220,7 +222,7 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 			return 0, errors.New("crawl budget: rate_limit is read once per pass")
 		}
 	case "search":
-		if b.requests[class] >= b.limits.SearchCalls || b.searchRemaining <= b.limits.SearchReserve {
+		if b.requests[class] >= b.limits.SearchCalls || b.search.Remaining <= b.limits.SearchReserve {
 			b.mu.Unlock()
 			return 0, errSearchSpent
 		}
@@ -249,7 +251,7 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 		b.nextCore = start.Add(b.interval)
 	case "search":
 		b.nextFind = start.Add(b.limits.SearchGap)
-		b.searchRemaining--
+
 	}
 	b.requests[class]++
 	b.mu.Unlock()
@@ -266,6 +268,10 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 	if b.halted != "" {
 		b.requests[class]--
 		return 0, &budgetError{reason: b.halted}
+	}
+	if class == "search" {
+		b.searchObserved = time.Time{}
+		b.search.Remaining--
 	}
 	if class == "core" {
 		b.quotaCurrent = false // Only a response with quota headers confirms usage.
@@ -286,19 +292,19 @@ var errSearchSpent = errors.New("crawl budget: search pages spent")
 // observeSearch tracks code search quota from a search response. Missing or
 // malformed quota headers halt fetching.
 func (b *budget) observeSearch(header http.Header) {
-	remaining, err := strconv.Atoi(header.Get("X-RateLimit-Remaining"))
+	q, ok := readQuota(header, "code_search")
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if header.Get("X-RateLimit-Resource") != "code_search" || err != nil {
+	if !ok {
+		b.searchObserved = time.Time{}
 		b.halt("quota headers missing")
 		return
 	}
-	b.searchRemaining = remaining
+	b.search = q
+	b.searchObserved = b.clock.Now()
 }
 
-// observe tracks core quota from a core response. Missing or malformed quota
-// headers halt fetching, because the headroom they feed would go stale.
-func (b *budget) observe(header http.Header) {
+func readQuota(header http.Header, resource string) (quota, bool) {
 	remaining, remainingErr := strconv.Atoi(header.Get("X-RateLimit-Remaining"))
 	used, usedErr := strconv.Atoi(header.Get("X-RateLimit-Used"))
 	reset, resetErr := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64)
@@ -370,13 +376,9 @@ var haltAdvice = map[string]string{
 	"throttled":             "GitHub rate-limited the token; rerun after the reset, and check that nothing else uses the crawler's token",
 }
 
-// report adds request, byte and the core quota signal to counts: the
-// token's use and remaining quota, utilization so far, and the projection to
-// reset at the current pace. The operator reserves the installation or account for the
-// crawler, so its quota usage includes the crawler's earlier passes. It returns when that pace runs the quota out, as a UTC time, or
-// "none" when the quota lasts until the reset, and the stop and run-out
-// alerts. An unconfirmed core request makes the quota signal unavailable.
-func (b *budget) report(counts map[string]int) (string, []string) {
+// report attributes each quota window to the dedicated crawler principal.
+// A request without confirmed usage leaves that resource unavailable.
+func (b *budget) report(counts map[string]int) (string, string, []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.clock.Now()
@@ -398,31 +400,45 @@ func (b *budget) report(counts map[string]int) (string, []string) {
 		}
 		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+advice)
 	}
-	if !b.quotaCurrent {
-		return "unavailable", alerts
+	coreOut, searchOut := "unavailable", "unavailable"
+	if b.quotaCurrent {
+		coreOut = quotaSignal(counts, "core", b.remaining, b.used, b.reset, now, time.Hour, time.Minute)
 	}
-	counts["core.remaining"] = b.remaining
-	used := b.used
-	counts["core.used"] = used
-	if limit := b.remaining + used; limit > 0 {
-		counts["core.utilization_percent"] = used * 100 / limit
+	if !b.searchObserved.IsZero() && b.search.Reset > 0 {
+		searchOut = quotaSignal(counts, "code_search", b.search.Remaining, b.search.Used, time.Unix(b.search.Reset, 0), b.searchObserved, time.Minute, time.Second)
 	}
-	rate := float64(used) / max(now.Sub(b.reset.Add(-time.Hour)), time.Minute).Seconds()
-	counts["core.per_hour"] = int(math.Round(rate * 3600))
-	counts["core.projected_at_reset"] = b.remaining - int(math.Ceil(rate*max(b.reset.Sub(now), 0).Seconds()))
-	runOut := "none"
-	switch {
-	case b.remaining <= 0:
-		runOut = formatUTC(now)
-	case rate > 0:
-		if at := now.Add(time.Duration(float64(b.remaining) / rate * float64(time.Second))); at.Before(b.reset) {
-			runOut = formatUTC(at)
+	if coreOut != "none" && coreOut != "unavailable" {
+		alerts = append(alerts, "core quota projected to run out at "+coreOut+", before its reset at "+formatUTC(b.reset)+"; lower Limits.CoreCalls, and check that nothing else uses the crawler's token")
+	}
+	if searchOut != "none" && searchOut != "unavailable" {
+		alerts = append(alerts, "code_search quota projected to run out at "+searchOut+", before its reset at "+formatUTC(time.Unix(b.search.Reset, 0))+"; lower Limits.SearchCalls and check the crawler account's usage")
+	}
+	return coreOut, searchOut, alerts
+}
+
+// quotaSignal projects the dedicated crawler principal's observed usage.
+func quotaSignal(counts map[string]int, resource string, remaining, used int, reset, now time.Time, period, minimumSample time.Duration) string {
+	counts[resource+".remaining"] = remaining
+	counts[resource+".used"] = used
+	if limit := remaining + used; limit > 0 {
+		counts[resource+".utilization_percent"] = used * 100 / limit
+	}
+	rate := float64(used) / max(now.Sub(reset.Add(-period)), minimumSample).Seconds()
+	if period == time.Hour {
+		counts[resource+".per_hour"] = int(math.Round(rate * 3600))
+	} else {
+		counts[resource+".per_minute"] = int(math.Round(rate * 60))
+	}
+	counts[resource+".projected_at_reset"] = remaining - int(math.Ceil(rate*max(reset.Sub(now), 0).Seconds()))
+	if remaining <= 0 {
+		return formatUTC(now)
+	}
+	if rate > 0 {
+		if at := now.Add(time.Duration(float64(remaining) / rate * float64(time.Second))); at.Before(reset) {
+			return formatUTC(at)
 		}
 	}
-	if runOut != "none" {
-		alerts = append(alerts, "core quota projected to run out at "+runOut+", before its reset at "+formatUTC(b.reset)+"; lower Limits.CoreCalls, and check that nothing else uses the crawler's token")
-	}
-	return runOut, alerts
+	return "none"
 }
 
 // transport is the crawler's final RoundTripper. It admits only GETs to

@@ -77,7 +77,7 @@ type fakeGitHub struct {
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	return &fakeGitHub{
 		t: t, repositories: map[string]*fakeRepository{}, search: map[string][]searchHit{}, total: map[string]int{},
-		core: quota{Remaining: 1000, Reset: fixtureNow.Add(time.Hour).Unix()}, codeSearch: quota{Remaining: 10},
+		core: quota{Remaining: 1000, Reset: fixtureNow.Add(time.Hour).Unix()}, codeSearch: quota{Remaining: 10, Reset: fixtureNow.Add(time.Minute).Unix()},
 	}
 }
 
@@ -246,6 +246,9 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 	}
 	if route == "/search/code" {
 		github.codeSearch.Remaining--
+		github.codeSearch.Used++
+		header.Set("X-RateLimit-Used", strconv.Itoa(github.codeSearch.Used))
+		header.Set("X-RateLimit-Reset", strconv.FormatInt(github.codeSearch.Reset, 10))
 		header.Set("X-RateLimit-Resource", "code_search")
 		header.Set("X-RateLimit-Remaining", strconv.Itoa(github.codeSearch.Remaining))
 		query := request.URL.Query().Get("q")

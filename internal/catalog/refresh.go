@@ -73,7 +73,9 @@ type Report struct {
 	// RFC 3339 time, "none" when it lasts until reset, or "unavailable"
 	// when GitHub has not confirmed usage.
 	QuotaRunOut string
-	Alerts      []string
+	// SearchRunOut uses the same format for the independent code-search quota.
+	SearchRunOut string
+	Alerts       []string
 }
 
 // ErrCredentials reports a missing or rejected crawl credential.
@@ -295,8 +297,10 @@ func (c *crawler) discover(ctx context.Context) []string {
 		return true
 	}
 	files := 0
-	visit := func(channel int, hits []searchHit) bool {
-		for _, hit := range hits {
+	visit := func(channel int, hits []searchHit, rotation int64) bool {
+		for offset := range hits {
+			// Advance within a page each time it gets first turn.
+			hit := hits[(int(rotation%int64(len(hits)))+offset)%len(hits)]
 			if len(leads) >= c.limits.NewSources || c.fatal != nil {
 				c.partial = true
 				return false
@@ -312,13 +316,13 @@ func (c *crawler) discover(ctx context.Context) []string {
 			}
 			if files >= c.limits.ConsumerFiles {
 				c.partial = true
-				return false
+				return true
 			}
 			if c.budget.spare() < reserved+consumerReadCalls+verifyCalls {
 				// Reading the file would leave too little to verify a lead from it.
 				c.partial = true
 				c.count("skipped.consumer")
-				return false
+				return true
 			}
 			files++
 			for _, source := range c.consumerSources(ctx, hit) {
@@ -329,9 +333,15 @@ func (c *crawler) discover(ctx context.Context) []string {
 		}
 		return true
 	}
-	more := func() bool {
-		if len(leads) >= c.limits.NewSources || c.fatal != nil || c.budget.spareAfterSearch() < reserved+verifyCalls {
+	more := func(channel int) bool {
+		spare := c.budget.spareAfterSearch() - reserved
+		if len(leads) >= c.limits.NewSources || c.fatal != nil || spare < verifyCalls {
 			c.partial = true
+			return false
+		}
+		if channel == 1 && (files >= c.limits.ConsumerFiles || spare < consumerReadCalls+verifyCalls) {
+			c.partial = true
+			c.count("skipped.consumer")
 			return false
 		}
 		return true
@@ -341,42 +351,48 @@ func (c *crawler) discover(ctx context.Context) []string {
 	return leads
 }
 
-// search reads page one of every channel, then one extra page per channel
-// rotated by UTC day, while the search budget lasts and more allows. Each
-// page goes to visit before the next is read; visit returns false to stop.
-// Unread or incomplete results mark the pass partial.
-func (c *crawler) search(ctx context.Context, more func() bool, visit func(int, []searchHit) bool, queries ...string) {
-	pages := make([]int, len(queries))
-	read := func(index, page int) bool {
-		if !more() {
-			return false
-		}
-		result, err := c.api.search(ctx, queries[index], page)
-		if c.rejected(err) {
-			return false
-		}
+// search uses page one's total to rotate the first page and first hit
+// considered. Both channels get priority in turn, even with a single slot.
+func (c *crawler) search(ctx context.Context, more func(int) bool, visit func(int, []searchHit, int64) bool, queries ...string) {
+	read := func(channel, page int) searchPage {
+		result, err := c.api.search(ctx, queries[channel], page)
 		if err != nil {
+			c.rejected(err)
 			c.partial = true
-			if page == 1 {
-				c.count("deferred.search")
-			}
-			return true
-		}
-		if page == 1 {
-			pages[index] = min((min(result.Total, 1000)+99)/100, 10)
-			c.partial = c.partial || pages[index] > 2
+			c.count("deferred.search")
+			return searchPage{}
 		}
 		c.partial = c.partial || result.Incomplete
-		return visit(index, result.Items)
+		return result
 	}
-	for index := range queries {
-		if !read(index, 1) {
+	turn := c.day / int64(len(queries))
+	for offset := range queries {
+		channel := (int(c.day%int64(len(queries))) + offset) % len(queries)
+		if !more(channel) {
+			continue
+		}
+		first := read(channel, 1)
+		if c.fatal != nil {
 			return
 		}
-	}
-	for index := range queries {
-		if pages[index] >= 2 && !read(index, 2+int(c.day%int64(pages[index]-1))) {
+		pages := max(1, (min(first.Total, 1000)+99)/100)
+		rotation := turn / int64(pages)
+		primary := 1 + int(turn%int64(pages))
+		c.partial = c.partial || pages > 2
+		if primary != 1 && more(channel) {
+			result := read(channel, primary)
+			if c.fatal != nil || !visit(channel, result.Items, rotation) {
+				return
+			}
+		}
+		if !visit(channel, first.Items, rotation) {
 			return
+		}
+		if primary == 1 && pages > 1 && more(channel) {
+			result := read(channel, 2+int(rotation%int64(pages-1)))
+			if c.fatal != nil || !visit(channel, result.Items, rotation) {
+				return
+			}
 		}
 	}
 }
@@ -513,9 +529,8 @@ func manifestPath(source string) string {
 	return manifest.Filename
 }
 
-// checkRepository light-checks the given listed sources of one repository:
-// public identity, the same repository ID and the default-branch manifest.
-// A light check never advances checked_at.
+// checkRepository applies identity verdicts to all siblings. It checks manifests
+// within the slot limit and fully verifies new, changed or due releases.
 func (c *crawler) checkRepository(ctx context.Context, repository dependency.Repository, sources []string, slots int) {
 	verdict, id := c.identity(ctx, repository)
 	switch verdict {
@@ -706,7 +721,7 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	if err != nil {
 		return Catalog{}, Report{}, err
 	}
-	runOut, alerts := c.budget.report(c.counts)
+	runOut, searchRunOut, alerts := c.budget.report(c.counts)
 	if c.counts["deferred.storage"] > 0 {
 		alerts = append(alerts, "verification deferred: check temporary storage space and permissions, then retry")
 	}
@@ -725,7 +740,7 @@ func (c *crawler) publish() (Catalog, Report, error) {
 		}
 	}
 	value := Catalog{SchemaVersion: SchemaVersion, GeneratedAt: generated, Partial: c.partial, Plugins: plugins}
-	return value, Report{Counts: c.counts, QuotaRunOut: runOut, Alerts: alerts}, nil
+	return value, Report{Counts: c.counts, QuotaRunOut: runOut, SearchRunOut: searchRunOut, Alerts: alerts}, nil
 }
 
 // repositoryCache shares immutable downloads across the selectors of one

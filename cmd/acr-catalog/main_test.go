@@ -55,7 +55,7 @@ func (github *publicGitHub) RoundTrip(request *http.Request) (*http.Response, er
 	case request.URL.Path == "/rate_limit":
 		body = `{"resources":{"core":{"remaining":1000,"used":0,"reset":` + reset + `},"code_search":{"remaining":10,"used":0,"reset":` + reset + `}}}`
 	case request.URL.Path == "/search/code":
-		header = http.Header{"X-Ratelimit-Resource": {"code_search"}, "X-Ratelimit-Remaining": {"9"}}
+		header = http.Header{"X-Ratelimit-Resource": {"code_search"}, "X-Ratelimit-Remaining": {"9"}, "X-Ratelimit-Used": {"1"}, "X-Ratelimit-Reset": {strconv.FormatInt(fixtureNow.Add(30*time.Second).Unix(), 10)}}
 		body = `{"total_count":0,"incomplete_results":false,"items":[]}`
 	case len(parts) == 2:
 		body = `{"id":42,"full_name":"` + parts[0] + "/" + parts[1] + `","private":false,"visibility":"public"}`
@@ -98,7 +98,7 @@ func TestRunRechecksThePriorCatalog(t *testing.T) {
 	if err != nil || value.GeneratedAt != "2025-12-24T03:17:00Z" || len(value.Plugins) != 1 || value.Plugins[0].Source != "github:owner/fresh" {
 		t.Fatalf("catalog = %#v, %v", value, err)
 	}
-	for _, line := range []string{"partial=false\n", "confirmed=2\n", "unchanged=1\n", "removed.no_release=1\n", "published=1\n", "requests.core=7\n", "requests.rate_limit=1\n", "core.affordable=400\n", "core.used=1\n", "core.run_out=none\n"} {
+	for _, line := range []string{"partial=false\n", "confirmed=2\n", "unchanged=1\n", "removed.no_release=1\n", "published=1\n", "requests.core=7\n", "requests.rate_limit=1\n", "core.affordable=400\n", "core.used=1\n", "core.run_out=none\n", "code_search.run_out=none\n"} {
 		if !strings.Contains(stdout.String(), line) {
 			t.Fatalf("report = %q, want line %q", &stdout, line)
 		}

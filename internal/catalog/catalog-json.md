@@ -67,7 +67,9 @@ The pass report's `core.used` includes all use of that principal in the current
 quota window. `requests.core` counts attempts, including transport failures.
 After a core request without valid quota headers, the report omits usage and
 projection counts and prints `core.run_out=unavailable` until GitHub confirms
-usage again.
+usage again. The same report includes the independent minute-long code-search
+window under `code_search.*`. Its projection uses the last confirmed search
+reading and attributes the window’s use to the dedicated crawler principal.
 
 Lifecycle per pass:
 
