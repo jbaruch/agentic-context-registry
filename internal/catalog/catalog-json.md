@@ -19,7 +19,7 @@ array element, or a `null` or missing field is corrupt.
 | --- | --- |
 | `schema_version` | Integer `1`. Any other value is unsupported. |
 | `generated_at` | Whole-second UTC RFC 3339 time of the pass, such as `2026-12-24T03:17:00Z`. |
-| `partial` | Required boolean. True when the pass skipped work, deferred an inconclusive read, read truncated or incomplete search results, or omitted rows to fit the size limit. |
+| `partial` | Required boolean. True when the pass skipped work, deferred an inconclusive read, read truncated or incomplete search results, or omitted rows to fit the size limit. Refresh carries a prior true value forward because checking the surviving rows cannot rule out earlier omissions. |
 | `plugins` | Array of plugin rows sorted by `source`, unique. May be empty. |
 
 Each plugin row is one fully verified latest stable GitHub Release. An
@@ -59,9 +59,16 @@ must still:
 
 Lifecycle per pass:
 
+- Listed sources are light-checked in a daily rotation, as many as the pass
+  allows: public identity, the same repository ID and the default-branch
+  manifest. Light checks never advance `checked_at`.
+- Confirmed nonpublic, missing (two 404s), moved or reused repositories and
+  withdrawn manifest paths remove the row. Inconclusive reads keep it
+  unchanged.
 - Rows reach expiry seven days after `checked_at` and are not published.
 - Packing keeps rows in source order and skips whole rows that do not fit.
-- A pass that leaves a listed row unchecked is partial.
+- A pass that leaves a listed row unchecked, defers an inconclusive read or
+  omits rows is partial.
 
 To change the shape, bump `schema_version`, ship readers of both versions
 first, migrate through the crawler, then retire the old reader.
