@@ -276,6 +276,7 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"jq","args":[".name","` + manifest + `"]}]}]}}`},
 		{".github/hooks/windows.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path .tessl\\plugins\\example\\orphan\\.tessl-plugin\\plugin.json,other.json"}]}}`},
 		{".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command', command='echo keep', command_windows='Get-Content -Path other.json," + manifest + "'}]\n"},
+		{".github/hooks/escaped.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path \"a` + "`" + `\"b\",` + manifest + `"}]}}`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
@@ -295,6 +296,49 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 					t.Fatalf("expected write-free refusal naming the hook and its input, dry=%v wrote=%v err=%v", dry, report.Wrote, err)
 				}
 			}
+		})
+	}
+}
+
+func TestFinalizeRefusesAmbiguousPowerShellList(t *testing.T) {
+	const config = ".github/hooks/windows.json"
+	const settings = `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path 'other.json,.tessl/plugins/example/orphan/.tessl-plugin/plugin.json"}]}}`
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, config, settings)
+	coexist(t, root)
+	before := hashTreeWithModes(t, root)
+	report, err := finalize(t, root, false)
+	if err == nil || !strings.Contains(err.Error(), config) || !strings.Contains(err.Error(), "PowerShell") ||
+		report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatalf("expected write-free refusal for unmatched quote, wrote=%v err=%v", report.Wrote, err)
+	}
+}
+
+func TestFinalizeKeepsCommaInPowerShellFilename(t *testing.T) {
+	const config = ".github/hooks/windows.json"
+	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
+	const sibling = manifest + ",other.json"
+	windows := strings.ReplaceAll(manifest, "/", `\`)
+	for name, operand := range map[string]string{
+		"double quoted": `"` + windows + `,other.json"`,
+		"single quoted": "'" + windows + ",other.json'",
+		"escaped comma": windows + "`,other.json",
+	} {
+		t.Run(name, func(t *testing.T) {
+			command, err := json.Marshal("Get-Content -LiteralPath " + operand)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":` + string(command) + `}]}}`
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, sibling, "keep\n")
+			writeProjectFile(t, root, config, settings)
+			coexist(t, root)
+			report, err := finalize(t, root, false)
+			if err != nil || !report.Wrote || readProjectFile(t, root, config) != settings || readProjectFile(t, root, sibling) != "keep\n" {
+				t.Fatalf("expected PowerShell hook and comma filename to survive, wrote=%v err=%v", report.Wrote, err)
+			}
+			assertCleanFixtureAbsent(t, root, manifest)
 		})
 	}
 }

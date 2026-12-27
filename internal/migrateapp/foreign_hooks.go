@@ -128,20 +128,51 @@ func (host finalizationConfig) hookEvents(content []byte) (map[string]any, error
 	return events, nil
 }
 
+// Split only PowerShell list separators. Keep each span verbatim for the
+// literal path check and refuse ambiguous quoting or a trailing escape.
+func powerShellList(command string) []string {
+	var parts []string
+	var quote byte
+	start := 0
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case c == '`' && quote != '\'':
+			i++
+			if i == len(command) {
+				return nil
+			}
+		case quote != 0 && c == quote:
+			if i+1 < len(command) && command[i+1] == quote {
+				i++
+			} else {
+				quote = 0
+			}
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		case quote == 0 && c == ',':
+			parts = append(parts, command[start:i])
+			start = i + 1
+		}
+	}
+	if quote != 0 {
+		return nil
+	}
+	if start == 0 {
+		return []string{command}
+	}
+	// Also check the original spelling in case a scheduled path contains a comma.
+	return append(parts, command[start:], command)
+}
+
 // A literal path can veto a planned deletion. Absence of a literal never
-// proves ownership. Keep the command opaque, including quoted text.
-func (host finalizationConfig) plannedHookInput(field, command string, hook map[string]any, edits []migrate.FinalizeEdit, roots []string) string {
+// proves ownership.
+func (host finalizationConfig) plannedHookInput(values []string, hook map[string]any, edits []migrate.FinalizeEdit, roots []string) string {
 	var cwd string
 	if strings.HasPrefix(host.path, ".github/hooks/") {
 		cwd, _ = hook["cwd"].(string)
 		cwd = strings.TrimSuffix(strings.TrimPrefix(strings.ReplaceAll(cwd, "\\", "/"), "./"), "/")
 	}
-	const boundaries = " \t\r\n'\";&|<>()"
-	commandBoundaries := boundaries
-	if field == "powershell" || field == "command_windows" {
-		commandBoundaries += ","
-	}
-	values := []string{command}
 	args, _ := hook["args"].([]any)
 	for _, arg := range args {
 		if value, ok := arg.(string); ok {
@@ -153,13 +184,8 @@ func (host finalizationConfig) plannedHookInput(field, command string, hook map[
 			continue
 		}
 		relative, inside := strings.CutPrefix(edit.Path, cwd+"/")
-		for i, value := range values {
-			// Only the command field can contain a PowerShell list. Each argv entry is already separate.
-			delimiters := boundaries
-			if i == 0 {
-				delimiters = commandBoundaries
-			}
-			if mentionsHookPath(value, edit.Path, roots, delimiters) || inside && mentionsHookPath(value, relative, roots, delimiters) {
+		for _, value := range values {
+			if mentionsHookPath(value, edit.Path, roots) || inside && mentionsHookPath(value, relative, roots) {
 				return edit.Path
 			}
 		}
@@ -169,7 +195,8 @@ func (host finalizationConfig) plannedHookInput(field, command string, hook map[
 
 // Match spellings of a known filename without interpreting the command.
 // The same suffix in a different directory is a different input.
-func mentionsHookPath(value, filename string, roots []string, delimiters string) bool {
+func mentionsHookPath(value, filename string, roots []string) bool {
+	const delimiters = " \t\r\n'\";&|<>()"
 	contains := func(spelling string) bool {
 		for rest := value; rest != ""; {
 			before, after, found := strings.Cut(rest, spelling)
@@ -218,15 +245,28 @@ func (host finalizationConfig) checkRetainedHooks(content []byte, edits []migrat
 			location = event
 		}
 		var input string
+		var ambiguous bool
 		dispatcher := host.walkHookCommands(events[event], func(field, command string, hook map[string]any) bool {
 			if isDispatcher(command, hook["args"]) {
 				return true
 			}
-			if path := host.plannedHookInput(field, command, hook, edits, roots); path != "" && (input == "" || path < input) {
+			values := []string{command}
+			if field == "powershell" || field == "command_windows" {
+				values = powerShellList(command)
+				if values == nil {
+					ambiguous = true
+					return true
+				}
+			}
+			if path := host.plannedHookInput(values, hook, edits, roots); path != "" && (input == "" || path < input) {
 				input = path
 			}
 			return false
 		})
+		if ambiguous {
+			return &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path,
+				Message: fmt.Sprintf("cannot verify PowerShell input at %s. Repair quoting or escapes before retrying", migrate.DiagnosticToken(location))}
+		}
 		if dispatcher {
 			return &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path,
 				Message: fmt.Sprintf("unmatched Tessl dispatcher at %s. Review and remove that dispatcher before retrying", migrate.DiagnosticToken(location))}
