@@ -3,6 +3,7 @@ package producerconvert
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,7 +27,6 @@ func TestReviewedInputRefusesStaleAmbiguousAndOperationalEdits(t *testing.T) {
 		{"implicit deletion", file, original, "invalid_options", []patch{{"Set up", ""}}},
 		{"repeated", file, original, "invalid_options", []patch{{"once", "twice"}}},
 		{"overlap", file, original, "invalid_options", []patch{{"Set up", "Prepare"}, {"up once", "up twice"}}},
-		{"eval prompt", "plugins/orbit/Evals/a/task.md", "Inspect data", "invalid_options", []patch{{"Inspect", "Modify"}}},
 		{"consumer", "AGENTS.md", "", "invalid_options", []patch{{"Tessl", "ACR"}}},
 		{"workflow", ".github/workflows/publish.yml", "", "invalid_options", []patch{{"Publish", "ACR"}}},
 		{"notice", "plugins/orbit/skills/check/LICENSE", "", "invalid_options", []patch{{"Original", "Replaced"}}},
@@ -36,7 +36,6 @@ func TestReviewedInputRefusesStaleAmbiguousAndOperationalEdits(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root, opts := fixture(t)
 			put(t, root, file, original, 0o644)
-			put(t, opts.PackageRoot, "Evals/a/task.md", "Inspect data", 0o644)
 			before := treeAt(t, root)
 			data, err := json.Marshal(map[string][]any{"edits": {
 				map[string]any{"path": test.path, "sha256": strings.TrimPrefix(digest([]byte(test.source)), "sha256:"), "replace": test.changes},
@@ -56,6 +55,37 @@ func TestReviewedInputRefusesStaleAmbiguousAndOperationalEdits(t *testing.T) {
 				t.Fatal("rejected input changed the source")
 			}
 		})
+	}
+}
+
+func TestReviewedEditAtEvalDirectoryAlias(t *testing.T) {
+	root, opts := fixture(t)
+	const file = "plugins/orbit/Evals/a/task.md"
+	const prompt = "Inspect data"
+	put(t, root, file, prompt, 0o644)
+	_, lookup := os.Stat(filepath.Join(opts.PackageRoot, "evals"))
+	if lookup != nil && !errors.Is(lookup, os.ErrNotExist) {
+		t.Fatal(lookup)
+	}
+	if lookup != nil {
+		// Both spellings can coexist. Only the lowercase directory is the suite.
+		put(t, opts.PackageRoot, "evals/a/task.md", prompt, 0o644)
+	}
+	scratch := t.TempDir()
+	data := fmt.Sprintf(`{"edits":[{"path":%q,"sha256":%q,"replace":[{"before":"Inspect","after":"Modify"}]}]}`, file, strings.TrimPrefix(digest([]byte(prompt)), "sha256:"))
+	put(t, scratch, "input.json", data, 0o600)
+	opts.ConversionInput = filepath.Join(scratch, "input.json")
+	report, err := Convert(opts)
+	if lookup == nil {
+		var refusal *Error
+		if !errors.As(err, &refusal) || refusal.Code != "invalid_options" || refusal.Path != file || report.Wrote {
+			t.Fatalf("expected refusal to edit the eval suite, got %v", err)
+		}
+	} else if err != nil || !report.Wrote || read(t, root, file) != "Modify data" {
+		t.Fatalf("reviewed edit outside the suite: %v", err)
+	}
+	if got := read(t, opts.PackageRoot, "evals/a/task.md"); got != prompt {
+		t.Fatalf("suite prompt changed to %q", got)
 	}
 }
 

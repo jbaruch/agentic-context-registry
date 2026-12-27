@@ -3016,6 +3016,10 @@ func TestProducerModesPreserveEvals(t *testing.T) {
 			for name, body := range files {
 				put(t, options.PackageRoot, name, body, 0644)
 			}
+			_, lookup := os.Stat(filepath.Join(packageDir, "evals"))
+			if lookup != nil && !errors.Is(lookup, os.ErrNotExist) {
+				t.Fatal(lookup)
+			}
 			if mode == "default" {
 				if _, err := tesslplugin.Convert(tesslplugin.Options{PackageRoot: options.PackageRoot, Repository: "https://github.com/upstream/orbit"}); err != nil {
 					t.Fatal(err)
@@ -3033,13 +3037,20 @@ func TestProducerModesPreserveEvals(t *testing.T) {
 			}
 			if mode != "default" {
 				// Preview the optional custom path with a v5-capable CLI.
-				edited := regexp.MustCompile(`(?m)^schemaVersion: \d+$`).ReplaceAllString(string(text), "schemaVersion: 5\nevals: plugins/orbit/"+suite)
+				edited := regexp.MustCompile(`(?m)^schemaVersion: \d+$`).ReplaceAllString(string(text), "schemaVersion: 5\nevals: plugins/orbit/evals")
 				if err := os.WriteFile(manifestPath, []byte(edited), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if _, err := eval.Execute(cli.Invocation{ProjectDirectory: packageDir, ValidationPath: ".", EvalRepeats: 3}); err != nil {
+			_, err = eval.Execute(cli.Invocation{ProjectDirectory: packageDir, ValidationPath: ".", EvalRepeats: 3})
+			if lookup == nil && err != nil {
 				t.Fatalf("preview from the output root: %v", err)
+			}
+			if lookup != nil {
+				if err == nil || !strings.Contains(err.Error(), "add at least one scenario") {
+					t.Fatalf("expected missing suite: %v", err)
+				}
+				files[suite+"/a/task.md"] = "Read [the data](plugins/orbit/skills/check/data.txt).\r\n"
 			}
 			for name, body := range files {
 				if got := read(t, options.PackageRoot, name); got != body {

@@ -146,7 +146,7 @@ func rootIgnoreMetadata(name string, state fileState) bool {
 // rootGitignore returns the effective ignore's spelling in the snapshot, or
 // reports an index-only ignore that Git can still use without a working file.
 func rootGitignore(root *os.Root, files tree) (name string, indexOnly bool, err error) {
-	name, err = ignorePathSpelling(root, ".gitignore")
+	name, err = nativePathSpelling(root, ".gitignore")
 	if err != nil {
 		return "", false, err
 	}

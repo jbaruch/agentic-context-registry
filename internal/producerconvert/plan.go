@@ -511,7 +511,19 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		}
 	}
 	// A declared artifact can occupy the default suite location in a legacy package.
-	evalsDir, evalsErr := original.EvalsPath()
+	var suite string
+	if dir, pathErr := original.EvalsPath(); pathErr == nil {
+		for component := range strings.SplitSeq(dir, "/") {
+			suite, err = nativePathSpelling(packageHandle, path.Join(suite, component))
+			if err != nil {
+				return plan, err
+			}
+			if suite == "" || !plan.before[path.Join(selected, suite)].Directory {
+				suite = ""
+				break
+			}
+		}
+	}
 	var exampleChecks func([]byte) (int, bool)
 	var automaticChangelog string
 	var historicalChangelog exampleHistoricalChangelog
@@ -525,7 +537,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			relative = strings.TrimPrefix(name, selected+"/")
 		}
 		reviewed, ok := replacements[name]
-		if evalsErr == nil && withinEvalSuite(evalsDir, relative) {
+		if suite != "" && within(suite, relative) {
 			if ok {
 				return plan, invalidInput(name, reviewed.origins[0].field, "remove the replacement to preserve the eval suite verbatim")
 			}
@@ -1189,18 +1201,6 @@ func sortedPaths(t tree) []string {
 }
 func within(selected, name string) bool {
 	return selected == "." || strings.HasPrefix(name, selected+"/")
-}
-
-// Match the suite even when a case-insensitive filesystem preserves another spelling.
-func withinEvalSuite(dir, name string) bool {
-	for component := range strings.SplitSeq(dir, "/") {
-		first, rest, found := strings.Cut(name, "/")
-		if !found || manifest.PortableComponentKey(first) != manifest.PortableComponentKey(component) {
-			return false
-		}
-		name = rest
-	}
-	return true
 }
 
 func consumerFile(name string) bool {
