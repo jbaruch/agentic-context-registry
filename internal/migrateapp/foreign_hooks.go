@@ -168,24 +168,34 @@ func referencesDeletion(value, projectDirectory string, deleted map[string]bool)
 		// Antigravity starts one directory below the project root.
 		return deleted[strings.TrimPrefix(word, "../")]
 	}
-	mentions := func(command string) bool {
-		if matches(command) {
+	// A backslash can also be a Windows path separator.
+	return hookReferencesPath(value, matches) ||
+		strings.Contains(value, "\\") && hookReferencesPath(strings.ReplaceAll(value, "\\", "/"), matches)
+}
+
+func hookReferencesPath(command string, matches func(string) bool) bool {
+	if matches(command) {
+		return true
+	}
+	shellCommand := false
+	for _, word := range hookOperands(command) {
+		if matches(word) {
 			return true
 		}
-		words := hookOperands(command)
-		for i, word := range words {
-			if matches(word) {
-				return true
+		// A shell can bundle -c with other options (-lc) or put more
+		// options before the operand that supplies its command.
+		if options, ok := strings.CutPrefix(word, "-"); ok {
+			if !strings.HasPrefix(options, "-") && strings.Contains(options, "c") {
+				shellCommand = true
 			}
-			// Grok invokes a shell with the script in one quoted operand.
-			if i > 0 && words[i-1] == "-c" && slices.ContainsFunc(hookOperands(word), matches) {
-				return true
-			}
+			continue
 		}
-		return false
+		if shellCommand && hookReferencesPath(word, matches) {
+			return true
+		}
+		shellCommand = false
 	}
-	// A backslash can also be a Windows path separator.
-	return mentions(value) || strings.Contains(value, "\\") && mentions(strings.ReplaceAll(value, "\\", "/"))
+	return false
 }
 
 func hookOperands(command string) []string {

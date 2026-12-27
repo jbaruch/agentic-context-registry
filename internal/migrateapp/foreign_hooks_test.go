@@ -191,6 +191,9 @@ func TestFinalizeProtectsScriptsUsedByRetainedHooks(t *testing.T) {
 	for _, tc := range []struct{ name, path, handler string }{
 		{"command arguments", ".claude/settings.json", `{"command":"bash .tessl/plugins/example/orphan/hooks/run.sh --keep"}`},
 		{"shell chain", ".claude/settings.json", `{"command":"echo start && \"${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/orphan/hooks/run.sh\""}`},
+		{"bundled shell options", ".claude/settings.json", `{"command":"bash -lc 'exec .tessl/plugins/example/orphan/hooks/run.sh'"}`},
+		{"additional shell options", ".claude/settings.json", `{"command":"bash -c -e -- 'exec .tessl/plugins/example/orphan/hooks/run.sh'"}`},
+		{"nested shells", ".claude/settings.json", `{"command":"bash -c \"sh -ec 'exec .tessl/plugins/example/orphan/hooks/run.sh --keep'\""}`},
 		{"argument list", ".claude/settings.json", `{"command":"wrapper","args":["--script",".tessl/plugins/example/orphan/hooks/run.sh"]}`},
 		{"local config", ".claude/settings.local.json", `{"command":"bash .tessl/plugins/example/orphan/hooks/run.sh"}`},
 	} {
