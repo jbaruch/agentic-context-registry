@@ -187,7 +187,7 @@ func TestRunHelp(t *testing.T) {
 }
 
 func TestRunBootstrapsOnlyWhenAsked(t *testing.T) {
-	t.Setenv(tokenVariable, "job-token")
+	t.Setenv(tokenVariable, "github_pat_fixture")
 	github := &publicGitHub{}
 	directory := t.TempDir()
 	out := filepath.Join(directory, "catalog.json")
