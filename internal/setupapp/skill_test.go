@@ -427,36 +427,142 @@ func TestSkillPreviewUsesRecordedHashes(t *testing.T) {
 	}
 }
 
-func TestSkillSetupPreflightsAllSelectedAgents(t *testing.T) {
+func TestSkillConflictAllowsOtherAgent(t *testing.T) {
 	project := t.TempDir()
 	skillProject(t, project)
-	dir := filepath.Join(project, ".cursor", "skills", "acr")
+	dir := filepath.Join(project, ".claude", "skills", "acr")
 	writeTestFile(t, filepath.Join(dir, skillReceipt), "my file")
 	inv := cli.Invocation{Subcommand: "setup", Agents: []string{"claude-code", "cursor"}, SkillForce: true, SkillProject: true}
 	result, err := RunSkill(t.Context(), inv, machineWith(), "1.0")
-	if result.ExitCode != cli.ExitConflict || err == nil || !strings.Contains(result.Message, "kept (user files) "+skillReceipt) {
+	if result.ExitCode != cli.ExitConflict || err == nil || !strings.Contains(skillItems(t, result)[0].Remedy, "acr skill setup --project --agent claude-code") {
 		t.Fatalf("conflict result %+v, %v", result, err)
 	}
-	if _, err := os.Stat(filepath.Join(project, ".claude")); !os.IsNotExist(err) {
-		t.Fatalf("earlier agent changed: %v", err)
+	if body, err := os.ReadFile(filepath.Join(project, ".cursor", "skills", "acr", "SKILL.md")); err != nil || string(body) != cli.BundledSkill("1.0") || strings.Contains(result.Message, "Nothing was written") {
+		t.Fatalf("safe install: %v; %s", err, result.Message)
 	}
 	if body, err := os.ReadFile(filepath.Join(dir, skillReceipt)); err != nil || string(body) != "my file" {
 		t.Fatalf("receipt collision: %q, %v", body, err)
 	}
 }
 
-func TestSkillSetupRefusesStaleLegacyCopy(t *testing.T) {
+func TestSkillSetupAdoptsLegacyCopy(t *testing.T) {
+	release, err := os.ReadFile("testdata/skill-v0.23.0.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, markdown := range map[string]string{"released": string(release), "same template": cli.BundledSkill("0.9.0")} {
+		t.Run(name, func(t *testing.T) {
+			project := t.TempDir()
+			skillProject(t, project)
+			dir := filepath.Join(project, ".cursor", "skills", "acr")
+			writeTestFile(t, filepath.Join(dir, "SKILL.md"), markdown)
+			writeTestFile(t, filepath.Join(dir, "references/cli.md"), "# My reference")
+			result, err := runSkill(t, "setup", "cursor")
+			if err != nil || !strings.Contains(result.Message, "replaced SKILL.md") {
+				t.Fatalf("legacy setup: %s, %v", result.Message, err)
+			}
+			if body, err := os.ReadFile(filepath.Join(dir, "SKILL.md")); err != nil || string(body) != cli.BundledSkill("1.0.0") {
+				t.Fatalf("legacy skill was not upgraded: %v", err)
+			}
+			if _, err := runSkill(t, "remove", "cursor"); err != nil {
+				t.Fatal(err)
+			}
+			if body, err := os.ReadFile(filepath.Join(dir, "references/cli.md")); err != nil || string(body) != "# My reference" {
+				t.Fatalf("edited reference: %q, %v", body, err)
+			}
+		})
+	}
+}
+
+func TestSkillPreservesExistingDirectories(t *testing.T) {
+	project := t.TempDir()
+	skillProject(t, project)
+	path := filepath.Join(project, ".claude", "skills", "acr", "references")
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := cli.Invocation{Subcommand: "setup", Agents: []string{"claude-code"}, SkillForce: true, SkillProject: true}
+	if _, err := RunSkill(t.Context(), inv, machineWith(), "1"); err != nil {
+		t.Fatal(err)
+	}
+	inv.Subcommand, inv.DryRun = "remove", true
+	result, err := RunSkill(t.Context(), inv, machineWith(), "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"./", "references/"} {
+		if !slices.Contains(skillItems(t, result)[0].Files, skillFile{dir, "keep", false}) {
+			t.Errorf("preview omits retained directory %s: %s", dir, result.Message)
+		}
+	}
+	if _, err := runSkill(t, "remove", "claude-code"); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() {
+		t.Fatalf("original directory lost: %v", err)
+	}
+}
+
+func TestSkillPreviewWithOnlyPersonalNotes(t *testing.T) {
 	project := t.TempDir()
 	skillProject(t, project)
 	dir := filepath.Join(project, ".cursor", "skills", "acr")
-	writeTestFile(t, filepath.Join(dir, "SKILL.md"), cli.BundledSkill("0.9.0"))
-	writeTestFile(t, filepath.Join(dir, "references/cli.md"), cli.SkillCLIReference())
-	result, err := runSkill(t, "setup", "cursor")
-	var conflict *cli.Error
-	if !errors.As(err, &conflict) || conflict.ExitCode != cli.ExitConflict || !strings.Contains(conflict.Remedy, "aside") || !strings.Contains(result.Message, "Nothing was written.") {
-		t.Fatalf("stale legacy setup: %+v, %v", result, err)
+	writeTestFile(t, filepath.Join(dir, "notes.md"), "personal")
+	inv := cli.Invocation{Subcommand: "setup", Agents: []string{"cursor"}, SkillProject: true, DryRun: true}
+	result, err := RunSkill(t.Context(), inv, machineWith(), "1")
+	if err != nil || strings.Contains(result.Message, "replace") || !strings.Contains(result.Message, "Would write") || !strings.Contains(result.Message, "notes.md") {
+		t.Fatalf("preview: %s, %v", result.Message, err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, skillReceipt)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("setup claimed the legacy copy: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("preview changed skill: %v", err)
+	}
+	inv.DryRun = false
+	applied, err := RunSkill(t.Context(), inv, machineWith(), "1")
+	if err != nil || !slices.Equal(skillItems(t, result)[0].Files, skillItems(t, applied)[0].Files) {
+		t.Fatalf("apply: %s, %v", applied.Message, err)
+	}
+}
+
+func TestSkillRemovalChecksDirectoryIdentity(t *testing.T) {
+	root := openSkillRoot(t)
+	if err := root.Rename("acr/references", "old"); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(root.Name(), "acr", "references", "cli.md"), testReference)
+	before, err := root.Stat("acr/references")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := plannedSkill(t, root, "remove", testSkill)
+	if err := remove.apply(testSkill, testReference); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := root.Stat("acr/references"); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("replacement directory lost: %v", err)
+	}
+	if _, err := root.Stat("acr/references/cli.md"); !os.IsNotExist(err) {
+		t.Fatalf("receipted file still exists: %v", err)
+	}
+}
+
+func TestSkillV1ReceiptOwnsOnlyFiles(t *testing.T) {
+	root := openSkillRoot(t)
+	header := "ACR skill hashes schema_version=1\n" + digest(testSkill) + "\n" + digest(testReference) + "\n"
+	writeTestFile(t, filepath.Join(root.Name(), "acr", skillReceipt), header+digest(header)+"\n")
+	remove := plannedSkill(t, root, "remove", testSkill)
+	if err := remove.apply(testSkill, testReference); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"acr/SKILL.md", "acr/references/cli.md", "acr/" + skillReceipt} {
+		if _, err := root.Stat(name); !os.IsNotExist(err) {
+			t.Fatalf("v1 removal of %s: %v", name, err)
+		}
+	}
+	if _, err := root.Stat("acr/references"); err != nil {
+		t.Fatalf("v1 directory lost: %v", err)
 	}
 }

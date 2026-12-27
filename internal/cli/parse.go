@@ -897,7 +897,7 @@ func helpFor(command Command) string {
 		builder.WriteString("  --agent NAME        Select an agent (repeatable; default: detected agents or project selection)\n")
 		builder.WriteString("  --project           Use the current project instead of the user account\n")
 		builder.WriteString("  --dry-run           Preview setup or removal without writing\n")
-		builder.WriteString("  --force             Install alongside personal files when the skill can coexist\n")
+		builder.WriteString("  --force             Preserve personal files (also the default)\n")
 		builder.WriteString("  --json              Emit machine-readable lifecycle results\n")
 		builder.WriteString("  -h, --help          Show command help\n")
 		return builder.String()

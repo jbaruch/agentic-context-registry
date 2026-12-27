@@ -133,28 +133,31 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		if inspectErr != nil {
 			item.Status = "failed"
 		}
-		if p.blocked {
+		if p.conflictPath != "" {
 			result.ExitCode = cli.ExitConflict
-			item.Remedy = "Move the skill directory aside and retry setup."
-			if p.forceCanInstall {
-				item.Remedy = "Run setup again with --force to install alongside the kept files."
+			scope := ""
+			if invocation.SkillProject {
+				scope = " --project"
 			}
+			entry := p.conflictPath
+			if entry == "." {
+				entry = "the existing entry"
+			}
+			item.Remedy = fmt.Sprintf("Move %s aside, then run acr skill setup%s --agent %s.", entry, scope, agent)
 		}
 		items = append(items, item)
 		if inspectErr != nil {
 			break
 		}
 	}
-	preview := invocation.DryRun || result.ExitCode == cli.ExitConflict
+	preview := invocation.DryRun
+	wrote := false
+	var conflict *cli.Error
 	seen := make(map[string]bool)
 	var opErr error
 	for i := range items {
 		item := &items[i]
 		p := plans[item.Path]
-		if result.ExitCode == cli.ExitConflict && !p.blocked && item.Status != "failed" {
-			item.Status = "skipped"
-			item.Files = nil
-		}
 		if seen[item.Path] {
 			continue
 		}
@@ -163,13 +166,23 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			opErr = inspectErr
 		} else if !preview && p.changes() {
 			opErr = p.apply(markdown, reference)
+			wrote = wrote || opErr == nil
 		}
 		if opErr != nil {
 			item.Status = "failed"
 			item.Files = nil
 			items = items[:i+1]
 		}
-		message.WriteString(item.summary(preview, invocation.DryRun, p.blocked))
+		line := item.summary(preview)
+		if item.Remedy != "" && conflict == nil {
+			conflict = cli.NewActionableError(cli.Error{
+				ExitCode: cli.ExitConflict, Code: "skill_conflict", Field: item.Path,
+				Message:     fmt.Sprintf("Skill setup conflicts with existing files at %s.", item.Path),
+				TextMessage: strings.TrimSuffix(line, "\n"), Remedy: item.Remedy,
+			})
+		} else {
+			message.WriteString(line)
+		}
 		if opErr != nil {
 			opErr = diagnostic.WithContext(fmt.Sprintf("%s skill at %s", item.Agent, item.Path), opErr)
 			break
@@ -189,21 +202,19 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			message.WriteString("No agent skill directories selected.\n")
 		}
 	}
-	if preview {
+	if preview || conflict != nil && !wrote && opErr == nil {
 		message.WriteString("Nothing was written.\n")
 	}
 	result.Message = strings.TrimSuffix(message.String(), "\n")
 	result.Value = map[string]any{"agents": items, "dryRun": invocation.DryRun}
+	if conflict != nil {
+		if opErr == nil {
+			return result, conflict
+		}
+		result.Message = conflict.TextMessage + "\n" + result.Message
+	}
 	if opErr != nil && diagnostic.AdviceText(opErr) != "" {
 		return result, cli.NewActionableError(cli.Error{Message: opErr.Error(), Cause: opErr})
-	}
-	if opErr == nil && result.ExitCode == cli.ExitConflict {
-		for _, item := range items {
-			if item.Remedy != "" {
-				opErr = cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "skill_conflict", Message: fmt.Sprintf("Skill setup conflicts with existing files at %s.", item.Path), TextMessage: "Skill setup cannot proceed.", Field: item.Path, Remedy: item.Remedy})
-				break
-			}
-		}
 	}
 	return result, opErr
 }
@@ -229,7 +240,7 @@ type skillCleanupFailure struct {
 func (e *skillCleanupFailure) TextMessage() string { return e.text }
 func (e *skillCleanupFailure) Unwrap() error       { return e.error }
 
-func (item skillItem) summary(preview, dryRun, blocked bool) string {
+func (item skillItem) summary(preview bool) string {
 	var message strings.Builder
 	label := item.Status
 	if preview {
@@ -240,27 +251,27 @@ func (item skillItem) summary(preview, dryRun, blocked bool) string {
 			label = "Would update"
 		case "removed":
 			label = "Would remove"
-		case "foreign":
-			if blocked {
-				label = "setup blocked"
-				if dryRun {
-					label = "Would replace the existing skill, so setup is blocked"
-				}
-			}
 		}
+	}
+	if item.Remedy != "" {
+		label = "setup blocked"
 	}
 	message.WriteString(diagnostic.Textf("%s: %s (%s)", item.Agent, label, item.Path))
 	if item.Status != "failed" {
-		for _, action := range []string{"write", "replace", "remove", "keep"} {
+		for _, action := range []string{"create", "write", "replace", "remove", "keep", "keep directory"} {
 			var names []string
 			for _, file := range item.Files {
-				if file.Action == action {
+				kind := file.Action
+				if kind == "keep" && strings.HasSuffix(file.Path, "/") {
+					kind = "keep directory"
+				}
+				if kind == action {
 					names = append(names, file.Path)
 				}
 			}
 			if len(names) > 0 {
-				verb := map[string]string{"write": "wrote", "replace": "replaced", "remove": "removed", "keep": "kept (user files)"}[action]
-				if preview && action != "keep" {
+				verb := map[string]string{"create": "created", "keep directory": "kept directories", "write": "wrote", "replace": "replaced", "remove": "removed", "keep": "kept (user files)"}[action]
+				if preview && !strings.HasPrefix(action, "keep") {
 					verb = "Would " + action
 				}
 				if label == verb {
@@ -271,9 +282,9 @@ func (item skillItem) summary(preview, dryRun, blocked bool) string {
 			}
 		}
 	}
-	message.WriteByte('\n')
 	if item.Remedy != "" {
-		message.WriteString(item.Remedy + "\n")
+		message.WriteString(" — " + item.Remedy)
 	}
+	message.WriteByte('\n')
 	return message.String()
 }

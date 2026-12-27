@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -17,11 +18,13 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 const skillReceipt = ".acr-skill-hashes"
 
 var skillNames = []string{"SKILL.md", "references/cli.md"}
+var skillDirectories = []string{".", "references"}
 
 type skillFile struct {
 	Path   string `json:"path"`
@@ -30,14 +33,12 @@ type skillFile struct {
 }
 
 type skillPlan struct {
-	forceCanInstall    bool
+	conflictPath       string
 	base, path, status string
 	invocation         cli.Invocation
 	files              []skillFile
-	blocked            bool
 	existed            bool
-	// Keep the original directory (and its permissions) around personal entries.
-	keepDirectory bool
+	hashes             skillHashes
 	// discard holds only known regular files with their verified hashes.
 	discard map[string]string
 	writes  map[string]string
@@ -45,34 +46,50 @@ type skillPlan struct {
 
 func digest(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
 
-func receipt(hashes []string) string {
-	body := "ACR skill hashes schema_version=1\n" + strings.Join(hashes, "\n") + "\n"
+// The last two slots bind the skill root and references directory to their
+// filesystem identities. A v1 receipt supplies only the first two slots.
+type skillHashes [4]string
+
+func emptyHashes() skillHashes { return skillHashes{"-", "-", "-", "-"} }
+
+func encodeHashes(header string, fields []string) string {
+	body := header + "\n" + strings.Join(fields, "\n") + "\n"
 	return body + digest(body) + "\n"
 }
 
-func readReceipt(root *os.Root) ([]string, string, error) {
-	empty := []string{"-", "-"}
+func (h skillHashes) encode() string {
+	return encodeHashes("ACR skill hashes schema_version=2", h[:])
+}
+
+func directoryHash(root *os.Root, path string) string {
+	if token := realize.DirectoryIdentityToken(root, path); token != "" {
+		return digest(token)
+	}
+	return "-"
+}
+
+func readReceipt(root *os.Root) (skillHashes, string, error) {
+	empty := emptyHashes()
 	info, err := root.Lstat(skillReceipt)
-	if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+	if errors.Is(err, os.ErrNotExist) || err == nil && (!info.Mode().IsRegular() || info.Size() > 384) {
 		return empty, "", nil
 	}
 	if err != nil {
-		return nil, "", err
-	}
-	// A receipt has two hashes and a checksum. Avoid reading arbitrary user data.
-	if info.Size() > 256 {
-		return empty, "", nil
+		return empty, "", err
 	}
 	data, err := root.ReadFile(skillReceipt)
 	if err != nil {
-		return nil, "", err
+		return empty, "", err
 	}
 	fields := strings.Split(string(data), "\n")
-	if len(fields) != 5 {
+	switch {
+	case len(fields) == 5 && fields[0] == "ACR skill hashes schema_version=1":
+	case len(fields) == 7 && fields[0] == "ACR skill hashes schema_version=2":
+	default:
 		return empty, "", nil
 	}
-	hashes := fields[1:3]
-	for _, hash := range hashes {
+	values := fields[1 : len(fields)-2]
+	for _, hash := range values {
 		if hash != "-" {
 			b, err := hex.DecodeString(hash)
 			if err != nil || len(b) != sha256.Size || strings.ToLower(hash) != hash {
@@ -80,13 +97,17 @@ func readReceipt(root *os.Root) ([]string, string, error) {
 			}
 		}
 	}
-	if string(data) != receipt(hashes) {
+	if string(data) != encodeHashes(fields[0], values) {
 		return empty, "", nil
 	}
+	hashes := empty
+	copy(hashes[:], values)
 	return hashes, string(data), nil
 }
 
-func (p *skillPlan) changes() bool { return !p.blocked && (len(p.writes) > 0 || len(p.discard) > 0) }
+func (p *skillPlan) changes() bool {
+	return p.conflictPath == "" && (len(p.writes) > 0 || len(p.discard) > 0)
+}
 
 func (p *skillPlan) inspect(inv cli.Invocation, markdown, reference string) error {
 	p.invocation = inv
@@ -136,7 +157,9 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 				if p.invocation.Subcommand != "status" {
 					p.files = []skillFile{{".", "keep", false}}
 				}
-				p.blocked = setup
+				if setup {
+					p.conflictPath = "."
+				}
 				return nil
 			}
 			installed, err = root.OpenRoot(path)
@@ -163,7 +186,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 		return nil
 	}
 	status := p.status
-	hashes := []string{"-", "-"}
+	hashes := emptyHashes()
 	var record string
 	if installed != nil {
 		var err error
@@ -176,10 +199,13 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 	p.discard = map[string]string{}
 	actions := map[string]skillFile{}
 
+	adopted := false
 	for i, name := range skillNames {
 		if name == "references/cli.md" {
 			if mode, ok := entries["references"]; ok && !mode.IsDir() {
-				p.blocked = setup
+				if setup {
+					p.conflictPath = "references"
+				}
 				continue
 			}
 		}
@@ -194,7 +220,12 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 		}
 		body := contents[name]
 		regular := mode.IsRegular()
-		owned := regular && digest(body) == hashes[i]
+		hash := digest(body)
+		if _, hasReceipt := entries[skillReceipt]; setup && regular && !hasReceipt && matchesLegacyBundle(name, body, desired[i], hash) {
+			hashes[i] = hash
+			adopted = true
+		}
+		owned := regular && hash == hashes[i]
 		switch {
 		case setup && regular && body == desired[i]:
 			if !owned {
@@ -202,12 +233,8 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			}
 		case !owned:
 			actions[name] = skillFile{name, "keep", false}
-			// An outdated legacy file cannot be refreshed without ownership evidence.
-			if setup && record == "" && status == "outdated" {
-				p.blocked = true
-			}
 			if setup && (!regular || strings.TrimSpace(body) == "" || name == "SKILL.md" && status == "foreign") {
-				p.blocked = true
+				p.conflictPath = name
 			}
 		case setup:
 			p.writes[name] = desired[i]
@@ -219,50 +246,80 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			actions[name] = skillFile{name, "remove", true}
 		}
 	}
-	if setup && len(p.writes) > 0 {
-		data := receipt(hashes)
-		if record != data {
-			if _, occupied := entries[skillReceipt]; occupied && record == "" {
-				p.blocked = true
-				actions[skillReceipt] = skillFile{skillReceipt, "keep", false}
+	for name, mode := range entries {
+		if name == skillReceipt && record != "" || slices.Contains(skillNames, name) || name == "references" && mode.IsDir() {
+			continue
+		}
+		actions[name] = skillFile{name, "keep", false}
+	}
+
+	// Decide bottom-up: a retained child also retains its parent.
+	for i := len(skillDirectories) - 1; i >= 0; i-- {
+		dir := skillDirectories[i]
+		mode, exists := entries[dir]
+		if dir == "." {
+			exists = p.existed
+		} else if exists && !mode.IsDir() {
+			continue
+		}
+		slot := &hashes[i+2]
+		owned := exists && *slot != "-" && directoryHash(installed, dir) == *slot
+		if !owned {
+			*slot = "-"
+		}
+		name := dir + "/"
+		switch {
+		case setup && !exists:
+			actions[name] = skillFile{name, "create", false}
+		case !exists:
+			continue
+		case !owned:
+			actions[name] = skillFile{name, "keep", false}
+		case !setup:
+			remove := true
+			for child, action := range actions {
+				if action.Action == "keep" && (dir == "." || strings.HasPrefix(child, name)) {
+					remove = false
+					break
+				}
 			}
-			p.writes[skillReceipt] = data
+			action := "keep"
+			if remove {
+				action = "remove"
+			}
+			actions[name] = skillFile{name, action, true}
+		}
+	}
+	p.hashes = hashes
+	if setup && (len(p.writes) > 0 || adopted) {
+		data := hashes.encode()
+		if record != data || actions["references/"].Action == "create" {
 			action := "write"
-			if record != "" {
+			if _, occupied := entries[skillReceipt]; occupied && record == "" {
+				p.conflictPath = skillReceipt
+				action = "keep"
+			} else if record != "" {
 				action = "replace"
 				p.discard[skillReceipt] = digest(record)
 			}
-			if actions[skillReceipt].Action != "keep" {
-				actions[skillReceipt] = skillFile{skillReceipt, action, record != ""}
-			}
+			p.writes[skillReceipt] = data
+			actions[skillReceipt] = skillFile{skillReceipt, action, record != ""}
 		}
 	} else if !setup && record != "" {
 		p.discard[skillReceipt] = digest(record)
 		actions[skillReceipt] = skillFile{skillReceipt, "remove", true}
 	}
-	for name, mode := range entries {
-		if p.discard[name] != "" {
-			continue
-		}
-		if _, known := actions[name]; !mode.IsDir() && !known && !slices.Contains(skillNames, name) && !(name == skillReceipt && record != "") {
-			actions[name] = skillFile{name, "keep", false}
-		}
-		if mode.IsDir() && name != "references" || actions[name].Action == "keep" {
-			p.keepDirectory = true
-		}
-	}
-	if setup && status == "foreign" && !p.invocation.SkillForce && !p.blocked {
-		p.forceCanInstall = true
-		p.blocked = true
-	}
 	for _, file := range actions {
-		if p.blocked && file.Action != "keep" {
+		if p.conflictPath != "" && file.Action != "keep" {
 			continue
+		}
+		if entries[file.Path].IsDir() {
+			file.Path += "/"
 		}
 		p.files = append(p.files, file)
 	}
 	sort.Slice(p.files, func(i, j int) bool { return p.files[i].Path < p.files[j].Path })
-	if p.blocked {
+	if p.conflictPath != "" {
 		p.status = "foreign"
 		return nil
 	}
@@ -349,10 +406,16 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 	}()
 	if !p.existed {
 		payload := filepath.Join(stage, "new")
+		if err = root.MkdirAll(filepath.Join(payload, "references"), 0o755); err != nil {
+			return err
+		}
+		hashes := p.hashes
+		hashes[2] = directoryHash(root, payload)
+		hashes[3] = directoryHash(root, filepath.Join(payload, "references"))
 		for name, data := range p.writes {
 			file := filepath.Join(payload, name)
-			if err = root.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-				return err
+			if name == skillReceipt {
+				data = hashes.encode()
 			}
 			if err = root.WriteFile(file, []byte(data), 0o644); err != nil {
 				return err
@@ -369,6 +432,7 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 	// Roll back each moved file before restoring the directory on failure.
 	var saved, added []string
 	madeReferences := false
+	savedReferences := false
 	published := false
 	defer func() {
 		if published {
@@ -377,6 +441,9 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 		var restoreErr error
 		for _, name := range added {
 			restoreErr = errors.Join(restoreErr, root.Remove(filepath.Join(previous, name)))
+		}
+		if savedReferences {
+			restoreErr = errors.Join(restoreErr, root.Rename(filepath.Join(stage, "references"), filepath.Join(previous, "references")))
 		}
 		for _, name := range saved {
 			restoreErr = errors.Join(restoreErr, root.Rename(filepath.Join(stage, filepath.Base(name)), filepath.Join(previous, name)))
@@ -395,11 +462,11 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 	if err = check.planAt(root, previous, markdown, reference); err != nil {
 		return err
 	}
-	if check.status != p.status || !slices.Equal(check.files, p.files) || !maps.Equal(check.discard, p.discard) || check.keepDirectory != p.keepDirectory {
+	if check.status != p.status || !slices.Equal(check.files, p.files) || !maps.Equal(check.discard, p.discard) || check.hashes != p.hashes {
 		return diagnostic.WithAdvice(errors.New("skill changed during the operation"), "retry")
 	}
 
-	removeTree := p.invocation.Subcommand == "remove" && !p.keepDirectory
+	removeTree := slices.Contains(p.files, skillFile{"./", "remove", true})
 	if !removeTree {
 		for name, hash := range p.discard {
 			moved := filepath.Join(stage, filepath.Base(name))
@@ -411,14 +478,19 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 				return err
 			}
 		}
+		hashes := p.hashes
+		if slices.Contains(p.files, skillFile{"references/", "create", false}) {
+			target := filepath.Join(previous, "references")
+			if err = root.Mkdir(target, 0755); err != nil {
+				return err
+			}
+			madeReferences = true
+			hashes[3] = directoryHash(root, target)
+		}
 		for name, data := range p.writes {
 			target := filepath.Join(previous, name)
-			if filepath.Dir(name) != "." {
-				if err = root.Mkdir(filepath.Dir(target), 0755); err == nil {
-					madeReferences = true
-				} else if !errors.Is(err, os.ErrExist) {
-					return err
-				}
+			if name == skillReceipt {
+				data = hashes.encode()
 			}
 			f, err := root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 			if err != nil {
@@ -428,6 +500,20 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 			_, writeErr := f.WriteString(data)
 			if err = errors.Join(writeErr, f.Close()); err != nil {
 				return err
+			}
+		}
+		if slices.Contains(p.files, skillFile{"references/", "remove", true}) {
+			retired := filepath.Join(stage, "references")
+			if err = root.Rename(filepath.Join(previous, "references"), retired); err != nil {
+				return err
+			}
+			savedReferences = true
+			entries, err := fs.ReadDir(root.FS(), retired)
+			if err != nil {
+				return err
+			}
+			if len(entries) != 0 || directoryHash(root, retired) != p.hashes[3] {
+				return diagnostic.WithAdvice(errors.New("references directory changed during removal"), "retry")
 			}
 		}
 		if err = root.Rename(previous, p.path); err != nil {
@@ -451,10 +537,21 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 				return skillCleanupError("delete the removed skill", filepath.Join(root.Name(), previous), err)
 			}
 		}
-		for _, dir := range []string{filepath.Join(previous, "references"), previous} {
-			if err = root.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("inspect retained skill at %s: %w", filepath.Join(root.Name(), previous), err)
-			}
+	}
+	for i := len(skillDirectories) - 1; i >= 0; i-- {
+		name := skillDirectories[i]
+		if !slices.Contains(p.files, skillFile{name + "/", "remove", true}) {
+			continue
+		}
+		dir := filepath.Join(previous, name)
+		if savedReferences {
+			dir = filepath.Join(stage, name)
+		}
+		if directoryHash(root, dir) != p.hashes[i+2] {
+			return fmt.Errorf("directory changed during removal at %s", filepath.Join(root.Name(), dir))
+		}
+		if err = root.Remove(dir); err != nil {
+			return fmt.Errorf("inspect retained skill at %s: %w", filepath.Join(root.Name(), dir), err)
 		}
 	}
 	cleanStage = true
