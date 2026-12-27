@@ -40,13 +40,12 @@ type tomlArray struct {
 }
 
 type tomlArrayMember struct {
-	location    *configLocation
-	start       int
-	end         int
-	commaBefore int
-	commaAfter  int
-	parent      *tomlArray
-	index       int
+	location   *configLocation
+	start      int
+	end        int
+	commaAfter int
+	parent     *tomlArray
+	index      int
 }
 
 type tomlNativeHookGroup struct {
@@ -765,7 +764,7 @@ func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[
 	for field := range removedFields {
 		edits = append(edits, configEdit{start: field.location.removeStart, end: field.location.removeEnd})
 	}
-	edits = append(edits, tomlArrayRemovalEdits(removedElements)...)
+	edits = append(edits, tomlArrayRemovalEdits(document.content, removedElements)...)
 	for group := range removedNativeGroups {
 		edits = append(edits, configEdit{start: group.start, end: group.end})
 	}
@@ -907,10 +906,13 @@ func (document *tomlDocument) indexTOMLArray(parser *unstable.Parser, container 
 			})
 			continue
 		}
-		childStart := skipTOMLSeparators(document.content, cursor)
+		childStart, comma := tomlSeparators(document.content, cursor)
+		if n := len(array.members); n > 0 {
+			array.members[n-1].commaAfter = comma
+		}
 		childEnd := tomlValueEnd(document.content, childStart, child)
 		cursor = childEnd
-		member := &tomlArrayMember{start: childStart, end: childEnd, commaBefore: -1, commaAfter: -1, parent: array, index: len(array.members)}
+		member := &tomlArrayMember{start: childStart, end: childEnd, parent: array, index: len(array.members)}
 		location := &configLocation{
 			container: append([]string(nil), container...), kind: adapter.ConfigElement,
 			raw:        append([]byte(nil), document.content[childStart:childEnd]...),
@@ -921,17 +923,8 @@ func (document *tomlDocument) indexTOMLArray(parser *unstable.Parser, container 
 		array.members = append(array.members, member)
 		document.entries = append(document.entries, location)
 	}
-	for index, member := range array.members {
-		searchEnd := array.closeStart
-		if index+1 < len(array.members) {
-			searchEnd = array.members[index+1].start
-		}
-		if comma := bytes.IndexByte(document.content[member.end:searchEnd], ','); comma >= 0 {
-			member.commaAfter = member.end + comma
-			if index+1 < len(array.members) {
-				array.members[index+1].commaBefore = member.commaAfter
-			}
-		}
+	if n := len(array.members); n > 0 {
+		_, array.members[n-1].commaAfter = tomlSeparators(document.content, cursor)
 	}
 	document.arrays[tomlPathKey(container)] = array
 	return array
@@ -966,37 +959,30 @@ func tomlLocationRemoved(location *configLocation, fields map[*tomlField]bool, e
 	}
 }
 
-func tomlArrayRemovalEdits(removed map[*tomlArray]map[int]bool) []configEdit {
+func tomlArrayRemovalEdits(content []byte, removed map[*tomlArray]map[int]bool) []configEdit {
 	var edits []configEdit
 	for array, indexes := range removed {
-		for start := 0; start < len(array.members); {
-			if !indexes[start] {
-				start++
+		kept := false
+		for i, member := range array.members {
+			if !indexes[i] {
+				kept = true
 				continue
 			}
-			end := start
-			for end+1 < len(array.members) && indexes[end+1] {
-				end++
-			}
-			first := array.members[start]
-			last := array.members[end]
-			removeStart, removeEnd := first.start, last.end
-			switch {
-			case start == 0 && end < len(array.members)-1:
-				removeEnd = last.commaAfter + 1
-			case start > 0 && end < len(array.members)-1:
-				removeStart = first.commaBefore
-				removeEnd = array.members[end+1].commaBefore
-			case start > 0:
-				removeStart = first.commaBefore
-				if last.commaAfter >= 0 {
-					removeEnd = last.commaAfter + 1
+			// Leading removals take their following comma. After a survivor,
+			// take the preceding comma, plus any final trailing comma.
+			edit := configEdit{start: member.start, end: member.end}
+			if kept {
+				comma := array.members[i-1].commaAfter
+				if bytes.IndexByte(content[comma+1:member.start], '#') < 0 {
+					edit.start = comma
+				} else {
+					edits = append(edits, configEdit{start: comma, end: comma + 1})
 				}
-			case start == 0 && end == len(array.members)-1 && last.commaAfter >= 0:
-				removeEnd = last.commaAfter + 1
 			}
-			edits = append(edits, configEdit{start: removeStart, end: removeEnd})
-			start = end + 1
+			if comma := member.commaAfter; comma >= 0 && (!kept || i == len(array.members)-1) {
+				edits = append(edits, configEdit{start: comma, end: comma + 1})
+			}
+			edits = append(edits, edit)
 		}
 	}
 	return edits
@@ -1402,25 +1388,31 @@ func tomlValueEnd(content []byte, start int, node *unstable.Node) int {
 	for children.Next() {
 		child := children.Node()
 		if child.Kind != unstable.Comment {
-			cursor = tomlValueEnd(content, skipTOMLSeparators(content, cursor), child)
+			cursor, _ = tomlSeparators(content, cursor)
+			cursor = tomlValueEnd(content, cursor, child)
 		}
 	}
-	return skipTOMLSeparators(content, cursor) + 1
+	cursor, _ = tomlSeparators(content, cursor)
+	return cursor + 1
 }
 
 // Called only within a container already validated by the TOML parser.
-func skipTOMLSeparators(content []byte, offset int) int {
+func tomlSeparators(content []byte, offset int) (next, comma int) {
+	comma = -1
 	for offset < len(content) {
 		switch content[offset] {
-		case ' ', '\t', '\r', '\n', ',':
+		case ',':
+			comma = offset
+			offset++
+		case ' ', '\t', '\r', '\n':
 			offset++
 		case '#':
 			offset = tomlLineEnd(content, offset)
 		default:
-			return offset
+			return offset, comma
 		}
 	}
-	return offset
+	return offset, comma
 }
 
 func checkTOMLInlineDuplicates(parser *unstable.Parser, node *unstable.Node, prefix []string, path string) error {

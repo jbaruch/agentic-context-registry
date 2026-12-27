@@ -176,7 +176,7 @@ func RemoveForeignConfigEntries(format adapter.ConfigFormat, filename string, co
 		}
 		removed = append(removed, ForeignSplice{Container: append([]string(nil), location.container...), Kind: location.kind, Key: location.key, Raw: append([]byte(nil), location.raw...)})
 	}
-	edits := foreignRemovalEdits(format, used, tableEdits)
+	edits := foreignRemovalEdits(format, content, used, tableEdits)
 	result, err := applyConfigEdits(content, edits)
 	if err != nil {
 		return nil, nil, err
@@ -188,7 +188,7 @@ func RemoveForeignConfigEntries(format adapter.ConfigFormat, filename string, co
 // foreignRemovalEdits turns selected locations into byte edits. A table span
 // already covers the fields inside it, so those fields are dropped from the
 // per-field edit set: applyConfigEdits refuses overlapping ranges.
-func foreignRemovalEdits(format adapter.ConfigFormat, locations map[*configLocation]struct{}, tables []configEdit) []configEdit {
+func foreignRemovalEdits(format adapter.ConfigFormat, content []byte, locations map[*configLocation]struct{}, tables []configEdit) []configEdit {
 	if len(tables) != 0 {
 		remaining := make(map[*configLocation]struct{}, len(locations))
 		for location := range locations {
@@ -227,7 +227,7 @@ func foreignRemovalEdits(format adapter.ConfigFormat, locations map[*configLocat
 		for field := range fields {
 			edits = append(edits, configEdit{start: field.location.removeStart, end: field.location.removeEnd})
 		}
-		edits = append(edits, tomlArrayRemovalEdits(elements)...)
+		edits = append(edits, tomlArrayRemovalEdits(content, elements)...)
 		for group := range nativeGroups {
 			edits = append(edits, configEdit{start: group.start, end: group.end})
 		}

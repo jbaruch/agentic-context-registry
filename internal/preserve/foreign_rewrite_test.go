@@ -149,6 +149,33 @@ func TestForeignRemovalRefusesContinuation(t *testing.T) {
 	}
 }
 
+func TestInlineDispatcherRemovalPreservesArrayComments(t *testing.T) {
+	const user = "{hooks=[{type='command',command='echo keep'}]}"
+	const dispatcher = "{hooks=[{type='command',command='tessl hook run'}]}"
+	const other = "{hooks=[{type='command',command='tessl hook run --event=Stop'}]}"
+	for _, tc := range []struct {
+		name, members, want string
+		remove              []string
+	}{
+		{"after user", user + ", # keep this note\n " + dispatcher, user + " # keep this note\n ", []string{dispatcher}},
+		{"before delimiter", dispatcher + " # keep, including comma\r\n, " + user, " # keep, including comma\r\n " + user, []string{dispatcher}},
+		{"adjacent removals", dispatcher + ", # between\n " + other + ", # trailing\n", " # between\n  # trailing\n", []string{dispatcher, other}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const prefix = "hooks = { Stop = ["
+			const suffix = "] }\n"
+			var selectors []ForeignSelector
+			for _, raw := range tc.remove {
+				selectors = append(selectors, ForeignSelector{Container: []string{"hooks", "Stop"}, Kind: adapter.ConfigElement, Raw: []byte(raw)})
+			}
+			got, _, err := RemoveForeignConfigEntries(adapter.ConfigTOML, "config.toml", []byte(prefix+tc.members+suffix), selectors, nil)
+			if err != nil || string(got) != prefix+tc.want+suffix {
+				t.Fatalf("expected only dispatchers and delimiters removed, got %q, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestInlineHooksTableRewrite(t *testing.T) {
 	entry := managedTOMLHook()
 	initial := compileMissingConfig(t, adapter.ConfigTOML, entry)
