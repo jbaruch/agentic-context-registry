@@ -24,7 +24,7 @@ func TestCompatibilitySchemaAgreement(t *testing.T) {
 		{"v1 with merged runtime", validManifest + hook + "      <<: {runtime: null}\n", false},
 		{"v2 without OS allowlist or hooks", v2, true},
 		{"fractional schema version", strings.Replace(v2, "schemaVersion: 2", "schemaVersion: 2.5", 1), false},
-		{"unknown schema version", strings.Replace(v2, "schemaVersion: 2", "schemaVersion: 5", 1), false},
+		{"unknown schema version", strings.Replace(v2, "schemaVersion: 2", "schemaVersion: 6", 1), false},
 		{"v2 with OS allowlist", v2 + "os: [windows, linux, darwin]\n", true},
 		{"v2 with empty OS allowlist", v2 + "os: []\n", false},
 		{"v2 with null OS allowlist", v2 + "os: null\n", false},

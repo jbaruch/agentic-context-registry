@@ -26,6 +26,7 @@ const (
 	CommandValidate           Command = "validate"
 	CommandSkill              Command = "skill"
 	CommandLint               Command = "lint"
+	CommandEval               Command = "eval"
 	CommandReview             Command = "review"
 	CommandPublish            Command = "publish"
 	CommandMigrate            Command = "migrate"
@@ -90,6 +91,9 @@ type Invocation struct {
 	SkillPath             string
 	SkillPackageRoot      string
 	SkillMaxLines         int
+	EvalSkill             string
+	EvalRunner            string
+	EvalRepeats           int
 	SkillReviewRunner     string
 	PublicationPath       string
 	Repository            string

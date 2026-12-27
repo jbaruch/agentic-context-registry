@@ -12,6 +12,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/buildinfo"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/eval"
 	"github.com/jbaruch/agentic-context-registry/internal/freshnessapp"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/migrateapp"
@@ -69,7 +70,7 @@ func runComposedContext(parent context.Context, remote dependency.Remote, stdin 
 	eligible := false
 	if len(args) == 0 || (args[0] != string(cli.CommandVerify) &&
 		args[0] != string(cli.CommandLint) && args[0] != string(cli.CommandReview) &&
-		args[0] != string(cli.CommandSkill)) {
+		args[0] != string(cli.CommandEval) && args[0] != string(cli.CommandSkill)) {
 		check = versioncheck.New(remote, append([]versioncheck.Option{versioncheck.WithTerminalProbe(terminalWriter)}, versionOptions...)...)
 		eligible = check.Eligible(args, stdout, stderr)
 	}
@@ -88,6 +89,9 @@ func runComposedContext(parent context.Context, remote dependency.Remote, stdin 
 	host := setup.LocalHost()
 	app := skillquality.NewApplication(lockpolicy.NewApplication(setupapp.NewApplication(inner, prompter, host)))
 	dispatch := cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+		if invocation.Command == cli.CommandEval {
+			return eval.Execute(invocation)
+		}
 		if invocation.Command == cli.CommandSkill {
 			return setupapp.RunSkill(ctx, invocation, host, build.Version)
 		}

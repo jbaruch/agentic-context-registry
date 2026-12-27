@@ -510,6 +510,20 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 		}
 	}
+	// A declared artifact can occupy the default suite location in a legacy package.
+	var suite string
+	if dir, pathErr := original.EvalsPath(); pathErr == nil {
+		for component := range strings.SplitSeq(dir, "/") {
+			suite, err = nativePathSpelling(packageHandle, path.Join(suite, component))
+			if err != nil {
+				return plan, err
+			}
+			if suite == "" || !plan.before[path.Join(selected, suite)].Directory {
+				suite = ""
+				break
+			}
+		}
+	}
 	var exampleChecks func([]byte) (int, bool)
 	var automaticChangelog string
 	var historicalChangelog exampleHistoricalChangelog
@@ -518,7 +532,17 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		if state.Directory || retired[name] || consumerFile(name) || name == plan.rootIgnore || rootIgnoreMetadata(name, state) || !within(selected, name) || strings.HasPrefix(name, ".github/") {
 			continue
 		}
+		relative := name
+		if selected != "." {
+			relative = strings.TrimPrefix(name, selected+"/")
+		}
 		reviewed, ok := replacements[name]
+		if suite != "" && within(suite, relative) {
+			if ok {
+				return plan, invalidInput(name, reviewed.origins[0].field, "remove the replacement to preserve the eval suite verbatim")
+			}
+			continue
+		}
 		if !ok {
 			reviewed.content = state.Content
 		}
@@ -530,10 +554,6 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		restriction := editRestriction(name, selected, state, true, retired)
 		if notice {
 			restriction = "license and notice bytes must stay unchanged"
-		}
-		relative := name
-		if selected != "." {
-			relative = strings.TrimPrefix(name, selected+"/")
 		}
 		checkoutData := false
 		switch relative {
@@ -1182,6 +1202,7 @@ func sortedPaths(t tree) []string {
 func within(selected, name string) bool {
 	return selected == "." || strings.HasPrefix(name, selected+"/")
 }
+
 func consumerFile(name string) bool {
 	switch path.Base(name) {
 	case "AGENTS.md", "CLAUDE.md", "tessl.json", "tessl-lock.json", "tessl-package.json", "agents.yaml":

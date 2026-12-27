@@ -14,7 +14,7 @@ For `plugin.json` packages, ACR warns about unknown fields and skips invalid ski
 
 ## Identity and Versioning
 
-`schemaVersion` is the integer version of this contract. ACR reads versions 1 to 4 and rejects unknown fields in each version. Use v1 if the package does not need an OS allowlist, a hook tool restriction or excluded files. V2 adds `os`. V3 keeps every v2 rule and adds a hook's `tool`. V4 keeps every v3 rule and adds `exclude`. Consumers reject versions newer than they understand.
+`schemaVersion` is the integer version of this contract. ACR reads versions 1 to 5 and rejects unknown fields in each version. Use v1 if the package does not need an OS allowlist, a hook tool restriction, excluded files or a custom eval directory. V2 adds `os`. V3 keeps every v2 rule and adds a hook's `tool`. V4 keeps every v3 rule and adds `exclude`. V5 adds `evals`. Consumers reject versions newer than they understand.
 
 `name` is the stable lowercase `owner/package` identity. `version` is the package's semantic version. Publishing must verify that `version` matches the Git tag; the publishing workflow is outside this contract.
 
@@ -55,6 +55,16 @@ exclude:
 Each entry is a `.gitignore` pattern evaluated from the package root. A pattern with a slash at the start or in the middle is anchored to the package root; otherwise it matches a file or directory name at any depth. A trailing `/` matches directories only, `*` and `?` do not cross `/`, and `**/` matches any number of directories. Matching is case-sensitive. A pattern that matches a directory excludes everything below it. Each entry is one pattern. `#` is literal, and patterns cannot contain NUL or start with an unescaped `!`. Leading and trailing spaces are invalid. If present, the list must be non-empty.
 
 Exclusion applies only to files inside declared skills. Validation, publication, the `contentHash` and every adapter's realized skill tree use the files that remain. An entry that matches `agent-plugin.yaml`, a declared rule, script or hook, or a skill's `SKILL.md` is refused with `invalid_exclude`, because the package would ship without it. Git selection still applies first, so an ignored or untracked file needs no entry. Excluded files are left out of the package but are still checked, so they must be regular files rather than symbolic links or special files.
+
+## Eval directory
+
+`acr eval` looks in `evals/` by default at every schema version. To use a
+different location, set `schemaVersion: 5` and a top-level field such as
+`evals: checks/scenarios`. Upgrade readers before distributing a v5 manifest.
+The path must be a normalized package-relative directory separate from named
+artifacts, including skill directories. The suite stays in the checkout,
+outside published files and `contentHash`. Only `acr eval` requires and checks
+the [scenario files](plugin-authoring.md#package-evals).
 
 ## OS Compatibility
 
@@ -158,6 +168,7 @@ Validation failures carry stable codes:
 | `unsupported_hook_event` | A hook event is outside the canonical vocabulary |
 | `invalid_hook_tool` | A hook `tool` appears before v3, is not `shell`, or is set on an event other than `pre-tool-use` |
 | `invalid_os` | The OS allowlist is invalid or not permitted by the schema version |
+| `invalid_evals` | A custom suite directory needs schema version 5 and a relative path separate from declared artifacts. |
 | `invalid_exclude` | `exclude` appears before v4, is empty, holds a non-string, empty, negated or space-padded pattern or a pattern containing NUL, or matches the manifest or a declared rule, script, hook or `SKILL.md` |
 
 Declaration validation reports semantic and filesystem failures in manifest order. ACR checks authored paths for aliases even when one spelling cannot be opened locally. Alias checks sort and exact-deduplicate leaves before checking each leaf and its ancestors, so reordered inventories produce the same diagnostics.
