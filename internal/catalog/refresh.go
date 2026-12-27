@@ -371,7 +371,7 @@ func (c *crawler) failed(source string, err error, reason string) {
 		c.remove(source, reason)
 	case c.budget.haltReason() != "", errors.As(err, &remote), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		c.deferOne()
-	case errors.Is(err, dependency.ErrPackageStorage), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EROFS), errors.Is(err, syscall.EIO), errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE):
+	case errors.Is(err, dependency.ErrPackageStorage), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT), errors.Is(err, syscall.EROFS), errors.Is(err, syscall.EIO), errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE):
 		c.count("deferred.storage")
 		c.deferOne()
 	case reason == "no_release":

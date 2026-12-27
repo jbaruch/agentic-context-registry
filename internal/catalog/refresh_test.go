@@ -655,7 +655,7 @@ func TestRefreshDefersUnavailableStaging(t *testing.T) {
 }
 
 func TestVerificationDefersStorageErrors(t *testing.T) {
-	for _, cause := range []error{syscall.ENOSPC, syscall.EACCES} {
+	for _, cause := range []error{syscall.ENOSPC, syscall.EACCES, syscall.EDQUOT} {
 		c := crawler{rows: map[string]Plugin{"github:owner/plugin": {}}, counts: map[string]int{}, budget: newBudget(&fakeClock{now: fixtureNow}, DefaultLimits())}
 		c.failed("github:owner/plugin", diagnostic.OpaqueError(&os.PathError{Op: "write", Path: "package", Err: cause}), "invalid")
 		if !c.partial || len(c.rows) != 1 || c.counts["deferred"] != 1 {

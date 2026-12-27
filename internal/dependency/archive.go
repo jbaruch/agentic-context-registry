@@ -29,7 +29,7 @@ const (
 	maxArchiveEntries = 10000
 )
 
-// ErrPackageStorage identifies failures to create or clean up local staging.
+// ErrPackageStorage identifies local staging failures independent of package validity.
 var ErrPackageStorage = errors.New("package staging unavailable")
 
 type verifiedPackage struct {
@@ -352,13 +352,19 @@ func extractRegularFile(target, relative string, header *tar.Header, tarReader *
 	chmodErr := file.Chmod(packagemode.Normalize(os.FileMode(header.Mode)))
 	closeErr := file.Close()
 	if copyErr != nil {
+		// The tar is read from memory. A filesystem error during the copy
+		// therefore comes from writing the staging file.
+		var pathErr *os.PathError
+		if errors.As(copyErr, &pathErr) {
+			return diagnostic.WithAdvice(fmt.Errorf("extract package file %s: %w: %w", cli.DiagnosticToken(relative), ErrPackageStorage, diagnostic.PathCause(copyErr)), "verify temporary storage is writable and retry")
+		}
 		return diagnostic.WithAdvice(fmt.Errorf("extract package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(copyErr)), "retry the download")
 	}
 	if chmodErr != nil {
-		return diagnostic.WithAdvice(fmt.Errorf("set package file mode %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(chmodErr)), "verify temporary storage and retry")
+		return diagnostic.WithAdvice(fmt.Errorf("set package file mode %s: %w: %w", cli.DiagnosticToken(relative), ErrPackageStorage, diagnostic.PathCause(chmodErr)), "verify temporary storage and retry")
 	}
 	if closeErr != nil {
-		return diagnostic.WithAdvice(fmt.Errorf("close package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(closeErr)), "verify temporary storage and retry")
+		return diagnostic.WithAdvice(fmt.Errorf("close package file %s: %w: %w", cli.DiagnosticToken(relative), ErrPackageStorage, diagnostic.PathCause(closeErr)), "verify temporary storage and retry")
 	}
 	return nil
 }
