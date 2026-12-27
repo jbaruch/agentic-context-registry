@@ -566,3 +566,14 @@ func TestSkillV1ReceiptOwnsOnlyFiles(t *testing.T) {
 		t.Fatalf("v1 directory lost: %v", err)
 	}
 }
+
+func TestSharedSkillReportsEveryAgent(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
+	host := machineWith()
+	host.Home = t.TempDir()
+	inv := cli.Invocation{Subcommand: "setup", Agents: []string{"codex", "copilot"}}
+	result, err := RunSkill(t.Context(), inv, host, "1.0.0")
+	if err != nil || !strings.Contains(result.Message, "codex, copilot: installed") || strings.Count(result.Message, "SKILL.md") != 1 {
+		t.Fatalf("shared destination: %s, %v", result.Message, err)
+	}
+}

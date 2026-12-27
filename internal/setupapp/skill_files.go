@@ -33,6 +33,7 @@ type skillFile struct {
 }
 
 type skillPlan struct {
+	agents             []string
 	conflictPath       string
 	base, path, status string
 	invocation         cli.Invocation

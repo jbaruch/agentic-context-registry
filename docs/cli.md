@@ -340,7 +340,7 @@ The bundled skill lifecycle in `internal/setupapp` owns `.acr-skill-hashes`. Set
 
 The receipt has six LF-terminated lines. The header is `ACR skill hashes schema_version=2`. The next four lines hold lowercase hexadecimal SHA-256 hashes for `SKILL.md`, `references/cli.md`, the skill directory identity and the `references/` directory identity, respectively. Directory identity uses the device, inode and birth timestamp. A dash means ownership is unknown. The final line is the SHA-256 of all preceding lines including line endings. Version 1 has only the two file hashes and proves no directory ownership. A malformed or unsupported receipt grants no ownership and is kept.
 
-With `--json`, `result.agents[]` reports each agent's status and file actions relative to its skill directory. Setup conflicts return these results and a remedy on stderr with `error.code` set to `skill_conflict`. Setup without a selected agent exits 4 with `no_skill_agent`. Successful JSON results use stdout. Operational failures report the failed agent and preceding outcomes.
+Text output groups agents that share a skill directory on one line. With `--json`, `result.agents[]` reports each agent's status and file actions relative to its skill directory. Setup conflicts return these results and a remedy on stderr with `error.code` set to `skill_conflict`. Setup without a selected agent exits 4 with `no_skill_agent`. Successful JSON results use stdout. Operational failures report the failed agent and preceding outcomes.
 
 ## Skill quality
 

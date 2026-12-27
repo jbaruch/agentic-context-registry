@@ -129,6 +129,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			plans[path] = p
 			inspectErr = p.inspect(invocation, markdown, reference)
 		}
+		p.agents = append(p.agents, agent)
 		item := skillItem{Agent: agent, Path: path, Status: p.status, Files: p.files}
 		if inspectErr != nil {
 			item.Status = "failed"
@@ -173,7 +174,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			item.Files = nil
 			items = items[:i+1]
 		}
-		line := item.summary(preview)
+		line := item.summary(strings.Join(p.agents, ", "), preview)
 		if item.Remedy != "" && conflict == nil {
 			conflict = cli.NewActionableError(cli.Error{
 				ExitCode: cli.ExitConflict, Code: "skill_conflict", Field: item.Path,
@@ -240,7 +241,7 @@ type skillCleanupFailure struct {
 func (e *skillCleanupFailure) TextMessage() string { return e.text }
 func (e *skillCleanupFailure) Unwrap() error       { return e.error }
 
-func (item skillItem) summary(preview bool) string {
+func (item skillItem) summary(agents string, preview bool) string {
 	var message strings.Builder
 	label := item.Status
 	if preview {
@@ -256,7 +257,7 @@ func (item skillItem) summary(preview bool) string {
 	if item.Remedy != "" {
 		label = "setup blocked"
 	}
-	message.WriteString(diagnostic.Textf("%s: %s (%s)", item.Agent, label, item.Path))
+	message.WriteString(diagnostic.Textf("%s: %s (%s)", agents, label, item.Path))
 	if item.Status != "failed" {
 		for _, action := range []string{"create", "write", "replace", "remove", "keep", "keep directory"} {
 			var names []string
