@@ -443,6 +443,9 @@ esac
 // native Grok binding no longer blocks a companion: the companion's copy
 // stands down under Grok.
 func TestHookStandDownKeepsFreshnessUnderGrok(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows realization supports only Codex")
+	}
 	root, packageRoot, state, value := realizationFixture(t)
 	initRepository(t, root)
 	value.Artifacts.Rules = nil

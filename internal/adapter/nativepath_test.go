@@ -520,6 +520,3 @@ func TestHookSignatureAdoptsAcrossStandDown(t *testing.T) {
 		t.Error("adopted a command with a foreign prefix")
 	}
 }
-
-// Grok writes no native freshness advisory, so the Claude Code and Cursor
-// copies keep running under Grok while package hooks stand down.
