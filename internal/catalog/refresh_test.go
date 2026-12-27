@@ -690,3 +690,24 @@ func TestVerificationDefersUnreadableArtifact(t *testing.T) {
 		t.Fatalf("error=%v rows=%v counts=%v", err, c.rows, c.counts)
 	}
 }
+
+type unreadableSkillFS struct{ fstest.MapFS }
+
+func (f unreadableSkillFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name == "skills/demo/support" {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: syscall.EACCES}
+	}
+	return f.MapFS.ReadDir(name)
+}
+
+func TestVerificationDefersUnreadableSkillDirectory(t *testing.T) {
+	files := unreadableSkillFS{fstest.MapFS{"skills/demo/SKILL.md": {}, "skills/demo/support/file": {}}}
+	value := manifest.Manifest{SchemaVersion: 1, Artifacts: manifest.Artifacts{Skills: []manifest.SkillArtifact{{ID: "demo", Path: "skills/demo"}}}}
+	err := manifest.ValidateArtifacts(files, value)
+	const source = "github:owner/plugin"
+	c := crawler{rows: map[string]Plugin{source: {}}, counts: map[string]int{}, budget: newBudget(&fakeClock{now: fixtureNow}, DefaultLimits())}
+	c.failed(source, manifest.ConsumerError(err), "invalid")
+	if !errors.Is(err, fs.ErrPermission) || !c.partial || len(c.rows) != 1 || c.counts["deferred.storage"] != 1 {
+		t.Fatalf("error=%v rows=%v counts=%v", err, c.rows, c.counts)
+	}
+}

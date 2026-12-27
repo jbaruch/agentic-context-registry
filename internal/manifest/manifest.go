@@ -857,7 +857,7 @@ func validateArtifacts(
 		}
 		validatePath(path.Join(skill.Path, "SKILL.md"), field+".path", false)
 		if err := validateSkillTree(skill.Path, field+".path"); err != nil {
-			problems.Issues = append(problems.Issues, ValidationError{Code: CodeInvalidSkillTree, Field: field + ".path", Message: err.Error(), text: diagnostic.AdviceText(err)})
+			problems.Issues = append(problems.Issues, ValidationError{cause: err, Code: CodeInvalidSkillTree, Field: field + ".path", Message: err.Error(), text: diagnostic.AdviceText(err)})
 		}
 	}
 
