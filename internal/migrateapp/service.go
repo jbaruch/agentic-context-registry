@@ -301,7 +301,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			existingVendors[identity.FullName()] = true
 		}
 	}
-	mappings, err := migrate.ResolveMappingsWithVendorSources(automaticPackages, options.FileMappings, options.CLIMappings, options.VendorUnmapped, existingVendors, base.Project.Freshness == string(freshness.PolicyInstall))
+	mappings, err := migrate.ResolveMappingsWithVendorSources(automaticPackages, options.FileMappings, options.CLIMappings, options.VendorUnmapped, existingVendors, existing.Project.Dependencies, base.Project.Freshness == string(freshness.PolicyInstall))
 	if err != nil {
 		var unmapped *migrate.UnmappedPackageError
 		var conflict *migrate.MappingConflictError
@@ -891,6 +891,9 @@ func (service *Service) resolveState(ctx context.Context, existing dependency.St
 		if previous, ok := declarationBySource(existing.Project.Dependencies, mapping.Source); ok {
 			declaration.Hold = previous.Hold
 			declaration.Extra = previous.Extra
+			if requested == dependency.RequestedLocal {
+				declaration.Path = previous.Path
+			}
 		}
 		state.Project.Dependencies = append(state.Project.Dependencies, declaration)
 		if reused {
