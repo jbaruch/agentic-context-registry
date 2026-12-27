@@ -43,7 +43,7 @@ func writeTestFile(t *testing.T, path, body string) {
 func runSkill(t *testing.T, subcommand string, agents ...string) (cli.Result, error) {
 	t.Helper()
 	invocation := cli.Invocation{Command: cli.CommandSkill, Subcommand: subcommand, SkillProject: true, Agents: agents}
-	return RunSkill(context.Background(), invocation, machineWith("codex"), "1.0.0")
+	return RunSkill(context.Background(), invocation, machineWith("codex"), "1.0.0", nil)
 }
 
 func skillItems(t *testing.T, result cli.Result) []skillItem {
@@ -230,7 +230,7 @@ func TestSkillForceRefusesFile(t *testing.T) {
 	writeTestFile(t, path, "personal notes")
 
 	invocation := cli.Invocation{Command: cli.CommandSkill, Subcommand: "setup", SkillProject: true, SkillForce: true, Agents: []string{"cursor"}}
-	result, err := RunSkill(context.Background(), invocation, machineWith(), "1.0.0")
+	result, err := RunSkill(context.Background(), invocation, machineWith(), "1.0.0", nil)
 	var conflict *cli.Error
 	if !errors.As(err, &conflict) || conflict.Code != "skill_conflict" {
 		t.Fatalf("expected skill conflict, got %v", err)
@@ -260,7 +260,7 @@ func TestSkillLifecycleFollowsUserAgentRoot(t *testing.T) {
 		{"status", "missing"},
 	} {
 		invocation := cli.Invocation{Command: cli.CommandSkill, Subcommand: step.command, Agents: []string{"claude-code"}}
-		result, err := RunSkill(context.Background(), invocation, host, "1.0.0")
+		result, err := RunSkill(context.Background(), invocation, host, "1.0.0", nil)
 		if err != nil {
 			t.Fatalf("%s: %v", step.command, err)
 		}
@@ -299,16 +299,25 @@ func TestSkillLifecycleRefusesLinksBelowAgentRoot(t *testing.T) {
 					}
 					args := []string{"skill", command, "--agent", "claude-code"}
 					if command == "setup" {
-						args = append(args, "--force")
+						args = append(args, "--force", "--agent", "cursor")
 					}
 					var stderr strings.Builder
 					app := cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
-						return RunSkill(ctx, invocation, host, "1.0.0")
+						return RunSkill(ctx, invocation, host, "1.0.0", nil)
 					})
 					exit := cli.New(io.Discard, &stderr, app, cli.Build{Version: "1.0.0"}).Run(context.Background(), args)
 					advice := stderr.String()
-					if exit != cli.ExitOperational || !strings.Contains(advice, link) ||
-						!strings.Contains(advice, "move the symlink aside") || strings.Contains(advice, "retry the command") {
+					wantExit := cli.ExitOperational
+					clue := "select a skill location"
+					if command == "setup" && relative == "skills/acr/SKILL.md" {
+						wantExit = cli.ExitConflict
+						clue = "Resolve the conflict"
+						if _, err := os.Stat(filepath.Join(host.Home, ".cursor/skills/acr/SKILL.md")); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if exit != wantExit || !strings.Contains(advice, link) ||
+						!strings.Contains(advice, clue) || strings.Contains(advice, "retry the command") {
 						t.Errorf("%s: exit=%d, stderr=%q, want a refusal naming %s and how to repair it", command, exit, advice, link)
 					}
 					if got, err := os.Readlink(link); err != nil || got != target {
@@ -433,7 +442,7 @@ func TestSkillConflictAllowsOtherAgent(t *testing.T) {
 	dir := filepath.Join(project, ".claude", "skills", "acr")
 	writeTestFile(t, filepath.Join(dir, skillReceipt), "my file")
 	inv := cli.Invocation{Subcommand: "setup", Agents: []string{"claude-code", "cursor"}, SkillForce: true, SkillProject: true}
-	result, err := RunSkill(t.Context(), inv, machineWith(), "1.0")
+	result, err := RunSkill(t.Context(), inv, machineWith(), "1.0", nil)
 	if result.ExitCode != cli.ExitConflict || err == nil || !strings.Contains(skillItems(t, result)[0].Remedy, "acr skill setup --project --agent claude-code") {
 		t.Fatalf("conflict result %+v, %v", result, err)
 	}
@@ -450,7 +459,7 @@ func TestSkillSetupAdoptsLegacyCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, markdown := range map[string]string{"released": string(release), "same template": cli.BundledSkill("0.9.0")} {
+	for name, markdown := range map[string]string{"released": string(release), "go install": strings.Replace(string(release), `"0.23.0"`, `"v0.23.0"`, 1), "same template": cli.BundledSkill("0.9.0")} {
 		t.Run(name, func(t *testing.T) {
 			project := t.TempDir()
 			skillProject(t, project)
@@ -486,11 +495,11 @@ func TestSkillPreservesExistingDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := cli.Invocation{Subcommand: "setup", Agents: []string{"claude-code"}, SkillForce: true, SkillProject: true}
-	if _, err := RunSkill(t.Context(), inv, machineWith(), "1"); err != nil {
+	if _, err := RunSkill(t.Context(), inv, machineWith(), "1", nil); err != nil {
 		t.Fatal(err)
 	}
 	inv.Subcommand, inv.DryRun = "remove", true
-	result, err := RunSkill(t.Context(), inv, machineWith(), "1")
+	result, err := RunSkill(t.Context(), inv, machineWith(), "1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +522,7 @@ func TestSkillPreviewWithOnlyPersonalNotes(t *testing.T) {
 	dir := filepath.Join(project, ".cursor", "skills", "acr")
 	writeTestFile(t, filepath.Join(dir, "notes.md"), "personal")
 	inv := cli.Invocation{Subcommand: "setup", Agents: []string{"cursor"}, SkillProject: true, DryRun: true}
-	result, err := RunSkill(t.Context(), inv, machineWith(), "1")
+	result, err := RunSkill(t.Context(), inv, machineWith(), "1", nil)
 	if err != nil || strings.Contains(result.Message, "replace") || !strings.Contains(result.Message, "Would write") || !strings.Contains(result.Message, "notes.md") {
 		t.Fatalf("preview: %s, %v", result.Message, err)
 	}
@@ -521,7 +530,7 @@ func TestSkillPreviewWithOnlyPersonalNotes(t *testing.T) {
 		t.Fatalf("preview changed skill: %v", err)
 	}
 	inv.DryRun = false
-	applied, err := RunSkill(t.Context(), inv, machineWith(), "1")
+	applied, err := RunSkill(t.Context(), inv, machineWith(), "1", nil)
 	if err != nil || !slices.Equal(skillItems(t, result)[0].Files, skillItems(t, applied)[0].Files) {
 		t.Fatalf("apply: %s, %v", applied.Message, err)
 	}
@@ -572,26 +581,40 @@ func TestSharedSkillReportsEveryAgent(t *testing.T) {
 	host := machineWith()
 	host.Home = t.TempDir()
 	inv := cli.Invocation{Subcommand: "setup", Agents: []string{"codex", "copilot"}}
-	result, err := RunSkill(t.Context(), inv, host, "1.0.0")
+	result, err := RunSkill(t.Context(), inv, host, "1.0.0", nil)
 	if err != nil || !strings.Contains(result.Message, "codex, copilot: installed") || strings.Count(result.Message, "SKILL.md") != 1 {
 		t.Fatalf("shared destination: %s, %v", result.Message, err)
 	}
 }
 
-func TestSkillEditedLegacyVersionConflict(t *testing.T) {
+func TestSkillKeepsEditedLegacyEntry(t *testing.T) {
 	project := t.TempDir()
 	skillProject(t, project)
 	dir := filepath.Join(project, ".cursor", "skills", "acr")
 	body := cli.BundledSkill("0.9.0") + "\nOwner edits\n"
 	writeTestFile(t, filepath.Join(dir, "SKILL.md"), body)
 	result, err := runSkill(t, "setup", "cursor")
-	var conflict *cli.Error
-	if !errors.As(err, &conflict) || conflict.Code != "skill_conflict" || !strings.Contains(conflict.Remedy, "SKILL.md") || !strings.Contains(result.Message, "Nothing was written") {
-		t.Fatalf("edited legacy skill: %+v, %v", result, err)
+	if err != nil || !strings.Contains(result.Message, "acr skill setup --project --agent cursor --replace-edited") {
+		t.Fatalf("edited skill: %s, %v", result.Message, err)
+	}
+	if ref, err := os.ReadFile(filepath.Join(dir, "references/cli.md")); err != nil || string(ref) != cli.SkillCLIReference() {
+		t.Fatalf("missing bundled reference: %v", err)
 	}
 	if actual, err := os.ReadFile(filepath.Join(dir, "SKILL.md")); err != nil || string(actual) != body {
 		t.Fatalf("lost legacy edits: %q, %v", actual, err)
 	}
+	app := cli.ApplicationFunc(func(ctx context.Context, inv cli.Invocation) (cli.Result, error) {
+		return RunSkill(ctx, inv, machineWith(), "1.0.0", nil)
+	})
+	args := strings.Fields(skillItems(t, result)[0].NextCommand)
+	var stderr strings.Builder
+	if exit := cli.New(io.Discard, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), args[1:]); exit != 0 {
+		t.Fatalf("reported command: exit %d, %s", exit, stderr.String())
+	}
+	if actual, err := os.ReadFile(filepath.Join(dir, "SKILL.md")); err != nil || string(actual) != cli.BundledSkill("1.0.0") {
+		t.Fatalf("explicit replacement failed: %v", err)
+	}
+
 }
 
 func TestSkillSetupMigratesCurrentV1Receipt(t *testing.T) {
@@ -609,5 +632,95 @@ func TestSkillSetupMigratesCurrentV1Receipt(t *testing.T) {
 	v2 := "ACR skill hashes schema_version=2\n" + files + "-\n-\n"
 	if data, err := root.ReadFile("acr/" + skillReceipt); err != nil || string(data) != v2+digest(v2)+"\n" {
 		t.Fatalf("v2 receipt: %q, %v", data, err)
+	}
+}
+
+func TestSkillExistingReferencesCase(t *testing.T) {
+	project := t.TempDir()
+	skillProject(t, project)
+	dir := filepath.Join(project, ".claude/skills/acr")
+	writeTestFile(t, filepath.Join(dir, "References/note"), "keep")
+	_, err := os.Stat(filepath.Join(dir, "references"))
+	alias := err == nil
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	inv := cli.Invocation{Subcommand: "setup", Agents: []string{"claude-code", "cursor"}, SkillProject: true, DryRun: true}
+	preview, err := RunSkill(t.Context(), inv, machineWith(), "1", nil)
+	if err != nil || strings.Contains(preview.Message, "Would create references/") == alias {
+		t.Fatalf("case alias=%t: %s, %v", alias, preview.Message, err)
+	}
+	inv.DryRun = false
+	if _, err := RunSkill(t.Context(), inv, machineWith(), "1", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{".claude/skills/acr/references/cli.md", ".cursor/skills/acr/SKILL.md"} {
+		if _, err := os.Stat(filepath.Join(project, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if note, err := os.ReadFile(filepath.Join(dir, "References/note")); err != nil || string(note) != "keep" {
+		t.Fatalf("personal note: %q, %v", note, err)
+	}
+
+}
+
+func TestSkillSetupKeepsPersonalSymlink(t *testing.T) {
+	project := t.TempDir()
+	skillProject(t, project)
+	dir := filepath.Join(project, ".claude/skills/acr")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "personal")
+	if err := os.Symlink("my-notes", link); err != nil {
+		t.Fatal(err)
+	}
+	for _, preview := range []bool{true, false} {
+		inv := cli.Invocation{Subcommand: "setup", Agents: []string{"claude-code", "cursor"}, SkillProject: true, DryRun: preview}
+		result, err := RunSkill(t.Context(), inv, machineWith(), "1", nil)
+		if err != nil || !strings.Contains(result.Message, "personal") || !strings.Contains(result.Message, "cursor:") {
+			t.Fatalf("%s, %v", result.Message, err)
+		}
+	}
+	if target, err := os.Readlink(link); err != nil || target != "my-notes" {
+		t.Fatalf("link %q, %v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(project, ".cursor/skills/acr/SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSkillEditedEntryPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		replace      bool
+	}{
+		{"yes", "y\n", true}, {"default", "\n", false}, {"incomplete", "y", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			skillProject(t, project)
+			file := filepath.Join(project, ".cursor/skills/acr/SKILL.md")
+			markdown := cli.BundledSkill("1")
+			edited := markdown + "personal note\n"
+			writeTestFile(t, file, edited)
+			var prompt strings.Builder
+			tty := NewTerminalPrompter(strings.NewReader(tc.answer), &prompt, true)
+			inv := cli.Invocation{Subcommand: "setup", SkillProject: true, SkillForce: true, Agents: []string{"cursor"}}
+			if _, err := RunSkill(t.Context(), inv, machineWith(), "1", tty); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Count(prompt.String(), "SKILL.md has your edits. Replace it with the new version? [y/N]") != 1 || !strings.Contains(prompt.String(), "installed lines: 1, bundled lines: 0") {
+				t.Fatalf("prompt %q", prompt.String())
+			}
+			want := edited
+			if tc.replace {
+				want = markdown
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != want {
+				t.Fatalf("replacement=%t, err=%v", string(got) == markdown, err)
+			}
+		})
 	}
 }

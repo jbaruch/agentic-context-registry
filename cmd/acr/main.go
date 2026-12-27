@@ -93,7 +93,7 @@ func runComposedContext(parent context.Context, remote dependency.Remote, stdin 
 			return eval.Execute(invocation)
 		}
 		if invocation.Command == cli.CommandSkill {
-			return setupapp.RunSkill(ctx, invocation, host, build.Version)
+			return setupapp.RunSkill(ctx, invocation, host, build.Version, prompter)
 		}
 		return app.Execute(ctx, invocation)
 	})

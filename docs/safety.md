@@ -53,7 +53,8 @@ The undo steps that run `acr init` or `acr realize` after restoring state apply 
 | `acr skill show [reference]` | Nothing | Nothing | Project and user files | No undo is needed |
 | `acr skill setup` | The ACR skill at each selected location | Older ACR skill copies at those locations | Other skills, project state, and hooks | Run `acr skill remove` with the same selection and scope |
 | `acr skill setup --agent NAME` | The ACR skill for the explicitly selected agents | Older ACR skill copies at those locations | Other skill locations | Run `acr skill remove` with the same selection and scope |
-| `acr skill setup --force` | The ACR skill, including at a foreign destination | Bundled files matching their recorded hashes | Personal files and edited copies | Run `acr skill remove` with the same selection and scope |
+| `acr skill setup --force` | The ACR skill, including at a foreign destination | Bundled files matching their recorded hashes | Personal files and edits unless replacement is explicitly confirmed | Run `acr skill remove` with the same selection and scope |
+| `acr skill setup --replace-edited` | The ACR skill at the selected locations | Edited ACR entry points and unmodified bundled files | Other personal files, including edited references | Restore overwritten edits from your own backup |
 | `acr skill status` | Nothing | Nothing | Project and user files | No undo is needed |
 | `acr skill status --agent NAME` | Nothing | Nothing | Project and user files | No undo is needed |
 | `acr skill remove` | Nothing | Files matching ACR’s recorded hashes at the selected locations | Foreign skills, project state, and hooks | Run `acr skill setup` with the same selection and scope |

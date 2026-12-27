@@ -35,6 +35,9 @@ type skillFile struct {
 type skillPlan struct {
 	agents             []string
 	conflictPath       string
+	editSummary        string
+	editedHash         string
+	approvedHash       string
 	base, path, status string
 	invocation         cli.Invocation
 	files              []skillFile
@@ -168,7 +171,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 				return err
 			}
 			defer installed.Close()
-			if err = readSkillEntries(installed, ".", entries); err != nil {
+			if err = readSkillEntries(installed, ".", entries, setup); err != nil {
 				return err
 			}
 			for _, name := range skillNames {
@@ -234,8 +237,17 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			}
 		case !owned:
 			actions[name] = skillFile{name, "keep", false}
-			if setup && record == "" && name == "SKILL.md" && status == "outdated" && skillVersion(body) != skillVersion(markdown) {
-				p.conflictPath = name
+			if setup && regular && name == "SKILL.md" && (status != "foreign" || record != "" && hashes[i] != "-") {
+				if p.invocation.SkillReplaceEdited || p.approvedHash == hash {
+					p.writes[name] = desired[i]
+					p.discard[name] = hash
+					hashes[i] = digest(desired[i])
+					actions[name] = skillFile{name, "replace", false}
+				} else {
+					p.editSummary = skillDiffSummary(body, desired[i])
+					p.editedHash = hash
+				}
+				continue
 			}
 			if setup && (!regular || strings.TrimSpace(body) == "" || name == "SKILL.md" && status == "foreign") {
 				p.conflictPath = name
@@ -358,7 +370,7 @@ func skillStatus(contents map[string]string, markdown, reference string) string 
 }
 
 // Use native names because fs.FS paths must be valid UTF-8.
-func readSkillEntries(root *os.Root, dir string, entries map[string]os.FileMode) error {
+func readSkillEntries(root *os.Root, dir string, entries map[string]os.FileMode, setup bool) error {
 	f, err := root.Open(dir)
 	if err != nil {
 		return err
@@ -369,12 +381,27 @@ func readSkillEntries(root *os.Root, dir string, entries map[string]os.FileMode)
 	}
 	for _, child := range children {
 		name := filepath.Join(dir, child.Name())
-		if child.Type()&os.ModeSymlink != 0 {
+		// Ask this directory whether a differently spelled bundled name resolves.
+		// An exact sibling on a case-sensitive volume remains a separate entry.
+		for _, bundled := range []string{"SKILL.md", "references", "references/cli.md", skillReceipt} {
+			if dir != filepath.Dir(bundled) || name == bundled || !strings.EqualFold(name, bundled) || slices.ContainsFunc(children, func(d fs.DirEntry) bool { return d.Name() == filepath.Base(bundled) }) {
+				continue
+			}
+			_, err := root.Lstat(bundled)
+			if err == nil {
+				name = bundled
+				break
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		if child.Type()&os.ModeSymlink != 0 && !setup {
 			return skillSymlink(filepath.Join(root.Name(), name))
 		}
 		entries[name] = child.Type()
 		if child.IsDir() {
-			if err := readSkillEntries(root, name, entries); err != nil {
+			if err := readSkillEntries(root, name, entries, setup); err != nil {
 				return err
 			}
 		}
@@ -462,7 +489,7 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 		}
 		cleanStage = true
 	}()
-	check := skillPlan{invocation: p.invocation}
+	check := skillPlan{invocation: p.invocation, approvedHash: p.approvedHash}
 	if err = check.planAt(root, previous, markdown, reference); err != nil {
 		return err
 	}

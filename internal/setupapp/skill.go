@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
@@ -21,11 +22,12 @@ import (
 )
 
 type skillItem struct {
-	Agent  string      `json:"agent"`
-	Path   string      `json:"path"`
-	Status string      `json:"status"`
-	Files  []skillFile `json:"files,omitempty"`
-	Remedy string      `json:"remedy,omitempty"`
+	Agent       string      `json:"agent"`
+	Path        string      `json:"path"`
+	Status      string      `json:"status"`
+	Files       []skillFile `json:"files,omitempty"`
+	NextCommand string      `json:"nextCommand,omitempty"`
+	Remedy      string      `json:"remedy,omitempty"`
 }
 
 func skillLocation(agent string, project bool) (directory, override string) {
@@ -61,7 +63,7 @@ func skillLocation(agent string, project bool) (directory, override string) {
 }
 
 // RunSkill runs the bundled skill lifecycle independently of realization.
-func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, version string) (cli.Result, error) {
+func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, version string, prompter *TerminalPrompter) (cli.Result, error) {
 	base := host.Home
 	agents := invocation.Agents
 	if invocation.SkillProject {
@@ -126,25 +128,37 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		p := plans[path]
 		if p == nil {
 			p = &skillPlan{base: root, path: filepath.Join(directory, "acr")}
-			plans[path] = p
 			inspectErr = p.inspect(invocation, markdown, reference)
+			if inspectErr == nil && p.conflictPath == "" && p.editedHash != "" && !invocation.DryRun && invocation.Output != cli.OutputJSON && prompter != nil && prompter.Interactive() {
+				replace, err := prompter.confirmSkillEdit(ctx, path, p.editSummary)
+				if err != nil {
+					return result, err
+				}
+				if replace {
+					p = &skillPlan{base: p.base, path: p.path, approvedHash: p.editedHash}
+					inspectErr = p.inspect(invocation, markdown, reference)
+				}
+			}
+			plans[path] = p
 		}
 		p.agents = append(p.agents, agent)
 		item := skillItem{Agent: agent, Path: path, Status: p.status, Files: p.files}
 		if inspectErr != nil {
 			item.Status = "failed"
 		}
-		if p.conflictPath != "" {
-			result.ExitCode = cli.ExitConflict
+		if p.conflictPath != "" || p.editedHash != "" {
 			scope := ""
 			if invocation.SkillProject {
 				scope = " --project"
 			}
-			entry := p.conflictPath
-			if entry == "." {
-				entry = "the existing entry"
+			command := fmt.Sprintf("acr skill setup%s --agent %s", scope, agent)
+			if p.conflictPath == "" {
+				item.NextCommand = command + " --replace-edited"
+			} else {
+				result.ExitCode = cli.ExitConflict
+				entry := filepath.Join(path, p.conflictPath)
+				item.Remedy = fmt.Sprintf("Resolve the conflict at %s before retrying %s.", entry, command)
 			}
-			item.Remedy = fmt.Sprintf("Move %s aside, then run acr skill setup%s --agent %s.", entry, scope, agent)
 		}
 		items = append(items, item)
 		if inspectErr != nil {
@@ -221,7 +235,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 }
 
 func skillSymlink(path string) error {
-	return diagnostic.WithAdvice(fmt.Errorf("skill path contains a symlink at %s", path), "move the symlink aside to use this skill location")
+	return diagnostic.WithAdvice(fmt.Errorf("skill path contains a symlink at %s", path), "select a skill location that uses regular directories and files")
 }
 
 // skillCleanupError preserves the legacy JSON wording while showing the cause first.
@@ -284,8 +298,26 @@ func (item skillItem) summary(agents string, preview bool) string {
 		}
 	}
 	if item.Remedy != "" {
-		message.WriteString(" — " + item.Remedy)
+		message.WriteString(diagnostic.Textf(" — %s", item.Remedy))
+	}
+	if item.NextCommand != "" {
+		message.WriteString(" — To replace your edits, run " + item.NextCommand)
 	}
 	message.WriteByte('\n')
 	return message.String()
+}
+
+// Summarize the changed span after trimming the unchanged leading and trailing lines.
+func skillDiffSummary(old, next string) string {
+	before := slices.Collect(strings.Lines(old))
+	after := slices.Collect(strings.Lines(next))
+	line := 1
+	for len(before) > 0 && len(after) > 0 && before[0] == after[0] {
+		line++
+		before, after = before[1:], after[1:]
+	}
+	for len(before) > 0 && len(after) > 0 && before[len(before)-1] == after[len(after)-1] {
+		before, after = before[:len(before)-1], after[:len(after)-1]
+	}
+	return fmt.Sprintf("Changed span at line %d (installed lines: %d, bundled lines: %d).", line, len(before), len(after))
 }

@@ -110,3 +110,21 @@ func (prompter *TerminalPrompter) write(text string) error {
 func positionLabel(index int) string {
 	return strconv.Itoa(index + 1)
 }
+
+func (prompter *TerminalPrompter) confirmSkillEdit(ctx context.Context, path, summary string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := prompter.write(diagnostic.Textf("%s — %s\nSKILL.md has your edits. Replace it with the new version? [y/N] ", path, summary)); err != nil {
+		return false, err
+	}
+	line, err := prompter.reader.ReadString('\n')
+	if errors.Is(err, io.EOF) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read skill replacement choice: %w", err)
+	}
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes", nil
+}
