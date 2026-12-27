@@ -87,6 +87,18 @@ subcommand.
 To check admission and cache routing without starting Go, run
 `python3 -B scripts/test_mini_go.py`.
 
+## Catalog search pages
+
+The catalog package tests replay the committed search-page corpus. For a bounded
+property run on Mini, start with a fresh Go cache so previously discovered fuzz
+inputs cannot change the starting corpus. The target pins the mutation seed.
+One worker checks 1,000 inputs against the verified plugin rows.
+
+```sh
+GOCACHE="$(mktemp -d)" /usr/local/libexec/mini-job run -- go test -p 2 -timeout 40m \
+  -run '^$' -fuzz '^FuzzSearchPage$' -fuzztime 1000x -parallel 1 ./internal/catalog
+```
+
 ## Lanes
 
 Each lane proves a different thing, and one never stands in for another.
