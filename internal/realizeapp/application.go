@@ -249,7 +249,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		}
 		return cli.Result{}, realizationError(err, cli.CommandUninstall)
 	}
-	result, err := application.service.uninstall(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun, invocation.LockOnly)
+	result, err := application.service.uninstall(ctx, invocation)
 	if err != nil {
 		if errors.Is(err, errUninstallRolledBack) {
 			return cli.Result{Value: map[string]bool{"rolledBack": true}}, cli.NewActionableError(cli.Error{
@@ -285,73 +285,74 @@ func uninstallError(err error) error {
 // outright, how many kept unmanaged content, and the agents it covered. Under
 // --lock-only nothing was realized, so it names the follow-up instead.
 func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
-	deleted, spliced := 0, 0
-	for _, operation := range result.Plan.Operations {
-		if operation.Kind != realize.OperationRemove {
-			continue
-		}
-		if operation.AfterHash == "" {
-			deleted++
-			continue
-		}
-		spliced++
-	}
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
 	}
-	verb := "Removed"
-	if dryRun {
-		verb = "Would remove"
-	}
-	if lockOnly && dryRun && result.VendorTreeRemoval != nil {
-		return fmt.Sprintf("Would remove %s from %s and %s and delete the entire vendor tree at %s.", removed, dependency.ProjectFilename, dependency.LockFilename, result.VendorTreeRemoval.Path)
-	}
-	if lockOnly && dryRun {
-		return fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
-	}
-	if lockOnly && len(result.unselected) != 0 {
-		// Plain realize selects nothing here; only --agent reaches the outputs.
-		if result.restoreCommand != "" {
-			return fmt.Sprintf("%s %s. Run '%s --lock-only' to restore the remaining package versions, then 'acr realize --agent %s' to remove its native outputs.", verb, removed, result.restoreCommand, strings.Join(result.unselected, " --agent "))
-		}
-		return fmt.Sprintf("%s %s from %s and %s.\nRun 'acr realize --agent %s' to remove its native outputs.",
-			verb, removed, dependency.ProjectFilename, dependency.LockFilename, strings.Join(result.unselected, " --agent "))
-	}
 	if lockOnly {
+		if dryRun {
+			message := fmt.Sprintf("Would remove %s from %s and %s", removed, dependency.ProjectFilename, dependency.LockFilename)
+			if result.VendorTreeRemoval != nil {
+				message += " and delete the entire vendor tree at " + result.VendorTreeRemoval.Path
+			}
+			return message + "."
+		}
+		message := fmt.Sprintf("Removed %s from %s and %s.", removed, dependency.ProjectFilename, dependency.LockFilename)
+		if result.recreatedLock {
+			message = fmt.Sprintf("Removed %s. Recreated %s and updated %s.", removed, dependency.LockFilename, dependency.ProjectFilename)
+		}
+		next := "acr realize"
+		if len(result.unselected) != 0 {
+			next += " --agent " + strings.Join(result.unselected, " --agent ")
+		}
 		if result.restoreCommand != "" {
-			return fmt.Sprintf("%s %s from %s and %s.\nRun '%s' to restore the remaining package versions and remove its native outputs.", verb, removed, dependency.ProjectFilename, dependency.LockFilename, result.restoreCommand)
+			if len(result.unselected) == 0 {
+				return message + "\nRun '" + result.restoreCommand + "' to restore the remaining package versions and remove its native outputs."
+			}
+			return message + "\nRun '" + result.restoreCommand + " --lock-only' to restore the remaining package versions, then '" + next + "' to remove its native outputs."
 		}
-		return fmt.Sprintf("%s %s from %s and %s.\nRun 'acr realize' to remove its native outputs.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
+		return message + "\nRun '" + next + "' to remove its native outputs."
 	}
-	effects := "Deleted %d target(s) and spliced %d shared target(s)"
 	if dryRun {
-		effects = "Would delete %d target(s) and splice %d shared target(s)"
-	}
-	message := fmt.Sprintf("%s %s.\n", verb, removed) + fmt.Sprintf(effects, deleted, spliced)
-	if len(result.Agents) != 0 {
-		message += " for " + strings.Join(result.Agents, ", ")
-	}
-	message += "."
-	if !dryRun {
-		lines := []string{verb + " " + removed + "."}
-		for _, agent := range slices.Sorted(maps.Keys(result.effects)) {
-			effects := result.effects[agent]
-			var details []string
-			if len(effects.deleted) > 0 {
-				details = append(details, "deleted "+pathSummary(effects.deleted))
+		deleted, spliced := 0, 0
+		for _, operation := range result.Plan.Operations {
+			if operation.Kind != realize.OperationRemove {
+				continue
 			}
-			if len(effects.edited) > 0 {
-				details = append(details, "updated "+pathSummary(effects.edited))
+			if operation.AfterHash == "" {
+				deleted++
+				continue
 			}
-			if len(effects.kept) > 0 {
-				details = append(details, "retained "+pathSummary(effects.kept))
-			}
-			lines = append(lines, agent+": "+strings.Join(details, ", ")+".")
+			spliced++
 		}
-		return strings.Join(append(lines, "No package hooks remain active."), "\n")
+		message := fmt.Sprintf("Would remove %s.\nWould delete %d target(s) and splice %d shared target(s)", removed, deleted, spliced)
+		if len(result.Agents) > 0 {
+			message += " for " + strings.Join(result.Agents, ", ")
+		}
+		return message + "."
 	}
-	return message
+	lines := []string{"Removed " + removed + "."}
+	if result.recreatedLock {
+		lines = append(lines, "Recreated "+dependency.LockFilename+" and updated "+dependency.ProjectFilename+".")
+	}
+	for _, agent := range slices.Sorted(maps.Keys(result.effects)) {
+		effects := result.effects[agent]
+		var details []string
+		if len(effects.deleted) > 0 {
+			details = append(details, "deleted "+pathSummary(effects.deleted))
+		}
+		if len(effects.edited) > 0 {
+			details = append(details, "updated "+pathSummary(effects.edited))
+		}
+		if len(effects.kept) > 0 {
+			details = append(details, "retained "+pathSummary(effects.kept))
+		}
+		if config := nativeSurfaces[agent].config; slices.Contains(result.keptHooks, config) && slices.Contains(effects.edited, config) {
+			details = append(details, "kept other hooks in "+config)
+		}
+		lines = append(lines, agent+": "+strings.Join(details, ", ")+".")
+	}
+	return strings.Join(append(lines, "No package hooks from "+result.Source+" remain active."), "\n")
 }
 
 func pathSummary(paths []string) string {

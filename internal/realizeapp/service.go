@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"maps"
 	"os"
 	"reflect"
 	"runtime"
@@ -24,6 +24,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/grok"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -368,6 +369,23 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if err != nil {
 		return Result{}, err
 	}
+	// The old selection may have left registrations on any surface. Report
+	// them even when ordinary planning cannot start without a lock or agent.
+	if mode == realize.ModeCheck && len(selected) == 0 {
+		uncovered := slices.Sorted(maps.Keys(nativeSurfaces))
+		if len(state.Lock.Dependencies) == len(state.Project.Dependencies) {
+			uncovered = slices.DeleteFunc(uncovered, func(agent string) bool { return slices.Contains(state.Project.Agents, agent) })
+		}
+		traces, err := nativeHookTraces(adapter.SnapshotFromRoot(root), uncovered, realize.ModeCheck)
+		if err != nil {
+			return Result{}, err
+		}
+		drift, _ := unrecordedOutputs(traces, nil, committed, realize.Ledger{})
+		if len(drift) > 0 {
+			plan := realize.Plan{Operations: drift}
+			return Result{Plan: plan}, &realize.ChangesError{Plan: plan}
+		}
+	}
 	// An explicit --agent list is a non-persisting subset override, so the
 	// agents it omits keep their outputs and their ledger entries. An empty
 	// list means the persisted selection, which is the project's whole desired
@@ -383,10 +401,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
-	if removal != nil {
-		if err := spliceTrackedHookConfigs(ctx, root, &scoped, removal.source); err != nil {
-			return Result{}, err
-		}
+	if err := spliceTrackedHookConfigs(ctx, root, &scoped, state.Project.Dependencies); err != nil {
+		return Result{}, err
 	}
 	// Grok reads what configured agents write and what an omitted agent keeps.
 	retainedAgents, retainedShared := retainedOutputs(carried)
@@ -682,7 +698,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, err
 	}
 	if removal != nil {
-		if err := verifyHookRemoval(agentIDs, intents, removal.source); err != nil {
+		if err := removal.verifyHookRemoval(agentIDs, intents); err != nil {
 			return Result{}, err
 		}
 	}
@@ -820,6 +836,23 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, &realize.ConflictError{Operations: conflicts}
 		}
 	}
+	var orphanDrift []realize.Operation
+	if removal == nil && (mode == realize.ModeCheck || mode == realize.ModeApply) {
+		var traces []nativeTrace
+		if mode == realize.ModeCheck {
+			traces, err = nativeTraces(snapshot, agentIDs, state.Project.SharedSkills && ownsShared, realize.ModeCheck)
+		} else {
+			traces, err = nativeFileTraces(snapshot, nativeSkillDirs(agentIDs, state.Project.SharedSkills && ownsShared), realize.ModeCheck)
+		}
+		if err != nil {
+			return Result{}, err
+		}
+		var kept []string
+		orphanDrift, kept = unrecordedOutputs(traces, state.Project.Dependencies, committed, boundReceipt)
+		if len(kept) > 0 {
+			notices = append(notices, adapter.Notice{Code: "unverified_skill", Message: "Kept " + strings.Join(kept, ", ") + ". No ownership record verifies these skills. Move them outside the native skills directory to disable them."})
+		}
+	}
 	var finalLedger realize.Ledger
 	var finalLock []byte
 	finalize := func(next realize.Ledger) ([]realize.StateFile, error) {
@@ -929,8 +962,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
 	}
-	if mode == realize.ModeCheck && runErr == nil {
-		runErr = checkOrphanOutputs(root, state, agentIDs, state.Project.SharedSkills && ownsShared, committed, boundReceipt, &plan)
+	var pendingChanges *realize.ChangesError
+	if mode == realize.ModeCheck && len(orphanDrift) > 0 && (runErr == nil || errors.As(runErr, &pendingChanges)) {
+		plan.Operations = append(plan.Operations, orphanDrift...)
+		runErr = &realize.ChangesError{Plan: plan}
 	}
 	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
 }

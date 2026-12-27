@@ -18,13 +18,8 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-func missingLockRefusal(state dependency.State, source, reason string) error {
-	next := "Restore the reviewed .agents/registry.lock, then retry this uninstall."
-	state.Lock.Dependencies = nil // The install command will read the working tree.
-	if command := dependency.RecoveryInstallCommand(state); command != "" {
-		next = fmt.Sprintf("Run '%s', then retry 'acr uninstall %s' with the same options.", command, source)
-	}
-	return cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: fmt.Sprintf("Removal stopped. %s. Nothing was written.\n%s", reason, next)})
+func missingLockRefusal(source, reason string) error {
+	return cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: fmt.Sprintf("Removal stopped. %s. Nothing was written.\nBack up any edits and restore the reviewed %s before retrying 'acr uninstall %s' with the same options.", reason, dependency.LockFilename, source)})
 }
 
 func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.State, source string) (realize.Ledger, error) {
@@ -35,14 +30,14 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 	}
 	receipt, exists, err := realize.ReadRootStateFile(root, appliedPath)
 	if err != nil {
-		return ledger, missingLockRefusal(state, source, err.Error())
+		return ledger, missingLockRefusal(source, err.Error())
 	}
 	boundPaths := map[string]bool{}
 	if exists {
 		var bound realize.Ledger
 		ledger, bound, err = realize.AppliedReceiptEvidence(root, receipt.Content)
 		if err != nil {
-			return ledger, missingLockRefusal(state, source, appliedPath+" cannot verify ownership: "+err.Error())
+			return ledger, missingLockRefusal(source, appliedPath+" cannot verify ownership: "+err.Error())
 		}
 		for _, target := range bound.Targets {
 			boundPaths[target.Path] = true
@@ -70,12 +65,10 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 		ledger.Targets = append(ledger.Targets, records[name])
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
-	owners, shared := retainedOutputs(ledger)
-	owners = append(owners, state.Project.Agents...)
-	slices.Sort(owners)
-	traces, err := nativeTraces(snapshot, slices.Compact(owners), shared || state.Project.SharedSkills, realize.ModeApply)
+	// Current selection and generated-only receipts can both omit an old surface.
+	traces, err := nativeTraces(snapshot, slices.Sorted(maps.Keys(nativeSurfaces)), true, realize.ModeApply)
 	if err != nil {
-		return ledger, missingLockRefusal(state, source, err.Error())
+		return ledger, missingLockRefusal(source, err.Error())
 	}
 	byPath := make(map[string][]nativeTrace)
 	for _, trace := range traces {
@@ -90,18 +83,17 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 		}) {
 			continue
 		}
-		owned := slices.ContainsFunc(target.Entries, func(e realize.Entry) bool { return e.Source == source })
 		file, err := snapshot.ReadFile(target.Path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return ledger, missingLockRefusal(state, source, err.Error())
+			return ledger, missingLockRefusal(source, err.Error())
 		}
 		recovered, ok := recoverNativeTarget(target, byPath[target.Path], file, boundPaths[target.Path])
 		if ok {
 			verified[target.Path] = recovered
-		} else if owned {
+		} else {
 			unproven[target.Path] = true
 		}
 	}
@@ -110,12 +102,12 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 		if ok && slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return traceMatchesEntry(trace, entry) }) {
 			continue
 		}
-		if trace.from(source) || compactArtifactName.MatchString(trace.name) {
+		if slices.ContainsFunc(state.Project.Dependencies, func(d dependency.Declaration) bool { return trace.from(d.Source) }) || compactArtifactName.MatchString(trace.name) {
 			unproven[trace.path] = true
 		}
 	}
 	if len(unproven) > 0 {
-		return ledger, missingLockRefusal(state, source, "The missing lock leaves no matching ownership hash for "+pathSummary(slices.Sorted(maps.Keys(unproven))))
+		return ledger, missingLockRefusal(source, "The missing lock leaves no matching ownership hash for "+pathSummary(slices.Sorted(maps.Keys(unproven))))
 	}
 	ledger.Targets = nil
 	for _, name := range slices.Sorted(maps.Keys(verified)) {
@@ -206,11 +198,7 @@ func translatorContent(agent string) []byte {
 	}
 }
 
-func checkOrphanOutputs(root *os.Root, state dependency.State, agents []string, shared bool, ledger, receipt realize.Ledger, plan *realize.Plan) error {
-	traces, err := nativeTraces(adapter.SnapshotFromRoot(root), agents, shared, realize.ModeCheck)
-	if err != nil {
-		return err
-	}
+func unrecordedOutputs(traces []nativeTrace, declarations []dependency.Declaration, ledger, receipt realize.Ledger) (drift []realize.Operation, kept []string) {
 	known := map[string][]realize.Entry{}
 	for _, target := range ledger.Targets {
 		known[target.Path] = target.Entries
@@ -230,18 +218,22 @@ func checkOrphanOutputs(root *os.Root, state dependency.State, agents []string, 
 		if slices.ContainsFunc(known[trace.path], func(e realize.Entry) bool { return traceMatchesEntry(trace, e) }) {
 			continue
 		}
-		if trace.name == builtinName || trace.source == adapter.ProjectBlockSource && (trace.name == "project-instructions" || trace.name == "project-instructions-import") || slices.ContainsFunc(state.Project.Dependencies, func(d dependency.Declaration) bool { return trace.from(d.Source) }) {
+		if trace.name == builtinName || trace.source == adapter.ProjectBlockSource && (trace.name == "project-instructions" || trace.name == "project-instructions-import") || slices.ContainsFunc(declarations, func(d dependency.Declaration) bool { return trace.from(d.Source) }) {
+			continue
+		}
+		// A skill name alone cannot distinguish a restored copy from an
+		// owner edit. Report it in both modes without claiming its bytes.
+		if strings.HasSuffix(trace.path, "/skills/"+trace.name+"/SKILL.md") {
+			kept = append(kept, trace.path)
 			continue
 		}
 		orphan[trace.path] = true
 	}
-	if len(orphan) == 0 {
-		return nil
-	}
 	for _, name := range slices.Sorted(maps.Keys(orphan)) {
-		plan.Operations = append(plan.Operations, realize.Operation{Kind: realize.OperationRemove, Path: name, Reason: "output from an undeclared package"})
+		drift = append(drift, realize.Operation{Kind: realize.OperationRemove, Path: name, Reason: "output from an undeclared package"})
 	}
-	return &realize.ChangesError{Plan: *plan}
+	slices.Sort(kept)
+	return drift, kept
 }
 
 func recoverUninstallState(ctx context.Context, root *os.Root, state dependency.State, source string) (dependency.State, error) {
@@ -252,7 +244,7 @@ func recoverUninstallState(ctx context.Context, root *os.Root, state dependency.
 	if tracked[dependency.LockFilename] {
 		indexed, err := dependency.RecoverIndexedLock(ctx, root, state.Project)
 		if err != nil {
-			return state, missingLockRefusal(state, source, "The indexed lock does not match agents.yaml: "+err.Error())
+			return state, missingLockRefusal(source, "The indexed lock does not match agents.yaml: "+err.Error())
 		}
 		state = indexed
 	}

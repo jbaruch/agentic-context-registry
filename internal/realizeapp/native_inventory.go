@@ -43,12 +43,8 @@ type nativeTrace struct {
 	skillSupport       bool
 }
 
-func nativeTraces(snapshot adapter.DirectorySnapshot, agents []string, shared bool, mode realize.Mode) ([]nativeTrace, error) {
+func nativeHookTraces(snapshot adapter.Snapshot, agents []string, mode realize.Mode) ([]nativeTrace, error) {
 	var traces []nativeTrace
-	var dirs []string
-	if shared {
-		dirs = append(dirs, realize.SharedSurfaceRoot)
-	}
 	for _, agent := range agents {
 		surface, ok := nativeSurfaces[agent]
 		if !ok {
@@ -65,17 +61,10 @@ func nativeTraces(snapshot adapter.DirectorySnapshot, agents []string, shared bo
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		dirs = append(dirs, surface.root+"/hooks")
-		if agent != "antigravity" {
-			dirs = append(dirs, surface.root+"/skills")
+		if !bytes.Contains(file.Content, []byte("acr__")) && !bytes.ContainsRune(file.Content, '\\') {
+			continue
 		}
-		if agent == "cursor" || agent == "codex" || agent == "claude-code" {
-			dirs = append(dirs, surface.root+"/scripts")
-		}
-		if agent == "cursor" {
-			dirs = append(dirs, surface.root+"/rules")
-		}
-		names, err := hookNames(agent, file.Content)
+		names, _, err := inspectHooks(agent, file.Content)
 		if err != nil {
 			return nil, err
 		}
@@ -83,9 +72,71 @@ func nativeTraces(snapshot adapter.DirectorySnapshot, agents []string, shared bo
 			traces = append(traces, nativeTrace{path: surface.config, name: name})
 		}
 	}
+	return traces, nil
+}
+
+func nativeTraces(snapshot adapter.DirectorySnapshot, agents []string, shared bool, mode realize.Mode) ([]nativeTrace, error) {
+	traces, err := nativeHookTraces(snapshot, agents, mode)
+	if err != nil {
+		return nil, err
+	}
+	dirs := nativeSkillDirs(agents, shared)
+	for _, agent := range agents {
+		surface, ok := nativeSurfaces[agent]
+		if !ok {
+			continue
+		}
+		dirs = append(dirs, surface.root+"/hooks")
+		if agent == "cursor" || agent == "codex" || agent == "claude-code" {
+			dirs = append(dirs, surface.root+"/scripts")
+		}
+		if agent == "cursor" {
+			dirs = append(dirs, surface.root+"/rules")
+		}
+	}
+	files, err := nativeFileTraces(snapshot, dirs, mode)
+	if err != nil {
+		return nil, err
+	}
+	traces = append(traces, files...)
+	// A rule bundle can live in an imported instruction file. Follow the
+	// same project-confined host graph used by the Markdown compiler.
+	if slices.ContainsFunc(agents, func(id string) bool { return id != "cursor" && id != "antigravity" }) {
+		hosts, err := adapter.NativeInstructionHosts(snapshot, agents)
+		if err != nil {
+			return nil, err
+		}
+		graph, err := discoverNativeHosts(snapshot, hosts)
+		if err != nil {
+			return nil, err
+		}
+		for _, host := range graph {
+			file, err := snapshot.ReadFile(host)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !bytes.Contains(file.Content, []byte("<!-- acr:begin ")) {
+				continue
+			}
+			for _, match := range blockReference.FindAllSubmatch(file.Content, -1) {
+				if slices.Contains(agents, string(match[3])) {
+					traces = append(traces, nativeTrace{path: host, source: string(match[1]), name: string(match[2])})
+				}
+			}
+		}
+	}
+	return traces, nil
+}
+
+func nativeFileTraces(snapshot adapter.DirectorySnapshot, dirs []string, mode realize.Mode) ([]nativeTrace, error) {
+	var traces []nativeTrace
 	for _, dir := range dirs {
 		entries, err := snapshot.ReadDir(dir)
-		if errors.Is(err, fs.ErrNotExist) {
+		var linked *realize.NonDirectoryParentError
+		if errors.Is(err, fs.ErrNotExist) || mode == realize.ModeCheck && errors.As(err, &linked) && linked.Path == ".claude" {
 			continue
 		}
 		if err != nil {
@@ -123,36 +174,20 @@ func nativeTraces(snapshot adapter.DirectorySnapshot, agents []string, shared bo
 			}
 		}
 	}
-	// A rule bundle can live in an imported instruction file. Follow the
-	// same project-confined host graph used by the Markdown compiler.
-	if slices.ContainsFunc(agents, func(id string) bool { return id != "cursor" && id != "antigravity" }) {
-		hosts, err := adapter.NativeInstructionHosts(snapshot, agents)
-		if err != nil {
-			return nil, err
-		}
-		graph, err := discoverNativeHosts(snapshot, hosts)
-		if err != nil {
-			return nil, err
-		}
-		for _, host := range graph {
-			file, err := snapshot.ReadFile(host)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			if !bytes.Contains(file.Content, []byte("<!-- acr:begin ")) {
-				continue
-			}
-			for _, match := range blockReference.FindAllSubmatch(file.Content, -1) {
-				if slices.Contains(agents, string(match[3])) {
-					traces = append(traces, nativeTrace{path: host, source: string(match[1]), name: string(match[2])})
-				}
-			}
+	return traces, nil
+}
+
+func nativeSkillDirs(agents []string, shared bool) []string {
+	var dirs []string
+	if shared {
+		dirs = append(dirs, realize.SharedSurfaceRoot)
+	}
+	for _, agent := range agents {
+		if surface, ok := nativeSurfaces[agent]; ok && agent != "antigravity" {
+			dirs = append(dirs, surface.root+"/skills")
 		}
 	}
-	return traces, nil
+	return dirs
 }
 
 func (trace nativeTrace) from(source string) bool {
@@ -197,7 +232,7 @@ func discoverNativeHosts(snapshot adapter.Snapshot, roots []string) ([]string, e
 	return slices.Sorted(maps.Keys(names)), nil
 }
 
-func hookNames(agent string, content []byte) ([]string, error) {
+func inspectHooks(agent string, content []byte) ([]string, bool, error) {
 	surface := nativeSurfaces[agent]
-	return preserve.NativeHookNames(surface.config, content, surface.format, surface.root+"/hooks")
+	return preserve.InspectNativeHooks(surface.config, content, surface.format, surface.root+"/hooks")
 }

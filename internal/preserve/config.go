@@ -604,32 +604,34 @@ func RecoverHookOwnership(target realize.Target, observed adapter.ObservedFile, 
 	return realize.OwnershipShared, nil
 }
 
-// NativeHookNames lists reserved executable namespaces referenced by native
-// handler entries. Mentions in comments and unrelated project settings do
+// InspectNativeHooks lists referenced ACR namespaces and reports whether any native
+// handlers remain. Mentions in comments and unrelated project settings do
 // not represent active hooks.
-func NativeHookNames(path string, content []byte, format adapter.ConfigFormat, hooksRoot string) ([]string, error) {
-	if len(content) == 0 || !bytes.Contains(content, []byte("acr__")) && !bytes.ContainsRune(content, '\\') {
-		return nil, nil
+func InspectNativeHooks(path string, content []byte, format adapter.ConfigFormat, hooksRoot string) ([]string, bool, error) {
+	if len(content) == 0 {
+		return nil, false, nil
 	}
 	doc, err := parseConfigDocument(format, path, content, false)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var names []string
+	var hasHooks bool
 	for _, loc := range doc.locations() {
-		hook := loc.kind == adapter.ConfigElement && len(loc.container) == 2 && loc.container[0] == "hooks"
-		if !hook && !(hooksRoot == ".agent/hooks" && loc.kind == adapter.ConfigField && len(loc.container) == 0 && strings.HasPrefix(loc.key, "acr__")) {
+		// Antigravity groups event arrays under a hook name instead of "hooks".
+		if loc.kind != adapter.ConfigElement || len(loc.container) != 2 || (loc.container[0] != "hooks" && hooksRoot != ".agent/hooks") {
 			continue
 		}
+		hasHooks = true
 		raw := loc.raw
 		if format == adapter.ConfigJSON && bytes.ContainsRune(raw, '\\') {
 			var value any
 			if err := json.Unmarshal(raw, &value); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			raw, err = json.Marshal(value)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 		for _, m := range nativeHookPath.FindAllSubmatch(raw, -1) {
@@ -639,7 +641,7 @@ func NativeHookNames(path string, content []byte, format adapter.ConfigFormat, h
 		}
 	}
 	slices.Sort(names)
-	return slices.Compact(names), nil
+	return slices.Compact(names), hasHooks, nil
 }
 
 var nativeHookPath = regexp.MustCompile(`(\.[a-z]+/hooks)/(acr__[A-Za-z0-9@._-]+)/`)
