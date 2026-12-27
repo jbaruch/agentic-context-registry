@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,16 +42,17 @@ type quota struct {
 // budget paces and caps every request and body byte of one pass. Once
 // halted, every later request fails without networking.
 type budget struct {
-	mu       sync.Mutex
-	clock    Clock
-	limits   Limits
-	deadline time.Time
-	allowed  int // affordable core calls
-	interval time.Duration
-	nextCore time.Time
-	bytes    int64
-	halted   string
-	requests map[string]int
+	mu        sync.Mutex
+	clock     Clock
+	limits    Limits
+	deadline  time.Time
+	allowed   int // affordable core calls
+	interval  time.Duration
+	nextCore  time.Time
+	bytes     int64
+	readFails int
+	halted    string
+	requests  map[string]int
 	// Core quota from rate_limit, then from every core response.
 	remaining      int
 	used           int
@@ -107,6 +109,12 @@ func (b *budget) halt(reason string) error {
 		b.halted = reason
 	}
 	return &budgetError{reason: b.halted}
+}
+
+func (b *budget) stop(reason string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.halt(reason)
 }
 
 func (b *budget) throttle(header http.Header) {
@@ -238,14 +246,26 @@ func (b *budget) room() (int64, error) {
 	return b.limits.Bytes - b.bytes + 1, nil
 }
 
-func (b *budget) read(count int) error {
+// read meters one body read and counts a failed one.
+func (b *budget) read(count int, err error) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.bytes += int64(count)
 	if b.bytes > b.limits.Bytes {
 		return b.halt("download byte cap")
 	}
-	return nil
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.readFails++
+	}
+	return err
+}
+
+// readFailures counts body reads that failed, so a caller can tell a broken
+// transfer from invalid content.
+func (b *budget) readFailures() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.readFails
 }
 
 // haltAdvice tells the owner what to do after each stop reason.
@@ -314,8 +334,9 @@ func (b *budget) report(counts map[string]int) (string, []string) {
 }
 
 // transport is the crawler's final RoundTripper. It admits only GETs to
-// GitHub's API, paces, bounds and meters them, tracks core quota and halts
-// the pass on throttling.
+// GitHub's API and its trusted download origins, paces, bounds and meters
+// them, strips Authorization from every origin except the API, tracks core
+// quota and halts the pass on API throttling.
 type transport struct {
 	base   http.RoundTripper
 	budget *budget
@@ -328,30 +349,40 @@ func newHTTPClient(base http.RoundTripper, b *budget) *http.Client {
 	return &http.Client{Transport: &transport{base: base, budget: b}}
 }
 
+var downloadOrigins = []string{"https://codeload.github.com", "https://objects.githubusercontent.com", "https://release-assets.githubusercontent.com"}
+
 func (t *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 	origin := strings.ToLower(request.URL.Scheme) + "://" + strings.ToLower(request.URL.Host)
-	if request.Method != http.MethodGet {
+	class := "download"
+	switch {
+	case request.Method != http.MethodGet:
 		return nil, fmt.Errorf("refuse %s request", request.Method)
-	}
-	if origin != apiOrigin {
-		return nil, fmt.Errorf("refuse request to untrusted origin %s", origin)
-	}
-	class := "core"
-	if request.URL.Path == "/rate_limit" {
+	case origin == apiOrigin && request.URL.Path == "/rate_limit":
 		class = "rate_limit"
+	case origin == apiOrigin:
+		class = "core"
+	case !slices.Contains(downloadOrigins, origin):
+		return nil, fmt.Errorf("refuse request to untrusted origin %s", origin)
 	}
 	timeout, err := t.budget.admit(request.Context(), class)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), timeout)
-	response, err := t.base.RoundTrip(request.Clone(ctx))
+	outbound := request.Clone(ctx)
+	if origin != apiOrigin {
+		outbound.Header.Del("Authorization")
+	}
+	response, err := t.base.RoundTrip(outbound)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
+	if origin == apiOrigin && response.StatusCode == http.StatusUnauthorized {
+		t.budget.stop("credentials rejected")
+	}
 	response.Body = &meteredBody{ReadCloser: response.Body, budget: t.budget, cancel: cancel}
-	if throttled(response) {
+	if origin == apiOrigin && throttled(response) {
 		t.budget.throttle(response.Header)
 	}
 	if class == "core" {
@@ -395,10 +426,7 @@ func (body *meteredBody) Read(buffer []byte) (int, error) {
 		buffer = buffer[:room]
 	}
 	count, err := body.ReadCloser.Read(buffer)
-	if capErr := body.budget.read(count); capErr != nil {
-		return count, capErr
-	}
-	return count, err
+	return count, body.budget.read(count, err)
 }
 
 func (body *meteredBody) Close() error {
