@@ -132,7 +132,8 @@ func TestFreshCheckoutRealizesCommittedSharedConfig(t *testing.T) {
 		},
 		{
 			name: "same shell command with args", file: ".claude/settings.json",
-			old: `/start.sh'"`, new: `/start.sh'","args":["--edited"]`, want: "invalid Claude command handler shape",
+			// Add a sibling to the sole command handler, regardless of its shell body.
+			old: `"}]}]`, new: `","args":["--edited"]}]}]`, want: "invalid Claude command handler shape",
 		},
 	}
 	for _, refusal := range refusals {
