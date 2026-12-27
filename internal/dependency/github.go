@@ -520,7 +520,7 @@ func (client *GitHubClient) DownloadArchive(ctx context.Context, repository Repo
 	}
 	contents, err := io.ReadAll(io.LimitReader(response.Body, maxArchiveBytes+1))
 	if err != nil {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("read archive for %s at %s: %w", repository.String(), commit, diagnostic.OpaqueError(err)), "retry the download")
+		return nil, &RemoteError{Err: diagnostic.WithAdvice(fmt.Errorf("read archive for %s at %s: %w", repository.String(), commit, diagnostic.OpaqueError(err)), "retry the download")}
 	}
 	if len(contents) > maxArchiveBytes {
 		return nil, diagnostic.WithAdvice(fmt.Errorf("archive for %s exceeds %d MiB", repository.String(), maxArchiveBytes>>20), "reduce package size and retry")

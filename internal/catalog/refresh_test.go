@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"syscall"
 	"testing"
 	"testing/fstest"
+	"testing/iotest"
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -183,6 +185,33 @@ func TestRefreshStopsOnRejectedCredentials(t *testing.T) {
 		if _, _, err := Refresh(context.Background(), listedCatalog(10, "github:owner/plugin"), testOptions(github, clock)); !errors.Is(err, ErrCredentials) {
 			t.Fatalf("401 on %q: error = %v, want ErrCredentials", route, err)
 		}
+	}
+}
+
+func TestFailedArchiveLeavesAllowanceForNextDueRow(t *testing.T) {
+	g := newFakeGitHub(t)
+	multi := g.repository("owner/multi", 10, "alpha")
+	g.publish(multi, "2.0.0", []string{"", "alpha"})
+	g.repository("owner/other", 20)
+	prior := listedCatalog(10, "github:owner/multi", "github:owner/multi#alpha")
+	prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-fullCheckEvery - time.Hour))
+	other := listedCatalog(20, "github:owner/other").Plugins[0]
+	other.CheckedAt = formatUTC(fixtureNow.Add(-fullCheckEvery))
+	prior.Plugins = append(prior.Plugins, other)
+	o := testOptions(g, &fakeClock{now: fixtureNow})
+	o.Limits.CoreCalls = 10 // identity, tree, release, commit and archive for each repository
+	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := g.RoundTrip(req)
+		if err == nil && req.URL.Host == "codeload.github.com" && strings.HasPrefix(req.URL.Path, "/owner/multi/") {
+			resp.Body.Close()
+			resp.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
+		}
+		return resp, err
+	})
+	next, report := refresh(t, prior, o)
+	verified, ok := find(next, other.Source)
+	if !ok || verified.CheckedAt != formatUTC(fixtureNow) || report.Counts["deferred"] != 2 || g.count("owner/multi/tarball/") != 1 {
+		t.Fatalf("due row=%+v counts=%v requests=%v", verified, report.Counts, g.requests)
 	}
 }
 
