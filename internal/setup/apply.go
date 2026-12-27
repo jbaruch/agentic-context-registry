@@ -150,7 +150,7 @@ type Snapshot struct {
 
 // StoredSnapshot returns the stored selection and the exact agents.yaml
 // before-image it was decoded from, so a proposal and the compare-and-set in
-// SelectAgents rest on one read. The error names the state file that failed.
+// SelectAgents rest on one read. Errors include lockfile failures.
 func StoredSnapshot(root string) (Selection, Snapshot, error) {
 	state, files, err := dependency.LoadStateFiles(root)
 	if err != nil {

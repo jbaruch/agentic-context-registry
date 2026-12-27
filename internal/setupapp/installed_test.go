@@ -942,51 +942,43 @@ func TestYesWritesNothingWhenTheLayoutRefusesAfterAsking(t *testing.T) {
 	}
 }
 
-// An agents.yaml ACR cannot read skips the offer and says so.
-func TestUnreadableAgentsFileSkipsTheOfferWithANotice(t *testing.T) {
-	t.Parallel()
-
-	root := configuredProject(t, "schemaVersion: 2\nagents: [\n")
-	prompter := yesPrompter()
-	inner := succeeding()
-	application := installedApplication(inner, prompter, nil, "claude")
-
-	_, stderr, _ := runSetupCLI(t, application, "update", "--project", root)
-
-	if _, asked := prompter.question("unselected-agents"); asked {
-		t.Fatal("asked the offer although agents.yaml could not be read")
-	}
-	if !strings.Contains(stderr, "could not load the project state") || !strings.Contains(stderr, "did not offer") {
-		t.Fatalf("stderr = %q, want the skipped-offer notice", stderr)
-	}
-}
-
-func writeMalformedLock(t *testing.T, root string) {
+func writeInvalidStateFile(t *testing.T, root, filename, body string) {
 	t.Helper()
-	path := filepath.Join(root, dependency.LockFilename)
+	path := filepath.Join(root, filename)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("dependencies: [\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestMalformedLockSkipsOfferAndNamesLock(t *testing.T) {
+func TestInvalidStateSkipsOfferAndNamesFile(t *testing.T) {
 	t.Parallel()
 
-	root := storedProject(t)
-	writeMalformedLock(t, root)
-	prompter := yesPrompter()
-	application := installedApplication(succeeding(), prompter, nil, "claude")
+	for _, test := range []struct {
+		name, filename, body string
+	}{
+		{"malformed project", dependency.ProjectFilename, "schemaVersion: 2\nagents: [\n"},
+		{"invalid policy", dependency.ProjectFilename, "schemaVersion: 2\nagents: [codex]\nfreshness: bogus\n"},
+		{"malformed lock", dependency.LockFilename, "dependencies: [\n"},
+		{"invalid lock entry", dependency.LockFilename, "schemaVersion: 2\ndependencies: [{}]\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := storedProject(t)
+			writeInvalidStateFile(t, root, test.filename, test.body)
+			prompter := yesPrompter()
+			application := installedApplication(succeeding(), prompter, nil, "claude")
 
-	_, stderr, _ := runSetupCLI(t, application, "update", "--project", root)
+			_, stderr, _ := runSetupCLI(t, application, "update", "--project", root)
 
-	if _, asked := prompter.question("unselected-agents"); asked {
-		t.Fatal("asked to add agents with a malformed lock")
-	}
-	if !strings.Contains(stderr, "could not load the project state") || !strings.Contains(stderr, dependency.LockFilename) || !strings.Contains(stderr, "did not offer") {
-		t.Fatalf("stderr = %q, want the skipped offer to name the malformed lock", stderr)
+			if _, asked := prompter.question("unselected-agents"); asked {
+				t.Fatalf("asked to add agents with an invalid %s", test.filename)
+			}
+			if !strings.Contains(stderr, "could not load the project state") || !strings.Contains(stderr, "did not offer") || !strings.Contains(stderr, "fix "+test.filename) {
+				t.Fatalf("stderr = %q, want the skipped offer to identify %s for repair", stderr, test.filename)
+			}
+		})
 	}
 }
 
@@ -995,7 +987,7 @@ func TestMalformedLockAfterYesKeepsRealizeAdvice(t *testing.T) {
 
 	root := storedProject(t)
 	inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed", Message: "fetch interrupted"}}}}
-	inner.during = func() { writeMalformedLock(t, root) }
+	inner.during = func() { writeInvalidStateFile(t, root, dependency.LockFilename, "dependencies: [\n") }
 	application := installedApplication(inner, yesPrompter(), nil, "claude")
 
 	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
