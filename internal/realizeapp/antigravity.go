@@ -26,7 +26,8 @@ func hasCarriedAntigravity(carried realize.Ledger) bool {
 
 // When Antigravity is selected, delegated rules must be produced in this run.
 // Carried ownership can cause duplicate delivery but cannot prove current delivery.
-func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Intent, scoped, carried realize.Ledger, snapshot adapter.Snapshot, selectedAntigravity, temporarySelection bool) error {
+func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Intent, scoped, carried realize.Ledger, snapshot adapter.Snapshot, selected []string, temporarySelection bool) error {
+	selectedAntigravity := slices.Contains(selected, "antigravity")
 	// A companion-only run need not produce artifacts for Antigravity, but
 	// must keep delivering rules whose root host this run owns.
 	var scopedRootEntries []realize.Entry
@@ -141,8 +142,10 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 			return diagnostic.WithAdvice(fmt.Errorf("Cursor would load %s rules from AGENTS.md and .cursor/rules", source), "remove Cursor from agents.yaml and run the full configured realization")
 		}
 	}
-	if cursorHooks && claudeHooks {
-		return diagnostic.WithAdvice(fmt.Errorf("Cursor would read both .cursor/hooks.json and Claude imports from .claude/settings.json"), "remove Cursor or Claude Code from agents.yaml and run the full configured realization")
+	// Joint rendering guards the Claude command under Cursor. A retained
+	// binding may predate that guard and needs a full render.
+	if cursorHooks && claudeHooks && !(slices.Contains(selected, "cursor") && slices.Contains(selected, "claude-code")) {
+		return diagnostic.WithAdvice(fmt.Errorf("Cursor would read both .cursor/hooks.json and Claude imports from .claude/settings.json"), "run the full configured realization to refresh both hook bindings")
 	}
 	return nil
 }

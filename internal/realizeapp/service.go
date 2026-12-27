@@ -711,8 +711,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		switch {
 		case len(activeCompanions) > 0:
 			recovery = fmt.Sprintf(" ACR registers this hook for %s in this realization.", strings.Join(activeCompanions, ", "))
-		case slices.Contains(state.Project.Agents, "claude-code") && slices.Contains(state.Project.Agents, "cursor"):
-			recovery = " Cursor also loads Claude Code hooks, so remove claude-code or cursor from agents.yaml and run acr realize without --agent to register this hook."
 		case slices.ContainsFunc(state.Project.Agents, deliversHooks):
 			recovery = " Run acr realize without --agent to register this hook for the compatible agents already in agents.yaml."
 		default:
@@ -733,7 +731,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
 	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
-		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, selectedAntigravity, selectedAntigravity && !configuredAntigravity); err != nil {
+		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity); err != nil {
 			return Result{}, err
 		}
 	}
