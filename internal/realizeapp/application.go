@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -255,6 +256,10 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 }
 
 func uninstallError(err error) error {
+	var classified *cli.Error
+	if errors.As(err, &classified) {
+		return classified
+	}
 	if notDeclared := dependency.NotDeclaredCLIError(err); notDeclared != nil {
 		return notDeclared
 	}
@@ -300,7 +305,7 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 			verb, removed, dependency.ProjectFilename, dependency.LockFilename, strings.Join(result.unselected, " --agent "))
 	}
 	if lockOnly {
-		return fmt.Sprintf("%s %s from %s and %s%s", verb, removed, dependency.ProjectFilename, dependency.LockFilename, dependency.RealizeFollowUp)
+		return fmt.Sprintf("%s %s from %s and %s.\nRun 'acr realize' to remove its native outputs.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
 	}
 	effects := "Deleted %d target(s) and spliced %d shared target(s)"
 	if dryRun {
@@ -310,7 +315,34 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	if len(result.Agents) != 0 {
 		message += " for " + strings.Join(result.Agents, ", ")
 	}
-	return message + "."
+	message += "."
+	if !dryRun {
+		lines := []string{verb + " " + removed + "."}
+		for _, agent := range slices.Sorted(maps.Keys(result.effects)) {
+			effects := result.effects[agent]
+			var details []string
+			if len(effects.deleted) > 0 {
+				details = append(details, "deleted "+pathSummary(effects.deleted))
+			}
+			if len(effects.edited) > 0 {
+				details = append(details, "updated "+pathSummary(effects.edited))
+			}
+			if len(effects.kept) > 0 {
+				details = append(details, "retained "+pathSummary(effects.kept))
+			}
+			lines = append(lines, agent+": "+strings.Join(details, ", ")+".")
+		}
+		return strings.Join(append(lines, "No package hooks remain active."), "\n")
+	}
+	return message
+}
+
+func pathSummary(paths []string) string {
+	const limit = 3
+	if len(paths) <= limit {
+		return strings.Join(paths, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(paths[:limit], ", "), len(paths)-limit)
 }
 
 func realizationNotices(notices []adapter.Notice) []cli.Notice {

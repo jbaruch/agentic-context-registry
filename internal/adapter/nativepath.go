@@ -680,3 +680,26 @@ func nativeRoot(id string) string {
 	}
 	return ""
 }
+
+// NamespacedLedgerFile checks the native destination separately from a
+// checkout receipt's path and digest before missing-lock removal.
+func NamespacedLedgerFile(target string, entry realize.Entry) bool {
+	if entry.ArtifactKind != realize.ArtifactFile {
+		return false
+	}
+	name, err := NativeArtifactName(entry.Source, entry.ArtifactID)
+	if err != nil {
+		return false
+	}
+	if entry.Adapter == SharedSkillsAdapter {
+		relative, ok := strings.CutPrefix(target, realize.SharedSurfaceRoot+"/"+name+"/")
+		return ok && strings.HasSuffix(entry.SourcePath, "/"+relative)
+	}
+	for _, kind := range []ArtifactKind{ArtifactRule, ArtifactSkill, ArtifactScript, ArtifactHook} {
+		owner := OwnerRef{Source: entry.Source, ArtifactID: entry.ArtifactID, SourcePath: entry.SourcePath, Kind: kind}
+		if namespacedOutput(entry.Adapter, target, owner) {
+			return true
+		}
+	}
+	return false
+}

@@ -303,7 +303,7 @@ func NewRootSnapshot(dir string) (*RootSnapshot, error) {
 }
 
 // SnapshotFromRoot borrows the invocation's directory for confined snapshot reads.
-func SnapshotFromRoot(root *os.Root) Snapshot {
+func SnapshotFromRoot(root *os.Root) *RootSnapshot {
 	return &RootSnapshot{root: root}
 }
 

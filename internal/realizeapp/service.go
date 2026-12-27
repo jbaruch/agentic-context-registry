@@ -382,6 +382,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
+	if removal != nil {
+		if err := spliceTrackedHookConfigs(ctx, root, &scoped, removal.source); err != nil {
+			return Result{}, err
+		}
+	}
 	// Grok reads what configured agents write and what an omitted agent keeps.
 	retainedAgents, retainedShared := retainedOutputs(carried)
 	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
@@ -411,7 +416,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		[]string{"claude-code", "codex", "grok"}, []string{"claude-code"}); err != nil {
 		return Result{}, err
 	}
-	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
+	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) && (removal == nil || !removal.unlockedSurvivors) {
 		return Result{}, diagnostic.WithAdvice(fmt.Errorf("not every declared dependency is locked"), "run 'acr install' before realization")
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
@@ -440,8 +445,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	applied := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
+	var boundReceipt realize.Ledger
 	if appliedExists {
 		if decoded, decodeErr := realize.BoundAppliedReceipt(root, appliedBefore.Content); decodeErr == nil {
+			boundReceipt = decoded
 			_, eligible, evidenceErr := realize.RootComparisonLedger(root, committed, decoded)
 			if evidenceErr == nil {
 				applied = eligible
@@ -528,7 +535,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if removal != nil && removal.vendor != nil && mode == realize.ModeApply {
 		planVendors = func() (realize.VendorTreeChanges, error) { return removal.vendor.JournalCleanup(root) }
 	}
-	if incompatible != nil {
+	selectiveRemoval := incompatible != nil || removal != nil && removal.unlockedSurvivors
+	if selectiveRemoval {
 		sourceMode := len(instructions) != 0
 		scoped, carried, appliedCarried = scopeUninstallRecovery(scoped, carried, applied, appliedCarried, removal.source, sourceMode)
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
@@ -536,10 +544,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, comparisonErr
 		}
 		intents, notices, err = planUninstallRecovery(ctx, snapshot, comparison, removal.source, sourceMode)
-		notices = append(notices, adapter.Notice{
-			Code:    "uninstall_retained_incompatible",
-			Message: fmt.Sprintf("uninstall skipped rendering surviving packages and retained their existing ownership: %v", incompatible),
-		})
+		if incompatible != nil {
+			notices = append(notices, adapter.Notice{
+				Code:    "uninstall_retained_incompatible",
+				Message: fmt.Sprintf("uninstall skipped rendering surviving packages and retained their existing ownership: %v", incompatible),
+			})
+		} else {
+			notices = append(notices, adapter.Notice{Code: "unlocked_dependencies", Message: "The remaining packages have no locked versions. Run 'acr install' to restore them."})
+		}
 	} else {
 		// The generated freshness hook is added after this check: it only
 		// reports stale packages and guards nothing.
@@ -625,6 +637,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		return Result{}, err
 	}
+	if removal != nil {
+		if err := verifyHookRemoval(agentIDs, intents, removal.source); err != nil {
+			return Result{}, err
+		}
+	}
 	if len(instructions) > 0 {
 		for _, ledger := range []realize.Ledger{committed, applied} {
 			for _, target := range ledger.Targets {
@@ -681,7 +698,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 	}
-	if incompatible == nil && state.Project.SharedSkills && ownsShared {
+	if !selectiveRemoval && state.Project.SharedSkills && ownsShared {
 		shared, err := adapter.SharedSkillIntents(packages)
 		if err != nil {
 			return Result{}, err
@@ -689,7 +706,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		intents = append(intents, shared...)
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
-	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
+	if !selectiveRemoval && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
 		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, selectedAntigravity, selectedAntigravity && !configuredAntigravity); err != nil {
 			return Result{}, err
 		}
@@ -869,6 +886,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if note.Message != "" {
 			notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
+	}
+	if mode == realize.ModeCheck && runErr == nil {
+		runErr = checkOrphanOutputs(root, state, agentIDs, state.Project.SharedSkills && ownsShared, committed, boundReceipt)
 	}
 	return Result{Agents: agentIDs, Plan: plan, Notices: notices}, runErr
 }
@@ -1158,13 +1178,9 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 }
 
 func priorConfigOptions(previous realize.Ledger) map[string]adapter.TargetOptions {
-	formats := map[string]adapter.ConfigFormat{
-		".claude/settings.json": adapter.ConfigJSON,
-		".codex/config.toml":    adapter.ConfigTOML,
-		".cursor/hooks.json":    adapter.ConfigJSON,
-		".agent/hooks.json":     adapter.ConfigJSON,
-		grok.HooksConfig:        adapter.ConfigJSON,
-		copilot.HooksConfig:     adapter.ConfigJSON,
+	formats := make(map[string]adapter.ConfigFormat, len(nativeSurfaces))
+	for _, surface := range nativeSurfaces {
+		formats[surface.config] = surface.format
 	}
 	options := make(map[string]adapter.TargetOptions)
 	for _, target := range previous.Targets {

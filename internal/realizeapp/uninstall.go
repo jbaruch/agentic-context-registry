@@ -31,6 +31,7 @@ type UninstallResult struct {
 	// unselected names the ledger's agents when agents.yaml selects none, so
 	// a --lock-only follow-up can name what plain realize would not select.
 	unselected []string
+	effects    map[string]*uninstallEffects
 }
 
 var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original 'acr uninstall' command with the same arguments")
@@ -131,13 +132,24 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 	if err != nil {
 		return UninstallResult{}, err
 	}
+	if !before[1].BeforeExists {
+		recovered, err := recoverUninstallState(ctx, root, state, source)
+		if err != nil {
+			return UninstallResult{}, err
+		}
+		state = recovered
+		pruned, removed, err = dependency.PruneDependency(state, source)
+		if err != nil {
+			return UninstallResult{}, err
+		}
+	}
 	localSource := false
 	for _, declaration := range state.Project.Dependencies {
 		if declaration.Source == source && declaration.Requested == dependency.RequestedLocal {
 			localSource = true
 		}
 	}
-	removal := uninstallRecovery{source: source}
+	removal := uninstallRecovery{source: source, unlockedSurvivors: !before[1].BeforeExists && len(pruned.Project.Dependencies) != len(pruned.Lock.Dependencies)}
 	var result UninstallResult
 	if localSource && !dryRun {
 		err = dependency.ChangeLocalRemoval(projectDirectory, source, func() error {
@@ -261,6 +273,11 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		return UninstallResult{}, err
 	}
+	previous, err := realize.DecodeLedger(state.Lock.Realization)
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	result.effects = uninstallEffectsByAgent(previous, realized.Plan, source)
 	result.Plan, result.Notices = realized.Plan, realized.Notices
 	result.Changed = result.Changed || realized.Plan.HasChanges()
 	return result, nil
@@ -269,9 +286,10 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 // uninstallRecovery permits removal without rendering when a locked survivor
 // cannot run on the current OS. It does not waive materialization failures.
 type uninstallRecovery struct {
-	source  string
-	vendor  *realize.VendorTreeRemovalPlan
-	cleanup realize.DirectoryCleanup
+	unlockedSurvivors bool
+	source            string
+	vendor            *realize.VendorTreeRemovalPlan
+	cleanup           realize.DirectoryCleanup
 }
 
 func removedEntry(entry realize.Entry, source string, sourceMode bool) bool {
@@ -373,4 +391,94 @@ func coveredAgents(state dependency.State) ([]string, bool, error) {
 	agents = append(agents, state.Project.Agents...)
 	slices.Sort(agents)
 	return slices.Compact(agents), shared, nil
+}
+
+type uninstallEffects struct{ deleted, edited, kept []string }
+
+func uninstallEffectsByAgent(previous realize.Ledger, plan realize.Plan, source string) map[string]*uninstallEffects {
+	ops := map[string]realize.Operation{}
+	for _, op := range plan.Operations {
+		ops[op.Path] = op
+	}
+	result := map[string]*uninstallEffects{}
+	for _, target := range previous.Targets {
+		op, ok := ops[target.Path]
+		if !ok || op.Kind == realize.OperationPreserve {
+			continue
+		}
+		agents := map[string]bool{}
+		for _, e := range target.Entries {
+			if removedEntry(e, source, e.SourcePath == realize.ProjectInstructionsPath) {
+				agents[e.Adapter] = true
+			}
+		}
+		for agent := range agents {
+			effects := result[agent]
+			if effects == nil {
+				effects = &uninstallEffects{}
+				result[agent] = effects
+			}
+			switch {
+			case op.DeletesFile():
+				effects.deleted = append(effects.deleted, target.Path)
+			case op.AfterHash != op.BeforeHash:
+				effects.edited = append(effects.edited, target.Path)
+			default:
+				effects.kept = append(effects.kept, target.Path)
+			}
+		}
+	}
+	return result
+}
+
+// A generated file in Git stays on disk when ownership ends. For a tracked
+// hook config, splice its registrations so retaining the file deactivates them.
+func spliceTrackedHookConfigs(ctx context.Context, root *os.Root, ledger *realize.Ledger, source string) error {
+	var configs []string
+	for _, target := range ledger.Targets {
+		if target.Ownership == realize.OwnershipGenerated && slices.ContainsFunc(target.Entries, func(e realize.Entry) bool {
+			return e.Source == source && e.ArtifactKind == realize.ArtifactStructuredEntry
+		}) {
+			configs = append(configs, target.Path)
+		}
+	}
+	if len(configs) == 0 {
+		return nil
+	}
+	tracked, err := realize.RootTrackedPaths(ctx, root, configs)
+	if err != nil {
+		return err
+	}
+	ledger.Targets = slices.Clone(ledger.Targets)
+	for i, t := range ledger.Targets {
+		if tracked[t.Path] {
+			ledger.Targets[i].Ownership = realize.OwnershipShared
+			ledger.Targets[i].Excluded = false
+		}
+	}
+	return nil
+}
+
+func verifyHookRemoval(agents []string, intents []realize.Intent, source string) error {
+	configs := map[string]string{}
+	for _, agent := range agents {
+		configs[nativeSurfaces[agent].config] = agent
+	}
+	builtin, _ := adapter.NativeArtifactName(freshness.Source, freshness.ArtifactID)
+	for _, intent := range intents {
+		agent, ok := configs[intent.Path]
+		if !ok {
+			continue
+		}
+		names, err := hookNames(agent, intent.Content)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if name != builtin && (nativeTrace{name: name}).from(source) {
+				return &realize.ConflictError{Operations: []realize.Operation{{Path: intent.Path, Reason: "a retained hook still invokes " + name, Advice: "review the retained hook before retrying uninstall"}}}
+			}
+		}
+	}
+	return nil
 }

@@ -144,8 +144,9 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 
 // Snapshot is the agents.yaml before-image a proposal was built from.
 type Snapshot struct {
-	Exists  bool
-	Content []byte
+	LockExists bool
+	Exists     bool
+	Content    []byte
 }
 
 // StoredSnapshot returns the stored selection and the exact agents.yaml
@@ -159,7 +160,9 @@ func StoredSnapshot(root string) (Selection, Snapshot, error) {
 	var snapshot Snapshot
 	for _, file := range files {
 		if file.Path == dependency.ProjectFilename {
-			snapshot = Snapshot{Exists: file.BeforeExists, Content: file.BeforeContent}
+			snapshot.Exists, snapshot.Content = file.BeforeExists, file.BeforeContent
+		} else if file.Path == dependency.LockFilename {
+			snapshot.LockExists = file.BeforeExists
 		}
 	}
 	project := state.Project

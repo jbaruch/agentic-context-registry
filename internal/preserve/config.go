@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -507,3 +508,80 @@ func completeHookConfig(document configDocument, desired []adapter.ConfigEntry, 
 	}
 	return false
 }
+
+// RecoverHookOwnership checks a missing lock's candidate entries against the
+// live native handlers. A whole config is recoverable only when the entries
+// account for the entire document. Otherwise the normal shared compiler must
+// preserve everything outside those handlers.
+func RecoverHookOwnership(target realize.Target, observed adapter.ObservedFile, format adapter.ConfigFormat, hooksRoot string) (realize.Ownership, error) {
+	document, err := parseConfigDocument(format, target.Path, observed.Content, false)
+	if err != nil {
+		return "", err
+	}
+	previous, err := bindConfigOwnership(adapter.SharedTarget{Path: target.Path, Previous: &target}, format, document, nil)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range target.Entries {
+		location := previous[configOwnerKey(e.Source, e.ArtifactID, e.Adapter)]
+		name, err := adapter.NativeArtifactName(e.Source, e.ArtifactID)
+		if err != nil {
+			return "", err
+		}
+		if location.kind == adapter.ConfigElement && len(location.container) == 2 && location.container[0] == "hooks" && bytes.Contains(location.raw, []byte(hooksRoot+"/"+name+"/")) {
+			continue
+		}
+		if e.Adapter == "antigravity" && location.kind == adapter.ConfigField && len(location.container) == 0 && location.key == name && bytes.Contains(location.raw, []byte(hooksRoot+"/"+name+"/")) {
+			continue
+		}
+		version := (e.Adapter == "cursor" && e.ArtifactID == "cursor-hooks-schema") || (e.Adapter == "copilot" && e.ArtifactID == "copilot-hook-config-version")
+		if version && e.Source == adapter.HookTranslatorOwner.Source && len(location.container) == 0 && location.key == "version" && string(location.raw) == "1" {
+			continue
+		}
+		return "", conflict(CodeConfigConflict, target.Path, "recorded entry does not identify its native hook")
+	}
+	if observed.Hash == target.OutputHash && completeHookConfig(document, nil, previous) {
+		return realize.OwnershipGenerated, nil
+	}
+	return realize.OwnershipShared, nil
+}
+
+// NativeHookNames lists reserved executable namespaces referenced by native
+// handler entries. Mentions in comments and unrelated project settings do
+// not represent active hooks.
+func NativeHookNames(path string, content []byte, format adapter.ConfigFormat, hooksRoot string) ([]string, error) {
+	if len(content) == 0 || !bytes.Contains(content, []byte("acr__")) && !bytes.ContainsRune(content, '\\') {
+		return nil, nil
+	}
+	doc, err := parseConfigDocument(format, path, content, false)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, loc := range doc.locations() {
+		hook := loc.kind == adapter.ConfigElement && len(loc.container) == 2 && loc.container[0] == "hooks"
+		if !hook && !(hooksRoot == ".agent/hooks" && loc.kind == adapter.ConfigField && len(loc.container) == 0 && strings.HasPrefix(loc.key, "acr__")) {
+			continue
+		}
+		raw := loc.raw
+		if format == adapter.ConfigJSON && bytes.ContainsRune(raw, '\\') {
+			var value any
+			if err := json.Unmarshal(raw, &value); err != nil {
+				return nil, err
+			}
+			raw, err = json.Marshal(value)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, m := range nativeHookPath.FindAllSubmatch(raw, -1) {
+			if string(m[1]) == hooksRoot {
+				names = append(names, string(m[2]))
+			}
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+var nativeHookPath = regexp.MustCompile(`(\.[a-z]+/hooks)/(acr__[A-Za-z0-9@._-]+)/`)

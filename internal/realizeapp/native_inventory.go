@@ -1,0 +1,184 @@
+package realizeapp
+
+import (
+	"bytes"
+	"errors"
+	"io/fs"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
+)
+
+// These are the surfaces on which a missing ledger can strand package output.
+// A native name identifies a candidate. It never authorizes deletion.
+var nativeSurfaces = map[string]struct {
+	root, config string
+	format       adapter.ConfigFormat
+}{
+	"claude-code": {".claude", ".claude/settings.json", adapter.ConfigJSON},
+	"codex":       {".codex", ".codex/config.toml", adapter.ConfigTOML},
+	"cursor":      {".cursor", ".cursor/hooks.json", adapter.ConfigJSON},
+	"antigravity": {".agent", ".agent/hooks.json", adapter.ConfigJSON},
+	"grok":        {".grok", ".grok/hooks/acr.json", adapter.ConfigJSON},
+	"copilot":     {".github", ".github/hooks/acr.json", adapter.ConfigJSON},
+}
+
+var blockReference = regexp.MustCompile(`(?m)^<!-- acr:begin id=[a-f0-9]{64} source=([^ ]+) artifact=([^ ]+) adapter=([^ ]+) `)
+
+type nativeTrace struct {
+	path, name, source string
+	skillSupport       bool
+}
+
+func nativeTraces(snapshot adapter.DirectorySnapshot, agents []string, shared bool, mode realize.Mode) ([]nativeTrace, error) {
+	var traces []nativeTrace
+	var dirs []string
+	if shared {
+		dirs = append(dirs, realize.SharedSurfaceRoot)
+	}
+	for _, agent := range agents {
+		surface, ok := nativeSurfaces[agent]
+		if !ok {
+			continue
+		}
+		file, err := snapshot.ReadFile(surface.config)
+		// Claude may import its instructions through a linked .claude directory.
+		// ACR cannot create native files below that link. Check the resolved
+		// Markdown host separately, as the instruction compiler does.
+		var linked *realize.NonDirectoryParentError
+		if mode == realize.ModeCheck && agent == "claude-code" && errors.As(err, &linked) && linked.Path == surface.root {
+			continue
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		dirs = append(dirs, surface.root+"/hooks")
+		if agent != "antigravity" {
+			dirs = append(dirs, surface.root+"/skills")
+		}
+		if agent == "cursor" || agent == "codex" || agent == "claude-code" {
+			dirs = append(dirs, surface.root+"/scripts")
+		}
+		if agent == "cursor" {
+			dirs = append(dirs, surface.root+"/rules")
+		}
+		names, err := hookNames(agent, file.Content)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
+			traces = append(traces, nativeTrace{path: surface.config, name: name})
+		}
+	}
+	for _, dir := range dirs {
+		entries, err := snapshot.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			name := path.Base(entry.Path)
+			if !strings.HasPrefix(name, "acr__") {
+				continue
+			}
+			if !entry.Mode.IsDir() {
+				traces = append(traces, nativeTrace{path: entry.Path, name: strings.TrimSuffix(name, ".mdc")})
+				continue
+			}
+			files, err := adapter.WalkSnapshot(snapshot, entry.Path)
+			if err != nil {
+				return nil, err
+			}
+			for _, file := range files {
+				if !file.Mode.IsDir() {
+					traces = append(traces, nativeTrace{path: file.Path, name: name, skillSupport: path.Base(dir) == "skills" && file.Path != entry.Path+"/SKILL.md"})
+				}
+			}
+		}
+	}
+	// A rule bundle can live in an imported instruction file. Follow the
+	// same project-confined host graph used by the Markdown compiler.
+	if slices.ContainsFunc(agents, func(id string) bool { return id != "cursor" && id != "antigravity" }) {
+		hosts, err := adapter.NativeInstructionHosts(snapshot, agents)
+		if err != nil {
+			return nil, err
+		}
+		graph, err := discoverNativeHosts(snapshot, hosts)
+		if err != nil {
+			return nil, err
+		}
+		for _, host := range graph {
+			file, err := snapshot.ReadFile(host)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !bytes.Contains(file.Content, []byte("<!-- acr:begin ")) {
+				continue
+			}
+			for _, match := range blockReference.FindAllSubmatch(file.Content, -1) {
+				if slices.Contains(agents, string(match[3])) {
+					traces = append(traces, nativeTrace{path: host, source: string(match[1]), name: string(match[2])})
+				}
+			}
+		}
+	}
+	return traces, nil
+}
+
+func (trace nativeTrace) from(source string) bool {
+	if trace.source != "" {
+		return trace.source == source
+	}
+	prefix, err := adapter.NativeArtifactName(source, "")
+	return err == nil && strings.HasPrefix(trace.name, prefix)
+}
+
+func discoverNativeHosts(snapshot adapter.Snapshot, roots []string) ([]string, error) {
+	hasImport := false
+	for _, name := range roots {
+		file, err := snapshot.ReadFile(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if bytes.ContainsRune(file.Content, '@') {
+			hasImport = true
+			break
+		}
+	}
+	if !hasImport {
+		return roots, nil
+	}
+	graph, err := preserve.DiscoverIncludeGraphSnapshot(snapshot, roots...)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]bool)
+	for _, name := range roots {
+		names[name] = true
+	}
+	for _, edge := range graph.Edges {
+		if slices.ContainsFunc(roots, func(root string) bool { return graph.Reachable(root, edge.To) }) {
+			names[edge.To] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(names)), nil
+}
+
+func hookNames(agent string, content []byte) ([]string, error) {
+	surface := nativeSurfaces[agent]
+	return preserve.NativeHookNames(surface.config, content, surface.format, surface.root+"/hooks")
+}
