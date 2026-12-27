@@ -171,8 +171,12 @@ func (layout SkillLayout) SubsetTrees(agent string, written []string) []string {
 
 // index.js exports the project roots as x7$. Later roots replace earlier
 // entries in the CLI's map, so check them in reverse order here.
+func CursorCLISkillRoots() []string {
+	return []string{realize.SharedSurfaceRoot, ".grok/skills", ".codex/skills", ".claude/skills", ".cursor/skills"}
+}
+
 func cursorCLISkillTree(written []string) string {
-	for _, tree := range []string{realize.SharedSurfaceRoot, ".grok/skills", ".codex/skills", ".claude/skills", ".cursor/skills"} {
+	for _, tree := range CursorCLISkillRoots() {
 		if slices.Contains(written, tree) {
 			return tree
 		}
@@ -283,11 +287,15 @@ func (layout SkillLayout) Notices() []Notice {
 			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("Cursor CLI uses %s while Cursor desktop uses %s. Run acr realize to refresh both copies after a package update.", layout.cursorCLI, loaded[0])})
 		}
 		if err := layout.problems[agent]; err != nil {
-			if !slices.Contains(loaded, OwnSkillTree(agent)) {
-				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Run acr realize without --agent to provide %s.", name, err, OwnSkillTree(agent))})
+			tree := OwnSkillTree(agent)
+			if slices.Contains(loaded, realize.SharedSurfaceRoot) {
+				tree = realize.SharedSurfaceRoot
+			}
+			if !slices.Contains(loaded, tree) {
+				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Run acr realize without --agent to provide %s.", name, err, tree)})
 				continue
 			}
-			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. Extra copies may be visible. Check the setting and run acr realize again.", name, err, OwnSkillTree(agent))})
+			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. Extra copies may be visible. Check the setting and run acr realize again.", name, err, tree)})
 			continue
 		}
 		if len(loaded) == 1 {

@@ -43,7 +43,7 @@ func (e *RetainedRuleError) Error() string {
 // hosts are planned across every visible Markdown adapter and refused there,
 // while only selected adapters receive outputs. That keeps an --agent subset
 // from writing a copy the whole project would refuse.
-func (coordinator *Coordinator) buildRuleBundles(project Snapshot, packages []Package) (map[string]ruleBundleContributions, error) {
+func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Snapshot, packages []Package) (map[string]ruleBundleContributions, error) {
 	source := coordinator.ProjectInstructions
 	visible, configured := coordinator.visible, coordinator.configured
 
@@ -60,6 +60,7 @@ func (coordinator *Coordinator) buildRuleBundles(project Snapshot, packages []Pa
 	}
 	result := make(map[string]ruleBundleContributions)
 	var hosts []ruleHost
+	var importedOwner string
 	if len(source) != 0 {
 		candidates := sourceCandidates(source, planned)
 		if _, err := planRuleHosts(project, planned, coordinator.compiler, candidates, selected); err != nil {
@@ -69,7 +70,10 @@ func (coordinator *Coordinator) buildRuleBundles(project Snapshot, packages []Pa
 			if !slices.Contains(configured, id) && (len(configured) > 0 || !selected[id]) {
 				continue
 			}
-			if selected[id] {
+			if !selected[id] && selected["claude-code"] {
+				importedOwner = id
+			}
+			if selected[id] || importedOwner == id {
 				addProjectBlock(result, id, "AGENTS.md", "project-instructions", source)
 			} else if len(selected) != 0 {
 				if _, _, err := readRuleInstructionRoot(project, "AGENTS.md"); errors.Is(err, fs.ErrNotExist) {
@@ -103,15 +107,15 @@ func (coordinator *Coordinator) buildRuleBundles(project Snapshot, packages []Pa
 	}
 	for _, target := range hosts {
 		host, ownerAdapter := target.path, target.owner
-		if !selected[ownerAdapter] && selected["cursor"] && host == "AGENTS.md" {
+		if importedOwner == "" && !selected[ownerAdapter] && selected["cursor"] && host == "AGENTS.md" {
 			ownerAdapter = "cursor" // The caller refuses a carried owner before rendering.
 		}
-		if !selected[ownerAdapter] {
+		if !selected[ownerAdapter] && importedOwner != ownerAdapter {
 			// The host belongs to an agent this run leaves alone.
 			continue
 		}
 		for _, kept := range coordinator.carried.Targets {
-			if kept.Path == host {
+			if kept.Path == host && ownerAdapter != importedOwner {
 				return nil, &RetainedRuleError{Path: host, Adapter: kept.Entries[0].Adapter}
 			}
 		}
@@ -124,7 +128,11 @@ func (coordinator *Coordinator) buildRuleBundles(project Snapshot, packages []Pa
 					return nil, err
 				}
 			}
-			references, err := PackageSkillReferences(pkg, nativeSkillsRoot(coordinator.adapters, ownerAdapter))
+			tree := nativeSkillsRoot(coordinator.adapters, ownerAdapter)
+			if importedOwner == ownerAdapter {
+				tree = coordinator.skillLayout.Tree(ownerAdapter)
+			}
+			references, err := PackageSkillReferences(pkg, tree)
 			if err != nil {
 				return nil, err
 			}
@@ -137,6 +145,38 @@ func (coordinator *Coordinator) buildRuleBundles(project Snapshot, packages []Pa
 			}
 			addRuleBlock(result, ownerAdapter, host, owner, body, false)
 		}
+	}
+	if importedOwner != "" {
+		// Claude imports this file but cannot rewrite another adapter's blocks.
+		// Compare the same candidate that the owning adapter would publish.
+		root, _, err := readRuleInstructionRoot(project, "AGENTS.md")
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full acr realize or include its owner with --agent %s", importedOwner))
+		}
+		if err != nil {
+			return nil, err
+		}
+		request := MarkdownCompileRequest{Target: SharedTarget{Path: "AGENTS.md", Observed: &root}}
+		for _, target := range coordinator.carried.Targets {
+			if target.Path == "AGENTS.md" {
+				request.Target.Previous = &target
+				break
+			}
+		}
+		for _, output := range result[importedOwner].outputs {
+			for _, insertion := range output.Markdown {
+				insertion.AdapterID = importedOwner
+				request.Desired = append(request.Desired, insertion)
+			}
+		}
+		comparison, err := coordinator.compiler.CompileMarkdown(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		if comparison.Candidate == nil || !bytes.Equal(comparison.Candidate.Content, root.Content) {
+			return nil, &RetainedRuleError{Path: "AGENTS.md", Adapter: importedOwner}
+		}
+		delete(result, importedOwner)
 	}
 	for adapterID, bundle := range result {
 		sort.Slice(bundle.items, func(left, right int) bool {

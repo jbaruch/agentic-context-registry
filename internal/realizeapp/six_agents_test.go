@@ -635,10 +635,11 @@ func TestClaudeSubsetWritesImportedRootRules(t *testing.T) {
 }
 
 func TestPulledRootRuleRetiresBoundLegacyCursorFile(t *testing.T) {
-	root, _, app := uninstallFixture(t, []string{"codex", "cursor"}, firstSource)
+	root, loader, app := uninstallFixture(t, []string{"codex", "cursor"}, firstSource)
 	initRepository(t, root)
 	writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes\n"), 0644)
 	gitFixtureCommand(t, root, "add", "AGENTS.md")
+	loader.packages[firstSource].manifest.Artifacts.Rules[0].ID = "updated-guidance"
 	realizeProject(t, app, root)
 	const legacy = ".cursor/rules/acr__example__first__guidance.mdc"
 	body := []byte("---\nalwaysApply: true\n---\n# Guidance from " + firstSource + "\n")
@@ -674,5 +675,49 @@ func TestPulledRootRuleRetiresBoundLegacyCursorFile(t *testing.T) {
 	requireExists(t, root, false, legacy)
 	if _, err := app.service.Run(t.Context(), root, nil, realize.ModeCheck); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPulledCursorLockCannotHideStaleCLISkill(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
+	root, loader, service := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
+	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	// This checkout still has the Codex projection from before pulling the Cursor-only lock.
+	const stale = ".codex/skills/acr__example__first__skill0/SKILL.md"
+	writeFixture(t, filepath.Join(root, stale), []byte("old revision"), 0644)
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("new revision"), 0644)
+	before := hashProjectTree(t, root)
+	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
+		if _, err := service.Run(t.Context(), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("%s accepted stale CLI winner or changed files: %v", mode, err)
+		}
+	}
+}
+
+func TestCursorUnknownImportsUsesOneSharedSkill(t *testing.T) {
+	profile := t.TempDir()
+	t.Setenv("CURSOR_USER_DATA_DIR", profile)
+	writeFixture(t, filepath.Join(profile, "User/globalStorage/state.vscdb"), []byte("invalid"), 0600)
+	root, _, service := sharedSkillFixture(t, []string{"cursor"}, true, firstSource)
+	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	requireExists(t, root, true, ".agents/skills/acr__example__first__skill0/SKILL.md")
+	requireExists(t, root, false, ".cursor/skills/acr__example__first__skill0/SKILL.md")
+}
+
+func TestClaudeSubsetChecksSourceModeRuleRevision(t *testing.T) {
+	root, loader, app := uninstallFixture(t, []string{"claude-code", "codex"}, firstSource)
+	initRepository(t, root)
+	writeFixture(t, filepath.Join(root, "AGENTS.source.md"), []byte("Project notes.\n"), 0644)
+	realizeProject(t, app, root)
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "rules/guidance.md"), []byte("Updated guidance.\n"), 0644)
+	before := hashProjectTree(t, root)
+	for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeApply} {
+		if _, err := app.service.Run(t.Context(), root, []string{"claude-code"}, mode); err == nil || !strings.Contains(err.Error(), "codex") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("%s accepted stale imported rules or changed files: %v", mode, err)
+		}
 	}
 }

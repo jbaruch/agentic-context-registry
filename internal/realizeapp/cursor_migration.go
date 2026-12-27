@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"slices"
@@ -38,28 +39,41 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 			}
 		}
 	}
+	if len(rootRules) == 0 {
+		return retire, nil
+	}
+	files, err := fs.ReadDir(root.FS(), ".cursor/rules")
+	if err != nil {
+		return retire, err
+	}
 	for _, pkg := range packages {
 		if !rootRules[pkg.Source] {
 			continue
 		}
+		prefix, err := adapter.NativeArtifactName(pkg.Source, "")
+		if err != nil {
+			return retire, err
+		}
+		rules := map[string]manifest.RuleArtifact{}
 		for _, rule := range pkg.Manifest.Artifacts.Rules {
 			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
 			if err != nil {
 				return retire, err
 			}
+			rules[name] = rule
+		}
+		for _, file := range files {
+			name := file.Name()
 			filename := path.Join(".cursor/rules", name)
-			if owned[filename] {
+			if owned[filename] || !strings.HasSuffix(name, ".mdc") {
 				continue
-			}
-			info, err := root.Lstat(filename)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return retire, err
 			}
 			idx := slices.IndexFunc(bound.Targets, func(t realize.Target) bool { return t.Path == filename })
-			if idx < 0 || !info.Mode().IsRegular() {
+			rule, current := rules[name]
+			if !current && !strings.HasPrefix(name, prefix) && (idx < 0 || len(bound.Targets[idx].Entries) != 1 || bound.Targets[idx].Entries[0].Source != pkg.Source) {
+				continue
+			}
+			if idx < 0 || !file.Type().IsRegular() {
 				return retire, unverifiedCursorRule(filename)
 			}
 			target := bound.Targets[idx]
@@ -67,7 +81,21 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 				return retire, unverifiedCursorRule(filename)
 			}
 			entry := target.Entries[0]
-			if entry.Adapter != "cursor" || entry.ArtifactKind != realize.ArtifactFile || entry.Source != pkg.Source || entry.ArtifactID != rule.ID || entry.SourcePath != rule.Path {
+			oldName, err := adapter.NativeArtifactFilename(pkg.Source, entry.ArtifactID, ".mdc")
+			if err != nil {
+				return retire, err
+			}
+			if entry.Adapter != "cursor" || entry.ArtifactKind != realize.ArtifactFile || entry.Source != pkg.Source || name != oldName {
+				return retire, unverifiedCursorRule(filename)
+			}
+			if !current {
+				idx := slices.IndexFunc(pkg.Manifest.Artifacts.Rules, func(r manifest.RuleArtifact) bool { return r.Path == entry.SourcePath })
+				if idx < 0 {
+					return retire, unverifiedCursorRule(filename)
+				}
+				rule = pkg.Manifest.Artifacts.Rules[idx]
+			}
+			if entry.SourcePath != rule.Path {
 				return retire, unverifiedCursorRule(filename)
 			}
 			matches, err := matchesLegacyCursorRule(pkg, rule, target.OutputHash)

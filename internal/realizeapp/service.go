@@ -653,7 +653,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if coordinatorErr != nil {
 			return Result{}, coordinatorErr
 		}
-		coordinator.SeeAgents(projectAgents, state.Project.Agents, carried)
+		coordinator.SeeAgents(projectAgents, state.Project.Agents, carried, skillLayout)
 		coordinator.ProjectInstructions = instructions
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
@@ -761,7 +761,29 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return Result{}, err
 		}
+		// A pulled lock may no longer list a tree that still wins CLI discovery.
+		owned := make(map[string]bool, len(committed.Targets))
+		for _, target := range committed.Targets {
+			owned[target.Path] = true
+		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
+			if slices.Contains(projectAgents, "cursor") {
+				for _, tree := range adapter.CursorCLISkillRoots() {
+					if slices.Contains(skills[name], tree) {
+						break
+					}
+					filename := path.Join(tree, name, "SKILL.md")
+					if owned[filename] {
+						continue
+					} // Already subject to normal scoped retirement.
+					if _, err := root.Stat(filename); errors.Is(err, os.ErrNotExist) {
+						continue
+					} else if err != nil {
+						return Result{}, err
+					}
+					return Result{}, diagnostic.WithAdvice(fmt.Errorf("Cursor CLI selects %s outside the current ownership ledger", filename), "review and move that skill directory outside Cursor's discovery roots, then run acr realize")
+				}
+			}
 			actual := skillLayout.VisibleTrees(skills[name])
 			if conflicts := actual.DuplicateSkills(); len(conflicts) != 0 {
 				return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s: %s", name, conflicts[0].SkillMessage())

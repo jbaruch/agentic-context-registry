@@ -35,8 +35,10 @@ func skillDiscovery(ctx context.Context, agents []string) (map[string][]string, 
 		}
 		if err != nil {
 			problems[agent] = err
-			readers[agent] = []string{OwnSkillTree(agent)}
-			continue
+			disabled = nil
+			for _, setting := range skillSwitches[agent] {
+				disabled = append(disabled, setting.trees...)
+			}
 		}
 		readers[agent] = slices.DeleteFunc(slices.Clone(trees), func(tree string) bool {
 			return slices.Contains(disabled, tree)
