@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -128,126 +129,184 @@ func (host finalizationConfig) hookEvents(content []byte) (map[string]any, error
 	return events, nil
 }
 
-// Keep literal spans between PowerShell comments and list separators.
-// Refuse unfinished strings, comments and escapes.
-func powerShellList(command string) []string {
-	var parts []string
-	var quote byte
-	span, start := 0, 0
-	finish := func(end int) {
-		parts = append(parts, command[start:end])
-		// A scheduled path can itself contain commas.
-		if span != start {
-			parts = append(parts, command[span:end])
+// hookOperands keeps quoted and escaped separators inside the same operand.
+// A nil result means the command ended inside a string, comment or escape.
+func hookOperands(command string, powerShell bool) []string {
+	parts := []string{}
+	var word strings.Builder
+	finish := func() {
+		if word.Len() != 0 {
+			parts = append(parts, word.String())
+			word.Reset()
 		}
 	}
+	var quote byte
 	tokenStart := true
 	for i := 0; i < len(command); i++ {
 		c := command[i]
 		switch {
-		case c == '`' && quote != '\'':
+		case powerShell && c == '`' && quote != '\'':
 			i++
 			if i == len(command) {
 				return nil
 			}
-		case quote != 0 && c == quote:
-			if i+1 < len(command) && command[i+1] == quote {
+			word.WriteByte(command[i])
+		case !powerShell && c == '\\' && quote != '\'':
+			// Preserve Windows separators alongside shell-escaped spaces.
+			if i+1 == len(command) {
+				return nil
+			}
+			next := command[i+1]
+			if next == '"' || quote == 0 && strings.IndexByte(" \t'();&|<>", next) >= 0 {
 				i++
+				c = next
+			}
+			word.WriteByte(c)
+		case quote != 0 && c == quote:
+			if powerShell && i+1 < len(command) && command[i+1] == quote {
+				i++
+				word.WriteByte(c)
 			} else {
 				quote = 0
 			}
-		case quote == 0 && (c == '\'' || c == '"'):
+		case quote != 0:
+			word.WriteByte(c)
+		case c == '\'' || c == '"':
 			quote = c
-		case quote == 0 && tokenStart && c == '#':
-			finish(i)
+		case tokenStart && c == '#':
+			finish()
 			n := strings.IndexAny(command[i:], "\r\n")
 			if n < 0 {
 				return parts
 			}
 			i += n
-			span, start = i+1, i+1
 			continue
-		case quote == 0 && tokenStart && strings.HasPrefix(command[i:], "<#"):
-			finish(i)
+		case powerShell && tokenStart && strings.HasPrefix(command[i:], "<#"):
+			finish()
 			n := strings.Index(command[i+2:], "#>")
 			if n < 0 {
 				return nil
 			}
 			i += n + 3
-			span, start = i+1, i+1
 			continue
-		case quote == 0 && c == ',':
-			parts = append(parts, command[start:i])
-			start = i + 1
+		case c == '=' && !strings.ContainsAny(word.String(), "/\\"):
+			// An unquoted assignment or option can introduce a path.
+			word.Reset()
+		case strings.IndexByte(" \t\r\n;|&<>()", c) >= 0 || powerShell && c == ',':
+			finish()
+		default:
+			word.WriteByte(c)
 		}
-		// A comment can immediately follow a closed string or index expression.
-		tokenStart = quote == 0 && strings.IndexByte(" \t\r\n,;|&(){}]'\"", c) >= 0
+		// PowerShell also allows comments after a string or index expression.
+		tokenStart = quote == 0 && (word.Len() == 0 || powerShell && strings.IndexByte("{}]'\"", c) >= 0)
 	}
 	if quote != 0 {
 		return nil
 	}
-	finish(len(command))
+	finish()
 	return parts
+}
+
+// A shell's -c argument is itself a command, even when passed as one
+// quoted string or as a single argv element.
+func hookInputs(command string, args any, powerShell bool) []string {
+	values := hookOperands(command, powerShell)
+	if values == nil {
+		return nil
+	}
+	argv, ok := args.([]any)
+	if args != nil && !ok {
+		return nil
+	}
+	for _, arg := range argv {
+		value, ok := arg.(string)
+		if !ok {
+			return nil
+		}
+		if option, operand, found := strings.Cut(value, "="); found && strings.HasPrefix(option, "-") {
+			value = operand
+		}
+		values = append(values, value)
+	}
+	for i, flag := range values {
+		if i == 0 || i+1 >= len(values) || !strings.HasPrefix(flag, "-") || !strings.Contains(flag, "c") {
+			continue
+		}
+		switch filepath.Base(values[i-1]) {
+		case "sh", "bash", "zsh", "ksh", "dash":
+			nested := hookOperands(values[i+1], false)
+			if nested == nil {
+				return nil
+			}
+			values = append(values, nested...)
+		}
+	}
+	return values
+}
+
+// A different case spelling is a match only if this filesystem resolves both
+// names to the same file. Only look up case variants of known deletion paths.
+func sameHookPath(candidate, planned string) (bool, error) {
+	if candidate == planned {
+		return true, nil
+	}
+	if !strings.EqualFold(candidate, planned) {
+		return false, nil
+	}
+	alias, err := os.Lstat(candidate)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	original, err := os.Lstat(planned)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(alias, original), nil
 }
 
 // A literal path can veto a planned deletion. Absence of a literal never
 // proves ownership.
-func (host finalizationConfig) plannedHookInput(values []string, hook map[string]any, edits []migrate.FinalizeEdit, roots []string) string {
-	var cwd string
+func (host finalizationConfig) plannedHookInput(values []string, hook map[string]any, edits []migrate.FinalizeEdit, projectDirectory string) (string, error) {
+	base := projectDirectory
 	if strings.HasPrefix(host.path, ".github/hooks/") {
-		cwd, _ = hook["cwd"].(string)
-		cwd = strings.TrimSuffix(strings.TrimPrefix(strings.ReplaceAll(cwd, "\\", "/"), "./"), "/")
-	}
-	args, _ := hook["args"].([]any)
-	for _, arg := range args {
-		if value, ok := arg.(string); ok {
-			values = append(values, value)
+		cwd, _ := hook["cwd"].(string)
+		cwd = strings.ReplaceAll(cwd, "\\", "/")
+		if filepath.IsAbs(cwd) {
+			base = cwd
+		} else {
+			base = filepath.Join(base, cwd)
 		}
+	}
+	for i, value := range values {
+		value = strings.ReplaceAll(value, "\\", "/")
+		if host.antigravity {
+			value = strings.TrimPrefix(value, "../")
+		}
+		if strings.HasPrefix(host.path, ".claude/") {
+			value = strings.TrimPrefix(value, "${CLAUDE_PROJECT_DIR}/")
+			value = strings.TrimPrefix(value, "$CLAUDE_PROJECT_DIR/")
+		}
+		if !filepath.IsAbs(value) {
+			value = filepath.Join(base, value)
+		}
+		values[i] = filepath.Clean(value)
 	}
 	for _, edit := range edits {
 		if edit.Operation != "delete" {
 			continue
 		}
-		relative, inside := strings.CutPrefix(edit.Path, cwd+"/")
+		planned := filepath.Join(projectDirectory, edit.Path)
 		for _, value := range values {
-			if mentionsHookPath(value, edit.Path, roots) || inside && mentionsHookPath(value, relative, roots) {
-				return edit.Path
+			match, err := sameHookPath(value, planned)
+			if err != nil || match {
+				return edit.Path, err
 			}
 		}
 	}
-	return ""
-}
-
-// Match spellings of a known filename without interpreting the command.
-// The same suffix in a different directory is a different input.
-func mentionsHookPath(value, filename string, roots []string) bool {
-	const delimiters = " \t\r\n'\";&|<>()"
-	contains := func(spelling string) bool {
-		for rest := value; rest != ""; {
-			before, after, found := strings.Cut(rest, spelling)
-			if !found {
-				return false
-			}
-			if strings.HasSuffix(before, "/") || strings.HasSuffix(before, `\`) {
-				before = strings.ReplaceAll(before, `\`, "/")
-				for _, root := range roots {
-					if prefix, ok := strings.CutSuffix(before, root+"/"); ok {
-						before = prefix
-						break
-					}
-				}
-			}
-			start := before == "" || strings.IndexByte(delimiters+"=", before[len(before)-1]) >= 0
-			end := after == "" || strings.IndexByte(delimiters, after[0]) >= 0
-			if start && end {
-				return true
-			}
-			rest = after
-		}
-		return false
-	}
-	return contains(filename) || strings.Contains(value, `\`) &&
-		(contains(strings.ReplaceAll(filename, "/", `\`)) || contains(strings.ReplaceAll(filename, " ", `\ `)))
+	return "", nil
 }
 
 // Check the planned bytes even for read-only hosts and hosts without splices.
@@ -256,41 +315,39 @@ func (host finalizationConfig) checkRetainedHooks(content []byte, edits []migrat
 	if err != nil {
 		return err
 	}
-	roots := []string{filepath.ToSlash(projectDirectory)}
-	if host.antigravity {
-		roots = append(roots, "..")
-	}
-	if strings.HasPrefix(host.path, ".claude/") {
-		roots = append(roots, "${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR")
-	}
-	roots = append(roots, ".")
 	for _, event := range slices.Sorted(maps.Keys(events)) {
 		location := "hooks." + event
 		if host.antigravity {
 			location = event
 		}
 		var input string
-		var ambiguous bool
+		var ambiguous string
 		dispatcher := host.walkHookCommands(events[event], func(field, command string, hook map[string]any) bool {
 			if isDispatcher(command, hook["args"]) {
 				return true
 			}
-			values := []string{command}
-			if field == "powershell" || field == "command_windows" {
-				values = powerShellList(command)
-				if values == nil {
-					ambiguous = true
-					return true
+			powerShell := field == "powershell" || field == "command_windows"
+			values := hookInputs(command, hook["args"], powerShell)
+			if values == nil {
+				ambiguous = "shell"
+				if powerShell {
+					ambiguous = "PowerShell"
 				}
+				return true
 			}
-			if path := host.plannedHookInput(values, hook, edits, roots); path != "" && (input == "" || path < input) {
+			path, err := host.plannedHookInput(values, hook, edits, projectDirectory)
+			if err != nil {
+				ambiguous = "filesystem"
+				return true
+			}
+			if path != "" && (input == "" || path < input) {
 				input = path
 			}
 			return false
 		})
-		if ambiguous {
+		if ambiguous != "" {
 			return &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path,
-				Message: fmt.Sprintf("cannot verify PowerShell input at %s. Check quotes, comments and escapes before retrying", migrate.DiagnosticToken(location))}
+				Message: fmt.Sprintf("cannot verify %s input at %s. Check path access, quotes, comments and escapes before retrying", ambiguous, migrate.DiagnosticToken(location))}
 		}
 		if dispatcher {
 			return &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path,

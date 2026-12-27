@@ -274,7 +274,10 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 		{".grok/hooks/local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + command + `"}]}]}}`},
 		{".agent/hooks.json", `{"local":{"Stop":[{"type":"command","Command":"jq .name ../` + manifest + `"}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"jq","args":[".name","` + manifest + `"]}]}]}}`},
+		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"read-settings","args":["--input=.tessl/plugins\\example/orphan/.tessl-plugin/plugin.json"]}]}]}}`},
 		{".github/hooks/windows.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path .tessl\\plugins\\example\\orphan\\.tessl-plugin\\plugin.json,other.json"}]}}`},
+		{".github/hooks/mixed.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path '.tessl/plugins\\example/orphan\\.tessl-plugin/plugin.json'"}]}}`},
+		{".github/hooks/nested.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"bash -lc 'cat \".tessl/plugins\\example/orphan/.tessl-plugin/plugin.json\"'"}]}}`},
 		{".github/hooks/comments.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Write-Output '#keep' # don't stop\nGet-Content -Path <# it's a list #> other.json,` + manifest + `"}]}}`},
 		{".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command', command='echo keep', command_windows='Get-Content -Path other.json," + manifest + "'}]\n"},
 		{".github/hooks/escaped.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path \"a` + "`" + `\"b\",` + manifest + `"}]}}`},
@@ -299,6 +302,27 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFinalizeRespectsManifestCaseOnProjectFilesystem(t *testing.T) {
+	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
+	const config = ".claude/settings.local.json"
+	root := writeUnmappedConsumer(t)
+	coexist(t, root)
+	alias := strings.ToUpper(manifest)
+	same := sameObject(t, filepath.Join(root, alias), filepath.Join(root, manifest))
+	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"command":"cat `+alias+`"}]}}`)
+	report, err := finalize(t, root, false)
+	if same {
+		if err == nil || !strings.Contains(err.Error(), manifest) || report.Wrote {
+			t.Fatalf("expected a conflict for a case alias, wrote=%v err=%v", report.Wrote, err)
+		}
+		return
+	}
+	if err != nil || !report.Wrote {
+		t.Fatalf("distinct path blocked finalization: %v", err)
+	}
+	assertCleanFixtureAbsent(t, root, manifest)
 }
 
 func TestFinalizeKeepsPowerShellComments(t *testing.T) {
@@ -341,15 +365,16 @@ func TestFinalizeRefusesAmbiguousPowerShellList(t *testing.T) {
 func TestFinalizeKeepsCommaInPowerShellFilename(t *testing.T) {
 	const config = ".github/hooks/windows.json"
 	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
-	const sibling = manifest + ",other.json"
 	windows := strings.ReplaceAll(manifest, "/", `\`)
-	for name, operand := range map[string]string{
-		"double quoted": `"` + windows + `,other.json"`,
-		"single quoted": "'" + windows + ",other.json'",
-		"escaped comma": windows + "`,other.json",
+	for _, tc := range []struct{ name, operand, suffix string }{
+		{"double quoted", `"` + windows + `,other.json"`, ",other.json"},
+		{"single quoted", "'" + windows + ",other.json'", ",other.json"},
+		{"escaped comma", windows + "`,other.json", ",other.json"},
+		{"space and parentheses", `"` + windows + ` (copy),other.json"`, " (copy),other.json"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			command, err := json.Marshal("Get-Content -LiteralPath " + operand)
+		t.Run(tc.name, func(t *testing.T) {
+			sibling := manifest + tc.suffix
+			command, err := json.Marshal("Get-Content -LiteralPath " + tc.operand)
 			if err != nil {
 				t.Fatal(err)
 			}
