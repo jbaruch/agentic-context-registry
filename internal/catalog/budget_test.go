@@ -242,7 +242,7 @@ func TestBudgetPacing(t *testing.T) {
 		// apart, so the 11-minute deadline ends the batch after 65.
 		"tight quota paced to reset": {quota{Remaining: 450, Reset: reset.Unix()}, nil, 65, "deadline"},
 		// The same quota resetting in five minutes may go at the window pace.
-		"tight quota near reset": {quota{Remaining: 450, Reset: fixtureNow.Add(5 * time.Minute).Unix()}, nil, 350, "core call cap"},
+		"tight quota near reset": {quota{Remaining: 450, Reset: fixtureNow.Add(5 * time.Minute).Unix()}, nil, 350, "core quota headroom"},
 		"rerun after 1000 calls": {quota{Remaining: 4000, Used: 1000, Reset: fixtureNow.Add(50 * time.Minute).Unix()}, nil, 400, "core call cap"},
 		"slow responses":         {quota{Remaining: 1000, Reset: reset.Unix()}, func(clock *fakeClock, _ *budget, _ int) { clock.now = clock.now.Add(2 * time.Minute) }, 6, "deadline"},
 		// Others match each call. Remaining stays far above the reserve, but
@@ -395,8 +395,7 @@ func TestTransportErrorCountsOnlyTowardLocalCap(t *testing.T) {
 
 func TestBudgetQuotaSignal(t *testing.T) {
 	const advice = "; lower Limits.CoreCalls, and check that nothing else uses the crawler's token"
-	// Nothing is affordable, so the first call stops at the cap.
-	const capStop = "fetching stopped: core call cap; the next pass continues; raise Limits.CoreCalls only if core.utilization_percent leaves room"
+	const reserveStop = "fetching stopped: core quota headroom; wait for the core quota to reset before retrying"
 	runOut := func(after, reset time.Duration) string {
 		return "core quota projected to run out at " + formatUTC(fixtureNow.Add(after)) + ", before its reset at " + formatUTC(fixtureNow.Add(reset)) + advice
 	}
@@ -419,7 +418,7 @@ func TestBudgetQuotaSignal(t *testing.T) {
 		"idle low quota lasts": {
 			quota{Remaining: 50, Reset: fixtureNow.Add(time.Hour).Unix()}, 0, nil,
 			map[string]int{"core.used": 0, "core.utilization_percent": 0, "core.projected_at_reset": 50, "core.per_hour": 0},
-			"none", []string{capStop},
+			"none", []string{reserveStop},
 		},
 		// 13 calls in the first minute of the window project 780 an hour.
 		"this pass and earlier use counted": {

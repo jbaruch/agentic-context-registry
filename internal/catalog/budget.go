@@ -139,11 +139,11 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 			return 0, errors.New("crawl budget: rate_limit is read once per pass")
 		}
 	case "core":
-		if b.requests[class] >= b.allowed {
+		if b.requests[class] >= b.limits.CoreCalls {
 			defer b.mu.Unlock()
 			return 0, b.halt("core call cap")
 		}
-		if b.remaining-b.limits.CoreReserve-b.projectedOutside(now) < 1 {
+		if b.requests[class] >= b.allowed || b.remaining-b.limits.CoreReserve-b.projectedOutside(now) < 1 {
 			defer b.mu.Unlock()
 			return 0, b.halt("core quota headroom")
 		}
@@ -230,7 +230,7 @@ func (b *budget) read(count int) error {
 // haltAdvice tells the owner what to do after each stop reason.
 var haltAdvice = map[string]string{
 	"core call cap":         "the next pass continues; raise Limits.CoreCalls only if core.utilization_percent leaves room",
-	"core quota headroom":   "earlier use left too little quota; the next pass continues, and check that nothing else uses the crawler's token",
+	"core quota headroom":   "wait for the core quota to reset before retrying",
 	"deadline":              "GitHub was slow or the quota forced slow pacing; compare requests.core with core.affordable before changing Limits.Window",
 	"quota headers missing": "GitHub omitted rate-limit headers; check https://www.githubstatus.com and rerun after the reset",
 	"download byte cap":     "a response exceeded the byte budget; check bytes and raise Limits.Bytes only for a known large plugin",
