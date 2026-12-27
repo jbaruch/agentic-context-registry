@@ -409,8 +409,6 @@ func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
 				t.Fatalf("want one Cursor freshness binding with Grok guard %t, got %s", wantGuard, current)
 			}
 		}
-		writeFixture(t, filepath.Join(root, settings), []byte(`{"hooks":{}}`), 0o644)
-		checkCursor(false)
 		var reordered map[string]any
 		if err := json.Unmarshal(config, &reordered); err != nil {
 			t.Fatal(err)
@@ -427,6 +425,8 @@ func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
 		if status == cli.ExitSuccess || !strings.Contains(diagnostic, settings) || !reflect.DeepEqual(tree, hashProjectTree(t, root)) {
 			t.Fatalf("edited retained handler: exit %d, stderr %q", status, diagnostic)
 		}
+		writeFixture(t, filepath.Join(root, settings), []byte(`{"hooks":{}}`), 0o644)
+		checkCursor(false)
 		writeFixture(t, filepath.Join(root, settings), sorted, 0o644)
 		marshal := application.service.marshalState
 		application.service.marshalState = func(state dependency.State) ([]byte, []byte, error) {
