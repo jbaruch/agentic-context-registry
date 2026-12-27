@@ -36,7 +36,7 @@ func runClaude(ctx context.Context, executable string, in invocation) (invocatio
 	switch in.role {
 	case solve:
 		timeout, limit = 10*time.Minute, maxFileBytes
-		args = append(args, "--max-turns", "10", "--setting-sources", "project", "--tools", strings.Join(solveTools, ","), "--settings", `{"permissions":{"blockReadsOutsideWorkingDirectories":true,"blockWritesOutsideWorkingDirectories":true}}`, "--disallowedTools", "Bash", "PowerShell", "mcp__*")
+		args = append(args, "--max-turns", "10", "--permission-mode", "acceptEdits", "--setting-sources", "project", "--tools", strings.Join(solveTools, ","), "--settings", `{"permissions":{"blockReadsOutsideWorkingDirectories":true,"blockWritesOutsideWorkingDirectories":true}}`, "--disallowedTools", "Bash", "PowerShell", "mcp__*")
 		for _, path := range strings.Fields(".claude .codex .cursor .agents .agent _agent _agents .grok .github .copilot .gemini .git .mcp.json CLAUDE.md GEMINI.md AGENTS.md") {
 			args = append(args, "Edit(/"+path+")", "Edit(/"+path+"/**)")
 		}
@@ -199,6 +199,7 @@ func (s *skillEvidence) observe(e claudeEvent, in invocation) error {
 	if e.Message.Content.Kind() != '[' || json.Unmarshal(e.Message.Content, &blocks) != nil {
 		return errClaudeStream
 	}
+	var evidenceErr error
 	for _, b := range blocks {
 		switch {
 		case e.Type == "assistant" && b.Type == "tool_use":
@@ -209,14 +210,16 @@ func (s *skillEvidence) observe(e claudeEvent, in invocation) error {
 				continue
 			}
 			if b.ID == "" || b.Input.Skill == "" {
-				return errClaudeActivation
+				evidenceErr = errClaudeActivation
+				continue
 			}
 			id, owned := in.skills[b.Input.Skill]
 			if !owned {
 				continue
 			}
 			if _, dup := s.calls[b.ID]; dup {
-				return errClaudeActivation
+				evidenceErr = errClaudeActivation
+				continue
 			}
 			s.calls[b.ID] = id
 			s.order = append(s.order, b.ID)
@@ -225,10 +228,11 @@ func (s *skillEvidence) observe(e claudeEvent, in invocation) error {
 				continue
 			}
 			if _, duplicate := s.completed[b.ToolUseID]; duplicate {
-				return errClaudeActivation
+				evidenceErr = errClaudeActivation
+				continue
 			}
 			s.completed[b.ToolUseID] = !b.IsError
 		}
 	}
-	return nil
+	return evidenceErr
 }

@@ -3,6 +3,7 @@
 package eval
 
 import (
+	json "encoding/json/v2"
 	"errors"
 	"os"
 	"path/filepath"
@@ -22,6 +23,8 @@ func TestClaudeInvocation(t *testing.T) {
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","is_error":true}]}}
 {"type":"assistant","message":{"content":[{"type":"text","text":"more work"}]}}`
 	judgeInit := strings.Replace(init, `["Skill","Read"]`, `[]`, 1)
+	bounded := judgeInit + "\n" + strings.Repeat(" ", (2<<20)-len(judgeInit)-1-len(end)) + end
+	const forbiddenAfterSkill = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Skill","input":{}},{"type":"tool_use","name":"Bash"}]}}`
 	for _, tc := range []struct {
 		name   string
 		role   invocationRole
@@ -34,8 +37,11 @@ func TestClaudeInvocation(t *testing.T) {
 		{"judge tools", judge, init + "\n" + end, errClaudePolicy},
 		{"MCP", solve, strings.Replace(init, "[]", "[{}]", 1) + "\n" + end, errClaudePolicy},
 		{"undiscovered skill", solve, strings.Replace(init, "native-target", "unrelated", 1) + "\n" + end, errClaudePolicy},
-		{"malformed", solve, init + "\n{private", errClaudeStream},
-		{"oversized", solve, init + "\n" + strings.Repeat(" ", 2<<20) + "\n" + end, errClaudeStream},
+		{"forbidden after incomplete skill", solve, init + "\n" + forbiddenAfterSkill + "\n" + end, errClaudePolicy},
+		{"baseline", solve, `{"type":"system","subtype":"init","tools":["Read","Write","Edit"],"skills":[],"mcp_servers":[],"model":"fixture-model"}` + "\n" + end, nil},
+		{"at stream limit", judge, bounded, nil},
+		{"malformed", solve, init + "\n{private\n" + end, errClaudeStream},
+		{"oversized", judge, bounded + "\n", errClaudeStream},
 		{"incomplete", solve, init + "\n" + events, errClaudeStream},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -47,7 +53,11 @@ func TestClaudeInvocation(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "events"), []byte(tc.stream), 0600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := runClaude(t.Context(), exe, invocation{scenarioID: "skills/target/case", dir: dir, role: tc.role, prompt: []byte("literal task"), skills: map[string]string{"native-sibling": "sibling", "native-target": "target", "failed": "bad"}})
+			skills := map[string]string{"native-sibling": "sibling", "native-target": "target", "failed": "bad"}
+			if tc.name == "baseline" {
+				skills = nil
+			}
+			got, err := runClaude(t.Context(), exe, invocation{scenarioID: "skills/target/case", dir: dir, role: tc.role, prompt: []byte("literal task"), skills: skills})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
@@ -63,13 +73,28 @@ func TestClaudeInvocation(t *testing.T) {
 			}
 			want := []string{"--no-session-persistence", "--effort\nlow", "--strict-mcp-config\n--mcp-config\n{\"mcpServers\":{}}"}
 			if tc.role == solve {
-				want = append(want, "--max-turns\n10", "--setting-sources\nproject", "Edit(/.claude/**)", "Edit(/.git)")
+				want = append(want, "--permission-mode\nacceptEdits", "--max-turns\n10", "--setting-sources\nproject", "Edit(/.claude/**)", "Edit(/.git)")
+				argv := strings.Split(string(args), "\n")
+				i := slices.Index(argv, "--settings")
+				var settings struct {
+					Permissions map[string]bool `json:"permissions"`
+				}
+				if i < 0 || i+1 >= len(argv) || json.Unmarshal([]byte(argv[i+1]), &settings) != nil ||
+					!settings.Permissions["blockReadsOutsideWorkingDirectories"] || !settings.Permissions["blockWritesOutsideWorkingDirectories"] {
+					t.Fatalf("missing working-directory confinement in %q", argv)
+				}
 				if tc.name == "incomplete skill evidence" {
 					if !errors.Is(got.activationErr, errClaudeActivation) || got.activated != nil {
 						t.Fatalf("incomplete evidence = %#v", got)
 					}
-				} else if got.activationErr != nil || !slices.Equal(got.activated, []string{"sibling", "target"}) {
-					t.Fatalf("activations = %v", got.activated)
+				} else {
+					wantIDs := []string{"sibling", "target"}
+					if tc.name == "baseline" {
+						wantIDs = nil
+					}
+					if got.activationErr != nil || !slices.Equal(got.activated, wantIDs) {
+						t.Fatalf("activations = %v (%v)", got.activated, got.activationErr)
+					}
 				}
 			} else {
 				want = append(want, "--max-turns\n1", "--restricted", "--tools\n\n", "--setting-sources\n\n")
