@@ -56,8 +56,10 @@ type budget struct {
 	used         int
 	quotaCurrent bool
 	reset        time.Time
-	priorUsed    int // the token's calls in the quota window before this pass's own
-	windowStart  int // requests["core"] when the current window began
+	baselineUsed int    // usage already reflected in the opening quota
+	windowStart  int    // local core request count at that baseline
+	outsideUsed  int    // additional observed usage by concurrent callers
+	retryAfter   string // validated Retry-After advice for a throttled pass
 }
 
 func newBudget(clock Clock, limits Limits) *budget {
@@ -65,30 +67,27 @@ func newBudget(clock Clock, limits Limits) *budget {
 }
 
 // plan derives the affordable core budget from the rate_limit reading:
-// remaining quota minus the token's earlier use projected to reset and the
-// reserve. Calls are paced evenly across the time left until the reset, and
+// remaining quota above the reserve. Calls are paced evenly across the time left until the reset, and
 // never faster than the local cap spread across the window; the cap and the
 // pass deadline truncate the batch.
 func (b *budget) plan(core quota) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.clock.Now()
-	b.remaining, b.reset, b.priorUsed = core.Remaining, time.Unix(core.Reset, 0), core.Used
+	b.remaining, b.reset = core.Remaining, time.Unix(core.Reset, 0)
 	b.used, b.quotaCurrent = core.Used, true
-	b.windowStart = b.requests["core"]
-	affordable := max(core.Remaining-b.projectedPrior(now)-b.limits.CoreReserve, 0)
+	b.baselineUsed, b.windowStart = core.Used, b.requests["core"]
+	affordable := max(core.Remaining-b.limits.CoreReserve, 0)
 	b.allowed = min(affordable, b.limits.CoreCalls)
 	if b.allowed > 0 {
 		b.interval = max(b.limits.Window/time.Duration(b.allowed), max(b.reset.Sub(now), 0)/time.Duration(affordable))
 	}
 }
 
-// projectedPrior is the token's earlier use in the quota window, averaged
-// over its elapsed part and projected to the reset. The token is the
-// crawler's alone, so this is an earlier pass's or a rerun's use.
-func (b *budget) projectedPrior(now time.Time) int {
+// projectedOutside projects only concurrent usage observed since the opening reading.
+func (b *budget) projectedOutside(now time.Time) int {
 	elapsed := max(now.Sub(b.reset.Add(-time.Hour)), time.Minute)
-	return int(math.Ceil(float64(b.priorUsed) / elapsed.Seconds() * max(b.reset.Sub(now), 0).Seconds()))
+	return int(math.Ceil(float64(b.outsideUsed) / elapsed.Seconds() * max(b.reset.Sub(now), 0).Seconds()))
 }
 
 // halt records the first stop reason. The caller holds b.mu.
@@ -99,10 +98,16 @@ func (b *budget) halt(reason string) error {
 	return &budgetError{reason: b.halted}
 }
 
-func (b *budget) stop(reason string) {
+func (b *budget) throttle(header http.Header) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.halt(reason)
+	b.halt("throttled")
+	value := header.Get("Retry-After")
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+		b.retryAfter = fmt.Sprintf("retry after %d seconds", seconds)
+	} else if at, err := http.ParseTime(value); err == nil {
+		b.retryAfter = "retry after " + formatUTC(at)
+	}
 }
 
 // haltReason reports why fetching stopped, or "" while it may continue.
@@ -138,7 +143,7 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 			defer b.mu.Unlock()
 			return 0, b.halt("core call cap")
 		}
-		if b.remaining-b.limits.CoreReserve-b.projectedPrior(now) < 1 {
+		if b.remaining-b.limits.CoreReserve-b.projectedOutside(now) < 1 {
 			defer b.mu.Unlock()
 			return 0, b.halt("core quota headroom")
 		}
@@ -195,11 +200,10 @@ func (b *budget) observe(header http.Header) {
 		return
 	}
 	if resetAt := time.Unix(reset, 0); !resetAt.Equal(b.reset) {
-		// A new quota window: the crawler's calls so far count against the old one.
-		b.reset, b.windowStart = resetAt, b.requests["core"]
+		b.reset, b.baselineUsed, b.windowStart = resetAt, used, b.requests["core"]
 	}
+	b.outsideUsed = max(used-b.baselineUsed-(b.requests["core"]-b.windowStart), 0)
 	b.remaining, b.used, b.quotaCurrent = remaining, used, true
-	b.priorUsed = max(used-(b.requests["core"]-b.windowStart), 0)
 }
 
 // room returns how many body bytes the next read may take: what is left of
@@ -250,7 +254,11 @@ func (b *budget) report(counts map[string]int) (string, []string) {
 	counts["core.affordable"] = b.allowed
 	var alerts []string
 	if b.halted != "" {
-		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+haltAdvice[b.halted])
+		advice := haltAdvice[b.halted]
+		if b.halted == "throttled" && b.retryAfter != "" {
+			advice = b.retryAfter
+		}
+		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+advice)
 	}
 	if !b.quotaCurrent {
 		return "unavailable", alerts
@@ -317,11 +325,11 @@ func (t *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	response.Body = &meteredBody{ReadCloser: response.Body, budget: t.budget, cancel: cancel}
+	if throttled(response) {
+		t.budget.throttle(response.Header)
+	}
 	if class == "core" {
 		t.budget.observe(response.Header)
-	}
-	if throttled(response) {
-		t.budget.stop("throttled")
 	}
 	return response, nil
 }

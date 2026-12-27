@@ -161,7 +161,7 @@ func TestTransportHaltsOnThrottling(t *testing.T) {
 	}{
 		"429":                       {http.StatusTooManyRequests, headers(), "", true},
 		"403 with no remaining":     {http.StatusForbidden, headers("X-RateLimit-Remaining", "0"), "", true},
-		"403 with Retry-After":      {http.StatusForbidden, headers("Retry-After", "60"), "", true},
+		"403 with Retry-After":      {http.StatusForbidden, headers("Retry-After", "120"), "", true},
 		"403 secondary rate limit":  {http.StatusForbidden, headers("X-RateLimit-Remaining", "900"), `{"message":"You have exceeded a secondary rate limit."}`, true},
 		"plain 403":                 {http.StatusForbidden, headers("X-RateLimit-Remaining", "900"), `{"message":"Resource not accessible"}`, false},
 		"404 naming the rate limit": {http.StatusNotFound, headers(), `{"message":"secondary rate limit"}`, false},
@@ -174,6 +174,12 @@ func TestTransportHaltsOnThrottling(t *testing.T) {
 
 			if err != nil || body != test.body {
 				t.Fatalf("body = %q, error = %v; the message must stay readable", body, err)
+			}
+			if test.header.Get("Retry-After") == "120" {
+				_, alerts := b.report(map[string]int{})
+				if !strings.Contains(strings.Join(alerts, " "), "120 seconds") {
+					t.Errorf("retry delay missing from alerts: %v", alerts)
+				}
 			}
 			if halted := b.haltReason() == "throttled"; halted != test.halts {
 				t.Fatalf("halted = %q, want halt %t", b.haltReason(), test.halts)
@@ -237,7 +243,7 @@ func TestBudgetPacing(t *testing.T) {
 		"tight quota paced to reset": {quota{Remaining: 450, Reset: reset.Unix()}, nil, 65, "deadline"},
 		// The same quota resetting in five minutes may go at the window pace.
 		"tight quota near reset": {quota{Remaining: 450, Reset: fixtureNow.Add(5 * time.Minute).Unix()}, nil, 350, "core call cap"},
-		"distant reset":          {quota{Remaining: 700, Used: 300, Reset: fixtureNow.Add(50 * time.Minute).Unix()}, nil, 0, "core call cap"},
+		"rerun after 1000 calls": {quota{Remaining: 4000, Used: 1000, Reset: fixtureNow.Add(50 * time.Minute).Unix()}, nil, 400, "core call cap"},
 		"slow responses":         {quota{Remaining: 1000, Reset: reset.Unix()}, func(clock *fakeClock, _ *budget, _ int) { clock.now = clock.now.Add(2 * time.Minute) }, 6, "deadline"},
 		// Others match each call. Remaining stays far above the reserve, but
 		// their pace projects past it.
@@ -331,7 +337,7 @@ func TestBudgetObservesCoreHeaders(t *testing.T) {
 			t.Fatalf("calls = %d, want the full batch", calls)
 		}
 	})
-	t.Run("a new window keeps this pass's calls out of prior use", func(t *testing.T) {
+	t.Run("a new window reports its own usage", func(t *testing.T) {
 		clock := &fakeClock{now: fixtureNow}
 		b := plannedBudget(clock, DefaultLimits())
 		admitCore(t, b, func(calls int) {
@@ -342,8 +348,10 @@ func TestBudgetObservesCoreHeaders(t *testing.T) {
 			}
 			if calls == 20 {
 				b.observe(coreHeader(990, 10, "X-RateLimit-Reset", strconv.FormatInt(fixtureNow.Add(2*time.Hour).Unix(), 10)))
-				if b.priorUsed != 0 || b.remaining != 990 {
-					t.Fatalf("prior=%d remaining=%d after ten own calls in the new window", b.priorUsed, b.remaining)
+				counts := map[string]int{}
+				b.report(counts)
+				if counts["core.used"] != 10 || counts["core.remaining"] != 990 {
+					t.Fatalf("quota after ten calls in the new window: %v", counts)
 				}
 			}
 		})
@@ -405,7 +413,7 @@ func TestBudgetQuotaSignal(t *testing.T) {
 			quota{Remaining: 1000, Used: 600, Reset: fixtureNow.Add(40 * time.Minute).Unix()}, 0, nil,
 			map[string]int{"core.used": 600, "core.utilization_percent": 37, "core.projected_at_reset": -200, "core.per_hour": 1800},
 			formatUTC(fixtureNow.Add(33*time.Minute + 20*time.Second)),
-			[]string{capStop, runOut(33*time.Minute+20*time.Second, 40*time.Minute)},
+			[]string{runOut(33*time.Minute+20*time.Second, 40*time.Minute)},
 		},
 		// Nobody is calling, so the low quota lasts until its reset.
 		"idle low quota lasts": {
@@ -431,7 +439,7 @@ func TestBudgetQuotaSignal(t *testing.T) {
 			clock := &fakeClock{now: fixtureNow}
 			b := newBudget(clock, DefaultLimits())
 			b.plan(test.core)
-			if test.calls == 0 {
+			if test.core.Remaining <= b.limits.CoreReserve {
 				b.admit(context.Background(), "core")
 			}
 			for range test.calls {
