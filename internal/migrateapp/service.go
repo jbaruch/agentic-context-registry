@@ -446,7 +446,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		// their gates only exist once the plan has been built against the
 		// ledger. Planning is read-only and runs before the readiness
 		// decision for exactly that reason.
-		plan, planBlockers, err := planFinalization(projectDirectory, inventory, ledger, accepted)
+		plan, planBlockers, err := planFinalization(root.Name(), inventory, ledger, accepted)
 		if err != nil {
 			var conflict *preserve.ConflictError
 			if errors.As(err, &conflict) && conflict.Code == preserve.CodeConfigConflict {

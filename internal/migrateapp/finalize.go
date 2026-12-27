@@ -155,7 +155,7 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 			}
 		}
 		if host.agent != "" || host.readOnlyHooks {
-			if err := host.checkRetainedHooks(after, plan.Edits); err != nil {
+			if err := host.checkRetainedHooks(after, plan.Edits, projectDirectory); err != nil {
 				return migrate.FinalizePlan{}, nil, err
 			}
 		}

@@ -307,16 +307,22 @@ func TestFinalizeLocalHookPathSpellings(t *testing.T) {
 	}{
 		{"escaped space", `cat ` + plugin + `my\ rules/extra.md`, true},
 		{"Windows path", `type ".tessl\plugins\example\orphan\my rules\extra.md"`, true},
+		{"explicit project", `cat "./` + rule + `"`, true},
+		{"Claude directory", `cat "${CLAUDE_PROJECT_DIR}/` + rule + `"`, true},
+		{"absolute path", `cat "PROJECT_ROOT/` + rule + `"`, true},
 		{"unrelated name", `cat ~/other-tessl.json`, false},
+		{"unrelated prefix", `cat other/` + plugin + `my\ rules/extra.md`, false},
+		{"Windows prefix", `type "other\.tessl\plugins\example\orphan\my rules\extra.md"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			writeProjectFile(t, root, plugin+".tessl-plugin/plugin.json",
 				`{"name":"example/orphan","version":"legacy","rules":["rules","my rules/extra.md"],"skills":["skills"]}`)
 			writeProjectFile(t, root, rule, "# My rule\n")
+			writeProjectFile(t, root, "other/"+rule, "# Other project\n")
 			coexist(t, root)
 			gitCommitFixture(t, root)
-			command, err := json.Marshal(tc.command)
+			command, err := json.Marshal(strings.ReplaceAll(tc.command, "PROJECT_ROOT", filepath.ToSlash(root)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -335,6 +341,9 @@ func TestFinalizeLocalHookPathSpellings(t *testing.T) {
 				t.Fatalf("unrelated hook prevented finalization or changed: wrote=%v err=%v", report.Wrote, err)
 			}
 			assertCleanFixtureAbsent(t, root, rule)
+			if got := readProjectFile(t, root, "other/"+rule); got != "# Other project\n" {
+				t.Fatalf("changed other project's input: %q", got)
+			}
 		})
 	}
 }
