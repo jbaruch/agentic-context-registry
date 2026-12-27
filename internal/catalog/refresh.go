@@ -87,7 +87,6 @@ type crawler struct {
 	warnings *countingWriter
 	prior    map[string]Plugin
 	rows     map[string]Plugin // published candidates by source
-	added    map[string]bool   // rows admitted or replaced from scratch
 	partial  bool
 	fatal    error
 	counts   map[string]int
@@ -125,7 +124,7 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 		github: dependency.NewGitHubClient(dependency.WithHTTPClient(httpClient),
 			dependency.WithTokenProvider(func(context.Context) string { return token })),
 		warnings: &countingWriter{}, prior: map[string]Plugin{}, rows: map[string]Plugin{},
-		added: map[string]bool{}, counts: map[string]int{},
+		counts: map[string]int{},
 	}
 	for _, plugin := range prior.Plugins {
 		c.prior[plugin.Source] = plugin
@@ -156,12 +155,8 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 func (c *crawler) count(key string) { c.counts[key]++ }
 
 func (c *crawler) remove(source, reason string) {
-	if _, listed := c.rows[source]; listed {
-		delete(c.rows, source)
-		c.count("removed." + reason)
-	} else {
-		c.count("rejected." + reason)
-	}
+	delete(c.rows, source)
+	c.count("removed." + reason)
 }
 
 // rejected records a credential rejection as fatal and reports it.
@@ -261,7 +256,7 @@ func manifestPath(source string) string {
 
 // checkRepository light-checks the given listed sources of one repository:
 // public identity, the same repository ID and the default-branch manifest.
-// A light check never advances checked_at.
+// A changed or due release also undergoes full verification.
 func (c *crawler) checkRepository(ctx context.Context, repository dependency.Repository, sources []string, slots int) {
 	verdict, id := c.identity(ctx, repository)
 	switch verdict {
@@ -281,7 +276,7 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 	var eligible []string
 	recursive := false
 	for i, source := range sources {
-		if prior, known := c.prior[source]; known && prior.RepositoryID != repositoryID(id) {
+		if c.prior[source].RepositoryID != repositoryID(id) {
 			c.remove(source, "reused")
 			continue
 		}
@@ -333,8 +328,8 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 	cache := &repositoryCache{GitHub: c.github, archives: map[string][]byte{}, assets: map[int64][]byte{}}
 	resolver := dependency.NewResolverWithWarnings(cache, c.warnings)
 	for _, source := range present {
-		previous, known := c.prior[source]
-		if known && previous.Tag == release.Tag && previous.Commit == commit && c.now.Sub(c.checkedAt(previous)) < fullCheckEvery {
+		previous := c.prior[source]
+		if previous.Tag == release.Tag && previous.Commit == commit && c.now.Sub(c.checkedAt(previous)) < fullCheckEvery {
 			c.count("unchanged")
 			continue
 		}
@@ -361,12 +356,7 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 			continue
 		}
 		c.rows[source] = row
-		if known {
-			c.count("verified")
-		} else {
-			c.added[source] = true
-			c.count("admitted")
-		}
+		c.count("verified")
 		c.full++
 	}
 }
@@ -423,12 +413,12 @@ func (c *crawler) row(source string, id int64, verified dependency.VerifiedRelea
 }
 
 // publish drops rows seven days past their full verification, packs the
-// survivors before new rows, and reports backlog, budget and quota alerts.
+// survivors in source order, and reports backlog, budget and quota alerts.
 func (c *crawler) publish() (Catalog, Report, error) {
-	var carried, added []Plugin
+	var rows []Plugin
 	var oldestDue time.Time
 	due := 0
-	for source, plugin := range c.rows {
+	for _, plugin := range c.rows {
 		age := c.now.Sub(c.checkedAt(plugin))
 		if age >= expireAfter {
 			c.count("expired")
@@ -440,14 +430,10 @@ func (c *crawler) publish() (Catalog, Report, error) {
 				oldestDue = c.checkedAt(plugin)
 			}
 		}
-		if c.added[source] {
-			added = append(added, plugin)
-		} else {
-			carried = append(carried, plugin)
-		}
+		rows = append(rows, plugin)
 	}
 	generated := formatUTC(c.now)
-	plugins, omitted, err := pack(generated, c.partial, carried, added)
+	plugins, omitted, err := pack(generated, c.partial, rows)
 	if err != nil {
 		return Catalog{}, Report{}, err
 	}
@@ -457,8 +443,8 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	}
 	if omitted {
 		c.partial = true
-		c.counts["overflow"] = len(carried) + len(added) - len(plugins)
-		alerts = append(alerts, "snapshot size limit omitted rows; they stay unlisted until found again: if overflow recurs, raise maxBytes in internal/catalog and catalog-json.md")
+		c.counts["overflow"] = len(rows) - len(plugins)
+		alerts = append(alerts, "snapshot size limit omitted rows: if overflow recurs, raise maxBytes in internal/catalog and catalog-json.md")
 	}
 	c.counts["published"] = len(plugins)
 	c.counts["warnings"] = c.warnings.count()

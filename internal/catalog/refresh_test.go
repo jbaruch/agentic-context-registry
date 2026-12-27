@@ -243,7 +243,7 @@ func TestRefreshStopsWhenTheTokenIsSpentElsewhere(t *testing.T) {
 	}
 }
 
-const overflowAlert = "snapshot size limit omitted rows; they stay unlisted until found again: if overflow recurs, raise maxBytes in internal/catalog and catalog-json.md"
+const overflowAlert = "snapshot size limit omitted rows: if overflow recurs, raise maxBytes in internal/catalog and catalog-json.md"
 
 func TestRefreshAlertsWhenRowsOverflow(t *testing.T) {
 	github := newFakeGitHub(t)

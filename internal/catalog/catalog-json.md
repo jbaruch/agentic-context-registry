@@ -80,11 +80,10 @@ Lifecycle per pass:
 - Confirmed nonpublic, missing (two 404s), moved or reused repositories,
   withdrawn manifest paths, absent releases or tags and definitive
   validation failures remove the row. A changed repository ID ends the check for that
-  source. Its replacement can enter only through later discovery and full
-  verification as a new source. Inconclusive reads of the listed repository
+  source. Inconclusive reads of the listed repository
   keep its row unchanged.
 - Rows reach expiry seven days after `checked_at` and are not published.
-- Packing keeps surviving rows first, then new rows, each in source order,
+- Packing keeps surviving rows in source order,
   and skips whole rows that do not fit.
 - A pass that leaves a listed row unchecked, defers an inconclusive read or
   omits rows is partial.
