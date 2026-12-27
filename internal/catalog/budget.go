@@ -423,7 +423,13 @@ func quotaSignal(counts map[string]int, resource string, remaining, used int, re
 	if limit := remaining + used; limit > 0 {
 		counts[resource+".utilization_percent"] = used * 100 / limit
 	}
-	rate := float64(used) / max(now.Sub(reset.Add(-period)), minimumSample).Seconds()
+	rateCount := used
+	if resource == "code_search" {
+		// The first page supplies a starting observation. Two pages seven
+		// seconds apart establish one interval, not two requests per interval.
+		rateCount = max(used-1, 0)
+	}
+	rate := float64(rateCount) / max(now.Sub(reset.Add(-period)), minimumSample).Seconds()
 	if period == time.Hour {
 		counts[resource+".per_hour"] = int(math.Round(rate * 3600))
 	} else {

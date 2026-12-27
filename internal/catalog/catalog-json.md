@@ -70,6 +70,8 @@ projection counts and prints `core.run_out=unavailable` until GitHub confirms
 usage again. The same report includes the independent minute-long code-search
 window under `code_search.*`. Its projection uses the last confirmed search
 reading and attributes the window’s use to the dedicated crawler principal.
+The first page establishes a baseline. Subsequent requests determine the
+search rate used to project remaining quota at reset.
 
 Lifecycle per pass:
 

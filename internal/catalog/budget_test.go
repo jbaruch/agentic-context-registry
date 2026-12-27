@@ -563,7 +563,7 @@ func TestBudgetReportsCodeSearchWindow(t *testing.T) {
 	b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, quota{Remaining: 9, Used: 1, Reset: fixtureNow.Add(30 * time.Second).Unix()})
 	initial := map[string]int{}
 	_, runOut, _ := b.report(initial)
-	if initial["code_search.projected_at_reset"] != 8 || initial["code_search.utilization_percent"] != 10 || runOut != "none" {
+	if initial["code_search.projected_at_reset"] != 9 || initial["code_search.utilization_percent"] != 10 || runOut != "none" {
 		t.Fatalf("initial search window: counts=%v runOut=%s", initial, runOut)
 	}
 	header := http.Header{}
@@ -574,7 +574,31 @@ func TestBudgetReportsCodeSearchWindow(t *testing.T) {
 	b.observeSearch(header)
 	counts := map[string]int{}
 	_, _, alerts := b.report(counts)
-	if counts["code_search.used"] != 8 || counts["code_search.utilization_percent"] != 80 || counts["code_search.projected_at_reset"] != -14 || !strings.Contains(strings.Join(alerts, " "), "code_search quota projected to run out at "+formatUTC(fixtureNow.Add(5*time.Second))) {
+	if counts["code_search.used"] != 8 || counts["code_search.utilization_percent"] != 80 || counts["code_search.projected_at_reset"] != -12 || !strings.Contains(strings.Join(alerts, " "), "code_search quota projected to run out at "+formatUTC(fixtureNow.Add(5*time.Second))) {
 		t.Fatalf("counts=%v alerts=%v", counts, alerts)
+	}
+}
+
+func TestCodeSearchProjectionUsesIntervalsBetweenRequests(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		used    int
+		elapsed time.Duration
+		want    string
+	}{
+		{"first page", 1, 0, "none"},
+		{"two paced pages", 2, 7 * time.Second, "none"},
+		{"four paced pages", 4, 21 * time.Second, "none"},
+		{"unpaced burst", 2, time.Second, formatUTC(fixtureNow.Add(9 * time.Second))},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow.Add(test.elapsed)}
+			b := newBudget(clock, DefaultLimits())
+			b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, quota{Used: test.used, Remaining: 10 - test.used, Reset: fixtureNow.Add(time.Minute).Unix()})
+			_, runOut, alerts := b.report(map[string]int{})
+			if runOut != test.want || (len(alerts) > 0) != (test.want != "none") {
+				t.Fatalf("runOut=%s alerts=%v", runOut, alerts)
+			}
+		})
 	}
 }
