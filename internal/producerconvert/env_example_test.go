@@ -35,10 +35,10 @@ permissions:
   id-token: write
 jobs:
   release:
-    uses: jbaruch/agentic-context-registry/.github/workflows/publish-from-branch.yml@a20ca68f30357d98a532024306889df8830ff8cf
+    uses: jbaruch/agentic-context-registry/.github/workflows/publish-from-branch.yml@1a80595d89fba49b5bae626f8b537633216d816d
     with:
       stamp-changelog: true
-      acr-version: 'a20ca68f30357d98a532024306889df8830ff8cf'
+      acr-version: '1a80595d89fba49b5bae626f8b537633216d816d'
 `
 
 const examplePatch = `name: Publish synthetic patch

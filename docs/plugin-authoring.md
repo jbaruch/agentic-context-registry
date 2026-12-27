@@ -166,11 +166,12 @@ itself has the intended `SKILL.md`.
   omit it in a new plugin. If migration supplied it, preserve the valid original
   identity. Do not add unsupported fields such as `license`, `dependencies`, or
   agent-native configuration to the manifest. Document those needs in content.
-- Use v1 for packages that do not need an OS allowlist. Use v2 to declare
-  `os` as shown in the complete example. Use v3 to restrict a `pre-tool-use`
+- Use v1 for packages that need only the original fields. V2 adds the
+  `os` allowlist. Use v3 to restrict a `pre-tool-use`
   hook to shell calls with `tool: shell`. Use v4 to keep tests or caches
   inside a skill out of the package with top-level `exclude`; see
-  [Excluded files](package-manifest.md#excluded-files). Hooks execute directly in every
+  [Excluded files](package-manifest.md#excluded-files). The [complete example](../examples/complete/agent-plugin.yaml)
+  uses v5 to set `evals: checks/scenarios` alongside `os`. Hooks execute directly in every
   version and do not accept a `runtime` field. See
   [OS compatibility](package-manifest.md#os-compatibility) for accepted values
   and publication requirements.
