@@ -29,6 +29,9 @@ const (
 	maxArchiveEntries = 10000
 )
 
+// ErrPackageStorage identifies failures to create or clean up local staging.
+var ErrPackageStorage = errors.New("package staging unavailable")
+
 type verifiedPackage struct {
 	Version          string
 	ContentHash      string
@@ -55,9 +58,14 @@ func verifyPackageArchive(ctx context.Context, contents []byte, repository Repos
 func materializePackageArchive(ctx context.Context, contents []byte, repository Repository, plugin, diagnosticSource, purpose string, locked LockedDependency, warnings io.Writer) (_ MaterializedPackage, _ string, _ func() error, err error) {
 	root, err := os.MkdirTemp("", "acr-package-*")
 	if err != nil {
-		return MaterializedPackage{}, "", nil, diagnostic.WithAdvice(fmt.Errorf("create package %s directory: %w", purpose, diagnostic.OpaqueError(err)), "verify temporary storage is writable and retry")
+		return MaterializedPackage{}, "", nil, diagnostic.WithAdvice(fmt.Errorf("%w: create package %s directory: %w", ErrPackageStorage, purpose, diagnostic.OpaqueError(err)), "verify temporary storage is writable and retry")
 	}
-	remove := func() error { return diagnostic.OpaqueError(os.RemoveAll(root)) }
+	remove := func() error {
+		if err := os.RemoveAll(root); err != nil {
+			return fmt.Errorf("%w: %w", ErrPackageStorage, diagnostic.OpaqueError(err))
+		}
+		return nil
+	}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, remove())

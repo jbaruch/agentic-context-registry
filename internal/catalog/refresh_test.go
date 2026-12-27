@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,6 +35,32 @@ func (clock *fakeClock) Sleep(_ context.Context, duration time.Duration) error {
 	}
 	clock.now = clock.now.Add(duration)
 	return nil
+}
+
+func TestOpeningProbeUsesCoreHeaders(t *testing.T) {
+	g := newFakeGitHub(t)
+	o := testOptions(g, &fakeClock{now: fixtureNow})
+	o.Limits.CoreCalls = 0
+	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := g.RoundTrip(req)
+		if err == nil && req.URL.Path == "/rate_limit" {
+			resp.Header = coreHeader(997, 3)
+		}
+		return resp, err
+	})
+	_, report := refresh(t, listedCatalog(10), o)
+	if report.Counts["core.used"] != 3 || report.Counts["core.remaining"] != 997 {
+		t.Fatalf("probe counts = %v", report.Counts)
+	}
+}
+
+func TestOpeningThrottleReportsRetryAfter(t *testing.T) {
+	o := testOptions(newFakeGitHub(t), &fakeClock{now: fixtureNow})
+	o.Transport = respondWith(http.StatusTooManyRequests, http.Header{"Retry-After": {"120"}}, "")
+	_, _, err := Refresh(context.Background(), listedCatalog(10), o)
+	if err == nil || !strings.Contains(diagnostic.AdviceText(err), "retry after 120 seconds") {
+		t.Fatalf("opening throttle = %v", err)
+	}
 }
 
 func TestRefreshLightChecks(t *testing.T) {
@@ -600,28 +627,39 @@ func TestRefreshWithdrawsSelectorBehindGitlink(t *testing.T) {
 	}
 }
 
-func TestOpeningProbeUsesCoreHeaders(t *testing.T) {
+func TestRefreshRejectsUnauthorizedReleaseMetadata(t *testing.T) {
 	g := newFakeGitHub(t)
-	o := testOptions(g, &fakeClock{now: fixtureNow})
-	o.Limits.CoreCalls = 0
-	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		resp, err := g.RoundTrip(req)
-		if err == nil && req.URL.Path == "/rate_limit" {
-			resp.Header = coreHeader(997, 3)
-		}
-		return resp, err
-	})
-	_, report := refresh(t, listedCatalog(10), o)
-	if report.Counts["core.used"] != 3 || report.Counts["core.remaining"] != 997 {
-		t.Fatalf("probe counts = %v", report.Counts)
+	r := g.repository("owner/plugin", 10)
+	g.publish(r, "1.0.0", []string{""})
+	r.release.Assets = []map[string]any{{"id": 7, "name": "acr-package.json", "url": "https://api.github.com/repos/owner/plugin/releases/assets/7"}}
+	r.status["releases/assets/7"] = http.StatusUnauthorized
+	next, _, err := Refresh(context.Background(), listedCatalog(10, "github:owner/plugin"), testOptions(g, &fakeClock{now: fixtureNow}))
+	if !errors.Is(err, ErrCredentials) || next.GeneratedAt != "" {
+		t.Fatalf("catalog=%v err=%v", next, err)
 	}
 }
 
-func TestOpeningThrottleReportsRetryAfter(t *testing.T) {
-	o := testOptions(newFakeGitHub(t), &fakeClock{now: fixtureNow})
-	o.Transport = respondWith(http.StatusTooManyRequests, http.Header{"Retry-After": {"120"}}, "")
-	_, _, err := Refresh(context.Background(), listedCatalog(10), o)
-	if err == nil || !strings.Contains(diagnostic.AdviceText(err), "retry after 120 seconds") {
-		t.Fatalf("opening throttle = %v", err)
+func TestRefreshDefersUnavailableStaging(t *testing.T) {
+	g := newFakeGitHub(t)
+	r := g.repository("owner/plugin", 10)
+	g.publish(r, "1.0.0", []string{""})
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, missing)
+	}
+	prior := listedCatalog(10, "github:owner/plugin")
+	next, report := refresh(t, prior, testOptions(g, &fakeClock{now: fixtureNow}))
+	if !next.Partial || !reflect.DeepEqual(next.Plugins, prior.Plugins) || !strings.Contains(strings.Join(report.Alerts, " "), "temporary storage") {
+		t.Fatalf("rows=%v report=%v", sources(next), report)
+	}
+}
+
+func TestVerificationDefersStorageErrors(t *testing.T) {
+	for _, cause := range []error{syscall.ENOSPC, syscall.EACCES} {
+		c := crawler{rows: map[string]Plugin{"github:owner/plugin": {}}, counts: map[string]int{}, budget: newBudget(&fakeClock{now: fixtureNow}, DefaultLimits())}
+		c.failed("github:owner/plugin", diagnostic.OpaqueError(&os.PathError{Op: "write", Path: "package", Err: cause}), "invalid")
+		if !c.partial || len(c.rows) != 1 || c.counts["deferred"] != 1 {
+			t.Errorf("%v: rows=%v counts=%v", cause, c.rows, c.counts)
+		}
 	}
 }

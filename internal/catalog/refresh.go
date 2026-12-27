@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -142,6 +144,9 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 	}
 	b.plan(core)
 	c.checkKnown(ctx)
+	if b.haltReason() == "credentials rejected" {
+		return Catalog{}, Report{}, credentialError()
+	}
 	if c.fatal != nil {
 		return Catalog{}, Report{}, c.fatal
 	}
@@ -376,6 +381,9 @@ func (c *crawler) failed(source string, err error, reason string) {
 		c.remove(source, reason)
 	case c.budget.haltReason() != "", errors.As(err, &remote), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		c.deferOne()
+	case errors.Is(err, dependency.ErrPackageStorage), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EROFS), errors.Is(err, syscall.EIO), errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE):
+		c.count("deferred.storage")
+		c.deferOne()
 	case reason == "no_release":
 		// A malformed release answer is inconclusive.
 		c.deferOne()
@@ -444,6 +452,9 @@ func (c *crawler) publish() (Catalog, Report, error) {
 		return Catalog{}, Report{}, err
 	}
 	runOut, alerts := c.budget.report(c.counts)
+	if c.counts["deferred.storage"] > 0 {
+		alerts = append(alerts, "verification deferred: check temporary storage space and permissions, then retry")
+	}
 	if omitted {
 		c.partial = true
 		c.counts["overflow"] = len(carried) + len(added) - len(plugins)

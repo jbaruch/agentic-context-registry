@@ -372,6 +372,9 @@ func (t *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 		cancel()
 		return nil, err
 	}
+	if origin == apiOrigin && response.StatusCode == http.StatusUnauthorized {
+		t.budget.stop("credentials rejected")
+	}
 	response.Body = &meteredBody{ReadCloser: response.Body, budget: t.budget, cancel: cancel}
 	if origin == apiOrigin && throttled(response) {
 		t.budget.throttle(response.Header)
