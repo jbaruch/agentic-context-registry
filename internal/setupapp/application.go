@@ -31,8 +31,8 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, r
 	app := &Application{inner: inner, prompter: prompter, detect: detectProject, host: host}
 	if len(remotes) > 0 {
 		resolver := dependency.NewResolver(remotes[0])
-		app.check = func(ctx context.Context, root *os.Root, state *dependency.State) error {
-			return realizeapp.CheckInitCapabilities(ctx, root, state, resolver)
+		app.check = func(ctx context.Context, root *os.Root, state *dependency.State, prose []byte, hosts []string) error {
+			return realizeapp.CheckInitCapabilities(ctx, root, state, resolver, prose, hosts)
 		}
 	}
 	return app

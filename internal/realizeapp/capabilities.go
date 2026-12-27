@@ -18,6 +18,13 @@ import (
 
 type hostChoiceKey struct{}
 
+type initMigrationKey struct{}
+
+type initMigration struct {
+	source []byte
+	hosts  []string
+}
+
 type Choice string
 
 const (
@@ -262,13 +269,17 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 	}
 	var err error
 	var source []byte
-	if !project.TrackRealized {
+	snapshot := adapter.SnapshotFromRoot(root)
+	if migration, ok := ctx.Value(initMigrationKey{}).(initMigration); ok {
+		source = migration.source
+		snapshot = adapter.SnapshotAfterMigration(root, migration.hosts)
+	} else if !project.TrackRealized {
 		source, err = loadProjectInstructions(ctx, root, ids)
 		if err != nil {
 			return err
 		}
 	}
-	snapshot, compiler := adapter.SnapshotFromRoot(root), preserve.NewCompiler()
+	compiler := preserve.NewCompiler()
 	var conflicts []adapter.SelectionConflict
 	if checkHosts {
 		conflicts, err = adapter.RuleHostConflicts(snapshot, ids, compiler, source)
@@ -343,13 +354,16 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 }
 
 // CheckInitCapabilities checks the locked manifests against the proposed setup selection.
-func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency.State, resolver *dependency.Resolver) error {
+func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency.State, resolver *dependency.Resolver, prose []byte, hosts []string) error {
 	// These adapters accept every artifact and hook event and impose no
 	// cross-agent discovery limits of their own. Setup can stay offline.
 	if !slices.ContainsFunc(state.Project.Agents, func(id string) bool {
 		return id != "codex" && id != "claude-code" && id != "cursor"
 	}) {
 		return nil
+	}
+	if len(hosts) > 0 {
+		ctx = context.WithValue(ctx, initMigrationKey{}, initMigration{source: prose, hosts: hosts})
 	}
 	return resolver.CheckCapabilityPackages(ctx, root, state, cli.CommandInit, checkProjectCapabilities)
 }

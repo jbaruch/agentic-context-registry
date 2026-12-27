@@ -79,7 +79,7 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 	return apply(ctx, root, selection, dryRun, true, check)
 }
 
-type CapabilityCheck func(context.Context, *os.Root, *dependency.State) error
+type CapabilityCheck func(context.Context, *os.Root, *dependency.State, []byte, []string) error
 
 func apply(ctx context.Context, root string, selection Selection, dryRun, migrateInstructions bool, check CapabilityCheck) (result Result, err error) {
 	readRoot, err := realize.OpenProjectRoot(root)
@@ -91,6 +91,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	sort.Strings(agents)
 	var sharingNotice cli.Notice
 	var checked []realize.StateFile
+	var checkedMigration instructionMigration
 	var before []realize.StateFile
 	plan := func(root *os.Root) (dependency.State, Result, instructionMigration, error) {
 		state, files, err := dependency.LoadRootStateFiles(root)
@@ -99,13 +100,20 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 		}
 		before = files
 		project := state.Project
+		var migration instructionMigration
+		if migrateInstructions && !(selection.Track || project.TrackRealized) {
+			migration, err = planInstructionMigration(ctx, root, state)
+			if err != nil {
+				return dependency.State{}, Result{}, instructionMigration{}, err
+			}
+		}
 		if check != nil {
 			if checked == nil {
-				checked = files
+				checked, checkedMigration = files, migration
 				state.Project.Agents = agents
 				state.Project.Freshness = selection.Freshness
 				state.Project.TrackRealized = project.TrackRealized || selection.Track
-				if err := check(ctx, root, &state); err != nil {
+				if err := check(ctx, root, &state, migration.prose, migration.hosts); err != nil {
 					return dependency.State{}, Result{}, instructionMigration{}, err
 				}
 				if state.Project.SharedSkills && !project.SharedSkills {
@@ -115,23 +123,19 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 					}
 				}
 				agents = state.Project.Agents
-			} else if !reflect.DeepEqual(checked, files) {
-				return dependency.State{}, Result{}, instructionMigration{}, errors.New("dependency state changed during setup preflight. Retry acr init")
+			} else if !reflect.DeepEqual(checked, files) || !reflect.DeepEqual(checkedMigration, migration) {
+				return dependency.State{}, Result{}, instructionMigration{}, errors.New("project state changed during setup preflight. Retry acr init")
 			}
 		}
 		result := Result{
+			InstructionHosts:  migration.hosts,
+			InstructionNotice: migration.notice,
 			SharingNotice:     sharingNotice,
 			HasLockedPackages: len(state.Lock.Dependencies) > 0,
 			Changed:           sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
 			Agents:            agents,
 			Freshness:         selection.Freshness,
 			TrackRealized:     selection.Track || project.TrackRealized,
-		}
-		var migration instructionMigration
-		if migrateInstructions && !result.TrackRealized {
-			migration, err = planInstructionMigration(ctx, root, state)
-			result.InstructionHosts = migration.hosts
-			result.InstructionNotice = migration.notice
 		}
 		return state, result, migration, err
 	}

@@ -461,6 +461,43 @@ func TestGrokScopedRecoveryCommands(t *testing.T) {
 	}
 }
 
+func TestInitMigratedRuleLimit(t *testing.T) {
+	p := newJourneyProject(t, nil)
+	parent := t.TempDir()
+	capabilityPackage(t, parent, "large", 1, 1, 0)
+	plugin := filepath.Join(parent, "large")
+	reverify2Put(t, plugin, "rules/rule-01.md", strings.Repeat("b", 12000)+"\n", 0644)
+	p.run(0, "install", plugin, "--agent", "codex", "--freshness", "none", "--lock-only", "--non-interactive")
+	journeyGit(t, p.root, "init")
+	reverify2Put(t, p.root, "CLAUDE.md", strings.Repeat("a", 12000)+"\n", 0644)
+	journeyGit(t, p.root, "add", "CLAUDE.md")
+	before := p.snapshot()
+	out := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--non-interactive")
+	if strings.Contains(out.stderr, "Keep Antigravity:") || !strings.Contains(out.stderr, "Keep Cursor:") {
+		t.Fatal(out.stderr)
+	}
+	p.run(4, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
+	p.assertUnchanged(before, "oversized migrated rule host")
+
+	// A migration that fits must still offer a usable Antigravity selection.
+	reverify2Put(t, p.root, "CLAUDE.md", "Team instructions.\n", 0644)
+	journeyGit(t, p.root, "add", "CLAUDE.md")
+	out = p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--non-interactive")
+	if !strings.Contains(out.stderr, "Keep Antigravity:") {
+		t.Fatal(out.stderr)
+	}
+	p.run(0, "init", "--agent", "antigravity", "--agent", "claude-code", "--non-interactive")
+	journeyGit(t, p.root, "rm", "--cached", "--", "CLAUDE.md")
+	if err := os.Remove(p.path("CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	p.run(0, "install", "--non-interactive")
+	rendered, err := os.ReadFile(p.path("AGENTS.md"))
+	if err != nil || !strings.Contains(string(rendered), "Team instructions.") {
+		t.Fatalf("realized migrated source: %s, %v", rendered, err)
+	}
+}
+
 func TestPreflightDuplicateHookConflict(t *testing.T) {
 	p := newJourneyProject(t, nil)
 	parent := t.TempDir()
