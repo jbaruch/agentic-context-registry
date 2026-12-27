@@ -493,8 +493,13 @@ func TestFreshnessSubsetTransitions(t *testing.T) {
 			}
 			subsets = append(subsets, subset)
 		}
-		for _, from := range subsets {
-			t.Run(strings.Join(agents, "+")+"/"+strings.Join(from, "+"), func(t *testing.T) {
+		// Each refused start leaves this same empty project for its agent list.
+		for _, from := range append([][]string{nil}, subsets...) {
+			name := "empty"
+			if len(from) != 0 {
+				name = strings.Join(from, "+")
+			}
+			t.Run(strings.Join(agents, "+")+"/"+name, func(t *testing.T) {
 				start := t.TempDir()
 				state := dependency.State{
 					Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: agents, Freshness: "install"},
@@ -503,14 +508,19 @@ func TestFreshnessSubsetTransitions(t *testing.T) {
 				if err := dependency.WriteState(start, state); err != nil {
 					t.Fatal(err)
 				}
-				previous := from
-				if !realizeFreshnessSubset(t, start, agents, from, "") {
-					previous = nil
+				if len(from) != 0 {
+					before := hashProjectTree(t, start)
+					if !realizeFreshnessSubset(t, start, agents, from, "") {
+						if !reflect.DeepEqual(before, hashProjectTree(t, start)) {
+							t.Fatal("refused starting selection changed the project")
+						}
+						return
+					}
 				}
 				for _, to := range subsets {
 					for _, policy := range []string{"install", "outdated"} {
 						t.Run(strings.Join(to, "+")+"/"+policy, func(t *testing.T) {
-							checkFreshnessTransition(t, start, probe, agents, previous, to, policy)
+							checkFreshnessTransition(t, start, probe, agents, from, to, policy)
 						})
 					}
 				}
@@ -526,14 +536,7 @@ func checkFreshnessTransition(t *testing.T, start, probe string, agents, previou
 		t.Fatal(err)
 	}
 	if policy != "install" {
-		current, err := dependency.LoadState(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		current.Project.Freshness = policy
-		if err := dependency.WriteState(root, current); err != nil {
-			t.Fatal(err)
-		}
+		setFreshnessPolicy(t, root, policy)
 	}
 
 	// A retained Claude-only hook still runs in Cursor. Changing
