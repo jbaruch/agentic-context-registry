@@ -87,12 +87,12 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 	})
 }
 
-func (host finalizationConfig) walkHookCommands(value any, visit func(command string, args any) bool) bool {
+func (host finalizationConfig) walkHookCommands(value any, visit func(command string, hook map[string]any) bool) bool {
 	switch node := value.(type) {
 	case map[string]any:
 		for key, child := range node {
 			if key == "command" || key == "command_windows" || key == "bash" || key == "powershell" || host.antigravity && strings.EqualFold(key, "command") {
-				if command, ok := child.(string); ok && visit(command, node["args"]) {
+				if command, ok := child.(string); ok && visit(command, node) {
 					return true
 				}
 			}
@@ -127,20 +127,63 @@ func (host finalizationConfig) hookEvents(content []byte) (map[string]any, error
 	return events, nil
 }
 
+// A literal path can veto a planned deletion. Absence of a literal never
+// proves ownership. Keep the command opaque, including quoted text.
+func (host finalizationConfig) plannedHookInput(command string, hook map[string]any, edits []migrate.FinalizeEdit) string {
+	var cwd string
+	if strings.HasPrefix(host.path, ".github/hooks/") {
+		cwd, _ = hook["cwd"].(string)
+		cwd = strings.TrimSuffix(strings.TrimPrefix(strings.ReplaceAll(cwd, "\\", "/"), "./"), "/")
+	}
+	values := []string{strings.ReplaceAll(command, "\\", "/")}
+	args, _ := hook["args"].([]any)
+	for _, arg := range args {
+		if value, ok := arg.(string); ok {
+			values = append(values, strings.ReplaceAll(value, "\\", "/"))
+		}
+	}
+	for _, edit := range edits {
+		if edit.Operation != "delete" {
+			continue
+		}
+		relative, inside := strings.CutPrefix(edit.Path, cwd+"/")
+		for _, value := range values {
+			if strings.Contains(value, edit.Path) || inside && strings.Contains(value, relative) {
+				return edit.Path
+			}
+		}
+	}
+	return ""
+}
+
 // Check the planned bytes even for read-only hosts and hosts without splices.
-func (host finalizationConfig) checkRetainedHooks(content []byte) error {
+func (host finalizationConfig) checkRetainedHooks(content []byte, edits []migrate.FinalizeEdit) error {
 	events, err := host.hookEvents(content)
 	if err != nil {
 		return err
 	}
 	for _, event := range slices.Sorted(maps.Keys(events)) {
-		if host.walkHookCommands(events[event], isDispatcher) {
-			location := "hooks." + event
-			if host.antigravity {
-				location = event
+		location := "hooks." + event
+		if host.antigravity {
+			location = event
+		}
+		var input string
+		dispatcher := host.walkHookCommands(events[event], func(command string, hook map[string]any) bool {
+			if isDispatcher(command, hook["args"]) {
+				return true
 			}
+			if path := host.plannedHookInput(command, hook, edits); path != "" && (input == "" || path < input) {
+				input = path
+			}
+			return false
+		})
+		if dispatcher {
 			return &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path,
 				Message: fmt.Sprintf("unmatched Tessl dispatcher at %s. Review and remove that dispatcher before retrying", migrate.DiagnosticToken(location))}
+		}
+		if input != "" {
+			return &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path,
+				Message: fmt.Sprintf("hook at %s names %s scheduled for deletion. Redirect the hook before retrying", migrate.DiagnosticToken(location), migrate.DiagnosticToken(input))}
 		}
 	}
 	return nil

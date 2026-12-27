@@ -1228,7 +1228,8 @@ func (host finalizationConfig) tesslHookOwnership(content []byte, projectDirecto
 		return false, false
 	}
 	for event, groups := range events {
-		host.walkHookCommands(groups, func(command string, args any) bool {
+		host.walkHookCommands(groups, func(command string, hook map[string]any) bool {
+			args := hook["args"]
 			if isDispatcher(command, args) {
 				for _, pkg := range inventory.Packages {
 					if command == dispatcherCommand(".tessl/plugins/"+pkg.TesslIdentity, event, host.agent) {

@@ -260,6 +260,42 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
+	const plugin = ".tessl/plugins/example/orphan"
+	const metadata = ".tessl-plugin/plugin.json"
+	const manifest = plugin + "/" + metadata
+	const command = "jq .name " + manifest
+	for _, tc := range []struct{ path, config string }{
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + command + `"}]}]}}`},
+		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"` + command + `"}]}}`},
+		{".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command', command='" + command + "'}]\n"},
+		{".github/hooks/local.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","cwd":"` + plugin + `","bash":"jq .name ` + metadata + `"}]}}`},
+		{".grok/hooks/local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + command + `"}]}]}}`},
+		{".agent/hooks.json", `{"local":{"Stop":[{"type":"command","Command":"jq .name ../` + manifest + `"}]}}`},
+		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"jq","args":[".name","` + manifest + `"]}]}]}}`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			if tc.path != ".claude/settings.local.json" {
+				writeProjectFile(t, root, tc.path, tc.config)
+			}
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			if tc.path == ".claude/settings.local.json" {
+				writeProjectFile(t, root, tc.path, tc.config)
+			}
+			before := hashTreeWithModes(t, root)
+			for _, dry := range []bool{false, true} {
+				report, err := finalize(t, root, dry)
+				if err == nil || !strings.Contains(err.Error(), tc.path) || !strings.Contains(err.Error(), manifest) ||
+					report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+					t.Fatalf("expected write-free refusal naming the hook and its input, dry=%v wrote=%v err=%v", dry, report.Wrote, err)
+				}
+			}
+		})
+	}
+}
+
 func TestFinalizeKeepsUnownedScriptsAcrossAdapters(t *testing.T) {
 	const script = ".tessl/plugins/example/orphan/hooks/run.sh"
 	const body = "#!/bin/sh\necho keep\n"

@@ -96,7 +96,9 @@ Finalization removes recognized Tessl state under `.tessl/`, `tessl.json`, decla
 
 Finalization removes a hook group only when its bytes match the expected single handler for that host and event. A dispatcher must name the installed plugin and match the agent and schema version. Direct script calls must match a plugin declaration. ACR checks compact JSON and native Codex array tables with the host’s line ending. Reformatting, extra fields, comments inside the group, and split tables can all prevent removal. This check is stricter than [matching ACR’s own ledger entries](preservation.md).
 
-If an unmatched Tessl dispatcher remains, finalization stops before writing. Review and remove the indicated dispatcher, then preview with `acr migrate tessl --finalize --dry-run`. Add `--json` to inspect the full inventory.
+Finalization stops before writing if a Tessl dispatcher remains or a retained hook names a file scheduled for deletion. This check includes untracked local settings. ACR looks for literal path text in commands and arguments, including paths relative to a Copilot hook’s `cwd`. Even a quoted example can match. Check indirect dependencies such as computed paths yourself.
+
+Remove the obsolete dispatcher or redirect the hook to a surviving file. Preview with `acr migrate tessl --finalize --dry-run`. Add `--json` to inspect the full inventory.
 
 ACR deletes a script only inside the retiring plugin and only when its ledger owns that exact file and the current bytes match the recorded hash. ACR normally writes its own scripts outside `.tessl/`. The preview and final report list uncertain files once as “left for you to remove”. If `.tessl/` remains after `tessl.json` is gone, a second finalization exits `4` without writing. Review the retained files and their callers before cleaning up the remaining directories.
 
