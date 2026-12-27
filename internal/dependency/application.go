@@ -56,9 +56,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if preflight.check != nil && !invocation.LockOnly && (invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
 		preflight.command = invocation.Command
 		defer func() {
-			if err := preflight.release(); err != nil {
-				executeErr = errors.Join(executeErr, err)
-			}
+			executeErr = withPackageCleanup(executeErr, preflight.release())
 		}()
 		preflight.packages = make(map[manifestKey]adapter.Package)
 		ctx = context.WithValue(ctx, installPreflightKey{}, &preflight)

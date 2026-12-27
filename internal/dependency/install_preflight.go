@@ -9,6 +9,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -36,6 +37,26 @@ func (p *installPreflight) release() error {
 	return err
 }
 
+// The CLI renders a typed refusal's messages, so a joined sibling alone is invisible.
+func withPackageCleanup(primary, cleanup error) error {
+	if cleanup == nil {
+		return primary
+	}
+	cleanup = diagnostic.WithAdvice(fmt.Errorf("remove temporary package files: %w", cleanup), "check temporary directory permissions before retrying")
+	var refusal *cli.Error
+	if !errors.As(primary, &refusal) {
+		return errors.Join(primary, cleanup)
+	}
+	result := *refusal
+	detail := diagnostic.Escape(cleanup.Error())
+	result.Message += "\n" + detail
+	if result.TextMessage != "" {
+		result.TextMessage += "\n" + detail
+	}
+	result.Cause = errors.Join(primary, cleanup)
+	return &result
+}
+
 func releaseVerified(ctx context.Context, source, digest string, pkg MaterializedPackage, cleanup func() error) error {
 	if p, ok := ctx.Value(installPreflightKey{}).(*installPreflight); ok {
 		p.packages[manifestKey{source, digest}] = adapter.Package{Source: source, Manifest: pkg.Manifest, Root: os.DirFS(pkg.Root)}
@@ -51,12 +72,12 @@ func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *
 		return nil
 	}
 	if len(state.Project.Agents) == 0 {
-		return p.release()
+		return withPackageCleanup(nil, p.release())
 	}
 	before := state.Project.SharedSkills
 	err := service.resolver.CheckCapabilityPackages(ctx, root, state, p.command, original, p.check)
 	p.sharedEnabled = !before && state.Project.SharedSkills
-	return errors.Join(err, p.release())
+	return withPackageCleanup(err, p.release())
 }
 
 // CheckCapabilityPackages keeps verified trees available while the planner renders its candidates.
@@ -74,7 +95,7 @@ func (resolver *Resolver) CheckCapabilityPackages(ctx context.Context, root *os.
 			if loadErr != nil {
 				return loadErr
 			}
-			defer func() { err = errors.Join(err, cleanup()) }()
+			defer func() { err = withPackageCleanup(err, cleanup()) }()
 			value = adapter.Package{Source: locked.Source, Manifest: pkg.Manifest, Root: os.DirFS(pkg.Root)}
 		}
 		packages = append(packages, value)
