@@ -515,6 +515,7 @@ func (c *crawler) consumerSources(ctx context.Context, hit searchHit, rotation i
 
 // checkLeads verifies new sources from scratch, grouped by repository.
 func (c *crawler) checkLeads(ctx context.Context, leads []string) {
+	before := c.counts["deferred"]
 	byRepository := map[string][]string{}
 	var repositories []string
 	for _, source := range leads {
@@ -535,6 +536,9 @@ func (c *crawler) checkLeads(ctx context.Context, leads []string) {
 		}
 		repository, _ := dependency.ParseSource(key)
 		c.checkRepository(ctx, repository, byRepository[key], len(byRepository[key]))
+	}
+	if deferred := c.counts["deferred"] - before; deferred > 0 {
+		c.counts["deferred.leads"] = deferred
 	}
 }
 
@@ -765,6 +769,9 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	}
 	if c.counts["deferred.search"] > 0 {
 		alerts = append(alerts, "code search deferred: check search quota, GitHub status and token access, then retry")
+	}
+	if c.counts["deferred.leads"] > 0 {
+		alerts = append(alerts, "lead verification deferred: check GitHub status, token read access and pass limits, then retry")
 	}
 	if c.counts["deferred.consumer"] > 0 {
 		alerts = append(alerts, "consumer reads deferred: check GitHub status, token read access and the consumer file size limit, then retry")

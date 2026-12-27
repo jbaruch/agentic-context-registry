@@ -1138,6 +1138,7 @@ func TestRefreshReachesNextPageWhenFirstPageFillsSlots(t *testing.T) {
 func TestRefreshReportsDeferredDiscoveryReads(t *testing.T) {
 	for _, tc := range []struct{ name, route, alert string }{
 		{"search", "", "code search deferred"},
+		{"lead verification", "releases/latest", "lead verification deferred"},
 		{"consumer identity", "", "consumer reads deferred"},
 		{"consumer file", "contents/agents.yaml", "consumer reads deferred"},
 	} {
@@ -1145,6 +1146,10 @@ func TestRefreshReportsDeferredDiscoveryReads(t *testing.T) {
 			g := newFakeGitHub(t)
 			if tc.name == "search" {
 				g.searchStatus = map[int]int{1: http.StatusBadGateway}
+			} else if tc.name == "lead verification" {
+				r := g.repository("user/app", 20)
+				r.status[tc.route] = http.StatusBadGateway
+				g.addSearch(producerQuery, 1, hit("user/app", 20, "agent-plugin.yaml", false))
 			} else {
 				r := g.repository("user/app", 20)
 				r.status[tc.route] = http.StatusBadGateway
