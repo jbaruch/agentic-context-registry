@@ -141,7 +141,7 @@ func cursorRuleContent(activation manifest.RuleActivation, body []byte) ([]byte,
 }
 
 func (candidate Adapter) hookCommand(owner adapter.OwnerRef, target string, args []string) string {
-	return adapter.HookStandDown(owner, candidate.StandDown) + adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, args)
+	return adapter.HookStandDown(owner, candidate.StandDown, candidate.GrokUsesClaudeFreshness) + adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, args)
 }
 
 type cursorCommandHook struct {

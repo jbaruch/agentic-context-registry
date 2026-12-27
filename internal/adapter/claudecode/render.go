@@ -118,7 +118,7 @@ type claudeCommandHook struct {
 // Grok writes no native freshness advisory and shows Claude Code's instead.
 func (candidate Adapter) projectCommand(owner adapter.OwnerRef, target string, args []string) string {
 	var command strings.Builder
-	command.WriteString(adapter.HookStandDown(owner, candidate.StandDown))
+	command.WriteString(adapter.HookStandDown(owner, candidate.StandDown, false))
 	command.WriteString(adapter.ClaudeHookProjectPrefix)
 	command.WriteString(adapter.SingleQuote(target))
 	for _, arg := range args {

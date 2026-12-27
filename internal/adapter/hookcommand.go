@@ -121,15 +121,16 @@ var hookStandDowns = []struct{ host, clause string }{
 
 // HookStandDown returns the POSIX shell prefix that makes the command for
 // owner exit 0 without output when one of hosts runs it. It is empty when
-// hosts names none. The built-in freshness advisory keeps running under Grok,
-// which writes no native copy of it.
-func HookStandDown(owner OwnerRef, hosts []string) string {
+// hosts names none. Grok uses an imported freshness advisory even when
+// it has no package hooks. Only a second imported advisory stands down.
+func HookStandDown(owner OwnerRef, hosts []string, grokUsesOtherFreshness bool) string {
 	var prefix strings.Builder
 	for _, standDown := range hookStandDowns {
+		enabled := slices.Contains(hosts, standDown.host)
 		if standDown.host == "grok" && IsBuiltinFreshnessHook(owner.Source, owner.ArtifactID, owner.SourcePath) {
-			continue
+			enabled = grokUsesOtherFreshness
 		}
-		if slices.Contains(hosts, standDown.host) {
+		if enabled {
 			prefix.WriteString(standDown.clause)
 		}
 	}

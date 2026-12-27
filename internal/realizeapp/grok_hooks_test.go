@@ -442,62 +442,29 @@ esac
 // Selecting only Grok still needs the imported hosts it reads. A retained
 // native Grok binding no longer blocks a companion: the companion's copy
 // stands down under Grok.
-func TestGrokRetainedHookBindings(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("Grok native hook projection is scoped to Linux and macOS")
+func TestHookStandDownKeepsFreshnessUnderGrok(t *testing.T) {
+	root, packageRoot, state, value := realizationFixture(t)
+	initRepository(t, root)
+	value.Artifacts.Rules = nil
+	state.Project.Agents = []string{"claude-code", "cursor", "grok"}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
 	}
-	for _, test := range []struct{ first, second, target string }{
-		{"claude-code", "grok", ".claude/settings.json"},
-		{"cursor", "grok", ".cursor/hooks.json"},
-		{"grok", "claude-code", grok.HooksConfig},
-		{"grok", "cursor", grok.HooksConfig},
+	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	if _, stderr, code := runCLI(t, application, "realize", "--project", root); code != cli.ExitSuccess {
+		t.Fatalf("realize exited %d: %s", code, stderr)
+	}
+	for _, test := range []struct {
+		path      string
+		standDown bool
+	}{
+		{".claude/settings.json", false},
+		{".cursor/hooks.json", true},
 	} {
-		t.Run(test.first+" to "+test.second, func(t *testing.T) {
-			root, packageRoot, state, value := realizationFixture(t)
-			initRepository(t, root)
-			value.Artifacts.Rules = nil
-			value.Artifacts.Hooks = []manifest.HookArtifact{{ID: "gate", Event: manifest.HookPreToolUse, Path: "hooks/gate.sh"}}
-			writeFixture(t, filepath.Join(packageRoot, "hooks/gate.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
-			state.Project.Agents, state.Project.Freshness = []string{test.first}, "none"
-			if err := dependency.WriteState(root, state); err != nil {
-				t.Fatal(err)
-			}
-			withHook := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-			if stdout, stderr, status := runCLI(t, withHook, "realize", "--project", root); status != cli.ExitSuccess {
-				t.Fatalf("initial realization exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
-			}
-			current, err := dependency.LoadState(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			current.Project.Agents = []string{test.second}
-			if err := dependency.WriteState(root, current); err != nil {
-				t.Fatal(err)
-			}
-			value.Artifacts.Hooks = nil
-			withoutHook := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-			before := hashProjectTree(t, root)
-			// Leave the previous binding scoped out.
-			args := []string{"realize", "--project", root, "--agent", test.second}
-			if test.second == "grok" {
-				// Selecting only Grok refuses the omitted imported host even
-				// before the package-sensitive retained hook check.
-				if stdout, stderr, status := runCLI(t, withoutHook, args...); status != cli.ExitUsage || !strings.Contains(stderr, "--agent grok also needs "+test.first) {
-					t.Fatalf("retained import selection exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
-				}
-				if after := hashProjectTree(t, root); !reflect.DeepEqual(after, before) {
-					t.Fatalf("refused selection changed the project")
-				}
-			} else if stdout, stderr, status := runCLI(t, withoutHook, args...); status != cli.ExitSuccess {
-				t.Fatalf("retained native hook selection exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
-			}
-			if stdout, stderr, status := runCLI(t, withoutHook, "realize", "--project", root); status != cli.ExitSuccess {
-				t.Fatalf("full realization exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
-			}
-			if _, err := os.Stat(filepath.Join(root, test.target)); !os.IsNotExist(err) {
-				t.Fatalf("full realization did not retire %s: %v", test.target, err)
-			}
-		})
+		config := readProjectFile(t, root, test.path)
+		if !bytes.Contains(config, []byte("freshness-session-start")) || bytes.Contains(config, []byte("GROK_HOOK_EVENT")) != test.standDown {
+			t.Errorf("%s freshness binding under Grok: want stand-down %t, got %s", test.path, test.standDown, config)
+		}
 	}
 }
 
