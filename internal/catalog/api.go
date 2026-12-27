@@ -211,11 +211,19 @@ type searchPage struct {
 }
 
 func (a *api) search(ctx context.Context, query string, page int) (searchPage, error) {
-	var result searchPage
-	values := url.Values{"q": {query}, "per_page": {"100"}, "page": {fmt.Sprint(page)}}
-	_, err := a.get(ctx, "/search/code", values, 16<<20, &result)
-	if err == nil && result.Total > 0 && result.Items == nil {
-		return searchPage{}, errors.New("GitHub omitted the search items")
+	// Missing and null counts leave the destination unchanged during decoding.
+	result := searchPage{Total: -1}
+	const pageSize = 100
+	values := url.Values{"q": {query}, "per_page": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
+	if _, err := a.get(ctx, "/search/code", values, 16<<20, &result); err != nil {
+		return searchPage{}, err
 	}
-	return result, err
+	if result.Total < 0 || result.Items == nil {
+		return searchPage{}, errors.New("GitHub omitted a valid search count or items array")
+	}
+	remaining := result.Total - (page-1)*pageSize
+	if remaining < 0 || len(result.Items) != min(pageSize, remaining) || (page > 1 && remaining == 0) {
+		return searchPage{}, errors.New("GitHub search count and page length disagree")
+	}
+	return result, nil
 }

@@ -77,7 +77,7 @@ type fakeGitHub struct {
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	return &fakeGitHub{
-		t: t, repositories: map[string]*fakeRepository{}, search: map[string][]searchHit{}, total: map[string]int{},
+		t: t, repositories: map[string]*fakeRepository{}, search: map[string][]searchHit{producerQuery: {}, consumerQuery: {}}, total: map[string]int{},
 		core: quota{Remaining: 1000, Reset: fixtureNow.Add(time.Hour).Unix()}, codeSearch: quota{Remaining: 10, Reset: fixtureNow.Add(time.Minute).Unix()},
 	}
 }

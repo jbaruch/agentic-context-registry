@@ -462,7 +462,9 @@ func TestRefreshStopsOnCredentialRejectionDuringDiscovery(t *testing.T) {
 			github := newFakeGitHub(t)
 			app := github.repository("user/app", 20)
 			app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/one\n"
-			github.addSearch(consumerQuery, 150, hit("user/app", 20, "agents.yaml", false))
+			for range 101 {
+				github.addSearch(consumerQuery, 101, hit("user/app", 20, "agents.yaml", false))
+			}
 			reject(github, app)
 
 			if _, _, err := Refresh(context.Background(), emptyCatalog(), testOptions(github, clock)); !errors.Is(err, ErrCredentials) {
@@ -1348,20 +1350,29 @@ func TestRefreshReservesIdentityRetry(t *testing.T) {
 	}
 }
 
-func TestRefreshDefersSearchPageMissingItems(t *testing.T) {
-	g := newFakeGitHub(t)
-	o := testOptions(g, &fakeClock{now: fixtureNow})
-	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		resp, err := g.RoundTrip(req)
-		if err == nil && req.URL.Query().Get("q") == producerQuery {
-			resp.Body.Close()
-			resp.Body = io.NopCloser(strings.NewReader(`{"total_count":1,"incomplete_results":false}`))
-		}
-		return resp, err
-	})
-	next, report := refresh(t, emptyCatalog(), o)
-	if !next.Partial || report.Counts["deferred.search"] != 1 {
-		t.Fatalf("partial=%v counts=%v", next.Partial, report.Counts)
+func TestRefreshDefersMalformedSearchPage(t *testing.T) {
+	for _, body := range []string{
+		`{}`, `null`, `[]`, `{"items":[]}`, `{"total_count":null,"items":[]}`,
+		`{"total_count":1.5,"items":[]}`, `{"total_count":-1,"items":[]}`,
+		`{"total_count":0}`, `{"total_count":0,"items":null}`, `{"total_count":0,"items":{}}`,
+		`{"total_count":1,"items":[]}`, `{"total_count":2,"items":[{}]}`, `{"total_count":0,"items":[{}]}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			o := testOptions(g, &fakeClock{now: fixtureNow})
+			o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp, err := g.RoundTrip(req)
+				if err == nil && req.URL.Query().Get("q") == producerQuery {
+					resp.Body.Close()
+					resp.Body = io.NopCloser(strings.NewReader(body))
+				}
+				return resp, err
+			})
+			next, report := refresh(t, emptyCatalog(), o)
+			if !next.Partial || report.Counts["deferred.search"] != 1 {
+				t.Fatalf("partial=%v counts=%v", next.Partial, report.Counts)
+			}
+		})
 	}
 }
 
