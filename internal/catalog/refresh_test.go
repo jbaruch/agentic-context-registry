@@ -1132,3 +1132,32 @@ func TestRefreshReachesNextPageWhenFirstPageFillsSlots(t *testing.T) {
 		t.Fatalf("second page never reached: %v", sources(next))
 	}
 }
+
+func TestRefreshReportsDeferredDiscoveryReads(t *testing.T) {
+	for _, tc := range []struct{ name, route, alert string }{
+		{"search", "", "code search deferred"},
+		{"consumer identity", "", "consumer reads deferred"},
+		{"consumer file", "contents/agents.yaml", "consumer reads deferred"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			if tc.name == "search" {
+				g.searchStatus = map[int]int{1: http.StatusBadGateway}
+			} else {
+				r := g.repository("user/app", 20)
+				r.status[tc.route] = http.StatusBadGateway
+				g.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+			}
+			next, report := refresh(t, emptyCatalog(), testOptions(g, &fakeClock{now: fixtureNow}))
+			var matching []string
+			for _, alert := range report.Alerts {
+				if strings.Contains(alert, tc.alert) {
+					matching = append(matching, alert)
+				}
+			}
+			if !next.Partial || len(matching) != 1 || !strings.Contains(matching[0], "retry") || strings.Contains(matching[0], "user/app") {
+				t.Fatalf("partial=%t alerts=%v", next.Partial, report.Alerts)
+			}
+		})
+	}
+}

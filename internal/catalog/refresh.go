@@ -431,6 +431,7 @@ func (c *crawler) consumerSources(ctx context.Context, hit searchHit) []string {
 	}
 	if verdict, _ := c.identity(ctx, repository); verdict != "" {
 		if verdict == "deferred" {
+			c.count("deferred.consumer")
 			c.partial = true
 		}
 		return nil
@@ -441,6 +442,7 @@ func (c *crawler) consumerSources(ctx context.Context, hit searchHit) []string {
 	}
 	if err != nil {
 		// Inconclusive or over the size bound: its declarations were skipped.
+		c.count("deferred.consumer")
 		c.partial = true
 		c.count("consumer.unreadable")
 		return nil
@@ -722,6 +724,12 @@ func (c *crawler) publish() (Catalog, Report, error) {
 		return Catalog{}, Report{}, err
 	}
 	runOut, searchRunOut, alerts := c.budget.report(c.counts)
+	if c.counts["deferred.search"] > 0 {
+		alerts = append(alerts, "code search deferred: check search quota, GitHub status and token access, then retry")
+	}
+	if c.counts["deferred.consumer"] > 0 {
+		alerts = append(alerts, "consumer reads deferred: check GitHub status, token read access and the consumer file size limit, then retry")
+	}
 	if c.counts["deferred.storage"] > 0 {
 		alerts = append(alerts, "verification deferred: check temporary storage space and permissions, then retry")
 	}
