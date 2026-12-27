@@ -111,6 +111,12 @@ func (b *budget) halt(reason string) error {
 	return &budgetError{reason: b.halted}
 }
 
+func (b *budget) stop(reason string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.halt(reason)
+}
+
 func (b *budget) throttle(header http.Header) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
