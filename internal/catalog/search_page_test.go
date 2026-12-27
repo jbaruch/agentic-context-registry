@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -61,6 +62,9 @@ func TestSearchPageKeepsValidHits(t *testing.T) {
 }
 
 func FuzzSearchPage(f *testing.F) {
+	// Pin Go's mutation seed in the coordinator and workers. Ordinary package
+	// tests replay only the fixed corpus below.
+	f.Setenv("GODEBUG", "fuzzseed=430,"+os.Getenv("GODEBUG"))
 	const second = `{"path":"agent-plugin.yaml","repository":{"id":11,"full_name":"owner/second","private":false},"score":1}`
 	f.Add("null", "3", "false")
 	f.Add(second, "3", "false")
