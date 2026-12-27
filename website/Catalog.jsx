@@ -1,3 +1,5 @@
+/// <reference lib="es2023.intl" />
+
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -10,9 +12,9 @@ import {
 
 const artifacts = Object.entries(typeLabels)
 const stars = new Intl.NumberFormat()
-const compactStars = new Intl.NumberFormat(undefined, /** @type {const} */ ({
+const compactStars = new Intl.NumberFormat(undefined, {
   notation: 'compact', maximumFractionDigits: 1, roundingMode: 'trunc',
-}))
+})
 const formatter = new Intl.DateTimeFormat('en-GB', {
   day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
 })
