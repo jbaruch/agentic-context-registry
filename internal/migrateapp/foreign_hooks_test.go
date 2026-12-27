@@ -314,6 +314,8 @@ func TestFinalizeScriptRequiresOwnedPluginCopy(t *testing.T) {
 	const script = plugin + "hooks/script"
 	const body = "echo keep\n"
 	root := writeUnmappedConsumer(t)
+	const unrelated = plugin + "personal.json"
+	writeProjectFile(t, root, unrelated, `{"keep":true}`)
 	ledger := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
 	cases := []struct {
 		path      string
@@ -351,6 +353,9 @@ func TestFinalizeScriptRequiresOwnedPluginCopy(t *testing.T) {
 	edits := planPaths(plan)
 	if edit := edits[script]; edit.Operation != "delete" || string(edit.Before) != body {
 		t.Fatalf("missing verified deletion: %+v", edit)
+	}
+	if _, ok := edits[unrelated]; ok {
+		t.Errorf("unrecognized metadata scheduled for deletion: %s", unrelated)
 	}
 	for _, tc := range cases[1:] {
 		if _, ok := edits[tc.path]; ok {

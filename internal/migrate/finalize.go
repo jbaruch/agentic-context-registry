@@ -241,7 +241,8 @@ func retirableState(file adapter.ObservedFile, installs []PackageInstall, retiri
 				return false
 			}
 		}
-		if relative == pluginManifestRel || path.Dir(relative) == "." && path.Ext(relative) == ".json" {
+		switch relative {
+		case pluginManifestRel, tileManifestName, "tessl-package.json", "upgrade-metadata.json":
 			return json.Valid(file.Content)
 		}
 		for _, rule := range install.Rules {
