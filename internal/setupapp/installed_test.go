@@ -383,7 +383,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 		},
 		"several installed agents missing": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "cursor-agent"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, cursor", "claude-code, cursor", "--agent claude-code --agent codex --agent cursor"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\ncursor: loads duplicate package skills.\n", "claude-code, cursor", "--agent claude-code --agent codex"),
 		},
 		"everything installed is selected": {stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"codex"}},
 		"nothing installed":                {stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n"},

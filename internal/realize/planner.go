@@ -189,7 +189,7 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 						return Plan{}, err
 					}
 				}
-				exact, err := exactTargetSpelling(projectRoot, targetPath, indexed)
+				exact, err := ExactTargetSpelling(projectRoot, targetPath, indexed)
 				if err != nil {
 					return Plan{}, err
 				}
@@ -222,9 +222,9 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 	return plan, nil
 }
 
-// A case-insensitive lookup can find a project file outside the exact
-// namespace. Check every component before adopting even identical bytes.
-func exactTargetSpelling(root *os.Root, target string, tracked map[string]bool) (bool, error) {
+// ExactTargetSpelling checks all path components and excludes tracked aliases
+// before recovering ownership of a file outside the current ledger.
+func ExactTargetSpelling(root *os.Root, target string, tracked map[string]bool) (bool, error) {
 	if exact, err := hasExactPath(root, target); err != nil || !exact {
 		return false, err
 	}

@@ -48,6 +48,7 @@ const (
 // It deliberately does not run an agent, dispatch the hook, or execute any
 // canary artifact. Runtime loading is the manual half and stays manual.
 func TestCanaryFixturePreparesEveryAdapter(t *testing.T) {
+	disableCursorImports(t)
 	project := newJourneyProject(t, nil)
 
 	// Phase 1 — a human file with known bytes and mode, so the later teardown
@@ -89,14 +90,12 @@ func TestCanaryFixturePreparesEveryAdapter(t *testing.T) {
 	}
 
 	// Phase 5 — everything the manual observations look for exists, per adapter.
-	// Cursor loads the Claude Code and Codex skill copies, so it has none.
+	// Desktop imports are off, so each agent gets its native tree.
 	for _, agent := range []string{".claude", ".codex", ".cursor"} {
-		if agent != ".cursor" {
-			skill := nativeSkillDirectory(agent, canaryPackageName, canaryRealizedSkillID)
-			body := readProjectFile(t, project, skill+"/SKILL.md")
-			if !strings.Contains(body, canarySkillSentinel) {
-				t.Errorf("%s skill does not carry %s: %s", agent, canarySkillSentinel, body)
-			}
+		skill := nativeSkillDirectory(agent, canaryPackageName, canaryRealizedSkillID)
+		body := readProjectFile(t, project, skill+"/SKILL.md")
+		if !strings.Contains(body, canarySkillSentinel) {
+			t.Errorf("%s skill does not carry %s: %s", agent, canarySkillSentinel, body)
 		}
 		hook := nativeHookExecutable(agent, canaryPackageName, "session-start", "session-start.sh")
 		script := readProjectFile(t, project, hook)

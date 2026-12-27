@@ -29,12 +29,11 @@ type instructionRoot struct {
 	path      string
 }
 
-// RetainedCursorRuleError identifies a subset that needs Cursor to retire its
-// former package block or whole-file rule before another writer takes over.
-type RetainedCursorRuleError struct{ Path string }
+// RetainedRuleError identifies an omitted writer whose rule is still in use.
+type RetainedRuleError struct{ Path, Adapter string }
 
-func (e *RetainedCursorRuleError) Error() string {
-	return fmt.Sprintf("this selection keeps Cursor rules in %s and would write a second copy in AGENTS.md; add --agent cursor or run without --agent", e.Path)
+func (e *RetainedRuleError) Error() string {
+	return fmt.Sprintf("this selection keeps package rules in %s owned by %s; add --agent %s or run without --agent", e.Path, e.Adapter, e.Adapter)
 }
 
 // buildRuleBundles plans package rule blocks for the selected adapters.
@@ -63,7 +62,7 @@ func (coordinator *Coordinator) buildRuleBundles(project Snapshot, packages []Pa
 	var hosts []ruleHost
 	if len(source) != 0 {
 		candidates := sourceCandidates(source, planned)
-		if _, err := planRuleHosts(project, planned, coordinator.compiler, candidates); err != nil {
+		if _, err := planRuleHosts(project, planned, coordinator.compiler, candidates, selected); err != nil {
 			return nil, err
 		}
 		for _, id := range []string{"codex", "claude-code", "grok", "copilot", "cursor", "antigravity"} {
@@ -97,7 +96,7 @@ func (coordinator *Coordinator) buildRuleBundles(project Snapshot, packages []Pa
 			return nil, nil
 		}
 		var err error
-		hosts, err = planRuleHosts(project, planned, coordinator.compiler, nil)
+		hosts, err = planRuleHosts(project, planned, coordinator.compiler, nil, selected)
 		if err != nil {
 			return nil, err
 		}
@@ -110,6 +109,11 @@ func (coordinator *Coordinator) buildRuleBundles(project Snapshot, packages []Pa
 		if !selected[ownerAdapter] {
 			// The host belongs to an agent this run leaves alone.
 			continue
+		}
+		for _, kept := range coordinator.carried.Targets {
+			if kept.Path == host {
+				return nil, &RetainedRuleError{Path: host, Adapter: kept.Entries[0].Adapter}
+			}
 		}
 		for _, pkg := range SortedPackages(packages) {
 			if len(pkg.Manifest.Artifacts.Rules) == 0 {
@@ -158,7 +162,7 @@ func checkRetainedCursorRules(carried realize.Ledger, source string) error {
 		}
 		for _, entry := range target.Entries {
 			if entry.Adapter == "cursor" && entry.Source == source && (legacy || IsPackageRulesID(entry.ArtifactID)) {
-				return &RetainedCursorRuleError{Path: target.Path}
+				return &RetainedRuleError{Path: target.Path, Adapter: "cursor"}
 			}
 		}
 	}
@@ -242,7 +246,7 @@ func visibleRuleHostErrorf(agent string, kind ConflictKind, roots []instructionR
 // adapters, from the project's instruction files and their imports. It is the
 // whole of the decision that does not depend on a package, so
 // RuleHostConflicts answers from it before any package is resolved.
-func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCompiler, candidates map[string][]byte) ([]ruleHost, error) {
+func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCompiler, candidates map[string][]byte, selected map[string]bool) ([]ruleHost, error) {
 	var roots []instructionRoot
 	if planned["claude-code"] {
 		claudeRoots, err := existingInstructionRoots(project, []string{".claude/CLAUDE.md", "CLAUDE.md"}, "CLAUDE.md")
@@ -357,6 +361,16 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			}
 		}
 		ownerAdapter := instructionHostOwner(group, host, graph)
+		// A fresh subset can produce its imported host. buildRuleBundles checks
+		// carried ownership before assigning a selected writer.
+		if !selected[ownerAdapter] {
+			for _, root := range group {
+				if root.adapterID == "claude-code" && selected[root.adapterID] && graph.Reachable(root.path, host) {
+					ownerAdapter = root.adapterID
+					break
+				}
+			}
+		}
 		if ownerAdapter == "grok" || ownerAdapter == "copilot" {
 			// Grok reads its root and not the files that root imports, so the
 			// block stays in the root and the user's imports stay as written.

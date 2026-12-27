@@ -128,6 +128,7 @@ func seedReferenceRelease(remote *dependencytest.Remote, pkg referencePackage, a
 // installed tree is preserved, because redirecting it would silently run
 // somebody else's helper.
 func TestReferenceMigrationJourneyExecutesTheIntendedHelper(t *testing.T) {
+	disableCursorImports(t)
 	rule := referenceRuleBody()
 	ownedManifest := convertReferencePackage(t, ownedReferencePackage, referenceSkillBody(ownedReferencePackage, unrelatedReferencePackage), rule)
 	unrelatedManifest := convertReferencePackage(t, unrelatedReferencePackage, referenceSkillBody(unrelatedReferencePackage, ownedReferencePackage), rule)
@@ -148,9 +149,10 @@ func TestReferenceMigrationJourneyExecutesTheIntendedHelper(t *testing.T) {
 		ruleCommands     int
 	}{
 		// Both packages contribute a rule, so a shared Markdown host carries
-		// two rule commands. Cursor loads these skills and AGENTS.md.
+		// two rule commands. Cursor desktop loads its native skills and AGENTS.md.
 		{skills: ".claude/skills", ruleHost: "CLAUDE.md", ruleCommands: 2},
 		{skills: ".codex/skills", ruleHost: "AGENTS.md", ruleCommands: 2},
+		{skills: ".cursor/skills", ruleHost: "AGENTS.md", ruleCommands: 2},
 	} {
 		skill := filepath.Join(root, filepath.FromSlash(native.skills), "acr__legacy-workspace__advocate-plugin__advocate", "SKILL.md")
 		realized, err := os.ReadFile(skill)

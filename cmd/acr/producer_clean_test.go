@@ -66,6 +66,7 @@ func cleanProducerFixture(t *testing.T) string {
 // operations use the existing composed-subprocess HTTP lane with the production
 // GitHub client; publication creates the actual assets installed by consumers.
 func TestCleanProducerCLIPublishRoundtrip(t *testing.T) {
+	disableCursorImports(t)
 	const target = "example/observatory"
 	binary := journeyBuiltBinary(t)
 	github := newJourneyGitHub(t)
@@ -186,7 +187,7 @@ func TestCleanProducerCLIPublishRoundtrip(t *testing.T) {
 	consumer.runSubprocess(0, "install", "github:"+target, "--non-interactive")
 	consumer.runSubprocess(0, "realize")
 	consumer.runSubprocess(0, "check")
-	for _, agent := range []string{".claude", ".codex"} { // Cursor loads these copies.
+	for _, agent := range []string{".claude", ".codex", ".cursor"} {
 		router := nativeSkillDirectory(agent, target, "router")
 		answer := nativeSkillDirectory(agent, target, "answer")
 		body := readProjectFile(t, consumer, router+"/SKILL.md")

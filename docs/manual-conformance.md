@@ -143,6 +143,9 @@ this ordering exists to prevent.
 3. **Show the three adapters.** Create `.claude/skills`, `.codex/skills` and
    `.cursor/skills`. Migration selects the agents it detects, so a consumer that
    does not show all three gets a canary realized for fewer than three.
+   In the throwaway Cursor profile, turn off “Include Third-Party Plugins,
+   Skills, and Other Configs”. With it on, Cursor desktop would load the
+   canary from both Claude and Codex, and ACR refuses the layout.
 4. **Install the canary locally.** Copy `canary-package/` to
    `.tessl/plugins/acr/canary`, write a `tessl.json` declaring
    `acr/canary` at version `1.0.0`, then vendor it:
@@ -157,8 +160,9 @@ this ordering exists to prevent.
    not fully realized turns every later observation into a setup question.
 5. **Confirm what the agent will be asked about exists.** Per adapter directory
    `.claude`, `.codex`, `.cursor`:
-   - `<agent>/skills/acr__acr__canary__acr-canary/SKILL.md` is nonempty for
-     `.claude` and `.codex`. Cursor loads those copies, so `.cursor/skills` has none.
+   - `<agent>/skills/acr__acr__canary__acr-canary/SKILL.md` is nonempty in
+     all three trees. Cursor desktop reads the Cursor copy, and Cursor CLI
+     selects the Codex copy.
    - `<agent>/hooks/acr__acr__canary__session-start/session-start.sh` is `0755`.
    - the hook is registered in `.claude/settings.json`, `.codex/config.toml` and
      `.cursor/hooks.json`.

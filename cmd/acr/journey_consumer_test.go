@@ -334,21 +334,20 @@ func journeyInstallRefusals(t *testing.T) int {
 // journeyRealizeSuccess proves realization writes the complete native layout
 // for three adapters and that an agent subset leaves the others alone.
 func journeyRealizeSuccess(t *testing.T) int {
+	disableCursorImports(t)
 	github := newJourneyGitHub(t)
 	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
 	project := journeyConsumer(t, github, alpha, "claude-code", "codex", "cursor")
 
 	written := 0
-	// Cursor loads the Claude Code and Codex skill copies, so it has none.
+	// Desktop imports are off, so each agent gets its native tree.
 	for _, agent := range []string{".claude", ".codex", ".cursor"} {
-		if agent != ".cursor" {
-			skill := nativeSkillDirectory(agent, alpha.fullName, "advocate")
-			assertProjectFile(t, project, skill+"/SKILL.md", alpha.body(t, "skills/advocate/SKILL.md"), 0o644)
-			assertProjectFile(t, project, skill+"/references/guide.md", alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
-			assertProjectFile(t, project, skill+"/scripts/check.sh", alpha.body(t, "skills/advocate/scripts/check.sh"), 0o755)
-			written += 3
-		}
+		skill := nativeSkillDirectory(agent, alpha.fullName, "advocate")
+		assertProjectFile(t, project, skill+"/SKILL.md", alpha.body(t, "skills/advocate/SKILL.md"), 0o644)
+		assertProjectFile(t, project, skill+"/references/guide.md", alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
+		assertProjectFile(t, project, skill+"/scripts/check.sh", alpha.body(t, "skills/advocate/scripts/check.sh"), 0o755)
+		written += 3
 		assertProjectFile(t, project, nativeHookExecutable(agent, alpha.fullName, "session-start", "session-start.sh"),
 			alpha.body(t, "hooks/session-start.sh"), 0o755)
 		written++
@@ -380,15 +379,10 @@ func journeyRealizeSuccess(t *testing.T) int {
 	settled := project.snapshot()
 	project.run(0, "realize")
 	project.assertUnchanged(settled, "a repeated acr realize")
-	if refused := project.run(cli.ExitUsage, "realize", "--agent", "codex"); !strings.Contains(refused.stderr, ".claude/skills") {
-		t.Fatalf("expected the other Cursor skill tree in the refusal: %s", refused.stderr)
+	if refused := project.run(cli.ExitUsage, "realize", "--agent", "cursor"); !strings.Contains(refused.stderr, ".codex/skills") {
+		t.Fatalf("expected the Cursor CLI skill tree in the refusal: %s", refused.stderr)
 	}
 	project.assertUnchanged(settled, "an incomplete Cursor skill update")
-	disableCursorImports(t)
-	project.run(0, "realize")
-	settled = project.snapshot()
-	project.run(0, "realize", "--agent", "codex")
-	project.assertUnchanged(settled, "acr realize --agent codex")
 
 	dry := project.run(0, "realize", "--dry-run")
 	if !strings.Contains(dry.stdout, "0 change") {

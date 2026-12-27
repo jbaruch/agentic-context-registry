@@ -19,6 +19,7 @@ import (
 // lock, just as Git does; the checkout's A outputs and receipt stay untouched.
 func appliedPullFixture(t *testing.T, git bool) (string, string, *Service, *Service, func()) {
 	t.Helper()
+	cursorImportsOff(t)
 	makeVersion := func(version string) (string, *Service) {
 		project, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, true, firstSource)
 		state, err := dependency.LoadState(project)
@@ -167,26 +168,15 @@ func TestAppliedReceiptRetainsUnselectedEvidenceAfterPull(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Cursor also reads Claude skills, so none of these subsets can
-		// refresh both copies until imports are disabled.
-		if _, err := serviceB.Run(context.Background(), a, []string{agent}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "loads package skills from .agents/skills") {
-			t.Fatalf("--agent %s after a pull: %v", agent, err)
-		}
-		if !reflect.DeepEqual(readApplied(t, a), prior) || !reflect.DeepEqual(loadLedger(t, a), committedBefore) {
-			t.Fatalf("refused --agent %s changed the receipt or ledger", agent)
-		}
+		// Codex and both Cursor clients consume the coordinator's shared tree.
 		if agent != "claude-code" {
+			if _, err := serviceB.Run(t.Context(), a, []string{agent}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "loads package skills from .agents/skills") {
+				t.Fatalf("--agent %s after a pull: %v", agent, err)
+			}
+			if !reflect.DeepEqual(readApplied(t, a), prior) || !reflect.DeepEqual(loadLedger(t, a), committedBefore) {
+				t.Fatalf("refused --agent %s changed the receipt or ledger", agent)
+			}
 			continue
-		}
-		// Disabling Cursor imports makes a Claude-only update independent.
-		profile := t.TempDir()
-		t.Setenv("CURSOR_USER_DATA_DIR", profile)
-		db := filepath.Join(profile, "User/globalStorage/state.vscdb")
-		if err := os.MkdirAll(filepath.Dir(db), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if out, err := exec.Command("sqlite3", db, "PRAGMA user_version=1; CREATE TABLE ItemTable(key TEXT, value BLOB); INSERT INTO ItemTable VALUES ('cursor/thirdPartyExtensibilityEnabled', 'false')").CombinedOutput(); err != nil {
-			t.Fatalf("fixture database: %v: %s", err, out)
 		}
 		if _, err := serviceB.Run(context.Background(), a, []string{agent}, realize.ModeApply); err != nil {
 			t.Fatalf("sequential --agent %s: %v", agent, err)
@@ -435,5 +425,18 @@ func TestAppliedIgnoreRejectsEditDuringStateMarshaling(t *testing.T) {
 	info, err := os.Stat(filepath.Join(project, appliedIgnorePath))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("ignore mode changed: %v, %v", info, err)
+	}
+}
+
+func cursorImportsOff(t *testing.T) {
+	t.Helper()
+	profile := t.TempDir()
+	t.Setenv("CURSOR_USER_DATA_DIR", profile)
+	db := filepath.Join(profile, "User/globalStorage/state.vscdb")
+	if err := os.MkdirAll(filepath.Dir(db), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("sqlite3", "-batch", "-init", os.DevNull, db, "PRAGMA user_version=1; CREATE TABLE ItemTable(key TEXT, value BLOB); INSERT INTO ItemTable VALUES ('cursor/thirdPartyExtensibilityEnabled','false')").CombinedOutput(); err != nil {
+		t.Fatalf("Cursor profile: %v: %s", err, out)
 	}
 }

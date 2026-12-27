@@ -141,14 +141,14 @@ ACR writes the [lock rule](docs/dependencies.md#committing-the-lockfile) in `.ag
 
 ## What a real run looks like
 
-Before: a directory holding one file, `CLAUDE.md`, with two lines of your own notes.
+This example starts with a directory holding only `CLAUDE.md` and two lines of your own notes. In Cursor desktop, turn off “Include Third-Party Plugins, Skills, and Other Configs” so it can load a single native copy alongside Claude Code and Codex.
 
 The run pins the version, the agents (`--agent`), and the freshness policy (`--freshness`), so the output does not depend on which agents this machine has. Those flags are optional; without them, the first install selects agents as described under [Try it](#try-it).
 
 ```text non-executable
 $ acr install jbaruch/ffa-acr-dogfood@v0.9.39 --agent claude-code --agent codex --agent cursor --freshness none --non-interactive
 Dependency state updated in agents.yaml and .agents/registry.lock.
-Applied 58 realization change(s) for claude-code, codex, cursor.
+Applied … realization change(s) for claude-code, codex, cursor.
 ```
 
 After, trimmed to one line per kind of file:
@@ -158,7 +158,7 @@ agents.yaml              your request: which agents, which packages
 .agents/registry.lock    what was installed: release tag, commit, content hash
 CLAUDE.md                your two lines, plus a block of rules ACR manages   (Claude Code reads this)
 AGENTS.md                the same rules in a block ACR manages               (Codex and Cursor read this)
-.claude/skills/  .codex/skills/                               the package's skills (Cursor imports both by default)
+.claude/skills/  .codex/skills/  .cursor/skills/               the package's skills (Cursor CLI selects the Codex copy)
 .claude/hooks/   .codex/hooks/   .cursor/hooks/               the package's hooks
 .claude/settings.json  .codex/config.toml  .cursor/hooks.json   hook wiring, merged into any settings you already have
 ```
@@ -170,7 +170,7 @@ Undo is one command:
 ```text non-executable
 $ acr uninstall jbaruch/ffa-acr-dogfood
 Removed github:jbaruch/ffa-acr-dogfood@v0.9.39.
-Deleted 55 target(s) and spliced 1 shared target(s) for claude-code, codex, cursor.
+Deleted … target(s) and spliced … shared target(s) for claude-code, codex, cursor.
 ```
 
 `CLAUDE.md` is back to your two lines, byte for byte.

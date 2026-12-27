@@ -255,18 +255,20 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 // whose instruction files realization cannot plan shows no conflict here;
 // realization reports that failure itself, and setup must still be able to
 // select agents for it.
-func projectLayout(ctx context.Context, projectDirectory string, sharedSkills, track bool, contents *cli.PackageContents) setup.Layout {
-	return setup.Layout{Contents: contents, SharedSkills: sharedSkills, RuleHosts: func(agents []string) []adapter.SelectionConflict {
+func projectLayout(ctx context.Context, projectDirectory string, sharedSkills, track bool) setup.Layout {
+	return setup.Layout{SharedSkills: sharedSkills, ProjectConflicts: func(agents []string) []adapter.SelectionConflict {
+		selection := adapter.Selection{Agents: agents, SharedSkills: sharedSkills}
+		skills := selection.SkillLayout(ctx).DuplicateSkills()
 		root, err := os.OpenRoot(projectDirectory)
 		if err != nil {
-			return nil
+			return skills
 		}
 		defer root.Close()
 		var source []byte
 		if !track {
 			source, err = adapter.ProjectInstructionSource(ctx, root)
 			if err != nil {
-				return nil
+				return skills
 			}
 		}
 		if contents != nil && !contents.Rules && len(source) == 0 {
@@ -274,9 +276,9 @@ func projectLayout(ctx context.Context, projectDirectory string, sharedSkills, t
 		}
 		conflicts, err := adapter.RuleHostConflicts(adapter.SnapshotFromRoot(root), agents, preserve.NewCompiler(), source)
 		if err != nil {
-			return nil
+			return skills
 		}
-		return conflicts
+		return append(conflicts, skills...)
 	}}
 }
 
@@ -302,6 +304,8 @@ func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) 
 			reason: "root AGENTS.md already exceeds Antigravity's 24,000-byte rule limit or contains an inline include whose expanded size cannot be verified",
 			label:  "root AGENTS.md exceeds or cannot verify Antigravity's rule limit",
 		}
+	case adapter.ConflictSkillCopies:
+		return explanation{reason: conflict.SkillMessage(), label: "loads duplicate package skills"}
 	case adapter.ConflictCursorRuleHost:
 		return explanation{reason: "Cursor needs the package rules in root AGENTS.md", label: "needs a shared root AGENTS.md"}
 	case adapter.ConflictCopilotRuleHost:

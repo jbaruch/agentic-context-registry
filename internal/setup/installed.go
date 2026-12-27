@@ -90,20 +90,19 @@ func (host Host) hasHomeDirectory(name string) bool {
 type Layout struct {
 	// SharedSkills is the sharedSkills setting stored in agents.yaml.
 	SharedSkills bool
-	// Contents is nil before a command has verified its packages.
-	Contents *cli.PackageContents
-	// RuleHosts reports the conflicts that depend on the project's
-	// instruction files, as adapter.RuleHostConflicts does. Nil reports none.
-	RuleHosts func(agents []string) []adapter.SelectionConflict
+	// ProjectConflicts checks the project's instruction hosts and local skill
+	// discovery settings. Nil reports none.
+	ProjectConflicts func(agents []string) []adapter.SelectionConflict
 }
 
 // Conflicts asks realization's own predicate about agents as one whole
 // selection. An empty answer is the only one that lets setup write agents or
 // print a command that selects them.
 func (layout Layout) Conflicts(agents []string) []adapter.SelectionConflict {
-	conflicts := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Rules: true}.Conflicts()
-	if layout.RuleHosts != nil {
-		conflicts = append(conflicts, layout.RuleHosts(agents)...)
+	selection := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Rules: true}
+	conflicts := selection.Conflicts()
+	if layout.ProjectConflicts != nil {
+		conflicts = append(conflicts, layout.ProjectConflicts(agents)...)
 	}
 	return conflicts
 }
@@ -131,34 +130,19 @@ func CompatibleDefaults(project, installed []string, layout Layout) (selected []
 	return compatible(project, installed, layout, true)
 }
 
-func compatible(kept, candidates []string, layout Layout, initial bool) (selected []string, withheld []Withheld) {
+func compatible(kept, candidates []string, layout Layout, resolveProjectConflicts bool) (selected []string, withheld []Withheld) {
 	selected = Union(kept, candidates)
 	existing := layout.Conflicts(Union(kept))
 	for {
 		conflicts := layout.Conflicts(selected)
 		conflict, agent, found := firstAdded(conflicts, existing, kept)
 		if !found {
-			if !initial || len(conflicts) == 0 {
+			if !resolveProjectConflicts || layout.ProjectConflicts == nil {
 				break
 			}
-			// Before resolution, keep project detections except for conflicts
-			// with Grok skill trees or the project's instruction files.
-			conflict = conflicts[0]
-			if layout.Contents == nil {
-				index := slices.IndexFunc(conflicts, func(c adapter.SelectionConflict) bool {
-					return c.Kind == adapter.ConflictGrokSkillTrees
-				})
-				if index >= 0 {
-					conflict = conflicts[index]
-				} else if layout.RuleHosts != nil {
-					refusals := layout.RuleHosts(selected)
-					if len(refusals) == 0 {
-						break
-					}
-					conflict = refusals[0]
-				} else {
-					break
-				}
+			refusals := layout.ProjectConflicts(selected)
+			if len(refusals) == 0 {
+				break
 			}
 			agent = conflict.Agents[0]
 		}

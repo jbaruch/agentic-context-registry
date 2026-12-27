@@ -40,7 +40,7 @@ func emphasisToneGuide(root, legacy string) string {
 // records their ownership, then upgrade through CLI check/dry-run/realize.
 // Real published-package and native-client acceptance remains a separate gate.
 func TestCLIUpgradesEmphasizedReferences(t *testing.T) {
-	t.Parallel()
+	cursorImportsOff(t)
 	base, packageRoot, state, _ := realizationFixture(t)
 	project := filepath.Join(base, "consumer with spaces")
 	const source = "github:jbaruch/blog-writer"

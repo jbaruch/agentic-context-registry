@@ -222,6 +222,7 @@ func acceptanceArchiveModes(t *testing.T, github *journeyGitHub, fullName, prefi
 // realization for all three adapters, and direct helper execution with an
 // empty PATH. Nothing is edited, chmodded or prefixed between steps.
 func TestAcceptanceCleanRootPackageThroughAllAdapters(t *testing.T) {
+	disableCursorImports(t)
 	binary := journeyBuiltBinary(t)
 	github := newJourneyGitHub(t)
 	producer := newJourneyProject(t, github)
@@ -337,7 +338,7 @@ func TestAcceptanceCleanRootPackageThroughAllAdapters(t *testing.T) {
 	consumer.runSubprocess(0, "install", "github:"+acceptanceTarget, "--non-interactive")
 	consumer.runSubprocess(0, "realize")
 	consumer.runSubprocess(0, "check")
-	for _, agent := range []string{".claude", ".codex"} { // Cursor loads these copies.
+	for _, agent := range []string{".claude", ".codex", ".cursor"} {
 		probe := nativeSkillDirectory(agent, acceptanceTarget, "probe")
 		light := nativeSkillDirectory(agent, acceptanceTarget, "light")
 		body := readProjectFile(t, consumer, probe+"/SKILL.md")

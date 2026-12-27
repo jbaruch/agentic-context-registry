@@ -438,6 +438,23 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
+	applied := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
+	var boundReceipt realize.Ledger
+	if appliedExists {
+		if decoded, decodeErr := realize.BoundAppliedReceipt(root, appliedBefore.Content); decodeErr == nil {
+			_, eligible, evidenceErr := realize.RootComparisonLedger(root, committed, decoded)
+			if evidenceErr == nil {
+				applied = eligible
+				boundReceipt = decoded
+			} else {
+				receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, evidenceErr)
+			}
+		} else {
+			receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, decodeErr)
+		}
+	} else if receiptProblem == "" {
+		receiptProblem = appliedPath + " is missing last-applied evidence"
+	}
 	receiptAdvice := []string{
 		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run 'acr realize'",
 		"preserve shared files and .agents/registry.lock (see docs/troubleshooting.md)",
@@ -658,11 +675,24 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	if err != nil {
-		var required *adapter.RetainedCursorRuleError
+		var required *adapter.RetainedRuleError
 		if errors.As(err, &required) {
 			return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s", required)
 		}
 		return Result{}, err
+	}
+	var legacy realize.Ledger
+	if incompatible == nil {
+		legacy, err = migratedCursorRules(ctx, root, packages, committed, boundReceipt)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	if len(legacy.Targets) != 0 {
+		scoped, err = realize.MergeLedgers(scoped, legacy)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	if len(instructions) > 0 {
 		for _, ledger := range []realize.Ledger{committed, applied} {
@@ -727,11 +757,21 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
 	if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
-		trees, err := realizedSkillTrees(root, intents, carried)
+		skills, err := realizedSkillTrees(root, intents, carried)
 		if err != nil {
 			return Result{}, err
 		}
-		notices = append(notices, skillLayout.VisibleTrees(trees).Notices()...)
+		for _, name := range slices.Sorted(maps.Keys(skills)) {
+			actual := skillLayout.VisibleTrees(skills[name])
+			if conflicts := actual.DuplicateSkills(); len(conflicts) != 0 {
+				return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s: %s", name, conflicts[0].SkillMessage())
+			}
+			for _, notice := range actual.Notices() {
+				if !slices.Contains(notices, notice) {
+					notices = append(notices, notice)
+				}
+			}
+		}
 	}
 	if incompatible == nil && selectedAntigravity && skillLayout.Tree("antigravity") == realize.SharedSurfaceRoot && !(state.Project.SharedSkills && ownsShared) &&
 		slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
@@ -819,10 +859,15 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if mode == realize.ModeApply {
 			// Recheck file-incarnation evidence under the mutation claim. A
 			// change during compilation requires a fresh committed comparison.
-			if len(applied.Targets) != 0 {
+			if len(applied.Targets) != 0 || len(legacy.Targets) != 0 {
 				liveApplied, err := realize.BoundAppliedReceipt(root, appliedBefore.Content)
 				if err != nil {
 					return nil, err
+				}
+				for _, retired := range legacy.Targets {
+					if !slices.ContainsFunc(liveApplied.Targets, func(t realize.Target) bool { return reflect.DeepEqual(t, retired) }) {
+						return nil, fmt.Errorf("legacy Cursor rule %s changed during realization; review it and retry", retired.Path)
+					}
 				}
 				_, eligible, err := realize.RootComparisonLedger(root, committed, liveApplied)
 				if err != nil {
@@ -1129,16 +1174,22 @@ func retainedOutputs(carried realize.Ledger) ([]string, bool) {
 
 // Include a retained tree only if one of its recorded skills still exists
 // locally. A pulled lock can precede realization on this machine.
-func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize.Ledger) ([]string, error) {
-	trees := map[string]bool{}
+func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize.Ledger) (map[string][]string, error) {
+	trees := map[string][]string{}
+	add := func(filename string) {
+		dir := path.Dir(filename)
+		name, tree := path.Base(dir), path.Dir(dir)
+		if !slices.Contains(trees[name], tree) {
+			trees[name] = append(trees[name], tree)
+		}
+	}
 	for _, i := range intents {
 		if i.Action == realize.ActionEnsure && path.Base(i.Path) == "SKILL.md" {
-			trees[path.Dir(path.Dir(i.Path))] = true
+			add(i.Path)
 		}
 	}
 	for _, target := range carried.Targets {
-		tree := path.Dir(path.Dir(target.Path))
-		if trees[tree] || path.Base(target.Path) != "SKILL.md" {
+		if path.Base(target.Path) != "SKILL.md" {
 			continue
 		}
 		info, err := root.Lstat(target.Path)
@@ -1149,10 +1200,10 @@ func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize
 			return nil, err
 		}
 		if info.Mode().IsRegular() {
-			trees[tree] = true
+			add(target.Path)
 		}
 	}
-	return slices.Sorted(maps.Keys(trees)), nil
+	return trees, nil
 }
 
 // refuseCopiesOfRetained detects a subset that adds copies beside a retained
@@ -1300,33 +1351,71 @@ var errNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters se
 // rules another agent writes while leaving that agent out: nothing would
 // refresh them for the locked packages, or write them on a fresh checkout.
 func refuseBorrowedOutputs(selected, configured, visible []string, writesShared bool, packages []adapter.Package, carried realize.Ledger, layout adapter.SkillLayout) error {
-	skills := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 })
 	writers := map[string]bool{realize.SharedSurfaceRoot: writesShared}
 	for _, id := range selected {
 		if layout.Writes(id) {
 			writers[layout.Tree(id)] = true
 		}
 	}
-	// A subset can retain a native tree retired by the new settings. A
-	// fresh checkout needs only the preferred tree used by rendered links.
-	var present []string
-	for tree, writing := range writers {
-		if writing {
-			present = append(present, tree)
+	var writing []string
+	for tree, enabled := range writers {
+		if enabled {
+			writing = append(writing, tree)
 		}
 	}
-	retained := map[string]bool{}
+	// The CLI resolves each skill ID independently. A shared copy of one
+	// skill cannot shadow a retained Codex copy of a different skill.
+	wanted := map[string]bool{}
+	retained := map[string]map[string]bool{}
+	for _, pkg := range packages {
+		for _, skill := range pkg.Manifest.Artifacts.Skills {
+			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
+			if err != nil {
+				return err
+			}
+			wanted[name] = true
+		}
+	}
 	for _, target := range carried.Targets {
 		if path.Base(target.Path) == "SKILL.md" {
-			tree := path.Dir(path.Dir(target.Path))
-			retained[tree] = true
-			present = append(present, tree)
+			dir := path.Dir(target.Path)
+			name := path.Base(dir)
+			if retained[name] == nil {
+				retained[name] = map[string]bool{}
+			}
+			retained[name][path.Dir(dir)] = true
+			if _, ok := wanted[name]; !ok {
+				wanted[name] = false
+			}
 		}
 	}
-	actual := layout.VisibleTrees(present)
-	for _, id := range slices.Compact(slices.Sorted(slices.Values(visible))) {
+	visible = slices.Compact(slices.Sorted(slices.Values(visible)))
+	for _, name := range slices.Sorted(maps.Keys(wanted)) {
+		present := slices.Concat(writing, slices.Sorted(maps.Keys(retained[name])))
+		if err := refuseBorrowedSkill(selected, configured, visible, wanted[name], present, writers, retained[name], layout); err != nil {
+			return err
+		}
+	}
+	if !slices.Contains(selected, "cursor") {
+		return nil
+	}
+	for _, target := range carried.Targets {
+		if target.Path != adapter.AntigravityRuleFile {
+			continue
+		}
+		for _, entry := range target.Entries {
+			if entry.ArtifactKind == realize.ArtifactManagedBlock && adapter.IsPackageRulesID(entry.ArtifactID) && !slices.Contains(selected, entry.Adapter) {
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent cursor also needs %s because cursor loads package rules from %s, which %s writes\nrun without --agent or add --agent %s", entry.Adapter, target.Path, entry.Adapter, entry.Adapter)
+			}
+		}
+	}
+	return nil
+}
+
+func refuseBorrowedSkill(selected, configured, visible []string, skills bool, present []string, writers, retained map[string]bool, layout adapter.SkillLayout) error {
+	for _, id := range visible {
 		chosen := slices.Contains(selected, id)
-		trees := actual.Loaded(id)
+		trees := layout.SubsetTrees(id, present)
 		if !chosen && !slices.ContainsFunc(trees, func(tree string) bool { return writers[tree] }) {
 			continue
 		}
@@ -1339,7 +1428,7 @@ func refuseBorrowedOutputs(selected, configured, visible []string, writesShared 
 				continue
 			}
 			if tree == realize.SharedSurfaceRoot {
-				if writesShared {
+				if writers[realize.SharedSurfaceRoot] {
 					continue
 				}
 				missing := slices.DeleteFunc(slices.Clone(configured), func(agent string) bool { return slices.Contains(selected, agent) })
@@ -1356,21 +1445,12 @@ func refuseBorrowedOutputs(selected, configured, visible []string, writesShared 
 					if !chosen {
 						return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s would load refreshed skills and retained skills from %s; add --agent %s or run without --agent", id, tree, owner)
 					}
-					return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which %s writes\nrun without --agent or add --agent %s", id, owner, id, tree, owner, owner)
+					client := id
+					if id == "cursor" && !slices.Contains(layout.Loaded(id), tree) {
+						client = "Cursor CLI"
+					}
+					return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which %s writes\nrun without --agent or add --agent %s", id, owner, client, tree, owner, owner)
 				}
-			}
-		}
-	}
-	if !slices.Contains(selected, "cursor") {
-		return nil
-	}
-	for _, target := range carried.Targets {
-		if target.Path != adapter.AntigravityRuleFile {
-			continue
-		}
-		for _, entry := range target.Entries {
-			if entry.ArtifactKind == realize.ArtifactManagedBlock && adapter.IsPackageRulesID(entry.ArtifactID) && !slices.Contains(selected, entry.Adapter) {
-				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent cursor also needs %s because cursor loads package rules from %s, which %s writes\nrun without --agent or add --agent %s", entry.Adapter, target.Path, entry.Adapter, entry.Adapter)
 			}
 		}
 	}

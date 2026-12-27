@@ -22,6 +22,7 @@ import (
 // realized content instructs an agent to run, so the documented procedure in
 // docs/migration-producer.md cannot drift from what the CLI accepts.
 func TestRenamedProducerPublishRoundtrip(t *testing.T) {
+	disableCursorImports(t)
 	const tesslIdentity = "legacy-workspace/advocate-plugin"
 	for _, test := range []struct {
 		name, published string
@@ -154,7 +155,7 @@ func TestRenamedProducerPublishRoundtrip(t *testing.T) {
 			consumer.run(0, "realize")
 			consumer.run(0, "check")
 
-			for _, agent := range []string{".claude", ".codex"} { // Cursor loads these copies.
+			for _, agent := range []string{".claude", ".codex", ".cursor"} {
 				body := readProjectFile(t, consumer, nativeSkillDirectory(agent, published, "review")+"/SKILL.md")
 				commands := referenceCommands(t, body)
 				want := 1

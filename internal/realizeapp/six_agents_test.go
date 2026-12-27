@@ -154,12 +154,10 @@ func skillCopies(t *testing.T, root string, trees []string, skill string) []stri
 	return copies
 }
 
-// All six agents realize together without sharedSkills, and each host's
-// discovery set holds every package skill, rule and hook once. The one
-// exception is Cursor's skills, which it also imports from both the Claude
-// Code and the Codex trees, and a notice names that. A second notice says
-// Grok reads its only copy through its Claude compatibility setting.
+// All six agents realize together when each desktop imports a single tree.
 func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
+	cursorImportsOff(t)
+	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "false")
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("Grok and Copilot hook projection is scoped to Linux and macOS")
 	}
@@ -187,20 +185,21 @@ func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
 			layout = append(layout, notice.Message)
 		}
 	}
-	if len(layout) != 2 || !strings.HasPrefix(layout[0], "Cursor loads each package skill from .claude/skills and .codex/skills") ||
-		!strings.HasPrefix(layout[1], "Grok loads package skills only from .claude/skills, which it reads while [compat.claude] skills") {
+	if len(layout) != 2 || !strings.HasPrefix(layout[0], "Cursor CLI uses .codex/skills while Cursor desktop uses .cursor/skills") || !strings.HasPrefix(layout[1], "Grok loads package skills only from .claude/skills") {
 		t.Fatalf("skill layout notices = %q", layout)
 	}
 
 	for _, host := range sixAgents {
 		discovery := hostDiscovery[host]
+		switch host {
+		case "cursor":
+			discovery.skills = []string{".cursor/skills", ".agents/skills"}
+		case "grok":
+			discovery.skills = []string{".grok/skills", ".claude/skills", ".agents/skills"}
+		}
 		for _, skill := range []string{"coding-contracts", "release"} {
 			copies := skillCopies(t, root, discovery.skills, skill)
-			want := 1
-			if host == "cursor" {
-				want = 2
-			}
-			if len(copies) != want {
+			if len(copies) != 1 {
 				t.Errorf("%s loads skill %s from %v", host, skill, copies)
 			}
 		}
@@ -279,9 +278,11 @@ func TestSixAgentsMigrateRealizedProjects(t *testing.T) {
 	realizeAgents([]string{"antigravity", "codex", "cursor"}, true)
 	requireExists(t, root, false, cursorRule, cursorSkill, ownSkill)
 	requireExists(t, root, true, sharedSkill, ".cursor/rules/user.mdc")
+	cursorImportsOff(t)
+	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "false")
 	realizeAgents(sixAgents, false)
-	requireExists(t, root, false, sharedSkill, cursorRule, cursorSkill)
-	requireExists(t, root, true, ownSkill, ".cursor/rules/user.mdc")
+	requireExists(t, root, false, sharedSkill, cursorRule)
+	requireExists(t, root, true, ownSkill, cursorSkill, ".cursor/rules/user.mdc")
 }
 
 // A subset whose agent would load skills or rules another agent writes, or
@@ -305,6 +306,12 @@ func TestSubsetNeedsTheAgentsItReadsFrom(t *testing.T) {
 		{name: "shared skills for grok", agents: []string{"claude-code", "grok"}, subset: "grok", shared: true, realized: true, refused: "--agent grok also needs claude-code"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			if test.shared && test.subset == "cursor" {
+				cursorImportsOff(t)
+			}
+			if test.shared && test.subset == "grok" {
+				t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "false")
+			}
 			root, packageRoot, state, value := realizationFixture(t)
 			initRepository(t, root)
 			policyPackage(t, packageRoot, &value)
@@ -440,8 +447,9 @@ func TestRealizeSkillsAfterCompatibilityChange(t *testing.T) {
 }
 
 func TestSubsetCannotMixSkillRevisions(t *testing.T) {
-	agents := []string{"claude-code", "codex", "cursor", "grok"}
-	root, loader, service := sharedSkillFixture(t, agents, false, firstSource)
+	// Seed the two trees from a valid realization, then add Cursor as
+	// could happen after pulling a new project selection.
+	root, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex"}, false, firstSource)
 	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
@@ -449,6 +457,7 @@ func TestSubsetCannotMixSkillRevisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	state.Project.Agents = []string{"claude-code", "codex", "cursor", "grok"}
 	lock := &state.Lock.Dependencies[0]
 	lock.Commit, lock.ContentHash, lock.Tag, lock.PackageVersion = strings.Repeat("b", 40), "sha256:"+strings.Repeat("1", 64), "v2.0.0", "2.0.0"
 	if err := dependency.WriteState(root, state); err != nil {
@@ -477,6 +486,8 @@ func TestSubsetCannotMixSkillRevisions(t *testing.T) {
 			t.Fatalf("unresolved Cursor imports permit a mixed revision: %v", err)
 		}
 	})
+	cursorImportsOff(t)
+	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "false")
 	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
@@ -548,5 +559,96 @@ func TestCursorClaudeGrokShareOneRuleHost(t *testing.T) {
 	}
 	if countIn(t, root, []string{"AGENTS.md", "CLAUDE.md", ".cursor/rules"}, "# Guidance from") != 1 {
 		t.Fatal("expected one shared rule body")
+	}
+}
+
+func TestCursorSubsetRefreshesCLIWithDesktopImportsOff(t *testing.T) {
+	cursorImportsOff(t)
+	root, loader, service := sharedSkillFixture(t, []string{"codex", "cursor"}, false, firstSource)
+	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	const updated = "Updated package skill\n"
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte(updated), 0644)
+	before := hashProjectTree(t, root)
+	if _, err := service.Run(t.Context(), root, []string{"cursor"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "--agent codex") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("Cursor CLI still selects the retained Codex copy: %v", err)
+	}
+	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	for _, client := range []string{".cursor", ".codex"} {
+		if got := string(readProjectFile(t, root, client+"/skills/acr__example__first__skill0/SKILL.md")); got != updated {
+			t.Fatalf("%s has %q", client, got)
+		}
+	}
+}
+
+func TestCursorRefusesDuplicateDesktopSkills(t *testing.T) {
+	t.Setenv("CURSOR_USER_DATA_DIR", t.TempDir())
+	root, _, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, false, firstSource)
+	before := hashProjectTree(t, root)
+	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
+		if _, err := service.Run(t.Context(), root, nil, mode); err == nil || !strings.Contains(err.Error(), ".claude/skills") || !strings.Contains(err.Error(), ".codex/skills") || !strings.Contains(err.Error(), "Turn off") {
+			t.Fatalf("expected both desktop imports and remedy, got %v", err)
+		}
+		if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatal("duplicate layout refusal wrote files")
+		}
+	}
+}
+
+func TestClaudeSubsetWritesImportedRootRules(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"claude-code", "codex", "cursor"}, firstSource)
+	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("@AGENTS.md\n"), 0644)
+	writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes\n"), 0644)
+	if _, err := app.service.Run(t.Context(), root, []string{"claude-code"}, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	if countIn(t, root, []string{"AGENTS.md"}, "# Guidance from") != 1 {
+		t.Fatal("Claude's imported host is missing the package rule")
+	}
+}
+
+func TestPulledRootRuleRetiresBoundLegacyCursorFile(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"codex", "cursor"}, firstSource)
+	initRepository(t, root)
+	writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes\n"), 0644)
+	gitFixtureCommand(t, root, "add", "AGENTS.md")
+	realizeProject(t, app, root)
+	const legacy = ".cursor/rules/acr__example__first__guidance.mdc"
+	body := []byte("---\nalwaysApply: true\n---\n# Guidance from " + firstSource + "\n")
+	writeFixture(t, filepath.Join(root, legacy), body, 0644)
+	hash := appliedHash(body)
+	receipt := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion, Targets: []realize.Target{{
+		Path: legacy, Mode: 0644, Ownership: realize.OwnershipGenerated, OutputHash: hash,
+		Entries: []realize.Entry{{Source: firstSource, ArtifactID: "guidance", SourcePath: "rules/guidance.md", ArtifactKind: realize.ArtifactFile, Adapter: "cursor", AdapterVersion: "1.2.0", ManagedHash: hash}},
+	}}}
+	writeApplied(t, root, receipt)
+	for _, changed := range []string{"tracked", "edited"} {
+		t.Run(changed, func(t *testing.T) {
+			switch changed {
+			case "tracked":
+				gitFixtureCommand(t, root, "add", "-f", legacy)
+				t.Cleanup(func() { gitFixtureCommand(t, root, "rm", "--cached", "--", legacy) })
+			case "edited":
+				writeFixture(t, filepath.Join(root, legacy), []byte("My local rule\n"), 0644)
+				t.Cleanup(func() {
+					writeFixture(t, filepath.Join(root, legacy), body, 0644)
+					writeApplied(t, root, receipt)
+				})
+			}
+			before := hashProjectTree(t, root)
+			if _, err := app.service.Run(t.Context(), root, []string{"codex"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), legacy) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+				t.Fatalf("expected to preserve the %s Cursor rule: %v", changed, err)
+			}
+		})
+	}
+	if _, err := app.service.Run(t.Context(), root, []string{"codex"}, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	requireExists(t, root, false, legacy)
+	if _, err := app.service.Run(t.Context(), root, nil, realize.ModeCheck); err != nil {
+		t.Fatal(err)
 	}
 }

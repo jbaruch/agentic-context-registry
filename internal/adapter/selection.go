@@ -34,6 +34,8 @@ const (
 	// ConflictAntigravityRuleContent: the root already exceeds the rule limit
 	// or includes content whose expanded size cannot be verified.
 	ConflictAntigravityRuleContent ConflictKind = "antigravity_rule_content"
+	// ConflictSkillCopies identifies roots delivering duplicate package skills.
+	ConflictSkillCopies ConflictKind = "skill_copies"
 	// ConflictGrokRuleHost: package rules land in a file Grok does not load,
 	// or in two files it loads both of.
 	ConflictGrokRuleHost    ConflictKind = "grok_rule_host"
@@ -50,6 +52,7 @@ const AntigravityRuleFile = "AGENTS.md"
 type SelectionConflict struct {
 	Kind   ConflictKind
 	Agents []string
+	Trees  []string
 }
 
 // Equal reports whether both conflicts are the same refusal of the same agents.
@@ -119,7 +122,7 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 	for _, agent := range agents {
 		planned[agent] = true
 	}
-	hosts, err := planRuleHosts(project, planned, compiler, sourceCandidates(source, planned))
+	hosts, err := planRuleHosts(project, planned, compiler, sourceCandidates(source, planned), planned)
 	var refused *visibleRuleHostError
 	if errors.As(err, &refused) {
 		return []SelectionConflict{{Kind: refused.kind, Agents: refused.agents}}, nil

@@ -115,7 +115,7 @@ func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 		"grok with claude-code":                 {candidates: []string{"claude-code", "grok"}, wantSelected: []string{"claude-code", "grok"}},
 		"companions without grok":               {candidates: []string{"claude-code", "cursor"}, wantSelected: []string{"claude-code", "cursor"}},
 		"grok where codex rules land in a file it does not load": {
-			candidates: []string{"codex", "grok"}, layout: Layout{RuleHosts: override},
+			candidates: []string{"codex", "grok"}, layout: Layout{ProjectConflicts: override},
 			wantSelected: []string{"codex"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictGrokRuleHost},
 		},
 		"antigravity without sharedSkills": {candidates: []string{"antigravity", "codex"}, wantSelected: []string{"antigravity", "codex"}},
