@@ -89,6 +89,13 @@ func TestRunReportsOutputFailures(t *testing.T) {
 	}
 }
 
+func TestRunHelp(t *testing.T) {
+	var out, diag bytes.Buffer
+	if code := run([]string{"--help"}, fixtureNow, &out, &diag); code != 0 || !strings.Contains(diag.String(), "-prior") {
+		t.Fatalf("help returned %d, %q", code, &diag)
+	}
+}
+
 func TestRunRejectsIncompleteUsage(t *testing.T) {
 	for name, args := range map[string][]string{
 		"parse":          {"-unknown"},

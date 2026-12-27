@@ -41,6 +41,9 @@ func run(args []string, now time.Time, stdout, stderr io.Writer) int {
 	priorPath := flags.String("prior", "", "validated catalog.json from the previous pass")
 	outPath := flags.String("out", "", "where to write the refreshed catalog.json")
 	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if *outPath == "" || *priorPath == "" || flags.NArg() != 0 {

@@ -66,7 +66,7 @@ var (
 	// Text that looks like a credential or a local path is never published. A
 	// path may follow any character but a letter, digit, slash or "<", so URLs,
 	// "and/or" and "</b>" pass while "`/Users/me" and "file:///home" do not.
-	unsafeDescription = regexp.MustCompile(`(?i)gh[opsur]_[0-9a-z]{20,}|github_pat_|glpat-[0-9a-z_-]{20,}|xox[abprs]-|\bA[KS]IA[0-9A-Z]{12,}|\bAIza[0-9a-z_-]{30,}|\b(?:npm|hf)_[0-9a-z]{30,}|\beyJ[0-9a-z_-]{8,}\.eyJ|-----BEGIN|\bsk-[0-9a-z_-]{16,}|file:/|(?:^|[^0-9a-z/<])(?:/[^/\s]|~/|[a-z]:\\)`)
+	unsafeDescription = regexp.MustCompile(`(?i)gh[opsur]_[0-9a-z]{20,}|github_pat_|glpat-[0-9a-z_-]{20,}|xox[abprs]-|\bA[KS]IA[0-9A-Z]{12,}|\bAIza[0-9a-z_-]{30,}|\b(?:npm|hf)_[0-9a-z]{30,}|\beyJ[0-9a-z_-]{8,}\.eyJ|-----BEGIN|\bsk-[0-9a-z_-]{16,}|[a-z][a-z0-9+.-]*://[^/@?#\s]*:[^/@?#\s]*@|file:/|(?:^|[^0-9a-z/<])(?:/[^/\s]|~[a-z0-9._-]*/|\$HOME/|\\\\[^\\\s]+\\|[a-z]:\\)`)
 )
 
 // Decode reads and validates one catalog document. Any failure means the
