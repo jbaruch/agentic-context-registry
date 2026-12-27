@@ -284,7 +284,9 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		}
 		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}, nil
 	}
-	if selectedSetup != nil && !dryRun {
+	// Selected plugins and npm installs have a journaled first-install contract.
+	// Ordinary installs use the state claim, which admits disjoint native journals.
+	if selectedSetup != nil && !dryRun && (strings.Contains(source, "#") || strings.HasPrefix(source, "npm:") || selectedSetup.Track) {
 		edits, err := stateFileEdits(beforeFiles, state)
 		if err != nil {
 			return ChangeResult{}, err

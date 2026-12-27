@@ -324,10 +324,8 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		}
 	}
 	apply := func() error {
-		if invocation.SelectedInstallSetup == nil {
-			if _, err := realize.RecoverRootTransactions(ctx, opened); err != nil {
-				return err
-			}
+		if _, err := realize.RecoverRootTransactions(ctx, opened); err != nil {
+			return err
 		}
 		if result.proposed == nil {
 			if err := plan(); err != nil {
@@ -336,13 +334,6 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		}
 		if !result.Changed {
 			return checkClaimedState(ctx, opened, beforeFiles)
-		}
-		if setup := invocation.SelectedInstallSetup; setup != nil {
-			edits, err := stateFileEdits(beforeFiles, state)
-			if err != nil {
-				return err
-			}
-			return realize.CommitSelectedInstall(ctx, opened, setup.Track, edits)
 		}
 		return writeExpectedLocalState(ctx, opened, beforeFiles, state)
 	}
