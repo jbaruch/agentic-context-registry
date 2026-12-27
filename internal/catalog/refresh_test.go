@@ -1188,6 +1188,27 @@ func TestRefreshRotatesDependenciesBeyondConsumerFileCap(t *testing.T) {
 	t.Fatal("the twenty-first dependency was never admitted behind unreleasable leads")
 }
 
+func TestRefreshDiscoversAfterAnExhaustedSearchWindowResets(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	g := newFakeGitHub(t)
+	g.codeSearch = quota{Remaining: 2, Used: 8, Reset: fixtureNow.Add(time.Minute).Unix()}
+	g.repository("owner/prior", 10)
+	g.repository("owner/new", 20)
+	g.addSearch(producerQuery, 1, hit("owner/new", 20, "agent-plugin.yaml", false))
+	o := testOptions(g, clock)
+	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/repos/owner/prior" {
+			clock.now = fixtureNow.Add(time.Minute)
+			g.codeSearch = quota{Remaining: 10, Reset: clock.now.Add(time.Minute).Unix()}
+		}
+		return g.RoundTrip(req)
+	})
+	next, report := refresh(t, listedCatalog(10, "github:owner/prior"), o)
+	if _, listed := find(next, "github:owner/new"); !listed || report.Counts["requests.search"] != 2 {
+		t.Fatalf("rows=%v counts=%v", sources(next), report.Counts)
+	}
+}
+
 func TestRefreshSharesUnavailableReleaseMetadata(t *testing.T) {
 	g := newFakeGitHub(t)
 	multi := g.repository("dep/multi", 10, "beta")
@@ -1215,6 +1236,7 @@ func TestRefreshReportsSearchQuotaAfterReset(t *testing.T) {
 			o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				if req.URL.Host == "codeload.github.com" {
 					clock.now = fixtureNow.Add(time.Minute)
+					g.core = quota{Remaining: 5000, Reset: clock.now.Add(time.Hour).Unix()}
 					g.codeSearch = quota{Remaining: 10, Reset: clock.now.Add(time.Minute).Unix()}
 					if status != http.StatusOK {
 						g.rateStatus = status
@@ -1227,7 +1249,7 @@ func TestRefreshReportsSearchQuotaAfterReset(t *testing.T) {
 				t.Fatalf("rows=%v counts=%v", sources(next), report.Counts)
 			}
 			if status == http.StatusOK {
-				if report.SearchRunOut != "none" || report.Counts["code_search.remaining"] != 10 {
+				if report.SearchRunOut != "none" || report.Counts["code_search.remaining"] != 10 || report.Counts["core.remaining"] != 5000 || report.Counts["core.used"] != 0 {
 					t.Fatalf("refreshed quota: %+v", report)
 				}
 			} else if _, ok := report.Counts["code_search.remaining"]; ok || report.SearchRunOut != "unavailable" || strings.Contains(strings.Join(report.Alerts, " "), "code_search quota projected") {

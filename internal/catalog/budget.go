@@ -88,7 +88,7 @@ type budget struct {
 	// Code search quota from rate_limit, then from every search response.
 	search         quota
 	searchObserved time.Time
-	reportProbe    bool // allows one final rate_limit read after the observed search window resets
+	quotaProbe     bool // allows one additional rate_limit read after the observed search window resets
 }
 
 func newBudget(clock Clock, limits Limits) *budget {
@@ -218,11 +218,11 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 	start := now
 	switch class {
 	case "rate_limit":
-		if b.requests[class] > 0 && !b.reportProbe {
+		if b.requests[class] > 0 && !b.quotaProbe {
 			b.mu.Unlock()
 			return 0, errors.New("crawl budget: additional rate_limit read is outside the pass budget")
 		}
-		b.reportProbe = false
+		b.quotaProbe = false
 	case "search":
 		if b.requests[class] >= b.limits.SearchCalls || b.search.Remaining <= b.limits.SearchReserve {
 			b.mu.Unlock()
@@ -325,6 +325,11 @@ func (b *budget) observe(header http.Header) {
 		b.halt("quota headers missing")
 		return
 	}
+	b.observeCore(q)
+}
+
+// observeCore updates the quota without changing the pass cap. The caller holds b.mu.
+func (b *budget) observeCore(q quota) {
 	now := b.clock.Now()
 	if resetAt := time.Unix(q.Reset, 0); !resetAt.Equal(b.reset) {
 		b.baselineAt = now
@@ -378,14 +383,17 @@ var haltAdvice = map[string]string{
 	"throttled":             "GitHub rate-limited the token; rerun after the reset, and check that nothing else uses the crawler's token",
 }
 
-// prepareReportProbe permits one read of the new quota window before publication.
-func (b *budget) prepareReportProbe() bool {
+// prepareQuotaProbe admits at most one additional quota read per pass.
+func (b *budget) prepareQuotaProbe(forSearch bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.clock.Now()
-	b.reportProbe = b.requests["rate_limit"] == 1 && b.halted == "" && now.Before(b.deadline) &&
+	if forSearch && (b.search.Remaining > b.limits.SearchReserve || b.requests["search"] >= b.limits.SearchCalls) {
+		return false
+	}
+	b.quotaProbe = b.requests["rate_limit"] == 1 && b.halted == "" && now.Before(b.deadline) &&
 		!b.searchObserved.IsZero() && b.search.Reset > 0 && now.Unix() >= b.search.Reset
-	return b.reportProbe
+	return b.quotaProbe
 }
 
 // report attributes each quota window to the dedicated crawler principal.

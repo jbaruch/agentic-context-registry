@@ -162,13 +162,8 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 			c.count("skipped.discovery")
 		}
 	}
-	if c.fatal == nil && b.prepareReportProbe() {
-		_, search, err := c.api.rateLimit(ctx)
-		if err != nil {
-			c.count("failed.quota_refresh")
-		} else {
-			b.search, b.searchObserved = search, b.clock.Now()
-		}
+	if c.fatal == nil {
+		c.refreshQuota(ctx, false)
 	}
 	if b.haltReason() == "credentials rejected" {
 		return Catalog{}, Report{}, credentialError()
@@ -177,6 +172,25 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 		return Catalog{}, Report{}, c.fatal
 	}
 	return c.publish()
+}
+
+// refreshQuota uses the pass's single extra probe when an expired reading
+// would block a search or leave the published report stale.
+func (c *crawler) refreshQuota(ctx context.Context, forSearch bool) bool {
+	if !c.budget.prepareQuotaProbe(forSearch) {
+		return false
+	}
+	core, search, err := c.api.rateLimit(ctx)
+	if err != nil {
+		c.rejected(err)
+		c.count("failed.quota_refresh")
+		return true
+	}
+	c.budget.mu.Lock()
+	defer c.budget.mu.Unlock()
+	c.budget.observeCore(core)
+	c.budget.search, c.budget.searchObserved = search, c.budget.clock.Now()
+	return true
 }
 
 func (c *crawler) count(key string) { c.counts[key]++ }
@@ -363,6 +377,9 @@ func (c *crawler) discover(ctx context.Context) []string {
 // considered. Both channels get priority in turn, even with a single slot.
 func (c *crawler) search(ctx context.Context, more func(int) bool, visit func(int, []searchHit, int64) bool, queries ...string) {
 	read := func(channel, page int) searchPage {
+		if c.refreshQuota(ctx, true) && (c.fatal != nil || !more(channel)) {
+			return searchPage{}
+		}
 		result, err := c.api.search(ctx, queries[channel], page)
 		if err != nil {
 			c.rejected(err)
