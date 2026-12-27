@@ -380,6 +380,18 @@ func canonicalJSON(format adapter.ConfigFormat, raw []byte) ([]byte, bool) {
 	return escaped.Bytes(), !bytes.Equal(escaped.Bytes(), raw)
 }
 
+// HasManagedJSONEntry checks a single retained entry independently of edits
+// elsewhere in the same settings file. Invalid JSON cannot supply a binding.
+func HasManagedJSONEntry(path string, content []byte, managedHash string) bool {
+	document, err := parseJSONDocument(path, content, false)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(document.locations(), func(location *configLocation) bool {
+		return ownedEntryMatches(adapter.ConfigJSON, location, managedHash)
+	})
+}
+
 func ownedEntryMatches(format adapter.ConfigFormat, location *configLocation, managedHash string) bool {
 	return slices.Contains(entryHashes(format, location), managedHash)
 }

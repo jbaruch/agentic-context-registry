@@ -607,8 +607,15 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				adapters[i] = native
 			case cursor.Adapter:
 				native.StandDown = hookHosts.HookImporters("cursor")
-				native.GrokUsesClaudeFreshness = slices.Contains(visible.Agents, "grok") &&
-					(slices.Contains(agentIDs, "claude-code") || retainsClaudeFreshness(carried))
+				if policy != freshness.PolicyNone && slices.Contains(visible.Agents, "grok") {
+					native.GrokUsesClaudeFreshness = slices.Contains(agentIDs, "claude-code")
+					if !native.GrokUsesClaudeFreshness {
+						native.GrokUsesClaudeFreshness, err = retainsClaudeFreshness(snapshot, carried)
+						if err != nil {
+							return Result{}, err
+						}
+					}
+				}
 				adapters[i] = native
 			}
 		}
@@ -937,16 +944,29 @@ func refuseWithoutHostAgents(selected, present []string, id, reason string, prod
 	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), reason, strings.Join(missing, " --agent "))
 }
 
-func retainsClaudeFreshness(carried realize.Ledger) bool {
+func retainsClaudeFreshness(project adapter.Snapshot, carried realize.Ledger) (bool, error) {
+	var binding, executable bool
 	for _, target := range carried.Targets {
 		for _, entry := range target.Entries {
-			if entry.Adapter == "claude-code" && entry.ArtifactKind == realize.ArtifactStructuredEntry &&
-				adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
-				return true
+			if entry.Adapter != "claude-code" || !adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
+				continue
+			}
+			file, err := project.ReadFile(target.Path)
+			if errors.Is(err, os.ErrNotExist) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			switch entry.ArtifactKind {
+			case realize.ArtifactFile:
+				executable = file.Mode.Perm()&0o100 != 0 && file.Hash == entry.ManagedHash
+			case realize.ArtifactStructuredEntry:
+				binding = preserve.HasManagedJSONEntry(target.Path, file.Content, entry.ManagedHash)
 			}
 		}
 	}
-	return false
+	return binding && executable, nil
 }
 
 func retainedHookAdapters(carried realize.Ledger) adapter.Selection {

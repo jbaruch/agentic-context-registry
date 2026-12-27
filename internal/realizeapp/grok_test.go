@@ -385,6 +385,39 @@ func TestGrokRulesInAHostGrokLoads(t *testing.T) {
 // outputs and the subset's own would both be loaded by Grok, the subset is
 // refused before any write; selecting both agents reconciles them.
 func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
+	t.Run("cursor with a changed retained Claude binding", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows realization supports only Codex")
+		}
+		root, packageRoot, state, value := realizationFixture(t)
+		initRepository(t, root)
+		value.Artifacts.Rules = nil
+		state.Project.Agents = []string{"claude-code", "cursor", "grok"}
+		if err := dependency.WriteState(root, state); err != nil {
+			t.Fatal(err)
+		}
+		application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+		realizeGrokSubset(t, application, root)
+		const settings = ".claude/settings.json"
+		config := readProjectFile(t, root, settings)
+		checkCursor := func(wantGuard bool) {
+			t.Helper()
+			realizeGrokSubset(t, application, root, "--agent", "cursor")
+			const path = ".cursor/hooks.json"
+			current := readProjectFile(t, root, path)
+			if freshnessHookCount(t, path, current) != 1 || bytes.Contains(current, []byte("GROK_HOOK_EVENT")) != wantGuard {
+				t.Fatalf("want one Cursor freshness binding with Grok guard %t, got %s", wantGuard, current)
+			}
+		}
+		writeFixture(t, filepath.Join(root, settings), []byte(`{"hooks":{}}`), 0o644)
+		checkCursor(false)
+		writeFixture(t, filepath.Join(root, settings), bytes.Replace(config, []byte("{"), []byte(`{"env":{},`), 1), 0o644)
+		checkCursor(true)
+		if err := os.Remove(filepath.Join(root, ".claude/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh")); err != nil {
+			t.Fatal(err)
+		}
+		checkCursor(false)
+	})
 	t.Run("retained grok output beside claude-code", func(t *testing.T) {
 		projectRoot, application := grokSkillFixture(t, []string{"grok"}, false)
 		realizeGrokSubset(t, application, projectRoot)
