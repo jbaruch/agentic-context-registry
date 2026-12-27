@@ -89,15 +89,11 @@ To check admission and cache routing without starting Go, run
 
 ## Catalog search pages
 
-The catalog package tests replay the committed search-page corpus. To explore
-additional inputs on Mini, run one worker for 1,000 executions with the target's
-fixed mutation seed. Go selects corpus entries based on elapsed time and its
-fuzz cache, so the generated sequence can vary. Replay an individual failure
-with the command Go prints for its saved input.
+Ordinary package tests replay the committed seeds in `FuzzSearchPage`. Add new
+regression cases with `f.Add` in `internal/catalog/search_page_test.go`.
 
 ```sh
-/usr/local/libexec/mini-job run -- go test -p 2 -timeout 40m \
-  -run '^$' -fuzz '^FuzzSearchPage$' -fuzztime 1000x -parallel 1 ./internal/catalog
+/usr/local/libexec/mini-job run -- go test -p 2 -timeout 40m ./internal/catalog
 ```
 
 ## Lanes

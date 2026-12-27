@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 )
@@ -62,14 +61,15 @@ func TestSearchPageKeepsValidHits(t *testing.T) {
 }
 
 func FuzzSearchPage(f *testing.F) {
-	// Pin Go's mutation seed in the coordinator and workers. Ordinary package
-	// tests replay only the fixed corpus below.
-	f.Setenv("GODEBUG", "fuzzseed=430,"+os.Getenv("GODEBUG"))
 	const second = `{"path":"agent-plugin.yaml","repository":{"id":11,"full_name":"owner/second","private":false},"score":1}`
 	f.Add("null", "3", "false")
 	f.Add(second, "3", "false")
 	f.Add("{}", "1", "false")
 	f.Add("[]", `"two"`, "null")
+	f.Add(second, `"3"`, "false")
+	f.Add(second, "3", "null")
+	f.Add(second, "3", `"false"`)
+	f.Add(second, "3", "true")
 	f.Fuzz(func(t *testing.T, neighbor, count, incomplete string) {
 		// Inject distinct verified producers around an arbitrary neighboring hit.
 		for _, field := range []string{neighbor, count, incomplete} {
@@ -97,6 +97,8 @@ func FuzzSearchPage(f *testing.F) {
 			}
 		} else if neighbor == second && next.Partial {
 			t.Fatal("valid GitHub metadata marked discovery partial")
+		} else if neighbor == "null" && !next.Partial {
+			t.Fatal("published a page with a null hit as complete")
 		}
 	})
 }
