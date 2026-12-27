@@ -188,17 +188,27 @@ func (c *crawler) rotate(values []string, stride int) []string {
 	return slices.Concat(values[shift:], values[:shift])
 }
 
+func (c *crawler) compareKnown(a, b string) int {
+	left, right := c.checkedAt(c.prior[a]), c.checkedAt(c.prior[b])
+	leftDue := c.now.Sub(left) >= fullCheckEvery
+	rightDue := c.now.Sub(right) >= fullCheckEvery
+	switch {
+	case leftDue && rightDue:
+		return left.Compare(right)
+	case leftDue:
+		return -1
+	case rightDue:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // checkKnown revisits listed sources by repository, due full checks oldest
 // first, then the rest in a daily rotation, within the known-source slots.
 func (c *crawler) checkKnown(ctx context.Context) {
 	ordered := c.rotate(slices.Sorted(maps.Keys(c.prior)), c.limits.KnownSources)
-	slices.SortStableFunc(ordered, func(a, b string) int {
-		left, right := c.checkedAt(c.prior[a]), c.checkedAt(c.prior[b])
-		if c.now.Sub(left) < fullCheckEvery && c.now.Sub(right) < fullCheckEvery {
-			return 0
-		}
-		return left.Compare(right)
-	})
+	slices.SortStableFunc(ordered, c.compareKnown)
 	byRepository := map[string][]string{}
 	slots := map[string]int{}
 	var repositories []string

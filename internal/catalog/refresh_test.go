@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -181,6 +182,51 @@ func TestRefreshStopsOnRejectedCredentials(t *testing.T) {
 
 		if _, _, err := Refresh(context.Background(), listedCatalog(10, "github:owner/plugin"), testOptions(github, clock)); !errors.Is(err, ErrCredentials) {
 			t.Fatalf("401 on %q: error = %v, want ErrCredentials", route, err)
+		}
+	}
+}
+
+func TestRefreshGivesOnlySlotToDueSource(t *testing.T) {
+	// fixtureNow is an even UTC day, so rotation leaves "a" ahead of "b".
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	github.repository("owner/a", 10)
+	github.repository("owner/b", 20)
+	prior := listedCatalog(10, "github:owner/a")
+	due := listedCatalog(20, "github:owner/b").Plugins[0]
+	due.CheckedAt = formatUTC(clock.now.Add(-fullCheckEvery))
+	prior.Plugins = append(prior.Plugins, due)
+	options := testOptions(github, clock)
+	options.Limits.KnownSources = 1
+
+	next, report := refresh(t, prior, options)
+	row, ok := find(next, due.Source)
+	if !ok || row.CheckedAt != formatUTC(fixtureNow) || report.Counts["skipped"] != 1 {
+		t.Fatalf("due source after refresh = %+v, counts = %v", row, report.Counts)
+	}
+}
+
+func TestCompareKnownStrictWeakOrdering(t *testing.T) {
+	// Matching ordered equivalence classes for every pair implies both
+	// transitivity of precedence and transitivity of equivalence.
+	classes := [][]string{{"oldest"}, {"due", "also due"}, {"just fresh", "newest"}}
+	ages := map[string]time.Duration{
+		"oldest": fullCheckEvery + time.Hour, "due": fullCheckEvery,
+		"also due": fullCheckEvery, "just fresh": fullCheckEvery - time.Second, "newest": 0,
+	}
+	c := crawler{now: fixtureNow, prior: map[string]Plugin{}}
+	for key, age := range ages {
+		c.prior[key] = Plugin{CheckedAt: formatUTC(fixtureNow.Add(-age))}
+	}
+	for i, left := range classes {
+		for j, right := range classes {
+			for _, a := range left {
+				for _, b := range right {
+					if got := cmp.Compare(c.compareKnown(a, b), 0); got != cmp.Compare(i, j) {
+						t.Errorf("compareKnown(%q, %q) sign = %d, want %d", a, b, got, cmp.Compare(i, j))
+					}
+				}
+			}
 		}
 	}
 }
