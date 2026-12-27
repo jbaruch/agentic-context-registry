@@ -109,7 +109,7 @@ function Row({ entry, terms }) {
     } catch (error) {
       if (!(error instanceof DOMException || error instanceof TypeError)) throw error
       setManual(true)
-      message = 'Copy failed. Copy the selected command manually.'
+      message = 'Copy failed. Copy this command manually:'
       commandText.current?.focus()
     }
     document.dispatchEvent(new Event('catalog-copy'))
@@ -151,19 +151,19 @@ function Row({ entry, terms }) {
     </details>
     {risk && <p className="hook-note"><b>{risk === 'scripts' ? 'Scripts' : risk} can run code.</b> Inspect the source before installing.</p>}
     <div className="install">
+      <span role="status" className={manual ? 'manual-copy' : undefined}>{feedback}</span>
       {manual
         ? <input ref={commandText} readOnly autoFocus value={command} aria-label={'Pinned command for ' + name}
           onFocus={event => event.currentTarget.select()} />
         : <code tabIndex={0} onFocus={event => window.getSelection()?.selectAllChildren(event.currentTarget)}>{command}</code>}
       <button type="button" onClick={copyCommand} aria-label={'Copy pinned command for ' + name}>Copy pinned command</button>
-      <span role="status">{feedback}</span>
     </div>
   </li>
 }
 
 const List = memo(function List(/** @type {{ rows: Entry[], terms: string[] }} */ { rows, terms }) {
   return <ul className="plugins" role="list">{rows.map(entry =>
-    <Row key={entry.plugin.source + '@' + entry.plugin.commit} entry={entry} terms={terms} />)}</ul>
+    <Row key={entry.plugin.source} entry={entry} terms={terms} />)}</ul>
 })
 
 /** @param {{ data: Snapshot }} props */

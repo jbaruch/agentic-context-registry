@@ -130,6 +130,29 @@ test('filtering out a denied card discards its manual copy instruction', async (
   await expect(item.getByRole('status', { includeHidden: true })).toBeEmpty()
 })
 
+test('manual copy stays with the matching plugin after search and clear', async ({ page }) => {
+  await serveCatalog(page, data => {
+    data.plugins[2].stars = 2000
+    return data
+  })
+  await page.goto('/catalog/')
+  const { rows, query, clear } = controls(page)
+  const item = rows.filter({ has: page.getByRole('heading', { name: names[0], exact: true }) })
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError') }
+  })
+  await item.getByRole('button').click()
+  await expect(item.getByRole('textbox')).toBeFocused()
+  await query.fill('acme')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.first().getByRole('textbox')).toHaveValue("acr install '" + kit.source + '@' + kit.commit + "'")
+  await clear.click()
+  await expect(query).toBeFocused()
+  await expect(rows.first().getByRole('textbox')).toHaveCount(0)
+  await expect(item.getByRole('status')).toHaveText('Copy failed. Copy this command manually:')
+  await expect(item.getByRole('textbox')).toHaveValue("acr install '" + kit.source + '@' + kit.commit + "'")
+})
+
 test('clipboard denial selects the entire command for keyboard copying', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.setViewportSize({ width: 768, height: 900 })
@@ -152,6 +175,12 @@ test('clipboard denial selects the entire command for keyboard copying', async (
   await page.keyboard.press('Tab')
   await expect(copy).toBeFocused()
   await page.keyboard.press('Shift+Tab')
+  await expect(command).toBeFocused()
+  await expect(command).toHaveJSProperty('selectionStart', 0)
+  await expect(command).toHaveJSProperty('selectionEnd', expected.length)
+  await command.press('ArrowRight')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
   await expect(command).toBeFocused()
   await expect(command).toHaveJSProperty('selectionStart', 0)
   await expect(command).toHaveJSProperty('selectionEnd', expected.length)
