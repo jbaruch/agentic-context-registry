@@ -307,6 +307,8 @@ func TestFinalizeKeepsPowerShellComments(t *testing.T) {
 	for name, command := range map[string]string{
 		"line":  "Write-Output keep # don't remove this hook",
 		"block": "Write-Output <# don't read " + manifest + " #> keep",
+		"quote": "Write-Output 'keep'# don't remove this hook",
+		"index": "Write-Output $args[0]# don't remove this hook",
 	} {
 		t.Run(name, func(t *testing.T) {
 			settings := `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"` + command + `"}]}}`

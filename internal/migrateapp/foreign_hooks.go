@@ -180,7 +180,8 @@ func powerShellList(command string) []string {
 			parts = append(parts, command[start:i])
 			start = i + 1
 		}
-		tokenStart = quote == 0 && strings.IndexByte(" \t\r\n,;|&(){}", c) >= 0
+		// A comment can immediately follow a closed string or index expression.
+		tokenStart = quote == 0 && strings.IndexByte(" \t\r\n,;|&(){}]'\"", c) >= 0
 	}
 	if quote != 0 {
 		return nil
