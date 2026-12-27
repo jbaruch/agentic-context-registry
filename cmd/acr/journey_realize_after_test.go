@@ -420,8 +420,8 @@ func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
 	}
 	failed := project.run(4, "install", alpha.source, "--json")
 	details := journeyError(t, failed.stderr)
-	combos := details["combinations"].([]any)
-	if details["code"] != "unsupported_adapter_capability" || len(combos) == 0 || combos[0].(map[string]any)["source"] != alpha.source {
+	combos, ok := details["combinations"].([]any)
+	if !ok || details["code"] != "unsupported_adapter_capability" || len(combos) != 2 || combos[0].(map[string]any)["source"] != alpha.source {
 		t.Fatalf("capability JSON: %s", failed.stderr)
 	}
 	project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")

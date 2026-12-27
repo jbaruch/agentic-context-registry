@@ -1099,7 +1099,8 @@ func TestFirstInstallDoesNotOfferAgentsTheSetupQuestionJustLeftOut(t *testing.T)
 		"freshness":         {Values: []string{"outdated"}},
 		"unselected-agents": {Values: []string{"yes"}},
 	}}
-	application := installedApplication(succeeding(), prompter, nil, "claude")
+	inner := succeeding()
+	application := installedApplication(inner, prompter, nil, "claude")
 
 	if _, err := application.Execute(t.Context(), installInvocation(root)); err != nil {
 		t.Fatal(err)
@@ -1111,7 +1112,7 @@ func TestFirstInstallDoesNotOfferAgentsTheSetupQuestionJustLeftOut(t *testing.T)
 	if _, asked := prompter.question("unselected-agents"); asked {
 		t.Fatalf("asked %#v, want no offer right after the setup question", prompter.asked)
 	}
-	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
-		t.Fatalf("agents = %#v, want the setup answer", got)
+	if len(inner.calls) != 1 || inner.calls[0].SelectedInstallSetup == nil || !reflect.DeepEqual(inner.calls[0].SelectedInstallSetup.Agents, []string{"codex"}) {
+		t.Fatal("install did not receive the answered agent selection")
 	}
 }

@@ -575,8 +575,8 @@ func TestJSONBoundaryEmitsOneEnvelopeWithoutQuestions(t *testing.T) {
 			if answers.reads != 0 || questions.Len() != 0 {
 				t.Fatalf("%s read stdin %d time(s) and wrote %q", name, answers.reads, questions.String())
 			}
-			if loadedProject(t, root).Freshness != "install" {
-				t.Fatalf("%s did not settle the project: %#v", name, loadedProject(t, root))
+			if len(inner.calls) != 1 || inner.calls[0].SelectedInstallSetup == nil || inner.calls[0].SelectedInstallSetup.Freshness != "install" {
+				t.Fatalf("%s did not pass the default freshness policy to install", name)
 			}
 		})
 	}
