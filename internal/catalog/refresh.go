@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,11 +20,15 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"go.yaml.in/yaml/v4"
 )
 
 const (
 	fullCheckEvery = 5 * 24 * time.Hour
 	expireAfter    = 7 * 24 * time.Hour
+
+	producerQuery = `schemaVersion filename:agent-plugin.yaml`
+	consumerQuery = `schemaVersion "github:" filename:agents.yaml`
 )
 
 // Options configures one crawl pass.
@@ -67,7 +73,9 @@ type Report struct {
 	// RFC 3339 time, "none" when it lasts until reset, or "unavailable"
 	// when GitHub has not confirmed usage.
 	QuotaRunOut string
-	Alerts      []string
+	// SearchRunOut uses the same format for the independent code-search quota.
+	SearchRunOut string
+	Alerts       []string
 }
 
 // ErrCredentials reports a missing or rejected crawl credential.
@@ -78,23 +86,25 @@ func credentialError() error {
 }
 
 type crawler struct {
-	limits   Limits
-	now      time.Time
-	day      int64
-	budget   *budget
-	api      *api
-	github   *dependency.GitHubClient
-	warnings *countingWriter
-	prior    map[string]Plugin
-	rows     map[string]Plugin // published candidates by source
-	partial  bool
-	fatal    error
-	counts   map[string]int
-	full     int // successful full verifications
+	limits       Limits
+	now          time.Time
+	day          int64
+	budget       *budget
+	api          *api
+	github       *dependency.GitHubClient
+	warnings     *countingWriter
+	repositories map[dependency.Repository]*repositoryCache
+	prior        map[string]Plugin
+	rows         map[string]Plugin // published candidates by source
+	added        map[string]bool   // rows admitted or replaced from scratch
+	partial      bool
+	fatal        error
+	counts       map[string]int
 }
 
-// Refresh runs one pass over the validated prior snapshot and returns the
-// next snapshot. Failure to start, or a rejected credential, returns an error
+// Refresh runs one pass over the validated prior snapshot, then discovers
+// new sources while verification capacity remains, and returns the next
+// snapshot. Failure to start, or a rejected credential, returns an error
 // and no snapshot, so the live one stays published.
 func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Report, error) {
 	if options.Clock == nil {
@@ -123,14 +133,15 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 		api: &api{client: httpClient, token: token},
 		github: dependency.NewGitHubClient(dependency.WithHTTPClient(httpClient),
 			dependency.WithTokenProvider(func(context.Context) string { return token })),
-		warnings: &countingWriter{}, prior: map[string]Plugin{}, rows: map[string]Plugin{},
-		counts: map[string]int{},
+		repositories: map[dependency.Repository]*repositoryCache{},
+		warnings:     &countingWriter{}, prior: map[string]Plugin{}, rows: map[string]Plugin{},
+		added: map[string]bool{}, counts: map[string]int{},
 	}
 	for _, plugin := range prior.Plugins {
 		c.prior[plugin.Source] = plugin
 		c.rows[plugin.Source] = plugin
 	}
-	core, err := c.api.rateLimit(ctx)
+	core, search, err := c.api.rateLimit(ctx)
 	if c.rejected(err) {
 		return Catalog{}, Report{}, c.fatal
 	}
@@ -141,8 +152,20 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 		}
 		return Catalog{}, Report{}, diagnostic.WithAdvice(fmt.Errorf("read rate limits: %w", err), advice)
 	}
-	b.plan(core)
+	b.plan(core, search)
 	c.checkKnown(ctx)
+	if c.fatal == nil {
+		if b.spare() >= verifyCalls {
+			c.checkLeads(ctx, c.discover(ctx))
+		} else {
+			// No lead could be verified, so its search would be wasted.
+			c.partial = true
+			c.count("skipped.discovery")
+		}
+	}
+	if c.fatal == nil {
+		c.refreshQuota(ctx, false)
+	}
 	if b.haltReason() == "credentials rejected" {
 		return Catalog{}, Report{}, credentialError()
 	}
@@ -152,11 +175,35 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 	return c.publish()
 }
 
+// refreshQuota uses the pass's single extra probe when an expired reading
+// would block a search or leave the published report stale.
+func (c *crawler) refreshQuota(ctx context.Context, forSearch bool) bool {
+	if !c.budget.prepareQuotaProbe(forSearch) {
+		return false
+	}
+	core, search, err := c.api.rateLimit(ctx)
+	if err != nil {
+		c.rejected(err)
+		c.count("failed.quota_refresh")
+		return true
+	}
+	c.budget.mu.Lock()
+	defer c.budget.mu.Unlock()
+	c.budget.observeCore(core)
+	c.budget.firstPageAt = time.Time{}
+	c.budget.search, c.budget.searchObserved = search, c.budget.clock.Now()
+	return true
+}
+
 func (c *crawler) count(key string) { c.counts[key]++ }
 
 func (c *crawler) remove(source, reason string) {
-	delete(c.rows, source)
-	c.count("removed." + reason)
+	if _, listed := c.rows[source]; listed {
+		delete(c.rows, source)
+		c.count("removed." + reason)
+	} else {
+		c.count("rejected." + reason)
+	}
 }
 
 // rejected records a credential rejection as fatal and reports it.
@@ -234,6 +281,279 @@ func (c *crawler) checkKnown(ctx context.Context) {
 	}
 }
 
+// discover reads the producer and consumer search channels one page at a
+// time and returns new sources in admission order, at most NewSources of
+// them. Each admitted lead reserves its verification calls, and no search
+// page, consumer file or further lead is read once its leads could no
+// longer be verified behind the reserved ones.
+func (c *crawler) discover(ctx context.Context) []string {
+	var leads []string
+	seen := map[string]bool{}
+	queued := map[string][]string{}
+	reserved := 0
+	// admit queues source if its verification still fits and reports
+	// whether a further lead could.
+	admit := func(source string) bool {
+		if seen[source] || c.prior[source].Source != "" {
+			return true
+		}
+		if scheme, err := dependency.SourceScheme(source); err != nil || scheme != dependency.SchemeGitHub {
+			return true
+		}
+		if len(leads) >= c.limits.NewSources {
+			c.partial = true
+			return false
+		}
+		seen[source] = true
+		key, _, _ := strings.Cut(source, "#")
+		group := append(queued[key], source)
+		cost := groupCalls(key, group) - groupCalls(key, queued[key])
+		if c.budget.spare() < reserved+cost {
+			c.partial = true
+			c.count("skipped")
+			return true // later hits may be siblings of an admitted lead
+		}
+		queued[key] = group
+		reserved += cost
+		leads = append(leads, source)
+		return true
+	}
+	files := 0
+	visit := func(channel int, hits []searchHit, rotation int64) bool {
+		for offset := range hits {
+			// Advance within a page each time it gets first turn.
+			hit := hits[(int(rotation%int64(len(hits)))+offset)%len(hits)]
+			if len(leads) >= c.limits.NewSources || c.fatal != nil {
+				c.partial = true
+				return false
+			}
+			if channel == 0 {
+				if source, ok := producerSource(hit); ok && !admit(source) {
+					return false
+				}
+				continue
+			}
+			if !publicHit(hit) || path.Base(hit.Path) != dependency.ProjectFilename || !cleanPath(hit.Path) {
+				continue
+			}
+			if files >= c.limits.ConsumerFiles {
+				c.partial = true
+				return true
+			}
+			if c.budget.spare() < reserved+consumerReadCalls+verifyCalls {
+				// Reading the file would leave too little to verify a lead from it.
+				c.partial = true
+				c.count("skipped.consumer")
+				return true
+			}
+			files++
+			for _, source := range c.consumerSources(ctx, hit, rotation/int64(len(hits))) {
+				if !admit(source) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	more := func(channel int) bool {
+		spare := c.budget.spareAfterSearch() - reserved
+		if len(leads) >= c.limits.NewSources || c.fatal != nil || spare < verifyCalls {
+			c.partial = true
+			return false
+		}
+		if channel == 1 && (files >= c.limits.ConsumerFiles || spare < consumerReadCalls+verifyCalls) {
+			c.partial = true
+			c.count("skipped.consumer")
+			return false
+		}
+		return true
+	}
+	c.search(ctx, more, visit, producerQuery, consumerQuery)
+	c.counts["leads"] = len(leads)
+	return leads
+}
+
+// search uses page one's total to rotate the first page and first hit
+// considered. Both channels get priority in turn, even with a single slot.
+func (c *crawler) search(ctx context.Context, more func(int) bool, visit func(int, []searchHit, int64) bool, queries ...string) {
+	read := func(channel, page, firstTotal int) searchPage {
+		if c.refreshQuota(ctx, true) && (c.fatal != nil || !more(channel)) {
+			return searchPage{}
+		}
+		result, err := c.api.search(ctx, queries[channel], page)
+		if err != nil {
+			c.rejected(err)
+			c.partial = true
+			c.count("deferred.search")
+		} else if *result.Incomplete || (page > 1 && result.Total != firstTotal) {
+			c.partial = true
+			c.count("incomplete.search")
+		}
+		return result
+	}
+	turn := c.day / int64(len(queries))
+	for offset := range queries {
+		channel := (int(c.day%int64(len(queries))) + offset) % len(queries)
+		if !more(channel) {
+			continue
+		}
+		first := read(channel, 1, 0)
+		if c.fatal != nil {
+			return
+		}
+		pages := max(1, (min(first.Total, 1000)+99)/100)
+		rotation := turn / int64(pages)
+		primary := 1 + int(turn%int64(pages))
+		c.partial = c.partial || pages > 2
+		if primary != 1 && more(channel) {
+			result := read(channel, primary, first.Total)
+			if c.fatal != nil || !visit(channel, result.Items, rotation) {
+				return
+			}
+		}
+		if !visit(channel, first.Items, rotation) {
+			return
+		}
+		if primary == 1 && pages > 1 && more(channel) {
+			result := read(channel, 2+int(rotation%int64(pages-1)), first.Total)
+			if c.fatal != nil || !visit(channel, result.Items, rotation) {
+				return
+			}
+		}
+	}
+}
+
+func publicHit(hit searchHit) bool {
+	return hit.Repository.ID > 0 && hit.Repository.Private != nil && !*hit.Repository.Private
+}
+
+func cleanPath(value string) bool {
+	return value != "" && path.Clean(value) == value && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "../") && value != ".."
+}
+
+// producerSource maps only a root manifest and plugins/<slug>/ manifests.
+func producerSource(hit searchHit) (string, bool) {
+	if !publicHit(hit) {
+		return "", false
+	}
+	source := "github:" + strings.ToLower(hit.Repository.FullName)
+	switch {
+	case hit.Path == manifest.Filename:
+	case strings.HasPrefix(hit.Path, "plugins/") && strings.Count(hit.Path, "/") == 2 && path.Base(hit.Path) == manifest.Filename:
+		source += "#" + strings.Split(hit.Path, "/")[1]
+	default:
+		return "", false
+	}
+	scheme, err := dependency.SourceScheme(source)
+	return source, err == nil && scheme == dependency.SchemeGitHub
+}
+
+// consumerSources reads one public consumer file after an identity check and
+// returns its GitHub dependency sources. Pins, paths and holds are ignored.
+func (c *crawler) consumerSources(ctx context.Context, hit searchHit, rotation int64) []string {
+	repository, err := dependency.ParseSource("github:" + strings.ToLower(hit.Repository.FullName))
+	if err != nil {
+		return nil
+	}
+	if verdict, _ := c.identity(ctx, repository); verdict != "" {
+		if verdict == "deferred" {
+			c.count("deferred.consumer")
+			c.partial = true
+		}
+		return nil
+	}
+	contents, present, err := c.api.file(ctx, repository, hit.Path, c.limits.ConsumerFileBytes)
+	if c.rejected(err) {
+		return nil
+	}
+	if err != nil {
+		// Inconclusive or over the size bound: its declarations were skipped.
+		c.count("deferred.consumer")
+		c.partial = true
+		c.count("consumer.unreadable")
+		return nil
+	}
+	if !present {
+		c.count("consumer.unreadable")
+		return nil
+	}
+	var project struct {
+		Dependencies []struct {
+			Source string `yaml:"source"`
+		} `yaml:"dependencies"`
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(contents))
+	if decoder.Decode(&project) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) {
+		c.count("consumer.unreadable")
+		return nil
+	}
+	var sources []string
+	seen := map[string]bool{}
+	for _, declaration := range project.Dependencies {
+		source := declaration.Source
+		if seen[source] || c.prior[source].Source != "" {
+			continue
+		}
+		if scheme, err := dependency.SourceScheme(source); err != nil || scheme != dependency.SchemeGitHub {
+			continue
+		}
+		seen[source] = true
+		sources = append(sources, source)
+	}
+	c.count("consumer.files")
+	if len(sources) == 0 {
+		return nil
+	}
+	// Each time this file gets first turn, advance past a different lead.
+	start := int(rotation % int64(len(sources)))
+	sources = slices.Concat(sources[start:], sources[:start])
+	if len(sources) > c.limits.LeadsPerFile {
+		c.partial = true
+		sources = sources[:c.limits.LeadsPerFile]
+	}
+	return sources
+}
+
+// groupCalls reserves one verification per repository, plus a shallow root
+// lookup if a recursive tree cannot answer for both root and selectors.
+func groupCalls(repository string, sources []string) int {
+	if len(sources) == 0 {
+		return 0
+	}
+	if len(sources) > 1 && slices.Contains(sources, repository) {
+		return verifyCalls + 1
+	}
+	return verifyCalls
+}
+
+// checkLeads verifies new sources from scratch, grouped by repository.
+func (c *crawler) checkLeads(ctx context.Context, leads []string) {
+	before := c.counts["deferred"]
+	byRepository := map[string][]string{}
+	var repositories []string
+	for _, source := range leads {
+		key, _, _ := strings.Cut(source, "#")
+		if byRepository[key] == nil {
+			repositories = append(repositories, key)
+		}
+		byRepository[key] = append(byRepository[key], source)
+	}
+	for _, key := range repositories {
+		// Discovery reserved each group's calls, but outside use of the
+		// token may have spent them since.
+		if c.fatal != nil || c.budget.spare() < groupCalls(key, byRepository[key]) {
+			c.partial = true
+			c.counts["skipped"] += len(byRepository[key])
+			continue
+		}
+		repository, _ := dependency.ParseSource(key)
+		c.checkRepository(ctx, repository, byRepository[key], len(byRepository[key]))
+	}
+	if deferred := c.counts["deferred"] - before; deferred > 0 {
+		c.counts["deferred.leads"] = deferred
+	}
+}
+
 // identity confirms one public repository from a single GET, rechecking a
 // 404 once. It returns "" when public, otherwise the removal reason or
 // "deferred".
@@ -264,9 +584,8 @@ func manifestPath(source string) string {
 	return manifest.Filename
 }
 
-// checkRepository light-checks the given listed sources of one repository:
-// public identity, the same repository ID and the default-branch manifest.
-// A changed or due release also undergoes full verification.
+// checkRepository applies identity verdicts to all siblings. It checks manifests
+// within the slot limit and fully verifies new, changed or due releases.
 func (c *crawler) checkRepository(ctx context.Context, repository dependency.Repository, sources []string, slots int) {
 	verdict, id := c.identity(ctx, repository)
 	switch verdict {
@@ -284,9 +603,8 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 	}
 	var present []string
 	var eligible []string
-	recursive := false
 	for i, source := range sources {
-		if c.prior[source].RepositoryID != repositoryID(id) {
+		if prior, known := c.prior[source]; known && prior.RepositoryID != repositoryID(id) {
 			c.remove(source, "reused")
 			continue
 		}
@@ -296,21 +614,43 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 			continue
 		}
 		eligible = append(eligible, source)
-		recursive = recursive || strings.Contains(source, "#")
 	}
 	if len(eligible) == 0 {
 		return
 	}
-	tree, err := c.api.repositoryTree(ctx, repository, recursive)
-	if c.rejected(err) {
+	recursive := slices.ContainsFunc(eligible, func(source string) bool { return strings.Contains(source, "#") })
+	cache := c.repositories[repository]
+	if cache == nil || cache.id != id {
+		cache = &repositoryCache{id: id, recursive: recursive, GitHub: c.github, archives: map[string]downloadResult{}, assets: map[int64]downloadResult{}}
+		cache.tree, cache.treeErr = c.api.repositoryTree(ctx, repository, recursive)
+		if _, listed := c.prior[eligible[0]]; listed {
+			c.repositories[repository] = cache
+		}
+	} else if recursive && !cache.recursive {
+		// Discovery needs selector paths that the listed root's tree did not cover.
+		cache.tree, cache.treeErr = c.api.repositoryTree(ctx, repository, true)
+		cache.recursive = true
+	}
+	if c.rejected(cache.treeErr) {
 		return
 	}
 	for _, source := range eligible {
-		if err != nil {
-			c.deferOne()
-			continue
+		file := manifestPath(source)
+		tree, err := cache.tree, cache.treeErr
+		var exists bool
+		if err == nil {
+			exists, err = tree.regularFile(file)
 		}
-		exists, err := tree.regularFile(manifestPath(source))
+		if err != nil && cache.recursive && file == manifest.Filename && c.budget.haltReason() == "" {
+			// An oversized or incomplete recursive tree can still have a verifiable root.
+			tree, err = c.api.repositoryTree(ctx, repository, false)
+			if c.rejected(err) {
+				return
+			}
+			if err == nil {
+				exists, err = tree.regularFile(file)
+			}
+		}
 		switch {
 		case exists:
 			c.count("confirmed")
@@ -335,11 +675,10 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 		}
 		return
 	}
-	cache := &repositoryCache{GitHub: c.github, archives: map[string]downloadResult{}, assets: map[int64]downloadResult{}}
 	resolver := dependency.NewResolverWithWarnings(cache, c.warnings)
 	for _, source := range present {
-		previous := c.prior[source]
-		if previous.Tag == release.Tag && previous.Commit == commit && c.now.Sub(c.checkedAt(previous)) < fullCheckEvery {
+		previous, known := c.prior[source]
+		if known && previous.Tag == release.Tag && previous.Commit == commit && c.now.Sub(c.checkedAt(previous)) < fullCheckEvery {
 			c.count("unchanged")
 			continue
 		}
@@ -367,8 +706,12 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 			continue
 		}
 		c.rows[source] = row
-		c.count("verified")
-		c.full++
+		if known {
+			c.count("verified")
+		} else {
+			c.added[source] = true
+			c.count("admitted")
+		}
 	}
 }
 
@@ -396,7 +739,7 @@ func (c *crawler) failed(source string, err error, reason string) {
 func (c *crawler) row(source string, id int64, verified dependency.VerifiedRelease) Plugin {
 	value := verified.Manifest
 	plugin := Plugin{
-		SchemaVersion: schemaVersion, Source: source, RepositoryID: repositoryID(id),
+		SchemaVersion: SchemaVersion, Source: source, RepositoryID: repositoryID(id),
 		Version: verified.Lock.PackageVersion, Tag: verified.Lock.Tag, Commit: verified.Lock.Commit,
 		CheckedAt: formatUTC(c.now), Description: safeDescription(value.Description),
 		Skills: []string{}, Rules: []string{}, Scripts: []string{}, Hooks: [][2]string{},
@@ -424,12 +767,12 @@ func (c *crawler) row(source string, id int64, verified dependency.VerifiedRelea
 }
 
 // publish drops rows seven days past their full verification, packs the
-// survivors in source order, and reports backlog, budget and quota alerts.
+// survivors before new rows, and reports backlog, budget and quota alerts.
 func (c *crawler) publish() (Catalog, Report, error) {
-	var rows []Plugin
+	var carried, added []Plugin
 	var oldestDue time.Time
 	due := 0
-	for _, plugin := range c.rows {
+	for source, plugin := range c.rows {
 		age := c.now.Sub(c.checkedAt(plugin))
 		if age >= expireAfter {
 			c.count("expired")
@@ -441,33 +784,53 @@ func (c *crawler) publish() (Catalog, Report, error) {
 				oldestDue = c.checkedAt(plugin)
 			}
 		}
-		rows = append(rows, plugin)
+		if c.added[source] {
+			added = append(added, plugin)
+		} else {
+			carried = append(carried, plugin)
+		}
 	}
 	generated := formatUTC(c.now)
-	plugins, omitted, err := pack(generated, c.partial, rows)
+	plugins, omitted, err := pack(generated, c.partial, carried, added)
 	if err != nil {
 		return Catalog{}, Report{}, err
 	}
-	runOut, alerts := c.budget.report(c.counts)
+	runOut, searchRunOut, alerts := c.budget.report(c.counts)
+	if c.counts["failed.quota_refresh"] > 0 {
+		alerts = append(alerts, "search quota refresh failed: check GitHub status and retry the report on the next pass")
+	}
+	if c.counts["incomplete.search"] > 0 {
+		alerts = append(alerts, "GitHub returned incomplete code search results: check GitHub status and retry the pass")
+	}
+	if c.counts["deferred.search"] > 0 {
+		alerts = append(alerts, "code search deferred: check search quota, GitHub status and token access, then retry")
+	}
+	if c.counts["deferred.leads"] > 0 {
+		alerts = append(alerts, "lead verification deferred: check GitHub status, token read access and pass limits, then retry")
+	}
+	if c.counts["deferred.consumer"] > 0 {
+		alerts = append(alerts, "consumer reads deferred: check GitHub status, token read access and the consumer file size limit, then retry")
+	}
 	if c.counts["deferred.storage"] > 0 {
 		alerts = append(alerts, "verification deferred: check temporary storage space and permissions, then retry")
 	}
 	if omitted {
 		c.partial = true
-		c.counts["overflow"] = len(rows) - len(plugins)
-		alerts = append(alerts, "snapshot size limit omitted rows: if overflow recurs, raise maxBytes in internal/catalog and catalog-json.md")
+		c.counts["overflow"] = len(carried) + len(added) - len(plugins)
+		alerts = append(alerts, "snapshot size limit omitted rows; they stay unlisted until found again: if overflow recurs, raise maxBytes in internal/catalog and catalog-json.md")
 	}
 	c.counts["published"] = len(plugins)
 	c.counts["warnings"] = c.warnings.count()
 	if due > 0 {
 		// At the observed completions per pass, would the oldest due row
 		// reach expiry before its turn?
-		if c.full == 0 || !c.now.Add(time.Duration((due+c.full-1)/c.full)*24*time.Hour).Before(oldestDue.Add(expireAfter)) {
-			alerts = append(alerts, fmt.Sprintf("full-check backlog: %d due rows at %d completions per pass; due rows will expire unpublished: check the deferred and requests.core counts, then raise Limits.CoreCalls or run passes more often", due, c.full))
+		completed := c.counts["verified"]
+		if completed == 0 || !c.now.Add(time.Duration((due+completed-1)/completed)*24*time.Hour).Before(oldestDue.Add(expireAfter)) {
+			alerts = append(alerts, fmt.Sprintf("full-check backlog: %d due rows at %d completions per pass; due rows will expire unpublished: check the deferred and requests.core counts, then raise Limits.CoreCalls or run passes more often", due, completed))
 		}
 	}
-	value := Catalog{SchemaVersion: schemaVersion, GeneratedAt: generated, Partial: c.partial, Plugins: plugins}
-	return value, Report{Counts: c.counts, QuotaRunOut: runOut, Alerts: alerts}, nil
+	value := Catalog{SchemaVersion: SchemaVersion, GeneratedAt: generated, Partial: c.partial, Plugins: plugins}
+	return value, Report{Counts: c.counts, QuotaRunOut: runOut, SearchRunOut: searchRunOut, Alerts: alerts}, nil
 }
 
 // repositoryCache shares immutable downloads across the selectors of one
@@ -475,8 +838,12 @@ func (c *crawler) publish() (Catalog, Report, error) {
 // validated repository and asset ID instead of supplied links.
 type repositoryCache struct {
 	dependency.GitHub
-	archives map[string]downloadResult
-	assets   map[int64]downloadResult
+	id        int64
+	tree      repositoryTree
+	treeErr   error
+	recursive bool
+	archives  map[string]downloadResult
+	assets    map[int64]downloadResult
 }
 
 type downloadResult struct {
