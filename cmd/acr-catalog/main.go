@@ -9,8 +9,10 @@
 // unavailable: the command writes nothing and the live snapshot stays
 // published.
 //
-// It reads the GitHub credential only from ACR_CATALOG_TOKEN and never from
-// ambient GitHub, gh or Git credentials.
+// Set ACR_CATALOG_TOKEN to a read-only token for a dedicated GitHub App
+// installation or a fine-grained token for a crawler-only account. In Actions,
+// when using an installation token, also expose github.token as GITHUB_TOKEN
+// so the crawler can reject the shared job credential before making a request.
 //
 // On success it exits 0 and prints the pass report to stdout as
 // newline-delimited key=value lines: partial=true or partial=false, then one
@@ -31,6 +33,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/catalog"
 )
@@ -68,13 +71,13 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 		return 1
 	}
 	next, report, err := catalog.Refresh(ctx, prior, catalog.Options{
-		Token:     func(context.Context) string { return os.Getenv(tokenVariable) },
+		Token:     crawlerToken,
 		Transport: network,
 		Clock:     clock,
 		Limits:    catalog.DefaultLimits(),
 	})
 	if errors.Is(err, catalog.ErrCredentials) {
-		fmt.Fprintf(stderr, "error: %v\nThe token is read only from %s.\n", err, tokenVariable)
+		fmt.Fprintf(stderr, "error: %v\nSet %s to a read-only token for a dedicated GitHub App installation or a fine-grained token for a crawler-only account. In Actions, expose github.token as GITHUB_TOKEN for comparison when using an installation token.\n", err, tokenVariable)
 		return 1
 	}
 	if err != nil {
@@ -94,6 +97,25 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 		return 1
 	}
 	return 0
+}
+
+func crawlerToken(context.Context) string {
+	token := strings.TrimSpace(os.Getenv(tokenVariable))
+	job := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	if token == job {
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(token, "github_pat_"):
+		return token
+	case strings.HasPrefix(token, "ghs_"):
+		if os.Getenv("GITHUB_ACTIONS") == "true" && job == "" {
+			return ""
+		}
+		return token
+	default:
+		return ""
+	}
 }
 
 func readPrior(path string) (catalog.Catalog, error) {
