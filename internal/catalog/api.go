@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -211,19 +212,40 @@ type searchPage struct {
 }
 
 func (a *api) search(ctx context.Context, query string, page int) (searchPage, error) {
-	// Missing and null counts leave the destination unchanged during decoding.
-	result := searchPage{Total: -1}
 	const pageSize = 100
 	values := url.Values{"q": {query}, "per_page": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
-	if _, err := a.get(ctx, "/search/code", values, 16<<20, &result); err != nil {
+	var fields map[string]json.RawMessage
+	if _, err := a.get(ctx, "/search/code", values, 16<<20, &fields); err != nil {
 		return searchPage{}, err
 	}
-	if result.Total < 0 || result.Items == nil || result.Incomplete == nil {
-		return searchPage{}, errors.New("GitHub omitted a valid search count, items array or completion status")
+
+	var result searchPage
+	var total *int
+	var items []json.RawMessage
+	var pageErr error
+	if err := json.Unmarshal(fields["total_count"], &total); err != nil || total == nil || *total < 0 {
+		pageErr = errors.New("GitHub omitted a valid search count")
+	} else {
+		result.Total = *total
+	}
+	if err := json.Unmarshal(fields["incomplete_results"], &result.Incomplete); err != nil || result.Incomplete == nil {
+		pageErr = errors.New("GitHub omitted a valid search completion status")
+	}
+	if err := json.Unmarshal(fields["items"], &items); err != nil || items == nil {
+		return result, errors.New("GitHub omitted a valid search items array")
 	}
 	remaining := result.Total - (page-1)*pageSize
-	if remaining < 0 || len(result.Items) != min(pageSize, remaining) || (page > 1 && remaining == 0) {
-		return searchPage{}, errors.New("GitHub search count and page length disagree")
+	if len(items) != min(pageSize, remaining) || (page > 1 && remaining == 0) {
+		pageErr = errors.New("GitHub search count and page length disagree")
 	}
-	return result, nil
+	for _, raw := range items {
+		var hit searchHit
+		if err := jsonv2.Unmarshal(raw, &hit); err != nil || strings.TrimSpace(hit.Path) == "" ||
+			strings.TrimSpace(hit.Repository.FullName) == "" || hit.Repository.ID <= 0 || hit.Repository.Private == nil {
+			pageErr = errors.New("GitHub returned an invalid search hit")
+			continue
+		}
+		result.Items = append(result.Items, hit)
+	}
+	return result, pageErr
 }

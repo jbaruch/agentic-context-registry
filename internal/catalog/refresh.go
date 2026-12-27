@@ -385,9 +385,7 @@ func (c *crawler) search(ctx context.Context, more func(int) bool, visit func(in
 			c.rejected(err)
 			c.partial = true
 			c.count("deferred.search")
-			return searchPage{}
-		}
-		if *result.Incomplete {
+		} else if *result.Incomplete {
 			c.partial = true
 			c.count("incomplete.search")
 		}
