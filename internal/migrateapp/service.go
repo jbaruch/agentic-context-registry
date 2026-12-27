@@ -450,11 +450,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		if err != nil {
 			var conflict *preserve.ConflictError
 			if errors.As(err, &conflict) && conflict.Code == preserve.CodeConfigConflict {
+				const preview = "Preview with 'acr migrate tessl --finalize --dry-run' and your original options."
 				return refuse(migrate.Blocker{
 					Code: blockerPlanFailed, Path: conflict.Path, Detail: conflict.Message,
-					Remedy: "review the reported config and preview 'acr migrate tessl --finalize --dry-run' before retrying",
+					Remedy: preview,
 				}, &Error{Code: "finalization_blocked", Message: err.Error(), Cause: err, Actionable: true,
-					TextMessage: diagnostic.Textf("Kept %s. %s", conflict.Path, conflict.Message)})
+					TextMessage: diagnostic.Textf("No files were written. Kept %s.\n%s\n%s", conflict.Path, conflict.Message, preview)})
 			}
 			return refuse(migrate.Blocker{
 				Code: blockerPlanFailed, Detail: "finalization could not build a removal plan for this project",

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/pelletier/go-toml/v2"
@@ -143,6 +144,38 @@ func TestFinalizeSplicesNativeDispatchers(t *testing.T) {
 	edits := planPaths(plan)
 	if string(edits[codex].After) != prefix || string(edits[cursor].After) != `{"version":1,"hooks":{"stop":[{"command":"keep"}]}}` {
 		t.Fatalf("unexpected retained bytes: Codex %q, Cursor %q", edits[codex].After, edits[cursor].After)
+	}
+}
+
+func TestDuplicateDispatcherConflictOutput(t *testing.T) {
+	const path = ".claude/settings.json"
+	const group = `{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"Stop\" --agent=claude-code --schema-version=1"}]}`
+	const preview = "acr migrate tessl --finalize --dry-run"
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, path, `{"hooks":{"Stop":[`+group+`,`+group+`]}}`)
+	coexist(t, root)
+	before := hashTreeWithModes(t, root)
+	app := &Application{service: newService(vendorPanicRemote{}), fallback: cli.UnavailableApplication{}}
+	args := []string{"migrate", "tessl", "--finalize", "--project", root}
+	stdout, stderr, code := runCLI(t, app, args...)
+	if code != cli.ExitConflict || stdout != "" || strings.Contains(stderr, "Tessl-owned (frozen)") {
+		t.Errorf("expected a concise conflict, exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	for _, want := range []string{"No files were written", path, "hooks.Stop", "duplicate", preview} {
+		if strings.Count(stderr, want) != 1 {
+			t.Errorf("expected %q once in %q", want, stderr)
+		}
+	}
+	stdout, stderr, code = runCLI(t, app, append(args, "--json")...)
+	envelope := decodeAcceptanceEnvelope(t, stderr)
+	report := envelope.Result
+	if code != cli.ExitConflict || stdout != "" || envelope.Error.Code != "finalization_blocked" ||
+		report.Wrote || report.FinalizationReady || !ownershipNames(report.TesslOwned, path) || len(report.Blockers) != 1 ||
+		report.Blockers[0].Path != path || !strings.Contains(report.Blockers[0].Remedy, preview) {
+		t.Errorf("expected one actionable JSON blocker with inventory, exit=%d error=%v blockers=%+v", code, envelope.Error, report.Blockers)
+	}
+	if !mapsEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatal("duplicate dispatcher refusal changed the project")
 	}
 }
 

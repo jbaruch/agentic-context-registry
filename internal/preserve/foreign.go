@@ -187,7 +187,9 @@ func RemoveForeignConfigEntries(format adapter.ConfigFormat, filename string, co
 			return nil, nil, fmt.Errorf("foreign config evidence did not match %s in %q", foreignIdentity(selector), filename)
 		}
 		if len(matches) != 1 {
-			return nil, nil, fmt.Errorf("foreign config evidence ambiguously matched %d entries for %s in %q", len(matches), foreignIdentity(selector), filename)
+			return nil, nil, conflict(CodeConfigConflict, filename, fmt.Sprintf(
+				"Found %d identical entries at %s. Review the duplicates and keep only the intended entry.",
+				len(matches), strings.Join(selector.Container, ".")))
 		}
 		location := matches[0]
 		if table := location.tableContinuation(); table != "" {

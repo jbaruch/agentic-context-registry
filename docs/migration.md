@@ -102,7 +102,7 @@ Finalization stops before writing if a Tessl dispatcher remains or a retained ho
 
 In `powershell` and `command_windows` fields, unquoted, unescaped commas separate operands. A quoted `"plugin.json (copy),other.json"` is one filename and does not refer to `plugin.json`. Unfinished quotes, escapes or block comments stop finalization. Check indirect dependencies such as computed paths yourself.
 
-Remove the obsolete dispatcher or redirect the hook to a surviving file. Preview with `acr migrate tessl --finalize --dry-run`. Add `--json` to inspect the full inventory.
+Duplicate dispatchers for the same event make removal ambiguous. ACR exits `4` before writing and names the file and event. Review the duplicates and keep only the intended entry. For other hook conflicts, remove the obsolete dispatcher or redirect the hook to a surviving file. Preview with `acr migrate tessl --finalize --dry-run`. Add `--json` to inspect the full inventory.
 
 ACR deletes a script only inside the retiring plugin and only when its ledger owns that exact file and the current bytes match the recorded hash. ACR normally writes its own scripts outside `.tessl/`. The preview and final report list uncertain files once as “left for you to remove”. If `.tessl/` remains after `tessl.json` is gone, a second finalization exits `4` without writing. Review the retained files and their callers before cleaning up the remaining directories.
 
