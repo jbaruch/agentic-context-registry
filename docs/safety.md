@@ -53,12 +53,12 @@ The undo steps that run `acr init` or `acr realize` after restoring state apply 
 | `acr skill show [reference]` | Nothing | Nothing | Project and user files | No undo is needed |
 | `acr skill setup` | The ACR skill at each selected location | Older ACR skill copies at those locations | Other skills, project state, and hooks | Run `acr skill remove` with the same selection and scope |
 | `acr skill setup --agent NAME` | The ACR skill for the explicitly selected agents | Older ACR skill copies at those locations | Other skill locations | Run `acr skill remove` with the same selection and scope |
-| `acr skill setup --force` | The ACR skill, including at a foreign destination | Bundled files matching their recorded hashes | Personal files and edits unless replacement is explicitly confirmed | Run `acr skill remove` with the same selection and scope |
+| `acr skill setup --force` | The ACR skill, including at a foreign destination | Bundled files matching their receipt or recognized release bytes | Personal files and edits unless replacement is explicitly confirmed | Run `acr skill remove` with the same selection and scope |
 | `acr skill setup --replace-edited` | The ACR skill at the selected locations | Edited ACR entry points and unmodified bundled files | Other personal files, including edited references | Restore overwritten edits from your own backup |
 | `acr skill status` | Nothing | Nothing | Project and user files | No undo is needed |
 | `acr skill status --agent NAME` | Nothing | Nothing | Project and user files | No undo is needed |
-| `acr skill remove` | Nothing | Files matching ACR’s recorded hashes at the selected locations | Foreign skills, project state, and hooks | Run `acr skill setup` with the same selection and scope |
-| `acr skill remove --agent NAME` | Nothing | Files matching ACR’s recorded hashes for the explicitly selected agents | Other skill locations | Run `acr skill setup` with the same selection and scope |
+| `acr skill remove` | Nothing | Files matching their receipt or recognized release bytes at the selected locations | Foreign skills, project state, and hooks | Run `acr skill setup` with the same selection and scope |
+| `acr skill remove --agent NAME` | Nothing | Files matching their receipt or recognized release bytes for the explicitly selected agents | Other skill locations | Run `acr skill setup` with the same selection and scope |
 | `acr lint [PATH]` | Nothing | Nothing | Project and machine state, script contents, and network | No undo is needed |
 | `acr review [PATH]` | Nothing without `--runner`. With Claude Code selected, a private temporary working directory | Only its own temporary directory, if created | ACR leaves the project unchanged. Without `--runner`, it checks executable availability without launching Claude Code or checking authentication | No project undo is needed |
 | `acr eval [PATH]` | Nothing | Nothing | Checkout, credentials and network. Preview only reads package files and checks PATH. Execution is unavailable. | No undo is needed |

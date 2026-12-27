@@ -135,8 +135,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 	p.status = "missing"
 	setup := p.invocation.Subcommand == "setup"
 	desired := []string{markdown, reference}
-	entries := map[string]os.FileMode{}
-	contents := map[string]string{}
+	entries := map[string]installedSkillFile{}
 	var installed *os.Root
 	if root != nil {
 		parent := filepath.Dir(path)
@@ -171,25 +170,11 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 				return err
 			}
 			defer installed.Close()
-			if err = readSkillEntries(installed, ".", entries, setup); err != nil {
+			if err = readSkillEntries(installed, ".", entries); err != nil {
 				return err
 			}
-			for _, name := range skillNames {
-				if mode, ok := entries[name]; ok && mode.IsRegular() {
-					body, err := installed.ReadFile(name)
-					if err != nil {
-						return err
-					}
-					contents[name] = string(body)
-				}
-			}
-			p.status = skillStatus(contents, markdown, reference)
 		}
 	}
-	if p.invocation.Subcommand == "status" {
-		return nil
-	}
-	status := p.status
 	hashes := emptyHashes()
 	var record string
 	if installed != nil {
@@ -199,6 +184,36 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			return err
 		}
 	}
+	_, hasReceipt := entries[skillReceipt]
+	for name, entry := range entries {
+		file, err := classifySkillFile(installed, name, entry.FileMode, desired, hashes, hasReceipt)
+		if err != nil {
+			return err
+		}
+		if !setup && file.FileMode&os.ModeSymlink != 0 && file.kind != skillPersonalLink {
+			return skillSymlink(filepath.Join(installed.Name(), name))
+		}
+		entries[name] = file
+	}
+	if p.invocation.Subcommand == "status" {
+		if installed != nil {
+			entry := entries["SKILL.md"]
+			p.status = "foreign"
+			if entry.usable {
+				p.status = "outdated"
+				if entry.body == markdown && entries["references/cli.md"].body == reference {
+					p.status = "current"
+				}
+			}
+		}
+		for name, file := range entries {
+			if file.kind == skillPersonalLink {
+				p.files = append(p.files, skillFile{name, "keep", false})
+			}
+		}
+		sort.Slice(p.files, func(i, j int) bool { return p.files[i].Path < p.files[j].Path })
+		return nil
+	}
 	p.writes = map[string]string{}
 	p.discard = map[string]string{}
 	actions := map[string]skillFile{}
@@ -206,14 +221,14 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 	adopted := false
 	for i, name := range skillNames {
 		if name == "references/cli.md" {
-			if mode, ok := entries["references"]; ok && !mode.IsDir() {
+			if entry, ok := entries["references"]; ok && !entry.IsDir() {
 				if setup {
 					p.conflictPath = "references"
 				}
 				continue
 			}
 		}
-		mode, exists := entries[name]
+		file, exists := entries[name]
 		if !exists {
 			if setup {
 				p.writes[name] = desired[i]
@@ -222,48 +237,47 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			}
 			continue
 		}
-		body := contents[name]
-		regular := mode.IsRegular()
-		hash := digest(body)
-		if _, hasReceipt := entries[skillReceipt]; setup && regular && !hasReceipt && matchesLegacyBundle(name, body, desired[i], hash) {
-			hashes[i] = hash
+		if file.kind == skillAdoptable {
+			hashes[i] = file.hash
 			adopted = true
 		}
-		owned := regular && hash == hashes[i]
+		owned := file.kind == skillOwned || file.kind == skillAdoptable
 		switch {
-		case setup && regular && body == desired[i]:
+		case setup && file.IsRegular() && file.body == desired[i]:
 			if !owned {
 				actions[name] = skillFile{name, "keep", false}
 			}
 		case !owned:
 			actions[name] = skillFile{name, "keep", false}
-			if setup && regular && name == "SKILL.md" && (status != "foreign" || record != "" && hashes[i] != "-") {
-				if p.invocation.SkillReplaceEdited || p.approvedHash == hash {
-					p.writes[name] = desired[i]
-					p.discard[name] = hash
-					hashes[i] = digest(desired[i])
-					actions[name] = skillFile{name, "replace", false}
-				} else {
-					p.editSummary = skillDiffSummary(body, desired[i])
-					p.editedHash = hash
-				}
+			if !setup {
 				continue
 			}
-			if setup && (!regular || strings.TrimSpace(body) == "" || name == "SKILL.md" && status == "foreign") {
+			if file.editedEntry {
+				if p.invocation.SkillReplaceEdited || p.approvedHash == file.hash {
+					p.writes[name] = desired[i]
+					p.discard[name] = file.hash
+					hashes[i] = digest(desired[i])
+					actions[name] = skillFile{name, "replace", false}
+					continue
+				}
+				p.editSummary = skillDiffSummary(file.body, desired[i])
+				p.editedHash = file.hash
+			}
+			if !file.IsRegular() || file.kind == skillEmpty || name == "SKILL.md" && !file.usable {
 				p.conflictPath = name
 			}
 		case setup:
 			p.writes[name] = desired[i]
-			p.discard[name] = hashes[i]
+			p.discard[name] = file.hash
 			hashes[i] = digest(desired[i])
 			actions[name] = skillFile{name, "replace", true}
 		default:
-			p.discard[name] = hashes[i]
+			p.discard[name] = file.hash
 			actions[name] = skillFile{name, "remove", true}
 		}
 	}
-	for name, mode := range entries {
-		if name == skillReceipt && record != "" || slices.Contains(skillNames, name) || name == "references" && mode.IsDir() {
+	for name, entry := range entries {
+		if name == skillReceipt && record != "" || slices.Contains(skillNames, name) || name == "references" && entry.IsDir() {
 			continue
 		}
 		actions[name] = skillFile{name, "keep", false}
@@ -272,10 +286,10 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 	// Decide bottom-up: a retained child also retains its parent.
 	for i := len(skillDirectories) - 1; i >= 0; i-- {
 		dir := skillDirectories[i]
-		mode, exists := entries[dir]
+		entry, exists := entries[dir]
 		if dir == "." {
 			exists = p.existed
-		} else if exists && !mode.IsDir() {
+		} else if exists && !entry.IsDir() {
 			continue
 		}
 		slot := &hashes[i+2]
@@ -355,22 +369,69 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 	return nil
 }
 
-func skillStatus(contents map[string]string, markdown, reference string) string {
-	body := contents["SKILL.md"]
-	fields, skillBody, _ := adapter.ParseFrontmatter([]byte(body), "SKILL.md")
+type skillOwnership int
+
+const (
+	skillForeign skillOwnership = iota // also the zero value for a missing inventory entry
+	skillOwned
+	skillAdoptable
+	skillEdited
+	skillPersonalLink
+	skillEmpty
+)
+
+type installedSkillFile struct {
+	fs.FileMode
+	usable      bool // the entry point has ACR frontmatter and a nonempty body
+	editedEntry bool // replacing this entry requires explicit approval
+	kind        skillOwnership
+	body, hash  string
+}
+
+// Classify from live bytes and receipt evidence before selecting a command's actions.
+// Only bundled regular files need to be read. Personal links remain opaque.
+func classifySkillFile(root *os.Root, name string, mode fs.FileMode, desired []string, hashes skillHashes, hasReceipt bool) (installedSkillFile, error) {
+	file := installedSkillFile{FileMode: mode}
+	i := slices.Index(skillNames, name)
+	if i < 0 {
+		if mode&os.ModeSymlink != 0 && name != "references" && name != skillReceipt {
+			file.kind = skillPersonalLink
+		}
+		return file, nil
+	}
+	if !mode.IsRegular() {
+		return file, nil
+	}
+	data, err := root.ReadFile(name)
+	if err != nil {
+		return file, err
+	}
+	file.body = string(data)
+	file.hash = digest(file.body)
+	file.usable = name == "SKILL.md" && isACRSkill(data)
+	switch {
+	case len(bytes.TrimSpace(data)) == 0:
+		file.kind = skillEmpty
+	case hashes[i] == file.hash:
+		file.kind = skillOwned
+	case !hasReceipt && matchesLegacyBundle(name, file.body, desired[i], file.hash):
+		file.kind = skillAdoptable
+	case hashes[i] != "-" || file.usable:
+		file.kind = skillEdited
+	}
+	file.editedEntry = name == "SKILL.md" && (file.kind == skillEdited || file.kind == skillEmpty && hashes[i] != "-")
+	return file, nil
+}
+
+func isACRSkill(data []byte) bool {
+	fields, skillBody, _ := adapter.ParseFrontmatter(data, "SKILL.md")
 	metadata, _ := fields["metadata"].(map[string]any)
 	description, _ := fields["description"].(string)
-	if metadata["generated-by"] != "acr" || fields["name"] != "acr" || strings.TrimSpace(description) == "" || len(bytes.TrimSpace(skillBody)) == 0 {
-		return "foreign"
-	}
-	if body != markdown || contents["references/cli.md"] != reference {
-		return "outdated"
-	}
-	return "current"
+	return metadata["generated-by"] == "acr" && fields["name"] == "acr" && strings.TrimSpace(description) != "" && len(bytes.TrimSpace(skillBody)) != 0
 }
 
 // Use native names because fs.FS paths must be valid UTF-8.
-func readSkillEntries(root *os.Root, dir string, entries map[string]os.FileMode, setup bool) error {
+func readSkillEntries(root *os.Root, dir string, entries map[string]installedSkillFile) error {
 	f, err := root.Open(dir)
 	if err != nil {
 		return err
@@ -396,12 +457,9 @@ func readSkillEntries(root *os.Root, dir string, entries map[string]os.FileMode,
 				return err
 			}
 		}
-		if child.Type()&os.ModeSymlink != 0 && !setup {
-			return skillSymlink(filepath.Join(root.Name(), name))
-		}
-		entries[name] = child.Type()
+		entries[name] = installedSkillFile{FileMode: child.Type()}
 		if child.IsDir() {
-			if err := readSkillEntries(root, name, entries, setup); err != nil {
+			if err := readSkillEntries(root, name, entries); err != nil {
 				return err
 			}
 		}

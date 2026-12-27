@@ -254,7 +254,10 @@ func TestSkillRemovalWithoutHashRecord(t *testing.T) {
 			kept = append(kept, file.Path)
 		}
 	}
-	if !slices.Equal(kept, []string{"./", "SKILL.md", "notes.md"}) || readProjectText(t, path, "SKILL.md") != body || readProjectText(t, path, "notes.md") != "personal" {
+	if !slices.Equal(kept, []string{"./", "notes.md"}) || readProjectText(t, path, "notes.md") != "personal" {
 		t.Fatalf("legacy remove: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(path, "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("release file after removal: %v", err)
 	}
 }

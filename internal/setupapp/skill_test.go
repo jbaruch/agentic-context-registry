@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
@@ -666,7 +667,7 @@ func TestSkillExistingReferencesCase(t *testing.T) {
 
 }
 
-func TestSkillSetupKeepsPersonalSymlink(t *testing.T) {
+func TestSkillLifecycleKeepsPersonalSymlink(t *testing.T) {
 	project := t.TempDir()
 	skillProject(t, project)
 	dir := filepath.Join(project, ".claude/skills/acr")
@@ -684,11 +685,19 @@ func TestSkillSetupKeepsPersonalSymlink(t *testing.T) {
 			t.Fatalf("%s, %v", result.Message, err)
 		}
 	}
+	for _, command := range []string{"status", "remove"} {
+		result, err := runSkill(t, command, "claude-code", "cursor")
+		if err != nil || !strings.Contains(result.Message, "kept (user files) personal") || !strings.Contains(result.Message, "cursor:") {
+			t.Errorf("%s: %s, %v", command, result.Message, err)
+		}
+	}
 	if target, err := os.Readlink(link); err != nil || target != "my-notes" {
 		t.Fatalf("link %q, %v", target, err)
 	}
-	if _, err := os.Stat(filepath.Join(project, ".cursor/skills/acr/SKILL.md")); err != nil {
-		t.Fatal(err)
+	for _, agent := range []string{".claude", ".cursor"} {
+		if _, err := os.Lstat(filepath.Join(project, agent, "skills/acr/SKILL.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s skill after removal: %v", agent, err)
+		}
 	}
 }
 
@@ -743,5 +752,130 @@ func TestSkillPromptReadFailure(t *testing.T) {
 	}
 	if actual, err := os.ReadFile(file); err != nil || string(actual) != edited {
 		t.Fatalf("lost edits: %v", err)
+	}
+}
+
+func TestSkillRemoveUntouchedRelease(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{"SKILL.md": "skill-v0.23.0.md", "references/cli.md": "cli-v0.23.0.md"}
+	for name, fixture := range files {
+		data, err := os.ReadFile(filepath.Join("testdata", fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, filepath.Join(dir, ".cursor/skills/acr", name), string(data))
+	}
+	skillProject(t, dir)
+	result, err := runSkill(t, "remove", "cursor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range files {
+		if _, err := os.Lstat(filepath.Join(dir, ".cursor/skills/acr", name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("release file %s after remove: %v; %s", name, err, result.Message)
+		}
+	}
+	if !strings.Contains(result.Message, "kept directories ./, references/") {
+		t.Fatal(result.Message)
+	}
+}
+
+func TestSkillSetupBlocksEmptyEntry(t *testing.T) {
+	project := t.TempDir()
+	skillProject(t, project)
+	if _, err := runSkill(t, "setup", "cursor"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(project, ".cursor/skills/acr")
+	writeTestFile(t, filepath.Join(dir, "SKILL.md"), "")
+	ref := filepath.Join(dir, "references/cli.md")
+	if err := os.Remove(ref); err != nil {
+		t.Fatal(err)
+	}
+	result, err := runSkill(t, "setup", "cursor")
+	if result.ExitCode != cli.ExitConflict || err == nil || !strings.Contains(result.Message, "Nothing was written") {
+		t.Errorf("empty entry: %s, %v", result.Message, err)
+	}
+	if _, err := os.Stat(ref); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reference after conflict: %v", err)
+	}
+}
+
+func TestSkillConfirmsAllEditedDestinationsOnce(t *testing.T) {
+	project := t.TempDir()
+	skillProject(t, project)
+	inv := cli.Invocation{Subcommand: "setup", SkillProject: true, Agents: []string{"claude-code", "cursor"}}
+	markdown := cli.BundledSkill("1")
+	paths := []string{filepath.Join(project, ".claude/skills/acr/SKILL.md"), filepath.Join(project, ".cursor/skills/acr/SKILL.md")}
+	for _, path := range paths {
+		writeTestFile(t, path, markdown+"local edit")
+	}
+	var output strings.Builder
+	prompt := NewTerminalPrompter(strings.NewReader("yes\n"), &output, true)
+	if _, err := RunSkill(t.Context(), inv, machineWith(), "1", prompt); err != nil {
+		t.Fatal(err)
+	}
+	question := output.String()
+	if strings.Count(question, "[y/N]") != 1 {
+		t.Fatalf("expected one confirmation, got %q", question)
+	}
+	listed, _, _ := strings.Cut(question, "[y/N]")
+	for _, path := range paths {
+		if !strings.Contains(listed, path) {
+			t.Errorf("missing %s from %q", path, question)
+		}
+		if body, err := os.ReadFile(path); err != nil || string(body) != markdown {
+			t.Errorf("edit still present at %s: %v", path, err)
+		}
+	}
+}
+
+func TestSkillInterruptAtConfirmation(t *testing.T) {
+	project := t.TempDir()
+	skillProject(t, project)
+	dir := filepath.Join(project, ".cursor/skills/acr")
+	edited := cli.BundledSkill("1") + "personal"
+	writeTestFile(t, filepath.Join(dir, "SKILL.md"), edited)
+	synctest.Test(t, func(t *testing.T) {
+		input, terminal := io.Pipe()
+		defer terminal.Close()
+		var output strings.Builder
+		prompt := NewTerminalPrompter(input, &output, true)
+		app := cli.ApplicationFunc(func(ctx context.Context, inv cli.Invocation) (cli.Result, error) {
+			return RunSkill(ctx, inv, machineWith(), "1", prompt)
+		})
+		ctx, interrupt := context.WithCancel(t.Context())
+		defer interrupt()
+		done := make(chan int, 1)
+		go func() {
+			done <- cli.New(io.Discard, &output, app, cli.Build{Version: "1"}).Run(ctx, []string{"skill", "setup", "--project", "--agent", "claude-code", "--agent", "cursor"})
+		}()
+		synctest.Wait()
+		if !strings.Contains(output.String(), "[y/N]") {
+			t.Fatalf("no confirmation: %s", output.String())
+		}
+		interrupt()
+		synctest.Wait()
+		select {
+		case code := <-done:
+			if code != cli.ExitUsage || !strings.Contains(output.String(), "Nothing was written") {
+				t.Errorf("interrupt exit %d: %s", code, output.String())
+			}
+		default:
+			t.Error("interrupt is still waiting for terminal input")
+		}
+		go func() { _, _ = io.WriteString(terminal, "\n") }()
+		synctest.Wait()
+		if err := input.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if data, err := os.ReadFile(filepath.Join(dir, "SKILL.md")); err != nil || string(data) != edited {
+		t.Fatalf("lost edit: %v", err)
+	}
+	for _, path := range []string{filepath.Join(project, ".claude"), filepath.Join(dir, "references"), filepath.Join(dir, skillReceipt)} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("wrote %s after interrupt: %v", path, err)
+		}
 	}
 }

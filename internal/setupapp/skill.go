@@ -105,6 +105,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	result := cli.Result{}
 	var message strings.Builder
 	markdown, reference := cli.BundledSkill(version), cli.SkillCLIReference()
+	var edits []*skillPlan
 	var inspectErr error
 	for _, agent := range agents {
 		directory, override := skillLocation(agent, invocation.SkillProject)
@@ -129,44 +130,63 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		if p == nil {
 			p = &skillPlan{base: root, path: filepath.Join(directory, "acr")}
 			inspectErr = p.inspect(invocation, markdown, reference)
-			if inspectErr == nil && p.conflictPath == "" && p.editedHash != "" && !invocation.DryRun && invocation.Output != cli.OutputJSON && prompter != nil && prompter.Interactive() {
-				replace, err := prompter.confirmSkillEdit(ctx, path, p.editSummary)
-				if err != nil {
-					if diagnostic.AdviceText(err) != "" {
-						return result, cli.NewActionableError(cli.Error{Message: err.Error(), Cause: err})
-					}
-					return result, err
-				}
-				if replace {
-					p = &skillPlan{base: p.base, path: p.path, approvedHash: p.editedHash}
-					inspectErr = p.inspect(invocation, markdown, reference)
-				}
+			if inspectErr == nil && p.editedHash != "" && (p.conflictPath == "" || p.conflictPath == "SKILL.md") {
+				edits = append(edits, p)
 			}
 			plans[path] = p
 		}
 		p.agents = append(p.agents, agent)
-		item := skillItem{Agent: agent, Path: path, Status: p.status, Files: p.files}
+		items = append(items, skillItem{Agent: agent, Path: path})
 		if inspectErr != nil {
-			item.Status = "failed"
+			items[len(items)-1].Status = "failed"
+			break
 		}
+	}
+	if len(edits) > 0 && !invocation.DryRun && invocation.Output != cli.OutputJSON && prompter != nil && prompter.Interactive() {
+		replace, err := prompter.confirmSkillEdits(ctx, edits)
+		if errors.Is(err, context.Canceled) {
+			return result, cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Cause: err, Actionable: true}.WithMessage("Skill setup cancelled. Nothing was written.")
+		}
+		if err != nil {
+			return result, cli.NewActionableError(cli.Error{Message: err.Error(), Cause: err})
+		}
+		if replace {
+			for _, p := range edits {
+				approved := &skillPlan{base: p.base, path: p.path, agents: p.agents, approvedHash: p.editedHash}
+				if err := approved.inspect(invocation, markdown, reference); err != nil {
+					return result, diagnostic.WithContext(fmt.Sprintf("inspect skill at %s", filepath.Join(p.base, p.path)), err)
+				}
+				plans[filepath.Join(p.base, p.path)] = approved
+			}
+		}
+	}
+	for i := range items {
+		item := &items[i]
+		if item.Status == "failed" {
+			continue
+		}
+		p := plans[item.Path]
+		item.Status, item.Files = p.status, p.files
 		if p.conflictPath != "" || p.editedHash != "" {
 			scope := ""
 			if invocation.SkillProject {
 				scope = " --project"
 			}
-			command := fmt.Sprintf("acr skill setup%s --agent %s", scope, agent)
+			command := fmt.Sprintf("acr skill setup%s --agent %s", scope, item.Agent)
 			if p.conflictPath == "" {
 				item.NextCommand = command + " --replace-edited"
 			} else {
 				result.ExitCode = cli.ExitConflict
-				entry := filepath.Join(path, p.conflictPath)
+				entry := filepath.Join(item.Path, p.conflictPath)
 				item.Remedy = fmt.Sprintf("Resolve the conflict at %s before retrying %s.", entry, command)
+				if p.conflictPath == "SKILL.md" && p.editedHash != "" {
+					item.Remedy = fmt.Sprintf("Restore %s or run %s --replace-edited to replace it.", entry, command)
+				}
 			}
 		}
-		items = append(items, item)
-		if inspectErr != nil {
-			break
-		}
+	}
+	if err := ctx.Err(); err != nil {
+		return result, cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Cause: err, Actionable: true}.WithMessage("Skill operation cancelled. Nothing was written.")
 	}
 	preview := invocation.DryRun
 	wrote := false
