@@ -184,6 +184,29 @@ func copyLocalFile(root *os.Root, relative, destination string, limit int64) (si
 	return size, nil
 }
 
+// A local first install can need the verified copy for both the setup prompt
+// and realization. Its caller owns that copy until the single command ends.
+type localInstallSnapshot struct {
+	root    string
+	locked  LockedDependency
+	pkg     MaterializedPackage
+	cleanup func() error
+}
+
+type localInstallSnapshotKey struct{}
+
+// WithLocalInstallSnapshot keeps the explicit install's temporary inventory
+// through realization. Release it on every exit, including cancellation.
+func WithLocalInstallSnapshot(ctx context.Context) (context.Context, func() error) {
+	snapshot := &localInstallSnapshot{}
+	return context.WithValue(ctx, localInstallSnapshotKey{}, snapshot), func() error {
+		if snapshot.cleanup == nil {
+			return nil
+		}
+		return snapshot.cleanup()
+	}
+}
+
 type localPreview struct {
 	source, path, root string
 }
@@ -218,6 +241,12 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 			return MaterializedPackage{}, nil, err
 		}
 	}
+	// Path authorization still applies. Only this command's exact lock may
+	// borrow its verified inventory; the command owns its cleanup.
+	if snapshot, ok := ctx.Value(localInstallSnapshotKey{}).(*localInstallSnapshot); ok &&
+		snapshot.root == root && reflect.DeepEqual(snapshot.locked, locked) {
+		return snapshot.pkg, func() error { return nil }, nil
+	}
 	pkg, actual, cleanup, err := snapshotLocal(root)
 	if err != nil {
 		return MaterializedPackage{}, nil, localError(cli.CodeLocalSourceChanged, declaration, err)
@@ -246,12 +275,12 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	if err != nil {
 		return result, err
 	}
-	// Remove the temporary inventory before any state is written: cleanup
-	// failure cannot turn a completed install into an ambiguous failed install.
-	if err := cleanup(); err != nil {
+	locked.Path = localPath
+	if snapshot, ok := ctx.Value(localInstallSnapshotKey{}).(*localInstallSnapshot); ok {
+		*snapshot = localInstallSnapshot{root: root, locked: locked, pkg: pkg, cleanup: cleanup}
+	} else if err := cleanup(); err != nil {
 		return result, err
 	}
-	locked.Path = localPath
 	var setup *cli.InstallSetup
 	if chooseSetup != nil {
 		setup, err = chooseSetup(len(pkg.Manifest.Artifacts.Skills) == 0)

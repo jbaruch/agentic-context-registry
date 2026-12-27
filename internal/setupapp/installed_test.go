@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -1118,5 +1120,59 @@ func TestFirstInstallDoesNotOfferAgentsTheSetupQuestionJustLeftOut(t *testing.T)
 	}
 	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
 		t.Fatalf("agents = %#v, want the setup answer", got)
+	}
+}
+
+// An edit while the prompt is open belongs to the next local install. The
+// selection, lock and hooks of this install all describe the same snapshot.
+func TestLocalFirstInstallUsesPromptedSnapshot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows does not support local package installs")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root, source := t.TempDir(), t.TempDir()
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	const metadata = "schemaVersion: 1\nname: example/local\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/local\nartifacts:\n  hooks:\n    - id: start\n      event: session-start\n      path: start.sh\n"
+	write := func(path, body string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(source, path), []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("agent-plugin.yaml", metadata, 0644)
+	const verifiedHook = "#!/bin/sh\nexit 0\n"
+	write("start.sh", verifiedHook, 0755)
+	agents := []string{"claude-code", "cursor", "grok"}
+	prompt := &racingPrompter{
+		recordingPrompter: recordingPrompter{interactive: true, answers: map[string]Answer{"agents": {Values: agents}}},
+		before: func() {
+			if err := os.Mkdir(filepath.Join(source, "guide"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			write("start.sh", "#!/bin/sh\nexit 1\n", 0755)
+			write("guide/SKILL.md", "---\nname: guide\ndescription: Project guide\n---\n", 0644)
+			write("agent-plugin.yaml", metadata+"  skills:\n    - id: guide\n      path: guide\n", 0644)
+		},
+	}
+	app := installedApplication(realizeapp.NewApplication(nil), prompt, nil, "claude", "cursor-agent", "grok")
+	_, stderr, exit := runSetupCLI(t, app, "install", "file:"+source, "--project", root, "--freshness", "none")
+	if exit != cli.ExitSuccess {
+		t.Fatalf("install exit %d: %s", exit, stderr)
+	}
+	if q, _ := prompt.question("agents"); !reflect.DeepEqual(selectedOptions(q), agents) {
+		t.Fatalf("preselected agents = %v, want %v", selectedOptions(q), agents)
+	}
+	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, agents) {
+		t.Fatalf("saved agents = %v, want %v", got, agents)
+	}
+	hook, err := os.ReadFile(filepath.Join(root, ".claude/hooks/acr__example__local__start/start.sh"))
+	if err != nil || string(hook) != verifiedHook {
+		t.Fatalf("realized hook %q, %v; want the verified copy", hook, err)
+	}
+	_, stderr, exit = runSetupCLI(t, app, "realize", "--project", root, "--non-interactive", "--json")
+	if exit != cli.ExitOperational || !strings.Contains(stderr, cli.CodeLocalSourceChanged) {
+		t.Fatalf("next run must check the live source, exit %d: %s", exit, stderr)
 	}
 }

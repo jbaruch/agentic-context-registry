@@ -136,8 +136,17 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 // 'acr realize' and the freshness install policy use. --lock-only stops after
 // the first step. A failed realization leaves the written state in place and
 // names the plain 'acr realize' that finishes it.
-func (application *Application) resolveThenRealize(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
-	result, err := application.fallback.Execute(ctx, invocation)
+func (application *Application) resolveThenRealize(ctx context.Context, invocation cli.Invocation) (result cli.Result, err error) {
+	if invocation.LocalPath != "" && invocation.ChooseInstallSetup != nil && !invocation.LockOnly {
+		var release func() error
+		ctx, release = dependency.WithLocalInstallSnapshot(ctx)
+		defer func() {
+			if cleanupErr := release(); cleanupErr != nil {
+				err = errors.Join(err, fmt.Errorf("remove temporary local install snapshot: %w", cleanupErr))
+			}
+		}()
+	}
+	result, err = application.fallback.Execute(ctx, invocation)
 	if err != nil || invocation.LockOnly {
 		return result, err
 	}
