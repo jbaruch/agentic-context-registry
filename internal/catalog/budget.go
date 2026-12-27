@@ -229,8 +229,8 @@ var haltAdvice = map[string]string{
 
 // report adds request, byte and the core quota signal to counts: the
 // token's use and remaining quota, utilization so far, and the projection to
-// reset at the current pace. The token is the crawler's alone, so all its use
-// is the crawler's. It returns when that pace runs the quota out, as a UTC time, or
+// reset at the current pace. The operator reserves the installation or account for the
+// crawler, so its quota usage includes the crawler's earlier passes. It returns when that pace runs the quota out, as a UTC time, or
 // "none" when the quota lasts until the reset, and the stop and run-out
 // alerts.
 func (b *budget) report(counts map[string]int) (string, []string) {

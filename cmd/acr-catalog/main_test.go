@@ -66,7 +66,9 @@ func writePrior(t *testing.T, directory, contents string) string {
 
 func TestRunRechecksThePriorCatalog(t *testing.T) {
 	t.Setenv("GH_TOKEN", "ambient-gh")
-	t.Setenv(tokenVariable, "github_pat_fixture")
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("GITHUB_TOKEN", "ghs_job")
+	t.Setenv(tokenVariable, "ghs_fixture")
 	github := &publicGitHub{}
 	directory := t.TempDir()
 	expired := strings.NewReplacer("owner/fresh", "owner/stale", "2025-12-23", "2025-12-17").Replace(fresh)
@@ -92,7 +94,7 @@ func TestRunRechecksThePriorCatalog(t *testing.T) {
 		}
 	}
 	for _, request := range github.requests {
-		if !strings.HasSuffix(request, " Bearer github_pat_fixture") {
+		if !strings.HasSuffix(request, " Bearer ghs_fixture") {
 			t.Fatalf("request used another credential: %s", request)
 		}
 	}
@@ -123,20 +125,29 @@ func TestRunRefusesUnavailablePrior(t *testing.T) {
 
 func TestRunRefusesSharedOrUnsupportedCredentials(t *testing.T) {
 	t.Setenv("GH_TOKEN", "ambient-gh")
-	t.Setenv("GITHUB_TOKEN", "ambient-github")
-	t.Setenv(tokenVariable, "")
-	github := &publicGitHub{}
-	directory := t.TempDir()
-	prior := writePrior(t, directory, `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[`+fresh+"]}\n")
-	out := filepath.Join(directory, "catalog.json")
-	var stdout, stderr bytes.Buffer
-
-	if exit := run(context.Background(), []string{"-prior", prior, "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 1 ||
-		!strings.Contains(stderr.String(), tokenVariable) || len(github.requests) != 0 {
-		t.Fatalf("exit = %d, stderr = %q, requests = %v", exit, &stderr, github.requests)
-	}
-	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("catalog written without a token: %v", err)
+	t.Setenv("GITHUB_ACTIONS", "true")
+	for _, tc := range []struct{ name, token, job string }{
+		{"ambient only", "", "ghs_job"},
+		{"job token copied", "ghs_job", "ghs_job"},
+		{"job token unavailable for comparison", "ghs_job", ""},
+		{"classic token", "ghp_fixture", "ghs_job"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_TOKEN", tc.job)
+			t.Setenv(tokenVariable, tc.token)
+			github := &publicGitHub{}
+			directory := t.TempDir()
+			prior := writePrior(t, directory, `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[]}`+"\n")
+			out := filepath.Join(directory, "catalog.json")
+			var stdout, stderr bytes.Buffer
+			exit := run(context.Background(), []string{"-prior", prior, "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr)
+			if exit != 1 || stdout.Len() != 0 || len(github.requests) != 0 || !strings.Contains(stderr.String(), "dedicated GitHub App installation") {
+				t.Fatalf("exit=%d stdout=%q stderr=%q requests=%d", exit, &stdout, &stderr, len(github.requests))
+			}
+			if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("catalog written with unusable credential: %v", err)
+			}
+		})
 	}
 }
 

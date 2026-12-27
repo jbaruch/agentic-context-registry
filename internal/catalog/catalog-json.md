@@ -57,6 +57,14 @@ must still:
 - render descriptions and every other string as untrusted text, never as HTML.
   The filter above is defence in depth, not sanitization.
 
+Set `ACR_CATALOG_TOKEN` to a read-only token for a dedicated GitHub App
+installation or a fine-grained token for a crawler-only account. Grant read
+access to public contents. Reserve the installation or account for the crawler
+across all jobs and tokens. When using an installation token in Actions, bind
+`GITHUB_TOKEN` to `${{ github.token }}` so the crawler can reject the job token.
+The pass report's `core.used` includes all use of that principal in the current
+quota window. `requests.core` counts requests made during this pass.
+
 Lifecycle per pass:
 
 - Listed sources are light-checked in a daily rotation, as many as the pass

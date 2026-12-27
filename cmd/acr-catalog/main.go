@@ -9,10 +9,11 @@
 // unavailable: the command writes nothing and the live snapshot stays
 // published.
 //
-// It reads the GitHub credential only from ACR_CATALOG_TOKEN and never from
-// ambient GitHub, gh or Git credentials. The token must be the crawler's
-// alone, a GitHub App token or a fine-grained token nothing else uses: the
-// pass report counts all of the token's core quota use as the crawler's.
+// Set ACR_CATALOG_TOKEN to a read-only token for a dedicated GitHub App
+// installation or a fine-grained token for a crawler-only account. In Actions,
+// when using an installation token, also expose github.token as GITHUB_TOKEN
+// so the crawler can reject the shared job credential before making a request.
+// core.used reports the crawler principal's usage in the current quota window.
 //
 // On success it exits 0 and prints the pass report to stdout as
 // newline-delimited key=value lines: partial=true or partial=false, then one
