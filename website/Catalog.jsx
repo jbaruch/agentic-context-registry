@@ -10,7 +10,9 @@ import {
 
 const artifacts = Object.entries(typeLabels)
 const stars = new Intl.NumberFormat()
-const compactStars = new Intl.NumberFormat(undefined, { notation: 'compact', maximumSignificantDigits: 2 })
+const compactStars = new Intl.NumberFormat(undefined, /** @type {const} */ ({
+  notation: 'compact', maximumFractionDigits: 1, roundingMode: 'trunc',
+}))
 const formatter = new Intl.DateTimeFormat('en-GB', {
   day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
 })
@@ -74,19 +76,22 @@ function Inventory({ entry: { plugin, ids, os }, terms }) {
   </dl>
 }
 
-/** @param {{ entry: Entry, terms: string[] }} props */
-function Row({ entry, terms }) {
+/** @typedef {{ command: string, message: string }} CopyStatus */
+
+/** @param {{ entry: Entry, terms: string[], copy: CopyStatus | null, setCopy: (status: CopyStatus) => void }} props */
+function Row({ entry, terms, copy, setCopy }) {
   const { plugin, name, ids, os } = entry
-  const [copy, setCopy] = useState('')
+  const commandText = useRef(/** @type {HTMLElement | null} */ (null))
   const [open, setOpen] = useState(false)
   const command = installCommand(plugin)
   async function copyCommand() {
     try {
       await navigator.clipboard.writeText(command)
-      setCopy('Copied')
+      setCopy({ command, message: 'Copied' })
     } catch (error) {
       if (!(error instanceof DOMException || error instanceof TypeError)) throw error
-      setCopy('Copy failed. Select the command and copy it manually.')
+      commandText.current?.focus()
+      setCopy({ command, message: 'Copy failed. Copy the selected command manually.' })
     }
   }
   const counts = []
@@ -125,16 +130,17 @@ function Row({ entry, terms }) {
     </details>
     {risk && <p className="hook-note"><b>{risk === 'scripts' ? 'Scripts' : risk} can run code.</b> Inspect the source before installing.</p>}
     <div className="install">
-      <code>{command}</code>
+      <code ref={commandText} tabIndex={0} onFocus={event => window.getSelection()?.selectAllChildren(event.currentTarget)}>{command}</code>
       <button type="button" onClick={copyCommand} aria-label={'Copy pinned command for ' + name}>Copy pinned command</button>
-      <span role="status">{copy}</span>
+      <span role="status">{copy?.command === command ? copy.message : ''}</span>
     </div>
   </li>
 }
 
 const List = memo(function List(/** @type {{ rows: Entry[], terms: string[] }} */ { rows, terms }) {
+  const [copy, setCopy] = useState(/** @type {CopyStatus | null} */ (null))
   return <ul className="plugins" role="list">{rows.map(entry =>
-    <Row key={entry.plugin.source + '@' + entry.plugin.commit} entry={entry} terms={terms} />)}</ul>
+    <Row key={entry.plugin.source + '@' + entry.plugin.commit} entry={entry} terms={terms} copy={copy} setCopy={setCopy} />)}</ul>
 })
 
 /** @param {{ data: Snapshot }} props */
@@ -166,6 +172,7 @@ function Catalog() {
   const [input, setInput] = useState(view.q)
   const [expanded, setExpanded] = useState(false)
   const timer = useRef(0)
+  const search = useRef(/** @type {HTMLInputElement | null} */ (null))
   const heading = useRef(/** @type {HTMLHeadingElement | null} */ (null))
   const paging = useRef(false)
 
@@ -229,7 +236,7 @@ function Catalog() {
   else if (data) {
     if (!total) count = 'No plugins match your search and filters.'
     else if (pages > 1) count = `Showing ${start + 1}–${start + rows.length} of ${total} matches`
-    else if (filtered) count = `${total} of ${size} ${total === 1 ? 'plugin matches' : 'plugins match'}`
+    else if (filtered) count = `${total} of ${size} ${size === 1 ? 'plugin' : 'plugins'} ${total === 1 ? 'matches' : 'match'}`
     else count = size === 1 ? '1 plugin' : size + ' plugins'
     if (data.catalog.partial && total) count += ' in this snapshot'
   }
@@ -238,7 +245,7 @@ function Catalog() {
     {data && <Notice data={data} />}
     <form role="search" aria-label="Plugin catalog" onSubmit={event => { event.preventDefault(); update({}, false) }}>
       <label htmlFor="query">Search plugins</label>
-      <input id="query" type="search" value={input} aria-describedby="hint" onChange={event => {
+      <input ref={search} id="query" type="search" value={input} aria-describedby="hint" onChange={event => {
         const q = event.target.value
         setInput(q)
         clearTimeout(timer.current)
@@ -261,11 +268,21 @@ function Catalog() {
     {data === null && <div className="state warn">
       <p role="alert">The catalog is unavailable.</p>
       <p>If you know the repository, use <code>acr install owner/repo</code> from its README.</p>
-      <button onClick={() => { setData(undefined); void load().then(setData) }}>Retry</button>
+      <button onClick={() => {
+        setData(undefined)
+        heading.current?.focus()
+        void load().then(setData)
+      }}>Retry</button>
     </div>}
     <div className="result-bar">
-      <h2 ref={heading} tabIndex={-1}><span className="sr-only">Results </span><span role="status">{count}</span></h2>
-      {filtered && size > 0 && <button className="clear" onClick={() => update({ q: '', type: '', hooks: '', os: '', owner: '', stars: '' })}>Clear search and filters</button>}
+      <h2 ref={heading} tabIndex={-1}>
+        <span className={data === null ? undefined : 'sr-only'}>Results </span>
+        <span role="status">{count}</span>
+      </h2>
+      {filtered && size > 0 && <button className="clear" onClick={() => {
+        update({ q: '', type: '', hooks: '', os: '', owner: '', stars: '' })
+        search.current?.focus()
+      }}>Clear search and filters</button>}
       <label>Sort
         <select aria-describedby="discovery" value={view.sort} onChange={event => update({ sort: event.target.value })}>
           <option value="stars">Most stars</option>

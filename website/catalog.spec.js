@@ -97,6 +97,60 @@ test('staging leaves the landing page independent of the snapshot', async ({ pag
   expect(requests).toEqual([])
 })
 
+test('compact stars stay below the threshold until the row qualifies', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 })
+  await serveCatalog(page, data => {
+    data.plugins[0].stars = 1950
+    data.plugins[1].stars = 999
+    return data
+  })
+  await page.goto('/catalog/')
+  const { rows, titles } = controls(page)
+  await expect(rows.first().getByRole('img', { name: '1,950 GitHub stars' })).toHaveJSProperty('innerText', '★ 1.9K')
+  await expect(rows.nth(1).getByRole('img', { name: '999 GitHub stars' })).toHaveJSProperty('innerText', '★ 999')
+  await openFilters(page)
+  await page.getByRole('combobox', { name: 'Minimum stars' }).selectOption('1000')
+  await expect(titles).toHaveText([names[0]])
+  await fits(page)
+})
+
+test('clipboard denial selects the entire command for keyboard copying', async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 })
+  await serveCatalog(page)
+  await page.goto('/catalog/?q=hooks-kit')
+  const item = controls(page).rows
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError') }
+  })
+  const copy = item.getByRole('button')
+  const command = item.locator('.install code')
+  await copy.press('Enter')
+  await expect(command).toBeFocused()
+  await expect(item.getByRole('status')).toContainText('manually')
+  const expected = "acr install '" + kit.source + '@' + kit.commit + "'"
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(expected)
+  await page.keyboard.press('Tab')
+  await expect(copy).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(command).toBeFocused()
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(expected)
+})
+
+test('only the last copied row confirms the clipboard contents', async ({ page, context }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await serveCatalog(page)
+  await page.goto('/catalog/')
+  const { rows } = controls(page)
+  for (const index of [0, 1]) {
+    const item = rows.nth(index)
+    await item.getByRole('button').click()
+    await expect(item.getByRole('status')).toHaveText('Copied')
+    await expect(page.getByText('Copied', { exact: true })).toHaveCount(1)
+  }
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("acr install '" + tools.source + '@' + tools.commit + "'")
+})
+
 for (const width of [1440, 320]) {
   test.describe(width + 'px', () => {
     test.use({ viewport: { width, height: 900 } })
@@ -146,6 +200,7 @@ for (const width of [1440, 320]) {
       await query.fill('<img')
       await expect(rows.locator('.description mark')).toHaveText('<img')
       await query.fill('safe-shell')
+      await expect(status).toHaveText('1 of 4 plugins matches')
       await expect(rows.getByText('Matched rule: safe-shell')).toBeVisible()
       await rows.locator('summary').click()
       await expect(rows.locator('dd mark')).toHaveText('safe-shell')
@@ -214,7 +269,9 @@ for (const width of [1440, 320]) {
       await expect(type).toBeFocused()
       await hooks.selectOption('has')
       await expect(titles).toHaveText([names[0]])
-      await clear.click()
+      await clear.press('Enter')
+      await expect(query).toBeFocused()
+      await expect(query).toHaveCSS('outline-style', 'solid')
       await os.selectOption('windows')
       await expect(titles).toHaveText(names.slice(1))
       for (const system of ['darwin', 'linux']) {
@@ -395,7 +452,7 @@ for (const width of [1440, 320]) {
         navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError') }
       })
       await item.getByRole('button').click()
-      await expect(item.getByRole('status')).toContainText('Select the command')
+      await expect(item.getByRole('status')).toContainText('manually')
       await expect(item.locator('.install code')).toHaveCSS('user-select', 'all')
       await page.evaluate(() => {
         navigator.clipboard.writeText = async () => { throw new Error('Unexpected copy error') }
@@ -476,10 +533,15 @@ for (const width of [1440, 320]) {
       await page.goto('/catalog/')
       await expect(page.getByRole('alert')).toContainText('unavailable')
       expect(urls).toEqual([])
-      await page.getByText('Retry').click()
+      await page.getByText('Retry').press('Enter')
       await expect(page.getByRole('alert')).toContainText('unavailable')
-      await page.getByText('Retry').click()
+      const heading = page.getByRole('heading', { name: /^Results/ })
+      await expect(heading).toBeVisible()
+      await expect(heading).toBeFocused()
+      await expect(heading).toHaveCSS('outline-style', 'solid')
+      await page.getByText('Retry').press('Enter')
       await expect(controls(page).titles).toHaveText(names)
+      await expect(heading).toBeFocused()
     })
 
     test('age boundary, partial counts and combined warnings survive filtering', async ({ page }) => {
