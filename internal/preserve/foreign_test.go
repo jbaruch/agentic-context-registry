@@ -32,3 +32,20 @@ func TestAcrOwnershipSurvivesTesslSiblingRemoval(t *testing.T) {
 		t.Fatalf("foreign splice changed a sibling:\n%s\nremoved=%#v", result, removed)
 	}
 }
+
+func TestJSONSplicePreservesWhitespaceOutsideMembers(t *testing.T) {
+	t.Parallel()
+	const input = "{\r\n  \"first\":1 \t, \n\"keep\":2 ,\t\"middle\":3  , \"hooks\":[ 1 \t,\r\n 2,  3 ,\n4\t, 5 , 6   ], \"last\":7\r\n}"
+	const want = "{\r\n   \t \n\"keep\":2 \t  , \"hooks\":[  \t\r\n   3 \n\t, 5     ] \r\n}"
+	var selectors []ForeignSelector
+	for _, key := range []string{"first", "middle", "last"} {
+		selectors = append(selectors, ForeignSelector{Kind: adapter.ConfigField, Key: key})
+	}
+	for _, value := range []string{"1", "2", "4", "6"} {
+		selectors = append(selectors, ForeignSelector{Kind: adapter.ConfigElement, Container: []string{"hooks"}, Raw: []byte(value)})
+	}
+	got, _, err := RemoveForeignConfigEntries(adapter.ConfigJSON, "hooks.json", []byte(input), selectors, nil)
+	if err != nil || string(got) != want {
+		t.Fatalf("splice = %q, %v\nwant     %q", got, err, want)
+	}
+}

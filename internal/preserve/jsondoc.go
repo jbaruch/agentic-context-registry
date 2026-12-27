@@ -33,7 +33,6 @@ type jsonMember struct {
 	start       int
 	end         int
 	commaBefore int
-	commaAfter  int
 	value       *jsonNode
 	location    *configLocation
 	parent      *jsonNode
@@ -274,30 +273,18 @@ func jsonLocationRemoved(location *configLocation, removed map[*jsonNode]map[int
 func jsonRemovalEdits(removed map[*jsonNode]map[int]bool) []configEdit {
 	var edits []configEdit
 	for parent, indexes := range removed {
-		for start := 0; start < len(parent.members); {
-			if !indexes[start] {
-				start++
-				continue
+		// Only a retained member after another retained member needs its
+		// leading comma. The whitespace on either side belongs to the host.
+		kept := false
+		for i, member := range parent.members {
+			if comma := member.commaBefore; comma >= 0 && (indexes[i] || !kept) {
+				edits = append(edits, configEdit{start: comma, end: comma + 1})
 			}
-			end := start
-			for end+1 < len(parent.members) && indexes[end+1] {
-				end++
+			if indexes[i] {
+				edits = append(edits, configEdit{start: member.start, end: member.end})
+			} else {
+				kept = true
 			}
-			first := parent.members[start]
-			last := parent.members[end]
-			removeStart := first.start
-			removeEnd := last.end
-			switch {
-			case start == 0 && end < len(parent.members)-1:
-				removeEnd = last.commaAfter + 1
-			case start > 0 && end < len(parent.members)-1:
-				removeStart = first.commaBefore
-				removeEnd = parent.members[end+1].commaBefore
-			case start > 0:
-				removeStart = first.commaBefore
-			}
-			edits = append(edits, configEdit{start: removeStart, end: removeEnd})
-			start = end + 1
 		}
 	}
 	return edits
@@ -498,7 +485,7 @@ func (parser *jsonOffsetParser) parseObject() (*jsonNode, error) {
 		if err != nil {
 			return nil, err
 		}
-		member := &jsonMember{key: key, start: start, end: value.end, commaBefore: commaBefore, commaAfter: -1, value: value, parent: node, index: len(node.members)}
+		member := &jsonMember{key: key, start: start, end: value.end, commaBefore: commaBefore, value: value, parent: node, index: len(node.members)}
 		node.members = append(node.members, member)
 		parser.skipWhitespace()
 		if parser.consume('}') {
@@ -510,7 +497,6 @@ func (parser *jsonOffsetParser) parseObject() (*jsonNode, error) {
 			return nil, conflict(CodeConfigConflict, parser.path, fmt.Sprintf("object key %q is not followed by a comma or close brace", key))
 		}
 		commaBefore = parser.offset - 1
-		member.commaAfter = commaBefore
 	}
 }
 
@@ -532,7 +518,7 @@ func (parser *jsonOffsetParser) parseArray() (*jsonNode, error) {
 		if err != nil {
 			return nil, err
 		}
-		member := &jsonMember{start: start, end: value.end, commaBefore: commaBefore, commaAfter: -1, value: value, parent: node, index: len(node.members)}
+		member := &jsonMember{start: start, end: value.end, commaBefore: commaBefore, value: value, parent: node, index: len(node.members)}
 		node.members = append(node.members, member)
 		parser.skipWhitespace()
 		if parser.consume(']') {
@@ -544,7 +530,6 @@ func (parser *jsonOffsetParser) parseArray() (*jsonNode, error) {
 			return nil, conflict(CodeConfigConflict, parser.path, "array element is not followed by a comma or close bracket")
 		}
 		commaBefore = parser.offset - 1
-		member.commaAfter = commaBefore
 	}
 }
 
