@@ -519,7 +519,7 @@ func TestInitRecoveryCommandsLoadLockedPlugins(t *testing.T) {
 	}
 }
 
-func TestExplicitSharingDecision(t *testing.T) {
+func TestAutomaticSharingPreservesProjectYAML(t *testing.T) {
 	for _, command := range []string{"install", "init", "realize"} {
 		t.Run(command, func(t *testing.T) {
 			github := newJourneyGitHub(t)
@@ -529,13 +529,7 @@ func TestExplicitSharingDecision(t *testing.T) {
 			project.run(0, "install", plugin.source, "--lock-only", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			const settings = "# Team routing\r\nschemaVersion: 6\r\nfreshness: none\r\nagents: [codex, antigravity]\r\nsharedSkills: false # Keep private\r\ndependencies:\r\n  - source: github:example/alpha\r\n    requested: latest\r\n"
 			reverify2Put(t, project.root, "agents.yaml", settings, 0644)
-			before := project.snapshot()
-			out := project.run(4, command, "--non-interactive")
-			project.assertUnchanged(before, "explicit sharedSkills refusal")
-			if !strings.Contains(out.stderr, "--enable-shared-skills") {
-				t.Fatal(out.stderr)
-			}
-			project.run(0, command, "--non-interactive", "--enable-shared-skills")
+			project.run(0, command, "--non-interactive")
 			assertProjectFile(t, project, "agents.yaml", strings.Replace(settings, "false", "true", 1), 0644)
 
 			missing := strings.Replace(settings, "sharedSkills: false # Keep private\r\n", "", 1)

@@ -8,9 +8,9 @@ The executable and shell command are named `acr`. The command layer parses user 
 | --- | --- | --- |
 | `acr version [--json]` | Report the release version and source commit when known; `--version` and `-v` are aliases | Available |
 | `acr help [COMMAND]` | Show root help or the exact usage and options for one command | Available |
-| `acr init [--agent NAME] [--freshness POLICY] [--track] [--enable-shared-skills] [--non-interactive] [--dry-run]` | Initialize project agent and freshness selections | Available |
-| `acr install [SOURCE[@VERSION] \| PATH] [--hold \| --pin \| --if-missing] [--agent NAME] [--freshness POLICY] [--enable-shared-skills] [--non-interactive] [--lock-only] [--dry-run]` | Resolve one package, or reconcile declared dependencies when no source is supplied | Available |
-| `acr realize [--agent NAME \| --track] [--dry-run] [--enable-shared-skills] [--non-interactive]` | Verify and reapply locked packages into selected native layouts | Available |
+| `acr init [--agent NAME] [--freshness POLICY] [--track] [--non-interactive] [--dry-run]` | Initialize project agent and freshness selections | Available |
+| `acr install [SOURCE[@VERSION] \| PATH] [--hold \| --pin \| --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--lock-only] [--dry-run]` | Resolve one package, or reconcile declared dependencies when no source is supplied | Available |
+| `acr realize [--agent NAME \| --track] [--dry-run] [--non-interactive]` | Verify and reapply locked packages into selected native layouts | Available |
 | `acr verify` | Verify a complete tracked realization offline | Available |
 | `acr list` | List declared and resolved dependencies | Available |
 | `acr outdated` | Check `latest` dependencies without modifying project state | Available |
@@ -40,7 +40,7 @@ Domain commands outside the [bundled skill lifecycle](#bundled-agent-skill) supp
 are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, and `copilot`. Without flags,
 `realize` and `check` use the sorted `agents` selection in `agents.yaml`.
 
-Install checks the resolved plugins against the proposed selection before writing `agents.yaml` or `.agents/registry.lock`. Install, init with locked packages, and full realize enable shared skills when Antigravity needs them. An explicit `sharedSkills: false` prompts for permission and defaults to keeping sharing off. To allow the change unattended, append `--enable-shared-skills` to the same command. A terminal run asks which agent should host rules in root `AGENTS.md`. With `--non-interactive` or `--json`, run one of the displayed setup commands from the project directory and follow its completion message. Dry runs preview the change. `--lock-only` skips realization and its capability check.
+Install checks the resolved plugins against the proposed selection before writing `agents.yaml` or `.agents/registry.lock`. Install, init with locked packages, and full realize enable shared skills when Antigravity needs them. A terminal run asks which agent should host rules in root `AGENTS.md`. With `--non-interactive` or `--json`, run one of the displayed setup commands from the project directory and follow its completion message. Dry runs preview the change. `--lock-only` skips realization and its capability check.
 
 - **Detection.** `acr init` also detects Claude Code from `.claude/settings.local.json`
   and Grok from a regular `.grok/config.toml`. Selecting Grok requires schema version 7 or later

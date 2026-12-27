@@ -41,9 +41,6 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, r
 // Execute asks whatever the invocation needs, then delegates. Eligible
 // commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
-	if invocation.Command == cli.CommandInit && invocation.EnableSharedSkills {
-		ctx = realizeapp.WithSharingPermission(ctx)
-	}
 	if application.interactive(invocation) && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall) {
 		ctx = realizeapp.WithHostChoice(ctx, application.chooseHost)
 	}
@@ -99,25 +96,20 @@ func (application *Application) chooseHost(ctx context.Context, kind realizeapp.
 	if kind == realizeapp.RuleHost {
 		question.Prompt = "Which agent should write the root AGENTS.md that Antigravity reads?"
 	}
-	if kind == realizeapp.SharedSkills {
-		question = Question{ID: "shared-skills", Prompt: "Enable shared skills for Antigravity?", Kind: QuestionSingleChoice, Cancel: "keep",
-			Options: []Option{{Value: "keep", Label: "Keep sharing off", Selected: true}, {Value: "enable", Label: "Enable shared skills in agents.yaml"}}}
-	} else if kind == realizeapp.RuleConsumer {
+	if kind == realizeapp.RuleConsumer {
 		question.Prompt = "Cursor would load rules twice alongside Antigravity. Which agent should ACR keep?"
 	}
-	if kind != realizeapp.SharedSkills {
-		for _, agent := range agents {
-			label := agent
-			if kind == realizeapp.RuleConsumer && agent == "antigravity" {
-				label = "Antigravity with Codex as its rule host"
-			}
-			if kind == realizeapp.RuleHost && agent == "claude-code" {
-				label = "Claude Code (requires an instruction host that imports root AGENTS.md)"
-			}
-			question.Options = append(question.Options, Option{Value: agent, Label: label})
+	for _, agent := range agents {
+		label := agent
+		if kind == realizeapp.RuleConsumer && agent == "antigravity" {
+			label = "Antigravity with Codex as its rule host"
 		}
-		question.Options = append(question.Options, Option{Value: "cancel", Label: "Cancel"})
+		if kind == realizeapp.RuleHost && agent == "claude-code" {
+			label = "Claude Code (requires an instruction host that imports root AGENTS.md)"
+		}
+		question.Options = append(question.Options, Option{Value: agent, Label: label})
 	}
+	question.Options = append(question.Options, Option{Value: "cancel", Label: "Cancel"})
 	answer, err := application.prompter.Ask(ctx, question)
 	if err != nil {
 		return "", err

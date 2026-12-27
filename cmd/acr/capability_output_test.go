@@ -42,7 +42,7 @@ func capabilityPackage(t *testing.T, parent, name string, firstRule, rules, skil
 }
 
 func TestCapabilityOutput(t *testing.T) {
-	for _, scenario := range []string{"owner", "host", "host-recovery", "init-recovery", "multiple", "explicit-install", "explicit-realize", "explicit-init", "occupied", "directory", "edited"} {
+	for _, scenario := range []string{"owner", "host", "host-recovery", "init-recovery", "multiple", "occupied", "directory", "edited"} {
 		t.Run(scenario, func(t *testing.T) {
 			p := newJourneyProject(t, nil)
 			parent := t.TempDir()
@@ -57,13 +57,10 @@ func TestCapabilityOutput(t *testing.T) {
 			lock := func(name string) {
 				p.run(0, "install", "file:../"+name, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			}
-			selectAgents := func(agents string, off bool) {
+			selectAgents := func(agents string) {
 				state := loadJourneyState(t, p)
 				var settings strings.Builder
 				fmt.Fprintf(&settings, "# Team routing decision\nschemaVersion: 7\nagents: [%s]\nfreshness: none\n", agents)
-				if off {
-					settings.WriteString("sharedSkills: false # Keep skills private to each agent\n")
-				}
 				if len(state.Project.Dependencies) > 0 {
 					settings.WriteString("dependencies:\n")
 				}
@@ -91,7 +88,7 @@ func TestCapabilityOutput(t *testing.T) {
 			case "owner":
 				lock("coding-policy")
 				lock("software-factory")
-				selectAgents(owner, false)
+				selectAgents(owner)
 				run("unattended", "", 4, "install", "--non-interactive")
 				run("TTY", "3\n", 4, "install")
 				run("JSON", "", 4, "install", "--json")
@@ -103,21 +100,21 @@ func TestCapabilityOutput(t *testing.T) {
 				run("install with Antigravity", "", 0, "install", "--non-interactive")
 			case "host":
 				lock("coding-policy")
-				selectAgents("antigravity", false)
+				selectAgents("antigravity")
 				run("unattended", "", 4, "install", "--non-interactive")
 				run("Enter", "\n", 4, "install")
 				run("Cancel", "3\n", 4, "install")
 				run("Claude without import", "2\n", 4, "install")
 				run("Codex", "1\n", 0, "install")
-				selectAgents("antigravity", false)
+				selectAgents("antigravity")
 				reverify2Put(t, p.root, "CLAUDE.md", "@AGENTS.md\n", 0644)
 				run("Claude with import", "2\n", 0, "install")
 				run("init host prompt", "1\n", 0, "init", "--agent", "antigravity", "--freshness", "none")
-				selectAgents("antigravity", false)
+				selectAgents("antigravity")
 				run("realize host prompt", "1\n", 0, "realize")
 			case "host-recovery":
 				lock("coding-policy")
-				selectAgents("antigravity", false)
+				selectAgents("antigravity")
 				run("execute host command", "", 0, "init", "--agent", "antigravity", "--agent", "codex", "--non-interactive")
 				run("retry original install", "", 0, "install")
 			case "init-recovery":
@@ -129,26 +126,13 @@ func TestCapabilityOutput(t *testing.T) {
 			case "multiple":
 				lock("coding-policy")
 				lock("ux-hooks")
-				selectAgents("claude-code, antigravity, grok", false)
+				selectAgents("claude-code, antigravity, grok")
 				run("two adapters", "", 4, "install", "--non-interactive")
 				lock("software-factory")
-				selectAgents(owner+", grok", false)
+				selectAgents(owner + ", grok")
 				run("multiple adapters", "", 4, "install", "--non-interactive")
-			case "explicit-install", "explicit-realize", "explicit-init":
-				command := strings.TrimPrefix(scenario, "explicit-")
-				lock("ux-skills")
-				selectAgents("antigravity", true)
-				args := []string{command}
-				if command == "init" {
-					args = append(args, "--agent", "antigravity", "--freshness", "none")
-				}
-				run("preview", "", 4, append(args, "--dry-run")...)
-				run("apply", "", 4, append(args, "--non-interactive")...)
-				run("repeat", "", 4, append(args, "--non-interactive")...)
-				run("keep", "\n", 4, args...)
-				run("enable", "2\n", 0, args...)
 			case "occupied", "directory":
-				selectAgents("antigravity", false)
+				selectAgents("antigravity")
 				const skill = ".agents/skills/acr__jbaruch__ux-skills__skill-01/SKILL.md"
 				if scenario == "directory" {
 					if err := os.MkdirAll(p.path(skill), 0755); err != nil {
@@ -162,7 +146,7 @@ func TestCapabilityOutput(t *testing.T) {
 				p.assertUnchanged(before, "occupied skill")
 			case "edited":
 				lock("coding-policy")
-				selectAgents("codex, antigravity", false)
+				selectAgents("codex, antigravity")
 				p.run(0, "install", "--non-interactive")
 				for i := 1; i <= 4; i++ {
 					reverify2Put(t, p.root, fmt.Sprintf(".agents/skills/acr__jbaruch__coding-policy__skill-%02d/SKILL.md", i), "local changes\n", 0644)

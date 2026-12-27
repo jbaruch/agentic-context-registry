@@ -36,7 +36,7 @@ func capabilityError(err *adapter.UnsupportedError, command cli.Command, untouch
 		}
 	}
 	message := err.TextMessage()
-	if untouched && (command == cli.CommandInit || err.EnableSharing) {
+	if untouched && command == cli.CommandInit {
 		message += "\nNothing was written."
 	} else if untouched {
 		message += "\nNothing was written. Then retry your original 'acr " + string(command) + "' command."
@@ -76,9 +76,6 @@ func checkWindowsSource(invocation cli.Invocation) error {
 
 // Execute dispatches realization and dependency commands.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
-	if invocation.EnableSharedSkills {
-		ctx = WithSharingPermission(ctx)
-	}
 	var mode realize.Mode
 	switch invocation.Command {
 	case cli.CommandRealize:

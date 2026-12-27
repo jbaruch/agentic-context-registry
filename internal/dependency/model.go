@@ -71,49 +71,13 @@ const (
 // top-level fields are preserved so other project configuration owners can
 // extend agents.yaml.
 type Project struct {
-	sharingDisabled bool
-	SchemaVersion   int            `yaml:"schemaVersion" json:"schemaVersion"`
-	Agents          []string       `yaml:"agents,omitempty" json:"agents,omitempty"`
-	Freshness       string         `yaml:"freshness,omitempty" json:"freshness,omitempty"`
-	SharedSkills    bool           `yaml:"sharedSkills,omitempty" json:"sharedSkills,omitempty"`
-	TrackRealized   bool           `yaml:"track_realized,omitempty" json:"track_realized,omitempty"`
-	Dependencies    []Declaration  `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
-	Extra           map[string]any `yaml:",inline" json:"-"`
-}
-
-// SharingDisabled distinguishes an explicit opt-out from the default.
-func (project Project) SharingDisabled() bool {
-	return project.sharingDisabled && !project.SharedSkills
-}
-
-func (project *Project) UnmarshalYAML(node *yaml.Node) error {
-	type wire Project
-	if err := node.Decode((*wire)(project)); err != nil {
-		return err
-	}
-	if !project.SharedSkills {
-		var settings struct {
-			Sharing *bool `yaml:"sharedSkills"`
-		}
-		if err := node.Decode(&settings); err != nil {
-			return err
-		}
-		project.sharingDisabled = settings.Sharing != nil
-	}
-	return nil
-}
-
-func (project Project) MarshalYAML() (any, error) {
-	type wire Project
-	if project.SharingDisabled() {
-		var node yaml.Node
-		if err := node.Encode(wire(project)); err != nil {
-			return nil, err
-		}
-		node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "sharedSkills"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"})
-		return &node, nil
-	}
-	return wire(project), nil
+	SchemaVersion int            `yaml:"schemaVersion" json:"schemaVersion"`
+	Agents        []string       `yaml:"agents,omitempty" json:"agents,omitempty"`
+	Freshness     string         `yaml:"freshness,omitempty" json:"freshness,omitempty"`
+	SharedSkills  bool           `yaml:"sharedSkills,omitempty" json:"sharedSkills,omitempty"`
+	TrackRealized bool           `yaml:"track_realized,omitempty" json:"track_realized,omitempty"`
+	Dependencies  []Declaration  `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
+	Extra         map[string]any `yaml:",inline" json:"-"`
 }
 
 // EnableTrackedRealization records the opt-in and stamps its project format.

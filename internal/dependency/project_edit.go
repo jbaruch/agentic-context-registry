@@ -27,10 +27,10 @@ func PreserveSharingEdit(before, encoded []byte) ([]byte, error) {
 		return nil, err
 	}
 	sortState(&old, &Lockfile{})
-	if (next.SharedSkills || old.SharingDisabled()) && reflect.DeepEqual(old, next) {
+	if next.SharedSkills && reflect.DeepEqual(old, next) {
 		return before, nil
 	}
-	if !next.SharedSkills && (!old.SharingDisabled() || !reflect.DeepEqual(old.Dependencies, next.Dependencies)) || old.SharedSkills {
+	if !next.SharedSkills || old.SharedSkills {
 		return encoded, nil
 	}
 	var doc, wanted yaml.Node

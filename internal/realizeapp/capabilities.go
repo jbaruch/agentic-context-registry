@@ -16,19 +16,12 @@ import (
 )
 
 type hostChoiceKey struct{}
-type sharingPermissionKey struct{}
-
-// WithSharingPermission authorizes replacing an explicit sharing opt-out.
-func WithSharingPermission(ctx context.Context) context.Context {
-	return context.WithValue(ctx, sharingPermissionKey{}, true)
-}
 
 type Choice string
 
 const (
 	RuleHost     Choice = "rule-host"
 	ScriptHost   Choice = "script-host"
-	SharedSkills Choice = "shared-skills"
 	RuleConsumer Choice = "rule-consumer"
 )
 
@@ -85,36 +78,19 @@ func resolveSelection(ctx context.Context, project *dependency.Project, packages
 		return err
 	}
 	var needRule, needScript bool
-	var skills int
 	for _, c := range refusal.Combinations {
 		if c.AdapterID != "antigravity" {
 			continue
 		}
 		switch c.Kind {
 		case adapter.ArtifactSkill:
-			skills++
+			project.SharedSkills = true
+			project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 		case adapter.ArtifactRule:
 			needRule = true
 		case adapter.ArtifactScript:
 			needScript = true
 		}
-	}
-	if skills > 0 {
-		allowed, _ := ctx.Value(sharingPermissionKey{}).(bool)
-		if project.SharingDisabled() && !allowed {
-			if ask != nil && !consumerConflict(project.Agents, packages) {
-				answer, err := ask(ctx, SharedSkills, []string{"keep", "enable"})
-				if err != nil {
-					return err
-				}
-				allowed = answer == "enable"
-			}
-			if !allowed {
-				return nil
-			} // The grouped refusal includes the opt-in flag.
-		}
-		project.SharedSkills = true
-		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 	}
 	if ask == nil || !(needRule || needScript) {
 		return nil
@@ -144,11 +120,10 @@ func checkInstallCapabilities(ctx context.Context, root *os.Root, project *depen
 
 func checkProjectCapabilities(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, command cli.Command) error {
 	originalSharing := project.SharedSkills
-	disabled := project.SharingDisabled()
 	if err := resolveSelection(ctx, project, packages); err != nil {
 		return err
 	}
-	refused, err := selectionRefusal(ctx, root, *project, packages, disabled)
+	refused, err := selectionRefusal(ctx, root, *project, packages)
 	if err != nil {
 		return err
 	}
@@ -158,11 +133,10 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 				refused.Skills += len(pkg.Manifest.Artifacts.Skills)
 			}
 
-			refused.EnableSharing = disabled
 			refused.WouldEnableSharing = !originalSharing
 			if consumerConflict(project.Agents, packages) {
 				for _, keep := range []string{"cursor", "antigravity"} {
-					option, err := consumerCommand(ctx, root, *project, packages, keep, originalSharing, disabled)
+					option, err := consumerCommand(ctx, root, *project, packages, keep, originalSharing)
 					if err != nil {
 						return err
 					}
@@ -182,11 +156,11 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 
 // Preserve every compatible companion. When another selected agent also
 // conflicts, try the minimum selection that delivers the requested rules.
-func consumerCommand(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, keep string, sharing, disabled bool) (string, error) {
+func consumerCommand(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, keep string, sharing bool) (string, error) {
 	project.SharedSkills = sharing || keep == "antigravity"
 	for _, selection := range [][]string{project.Agents, {"cursor", "antigravity"}} {
 		project.Agents = keepConsumer(selection, keep)
-		refused, err := selectionRefusal(ctx, root, project, packages, false)
+		refused, err := selectionRefusal(ctx, root, project, packages)
 		if err != nil {
 			return "", err
 		}
@@ -194,20 +168,16 @@ func consumerCommand(ctx context.Context, root *os.Root, project dependency.Proj
 			continue
 		}
 		label := "Keep Cursor: "
-		optIn := ""
 		if keep == "antigravity" {
 			label = "Keep Antigravity: "
-			if disabled {
-				optIn = " --enable-shared-skills"
-			}
 		}
-		return label + "acr init --agent " + strings.Join(project.Agents, " --agent ") + " --non-interactive" + optIn, nil
+		return label + "acr init --agent " + strings.Join(project.Agents, " --agent ") + " --non-interactive", nil
 	}
 	return "", nil
 }
 
 // selectionRefusal validates a proposed selection without prompting or changing it.
-func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, disabled bool) (*adapter.UnsupportedError, error) {
+func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package) (*adapter.UnsupportedError, error) {
 	visible := adapter.Selection{Agents: project.Agents, SharedSkills: project.SharedSkills}
 	adapters, ids, err := selectAdapters(project.Agents, project.SharedSkills, visible)
 	if err != nil {
@@ -231,9 +201,6 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 		}
 		for _, combo := range refusal.Combinations {
 			combo.Remedy = refusal.Guidance
-			if disabled && combo.AdapterID == "antigravity" && combo.Kind == adapter.ArtifactSkill {
-				combo.Remedy = "Sharing is explicitly disabled in agents.yaml. To enable it, add --enable-shared-skills to this command."
-			}
 			refused.Combinations = append(refused.Combinations, combo)
 		}
 	}

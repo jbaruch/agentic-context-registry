@@ -46,7 +46,6 @@ type UnsupportedError struct {
 	Agents             []string
 	Skills             int
 	Choices            []string
-	EnableSharing      bool
 	WouldEnableSharing bool
 }
 
@@ -231,9 +230,6 @@ func (err *UnsupportedError) hostCommands(kind ArtifactKind) []string {
 	for _, host := range CompanionAgents(kind) {
 		ids := slices.Sorted(slices.Values(append(slices.Clone(err.Agents), host)))
 		command := "acr init --agent " + strings.Join(ids, " --agent ") + " --non-interactive"
-		if err.EnableSharing {
-			command += " --enable-shared-skills"
-		}
 		if kind == ArtifactRule && host == "claude-code" {
 			command = "Or, with Claude instructions importing root AGENTS.md, run " + command
 		} else if len(steps) > 0 {

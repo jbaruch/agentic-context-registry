@@ -20,7 +20,6 @@ type commandSpec struct {
 	maximumArguments    int
 	allowDryRun         bool
 	allowLockOnly       bool
-	allowSharing        bool
 	allowTrack          bool
 	allowNonInteractive bool
 	allowAgents         bool
@@ -73,9 +72,8 @@ var commandSpecs = map[Command]commandSpec{
 		maximumArguments: 1,
 	},
 	CommandInit: {
-		allowSharing:        true,
 		command:             CommandInit,
-		usage:               "acr init [--agent NAME] [--freshness POLICY] [--track] [--enable-shared-skills] [--non-interactive] [--dry-run]",
+		usage:               "acr init [--agent NAME] [--freshness POLICY] [--track] [--non-interactive] [--dry-run]",
 		summary:             "Initialize project agent configuration",
 		allowDryRun:         true,
 		allowTrack:          true,
@@ -84,9 +82,8 @@ var commandSpecs = map[Command]commandSpec{
 		allowFreshness:      true,
 	},
 	CommandInstall: {
-		allowSharing:        true,
 		command:             CommandInstall,
-		usage:               "acr install [SOURCE[@VERSION] | PATH] [--hold | --pin | --if-missing] [--agent NAME] [--freshness POLICY] [--enable-shared-skills] [--non-interactive] [--lock-only] [--dry-run]",
+		usage:               "acr install [SOURCE[@VERSION] | PATH] [--hold | --pin | --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--lock-only] [--dry-run]",
 		summary:             "Install a package or reconcile declared dependencies",
 		maximumArguments:    1,
 		allowDryRun:         true,
@@ -97,9 +94,8 @@ var commandSpecs = map[Command]commandSpec{
 		allowDowngrade:      true,
 	},
 	CommandRealize: {
-		allowSharing:        true,
 		command:             CommandRealize,
-		usage:               "acr realize [--agent NAME | --track] [--dry-run] [--enable-shared-skills] [--non-interactive]",
+		usage:               "acr realize [--agent NAME | --track] [--dry-run] [--non-interactive]",
 		summary:             "Realize locked packages into native agent layouts",
 		allowDryRun:         true,
 		allowTrack:          true,
@@ -227,7 +223,6 @@ type parsedFlags struct {
 	dryRun            bool
 	lockOnly          bool
 	track             bool
-	enableSharing     bool
 	nonInteractive    bool
 	agents            []string
 	freshness         FreshnessPolicy
@@ -276,22 +271,21 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	}
 
 	invocation := Invocation{
-		Command:            command,
-		ProjectDirectory:   flags.projectDirectory,
-		Output:             flags.output,
-		DryRun:             flags.dryRun,
-		LockOnly:           flags.lockOnly,
-		Track:              flags.track,
-		NonInteractive:     flags.nonInteractive,
-		EnableSharedSkills: flags.enableSharing,
-		IfMissing:          flags.ifMissing,
-		Agents:             flags.agents,
-		Freshness:          flags.freshness,
-		FreshnessExplicit:  flags.freshnessExplicit,
-		MappingFile:        flags.mappingFile,
-		Mappings:           flags.mappings,
-		Finalize:           flags.finalize,
-		VendorUnmapped:     flags.vendorUnmapped,
+		Command:           command,
+		ProjectDirectory:  flags.projectDirectory,
+		Output:            flags.output,
+		DryRun:            flags.dryRun,
+		LockOnly:          flags.lockOnly,
+		Track:             flags.track,
+		NonInteractive:    flags.nonInteractive,
+		IfMissing:         flags.ifMissing,
+		Agents:            flags.agents,
+		Freshness:         flags.freshness,
+		FreshnessExplicit: flags.freshnessExplicit,
+		MappingFile:       flags.mappingFile,
+		Mappings:          flags.mappings,
+		Finalize:          flags.finalize,
+		VendorUnmapped:    flags.vendorUnmapped,
 
 		AcceptReviewedChanges: flags.acceptReviewed,
 	}
@@ -636,14 +630,6 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, usageError("--track does not accept a value\nremove the value")
 			}
 			flags.track = true
-		case "--enable-shared-skills":
-			if !spec.allowSharing {
-				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
-			}
-			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("--enable-shared-skills does not accept a value")
-			}
-			flags.enableSharing = true
 		case "--non-interactive":
 			if !spec.allowNonInteractive {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
@@ -947,9 +933,6 @@ func helpFor(command Command) string {
 	}
 	if spec.allowTrack {
 		builder.WriteString("  --track             Opt into committing realized files; never stage files automatically\n")
-	}
-	if spec.allowSharing {
-		builder.WriteString("  --enable-shared-skills  Allow Antigravity to enable explicitly disabled shared skills\n")
 	}
 	if spec.allowNonInteractive {
 		builder.WriteString("  --non-interactive   Never prompt for input\n")
