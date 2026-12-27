@@ -48,10 +48,9 @@ func configDifference(format adapter.ConfigFormat, document configDocument, reco
 			}
 			index++
 			where := path
+			got := decodedEntry(format, observed)
 			if entry.Kind == adapter.ConfigElement {
-				// Another element is a neighbour, not the edited entry,
-				// unless it has the entry's matcher.
-				if !sameMatcher(want, decodedEntry(format, observed)) {
+				if !sameHook(want, got) {
 					continue
 				}
 				where = fmt.Sprintf("%s[%d]", path, index)
@@ -60,7 +59,7 @@ func configDifference(format adapter.ConfigFormat, document configDocument, reco
 				details = append(details, where+" continues outside the entry span at "+table)
 				continue
 			}
-			diff := firstValueDifference(where, want, decodedEntry(format, observed))
+			diff := firstValueDifference(where, want, got)
 			if diff == "" {
 				if format == adapter.ConfigTOML && hasTOMLComment(tomlEntryDocument(observed)) {
 					diff = where + " contains a comment within the entry"
@@ -70,6 +69,15 @@ func configDifference(format adapter.ConfigFormat, document configDocument, reco
 			}
 			details = append(details, diff)
 		}
+		if entry.Kind == adapter.ConfigElement && len(details) != 1 {
+			expected := "no matcher"
+			if group, ok := want.(map[string]any); ok {
+				if matcher, ok := group["matcher"].(string); ok {
+					expected = fmt.Sprintf("matcher %q", matcher)
+				}
+			}
+			return fmt.Sprintf("; no current element at %s can be uniquely identified, expected %s", path, expected) + advice
+		}
 		if len(details) == 0 {
 			return fmt.Sprintf("; no current %s at %s", entry.Kind, path) + advice
 		}
@@ -78,12 +86,27 @@ func configDifference(format adapter.ConfigFormat, document configDocument, reco
 	return noMatch
 }
 
-// sameMatcher reports whether two decoded array elements select the same
-// events. An element without a matcher matches only another without one.
-func sameMatcher(want, got any) bool {
+// A neighbour may have the old matcher after a matcher edit. Attribute a
+// field difference only to a hook with the same matcher and command.
+func sameHook(want, got any) bool {
 	expected, ok := want.(map[string]any)
 	actual, isMap := got.(map[string]any)
-	return ok && isMap && reflect.DeepEqual(expected["matcher"], actual["matcher"])
+	if !ok || !isMap || !reflect.DeepEqual(expected["matcher"], actual["matcher"]) {
+		return false
+	}
+	command := hookCommand(expected)
+	return command != "" && command == hookCommand(actual)
+}
+
+func hookCommand(group map[string]any) string {
+	if hooks, ok := group["hooks"].([]any); ok && len(hooks) == 1 {
+		group, _ = hooks[0].(map[string]any)
+	}
+	if bash, ok := group["bash"].(string); ok {
+		return bash
+	}
+	command, _ := group["command"].(string)
+	return command
 }
 
 func decodedEntry(format adapter.ConfigFormat, location *configLocation) any {

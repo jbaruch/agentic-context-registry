@@ -164,6 +164,9 @@ func RemoveForeignConfigEntries(format adapter.ConfigFormat, filename string, co
 			return nil, nil, fmt.Errorf("foreign config evidence ambiguously matched %d entries for %s in %q", len(matches), foreignIdentity(selector), filename)
 		}
 		location := matches[0]
+		if table := location.tableContinuation(); table != "" {
+			return nil, nil, fmt.Errorf("refuse to remove %s in %q: the hook continues at %s outside its removable span, review the descendant table before retrying", foreignIdentity(selector), filename, table)
+		}
 		if _, duplicate := used[location]; duplicate {
 			return nil, nil, fmt.Errorf("foreign config evidence repeats %s in %q", foreignIdentity(selector), filename)
 		}

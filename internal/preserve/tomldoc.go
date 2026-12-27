@@ -26,9 +26,10 @@ type tomlSection struct {
 }
 
 type tomlField struct {
-	location *configLocation
-	value    *unstable.Node
-	array    *tomlArray
+	location     *configLocation
+	value        *unstable.Node
+	array        *tomlArray
+	inlineArrays []*tomlArray
 }
 
 type tomlArray struct {
@@ -107,6 +108,11 @@ func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativ
 			// Comments neither extend nor terminate a native hook group.
 		case unstable.Table, unstable.ArrayTable:
 			path := tomlNodeKey(expression)
+			// Neither inline event arrays nor nested array tables under
+			// [[hooks]] have the ledger address hooks.<event>.
+			if expression.Kind == unstable.ArrayTable && len(path) == 1 && path[0] == "hooks" {
+				return nil, conflict(CodeConfigConflict, documentPath, "hooks is an array of tables, restore the [hooks] table before retrying")
+			}
 			if expression.Kind == unstable.ArrayTable && len(path) == 2 && path[0] == "hooks" {
 				// [[hooks.E]] — start a new native hook group.  The span is
 				// initialized to the header line so a bare [[hooks.E]] entry
@@ -386,6 +392,25 @@ func parseTOMLDocument(path string, content []byte, missing bool) (*tomlDocument
 			document.fields = append(document.fields, field)
 			if value.Kind == unstable.Array {
 				field.array = document.indexTOMLArray(&parser, fullPath, valueStart, valueEnd, value)
+			} else if value.Kind == unstable.InlineTable && len(fullPath) == 1 && fullPath[0] == "hooks" {
+				children := value.Children()
+				for children.Next() {
+					child := children.Node()
+					if child.Kind != unstable.KeyValue || child.Value().Kind != unstable.Array {
+						continue
+					}
+					event := tomlNodeKey(child)
+					if len(event) != 1 {
+						continue
+					}
+					start, err := tomlAssignmentValueStart(content, child)
+					if err != nil {
+						return nil, conflict(CodeConfigConflict, path, err.Error())
+					}
+					end := int(child.Raw.Offset + child.Raw.Length)
+					array := document.indexTOMLArray(&parser, []string{"hooks", event[0]}, start, end, child.Value())
+					field.inlineArrays = append(field.inlineArrays, array)
+				}
 			}
 			if err := checkTOMLInlineDuplicates(&parser, value, nil, path); err != nil {
 				return nil, err
@@ -396,7 +421,7 @@ func parseTOMLDocument(path string, content []byte, missing bool) (*tomlDocument
 		return nil, conflict(CodeConfigConflict, path, fmt.Sprintf("invalid TOML: %v", err))
 	}
 	for _, group := range nativeGroups {
-		if seenKeys[tomlPathKey(tomlIdentityKeys(group.location.container))] {
+		if tomlPathOrPrefixSeen(tomlIdentityKeys(group.location.container), seenKeys) {
 			return nil, conflict(CodeDuplicateConfigEntry, path, fmt.Sprintf("TOML key %q also defines a hook group", strings.Join(group.location.container, ".")))
 		}
 		document.entries = append(document.entries, group.location)
@@ -820,20 +845,31 @@ func (document *tomlDocument) unmanagedFragments(desired []adapter.ConfigEntry, 
 	}
 	var located []tomlUnmanagedFragment
 	located = append(located, document.comments...)
+	preserveMembers := func(array *tomlArray) {
+		for _, member := range array.members {
+			if !member.location.managed {
+				located = append(located, tomlUnmanagedFragment{offset: member.start, raw: member.location.raw})
+			}
+		}
+	}
 	for _, field := range document.fields {
 		if field.location.managed {
 			continue
 		}
 		consumed := replaced[field.location.key] && sameContainer(field.location.container, []string{"hooks"})
 		if field.array != nil && (!wasShared || len(field.array.members) != 0 || consumed) {
-			for _, member := range field.array.members {
-				if !member.location.managed {
-					located = append(located, tomlUnmanagedFragment{offset: member.location.valueStart, raw: append([]byte(nil), member.location.raw...)})
-				}
-			}
+			preserveMembers(field.array)
 			continue
 		}
-		located = append(located, tomlUnmanagedFragment{offset: field.location.valueStart, raw: append([]byte(nil), field.location.raw...)})
+		// Preserve the surrounding inline table, including other keys, but
+		// allow edits to owned elements inside its event arrays.
+		start := field.location.valueStart
+		for _, array := range field.inlineArrays {
+			located = append(located, tomlUnmanagedFragment{offset: start, raw: document.content[start : array.openStart+1]})
+			preserveMembers(array)
+			start = array.closeStart
+		}
+		located = append(located, tomlUnmanagedFragment{offset: start, raw: document.content[start:field.location.valueEnd]})
 	}
 	for _, group := range document.nativeHookGroups {
 		if !group.location.managed {

@@ -10,7 +10,7 @@ Use the structured `error.code` or notice `code` as the lookup key. Message text
 
 | Symptom | Exit | Error code | Remedy | Owning page |
 | --- | --- | --- | --- | --- |
-| A shared JSON or TOML entry cannot be merged safely | 4 | `config_conflict` | Restore the last known managed entry, then run `acr check` | [Preservation](preservation.md#json-and-toml) |
+| A shared JSON or TOML entry cannot be merged safely | 4 | `config_conflict` | A reordered entry can upgrade even if the package adds, removes or changes fields, provided the observed entry still reproduces the previous digest. If the entry was edited or ACR cannot reproduce that digest, restore the last ACR-written entry from a known-good copy. Run `acr realize --dry-run`, then `acr realize` and `acr check` | [Preservation](preservation.md#json-and-toml) |
 | Two contributions claim one structural configuration identity | 4 | `duplicate_config_entry` | Rename one artifact or native key, then run `acr realize --dry-run` | [Adapter output kinds](adapters.md#output-kinds) |
 | A vendored package differs from the explicit upstream mapping | 4 | `effective_mismatch` | Review both packages, then run `acr migrate tessl --map FROM=SOURCE` with equivalent content | [Vendored packages](migration.md#vendored-packages) |
 | Finalization cannot prove every safety gate | 4 | `finalization_blocked` | Read `blockers[]` in the returned report: each names the path, the reason, and the remedy that clears it. Apply them, then run `acr migrate tessl --finalize --dry-run` | [Finalization](migration.md#finalization-and-recovery) |

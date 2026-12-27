@@ -174,3 +174,63 @@ func TestFinalizationTreatsAReindentedACREntryAsManaged(t *testing.T) {
 		t.Fatalf("foreign removal of a re-indented ACR entry = %v; want a refusal", err)
 	}
 }
+
+func TestUninstallRejectsMalformedJSONUnicode(t *testing.T) {
+	entry := testConfigEntry(adapter.ConfigJSON, []string{"hooks", "SessionStart"}, adapter.ConfigElement, "start",
+		`{"hooks":[{"type":"command","command":"start","args":["�"]}]}`)
+	initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
+	previous := configTarget("settings.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	for _, invalid := range []string{`\ud800`, "\xff"} {
+		content := bytes.Replace(initial.Candidate.Content, []byte("�"), []byte(invalid), 1)
+		result, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
+			Target: adapter.SharedTarget{Path: previous.Path, Observed: ptrObserved(previous.Path, content), Previous: &previous},
+			Format: adapter.ConfigJSON,
+		})
+		if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || result.Candidate != nil {
+			t.Errorf("uninstall treated %q as the recorded replacement character: %v", invalid, err)
+		}
+	}
+}
+
+func TestReorderedJSONUpgradeRequiresWriterDigest(t *testing.T) {
+	const historical = `{"hooks":[{"type":"command","command":"start","args":[]}]}`
+	const reordered = `{"hooks":[{"args":[],"command":"start","type":"command"}]}`
+	const unknown = `{"hooks":[{"command":"start","type":"command","args":[]}]}`
+	const upgraded = `{"matcher":"Bash","hooks":[{"type":"command","command":"start"}]}`
+	entry := testConfigEntry(adapter.ConfigJSON, []string{"hooks", "PreToolUse"}, adapter.ConfigElement, "guard", historical)
+	initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
+	previous := configTarget("settings.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	content := bytes.Replace(initial.Candidate.Content, []byte(historical), []byte(reordered), 1)
+	entry.EncodedValue = []byte(upgraded)
+	request := adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: previous.Path, Observed: ptrObserved(previous.Path, content), Previous: &previous},
+		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
+	}
+	result, err := NewCompiler().CompileConfig(t.Context(), request)
+	if err != nil || !bytes.Contains(result.Candidate.Content, entry.EncodedValue) {
+		t.Fatalf("package could not replace historical args with a matcher: %#v, %v", result, err)
+	}
+	request.Target.Observed = ptrObserved(previous.Path, bytes.Replace(content, []byte(`"args":[],`), nil, 1))
+	if _, err := NewCompiler().CompileConfig(t.Context(), request); err == nil || !strings.Contains(err.Error(), CodeConfigConflict) {
+		t.Fatalf("upgrade accepted an observed field deletion: %v", err)
+	}
+	request.Target.Observed = ptrObserved(previous.Path, content)
+	previous.Entries[0].ManagedHash = structuredEntryHash(adapter.ConfigJSON, entry.Container, entry.Kind, entry.Key, []byte(unknown))
+	if _, err := NewCompiler().CompileConfig(t.Context(), request); err == nil || !strings.Contains(err.Error(), previous.Entries[0].ManagedHash) {
+		t.Fatalf("upgrade guessed a key order no adapter writes: %v", err)
+	}
+}
+
+func TestForeignEmptyJSONKeysSurviveRemoval(t *testing.T) {
+	entry := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "version", "1")
+	initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
+	previous := configTarget("hooks.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	const content = `{"foreign":[{"":1},{}],"version":1}`
+	result, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: previous.Path, Observed: ptrObserved(previous.Path, []byte(content)), Previous: &previous},
+		Format: adapter.ConfigJSON,
+	})
+	if err != nil || string(result.Candidate.Content) != `{"foreign":[{"":1},{}]}` {
+		t.Fatalf("uninstall changed the foreign array: %#v, %v", result, err)
+	}
+}

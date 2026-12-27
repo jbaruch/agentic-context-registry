@@ -3,6 +3,7 @@ package preserve
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"sort"
 	"strings"
@@ -55,8 +56,10 @@ func parseJSONDocument(path string, content []byte, missing bool) (*jsonDocument
 	if len(content) == 0 {
 		return nil, conflict(CodeOwnershipConflict, path, "existing zero-byte target cannot provide a preservation proof")
 	}
-	if !json.Valid(content) {
-		return nil, conflict(CodeConfigConflict, path, "existing JSON is invalid")
+	// Reject invalid UTF-8 and unpaired surrogates before decoding can turn
+	// them into U+FFFD. The offset parser reports duplicate keys separately.
+	if !jsontext.Value(content).IsValid(jsontext.AllowDuplicateNames(true)) {
+		return nil, conflict(CodeConfigConflict, path, "existing JSON is invalid, repair its syntax or Unicode encoding and retry")
 	}
 	parser := jsonOffsetParser{data: content, path: path}
 	parser.skipWhitespace()
@@ -78,7 +81,7 @@ func (document *jsonDocument) locations() []*configLocation {
 }
 
 func (document *jsonDocument) validateDesired(entry adapter.ConfigEntry) error {
-	if !json.Valid(entry.EncodedValue) {
+	if !jsontext.Value(entry.EncodedValue).IsValid() {
 		return fmt.Errorf("entry %q is not exactly one valid JSON value", entry.Key)
 	}
 	return nil
@@ -675,6 +678,44 @@ func renderJSONBuildNode(out *bytes.Buffer, node *jsonBuildNode) {
 // field, so a whole-member removal needs no separate span.
 func (document *jsonDocument) tableSpan([]string) ([]configEdit, []*configLocation, bool) {
 	return nil, nil, false
+}
+
+// The struct writers share this relative field order. Claude's former
+// exec form wrote args after command. Keep it readable for old ledgers.
+type jsonHook struct {
+	Matcher    string     `json:"matcher,omitempty"`
+	Hooks      []jsonHook `json:"hooks,omitzero"`
+	Type       string     `json:"type,omitempty"`
+	Command    string     `json:"command,omitempty"`
+	Args       []string   `json:"args,omitzero"`
+	Timeout    int        `json:"timeout,omitempty"`
+	FailClosed bool       `json:"failClosed,omitempty"`
+	Bash       string     `json:"bash,omitempty"`
+	Cwd        string     `json:"cwd,omitempty"`
+	TimeoutSec int        `json:"timeoutSec,omitempty"`
+}
+
+func renderJSONHook(location *configLocation) []byte {
+	var value any
+	if location.kind == adapter.ConfigField {
+		// Antigravity writes a named map field with sorted keys at every level.
+		if !decodeJSONNumbers(location.raw, &value) {
+			return nil
+		}
+	} else {
+		var hook jsonHook
+		if json.Unmarshal(location.raw, &hook) != nil {
+			return nil
+		}
+		value = hook
+	}
+	rendered, err := json.Marshal(value)
+	// A struct decode can drop unknown fields or fold case. Neither is an
+	// equivalent spelling of the observed entry.
+	if err != nil || !sameJSONBytes(location.raw, rendered) {
+		return nil
+	}
+	return rendered
 }
 
 // keepForeignLayout reports whether raw is ACR's value in another tool's

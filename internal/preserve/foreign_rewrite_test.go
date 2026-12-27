@@ -118,3 +118,80 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 		t.Fatalf("foreign removal of reformatted guard = %v", err)
 	}
 }
+
+func TestUninstallRefusesHookUnderArrayParent(t *testing.T) {
+	entry := managedTOMLHook()
+	initial := compileMissingConfig(t, adapter.ConfigTOML, entry)
+	previous := configTarget("config.toml", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	for _, moved := range []string{
+		"[[hooks]]\nSessionStart = [" + string(entry.EncodedValue) + "]\n",
+		"[[hooks]]\n" + string(initial.Candidate.Content),
+	} {
+		result, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
+			Target: adapter.SharedTarget{Path: previous.Path, Previous: &previous, Observed: ptrObserved(previous.Path, []byte(moved))},
+			Format: adapter.ConfigTOML,
+		})
+		if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || result.Candidate != nil {
+			t.Errorf("uninstall accepted a moved hook under an array: %s, %v", moved, err)
+		}
+	}
+}
+
+func TestForeignRemovalRefusesContinuation(t *testing.T) {
+	const header = "[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = 'command'\n"
+	const user = header + "command = 'user'\n"
+	const foreign = header + "command = 'tessl hook run'\n"
+	const descendant = "[other]\n[hooks.SessionStart.hooks.extra]\nkeep = true\n"
+	selector := ForeignSelector{Container: []string{"hooks", "SessionStart"}, Kind: adapter.ConfigElement, Raw: []byte(foreign)}
+	got, removed, err := RemoveForeignConfigEntries(adapter.ConfigTOML, "config.toml", []byte(user+foreign+descendant), []ForeignSelector{selector}, nil)
+	if err == nil || !strings.Contains(err.Error(), "hooks.SessionStart.hooks.extra") || got != nil || len(removed) != 0 {
+		t.Fatalf("removing the dispatcher would attach its descendant to the user hook: %s, %v", got, err)
+	}
+}
+
+func TestInlineHooksTableRewrite(t *testing.T) {
+	entry := managedTOMLHook()
+	initial := compileMissingConfig(t, adapter.ConfigTOML, entry)
+	previous := configTarget("config.toml", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	const prefix = "hooks = { Stop = [], 'SessionStart' = [{hooks=[{command='user',type='command'}]}"
+	const managed = "{hooks=[{command='echo ready',type='command'}]}"
+	const suffix = "], state = {enabled=true} } # keep\n"
+	const observed = prefix + ", " + managed + suffix
+	request := adapter.ConfigCompileRequest{
+		Target:  adapter.SharedTarget{Path: previous.Path, Previous: &previous, Observed: ptrObserved(previous.Path, []byte(observed))},
+		Format:  adapter.ConfigTOML,
+		Desired: []adapter.ConfigEntry{entry},
+	}
+	result, err := NewCompiler().CompileConfig(t.Context(), request)
+	if err != nil || string(result.Candidate.Content) != observed || result.Managed[0].ManagedHash != initial.Managed[0].ManagedHash {
+		t.Fatalf("inline hook should retain its layout and ledger hash: %#v, %v", result, err)
+	}
+	request.Desired[0].EncodedValue = bytes.Replace(entry.EncodedValue, []byte("ready"), []byte("updated"), 1)
+	result, err = NewCompiler().CompileConfig(t.Context(), request)
+	if err != nil || string(result.Candidate.Content) != prefix+", "+string(request.Desired[0].EncodedValue)+suffix {
+		t.Fatalf("inline upgrade should replace just the managed element: %#v, %v", result, err)
+	}
+	request.Desired = nil
+	result, err = NewCompiler().CompileConfig(t.Context(), request)
+	if err != nil || string(result.Candidate.Content) != prefix+suffix {
+		t.Fatalf("inline uninstall should preserve the other fields and handler: %#v, %v", result, err)
+	}
+}
+
+func TestChangedMatcherDoesNotImplicateNeighbour(t *testing.T) {
+	entry := testConfigEntry(adapter.ConfigTOML, []string{"hooks", "PreToolUse"}, adapter.ConfigElement, "guard",
+		`{ matcher = "Bash", hooks = [{type="command", command="guard"}] }`)
+	entry.Representation = adapter.ConfigEntryTOMLHookTables
+	initial := compileMissingConfig(t, adapter.ConfigTOML, entry)
+	previous := configTarget("config.toml", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	neighbour := strings.Replace(string(initial.Candidate.Content), "guard", "foreign", 1)
+	edited := strings.Replace(string(initial.Candidate.Content), "Bash", "Read", 1)
+	_, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
+		Target:  adapter.SharedTarget{Path: previous.Path, Previous: &previous, Observed: ptrObserved(previous.Path, []byte(neighbour+edited))},
+		Format:  adapter.ConfigTOML,
+		Desired: []adapter.ConfigEntry{entry},
+	})
+	if err == nil || !strings.Contains(err.Error(), "hooks.PreToolUse") || !strings.Contains(err.Error(), `matcher "Bash"`) || strings.Contains(err.Error(), "PreToolUse[") {
+		t.Fatalf("want an event and expected matcher without blaming a handler, got %v", err)
+	}
+}
