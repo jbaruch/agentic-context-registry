@@ -439,9 +439,6 @@ esac
 	}
 }
 
-// Selecting only Grok still needs the imported hosts it reads. A retained
-// native Grok binding no longer blocks a companion: the companion's copy
-// stands down under Grok.
 func TestHookStandDownKeepsFreshnessUnderGrok(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows realization supports only Codex")
@@ -454,19 +451,24 @@ func TestHookStandDownKeepsFreshnessUnderGrok(t *testing.T) {
 		t.Fatal(err)
 	}
 	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-	if _, stderr, code := runCLI(t, application, "realize", "--project", root); code != cli.ExitSuccess {
-		t.Fatalf("realize exited %d: %s", code, stderr)
+	realizeGrokSubset(t, application, root, "--agent", "cursor")
+	const cursorPath = ".cursor/hooks.json"
+	if config := readProjectFile(t, root, cursorPath); freshnessHookCount(t, cursorPath, config) != 1 || bytes.Contains(config, []byte("GROK_HOOK_EVENT")) {
+		t.Fatalf("Cursor must provide freshness before Claude is realized: %s", config)
 	}
-	for _, test := range []struct {
-		path      string
-		standDown bool
-	}{
-		{".claude/settings.json", false},
-		{".cursor/hooks.json", true},
-	} {
-		config := readProjectFile(t, root, test.path)
-		if !bytes.Contains(config, []byte("freshness-session-start")) || bytes.Contains(config, []byte("GROK_HOOK_EVENT")) != test.standDown {
-			t.Errorf("%s freshness binding under Grok: want stand-down %t, got %s", test.path, test.standDown, config)
+	for _, args := range [][]string{nil, {"--agent", "cursor"}} {
+		realizeGrokSubset(t, application, root, args...)
+		for _, test := range []struct {
+			path      string
+			standDown bool
+		}{
+			{".claude/settings.json", false},
+			{cursorPath, true},
+		} {
+			config := readProjectFile(t, root, test.path)
+			if freshnessHookCount(t, test.path, config) != 1 || bytes.Contains(config, []byte("GROK_HOOK_EVENT")) != test.standDown {
+				t.Errorf("realize %v: %s freshness binding under Grok: want stand-down %t, got %s", args, test.path, test.standDown, config)
+			}
 		}
 	}
 }

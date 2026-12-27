@@ -607,7 +607,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				adapters[i] = native
 			case cursor.Adapter:
 				native.StandDown = hookHosts.HookImporters("cursor")
-				native.GrokUsesClaudeFreshness = slices.Contains(agentIDs, "grok") && slices.Contains(agentIDs, "claude-code")
+				native.GrokUsesClaudeFreshness = slices.Contains(visible.Agents, "grok") &&
+					(slices.Contains(agentIDs, "claude-code") || retainsClaudeFreshness(carried))
 				adapters[i] = native
 			}
 		}
@@ -934,6 +935,18 @@ func refuseWithoutHostAgents(selected, present []string, id, reason string, prod
 		return nil
 	}
 	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), reason, strings.Join(missing, " --agent "))
+}
+
+func retainsClaudeFreshness(carried realize.Ledger) bool {
+	for _, target := range carried.Targets {
+		for _, entry := range target.Entries {
+			if entry.Adapter == "claude-code" && entry.ArtifactKind == realize.ArtifactStructuredEntry &&
+				adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func retainedHookAdapters(carried realize.Ledger) adapter.Selection {
