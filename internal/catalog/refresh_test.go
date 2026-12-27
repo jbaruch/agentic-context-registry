@@ -1364,3 +1364,19 @@ func TestRefreshDefersSearchPageMissingItems(t *testing.T) {
 		t.Fatalf("partial=%v counts=%v", next.Partial, report.Counts)
 	}
 }
+
+func TestIncompleteSearchReportsRetryAndKeepsHits(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.incompleteSearch = true
+	g.repository("owner/plugin", 10)
+	g.addSearch(producerQuery, 1, hit("owner/plugin", 10, "agent-plugin.yaml", false))
+	next, report := refresh(t, emptyCatalog(), testOptions(g, &fakeClock{now: fixtureNow}))
+	if _, ok := find(next, "github:owner/plugin"); !ok || !next.Partial || report.Counts["incomplete.search"] != 2 {
+		t.Fatalf("rows=%v partial=%v counts=%v", sources(next), next.Partial, report.Counts)
+	}
+	if !slices.ContainsFunc(report.Alerts, func(alert string) bool {
+		return strings.Contains(alert, "incomplete") && strings.Contains(alert, "retry")
+	}) {
+		t.Fatalf("incomplete search alerts = %v", report.Alerts)
+	}
+}

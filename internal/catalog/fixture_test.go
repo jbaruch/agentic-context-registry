@@ -61,17 +61,18 @@ type recorded struct {
 // fakeGitHub answers api.github.com, codeload and asset origins in process
 // and records every request with its final outbound Authorization header.
 type fakeGitHub struct {
-	t              *testing.T
-	mu             sync.Mutex
-	repositories   map[string]*fakeRepository
-	requests       []recorded
-	core           quota
-	codeSearch     quota
-	outsidePerCall int // core quota spent outside the pass per crawler call
-	rateStatus     int // forced rate_limit status
-	search         map[string][]searchHit
-	total          map[string]int
-	searchStatus   map[int]int // forced status by search page
+	t                *testing.T
+	mu               sync.Mutex
+	repositories     map[string]*fakeRepository
+	requests         []recorded
+	core             quota
+	codeSearch       quota
+	outsidePerCall   int // core quota spent outside the pass per crawler call
+	rateStatus       int // forced rate_limit status
+	search           map[string][]searchHit
+	total            map[string]int
+	incompleteSearch bool
+	searchStatus     map[int]int // forced status by search page
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -258,7 +259,7 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		}
 		hits := github.search[query]
 		start := min((page-1)*100, len(hits))
-		return jsonResponse(searchPage{Total: github.total[query], Items: hits[start:min(start+100, len(hits))]})
+		return jsonResponse(searchPage{Total: github.total[query], Incomplete: github.incompleteSearch, Items: hits[start:min(start+100, len(hits))]})
 	}
 	github.core.Remaining -= 1 + github.outsidePerCall
 	github.core.Used += 1 + github.outsidePerCall

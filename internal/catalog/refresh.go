@@ -387,7 +387,10 @@ func (c *crawler) search(ctx context.Context, more func(int) bool, visit func(in
 			c.count("deferred.search")
 			return searchPage{}
 		}
-		c.partial = c.partial || result.Incomplete
+		if result.Incomplete {
+			c.partial = true
+			c.count("incomplete.search")
+		}
 		return result
 	}
 	turn := c.day / int64(len(queries))
@@ -797,6 +800,9 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	runOut, searchRunOut, alerts := c.budget.report(c.counts)
 	if c.counts["failed.quota_refresh"] > 0 {
 		alerts = append(alerts, "search quota refresh failed: check GitHub status and retry the report on the next pass")
+	}
+	if c.counts["incomplete.search"] > 0 {
+		alerts = append(alerts, "GitHub returned incomplete code search results: check GitHub status and retry the pass")
 	}
 	if c.counts["deferred.search"] > 0 {
 		alerts = append(alerts, "code search deferred: check search quota, GitHub status and token access, then retry")
