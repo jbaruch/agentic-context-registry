@@ -353,7 +353,8 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 			err = errors.New("package has no native manifest")
 		}
 		if err != nil {
-			if c.budget.readFailures() != failures {
+			var remote *dependency.RemoteError
+			if errors.As(err, &remote) || c.budget.readFailures() != failures {
 				c.deferOne()
 			} else {
 				c.failed(source, err, "invalid")

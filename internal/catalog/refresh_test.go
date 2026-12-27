@@ -188,6 +188,29 @@ func TestRefreshStopsOnRejectedCredentials(t *testing.T) {
 	}
 }
 
+func TestRefreshRetriesMissingReleaseArchive(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	repository := github.repository("owner/plugin", 10)
+	commit := github.publish(repository, "2.0.0", []string{""})
+	archive := repository.archives[commit]
+	delete(repository.archives, commit) // codeload returns 404 after the archive API redirects.
+	options := testOptions(github, clock)
+	prior := listedCatalog(10, "github:owner/plugin")
+
+	next, report := refresh(t, prior, options)
+	if !next.Partial || report.Counts["deferred"] != 1 || !reflect.DeepEqual(next.Plugins, prior.Plugins) {
+		t.Fatalf("after codeload 404: rows=%v counts=%v", next.Plugins, report.Counts)
+	}
+
+	repository.archives[commit] = archive
+	retried, report := refresh(t, next, options)
+	row, ok := find(retried, prior.Plugins[0].Source)
+	if !ok || row.Commit != commit || report.Counts["verified"] != 1 {
+		t.Fatalf("after archive recovery: row=%+v counts=%v", row, report.Counts)
+	}
+}
+
 func TestFailedArchiveLeavesAllowanceForNextDueRow(t *testing.T) {
 	g := newFakeGitHub(t)
 	multi := g.repository("owner/multi", 10, "alpha")
