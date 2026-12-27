@@ -202,6 +202,11 @@ func TestRefreshAlertsWhenRowsOverflow(t *testing.T) {
 	if len(next.Plugins) != 2 || !next.Partial || report.Counts["overflow"] != 1 || !slices.Contains(report.Alerts, "snapshot size limit omitted rows") {
 		t.Fatalf("kept %v partial=%t report=%#v", sources(next), next.Partial, report)
 	}
+
+	following, report := refresh(t, next, testOptions(github, &fakeClock{now: fixtureNow.Add(time.Hour)}))
+	if !following.Partial || !slices.Equal(sources(following), sources(next)) || report.Counts["confirmed"] != 2 || report.Counts["overflow"] != 0 {
+		t.Fatalf("after overflow: rows=%v partial=%t counts=%v", sources(following), following.Partial, report.Counts)
+	}
 }
 
 func TestRefreshPublishesEmptyCatalogComplete(t *testing.T) {

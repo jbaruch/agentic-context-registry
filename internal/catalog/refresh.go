@@ -90,7 +90,8 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 	}
 	b := newBudget(options.Clock, options.Limits)
 	c := &crawler{
-		limits: options.Limits, now: now, day: now.Unix() / 86400, budget: b,
+		partial: prior.Partial,
+		limits:  options.Limits, now: now, day: now.Unix() / 86400, budget: b,
 		api:   &api{client: newHTTPClient(options.Transport, b), token: token},
 		prior: map[string]Plugin{}, rows: map[string]Plugin{}, counts: map[string]int{},
 	}
