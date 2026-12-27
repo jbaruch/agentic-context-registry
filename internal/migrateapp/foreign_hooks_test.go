@@ -1,6 +1,7 @@
 package migrateapp
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -292,6 +293,48 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 					t.Fatalf("expected write-free refusal naming the hook and its input, dry=%v wrote=%v err=%v", dry, report.Wrote, err)
 				}
 			}
+		})
+	}
+}
+
+func TestFinalizeLocalHookPathSpellings(t *testing.T) {
+	const config = ".claude/settings.local.json"
+	const plugin = ".tessl/plugins/example/orphan/"
+	const rule = plugin + "my rules/extra.md"
+	for _, tc := range []struct {
+		name, command string
+		block         bool
+	}{
+		{"escaped space", `cat ` + plugin + `my\ rules/extra.md`, true},
+		{"Windows path", `type ".tessl\plugins\example\orphan\my rules\extra.md"`, true},
+		{"unrelated name", `cat ~/other-tessl.json`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, plugin+".tessl-plugin/plugin.json",
+				`{"name":"example/orphan","version":"legacy","rules":["rules","my rules/extra.md"],"skills":["skills"]}`)
+			writeProjectFile(t, root, rule, "# My rule\n")
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			command, err := json.Marshal(tc.command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":` + string(command) + `}]}]}}`
+			writeProjectFile(t, root, config, settings)
+			before := hashTreeWithModes(t, root)
+			report, err := finalize(t, root, false)
+			if tc.block {
+				if err == nil || !strings.Contains(err.Error(), config) || !strings.Contains(err.Error(), rule) ||
+					report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+					t.Fatalf("expected write-free rule refusal, wrote=%v err=%v", report.Wrote, err)
+				}
+				return
+			}
+			if err != nil || !report.Wrote || readProjectFile(t, root, config) != settings {
+				t.Fatalf("unrelated hook prevented finalization or changed: wrote=%v err=%v", report.Wrote, err)
+			}
+			assertCleanFixtureAbsent(t, root, rule)
 		})
 	}
 }

@@ -135,11 +135,11 @@ func (host finalizationConfig) plannedHookInput(command string, hook map[string]
 		cwd, _ = hook["cwd"].(string)
 		cwd = strings.TrimSuffix(strings.TrimPrefix(strings.ReplaceAll(cwd, "\\", "/"), "./"), "/")
 	}
-	values := []string{strings.ReplaceAll(command, "\\", "/")}
+	values := []string{command}
 	args, _ := hook["args"].([]any)
 	for _, arg := range args {
 		if value, ok := arg.(string); ok {
-			values = append(values, strings.ReplaceAll(value, "\\", "/"))
+			values = append(values, value)
 		}
 	}
 	for _, edit := range edits {
@@ -148,12 +148,35 @@ func (host finalizationConfig) plannedHookInput(command string, hook map[string]
 		}
 		relative, inside := strings.CutPrefix(edit.Path, cwd+"/")
 		for _, value := range values {
-			if strings.Contains(value, edit.Path) || inside && strings.Contains(value, relative) {
+			if mentionsHookPath(value, edit.Path) || inside && mentionsHookPath(value, relative) {
 				return edit.Path
 			}
 		}
 	}
 	return ""
+}
+
+// Match spellings of a known filename without interpreting the command.
+// A longer filename such as other-tessl.json is a different input.
+func mentionsHookPath(value, filename string) bool {
+	nameByte := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.'
+	}
+	contains := func(spelling string) bool {
+		for rest := value; rest != ""; {
+			before, after, found := strings.Cut(rest, spelling)
+			if !found {
+				return false
+			}
+			if (before == "" || !nameByte(before[len(before)-1])) && (after == "" || !nameByte(after[0])) {
+				return true
+			}
+			rest = after
+		}
+		return false
+	}
+	return contains(filename) || strings.Contains(value, `\`) &&
+		(contains(strings.ReplaceAll(filename, "/", `\`)) || contains(strings.ReplaceAll(filename, " ", `\ `)))
 }
 
 // Check the planned bytes even for read-only hosts and hosts without splices.
