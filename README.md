@@ -44,7 +44,7 @@ For skills distributed through npm, use `acr install npm:scope/package@VERSION`.
 
 The last four columns are the kinds of content a package can carry. Claude Code, Codex, and Cursor take all four. Grok and Copilot do not support package scripts. **Version** tracks changes to the file formats each adapter writes. ACR's CLI has its own release version. See [How ACR writes each agent's files](docs/adapters.md).
 
-Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop` package hooks in trusted Git checkouts on Linux or macOS. Hooks require `/bin/bash` and `python3` ≥ 3.9 on Grok's `PATH`. Beside Claude Code or Cursor, their copies of each hook stand down when Grok runs them, so Grok dispatches each hook once. See the [Grok adapter details](docs/adapters.md#grok).
+Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop` package hooks in trusted Git checkouts on Linux or macOS. Hooks require `/bin/bash` and `python3` ≥ 3.9 on Grok's `PATH`. First-time setup preselects installed Grok, Claude Code and Cursor together when their rule layout permits. In a Grok session, the imported copies stand down and Grok runs its own hook. When Copilot reuses Claude Code hooks alongside Cursor, launch Copilot from a shell with `CURSOR_VERSION` unset so those hooks run. See the [Grok adapter details](docs/adapters.md#grok).
 
 ### Deferred capabilities
 

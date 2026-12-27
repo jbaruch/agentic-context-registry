@@ -15,8 +15,7 @@ import (
 // realized into it ship. It is the one statement of which agents realization
 // accepts together: realization asks it with the artifacts its packages
 // carry, and setup, which runs before any package is resolved, asks it with
-// every artifact kind set, so it never offers a selection the first package
-// breaks.
+// rule and skill checks enabled and applies its default-selection policy.
 type Selection struct {
 	// Agents is every agent whose outputs the project holds.
 	Agents []string

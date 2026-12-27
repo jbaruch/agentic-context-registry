@@ -85,9 +85,7 @@ func (host Host) hasHomeDirectory(name string) bool {
 }
 
 // Layout is what setup knows of the project an agent selection is realized
-// into. Setup runs before any package is resolved, so it judges a selection
-// against a package that ships a hook, a rule and a skill: it withholds an
-// agent the first such package would make realization refuse.
+// into. Setup checks the known layout before package resolution.
 type Layout struct {
 	// SharedSkills is the sharedSkills setting agents.yaml stores; a project
 	// without the file has none, and setup never writes it.
@@ -102,6 +100,13 @@ type Layout struct {
 // print a command that selects them.
 func (layout Layout) Conflicts(agents []string) []adapter.SelectionConflict {
 	conflicts := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Rules: true, Skills: true}.Conflicts()
+	// In the default layout Grok can run hooks beside both native hosts.
+	// Only realization knows whether a package would duplicate skills.
+	if !layout.SharedSkills {
+		conflicts = slices.DeleteFunc(conflicts, func(conflict adapter.SelectionConflict) bool {
+			return conflict.Kind == adapter.ConflictGrokSkillTrees
+		})
+	}
 	if layout.RuleHosts != nil {
 		conflicts = append(conflicts, layout.RuleHosts(agents)...)
 	}

@@ -119,8 +119,8 @@ func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 			candidates: []string{"antigravity", "codex", "cursor"}, layout: Layout{SharedSkills: true},
 			wantSelected: []string{"antigravity", "codex"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictCursorRules},
 		},
-		"every agent": {candidates: all, wantSelected: []string{"claude-code", "codex", "cursor"}, wantWithheld: map[string]adapter.ConflictKind{
-			"antigravity": adapter.ConflictAntigravitySkills, "grok": adapter.ConflictGrokSkillTrees,
+		"every agent": {candidates: all, wantSelected: []string{"claude-code", "codex", "cursor", "grok"}, wantWithheld: map[string]adapter.ConflictKind{
+			"antigravity": adapter.ConflictAntigravitySkills,
 		}},
 		"every agent with sharedSkills": {candidates: all, layout: Layout{SharedSkills: true}, wantSelected: []string{"antigravity", "claude-code", "codex"}, wantWithheld: map[string]adapter.ConflictKind{
 			"cursor": adapter.ConflictCursorRules, "grok": adapter.ConflictGrokSkillTrees,
@@ -129,9 +129,9 @@ func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 		// withholds nobody.
 		"kept grok admits a hook companion": {kept: []string{"codex", "grok"}, candidates: []string{"claude-code"}, wantSelected: []string{"claude-code", "codex", "grok"}},
 		"kept conflict stays":               {kept: []string{"claude-code", "grok"}, candidates: []string{"codex"}, wantSelected: []string{"claude-code", "codex", "grok"}},
-		"kept conflict does not admit a second companion": {
+		"kept grok admits both hook companions": {
 			kept: []string{"claude-code", "grok"}, candidates: []string{"cursor"},
-			wantSelected: []string{"claude-code", "grok"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictGrokSkillTrees},
+			wantSelected: []string{"claude-code", "cursor", "grok"},
 		},
 		"kept antigravity withholds cursor": {
 			kept: []string{"antigravity", "codex"}, candidates: []string{"cursor"}, layout: Layout{SharedSkills: true},
