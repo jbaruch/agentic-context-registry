@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/buildinfo"
@@ -72,6 +73,14 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		root, err := os.OpenRoot(invocation.ProjectDirectory + string(os.PathSeparator) + ".")
 		if err == nil {
 			err = root.Close()
+		}
+		if err == nil && !filepath.IsAbs(original.project) {
+			var cwd string
+			cwd, err = os.Getwd()
+			if err == nil {
+				// Resolve symlinks before collapsing any ".." in the caller's path.
+				original.project, err = filepath.EvalSymlinks(cwd + string(os.PathSeparator) + original.project)
+			}
 		}
 		if err != nil {
 			const fix = "restore directory access or verify --project"

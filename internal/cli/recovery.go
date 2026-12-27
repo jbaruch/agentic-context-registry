@@ -3,8 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -45,18 +43,7 @@ func RecoveryCommand(ctx context.Context, command Command, agents []string) stri
 	}
 	projectArg := -1
 	if line.project != "" {
-		path := line.project
-		if !filepath.IsAbs(path) {
-			if cwd, err := os.Getwd(); err == nil {
-				// Keep symlink/.. traversal as supplied by the caller.
-				if path == "." {
-					path = cwd
-				} else {
-					path = cwd + string(os.PathSeparator) + path
-				}
-			}
-		}
-		args = append(args, "--project", path)
+		args = append(args, "--project", line.project)
 		projectArg = len(args) - 1
 	}
 	if command == line.command && len(line.operands) > 0 {
