@@ -128,12 +128,20 @@ func (host finalizationConfig) hookEvents(content []byte) (map[string]any, error
 	return events, nil
 }
 
-// Split only PowerShell list separators. Keep each span verbatim for the
-// literal path check and refuse ambiguous quoting or a trailing escape.
+// Keep literal spans between PowerShell comments and list separators.
+// Refuse unfinished strings, comments and escapes.
 func powerShellList(command string) []string {
 	var parts []string
 	var quote byte
-	start := 0
+	span, start := 0, 0
+	finish := func(end int) {
+		parts = append(parts, command[start:end])
+		// A scheduled path can itself contain commas.
+		if span != start {
+			parts = append(parts, command[span:end])
+		}
+	}
+	tokenStart := true
 	for i := 0; i < len(command); i++ {
 		c := command[i]
 		switch {
@@ -150,19 +158,35 @@ func powerShellList(command string) []string {
 			}
 		case quote == 0 && (c == '\'' || c == '"'):
 			quote = c
+		case quote == 0 && tokenStart && c == '#':
+			finish(i)
+			n := strings.IndexAny(command[i:], "\r\n")
+			if n < 0 {
+				return parts
+			}
+			i += n
+			span, start = i+1, i+1
+			continue
+		case quote == 0 && tokenStart && strings.HasPrefix(command[i:], "<#"):
+			finish(i)
+			n := strings.Index(command[i+2:], "#>")
+			if n < 0 {
+				return nil
+			}
+			i += n + 3
+			span, start = i+1, i+1
+			continue
 		case quote == 0 && c == ',':
 			parts = append(parts, command[start:i])
 			start = i + 1
 		}
+		tokenStart = quote == 0 && strings.IndexByte(" \t\r\n,;|&(){}", c) >= 0
 	}
 	if quote != 0 {
 		return nil
 	}
-	if start == 0 {
-		return []string{command}
-	}
-	// Also check the original spelling in case a scheduled path contains a comma.
-	return append(parts, command[start:], command)
+	finish(len(command))
+	return parts
 }
 
 // A literal path can veto a planned deletion. Absence of a literal never
@@ -265,7 +289,7 @@ func (host finalizationConfig) checkRetainedHooks(content []byte, edits []migrat
 		})
 		if ambiguous {
 			return &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path,
-				Message: fmt.Sprintf("cannot verify PowerShell input at %s. Repair quoting or escapes before retrying", migrate.DiagnosticToken(location))}
+				Message: fmt.Sprintf("cannot verify PowerShell input at %s. Check quotes, comments and escapes before retrying", migrate.DiagnosticToken(location))}
 		}
 		if dispatcher {
 			return &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path,

@@ -275,6 +275,7 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 		{".agent/hooks.json", `{"local":{"Stop":[{"type":"command","Command":"jq .name ../` + manifest + `"}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"jq","args":[".name","` + manifest + `"]}]}]}}`},
 		{".github/hooks/windows.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path .tessl\\plugins\\example\\orphan\\.tessl-plugin\\plugin.json,other.json"}]}}`},
+		{".github/hooks/comments.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Write-Output '#keep' # don't stop\nGet-Content -Path <# it's a list #> other.json,` + manifest + `"}]}}`},
 		{".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command', command='echo keep', command_windows='Get-Content -Path other.json," + manifest + "'}]\n"},
 		{".github/hooks/escaped.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path \"a` + "`" + `\"b\",` + manifest + `"}]}}`},
 	} {
@@ -296,6 +297,27 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 					t.Fatalf("expected write-free refusal naming the hook and its input, dry=%v wrote=%v err=%v", dry, report.Wrote, err)
 				}
 			}
+		})
+	}
+}
+
+func TestFinalizeKeepsPowerShellComments(t *testing.T) {
+	const config = ".github/hooks/windows.json"
+	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
+	for name, command := range map[string]string{
+		"line":  "Write-Output keep # don't remove this hook",
+		"block": "Write-Output <# don't read " + manifest + " #> keep",
+	} {
+		t.Run(name, func(t *testing.T) {
+			settings := `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"` + command + `"}]}}`
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, config, settings)
+			coexist(t, root)
+			report, err := finalize(t, root, false)
+			if err != nil || !report.Wrote || readProjectFile(t, root, config) != settings {
+				t.Fatalf("expected retained hook to survive, wrote=%v err=%v", report.Wrote, err)
+			}
+			assertCleanFixtureAbsent(t, root, manifest)
 		})
 	}
 }
