@@ -141,6 +141,16 @@ function Row({ entry, terms, copy, setCopy }) {
 
 const List = memo(function List(/** @type {{ rows: Entry[], terms: string[] }} */ { rows, terms }) {
   const [copy, setCopy] = useState(/** @type {CopyStatus | null} */ (null))
+  useEffect(() => {
+    if (!copy) return
+    const clear = () => setCopy(null)
+    const timeout = window.setTimeout(clear, 3000)
+    document.addEventListener('copy', clear)
+    return () => {
+      clearTimeout(timeout)
+      document.removeEventListener('copy', clear)
+    }
+  }, [copy])
   return <ul className="plugins" role="list">{rows.map(entry =>
     <Row key={entry.plugin.source + '@' + entry.plugin.commit} entry={entry} terms={terms} copy={copy} setCopy={setCopy} />)}</ul>
 })

@@ -162,7 +162,7 @@ export function writeView(view, push) {
 
 /** @param {Entry[]} entries @param {View} view */
 export function results(entries, view) {
-  const query = view.q.trim().toLowerCase().replace(/^acr\s+install\s+/, '').replace(/^['"]|['"]$/g, '')
+  const query = view.q.trim().toLowerCase().replace(/^acr\s+install\s+/, '').replace(/^(['"])(.+)\1$/, '$2')
   const pin = /^(?:github:)?([^\s@]+\/[^\s@]+)@([a-f0-9]{40})$/.exec(query)
   const terms = (pin ? pin[1] : query).split(/\s+/).map(term => term.replace(/^github:/, '')).filter(Boolean)
   const minimum = Number(view.stars)

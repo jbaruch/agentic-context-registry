@@ -139,7 +139,9 @@ test('clipboard denial selects the entire command for keyboard copying', async (
 test('only the last copied row confirms the clipboard contents', async ({ page, context }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-  await serveCatalog(page)
+  await page.clock.install({ time: now })
+  await page.clock.pauseAt(new Date(now.getTime() + 10000))
+  await serveCatalog(page, undefined, { controlledTimers: true })
   await page.goto('/catalog/')
   const { rows } = controls(page)
   for (const index of [0, 1]) {
@@ -149,7 +151,32 @@ test('only the last copied row confirms the clipboard contents', async ({ page, 
     await expect(page.getByText('Copied', { exact: true })).toHaveCount(1)
   }
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("acr install '" + tools.source + '@' + tools.commit + "'")
+  const copied = page.getByText('Copied', { exact: true })
+  await rows.first().locator('.install code').focus()
+  await page.keyboard.press('ControlOrMeta+c')
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("acr install '" + kit.source + '@' + kit.commit + "'")
+  await expect(copied).toHaveCount(0)
+  await rows.first().getByRole('button').click()
+  await expect(copied).toHaveCount(1)
+  await page.clock.fastForward(3000)
+  await expect(copied).toHaveCount(0)
 })
+
+for (const failure of ['missing clipboard', 'TypeError']) {
+  test(`${failure} selects the command for manual copying`, async ({ page }) => {
+    await serveCatalog(page)
+    await page.goto('/catalog/?q=hooks-kit')
+    await page.evaluate(mode => {
+      if (mode === 'missing clipboard') Object.defineProperty(navigator, 'clipboard', { value: undefined })
+      else navigator.clipboard.writeText = async () => { throw new TypeError('Unavailable') }
+    }, failure)
+    const item = controls(page).rows
+    await item.getByRole('button').click()
+    await expect(item.getByRole('status')).toContainText('manually')
+    await expect(item.locator('.install code')).toBeFocused()
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("acr install '" + kit.source + '@' + kit.commit + "'")
+  })
+}
 
 for (const width of [1440, 320]) {
   test.describe(width + 'px', () => {
@@ -189,7 +216,7 @@ for (const width of [1440, 320]) {
       const { query, titles, rows, status } = controls(page)
       for (const [q, index] of /** @type {[string, number][]} */ ([
         ['ACME shell', 0], ['github:acme/tools#review', 1], ['acr install github:acme/hooks-kit', 0],
-        ['unifi network', 2], [tools.skills[0], 1], [kit.scripts[0], 0], [kit.hooks[0][0].toUpperCase(), 0], ['#review', 1],
+        ['unifi network', 2], [tools.skills[0], 1], [kit.scripts[0], 0], ['#review', 1],
       ])) {
         await query.fill(q)
         await expect(titles).toHaveText([names[index]])
@@ -197,8 +224,14 @@ for (const width of [1440, 320]) {
       }
       await expect(page).toHaveURL(/q=%23review$/)
       await expect(titles.locator('mark')).toHaveText('#review')
+      await query.fill(kit.hooks[0][0].toUpperCase())
+      await expect(rows.locator('.matched')).toHaveText('Matched hook: ' + kit.hooks[0][0])
+      await expect(titles).toHaveText([names[0]])
+      await query.fill('"')
+      await expect(rows.locator('.description mark')).toHaveText(['"', '"'])
+      await expect(titles).toHaveText([names[0]])
       await query.fill('<img')
-      await expect(rows.locator('.description mark')).toHaveText('<img')
+      await expect(rows.locator('.description mark')).toHaveText(['<img'])
       await query.fill('safe-shell')
       await expect(status).toHaveText('1 of 4 plugins matches')
       await expect(rows.getByText('Matched rule: safe-shell')).toBeVisible()
