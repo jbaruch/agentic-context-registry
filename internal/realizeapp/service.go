@@ -515,6 +515,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, incompatible
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
+	engine := service.engine
 	var instructions []byte
 	if !tracked {
 		instructions, err = loadProjectInstructions(ctx, root, agentIDs)
@@ -614,6 +615,17 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 						if err != nil {
 							return Result{}, err
 						}
+						expected := native.GrokUsesClaudeFreshness
+						engine = engine.WithInputCheck(func() error {
+							live, err := retainsClaudeFreshness(snapshot, carried)
+							if err != nil {
+								return err
+							}
+							if live != expected {
+								return diagnostic.WithAdvice(errors.New("retained Claude freshness binding changed during realization"), "retry against current checkout state")
+							}
+							return nil
+						})
 					}
 				}
 				adapters[i] = native
@@ -879,9 +891,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var plan realize.Plan
 	var runErr error
 	if project != nil {
-		plan, runErr = service.engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
+		plan, runErr = engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
 	} else {
-		plan, runErr = service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
+		plan, runErr = engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
 	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
 		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)

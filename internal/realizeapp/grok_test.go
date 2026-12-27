@@ -412,6 +412,22 @@ func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
 		writeFixture(t, filepath.Join(root, settings), []byte(`{"hooks":{}}`), 0o644)
 		checkCursor(false)
 		writeFixture(t, filepath.Join(root, settings), bytes.Replace(config, []byte("{"), []byte(`{"env":{},`), 1), 0o644)
+		marshal := application.service.marshalState
+		application.service.marshalState = func(state dependency.State) ([]byte, []byte, error) {
+			writeFixture(t, filepath.Join(root, settings), []byte(`{"hooks":{}}`), 0o644)
+			return marshal(state)
+		}
+		before := readProjectFile(t, root, ".cursor/hooks.json")
+		_, stderr, code := runCLI(t, application, "realize", "--project", root, "--agent", "cursor")
+		if code == cli.ExitSuccess || !strings.Contains(stderr, "retained Claude freshness binding changed") {
+			t.Fatalf("concurrent edit: exit %d, stderr %q", code, stderr)
+		}
+		if !bytes.Equal(before, readProjectFile(t, root, ".cursor/hooks.json")) {
+			t.Fatal("concurrent edit installed a stale Cursor guard")
+		}
+		application.service.marshalState = marshal
+		checkCursor(false)
+		writeFixture(t, filepath.Join(root, settings), bytes.Replace(config, []byte("{"), []byte(`{"env":{},`), 1), 0o644)
 		checkCursor(true)
 		if err := os.Remove(filepath.Join(root, ".claude/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh")); err != nil {
 			t.Fatal(err)
