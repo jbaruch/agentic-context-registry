@@ -52,7 +52,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 		selected[candidate.Descriptor().ID] = true
 	}
 	planned := selected
-	if len(source) != 0 || selected["grok"] || selected["copilot"] || slices.Contains(visible, "cursor") || selected["cursor"] || slices.Contains(visible, "grok") || slices.Contains(visible, "copilot") {
+	if len(source) != 0 || selected["antigravity"] || selected["grok"] || selected["copilot"] || slices.Contains(visible, "cursor") || selected["cursor"] || slices.Contains(visible, "grok") || slices.Contains(visible, "copilot") {
 		planned = maps.Clone(selected)
 		for _, id := range visible {
 			planned[id] = true
@@ -82,14 +82,14 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 					return nil, err
 				}
 			}
-			hosts = []ruleHost{{id, "AGENTS.md"}}
+			hosts = []ruleHost{{owner: id, path: "AGENTS.md"}}
 			break
 		}
 		if selected["claude-code"] {
 			addProjectBlock(result, "claude-code", "CLAUDE.md", "project-instructions-import", []byte("@AGENTS.md"))
 		}
 	} else {
-		if !planned["claude-code"] && !planned["codex"] && !planned["grok"] && !planned["copilot"] && !planned["cursor"] {
+		if !planned["claude-code"] && !planned["codex"] && !planned["grok"] && !planned["copilot"] && !planned["cursor"] && !planned["antigravity"] {
 			return nil, nil
 		}
 		hasRules := false
@@ -107,6 +107,12 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 	}
 	for _, target := range hosts {
 		host, ownerAdapter := target.path, target.owner
+		if target.forward {
+			if selected["claude-code"] {
+				addRuleBlock(result, ownerAdapter, host, claudeImportOwner, []byte("@AGENTS.md"), false)
+			}
+			continue
+		}
 		if importedOwner == "" && !selected[ownerAdapter] && selected["cursor"] && host == "AGENTS.md" {
 			ownerAdapter = "cursor" // The caller refuses a carried owner before rendering.
 		}
@@ -259,9 +265,12 @@ func addRuleBlock(result map[string]ruleBundleContributions, id, target string, 
 // ruleHost is one instruction file that receives package rule blocks and the
 // adapter that owns it.
 type ruleHost struct {
-	owner string
-	path  string
+	owner   string
+	path    string
+	forward bool
 }
+
+var claudeImportOwner = OwnerRef{Source: ProjectBlockSource, ArtifactID: "shared-rule-import", SourcePath: "agents.yaml", Kind: ArtifactRule}
 
 // visibleRuleHostError identifies an instruction host a consumer cannot load exactly once.
 type visibleRuleHostError struct {
@@ -311,6 +320,11 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		if err != nil {
 			return nil, err
 		}
+		// A root created for another reader is also a Codex host on the
+		// next run. Plan its final owner before writing it for the first time.
+		if (planned["antigravity"] || planned["cursor"]) && !slices.Contains(codexRoots, "AGENTS.md") {
+			codexRoots = append(codexRoots, "AGENTS.md")
+		}
 		for _, root := range codexRoots {
 			roots = append(roots, instructionRoot{adapterID: "codex", path: root})
 		}
@@ -327,7 +341,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	}
 	if planned["grok"] && !planned["claude-code"] && !planned["codex"] {
 		root := "AGENTS.md"
-		if len(grokFiles) != 0 && !planned["cursor"] {
+		if len(grokFiles) != 0 && !planned["cursor"] && !planned["antigravity"] {
 			root = grokFiles[0]
 		}
 		roots = append(roots, instructionRoot{adapterID: "grok", path: root})
@@ -337,6 +351,9 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	}
 	if planned["cursor"] {
 		roots = append(roots, instructionRoot{"cursor", "AGENTS.md"})
+	}
+	if planned["antigravity"] {
+		roots = append(roots, instructionRoot{"antigravity", AntigravityRuleFile})
 	}
 	if candidates != nil {
 		// The canonical host is planned even if only an alternate native root exists on disk.
@@ -358,6 +375,26 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	graph, err := provider.DiscoverIncludeGraph(project, selectedRoots, candidates)
 	if err != nil {
 		return nil, err
+	}
+	forward := false
+	needsSharedRoot := planned["antigravity"] || planned["cursor"] && (planned["grok"] || planned["copilot"])
+	if candidates == nil && needsSharedRoot && planned["claude-code"] && slices.Contains(selectedRoots, "CLAUDE.md") && !graph.Reachable("CLAUDE.md", "AGENTS.md") {
+		claude, _, err := readRuleInstructionRoot(project, "CLAUDE.md")
+		missing := errors.Is(err, fs.ErrNotExist)
+		if err != nil && !missing {
+			return nil, err
+		}
+		// The graph ignores managed blocks. Include the import we will create
+		// on a fresh checkout or maintain on the next realization.
+		marker := "<!-- acr:begin id=" + CanonicalMarkdownBlockID(claudeImportOwner, "claude-code") + " "
+		forward = missing && selected["claude-code"] || bytes.Contains(claude.Content, []byte(marker))
+		if forward {
+			graphCandidates := map[string][]byte{"CLAUDE.md": append(bytes.Clone(claude.Content), []byte("\n@AGENTS.md\n")...)}
+			graph, err = provider.DiscoverIncludeGraph(project, selectedRoots, graphCandidates)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := graph.ValidateSelected(selectedRoots); err != nil {
 		return nil, err
@@ -392,11 +429,17 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		if !ok {
 			return nil, fmt.Errorf("selected instruction roots %q have no shared host", groupRoots)
 		}
-		if slices.ContainsFunc(group, func(root instructionRoot) bool { return root.adapterID == "cursor" }) {
+		if slices.ContainsFunc(group, func(root instructionRoot) bool {
+			return root.path == AntigravityRuleFile && (root.adapterID == "cursor" || root.adapterID == "antigravity")
+		}) {
 			host = "AGENTS.md"
 			for _, root := range group {
 				if !graph.Reachable(root.path, host) {
-					return nil, visibleRuleHostErrorf("cursor", ConflictCursorRuleHost, group, "Cursor reads root AGENTS.md. Make %s import AGENTS.md so both agents can load the package rules", root.path)
+					reader := "antigravity"
+					if planned["cursor"] {
+						reader = "cursor"
+					}
+					return nil, visibleRuleHostErrorf(root.adapterID, ConflictRootRuleHost, group, "%s reads root AGENTS.md. Make %s import AGENTS.md so both agents can load the package rules", agentNames[reader], root.path)
 				}
 			}
 		}
@@ -422,6 +465,9 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			return nil, visibleRuleHostErrorf("copilot", ConflictCopilotRuleHost, group, "Copilot does not load %q, where package rules for %s are planned. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove copilot from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
 		}
 		hosts = append(hosts, ruleHost{owner: ownerAdapter, path: host})
+	}
+	if forward {
+		hosts = append(hosts, ruleHost{owner: "claude-code", path: "CLAUDE.md", forward: true})
 	}
 	return hosts, nil
 }
@@ -505,7 +551,10 @@ func instructionHostOwner(group []instructionRoot, host string, graph Instructio
 			return root.adapterID
 		}
 	}
-	return "cursor"
+	if slices.ContainsFunc(group, func(root instructionRoot) bool { return root.adapterID == "cursor" }) {
+		return "cursor"
+	}
+	return "antigravity"
 }
 
 var copilotInstructionNames = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", ".github/copilot-instructions.md"}

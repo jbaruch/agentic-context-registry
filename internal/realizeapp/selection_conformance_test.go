@@ -61,8 +61,8 @@ func TestSelectionPredicateMatchesRealization(t *testing.T) {
 						writeFixture(t, filepath.Join(projectRoot, name), []byte(content), 0o644)
 					}
 
-					selection := adapter.Selection{Agents: selected, SharedSkills: shared, Rules: true}
-					conflicts := append(selection.Conflicts(), selection.SkillLayout(t.Context()).DuplicateSkills()...)
+					selection := adapter.Selection{Agents: selected, SharedSkills: shared}
+					conflicts := selection.SkillLayout(t.Context()).DuplicateSkills()
 					snapshot, err := adapter.NewRootSnapshot(projectRoot)
 					if err != nil {
 						t.Fatal(err)

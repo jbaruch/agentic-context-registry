@@ -1,5 +1,4 @@
-// Package antigravity delivers native command hooks and skills. The selected
-// Markdown adapter owns the shared rule surface.
+// Package antigravity delivers native command hooks, skills and root AGENTS.md rules.
 package antigravity
 
 import (
@@ -37,10 +36,17 @@ var workspaceDirs = []string{".agents", ".agent", "_agents", "_agent"}
 
 // Adapter takes its delegated capabilities from the current realization.
 type Adapter struct {
-	Rules, Scripts bool
+	Scripts bool
 	// Skills names another realized tree Antigravity loads package skills
 	// from, so it writes no .agent/skills copy. Empty writes .agent/skills.
 	Skills string
+}
+
+func (a Adapter) SkillsRoot() string {
+	if a.Skills != "" {
+		return a.Skills
+	}
+	return SkillsRoot
 }
 
 func (a Adapter) skillFiles(packages []adapter.Package) ([]adapter.SkillFile, error) {
@@ -135,10 +141,7 @@ func listed(entries []adapter.ObservedEntry, name string) (adapter.ObservedEntry
 }
 
 func (a Adapter) SupportedArtifacts() []adapter.ArtifactKind {
-	kinds := []adapter.ArtifactKind{adapter.ArtifactHook}
-	if a.Rules {
-		kinds = append(kinds, adapter.ArtifactRule)
-	}
+	kinds := []adapter.ArtifactKind{adapter.ArtifactHook, adapter.ArtifactRule}
 	if a.Scripts {
 		kinds = append(kinds, adapter.ArtifactScript)
 	}

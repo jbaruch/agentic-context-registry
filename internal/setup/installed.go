@@ -88,8 +88,6 @@ func (host Host) hasHomeDirectory(name string) bool {
 // Layout is what setup knows of the project an agent selection is realized
 // into, including the verified package contents when available.
 type Layout struct {
-	// SharedSkills is the sharedSkills setting stored in agents.yaml.
-	SharedSkills bool
 	// ProjectConflicts checks the project's instruction hosts and local skill
 	// discovery settings. Nil reports none.
 	ProjectConflicts func(agents []string) []adapter.SelectionConflict
@@ -99,12 +97,10 @@ type Layout struct {
 // selection. An empty answer is the only one that lets setup write agents or
 // print a command that selects them.
 func (layout Layout) Conflicts(agents []string) []adapter.SelectionConflict {
-	selection := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Rules: true}
-	conflicts := selection.Conflicts()
 	if layout.ProjectConflicts != nil {
-		conflicts = append(conflicts, layout.ProjectConflicts(agents)...)
+		return layout.ProjectConflicts(agents)
 	}
-	return conflicts
+	return nil
 }
 
 // Withheld is an agent Compatible left out and the refusal it would cause.
@@ -127,6 +123,11 @@ func Compatible(kept, candidates []string, layout Layout) (selected []string, wi
 // CompatibleDefaults prefers project agents for initial setup, but can
 // withhold a project agent when the verified package would conflict.
 func CompatibleDefaults(project, installed []string, layout Layout) (selected []string, withheld []Withheld) {
+	// Antigravity reads root AGENTS.md independently. Resolve another host's
+	// layout conflict against that reader, even if only the machine detected it.
+	if slices.Contains(installed, "antigravity") {
+		project = Union(project, []string{"antigravity"})
+	}
 	return compatible(project, installed, layout, true)
 }
 

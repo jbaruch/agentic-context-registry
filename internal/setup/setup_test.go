@@ -153,8 +153,8 @@ func TestSelectAgentsWritesNothingWhenTheLayoutRefuses(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	refusal := adapter.SelectionConflict{Kind: adapter.ConflictAntigravityRuleHost, Agents: []string{"antigravity"}}
-	layout := Layout{RuleHosts: func([]string) []adapter.SelectionConflict { return []adapter.SelectionConflict{refusal} }}
+	refusal := adapter.SelectionConflict{Kind: adapter.ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}
+	layout := Layout{ProjectConflicts: func([]string) []adapter.SelectionConflict { return []adapter.SelectionConflict{refusal} }}
 
 	selected, err := SelectAgents(t.Context(), root, Snapshot{Exists: true, Content: []byte(body)}, []string{"claude-code", "codex"}, layout)
 

@@ -1491,8 +1491,8 @@ func selectAdapters(agentIDs []string, layout adapter.SkillLayout) ([]adapter.Ad
 		}
 		switch id {
 		case "antigravity":
-			rules := len(adapter.Selection{Agents: ids}.AntigravityRuleProducers()) != 0
-			adapters = append(adapters, antigravity.Adapter{Rules: rules, Skills: layout.Tree(id), Scripts: rules})
+			scripts := slices.ContainsFunc(ids, func(id string) bool { return id == "codex" || id == "cursor" || id == "claude-code" })
+			adapters = append(adapters, antigravity.Adapter{Skills: layout.Tree(id), Scripts: scripts})
 		case "claude-code":
 			adapters = append(adapters, claudecode.New())
 		case "codex":

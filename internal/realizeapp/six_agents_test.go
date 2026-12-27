@@ -169,8 +169,6 @@ func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
 	if err := dependency.WriteState(root, state); err != nil {
 		t.Fatal(err)
 	}
-	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("@AGENTS.md\n"), 0o644)
-	writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes.\n"), 0o644)
 	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
 	stdout, stderr, status := runCLI(t, application, "realize", "--project", root, "--json")
 	if status != cli.ExitSuccess {
@@ -190,6 +188,9 @@ func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
 		t.Fatalf("skill layout notices = %q", layout)
 	}
 
+	if got := strings.Count(string(readProjectFile(t, root, "CLAUDE.md")), "\n@AGENTS.md\n"); got != 1 {
+		t.Fatalf("Claude has %d imports of the package rule host, want 1", got)
+	}
 	for _, host := range sixAgents {
 		discovery := hostDiscovery[host]
 		switch host {
@@ -635,64 +636,86 @@ func TestClaudeSubsetWritesImportedRootRules(t *testing.T) {
 }
 
 func TestPulledRootRuleRetiresBoundLegacyCursorFile(t *testing.T) {
-	root, loader, app := uninstallFixture(t, []string{"codex", "cursor"}, firstSource)
-	initRepository(t, root)
-	writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes\n"), 0644)
-	gitFixtureCommand(t, root, "add", "AGENTS.md")
-	loader.packages[firstSource].manifest.Artifacts.Rules[0].ID = "updated-guidance"
-	realizeProject(t, app, root)
-	const legacy = ".cursor/rules/acr__example__first__guidance.mdc"
-	body := []byte("---\nalwaysApply: true\n---\n# Guidance from " + firstSource + "\n")
-	writeFixture(t, filepath.Join(root, legacy), body, 0644)
-	hash := appliedHash(body)
-	receipt := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion, Targets: []realize.Target{{
-		Path: legacy, Mode: 0644, Ownership: realize.OwnershipGenerated, OutputHash: hash,
-		Entries: []realize.Entry{{Source: firstSource, ArtifactID: "guidance", SourcePath: "rules/guidance.md", ArtifactKind: realize.ArtifactFile, Adapter: "cursor", AdapterVersion: "1.2.0", ManagedHash: hash}},
-	}}}
-	writeApplied(t, root, receipt)
-	for _, changed := range []string{"tracked", "edited"} {
-		t.Run(changed, func(t *testing.T) {
-			switch changed {
-			case "tracked":
-				gitFixtureCommand(t, root, "add", "-f", legacy)
-				t.Cleanup(func() { gitFixtureCommand(t, root, "rm", "--cached", "--", legacy) })
-			case "edited":
-				writeFixture(t, filepath.Join(root, legacy), []byte("My local rule\n"), 0644)
-				t.Cleanup(func() {
-					writeFixture(t, filepath.Join(root, legacy), body, 0644)
-					writeApplied(t, root, receipt)
+	for _, id := range []string{"guidance", "updated-guidance"} {
+		t.Run(id, func(t *testing.T) {
+			root, loader, app := uninstallFixture(t, []string{"codex", "cursor"}, firstSource)
+			initRepository(t, root)
+			writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes\n"), 0644)
+			gitFixtureCommand(t, root, "add", "AGENTS.md")
+			loader.packages[firstSource].manifest.Artifacts.Rules[0].ID = id
+			realizeProject(t, app, root)
+			const legacy = ".cursor/rules/acr__example__first__guidance.mdc"
+			body := []byte("---\nalwaysApply: true\n---\n# Guidance from " + firstSource + "\n")
+			writeFixture(t, filepath.Join(root, legacy), body, 0644)
+			hash := appliedHash(body)
+			receipt := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion, Targets: []realize.Target{{
+				Path: legacy, Mode: 0644, Ownership: realize.OwnershipGenerated, OutputHash: hash,
+				Entries: []realize.Entry{{Source: firstSource, ArtifactID: "guidance", SourcePath: "rules/guidance.md", ArtifactKind: realize.ArtifactFile, Adapter: "cursor", AdapterVersion: "1.2.0", ManagedHash: hash}},
+			}}}
+			writeApplied(t, root, receipt)
+			for _, changed := range []string{"tracked", "edited"} {
+				t.Run(changed, func(t *testing.T) {
+					switch changed {
+					case "tracked":
+						gitFixtureCommand(t, root, "add", "-f", legacy)
+						t.Cleanup(func() { gitFixtureCommand(t, root, "rm", "--cached", "--", legacy) })
+					case "edited":
+						writeFixture(t, filepath.Join(root, legacy), []byte("My local rule\n"), 0644)
+						t.Cleanup(func() {
+							writeFixture(t, filepath.Join(root, legacy), body, 0644)
+							writeApplied(t, root, receipt)
+						})
+					}
+					before := hashProjectTree(t, root)
+					if _, err := app.service.Run(t.Context(), root, []string{"codex"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), legacy) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+						t.Fatalf("expected to preserve the %s Cursor rule: %v", changed, err)
+					}
 				})
 			}
-			before := hashProjectTree(t, root)
-			if _, err := app.service.Run(t.Context(), root, []string{"codex"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), legacy) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-				t.Fatalf("expected to preserve the %s Cursor rule: %v", changed, err)
+			if _, err := app.service.Run(t.Context(), root, []string{"codex"}, realize.ModeApply); err != nil {
+				t.Fatal(err)
+			}
+			requireExists(t, root, false, legacy)
+			if _, err := app.service.Run(t.Context(), root, nil, realize.ModeCheck); err != nil {
+				t.Fatal(err)
 			}
 		})
-	}
-	if _, err := app.service.Run(t.Context(), root, []string{"codex"}, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	requireExists(t, root, false, legacy)
-	if _, err := app.service.Run(t.Context(), root, nil, realize.ModeCheck); err != nil {
-		t.Fatal(err)
 	}
 }
 
 func TestPulledCursorLockCannotHideStaleCLISkill(t *testing.T) {
 	adaptertest.DisableCursorImports(t)
-	root, loader, service := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
+	root, _, service := sharedSkillFixture(t, []string{"codex", "cursor"}, false, firstSource)
 	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
-	// This checkout still has the Codex projection from before pulling the Cursor-only lock.
+
+	// Pull a Cursor-only lock already realized by a different checkout.
+	peer, loader, updated := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
+	const revision = "Updated skill instructions.\n"
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte(revision), 0644)
+	if _, err := updated.Run(t.Context(), peer, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{dependency.ProjectFilename, dependency.LockFilename} {
+		writeFixture(t, filepath.Join(root, file), readProjectFile(t, peer, file), 0644)
+	}
+
 	const stale = ".codex/skills/acr__example__first__skill0/SKILL.md"
-	writeFixture(t, filepath.Join(root, stale), []byte("old revision"), 0644)
-	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("new revision"), 0644)
 	before := hashProjectTree(t, root)
 	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
-		if _, err := service.Run(t.Context(), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		if _, err := updated.Run(t.Context(), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 			t.Fatalf("%s accepted stale CLI winner or changed files: %v", mode, err)
 		}
+	}
+	if err := os.Rename(filepath.Join(root, filepath.Dir(stale)), filepath.Join(root, "reviewed-old-skill")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := updated.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(readProjectFile(t, root, ".cursor/skills/acr__example__first__skill0/SKILL.md")); got != revision {
+		t.Fatalf("Cursor skill: %q", got)
 	}
 }
 

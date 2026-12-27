@@ -211,7 +211,7 @@ func TestGrokSkillSourcesAndSharedLayout(t *testing.T) {
 	}
 	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "broken")
 	layout := selection.SkillLayout(t.Context())
-	if !layout.Writes("grok") || !slices.ContainsFunc(layout.Notices(), func(n Notice) bool {
+	if layout.Tree("grok") != ".agents/skills" || !slices.ContainsFunc(layout.Notices(), func(n Notice) bool {
 		return n.Code == CodeSkillLayout && strings.Contains(n.Message, "invalid GROK_CURSOR_SKILLS_ENABLED")
 	}) {
 		t.Fatalf("uncertain shared layout: %+v", layout)

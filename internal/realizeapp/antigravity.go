@@ -44,6 +44,9 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 	var nativeAntigravity bool
 	observe := func(target string, entries []realize.Entry, planned bool) {
 		for _, e := range entries {
+			if planned && e.Adapter == "antigravity" {
+				nativeAntigravity = true
+			}
 			switch {
 			case e.ArtifactKind == realize.ArtifactManagedBlock:
 				if planned {
@@ -54,8 +57,6 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 				}
 			case strings.HasPrefix(target, ".cursor/rules/"):
 				cursorRules[e.Source] = true
-			case planned && e.Adapter == "antigravity":
-				nativeAntigravity = true
 			}
 		}
 	}
@@ -109,7 +110,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 			if redirected {
 				return fmt.Errorf("Antigravity rules from %s are redirected to %q. Copy any instructions that must still load automatically into root AGENTS.md, creating it if missing. For Claude Code, replace the standalone @imports in CLAUDE.md with @AGENTS.md, or in .claude/CLAUDE.md with @../AGENTS.md. If root AGENTS.md has a standalone @include that redirects package rules, replace it with an ordinary Markdown link. Then run acr realize --dry-run", p.Source, hosts[p.Source])
 			}
-			return diagnostic.WithAdvice(fmt.Errorf("Antigravity rules from %s are planned in %q", p.Source, hosts[p.Source]), "select Codex or Cursor with a root AGENTS.md host or configure Claude to share AGENTS.md")
+			return diagnostic.WithAdvice(fmt.Errorf("Antigravity rules from %s are planned in %q", p.Source, hosts[p.Source]), "run acr realize without --agent to refresh the owner of root AGENTS.md")
 		}
 		artifacts := p.Manifest.Artifacts
 		if temporarySelection && !nativeAntigravity && len(artifacts.Rules)+len(artifacts.Skills)+len(artifacts.Scripts) > 0 {
@@ -139,7 +140,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 	return nil
 }
 
-const antigravityCause = "temporary Antigravity selection has no native hook ownership to record its delegated artifacts."
+const antigravityCause = "temporary Antigravity selection has no native output to record its delegated artifacts."
 const antigravityFix = "Add antigravity to agents.yaml and run acr realize without --agent"
 
 type temporaryAntigravityError struct{}

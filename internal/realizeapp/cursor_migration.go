@@ -18,7 +18,7 @@ import (
 )
 
 // A pulled root bundle can replace the committed Cursor targets before this
-// checkout retires its files. Derive the old names from the locked rules.
+// checkout retires its files. Inspect the namespace even when a rule ID changed.
 // Require both the exact former projection and the original file generation.
 func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger) (realize.Ledger, error) {
 	retire := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
@@ -46,6 +46,10 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 	if err != nil {
 		return retire, err
 	}
+	bindings := make(map[string]realize.Target, len(bound.Targets))
+	for _, target := range bound.Targets {
+		bindings[target.Path] = target
+	}
 	for _, pkg := range packages {
 		if !rootRules[pkg.Source] {
 			continue
@@ -68,15 +72,15 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 			if owned[filename] || !strings.HasSuffix(name, ".mdc") {
 				continue
 			}
-			idx := slices.IndexFunc(bound.Targets, func(t realize.Target) bool { return t.Path == filename })
+			target, boundFile := bindings[filename]
 			rule, current := rules[name]
-			if !current && !strings.HasPrefix(name, prefix) && (idx < 0 || len(bound.Targets[idx].Entries) != 1 || bound.Targets[idx].Entries[0].Source != pkg.Source) {
+			fromPackage := len(target.Entries) == 1 && target.Entries[0].Source == pkg.Source
+			if !current && !strings.HasPrefix(name, prefix) && !fromPackage {
 				continue
 			}
-			if idx < 0 || !file.Type().IsRegular() {
+			if !boundFile || !file.Type().IsRegular() {
 				return retire, unverifiedCursorRule(filename)
 			}
-			target := bound.Targets[idx]
 			if target.Ownership != realize.OwnershipGenerated || target.Mode != 0644 || len(target.Entries) != 1 {
 				return retire, unverifiedCursorRule(filename)
 			}

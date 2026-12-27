@@ -64,13 +64,8 @@ func (err *UnsupportedError) message(separator string, sprintf func(string, ...a
 			continue
 		}
 		guidance := ""
-		if combination.AdapterID == "antigravity" {
-			switch combination.Kind {
-			case ArtifactRule:
-				guidance = separator + "select Codex or Cursor with a root AGENTS.md host, or configure Claude to share that host"
-			case ArtifactScript:
-				guidance = separator + "also select Claude Code, Codex or Cursor to deliver scripts"
-			}
+		if combination.AdapterID == "antigravity" && combination.Kind == ArtifactScript {
+			guidance = separator + "also select Claude Code, Codex or Cursor to deliver scripts"
 		}
 		parts = append(parts, sprintf("%s: adapter %q cannot realize %s %q from %s",
 			CodeUnsupportedAdapterCapability, combination.AdapterID, combination.Kind, combination.ArtifactID, combination.Source)+guidance)

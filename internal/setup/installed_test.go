@@ -118,13 +118,12 @@ func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 			candidates: []string{"codex", "grok"}, layout: Layout{ProjectConflicts: override},
 			wantSelected: []string{"codex"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictGrokRuleHost},
 		},
-		"antigravity without sharedSkills": {candidates: []string{"antigravity", "codex"}, wantSelected: []string{"antigravity", "codex"}},
-		"antigravity without a rule host":  {candidates: []string{"antigravity", "grok"}, wantSelected: []string{"grok"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictAntigravityRules}},
+		"antigravity without sharedSkills":        {candidates: []string{"antigravity", "codex"}, wantSelected: []string{"antigravity", "codex"}},
+		"antigravity shares root rules with grok": {candidates: []string{"antigravity", "grok"}, wantSelected: []string{"antigravity", "grok"}},
 		"cursor beside antigravity and codex": {
 			candidates: []string{"antigravity", "codex", "cursor"}, wantSelected: []string{"antigravity", "codex", "cursor"},
 		},
-		"every agent":                   {candidates: all, wantSelected: []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}},
-		"every agent with sharedSkills": {candidates: all, layout: Layout{SharedSkills: true}, wantSelected: []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}},
+		"every agent": {candidates: all, wantSelected: []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}},
 		// A kept selection is never shrunk, and a refusal it already causes
 		// withholds nobody.
 		"kept grok admits a hook companion": {kept: []string{"codex", "grok"}, candidates: []string{"claude-code"}, wantSelected: []string{"claude-code", "codex", "grok"}},
@@ -138,7 +137,7 @@ func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 			kept: []string{"antigravity"}, candidates: []string{"grok"}, wantSelected: []string{"antigravity", "grok"},
 		},
 		"kept antigravity gains its rule host": {
-			kept: []string{"antigravity"}, candidates: []string{"codex"}, layout: Layout{SharedSkills: true},
+			kept: []string{"antigravity"}, candidates: []string{"codex"},
 			wantSelected: []string{"antigravity", "codex"},
 		},
 	}

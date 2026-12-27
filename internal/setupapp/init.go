@@ -256,9 +256,12 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 // realization reports that failure itself, and setup must still be able to
 // select agents for it.
 func projectLayout(ctx context.Context, projectDirectory string, sharedSkills, track bool) setup.Layout {
-	return setup.Layout{SharedSkills: sharedSkills, ProjectConflicts: func(agents []string) []adapter.SelectionConflict {
+	return setup.Layout{ProjectConflicts: func(agents []string) []adapter.SelectionConflict {
 		selection := adapter.Selection{Agents: agents, SharedSkills: sharedSkills}
-		skills := selection.SkillLayout(ctx).DuplicateSkills()
+		var skills []adapter.SelectionConflict
+		if sharedSkills {
+			skills = selection.SkillLayout(ctx).DuplicateSkills()
+		}
 		root, err := os.OpenRoot(projectDirectory)
 		if err != nil {
 			return skills
@@ -283,22 +286,15 @@ func projectLayout(ctx context.Context, projectDirectory string, sharedSkills, t
 }
 
 // explanation is how setup words one realization refusal: the reason an agent
-// is withheld, the short form of it for a prompt label, and what the operator
-// must do besides selecting the agent.
+// is withheld and the short form for the prompt label.
 type explanation struct {
-	reason, label, fix string
+	reason, label string
 }
 
 // explain is the one statement of each refusal operators read. The rules
 // themselves are adapter.Selection's; nothing here decides a conflict.
 func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) explanation {
 	switch conflict.Kind {
-	case adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
-		return explanation{
-			reason: "antigravity loads package rules only from a root AGENTS.md that codex, cursor or claude-code realizes",
-			label:  "needs a root AGENTS.md from codex, cursor or claude-code",
-			fix:    " once codex, cursor or claude-code realizes package rules into root AGENTS.md",
-		}
 	case adapter.ConflictAntigravityRuleContent:
 		return explanation{
 			reason: "root AGENTS.md already exceeds Antigravity's 24,000-byte rule limit or contains an inline include whose expanded size cannot be verified",
@@ -306,8 +302,8 @@ func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) 
 		}
 	case adapter.ConflictSkillCopies:
 		return explanation{reason: conflict.SkillMessage(), label: "loads duplicate package skills"}
-	case adapter.ConflictCursorRuleHost:
-		return explanation{reason: "Cursor needs the package rules in root AGENTS.md", label: "needs a shared root AGENTS.md"}
+	case adapter.ConflictRootRuleHost:
+		return explanation{reason: "the selected agents need the package rules in root AGENTS.md", label: "needs a shared root AGENTS.md"}
 	case adapter.ConflictCopilotRuleHost:
 		return explanation{reason: "this project's instruction files put package rules where copilot would miss them or see them twice", label: "does not load this project's package rule file exactly once"}
 	default: // adapter.ConflictGrokRuleHost
@@ -342,7 +338,7 @@ func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout)
 		}
 		remedy += ", which leaves out " + strings.Join(names, " and ")
 	}
-	return cli.Notice{Code: "detected_agent_not_selected", Message: message + remedy + found.fix + "."}
+	return cli.Notice{Code: "detected_agent_not_selected", Message: message + remedy + "."}
 }
 
 // refusedSelection ends the sentence of a notice that prints no acr init

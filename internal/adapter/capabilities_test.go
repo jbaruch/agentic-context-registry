@@ -53,17 +53,14 @@ func TestUnsupportedErrorPutsGuidanceOnItsOwnLine(t *testing.T) {
 	t.Parallel()
 
 	err := &UnsupportedError{Combinations: []UnsupportedCombination{
-		{AdapterID: "antigravity", Source: "github:owner/pkg", ArtifactID: "rule-a", Kind: ArtifactRule},
 		{AdapterID: "antigravity", Source: "github:owner/pkg", ArtifactID: "script-a", Kind: ArtifactScript},
 	}}
-	const rule = CodeUnsupportedAdapterCapability + `: adapter "antigravity" cannot realize rule "rule-a" from github:owner/pkg`
 	const script = CodeUnsupportedAdapterCapability + `: adapter "antigravity" cannot realize script "script-a" from github:owner/pkg`
-	const ruleFix = "select Codex or Cursor with a root AGENTS.md host, or configure Claude to share that host"
 	const scriptFix = "also select Claude Code, Codex or Cursor to deliver scripts"
-	if got, want := err.Error(), "unsupported adapter capabilities: "+rule+"; "+ruleFix+"; "+script+"; "+scriptFix; got != want {
+	if got, want := err.Error(), "unsupported adapter capabilities: "+script+"; "+scriptFix; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
-	if got, want := err.TextMessage(), "unsupported adapter capabilities: "+rule+"\n"+ruleFix+"\n"+script+"\n"+scriptFix; got != want {
+	if got, want := err.TextMessage(), "unsupported adapter capabilities: "+script+"\n"+scriptFix; got != want {
 		t.Fatalf("TextMessage() = %q, want %q", got, want)
 	}
 }

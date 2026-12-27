@@ -151,8 +151,8 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
         <tr><th scope="row">Claude Code</th><td>.md</td><td>Yes</td><td>Yes</td><td>6/6</td></tr>
         <tr><th scope="row">Codex</th><td>.md</td><td>Yes</td><td>Yes</td><td>6/6</td></tr>
         <tr><th scope="row">Cursor</th><td>.md</td><td>Yes</td><td>Yes</td><td>6/6</td></tr>
-        <tr><th scope="row">Grok</th><td>.md</td><td>Yes</td><td>No</td><td>5/6</td></tr>
-        <tr><th scope="row">Antigravity</th><td>Shared</td><td>Shared</td><td>Shared</td><td>4/6</td></tr>
+        <tr><th scope="row">Grok</th><td>.md</td><td>Yes</td><td>No</td><td>6/6</td></tr>
+        <tr><th scope="row">Antigravity</th><td>.md</td><td>Yes</td><td>Shared</td><td>4/6</td></tr>
         <tr aria-describedby="copilot-files copilot-hooks"><th scope="row">GitHub Copilot CLI</th><td>.md</td><td>Yes</td><td>No</td><td>6/6</td></tr>
       </tbody>
     </table>
@@ -162,9 +162,9 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
     <details>
       <summary>Using several agents in one repo</summary>
       <p>The Scripts column covers standalone scripts. A script inside a skill installs with that skill.</p>
-      <p>Cursor reads package rules from root <code>AGENTS.md</code>. Check its import settings. Loading Claude Code hooks alongside Cursor's own can run the same hook twice.</p>
-      <p>Grok needs a trusted Git checkout for plugin hooks and skips ACR's update hook. ACR refuses plugins with hooks when you pair Grok with Claude Code or Cursor.</p>
-      <p>Antigravity needs another agent for standalone scripts and a root <code>AGENTS.md</code> from Codex, Cursor or Claude Code for rules.</p>
+      <p>When Cursor and Claude Code are selected, Cursor runs its native hook and the imported Claude Code copy stands down. If Copilot reuses Claude Code hooks, launch Copilot with <code>CURSOR_VERSION</code> unset so its hooks run.</p>
+      <p>First-time setup preselects installed Grok alongside Claude Code and Cursor when their rule layout permits. In a trusted Git checkout on Linux or macOS, Grok runs its native package hook and the imported copies stand down. Grok skips its own update hook.</p>
+      <p>Cursor and Antigravity read package rules from root <code>AGENTS.md</code>. Setup preselects installed Antigravity when the rules fit its 24,000-byte limit. Antigravity uses its own skill directory by default. Standalone scripts require Claude Code, Codex or Cursor.</p>
       <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md">File locations and hook events by agent ↗</a>
     </details>
   </section>

@@ -109,8 +109,9 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 	return outputs, nil
 }
 
-func (candidate Adapter) hookCommand(owner adapter.OwnerRef, target string, args []string) string {
-	return adapter.HookStandDown(owner, candidate.StandDown, candidate.GrokUsesClaudeFreshness) + adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, args)
+// HookCommand renders the translated invocation and its host guards.
+func (candidate Adapter) HookCommand(owner adapter.OwnerRef, target string, args []string) string {
+	return adapter.HookStandDown(owner, candidate.StandDown, candidate.FreshnessStandDown) + adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, args)
 }
 
 type cursorCommandHook struct {

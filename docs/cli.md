@@ -51,7 +51,7 @@ Install and update check the resolved plugins against the proposed selection bef
   multiple hosts causes `realization_failed` before any write.
 - **Grok skills.** Grok writes `.grok/skills/<name>/`. When Claude Code, Cursor, or
   `sharedSkills: true` writes a tree Grok can read with its current compatibility settings, Grok can reuse it.
-  An unreadable setting gives Grok a native copy and a `skill_layout` notice. See [skill layout](adapters.md#skill-layout).
+  An unreadable setting uses the shared tree when enabled or the native tree otherwise, with a `skill_layout` notice. See [skill layout](adapters.md#skill-layout).
 - **Grok overrides.** `--agent grok` must also name any `claude-code`, `codex`, or
   `cursor` that is configured or keeps outputs. An override that omits Grok must
   avoid creating a second copy of its retained rules or skills. Violations exit
@@ -490,11 +490,11 @@ On a project with no `agents.yaml`, setup preselects compatible agents detected 
 
 - `grok` is left out when the project's instruction files put package rules in a file Grok does not load exactly once, such as a Codex project whose rules land in `AGENTS.override.md`. If the project shows Grok and only the machine shows Codex, setup leaves out Codex instead.
 - `copilot` is left out when the project would expose two package rule hosts, or an unreadable rule host. The selection follows the same layout checks as realization. [Copilot adapter](adapters.md#copilot)
-- `antigravity` is left out without a `codex` or `claude-code` whose package rules land in root `AGENTS.md`, the only file Antigravity loads them from, or when preserved root `AGENTS.md` content exceeds Antigravity's 24,000-byte rule limit or holds an inline include. Realization checks the final content after it renders the package rules.
+- `antigravity` is preselected when installed, except when preserved root `AGENTS.md` content exceeds Antigravity's 24,000-byte rule limit or holds an inline include. Realization checks the final content after it renders the package rules.
 
-Setup checks whether each agent can load a single copy of the package skills with its current import settings. The [skill layout](adapters.md#skill-layout) describes which settings permit all six agents together. The Claude Code and Cursor hook copies stand down when another selected host runs them. Setup keeps agents the project tree shows unless the instruction layout would prevent rule delivery.
+Setup checks for duplicate skill roots when the project enables shared skills. Realization checks the actual roots when a package ships skills. The [skill layout](adapters.md#skill-layout) describes which settings permit all six agents together. The Claude Code and Cursor hook copies stand down when another selected host runs them. Setup keeps agents the project tree shows unless the instruction layout would prevent rule delivery.
 
-The question still lists a withheld agent, unselected, with the reason. A selection that omits it reports the `detected_agent_not_selected` notice with the reason and an `acr init --agent` command that selects it together with the agents realization accepts beside it. `--agent` replaces the selection, so the notice says which agents that command leaves out and what else the layout needs. The command is printed only when that whole selection, with the layout change, has no conflict left by the same rules. Otherwise the notice says realization would refuse it in this project layout and gives the reason instead of a command: `antigravity` detected alone still has no `codex` or `claude-code` to host its rules.
+The question still lists a withheld agent, unselected, with the reason. A selection that omits it reports the `detected_agent_not_selected` notice with the reason and an `acr init --agent` command that selects it together with the agents realization accepts beside it. `--agent` replaces the selection, so the notice says which agents that command leaves out and what else the layout needs. The command is printed only when that whole selection, with the layout change, has no conflict left by the same rules. Otherwise the notice says realization would refuse it in this project layout and gives the reason.
 
 On a project that already has one, the stored `agents` selection is pre-selected and detection only contributes candidates: a detected agent that is not stored is offered unselected, and a stored agent detection misses stays selected. An unchanged selection leaves the selection as stored. Absence of `agents.yaml`, not an empty `agents` list, triggers the first-install questions, so a project that deliberately selected nothing is never re-asked.
 

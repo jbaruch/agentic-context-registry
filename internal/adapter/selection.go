@@ -9,28 +9,18 @@ import (
 	"slices"
 )
 
-// Selection is an agent set in a project layout, and what the packages
-// realized into it ship. It is the one statement of which agents realization
-// accepts together: realization asks it with the artifacts its packages
-// carry. Setup uses the same predicate to choose compatible defaults.
+// Selection describes the agents and shared skill surface visible in a project.
 type Selection struct {
 	// Agents is every agent whose outputs the project holds.
 	Agents []string
 	// SharedSkills is the sharedSkills layout of agents.yaml.
 	SharedSkills bool
-	// Rules reports whether a package ships a rule.
-	Rules bool
 }
 
 // ConflictKind names one reason realization refuses a selection.
 type ConflictKind string
 
 const (
-	// ConflictAntigravityRules: Antigravity loads package rules only through
-	// the instruction host of codex, cursor or claude-code.
-	ConflictAntigravityRules ConflictKind = "antigravity_rules"
-	// ConflictAntigravityRuleHost: that host is not the root AGENTS.md.
-	ConflictAntigravityRuleHost ConflictKind = "antigravity_rule_host"
 	// ConflictAntigravityRuleContent: the root already exceeds the rule limit
 	// or includes content whose expanded size cannot be verified.
 	ConflictAntigravityRuleContent ConflictKind = "antigravity_rule_content"
@@ -39,7 +29,7 @@ const (
 	// ConflictGrokRuleHost: package rules land in a file Grok does not load,
 	// or in two files it loads both of.
 	ConflictGrokRuleHost    ConflictKind = "grok_rule_host"
-	ConflictCursorRuleHost  ConflictKind = "cursor_rule_host"
+	ConflictRootRuleHost    ConflictKind = "root_rule_host"
 	ConflictCopilotRuleHost ConflictKind = "copilot_rule_host"
 )
 
@@ -83,32 +73,6 @@ func (selection Selection) HookImporters(agent string) []string {
 	return nil
 }
 
-// AntigravityRuleProducers lists the selected agents whose instruction host
-// can carry package rules to Antigravity.
-func (selection Selection) AntigravityRuleProducers() []string {
-	return selection.present("codex", "claude-code", "cursor")
-}
-
-// AntigravityScripts reports whether a selected companion exposes standalone scripts.
-func (selection Selection) AntigravityScripts() bool {
-	return len(selection.AntigravityRuleProducers()) > 0 || selection.has("cursor")
-}
-
-// Conflicts lists the refusals that follow from the agent set, the layout and
-// the shipped artifact kinds alone. RuleHostConflicts adds the ones that
-// depend on the project's instruction files.
-func (selection Selection) Conflicts() []SelectionConflict {
-	if selection.has("antigravity") && selection.Rules && len(selection.AntigravityRuleProducers()) == 0 {
-		return []SelectionConflict{{Kind: ConflictAntigravityRules, Agents: []string{"antigravity"}}}
-	}
-	return nil
-}
-
-// Refuses reports whether Conflicts holds a conflict of kind.
-func (selection Selection) Refuses(kind ConflictKind) bool {
-	return slices.ContainsFunc(selection.Conflicts(), func(conflict SelectionConflict) bool { return conflict.Kind == kind })
-}
-
 // RuleHostConflicts lists the refusals of a rule-shipping package that depend
 // on where the project's instruction files put package rules for agents. It
 // runs the host planning realization runs, so it reads the project and writes
@@ -122,7 +86,7 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 	for _, agent := range agents {
 		planned[agent] = true
 	}
-	hosts, err := planRuleHosts(project, planned, compiler, sourceCandidates(source, planned), planned)
+	_, err := planRuleHosts(project, planned, compiler, sourceCandidates(source, planned), planned)
 	var refused *visibleRuleHostError
 	if errors.As(err, &refused) {
 		return []SelectionConflict{{Kind: refused.kind, Agents: refused.agents}}, nil
@@ -130,12 +94,11 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 	if err != nil {
 		return nil, err
 	}
-	reachesAntigravity := slices.ContainsFunc(hosts, func(host ruleHost) bool { return host.path == AntigravityRuleFile })
-	if !selection.has("antigravity") || len(selection.AntigravityRuleProducers()) == 0 {
+	if !selection.has("antigravity") {
 		return nil, nil
 	}
-	if !reachesAntigravity {
-		return []SelectionConflict{{Kind: ConflictAntigravityRuleHost, Agents: []string{"antigravity"}}}, nil
+	if len(source) > 0 && VerifyAntigravityRuleContent(source) != nil {
+		return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}}, nil
 	}
 	root, err := project.ReadFile(AntigravityRuleFile)
 	if errors.Is(err, fs.ErrNotExist) {

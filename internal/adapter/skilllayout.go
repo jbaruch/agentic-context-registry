@@ -131,7 +131,7 @@ func (selection Selection) SkillLayout(ctx context.Context) SkillLayout {
 			best, bestScore = written, score
 		}
 	}
-	// Unknown settings require a native delivery path, but a host might
+	// Unknown settings require an unconditional delivery path, but a host might
 	// still see retained imports. Include them in subset checks.
 	for agent := range problems {
 		readers[agent] = skillReaders[agent]
@@ -169,8 +169,8 @@ func (layout SkillLayout) SubsetTrees(agent string, written []string) []string {
 	return trees
 }
 
-// index.js exports the project roots as x7$. Later roots replace earlier
-// entries in the CLI's map, so check them in reverse order here.
+// CursorCLISkillRoots lists project trees in descending CLI precedence.
+// Later discoveries in the loader replace earlier entries with the same ID.
 func CursorCLISkillRoots() []string {
 	return []string{realize.SharedSurfaceRoot, ".grok/skills", ".codex/skills", ".claude/skills", ".cursor/skills"}
 }
@@ -215,7 +215,10 @@ func (conflict SelectionConflict) SkillMessage() string {
 	if agent == "cursor" {
 		return message + "Turn off " + skillSwitches[agent][0].setting + " and run acr realize to refresh both desktop and CLI skills."
 	}
-	return message + "Change the selected agents or sharedSkills in agents.yaml and run acr realize."
+	if agent == "copilot" && slices.Contains(conflict.Trees, realize.SharedSurfaceRoot) {
+		return message + "With sharedSkills enabled, run acr init to select either Copilot or Claude Code, then run acr realize."
+	}
+	return message + "Run acr init to choose agents with compatible skill roots, then run acr realize."
 }
 
 // Loaded returns the chosen skill trees an agent discovers, in priority order.
