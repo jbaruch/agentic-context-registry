@@ -3,9 +3,13 @@ package catalog
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,30 +21,86 @@ const apiOrigin = "https://api.github.com"
 type Limits struct {
 	CoreCalls      int           // core API calls, failures included
 	Bytes          int64         // every response body byte
-	Window         time.Duration // fetching deadline, measured from the pass start
-	RequestTimeout time.Duration // one request, never past the deadline
+	Window         time.Duration // pacing window and fetching deadline
+	RequestTimeout time.Duration // one request, excluding its pacing wait
+	CoreReserve    int           // core quota a pass leaves unspent
 	KnownSources   int           // listed sources checked per pass
 }
 
 // DefaultLimits returns the budget the approved design allots to one pass.
 func DefaultLimits() Limits {
-	return Limits{CoreCalls: 400, Bytes: 512 << 20, Window: 11 * time.Minute, RequestTimeout: 2 * time.Minute, KnownSources: 40}
+	return Limits{CoreCalls: 400, Bytes: 512 << 20, Window: 11 * time.Minute, RequestTimeout: 2 * time.Minute, CoreReserve: 100, KnownSources: 40}
 }
 
-// budget caps every request and body byte of one pass. Once halted, every
-// later request fails without networking.
+// quota is GitHub's core rate-limit resource as rate_limit reports it.
+type quota struct {
+	Remaining int   `json:"remaining"`
+	Used      int   `json:"used"`
+	Reset     int64 `json:"reset"`
+}
+
+// budget paces and caps every request and body byte of one pass. Once
+// halted, every later request fails without networking.
 type budget struct {
-	mu       sync.Mutex
-	clock    Clock
-	limits   Limits
-	deadline time.Time
-	bytes    int64
-	halted   string
-	requests map[string]int
+	mu        sync.Mutex
+	clock     Clock
+	limits    Limits
+	deadline  time.Time
+	allowed   int // affordable core calls
+	interval  time.Duration
+	nextCore  time.Time
+	bytes     int64
+	readFails int
+	halted    string
+	requests  map[string]int
+	// Core quota from rate_limit, then from every core response.
+	remaining      int
+	used           int
+	quotaCurrent   bool
+	reset          time.Time
+	baselineUsed   int       // usage already reflected in the opening quota
+	windowStart    int       // local core request count at that baseline
+	baselineAt     time.Time // when the opening or rollover quota was observed
+	outsideUsed    int       // concurrent calls between quota observations
+	sampleDuration time.Duration
+	retryAfter     string // validated Retry-After advice for a throttled pass
 }
 
 func newBudget(clock Clock, limits Limits) *budget {
-	return &budget{clock: clock, limits: limits, deadline: clock.Now().Add(limits.Window), requests: map[string]int{}}
+	return &budget{clock: clock, limits: limits, deadline: clock.Now().Add(limits.Window), allowed: limits.CoreCalls, requests: map[string]int{}}
+}
+
+// plan derives the affordable core budget from the rate_limit reading:
+// remaining quota above the reserve. Calls are paced evenly across the time left until the reset, and
+// never faster than the local cap spread across the window; the cap and the
+// pass deadline truncate the batch.
+func (b *budget) plan(core quota) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.clock.Now()
+	b.remaining, b.reset = core.Remaining, time.Unix(core.Reset, 0)
+	b.used, b.quotaCurrent = core.Used, true
+	b.baselineAt, b.baselineUsed, b.windowStart = now, core.Used, b.requests["core"]
+	affordable := max(core.Remaining-b.limits.CoreReserve, 0)
+	b.allowed = min(affordable, b.limits.CoreCalls)
+	if b.allowed > 0 {
+		b.interval = max(b.limits.Window/time.Duration(b.allowed), max(b.reset.Sub(now), 0)/time.Duration(affordable))
+	}
+}
+
+// projectedOutside projects only concurrent usage observed since the opening reading.
+func (b *budget) projectedOutside(now time.Time) int {
+	if b.outsideUsed == 0 || !now.Before(b.reset) {
+		return 0
+	}
+	if b.sampleDuration <= 0 {
+		return b.remaining
+	}
+	projected := math.Ceil(float64(b.outsideUsed) * b.reset.Sub(now).Seconds() / b.sampleDuration.Seconds())
+	if projected >= float64(b.remaining) {
+		return b.remaining
+	}
+	return int(projected)
 }
 
 // halt records the first stop reason. The caller holds b.mu.
@@ -57,6 +117,18 @@ func (b *budget) stop(reason string) {
 	b.halt(reason)
 }
 
+func (b *budget) throttle(header http.Header) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.halt("throttled")
+	value := header.Get("Retry-After")
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+		b.retryAfter = fmt.Sprintf("retry after %d seconds", seconds)
+	} else if at, err := http.ParseTime(value); err == nil {
+		b.retryAfter = "retry after " + formatUTC(at)
+	}
+}
+
 // haltReason reports why fetching stopped, or "" while it may continue.
 func (b *budget) haltReason() string {
 	b.mu.Lock()
@@ -68,23 +140,99 @@ type budgetError struct{ reason string }
 
 func (err *budgetError) Error() string { return "crawl budget: " + err.reason }
 
-// admit counts one request or refuses it, and returns how long the request
-// may run: its timeout, cut short by the pass deadline.
-func (b *budget) admit(class string) (time.Duration, error) {
+// admit waits for the request's pacing slot or refuses it, and returns how
+// long the request may run: its timeout, cut short by the pass deadline. It
+// never sleeps past the deadline and holds no lock while sleeping.
+func (b *budget) admit(ctx context.Context, class string) (time.Duration, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.halted != "" {
+		b.mu.Unlock()
 		return 0, &budgetError{reason: b.halted}
 	}
 	now := b.clock.Now()
-	if !now.Before(b.deadline) {
+	start := now
+	switch class {
+	case "rate_limit":
+		if b.requests[class] > 0 {
+			b.mu.Unlock()
+			return 0, errors.New("crawl budget: rate_limit is read once per pass")
+		}
+	case "core":
+		if b.requests[class] >= b.limits.CoreCalls {
+			defer b.mu.Unlock()
+			return 0, b.halt("core call cap")
+		}
+		if b.requests[class] >= b.allowed || b.remaining-b.limits.CoreReserve-b.projectedOutside(now) < 1 {
+			defer b.mu.Unlock()
+			return 0, b.halt("core quota headroom")
+		}
+		if b.nextCore.After(now) {
+			start = b.nextCore
+		}
+	}
+	if !start.Before(b.deadline) {
+		defer b.mu.Unlock()
 		return 0, b.halt("deadline")
 	}
-	if class == "core" && b.requests["core"] >= b.limits.CoreCalls {
-		return 0, b.halt("core call cap")
+	if class == "core" {
+		b.nextCore = start.Add(b.interval)
 	}
 	b.requests[class]++
+	b.mu.Unlock()
+
+	if wait := start.Sub(now); wait > 0 {
+		if err := b.clock.Sleep(ctx, wait); err != nil {
+			b.release(class)
+			return 0, err
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now = b.clock.Now()
+	if b.halted != "" {
+		b.requests[class]--
+		return 0, &budgetError{reason: b.halted}
+	}
+	if class == "core" {
+		b.quotaCurrent = false // Only a response with quota headers confirms usage.
+	}
 	return min(b.limits.RequestTimeout, b.deadline.Sub(now)), nil
+}
+
+// release uncounts a request that never left.
+func (b *budget) release(class string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.requests[class]--
+}
+
+func readQuota(header http.Header, resource string) (quota, bool) {
+	remaining, remainingErr := strconv.Atoi(header.Get("X-RateLimit-Remaining"))
+	used, usedErr := strconv.Atoi(header.Get("X-RateLimit-Used"))
+	reset, resetErr := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64)
+	valid := header.Get("X-RateLimit-Resource") == resource && errors.Join(remainingErr, usedErr, resetErr) == nil &&
+		remaining >= 0 && used >= 0 && reset > 0
+	return quota{Remaining: remaining, Used: used, Reset: reset}, valid
+}
+
+// observe tracks core quota from a core response. Missing or malformed quota
+// headers halt fetching, because the headroom they feed would go stale.
+func (b *budget) observe(header http.Header) {
+	q, ok := readQuota(header, "core")
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !ok {
+		b.halt("quota headers missing")
+		return
+	}
+	now := b.clock.Now()
+	if resetAt := time.Unix(q.Reset, 0); !resetAt.Equal(b.reset) {
+		b.baselineAt = now
+		b.reset, b.baselineUsed, b.windowStart = resetAt, q.Used, b.requests["core"]
+	}
+	b.outsideUsed = max(q.Used-b.baselineUsed-(b.requests["core"]-b.windowStart), 0)
+	b.sampleDuration = now.Sub(b.baselineAt)
+	b.remaining, b.used, b.quotaCurrent = q.Remaining, q.Used, true
 }
 
 // room returns how many body bytes the next read may take: what is left of
@@ -98,64 +246,147 @@ func (b *budget) room() (int64, error) {
 	return b.limits.Bytes - b.bytes + 1, nil
 }
 
-func (b *budget) read(count int) error {
+// read meters one body read and counts a failed one.
+func (b *budget) read(count int, err error) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.bytes += int64(count)
 	if b.bytes > b.limits.Bytes {
 		return b.halt("download byte cap")
 	}
-	return nil
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.readFails++
+	}
+	return err
 }
 
-// report adds request and byte counts and returns the stop alert, if any.
-func (b *budget) report(counts map[string]int) []string {
+// readFailures counts body reads that failed, so a caller can tell a broken
+// transfer from invalid content.
+func (b *budget) readFailures() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.readFails
+}
+
+// haltAdvice tells the owner what to do after each stop reason.
+var haltAdvice = map[string]string{
+	"core call cap":         "the next pass continues; raise Limits.CoreCalls only if core.utilization_percent leaves room",
+	"core quota headroom":   "wait for the core quota to reset before retrying",
+	"deadline":              "GitHub was slow or the quota forced slow pacing; compare requests.core with core.affordable before changing Limits.Window",
+	"quota headers missing": "GitHub omitted rate-limit headers; check https://www.githubstatus.com and rerun after the reset",
+	"download byte cap":     "a response exceeded the byte budget; check bytes and raise Limits.Bytes only for a known large plugin",
+	"throttled":             "GitHub rate-limited the token; rerun after the reset, and check that nothing else uses the crawler's token",
+}
+
+// report adds request, byte and the core quota signal to counts: the
+// token's use and remaining quota, utilization so far, and the projection to
+// reset at the current pace. The operator reserves the installation or account for the
+// crawler, so its quota usage includes the crawler's earlier passes. It returns when that pace runs the quota out, as a UTC time, or
+// "none" when the quota lasts until the reset, and the stop and run-out
+// alerts. An unconfirmed core request makes the quota signal unavailable.
+func (b *budget) report(counts map[string]int) (string, []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.clock.Now()
 	for class, count := range b.requests {
 		counts["requests."+class] = count
 	}
 	counts["bytes"] = int(b.bytes)
+	counts["core.affordable"] = b.allowed
+	var alerts []string
 	if b.halted != "" {
-		return []string{"fetching stopped: " + b.halted}
+		advice := haltAdvice[b.halted]
+		switch {
+		case b.halted == "throttled" && b.retryAfter != "":
+			advice = b.retryAfter
+		case b.halted == "core quota headroom" && !b.quotaCurrent:
+			advice = "retry with a fresh core quota reading"
+		case b.halted == "core quota headroom" && b.remaining-b.limits.CoreReserve > b.projectedOutside(now):
+			advice = "the planned allowance is spent but core quota is available; retry now for a fresh allowance"
+		}
+		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+advice)
 	}
-	return nil
+	if !b.quotaCurrent {
+		return "unavailable", alerts
+	}
+	counts["core.remaining"] = b.remaining
+	used := b.used
+	counts["core.used"] = used
+	if limit := b.remaining + used; limit > 0 {
+		counts["core.utilization_percent"] = used * 100 / limit
+	}
+	rate := float64(used) / max(now.Sub(b.reset.Add(-time.Hour)), time.Minute).Seconds()
+	counts["core.per_hour"] = int(math.Round(rate * 3600))
+	counts["core.projected_at_reset"] = b.remaining - int(math.Ceil(rate*max(b.reset.Sub(now), 0).Seconds()))
+	runOut := "none"
+	switch {
+	case b.remaining <= 0:
+		runOut = formatUTC(now)
+	case rate > 0:
+		if at := now.Add(time.Duration(float64(b.remaining) / rate * float64(time.Second))); at.Before(b.reset) {
+			runOut = formatUTC(at)
+		}
+	}
+	if runOut != "none" {
+		alerts = append(alerts, "core quota projected to run out at "+runOut+", before its reset at "+formatUTC(b.reset)+"; lower Limits.CoreCalls, and check that nothing else uses the crawler's token")
+	}
+	return runOut, alerts
 }
 
 // transport is the crawler's final RoundTripper. It admits only GETs to
-// GitHub's API, bounds and meters them, and halts the pass on throttling.
+// GitHub's API and its trusted download origins, paces, bounds and meters
+// them, strips Authorization from every origin except the API, tracks core
+// quota and halts the pass on API throttling.
 type transport struct {
 	base   http.RoundTripper
 	budget *budget
 }
 
 // newHTTPClient returns the client every crawl request goes through. It sets
-// no client-wide timeout: the transport bounds each request from admission.
+// no client-wide timeout: the transport bounds each request from admission,
+// after its pacing wait.
 func newHTTPClient(base http.RoundTripper, b *budget) *http.Client {
 	return &http.Client{Transport: &transport{base: base, budget: b}}
 }
 
+var downloadOrigins = []string{"https://codeload.github.com", "https://objects.githubusercontent.com", "https://release-assets.githubusercontent.com"}
+
 func (t *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 	origin := strings.ToLower(request.URL.Scheme) + "://" + strings.ToLower(request.URL.Host)
-	if request.Method != http.MethodGet {
+	class := "download"
+	switch {
+	case request.Method != http.MethodGet:
 		return nil, fmt.Errorf("refuse %s request", request.Method)
-	}
-	if origin != apiOrigin {
+	case origin == apiOrigin && request.URL.Path == "/rate_limit":
+		class = "rate_limit"
+	case origin == apiOrigin:
+		class = "core"
+	case !slices.Contains(downloadOrigins, origin):
 		return nil, fmt.Errorf("refuse request to untrusted origin %s", origin)
 	}
-	timeout, err := t.budget.admit("core")
+	timeout, err := t.budget.admit(request.Context(), class)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), timeout)
-	response, err := t.base.RoundTrip(request.Clone(ctx))
+	outbound := request.Clone(ctx)
+	if origin != apiOrigin {
+		outbound.Header.Del("Authorization")
+	}
+	response, err := t.base.RoundTrip(outbound)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
+	if origin == apiOrigin && response.StatusCode == http.StatusUnauthorized {
+		t.budget.stop("credentials rejected")
+	}
 	response.Body = &meteredBody{ReadCloser: response.Body, budget: t.budget, cancel: cancel}
-	if throttled(response) {
-		t.budget.stop("throttled")
+	if origin == apiOrigin && throttled(response) {
+		t.budget.throttle(response.Header)
+	}
+	if class == "core" {
+		t.budget.observe(response.Header)
 	}
 	return response, nil
 }
@@ -195,10 +426,7 @@ func (body *meteredBody) Read(buffer []byte) (int, error) {
 		buffer = buffer[:room]
 	}
 	count, err := body.ReadCloser.Read(buffer)
-	if capErr := body.budget.read(count); capErr != nil {
-		return count, capErr
-	}
-	return count, err
+	return count, body.budget.read(count, err)
 }
 
 func (body *meteredBody) Close() error {

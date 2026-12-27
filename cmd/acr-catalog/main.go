@@ -13,12 +13,14 @@
 // installation or a fine-grained token for a crawler-only account. In Actions,
 // when using an installation token, also expose github.token as GITHUB_TOKEN
 // so the crawler can reject the shared job credential before making a request.
+// core.used reports the crawler principal's usage in the current quota window.
 //
 // On success it exits 0 and prints the pass report to stdout as
 // newline-delimited key=value lines: partial=true or partial=false, then one
-// count=integer line per count in key order, then one alert=text line per
-// owner alert. Diagnostics go to stderr. Failures exit 1 and usage errors
-// exit 2.
+// count=integer line per count in key order, then core.run_out= with the UTC
+// run-out time, none if quota lasts, or unavailable if usage is unconfirmed, then one
+// alert=text line per owner alert. Diagnostics go to stderr. Failures exit 1
+// and usage errors exit 2.
 package main
 
 import (
@@ -133,6 +135,7 @@ func formatReport(partial bool, report catalog.Report) []byte {
 	for _, key := range slices.Sorted(maps.Keys(report.Counts)) {
 		fmt.Fprintf(&buffer, "%s=%d\n", key, report.Counts[key])
 	}
+	fmt.Fprintf(&buffer, "core.run_out=%s\n", report.QuotaRunOut)
 	for _, alert := range report.Alerts {
 		fmt.Fprintf(&buffer, "alert=%s\n", alert)
 	}
