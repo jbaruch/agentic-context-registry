@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
@@ -1189,10 +1191,14 @@ func addTesslHostOwnership(projectDirectory string, inventory migrate.Report, te
 		if strings.Contains(text, "# === Tessl-generated artifacts (managed by ") {
 			tesslOwned.add(migrate.OwnershipRecord{Path: candidate, Kind: "managed-span", ID: "tessl-gitignore"})
 		}
-		if strings.Contains(text, "tessl hook run") {
+		if !isNativeHookHost(candidate) {
+			continue
+		}
+		dispatcher, pluginScript := tesslHookOwnership(content, projectDirectory, inventory)
+		if dispatcher {
 			tesslOwned.add(migrate.OwnershipRecord{Path: candidate, Kind: "structured-entry", ID: "tessl-dispatcher"})
 		}
-		if isNativeHookHost(candidate) && pluginPathHook(content, projectDirectory, inventory) {
+		if pluginScript {
 			tesslOwned.add(migrate.OwnershipRecord{Path: candidate, Kind: "structured-entry", ID: "tessl-plugin-path-hook"})
 		}
 	}
@@ -1208,41 +1214,34 @@ func isNativeHookHost(path string) bool {
 	}
 }
 
-func pluginPathHook(content []byte, projectDirectory string, inventory migrate.Report) bool {
+func tesslHookOwnership(content []byte, projectDirectory string, inventory migrate.Report) (dispatcher, pluginScript bool) {
 	var document map[string]any
 	if err := json.Unmarshal(content, &document); err != nil {
 		if err := toml.Unmarshal(content, &document); err != nil {
-			return false
+			return false, false
 		}
 	}
-	return hookTreeHasPluginScript(document["hooks"], projectDirectory, inventory)
-}
-
-func hookTreeHasPluginScript(value any, projectDirectory string, inventory migrate.Report) bool {
-	switch node := value.(type) {
-	case map[string]any:
-		if command, ok := node["command"].(string); ok {
-			if script := hookScript(command, stringArguments(node["args"])); script != "" && installedPluginScript(script, projectDirectory, inventory) {
-				return true
-			}
-		}
-		for _, child := range node {
-			if hookTreeHasPluginScript(child, projectDirectory, inventory) {
-				return true
-			}
-		}
-	case []any:
-		for _, child := range node {
-			if hookTreeHasPluginScript(child, projectDirectory, inventory) {
-				return true
-			}
+	events, _ := document["hooks"].(map[string]any)
+	for _, event := range events {
+		groups, _ := event.([]any)
+		for _, entry := range groups {
+			group, _ := entry.(map[string]any)
+			preserve.VisitHookCommands(group, func(command string, args any) {
+				dispatcher = dispatcher || tesslDispatcher.MatchString(strings.TrimSpace(command))
+				pluginScript = pluginScript || installedPluginScript(hookScript(command, stringArguments(args)), projectDirectory, inventory)
+			})
 		}
 	}
-	return false
+	return dispatcher, pluginScript
 }
 
 func hookScript(command string, args []string) string {
 	trimmed := strings.TrimSpace(command)
+	// A script at the start of a shell pipeline or compound command does
+	// not prove ownership of the rest of the command.
+	if strings.ContainsAny(trimmed, "&|;<>\n\r`()") {
+		return ""
+	}
 	if trimmed == "bash" || trimmed == "sh" {
 		if len(args) == 0 {
 			return ""
@@ -1265,7 +1264,9 @@ func firstCommandToken(command string) string {
 	if command[0] == '\'' || command[0] == '"' {
 		quote := command[0]
 		if end := strings.IndexByte(command[1:], quote); end >= 0 {
-			return command[1 : end+1]
+			if rest := command[end+2:]; rest == "" || rest[0] == ' ' || rest[0] == '\t' {
+				return command[1 : end+1]
+			}
 		}
 		return ""
 	}
@@ -1295,11 +1296,16 @@ func stringArguments(value any) []string {
 }
 
 func installedPluginScript(script, projectDirectory string, inventory migrate.Report) bool {
-	index := strings.Index(filepath.ToSlash(script), ".tessl/plugins/")
-	if index < 0 {
+	relative := filepath.ToSlash(script)
+	for _, root := range []string{".", "${CLAUDE_PROJECT_DIR}", filepath.ToSlash(projectDirectory)} {
+		if path, ok := strings.CutPrefix(relative, root+"/"); ok {
+			relative = path
+			break
+		}
+	}
+	if !strings.HasPrefix(relative, ".tessl/plugins/") || !fs.ValidPath(relative) {
 		return false
 	}
-	relative := filepath.ToSlash(script)[index:]
 	for _, pkg := range inventory.Packages {
 		prefix := ".tessl/plugins/" + pkg.TesslIdentity + "/"
 		if !strings.HasPrefix(relative, prefix) {

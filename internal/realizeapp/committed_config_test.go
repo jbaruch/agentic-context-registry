@@ -541,17 +541,17 @@ func rotateJSONKeys(t *testing.T, decoder *json.Decoder) []byte {
 }
 
 // reorderCases is each adapter's shared hook config, seeded with project
-// content and a foreign Tessl dispatcher outside ACR's hooks.
+// content and a foreign Tessl command.
 var reorderCases = []struct {
 	agents     []string
 	path, seed string
 }{
-	{[]string{"claude-code"}, ".claude/settings.json", `{"permissions": {"deny": [], "allow": []}, "note": [{"command": "tessl hook run"}]}`},
-	{[]string{"cursor"}, ".cursor/hooks.json", `{"version": 1, "hooks": {"stop": []}, "note": [{"command": "tessl hook run"}]}`},
+	{[]string{"claude-code"}, ".claude/settings.json", `{"permissions": {"deny": [], "allow": []}, "hooks": {"Stop": [{"hooks":[{"type":"command","command":"tessl hook run"}]}]}}`},
+	{[]string{"cursor"}, ".cursor/hooks.json", `{"version": 1, "hooks": {"stop": [{"command": "tessl hook run"}]}}`},
 	{[]string{"grok"}, ".grok/hooks/acr.json", `{"hooks": {"stop": []}, "note": [{"command": "tessl hook run"}]}`},
 	{[]string{"copilot"}, ".github/hooks/acr.json", `{"version": 1, "hooks": {"stop": []}, "note": [{"command": "tessl hook run"}]}`},
 	{[]string{"codex", "antigravity"}, ".agent/hooks.json", `{"note": {"b": 1, "a": [{"command": "tessl hook run"}]}}`},
-	{[]string{"codex"}, ".codex/config.toml", "note = ['tessl hook run']\n"},
+	{[]string{"codex"}, ".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command',command='tessl hook run'}]\n"},
 }
 
 // reorderedCheckout realizes two hook packages into tc's shared config and then
@@ -629,7 +629,9 @@ func TestFinalizationRemovalAfterKeyReorder(t *testing.T) {
 			}
 			content := readFile(t, filepath.Join(project, tc.path))
 			remove := func(literal string) ([]byte, error) {
-				selectors, err := preserve.FindForeignConfigElementsContaining(format, tc.path, content, []byte(literal))
+				selectors, err := preserve.FindForeignHookGroups(format, tc.path, content, func(command string, _ any) bool {
+					return strings.Contains(command, literal)
+				})
 				if err != nil || len(selectors) == 0 {
 					t.Fatalf("no %q evidence in %s: %v", literal, tc.path, err)
 				}

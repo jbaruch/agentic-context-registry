@@ -66,22 +66,84 @@ func FindEmptyForeignArrays(format adapter.ConfigFormat, filename string, conten
 	return result, nil
 }
 
-// FindForeignConfigElementsContaining returns exact element selectors whose
-// raw value contains a required ownership literal. Container fields are not
-// selected because their raw value can include unrelated descendants.
-func FindForeignConfigElementsContaining(format adapter.ConfigFormat, filename string, content, literal []byte) ([]ForeignSelector, error) {
+// FindForeignHookGroups selects whole event entries by decoded command.
+// A splice cannot remove one handler without removing its siblings.
+func FindForeignHookGroups(format adapter.ConfigFormat, filename string, content []byte, owns func(command string, args any) bool) ([]ForeignSelector, error) {
 	document, err := parseConfigDocument(format, filename, content, false)
 	if err != nil {
 		return nil, err
 	}
 	var result []ForeignSelector
 	for _, location := range document.locations() {
-		if location.kind != adapter.ConfigElement || !bytes.Contains(location.raw, literal) {
+		if location.kind != adapter.ConfigElement || len(location.container) != 2 || location.container[0] != "hooks" {
 			continue
+		}
+		group, ok := decodedEntry(format, location).(map[string]any)
+		if !ok {
+			continue
+		}
+		var owned, unowned bool
+		complete := VisitHookCommands(group, func(command string, args any) {
+			if owns(command, args) {
+				owned = true
+			} else {
+				unowned = true
+			}
+		})
+		if !owned {
+			continue
+		}
+		if unowned || !complete {
+			return nil, conflict(CodeConfigConflict, filename, fmt.Sprintf("mixed hook group at %s, separate the foreign commands from the other handlers before retrying", strings.Join(location.container, ".")))
 		}
 		result = append(result, ForeignSelector{Container: append([]string(nil), location.container...), Kind: location.kind, Raw: append([]byte(nil), location.raw...)})
 	}
 	return result, nil
+}
+
+// VisitHookCommands visits the decoded commands of one event entry, including
+// platform overrides. It reports whether every handler has a known command shape.
+func VisitHookCommands(group map[string]any, visit func(command string, args any)) bool {
+	keys := [...]string{"command", "command_windows", "bash", "powershell"}
+	complete := true
+	visitHandler := func(handler map[string]any) {
+		_, nested := handler["hooks"]
+		kind, typed := handler["type"]
+		if nested || (typed && kind != "command") {
+			complete = false
+		}
+		found := false
+		for _, key := range keys {
+			if value, present := handler[key]; present {
+				command, ok := value.(string)
+				if !ok {
+					complete = false
+					continue
+				}
+				found = true
+				visit(command, handler["args"])
+			}
+		}
+		if !found {
+			complete = false
+		}
+	}
+	if handlers, grouped := group["hooks"].([]any); grouped {
+		for _, item := range handlers {
+			handler, _ := item.(map[string]any)
+			visitHandler(handler)
+		}
+		for _, key := range keys {
+			if _, present := group[key]; present {
+				// An entry combining a command and a handler list is ambiguous.
+				visitHandler(group)
+				break
+			}
+		}
+	} else {
+		visitHandler(group)
+	}
+	return complete
 }
 
 // ConfigTableAddressable reports whether container is written as its own TOML

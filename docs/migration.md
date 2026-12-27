@@ -94,6 +94,8 @@ Vendored dependencies remain visible in `acr list` and in a non-actionable secti
 
 Finalization removes only positive Tessl evidence: `.tessl/**`, `tessl.json`, declared `tessl__*` native artifacts, marked Markdown spans, exact Tessl structured hook elements, the canonical Tessl MCP server entry, and the Tessl-owned `.gitignore` block. Unrelated content is retained. `.agents/` is never removed because it contains the ACR lock and vendor tree.
 
+ACR removes a hook group only when every decoded command invokes the Tessl dispatcher or an installed Tessl plugin script. A command such as `echo tessl hook run` stays in place, along with comments between TOML array entries. If a group mixes Tessl and user commands, split them into separate groups for the same event and retry finalization.
+
 A `finalization_conflict` reports whether finalization stopped before applying edits, rolled back its recorded changes, or could not confirm rollback. After a refusal before edits or a confirmed rollback, review and reconcile the reported change, then preview the new plan with `acr migrate tessl --finalize --dry-run` and the original options. If rollback was not confirmed, preserve your edits and address the reported recovery issue in the owning project. Use any named journal as a reference only, then rerun finalization with the same options to retry recovery. A dry run does not recover a journal.
 
 ### Shared skill surface

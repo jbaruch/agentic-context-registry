@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -41,6 +42,9 @@ func emptyMigrationReport(options Options) migrate.MigrationReport {
 		Blockers: []migrate.Blocker{}, AcceptedChanges: []migrate.AcceptedChange{},
 	}
 }
+
+// A dispatcher may carry Tessl flags, but never a shell prefix or a second command.
+var tesslDispatcher = regexp.MustCompile(`^tessl hook run([ \t]+--[a-zA-Z0-9-]+=("[^"\r\n$\x60]*"|'[^'\r\n]*'|[a-zA-Z0-9_./:@+-]+))*$`)
 
 func planFinalization(projectDirectory string, inventory migrate.Report, ledger realize.Ledger, accepted migrate.AcceptedSet) (plan migrate.FinalizePlan, blockers []migrate.Blocker, err error) {
 	snapshot, err := adapter.NewRootSnapshot(projectDirectory)
@@ -90,16 +94,12 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 					Path: host.path, Kind: "structured-container", ID: "tessl.hooks." + empty.Key, Reason: "empty Tessl hook container",
 				})
 			}
-			selectors, findErr = preserve.FindForeignConfigElementsContaining(host.format, host.path, observed.Content, []byte("tessl hook run"))
+			selectors, findErr = preserve.FindForeignHookGroups(host.format, host.path, observed.Content, func(command string, args any) bool {
+				return tesslDispatcher.MatchString(strings.TrimSpace(command)) ||
+					installedPluginScript(hookScript(command, stringArguments(args)), projectDirectory, inventory)
+			})
 			if findErr != nil {
 				return migrate.FinalizePlan{}, nil, findErr
-			}
-			for _, pkg := range inventory.Packages {
-				more, findErr := preserve.FindForeignConfigElementsContaining(host.format, host.path, observed.Content, []byte(".tessl/plugins/"+pkg.TesslIdentity+"/"))
-				if findErr != nil {
-					return migrate.FinalizePlan{}, nil, findErr
-				}
-				selectors = appendForeignSelectors(selectors, more...)
 			}
 		}
 		// The MCP entry and the hook dispatchers can share one config, and each
@@ -137,7 +137,7 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 				})
 			default:
 				if mcpSelector, ok := mcpSelectorFor(host.path); ok {
-					selectors = appendForeignSelectors(selectors, mcpSelector)
+					selectors = append(selectors, mcpSelector)
 				}
 			}
 		}
@@ -259,22 +259,6 @@ func mcpSpliceID(splice preserve.ForeignSplice) (string, bool) {
 	default:
 		return "", false
 	}
-}
-
-func appendForeignSelectors(values []preserve.ForeignSelector, additions ...preserve.ForeignSelector) []preserve.ForeignSelector {
-	for _, addition := range additions {
-		duplicate := false
-		for _, value := range values {
-			if value.Kind == addition.Kind && value.Table == addition.Table && value.Key == addition.Key && strings.Join(value.Container, "\x00") == strings.Join(addition.Container, "\x00") && bytes.Equal(value.Raw, addition.Raw) {
-				duplicate = true
-				break
-			}
-		}
-		if !duplicate {
-			values = append(values, addition)
-		}
-	}
-	return values
 }
 
 func ensureFinalizationTracked(projectDirectory string, state dependency.State) (bool, error) {

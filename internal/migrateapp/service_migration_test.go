@@ -493,19 +493,19 @@ func TestTesslPluginPathNativeHookIsTesslOwned(t *testing.T) {
 	writeFile(t, project, ".tessl/plugins/example/alpha/hooks/stop.sh", []byte("#!/bin/sh\n"), 0o755)
 	inventory := migrate.Report{Packages: []migrate.PackageReport{{TesslIdentity: "example/alpha", Artifacts: []migrate.ArtifactReport{{Kind: "hook", ID: "stop", Event: "stop"}}}}}
 	owned := []byte(`{"hooks":{"Stop":[{"command":"bash","args":["${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/alpha/hooks/stop.sh"]}]}}`)
-	if !pluginPathHook(owned, project, inventory) {
+	if _, script := tesslHookOwnership(owned, project, inventory); !script {
 		t.Fatal("live plugin path hook was not claimed")
 	}
 	codex := []byte("[[hooks.Stop]]\ncommand = 'bash \".tessl/plugins/example/alpha/hooks/stop.sh\"'\n")
-	if !pluginPathHook(codex, project, inventory) {
+	if _, script := tesslHookOwnership(codex, project, inventory); !script {
 		t.Fatal("Codex plugin path hook was not claimed")
 	}
 	user := []byte(`{"hooks":{"Stop":[{"command":"./scripts/notify.sh --state .tessl/state.json"}]}}`)
-	if pluginPathHook(user, project, inventory) {
+	if _, script := tesslHookOwnership(user, project, inventory); script {
 		t.Fatal("unrelated user hook was claimed")
 	}
 	pluginArgument := []byte(`{"hooks":{"Stop":[{"command":"./scripts/notify.sh","args":["--reference",".tessl/plugins/example/alpha/hooks/stop.sh"]}]}}`)
-	if pluginPathHook(pluginArgument, project, inventory) {
+	if _, script := tesslHookOwnership(pluginArgument, project, inventory); script {
 		t.Fatal("user hook argument naming a plugin script was claimed as the executable")
 	}
 	report := migrate.MigrationReport{}
