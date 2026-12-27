@@ -353,7 +353,7 @@ whether or not a plugin is listed. There is nothing to register or submit: the
 `acr-catalog` crawler finds and checks plugins itself. Its rules are in the
 [snapshot contract](../internal/catalog/catalog-json.md). The catalog's search
 will be on [context.supply](https://context.supply/). The crawler does not run
-on a schedule yet, so the search section is hidden and nothing is listed until
+on a schedule yet, so the catalog page is unlinked and nothing is listed until
 it does. Until then, put the install command in your README.
 
 How the crawler finds a plugin:
