@@ -73,8 +73,8 @@ func verify8Round3WriteTwoPackageConsumer(t *testing.T) string {
 func TestVerify8Round3RemovedIsSortedNotDiscoveryOrdered(t *testing.T) {
 	root := verify8Round3WriteTwoPackageConsumer(t)
 	settings := []byte(`{"hooks":{"SessionStart":[` +
-		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\""}]},` +
-		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/alpha\" --event=\"SessionStart\""}]}` +
+		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --agent=claude-code --schema-version=1"}]},` +
+		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/alpha\" --event=\"SessionStart\" --agent=claude-code --schema-version=1"}]}` +
 		`]}}`)
 	if err := os.WriteFile(filepath.Join(root, ".claude/settings.json"), settings, 0o644); err != nil {
 		t.Fatal(err)

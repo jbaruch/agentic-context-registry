@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -492,20 +493,22 @@ func TestTesslPluginPathNativeHookIsTesslOwned(t *testing.T) {
 	project := t.TempDir()
 	writeFile(t, project, ".tessl/plugins/example/alpha/hooks/stop.sh", []byte("#!/bin/sh\n"), 0o755)
 	inventory := migrate.Report{Packages: []migrate.PackageReport{{TesslIdentity: "example/alpha", Artifacts: []migrate.ArtifactReport{{Kind: "hook", ID: "stop", Event: "stop"}}}}}
+	claudeHost := finalizationConfig{format: adapter.ConfigJSON, agent: "claude-code"}
+	codexHost := finalizationConfig{format: adapter.ConfigTOML, agent: "codex"}
 	owned := []byte(`{"hooks":{"Stop":[{"command":"bash","args":["${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/alpha/hooks/stop.sh"]}]}}`)
-	if _, script := tesslHookOwnership(owned, project, inventory); !script {
+	if _, script := claudeHost.tesslHookOwnership(owned, project, inventory); !script {
 		t.Fatal("live plugin path hook was not claimed")
 	}
 	codex := []byte("[[hooks.Stop]]\ncommand = 'bash \".tessl/plugins/example/alpha/hooks/stop.sh\"'\n")
-	if _, script := tesslHookOwnership(codex, project, inventory); !script {
+	if _, script := codexHost.tesslHookOwnership(codex, project, inventory); !script {
 		t.Fatal("Codex plugin path hook was not claimed")
 	}
 	user := []byte(`{"hooks":{"Stop":[{"command":"./scripts/notify.sh --state .tessl/state.json"}]}}`)
-	if _, script := tesslHookOwnership(user, project, inventory); script {
+	if _, script := claudeHost.tesslHookOwnership(user, project, inventory); script {
 		t.Fatal("unrelated user hook was claimed")
 	}
 	pluginArgument := []byte(`{"hooks":{"Stop":[{"command":"./scripts/notify.sh","args":["--reference",".tessl/plugins/example/alpha/hooks/stop.sh"]}]}}`)
-	if _, script := tesslHookOwnership(pluginArgument, project, inventory); script {
+	if _, script := claudeHost.tesslHookOwnership(pluginArgument, project, inventory); script {
 		t.Fatal("user hook argument naming a plugin script was claimed as the executable")
 	}
 	report := migrate.MigrationReport{}

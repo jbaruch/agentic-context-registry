@@ -1076,7 +1076,7 @@ args = [ "mcp", "start" ]
 [[hooks.SessionStart]]
 [[hooks.SessionStart.hooks]]
 type = "command"
-command = "tessl hook run --event=\"SessionStart\" --agent=codex --schema-version=1"
+command = "tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --agent=codex --schema-version=1"
 `
 		writeProjectFile(t, root, ".codex/config.toml", combined)
 		coexist(t, root)

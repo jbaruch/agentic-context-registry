@@ -15,9 +15,10 @@ func TestFinalizeRewrittenInlineHooks(t *testing.T) {
 	const dispatcher = "{type='command',command='tessl hook run --event=Stop --agent=codex --schema-version=1'}"
 	for _, tc := range []struct {
 		name, groups string
-		mixed        bool
+		refuse       bool
 	}{
-		{"separate groups", "{hooks=[" + user + "]}, {hooks=[" + dispatcher + "]}", false},
+		{"user group", "{hooks=[" + user + "]}", false},
+		{"separate groups", "{hooks=[" + user + "]}, {hooks=[" + dispatcher + "]}", true},
 		{"mixed group", "{hooks=[{type='command',command='echo keep'}, " + dispatcher + "]}", true},
 		{"Windows override", "{hooks=[{type='command',command='tessl hook run',command_windows='echo keep'}]}", true},
 		{"comment inside handlers", "{hooks=[\n # keep my note\n " + dispatcher + ",\n]}", true},
@@ -45,14 +46,14 @@ func TestFinalizeRewrittenInlineHooks(t *testing.T) {
 			coexist(t, root)
 			report, err := finalize(t, root, false)
 			got := readProjectFile(t, root, path)
-			if tc.mixed {
+			if tc.refuse {
 				if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || report.Wrote || got != before {
-					t.Fatalf("mixed handlers must block finalization without writes: wrote=%v, err=%v, config=%.180s", report.Wrote, err, got)
+					t.Fatalf("unproven handlers must block finalization without writes: wrote=%v, err=%v, config=%.180s", report.Wrote, err, got)
 				}
 				return
 			}
-			if err != nil || got != strings.Replace(before, ", {hooks=["+dispatcher+"]}", "", 1) {
-				t.Fatalf("expected only the dispatcher to be removed: %v, config=%.180s", err, got)
+			if err != nil || got != before {
+				t.Fatalf("expected the inline config to survive: %v, config=%.180s", err, got)
 			}
 		})
 	}
@@ -103,26 +104,23 @@ func TestFinalizeRefusesExtraHookArguments(t *testing.T) {
 	}
 }
 
-func TestFinalizeSelectsDecodedHookCommands(t *testing.T) {
+func TestFinalizeSelectsOnlyRenderedHookCommands(t *testing.T) {
 	const path = ".claude/settings.json"
-	const keep = `{"command":"tessl hook runner"},{"command":"tessl hook run && echo keep"},` +
-		`{"command":"echo","args":[".tessl/plugins/example/orphan/hooks/run.sh"]},` +
-		`{"command":"bash .tessl/plugins/example/orphan/hooks/run.sh && echo keep"},` +
-		`{"command":"bash '.tessl/plugins/example/orphan/hooks/run.sh'.bak"},` +
-		`{"command":"other/.tessl/plugins/example/orphan/hooks/run.sh"}`
+	const keep = `{"command":"tessl hook runner"},{"command":"echo tessl hook run"},` +
+		`{"command":"bash '.tessl/plugins/example/alpha/hooks/session-start.sh'.bak"},` +
+		`{"command":"other/.tessl/plugins/example/alpha/hooks/session-start.sh"}`
 	const other = `"note":[{"command":"tessl hook run"}]`
-	const dispatcher = `{"hooks":[{"type":"command","command":"tessl hook \u0072un --event=Stop"}]}`
-	const script = `{"command":"bash","args":["${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/orphan/hooks/run.sh"]}`
-	root := writeUnmappedConsumer(t)
-	writeProjectFile(t, root, ".tessl/plugins/example/orphan/hooks/run.sh", "#!/bin/sh\n")
-	writeProjectFile(t, root, path, `{`+other+`,"hooks":{"Stop":[`+keep+`,`+dispatcher+`,`+script+`]}}`)
+	const dispatcher = `{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/alpha\" --event=\"SessionStart\" --agent=claude-code --schema-version=1"}]}`
+	const script = `{"hooks":[{"type":"command","command":"bash","args":["${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/alpha/hooks/session-start.sh"]}]}`
+	root := seedConsumer(t)
+	writeProjectFile(t, root, path, `{`+other+`,"hooks":{"SessionStart":[`+keep+`,`+dispatcher+`,`+script+`]}}`)
 	plan, _, err := planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	after := string(planPaths(plan)[path].After)
-	if after != `{`+other+`,"hooks":{"Stop":[`+keep+`]}}` {
-		t.Fatalf("expected only the escaped dispatcher and installed plugin script to be removed: %s", after)
+	if after != `{`+other+`,"hooks":{"SessionStart":[`+keep+`]}}` {
+		t.Fatalf("expected only the rendered dispatcher and installed plugin script to be removed: %s", after)
 	}
 	writeProjectFile(t, root, path, after)
 	var owned ownershipBucket
@@ -131,5 +129,81 @@ func TestFinalizeSelectsDecodedHookCommands(t *testing.T) {
 	}
 	if ownershipNames(owned.records, path) {
 		t.Fatalf("user commands reported as Tessl-owned: %v", owned.records)
+	}
+}
+
+func TestFinalizeSplicesNativeDispatchers(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const codex = ".codex/config.toml"
+	const cursor = ".cursor/hooks.json"
+	const prefix = "# keep\r\n"
+	const group = "[[hooks.Stop]]\r\n[[hooks.Stop.hooks]]\r\ntype = \"command\"\r\n" +
+		`command = "tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"Stop\" --agent=codex --schema-version=1"` + "\r\n"
+	const flat = `{"command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"stop\" --agent=cursor --schema-version=1"}`
+	writeProjectFile(t, root, codex, prefix+group)
+	writeProjectFile(t, root, cursor, `{"version":1,"hooks":{"stop":[`+flat+`,{"command":"keep"}]}}`)
+	plan, _, err := planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits := planPaths(plan)
+	if string(edits[codex].After) != prefix || string(edits[cursor].After) != `{"version":1,"hooks":{"stop":[{"command":"keep"}]}}` {
+		t.Fatalf("unexpected retained bytes: Codex %q, Cursor %q", edits[codex].After, edits[cursor].After)
+	}
+}
+
+func TestFinalizeRequiresExactDispatcher(t *testing.T) {
+	const codex = ".codex/config.toml"
+	const claude = ".claude/settings.json"
+	const start = "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = "
+	const command = `tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"Stop\" --agent=codex --schema-version=1`
+	const native = start + "\"" + command + "\"\n"
+	const group = `{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"Stop\" --agent=claude-code --schema-version=1"}]}`
+	const settings = `{"hooks":{"Stop":[` + group + `]}}`
+	for _, tc := range []struct{ name, path, config string }{
+		{"CRLF in LF host", codex, "# config\n" + strings.ReplaceAll(native, "\n", "\r\n")},
+		{"unbound CRLF dispatcher", codex, strings.ReplaceAll(start+"\"tessl hook run\"\n", "\n", "\r\n")},
+		{"triple quoted", codex, start + "\"\"\"" + command + "\"\"\"\n"},
+		{"event array", codex, "[hooks]\nStop = [{hooks=[{type='command',command=\"" + command + "\"}]}]\n"},
+		{"escaped command", claude, strings.Replace(settings, "run", `\u0072un`, 1)},
+		{"indented handler", claude, strings.Replace(settings, "[{", "[{\n  ", 1)},
+		{"wrong group shape", claude, strings.Replace(settings, group, `{"command":"`+strings.Replace(command, "codex", "claude-code", 1)+`"}`, 1)},
+		{"uninstalled plugin", codex, strings.Replace(native, "example/orphan", "example/other", 1)},
+		{"unrelated path", claude, strings.Replace(settings, ".tessl/plugins/example/orphan", "./private-project", 1)},
+		{"wrong event", codex, strings.Replace(native, `--event=\"Stop\"`, `--event=\"SessionStart\"`, 1)},
+		{"wrong agent", claude, strings.Replace(settings, "--agent=claude-code", "--agent=cursor", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, tc.path, tc.config)
+			coexist(t, root)
+			before := hashTreeWithModes(t, root)
+			report, err := finalize(t, root, false)
+			if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+				t.Fatalf("expected hooks.Stop conflict without writes, wrote=%v, err=%v", report.Wrote, err)
+			}
+		})
+	}
+}
+
+func TestFinalizeProtectsScriptsUsedByRetainedHooks(t *testing.T) {
+	const script = ".tessl/plugins/example/orphan/hooks/run.sh"
+	for _, tc := range []struct{ name, path, handler string }{
+		{"command arguments", ".claude/settings.json", `{"command":"bash .tessl/plugins/example/orphan/hooks/run.sh --keep"}`},
+		{"shell chain", ".claude/settings.json", `{"command":"echo start && \"${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/orphan/hooks/run.sh\""}`},
+		{"argument list", ".claude/settings.json", `{"command":"wrapper","args":["--script",".tessl/plugins/example/orphan/hooks/run.sh"]}`},
+		{"local config", ".claude/settings.local.json", `{"command":"bash .tessl/plugins/example/orphan/hooks/run.sh"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, script, "#!/bin/sh\n")
+			writeProjectFile(t, root, tc.path, `{"hooks":{"Stop":[{"hooks":[`+tc.handler+`]}]}}`)
+			coexist(t, root)
+			before := hashTreeWithModes(t, root)
+			report, err := finalize(t, root, false)
+			if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+				t.Fatalf("expected a retained caller to block all writes, wrote=%v, err=%v", report.Wrote, err)
+			}
+		})
 	}
 }

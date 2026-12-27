@@ -2,13 +2,12 @@ package preserve
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
-	"reflect"
 	"sort"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
-	"github.com/pelletier/go-toml/v2"
 )
 
 // ForeignSelector identifies a non-ACR config entry by positive structural
@@ -68,48 +67,45 @@ func FindEmptyForeignArrays(format adapter.ConfigFormat, filename string, conten
 	return result, nil
 }
 
-// FindForeignHookGroups selects complete, comment-free event entries. The
-// caller distinguishes unrelated groups from ambiguous foreign evidence.
-func FindForeignHookGroups(format adapter.ConfigFormat, filename string, content []byte, classify func(group map[string]any) (owned, ambiguous bool)) ([]ForeignSelector, error) {
+// RenderHookGroup serializes one expected command with the same field order,
+// quoting and host line endings as the native config writers.
+func RenderHookGroup(agent, event, command string, args []string, content []byte) ([]byte, error) {
+	switch agent {
+	case "codex":
+		return renderNativeTOMLHookEntry(adapter.ConfigEntry{
+			Container: []string{"hooks", event}, Kind: adapter.ConfigElement,
+			Representation: adapter.ConfigEntryTOMLHookTables, EncodedValue: adapter.TOMLCommandHookValue(command),
+		}, firstEOL(content))
+	case "cursor":
+		return json.Marshal(jsonHook{Command: command})
+	case "github":
+		return json.Marshal(jsonHook{Type: "command", Bash: command})
+	case "claude-code", "gemini":
+		return json.Marshal(jsonHook{Hooks: []jsonHook{{Type: "command", Command: command, Args: args}}})
+	default:
+		return nil, fmt.Errorf("no hook writer for %q", agent)
+	}
+}
+
+// FindForeignHookGroups passes complete source spans to the caller for
+// matching against the expected rendering for that event.
+func FindForeignHookGroups(format adapter.ConfigFormat, filename string, content []byte, matches func(event string, raw []byte) bool) ([]ForeignSelector, error) {
 	document, err := parseConfigDocument(format, filename, content, false)
 	if err != nil {
 		return nil, err
-	}
-	// A later TOML table can extend an earlier array element. Match native
-	// groups in event order against the whole document, before checking spans.
-	var events map[string]any
-	next := make(map[string]int)
-	if format == adapter.ConfigTOML {
-		var config map[string]any
-		if err := toml.Unmarshal(content, &config); err != nil {
-			return nil, conflict(CodeConfigConflict, filename, "invalid TOML, repair the config and retry")
-		}
-		events, _ = config["hooks"].(map[string]any)
 	}
 	var result []ForeignSelector
 	for _, location := range document.locations() {
 		if location.kind != adapter.ConfigElement || len(location.container) != 2 || location.container[0] != "hooks" {
 			continue
 		}
-		span, _ := decodedEntry(format, location).(map[string]any)
-		group := span
-		if _, native := location.formatData.(*tomlNativeHookGroup); native {
-			event := location.container[1]
-			groups, _ := events[event].([]any)
-			if next[event] >= len(groups) {
-				return nil, conflict(CodeConfigConflict, filename, fmt.Sprintf("cannot locate hooks.%s, review the event tables before retrying", event))
-			}
-			group, _ = groups[next[event]].(map[string]any)
-			next[event]++
-		}
-		owned, ambiguous := classify(group)
-		if !owned && !ambiguous {
+		if !matches(location.container[1], location.raw) {
 			continue
 		}
-		if ambiguous || location.tableContinuation() != "" || !reflect.DeepEqual(group, span) || (format == adapter.ConfigTOML && hasTOMLComment(tomlEntryDocument(location))) {
+		if location.tableContinuation() != "" {
 			return nil, conflict(CodeConfigConflict, filename, fmt.Sprintf("mixed hook group at %s, separate the foreign command from other handlers, fields and comments before retrying", strings.Join(location.container, ".")))
 		}
-		result = append(result, ForeignSelector{Container: append([]string(nil), location.container...), Kind: location.kind, Raw: append([]byte(nil), location.raw...)})
+		result = append(result, ForeignSelector{Container: location.container, Kind: location.kind, Raw: location.raw})
 	}
 	return result, nil
 }
@@ -182,7 +178,7 @@ func RemoveForeignConfigEntries(format adapter.ConfigFormat, filename string, co
 					matches = append(matches, location)
 				}
 			case adapter.ConfigElement:
-				if len(selector.Raw) != 0 && bytes.Equal(bytes.TrimSpace(location.raw), bytes.TrimSpace(selector.Raw)) {
+				if len(selector.Raw) != 0 && bytes.Equal(location.raw, selector.Raw) {
 					matches = append(matches, location)
 				}
 			}

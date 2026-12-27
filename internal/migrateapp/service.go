@@ -3,7 +3,6 @@ package migrateapp
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,12 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
-
-	"github.com/pelletier/go-toml/v2"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -25,6 +21,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
@@ -446,6 +443,13 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		// decision for exactly that reason.
 		plan, planBlockers, err := planFinalization(projectDirectory, inventory, ledger, accepted)
 		if err != nil {
+			var conflict *preserve.ConflictError
+			if errors.As(err, &conflict) && conflict.Code == preserve.CodeConfigConflict {
+				return refuse(migrate.Blocker{
+					Code: blockerPlanFailed, Path: conflict.Path, Detail: conflict.Message,
+					Remedy: "review the reported config and preview 'acr migrate tessl --finalize --dry-run' before retrying",
+				}, &Error{Code: "finalization_blocked", Message: err.Error(), Cause: err, Actionable: true})
+			}
 			return refuse(migrate.Blocker{
 				Code: blockerPlanFailed, Detail: "finalization could not build a removal plan for this project",
 				Remedy: "resolve the reported failure, then re-run 'acr migrate tessl --finalize'",
@@ -1175,8 +1179,12 @@ func validateOwnershipPartition(report migrate.MigrationReport) error {
 }
 
 func addTesslHostOwnership(projectDirectory string, inventory migrate.Report, tesslOwned *ownershipBucket) error {
-	candidates := []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".gitignore", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json", ".gemini/settings.json", ".github/hooks/tessl.json"}
-	for _, candidate := range candidates {
+	candidates := finalizationConfigs()
+	for _, path := range []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".gitignore"} {
+		candidates = append(candidates, finalizationConfig{path: path})
+	}
+	for _, host := range candidates {
+		candidate := host.path
 		content, err := os.ReadFile(filepath.Join(projectDirectory, filepath.FromSlash(candidate)))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -1191,10 +1199,10 @@ func addTesslHostOwnership(projectDirectory string, inventory migrate.Report, te
 		if strings.Contains(text, "# === Tessl-generated artifacts (managed by ") {
 			tesslOwned.add(migrate.OwnershipRecord{Path: candidate, Kind: "managed-span", ID: "tessl-gitignore"})
 		}
-		if !isNativeHookHost(candidate) {
+		if host.agent == "" {
 			continue
 		}
-		dispatcher, pluginScript := tesslHookOwnership(content, projectDirectory, inventory)
+		dispatcher, pluginScript := host.tesslHookOwnership(content, projectDirectory, inventory)
 		if dispatcher {
 			tesslOwned.add(migrate.OwnershipRecord{Path: candidate, Kind: "structured-entry", ID: "tessl-dispatcher"})
 		}
@@ -1205,96 +1213,30 @@ func addTesslHostOwnership(projectDirectory string, inventory migrate.Report, te
 	return nil
 }
 
-func isNativeHookHost(path string) bool {
-	switch path {
-	case ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json", ".gemini/settings.json", ".github/hooks/tessl.json":
-		return true
-	default:
-		return false
+// Coexistence reports live script paths even when a user's layout prevents
+// automatic removal. Finalization independently verifies the complete bytes.
+func (host finalizationConfig) tesslHookOwnership(content []byte, projectDirectory string, inventory migrate.Report) (dispatcher, pluginScript bool) {
+	events, err := host.hookEvents(content)
+	if err != nil {
+		// Inventory reports malformed configs separately before finalization.
+		return false, false
 	}
-}
-
-func tesslHookOwnership(content []byte, projectDirectory string, inventory migrate.Report) (dispatcher, pluginScript bool) {
-	var document map[string]any
-	if err := json.Unmarshal(content, &document); err != nil {
-		if err := toml.Unmarshal(content, &document); err != nil {
-			return false, false
-		}
-	}
-	events, _ := document["hooks"].(map[string]any)
-	for _, event := range events {
-		groups, _ := event.([]any)
-		for _, entry := range groups {
-			group, _ := entry.(map[string]any)
-			kind, _ := tesslHookGroup(group, projectDirectory, inventory)
-			dispatcher = dispatcher || kind == "tessl-dispatcher"
-			pluginScript = pluginScript || kind == "tessl-plugin-path-hook"
-		}
+	for event, groups := range events {
+		walkHookCommands(groups, func(command string, args any) bool {
+			if isDispatcher(command) {
+				for _, pkg := range inventory.Packages {
+					if command == dispatcherCommand(".tessl/plugins/"+pkg.TesslIdentity, event, host.agent) {
+						dispatcher = true
+					}
+				}
+			}
+			if installedPluginScript(hookScript(command, args), projectDirectory, inventory) {
+				pluginScript = true
+			}
+			return false
+		})
 	}
 	return dispatcher, pluginScript
-}
-
-// Only literal flag values can be recognized without interpreting a shell.
-const tesslRun = "tessl hook run"
-const tesslWord = `[a-zA-Z0-9_./:@+-]+`
-const tesslValue = `(?:` + tesslWord + `|"` + tesslWord + `"|'` + tesslWord + `')`
-
-var tesslDispatcher = regexp.MustCompile(`^` + tesslRun +
-	`(?:[ \t]+--plugin-path=` + tesslValue + `)?` +
-	`(?:[ \t]+--event=` + tesslValue + `)?` +
-	`(?:[ \t]+--agent=` + tesslValue + `)?` +
-	`(?:[ \t]+--schema-version=1)?$`)
-
-// A command identifies a candidate. Only the complete single-handler value
-// proves ownership, including the absence of overrides and extra fields.
-func tesslHookGroup(group map[string]any, projectDirectory string, inventory migrate.Report) (string, bool) {
-	check := func(handler map[string]any, nested bool) (string, bool) {
-		for _, key := range []string{"command", "command_windows", "bash", "powershell"} {
-			command, ok := handler[key].(string)
-			if !ok {
-				continue
-			}
-			expected := map[string]any{key: command}
-			if nested || key == "bash" || key == "powershell" {
-				expected["type"] = "command"
-			}
-			trimmed := strings.Trim(command, " \t")
-			flags, prefix := strings.CutPrefix(trimmed, tesslRun)
-			var kind string
-			switch {
-			case tesslDispatcher.MatchString(trimmed):
-				kind = "tessl-dispatcher"
-			case prefix && strings.HasPrefix(strings.TrimLeft(flags, " \t"), "--"):
-				return "", true
-			default:
-				script := hookScript(trimmed, handler["args"])
-				if !installedPluginScript(script, projectDirectory, inventory) {
-					continue
-				}
-				kind = "tessl-plugin-path-hook"
-				if trimmed == "bash" || trimmed == "sh" {
-					expected["args"] = []any{script}
-				}
-			}
-			if nested {
-				expected = map[string]any{"hooks": []any{expected}}
-			}
-			if key == "command_windows" || !reflect.DeepEqual(group, expected) {
-				return "", true
-			}
-			return kind, false
-		}
-		return "", false
-	}
-	if handlers, ok := group["hooks"].([]any); ok {
-		for _, item := range handlers {
-			handler, _ := item.(map[string]any)
-			if kind, ambiguous := check(handler, true); kind != "" || ambiguous {
-				return kind, ambiguous
-			}
-		}
-	}
-	return check(group, false)
 }
 
 func hookScript(command string, args any) string {

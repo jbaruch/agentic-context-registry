@@ -601,9 +601,8 @@ func TestUninstallAfterKeyReorder(t *testing.T) {
 	}
 }
 
-// Migration finalization removes Tessl evidence with the ledger's digests as
-// its only ownership proof. After a key reorder it must still remove only the
-// foreign entry and refuse evidence that selects a managed hook. Finalization
+// Exercise the splice guard with explicit selectors, including a forged one
+// for a reordered managed entry. The ledger alone must protect it. Finalization
 // edits only Tessl's hook hosts, so Grok, Copilot and Antigravity configs are
 // out of its reach.
 func TestFinalizationRemovalAfterKeyReorder(t *testing.T) {
@@ -629,12 +628,8 @@ func TestFinalizationRemovalAfterKeyReorder(t *testing.T) {
 			}
 			content := readFile(t, filepath.Join(project, tc.path))
 			remove := func(literal string) ([]byte, error) {
-				selectors, err := preserve.FindForeignHookGroups(format, tc.path, content, func(group map[string]any) (bool, bool) {
-					if handlers, ok := group["hooks"].([]any); ok && len(handlers) == 1 {
-						group, _ = handlers[0].(map[string]any)
-					}
-					command, _ := group["command"].(string)
-					return strings.Contains(command, literal), false
+				selectors, err := preserve.FindForeignHookGroups(format, tc.path, content, func(_ string, raw []byte) bool {
+					return bytes.Contains(raw, []byte(literal))
 				})
 				if err != nil || len(selectors) == 0 {
 					t.Fatalf("no %q evidence in %s: %v", literal, tc.path, err)

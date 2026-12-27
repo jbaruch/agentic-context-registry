@@ -808,10 +808,10 @@ func TestFinalizeRollbackReportListsRemovals(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	spliceEntries := []string{
 		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --agent=claude-code --schema-version=1"}]}`,
-		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event='SessionStart' --agent=claude-code --schema-version=1"}]}`,
-		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=SessionStart --agent=claude-code --schema-version=1"}]}`,
+		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"Stop\" --agent=claude-code --schema-version=1"}]}`,
+		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionEnd\" --agent=claude-code --schema-version=1"}]}`,
 	}
-	settings := []byte(`{"hooks":{"SessionStart":[` + strings.Join(spliceEntries, ",") + `]}}`)
+	settings := []byte(`{"hooks":{"SessionStart":[` + spliceEntries[0] + `],"Stop":[` + spliceEntries[1] + `],"SessionEnd":[` + spliceEntries[2] + `]}}`)
 	if err := os.WriteFile(filepath.Join(root, ".claude/settings.json"), settings, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -876,7 +876,7 @@ func TestFinalizeRollbackReportListsRemovals(t *testing.T) {
 func TestStructuredFinalizeEditHashesWholeBeforeImage(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	settingsPath := filepath.Join(root, ".claude/settings.json")
-	settings := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\""}]},{"hooks":[{"type":"command","command":"user-hook.sh"}]}]}}`)
+	settings := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --agent=claude-code --schema-version=1"}]},{"hooks":[{"type":"command","command":"user-hook.sh"}]}]}}`)
 	if err := os.WriteFile(settingsPath, settings, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1276,7 +1276,7 @@ func TestFinalizeSurvivesProcessKillMidSplice(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# User\n\n## Agent Rules <!-- tessl-managed -->\n\n@.tessl/RULES.md\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			settings := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\""}]},{"hooks":[{"type":"command","command":"user-hook.sh"}]}]}}`)
+			settings := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --agent=claude-code --schema-version=1"}]},{"hooks":[{"type":"command","command":"user-hook.sh"}]}]}}`)
 			if err := os.WriteFile(filepath.Join(root, ".claude/settings.json"), settings, 0o644); err != nil {
 				t.Fatal(err)
 			}

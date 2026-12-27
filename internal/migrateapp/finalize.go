@@ -71,7 +71,21 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 	canonicalMCP, mcpRetained, mcpBlockers := mcpRetirementDecisions(inventory)
 	plan.Retained = append(plan.Retained, mcpRetained...)
 	blockers = append(blockers, mcpBlockers...)
-	for _, host := range finalizationConfigHosts() {
+	installs, err := migrate.LoadInstalls(snapshot)
+	if err != nil {
+		return migrate.FinalizePlan{}, nil, err
+	}
+	deleted := make(map[string]bool)
+	for _, edit := range plan.Edits {
+		if edit.Operation == "delete" {
+			deleted[edit.Path] = true
+		}
+	}
+	hosts, err := finalizationConfigHosts(snapshot)
+	if err != nil {
+		return migrate.FinalizePlan{}, nil, err
+	}
+	for _, host := range hosts {
 		observed, readErr := snapshot.ReadFile(host.path)
 		if errors.Is(readErr, fs.ErrNotExist) {
 			continue
@@ -80,7 +94,7 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 			return migrate.FinalizePlan{}, nil, readErr
 		}
 		var selectors []preserve.ForeignSelector
-		if host.hooks {
+		if host.agent != "" {
 			emptyHooks, findErr := preserve.FindEmptyForeignArrays(host.format, host.path, observed.Content, []string{"tessl", "hooks"})
 			if findErr != nil {
 				return migrate.FinalizePlan{}, nil, findErr
@@ -90,10 +104,7 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 					Path: host.path, Kind: "structured-container", ID: "tessl.hooks." + empty.Key, Reason: "empty Tessl hook container",
 				})
 			}
-			selectors, findErr = preserve.FindForeignHookGroups(host.format, host.path, observed.Content, func(group map[string]any) (bool, bool) {
-				kind, ambiguous := tesslHookGroup(group, projectDirectory, inventory)
-				return kind != "", ambiguous
-			})
+			selectors, findErr = host.tesslHooks(observed.Content, installs)
 			if findErr != nil {
 				return migrate.FinalizePlan{}, nil, findErr
 			}
@@ -137,12 +148,21 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 				}
 			}
 		}
-		if len(selectors) == 0 {
-			continue
+		after := observed.Content
+		var removed []preserve.ForeignSplice
+		if len(selectors) != 0 {
+			after, removed, err = preserve.RemoveForeignConfigEntries(host.format, host.path, observed.Content, selectors, managed[host.path])
+			if err != nil {
+				return migrate.FinalizePlan{}, nil, err
+			}
 		}
-		after, removed, removeErr := preserve.RemoveForeignConfigEntries(host.format, host.path, observed.Content, selectors, managed[host.path])
-		if removeErr != nil {
-			return migrate.FinalizePlan{}, nil, removeErr
+		if host.agent != "" || host.readOnlyHooks {
+			if err := host.checkRetainedHooks(after, projectDirectory, deleted); err != nil {
+				return migrate.FinalizePlan{}, nil, err
+			}
+		}
+		if len(removed) == 0 {
+			continue
 		}
 		edit := migrate.FinalizeEdit{
 			Path: host.path, Kind: "structured-entry", ID: "tessl-dispatcher", Operation: "splice",
@@ -189,29 +209,46 @@ func mcpSelectorFor(filename string) (preserve.ForeignSelector, bool) {
 }
 
 type finalizationConfig struct {
-	path   string
-	format adapter.ConfigFormat
-	hooks  bool
+	path          string
+	format        adapter.ConfigFormat
+	agent         string
+	readOnlyHooks bool
 }
 
 // finalizationConfigs are the structured hosts finalization may splice Tessl
 // hook dispatchers out of.
 func finalizationConfigs() []finalizationConfig {
 	return []finalizationConfig{
-		{path: ".claude/settings.json", format: adapter.ConfigJSON, hooks: true},
-		{path: ".cursor/hooks.json", format: adapter.ConfigJSON, hooks: true},
-		{path: ".gemini/settings.json", format: adapter.ConfigJSON, hooks: true},
-		{path: ".github/hooks/tessl.json", format: adapter.ConfigJSON, hooks: true},
-		{path: ".codex/config.toml", format: adapter.ConfigTOML, hooks: true},
+		{path: ".claude/settings.json", format: adapter.ConfigJSON, agent: "claude-code"},
+		{path: ".cursor/hooks.json", format: adapter.ConfigJSON, agent: "cursor"},
+		{path: ".gemini/settings.json", format: adapter.ConfigJSON, agent: "gemini"},
+		{path: ".github/hooks/tessl.json", format: adapter.ConfigJSON, agent: "github"},
+		{path: ".codex/config.toml", format: adapter.ConfigTOML, agent: "codex"},
 	}
 }
 
-// finalizationConfigHosts is every structured host finalization may splice,
-// each read exactly once. A host that carries only an MCP server map never
-// gets the hook-dispatcher search: that would widen the mutation surface to
-// entries no Tessl hook contract ever placed there.
-func finalizationConfigHosts() []finalizationConfig {
+// Read each config once. Local and other agents' hooks can veto deletion
+// of a script, but never supply removal selectors.
+func finalizationConfigHosts(snapshot adapter.DirectorySnapshot) ([]finalizationConfig, error) {
 	hosts := finalizationConfigs()
+	readOnly := []string{".claude/settings.local.json", ".agent/hooks.json", ".agents/hooks.json", "_agent/hooks.json", "_agents/hooks.json"}
+	for _, dir := range []string{".github/hooks", ".grok/hooks"} {
+		files, err := snapshot.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file.Path, ".json") && file.Path != ".github/hooks/tessl.json" {
+				readOnly = append(readOnly, file.Path)
+			}
+		}
+	}
+	for _, path := range readOnly {
+		hosts = append(hosts, finalizationConfig{path: path, format: adapter.ConfigJSON, readOnlyHooks: true})
+	}
 	seen := make(map[string]bool, len(hosts))
 	for _, host := range hosts {
 		seen[host.path] = true
@@ -228,7 +265,7 @@ func finalizationConfigHosts() []finalizationConfig {
 		hosts = append(hosts, finalizationConfig{path: contract.Path, format: contract.Format})
 	}
 	sort.Slice(hosts, func(left, right int) bool { return hosts[left].path < hosts[right].path })
-	return hosts
+	return hosts, nil
 }
 
 func tesslSpliceID(splice preserve.ForeignSplice, inventory migrate.Report) string {
