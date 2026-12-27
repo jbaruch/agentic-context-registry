@@ -249,7 +249,7 @@ func TestBudgetPacing(t *testing.T) {
 		// their pace projects past it.
 		"others keep pace": {quota{Remaining: 1000, Reset: reset.Unix()}, func(_ *fakeClock, b *budget, calls int) {
 			b.observe(coreHeader(1000-2*calls, 2*calls))
-		}, 15, "core quota headroom"},
+		}, 1, "core quota headroom"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			clock := &fakeClock{now: fixtureNow}
@@ -329,6 +329,9 @@ func TestBudgetObservesCoreHeaders(t *testing.T) {
 		b := newBudget(clock, DefaultLimits())
 		b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(30 * time.Minute).Unix()})
 		calls, _ := admitCore(t, b, func(calls int) {
+			if calls == 1 {
+				clock.now = clock.now.Add(3 * time.Second) // one concurrent call at this pace leaves headroom
+			}
 			header := coreHeader(1000-calls-1, calls+1)
 			header.Set("X-RateLimit-Reset", strconv.FormatInt(fixtureNow.Add(30*time.Minute).Unix(), 10))
 			b.observe(header)
@@ -501,11 +504,11 @@ func TestMidWindowConcurrentUseConsumesHeadroom(t *testing.T) {
 	if _, err := b.admit(context.Background(), "core"); err != nil {
 		t.Fatal(err)
 	}
-	// One local call and 50 concurrent calls in one observed minute.
-	clock.now = clock.now.Add(time.Minute)
-	b.observe(coreHeader(249, 751, "X-RateLimit-Reset", strconv.FormatInt(reset, 10)))
+	// One local call and one concurrent call in a second, late in the window.
+	clock.now = clock.now.Add(time.Second)
+	b.observe(coreHeader(298, 702, "X-RateLimit-Reset", strconv.FormatInt(reset, 10)))
 	if _, err := b.admit(context.Background(), "core"); stopReason(err) != "core quota headroom" {
-		t.Fatalf("another call with nine minutes of concurrent use projected: %v", err)
+		t.Fatalf("another call with concurrent use projected past the reserve: %v", err)
 	}
 }
 

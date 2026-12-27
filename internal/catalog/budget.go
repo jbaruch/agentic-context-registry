@@ -52,15 +52,16 @@ type budget struct {
 	halted   string
 	requests map[string]int
 	// Core quota from rate_limit, then from every core response.
-	remaining        int
-	used             int
-	quotaCurrent     bool
-	reset            time.Time
-	baselineUsed     int       // usage already reflected in the opening quota
-	windowStart      int       // local core request count at that baseline
-	baselineAt       time.Time // when the opening or rollover quota was observed
-	outsidePerSecond float64   // concurrent use over the observed interval
-	retryAfter       string    // validated Retry-After advice for a throttled pass
+	remaining      int
+	used           int
+	quotaCurrent   bool
+	reset          time.Time
+	baselineUsed   int       // usage already reflected in the opening quota
+	windowStart    int       // local core request count at that baseline
+	baselineAt     time.Time // when the opening or rollover quota was observed
+	outsideUsed    int       // concurrent calls between quota observations
+	sampleDuration time.Duration
+	retryAfter     string // validated Retry-After advice for a throttled pass
 }
 
 func newBudget(clock Clock, limits Limits) *budget {
@@ -87,7 +88,17 @@ func (b *budget) plan(core quota) {
 
 // projectedOutside projects only concurrent usage observed since the opening reading.
 func (b *budget) projectedOutside(now time.Time) int {
-	return int(math.Ceil(b.outsidePerSecond * max(b.reset.Sub(now), 0).Seconds()))
+	if b.outsideUsed == 0 || !now.Before(b.reset) {
+		return 0
+	}
+	if b.sampleDuration <= 0 {
+		return b.remaining
+	}
+	projected := math.Ceil(float64(b.outsideUsed) * b.reset.Sub(now).Seconds() / b.sampleDuration.Seconds())
+	if projected >= float64(b.remaining) {
+		return b.remaining
+	}
+	return int(projected)
 }
 
 // halt records the first stop reason. The caller holds b.mu.
@@ -211,8 +222,8 @@ func (b *budget) observe(header http.Header) {
 		b.baselineAt = now
 		b.reset, b.baselineUsed, b.windowStart = resetAt, q.Used, b.requests["core"]
 	}
-	outside := max(q.Used-b.baselineUsed-(b.requests["core"]-b.windowStart), 0)
-	b.outsidePerSecond = float64(outside) / max(now.Sub(b.baselineAt), time.Minute).Seconds()
+	b.outsideUsed = max(q.Used-b.baselineUsed-(b.requests["core"]-b.windowStart), 0)
+	b.sampleDuration = now.Sub(b.baselineAt)
 	b.remaining, b.used, b.quotaCurrent = q.Remaining, q.Used, true
 }
 
