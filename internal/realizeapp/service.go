@@ -515,6 +515,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, incompatible
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
+	engine := service.engine
 	var instructions []byte
 	if !tracked {
 		instructions, err = loadProjectInstructions(ctx, root, agentIDs)
@@ -601,18 +602,22 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			hookHosts.Agents = append(hookHosts.Agents, "cursor")
 		}
 		for i, candidate := range adapters {
+			var check func() error
 			switch native := candidate.(type) {
 			case claudecode.Adapter:
 				native.StandDown = hookHosts.HookImporters("claude-code")
-				native.FreshnessStandDown, err = freshnessStandDown(snapshot, carried, agentIDs, visible, policy, "cursor")
+				native.FreshnessStandDown, check, err = freshnessStandDown(snapshot, carried, agentIDs, visible, policy, "cursor")
 				adapters[i] = native
 			case cursor.Adapter:
 				native.StandDown = hookHosts.HookImporters("cursor")
-				native.FreshnessStandDown, err = freshnessStandDown(snapshot, carried, agentIDs, visible, policy, "claude-code")
+				native.FreshnessStandDown, check, err = freshnessStandDown(snapshot, carried, agentIDs, visible, policy, "claude-code")
 				adapters[i] = native
 			}
 			if err != nil {
 				return Result{}, err
+			}
+			if check != nil {
+				engine = engine.WithInputCheck(check)
 			}
 		}
 		if hookPackage, present := freshness.HookPackage(policy); present {
@@ -875,9 +880,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var plan realize.Plan
 	var runErr error
 	if project != nil {
-		plan, runErr = service.engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
+		plan, runErr = engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
 	} else {
-		plan, runErr = service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
+		plan, runErr = engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
 	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
 		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
@@ -941,21 +946,21 @@ func refuseWithoutHostAgents(selected, present []string, id, reason string, prod
 }
 
 // When both bindings are rendered together, Cursor uses its native advisory
-// and Grok imports Claude's. In a subset the omitted binding cannot change,
-// so defer only on hosts where that retained command actually dispatches.
-func freshnessStandDown(project adapter.Snapshot, carried realize.Ledger, selected []string, visible adapter.Selection, policy freshness.Policy, companion string) ([]string, error) {
+// and Grok imports Claude's. In a subset,
+// defer only where the retained command dispatches and recheck it during apply.
+func freshnessStandDown(project adapter.Snapshot, carried realize.Ledger, selected []string, visible adapter.Selection, policy freshness.Policy, companion string) ([]string, func() error, error) {
 	if policy == freshness.PolicyNone {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if slices.Contains(selected, companion) {
 		if companion == "cursor" {
-			return []string{"cursor"}, nil
+			return []string{"cursor"}, nil, nil
 		}
-		return visible.HookImporters("cursor"), nil
+		return visible.HookImporters("cursor"), nil, nil
 	}
 	command, err := retainedFreshnessCommand(project, carried, companion)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var hosts []string
 	for _, host := range visible.HookImporters("claude-code") {
@@ -963,7 +968,17 @@ func freshnessStandDown(project adapter.Snapshot, carried realize.Ledger, select
 			hosts = append(hosts, host)
 		}
 	}
-	return hosts, nil
+	check := func() error {
+		live, err := retainedFreshnessCommand(project, carried, companion)
+		if err != nil {
+			return err
+		}
+		if live != command {
+			return diagnostic.WithAdvice(fmt.Errorf("retained %s freshness binding changed during realization", companion), "retry against current checkout state")
+		}
+		return nil
+	}
+	return hosts, check, nil
 }
 
 func retainedFreshnessCommand(project adapter.Snapshot, carried realize.Ledger, agent string) (string, error) {
