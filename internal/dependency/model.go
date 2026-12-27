@@ -380,8 +380,24 @@ func openStateRoot(root string) (*os.Root, error) {
 	return project, nil
 }
 
+// LoadProject reads agents.yaml alone so callers can inspect the selection
+// even when the dependency lock is invalid.
+func LoadProject(root string) (Project, error) {
+	projectRoot, err := openStateRoot(root)
+	if err != nil {
+		return Project{}, err
+	}
+	defer projectRoot.Close()
+	state, _, err := loadRootStateFiles(projectRoot, false)
+	return state.Project, err
+}
+
 // LoadRootStateFiles reads state and its before-images from the selected checkout.
 func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error) {
+	return loadRootStateFiles(projectRoot, true)
+}
+
+func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realize.StateFile, error) {
 	project := Project{SchemaVersion: BaselineSchemaVersion}
 	lock := Lockfile{SchemaVersion: BaselineSchemaVersion}
 	var files []realize.StateFile
@@ -394,6 +410,9 @@ func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error
 		{LockFilename, &lock, "lockfile"},
 	} {
 		if item.path == LockFilename {
+			if !includeLock {
+				continue
+			}
 			if _, err := validateStateDirectory(projectRoot); err != nil {
 				return State{}, nil, fmt.Errorf("load %s: %w", LockFilename, err)
 			}
@@ -701,6 +720,17 @@ func validateState(project Project, lock Lockfile) error {
 			return diagnostic.WithAdvice(fmt.Errorf("%s realizationHash requires realization", LockFilename), "restore the reviewed lock or remove the hash and run a full 'acr realize'")
 		}
 	}
+	declarations := make(map[string]Declaration, len(project.Dependencies))
+	if err := validateProjectFields(project, declarations); err != nil {
+		return diagnostic.WithContext(ProjectFilename, err)
+	}
+	if err := validateLockedDependencies(lock, declarations); err != nil {
+		return diagnostic.WithContext(LockFilename, err)
+	}
+	return nil
+}
+
+func validateProjectFields(project Project, declarations map[string]Declaration) error {
 	seenAgents := make(map[string]struct{}, len(project.Agents))
 	for index, agentID := range project.Agents {
 		switch agentID {
@@ -718,7 +748,6 @@ func validateState(project Project, lock Lockfile) error {
 	default:
 		return diagnostic.WithAdvice(fmt.Errorf("freshness has unsupported policy %q", project.Freshness), "use outdated, install, or none")
 	}
-	declarations := make(map[string]Declaration, len(project.Dependencies))
 	for index, declaration := range project.Dependencies {
 		scheme, err := SourceScheme(declaration.Source)
 		if err != nil {
@@ -754,6 +783,10 @@ func validateState(project Project, lock Lockfile) error {
 		}
 		declarations[declaration.Source] = declaration
 	}
+	return nil
+}
+
+func validateLockedDependencies(lock Lockfile, declarations map[string]Declaration) error {
 	seenLocks := make(map[string]struct{}, len(lock.Dependencies))
 	for index, dependency := range lock.Dependencies {
 		scheme, err := SourceScheme(dependency.Source)

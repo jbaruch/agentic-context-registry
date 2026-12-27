@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -138,4 +140,70 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 		return Result{}, err
 	}
 	return result, nil
+}
+
+// Snapshot is the agents.yaml before-image a proposal was built from.
+type Snapshot struct {
+	Exists  bool
+	Content []byte
+}
+
+// StoredSnapshot returns the stored selection and the exact agents.yaml
+// before-image it was decoded from, so a proposal and the compare-and-set in
+// SelectAgents rest on one read. The error names the state file that failed.
+func StoredSnapshot(root string) (Selection, Snapshot, error) {
+	state, files, err := dependency.LoadStateFiles(root)
+	if err != nil {
+		return Selection{}, Snapshot{}, err
+	}
+	var snapshot Snapshot
+	for _, file := range files {
+		if file.Path == dependency.ProjectFilename {
+			snapshot = Snapshot{Exists: file.BeforeExists, Content: file.BeforeContent}
+		}
+	}
+	project := state.Project
+	return Selection{Agents: append([]string(nil), project.Agents...), Freshness: project.Freshness, Track: project.TrackRealized, SharedSkills: project.SharedSkills}, snapshot, nil
+}
+
+// Selected is what SelectAgents did. Stored is the agents stored when it
+// returned. Written reports that it replaced them. Conflicts is the refusal
+// that stopped the write when the live instruction layout rejects the
+// selection.
+type Selected struct {
+	Stored    []string
+	Written   bool
+	Conflicts []adapter.SelectionConflict
+}
+
+// SelectAgents replaces only the stored agents, and only while agents.yaml
+// still holds exactly the before-image snapshot (a deleted file included) and layout accepts the selection
+// under the setup claim, so any change another acr init or an editor made
+// meanwhile is kept and a selection realization would refuse is never written.
+func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []string, layout Layout) (selected Selected, err error) {
+	project, release, err := realize.ClaimSetupMutation(ctx, root, false)
+	if err != nil {
+		return Selected{}, err
+	}
+	defer func() { err = errors.Join(err, release()) }()
+	state, _, err := dependency.LoadRootStateFiles(project)
+	if err != nil {
+		return Selected{}, err
+	}
+	current, err := project.ReadFile(dependency.ProjectFilename)
+	exists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Selected{}, err
+	}
+	if exists != snapshot.Exists || !bytes.Equal(current, snapshot.Content) {
+		return Selected{Stored: state.Project.Agents}, nil
+	}
+	if conflicts := layout.Conflicts(agents); len(conflicts) != 0 {
+		return Selected{Stored: state.Project.Agents, Conflicts: conflicts}, nil
+	}
+	state.Project.Agents = append([]string(nil), agents...)
+	if err := dependency.WriteRootState(project, state); err != nil {
+		return Selected{}, err
+	}
+	return Selected{Stored: state.Project.Agents, Written: true}, nil
 }
