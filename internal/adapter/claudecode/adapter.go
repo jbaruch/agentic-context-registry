@@ -27,6 +27,8 @@ type Adapter struct {
 	// StandDown names the other selected hosts that also run
 	// .claude/settings.json hooks and dispatch their own native copy.
 	StandDown []string
+	// FreshnessStandDown names hosts already served by another advisory.
+	FreshnessStandDown []string
 }
 
 // New returns the Claude Code adapter.

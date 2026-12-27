@@ -114,11 +114,9 @@ type claudeCommandHook struct {
 
 // Claude supplies its project directory. Copilot runs imported hooks from the
 // repository root, where the shell's working directory anchors the hook.
-//
-// Grok writes no native freshness advisory and shows Claude Code's instead.
 func (candidate Adapter) projectCommand(owner adapter.OwnerRef, target string, args []string) string {
 	var command strings.Builder
-	command.WriteString(adapter.HookStandDown(owner, candidate.StandDown, false))
+	command.WriteString(adapter.HookStandDown(owner, candidate.StandDown, candidate.FreshnessStandDown))
 	command.WriteString(adapter.ClaudeHookProjectPrefix)
 	command.WriteString(adapter.SingleQuote(target))
 	for _, arg := range args {

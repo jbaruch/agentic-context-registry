@@ -1392,7 +1392,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 	return retireJournal(owner, id)
 }
 
-func (engine *Engine) applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize Finalizer, vendors VendorTreeChanges, owner *transactionClaim) error {
+func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize Finalizer, vendors VendorTreeChanges, owner *transactionClaim) error {
 	if err := owner.verifyProject(); err != nil {
 		return err
 	}
@@ -1603,11 +1603,6 @@ func (engine *Engine) applyPlanJournaled(ctx context.Context, plan Plan, current
 			}
 		}
 		transactionRenameHook(prepared.operation.Path)
-	}
-	if engine.checkInputs != nil {
-		if err := engine.checkInputs(); err != nil {
-			return recoverApplyFailure(owner, id, err)
-		}
 	}
 	if finalize != nil {
 		if err := owner.verifyProject(); err != nil {

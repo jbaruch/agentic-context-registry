@@ -64,21 +64,13 @@ var beforeApplyClaim = func() {}
 
 // Engine owns planning and transactional application.
 type Engine struct {
-	planner     *Planner
-	claimOps    *transactionClaimOps
-	checkInputs func() error
+	planner  *Planner
+	claimOps *transactionClaimOps
 }
 
 // NewEngine constructs the production realization engine.
 func NewEngine() *Engine {
 	return &Engine{planner: NewPlanner()}
-}
-
-// WithInputCheck returns an engine scoped to one realization. Apply verifies
-// the read-only inputs after planning and again before committing the journal.
-func (engine Engine) WithInputCheck(check func() error) *Engine {
-	engine.checkInputs = check
-	return &engine
 }
 
 func newEngine(planner *Planner) *Engine {
@@ -166,7 +158,7 @@ func (engine *Engine) ApplyClaimedVendorState(ctx context.Context, project *Proj
 	if err := appendStateOperations(root, &plan, func(Ledger) ([]StateFile, error) { return files, nil }, claim, len(vendors.Cleanups) != 0); err != nil {
 		return err
 	}
-	return engine.applyPlanJournaled(ctx, plan, Ledger{}, nil, vendors, claim)
+	return applyPlanJournaled(ctx, plan, Ledger{}, nil, vendors, claim)
 }
 
 func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *ProjectClaim, current, applied Ledger, intents []Intent, mode Mode, legacy Finalizer, stateFinalizer StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (_ Plan, err error) {
@@ -238,11 +230,6 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 				return plan, vendors, err
 			}
 		}
-		if engine.checkInputs != nil {
-			if err := engine.checkInputs(); err != nil {
-				return plan, vendors, err
-			}
-		}
 		return plan, vendors, nil
 	}
 	hasWork := func(plan Plan, vendors VendorTreeChanges) bool {
@@ -311,7 +298,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 	if legacy == nil && stateFinalizer == nil {
 		return plan, errors.New("apply mode requires a transactional ledger finalizer")
 	}
-	if err := engine.applyPlanJournaled(ctx, plan, current, legacy, vendors, claim); err != nil {
+	if err := applyPlanJournaled(ctx, plan, current, legacy, vendors, claim); err != nil {
 		return plan, err
 	}
 	return plan, nil

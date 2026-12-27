@@ -32,33 +32,6 @@ func claimTransactionsWithOps(ctx context.Context, projectDirectory string, inje
 	return acquireTransactions(ctx, project, injected)
 }
 
-func TestApplyRollsBackWhenRetainedInputDisappears(t *testing.T) {
-	project := t.TempDir()
-	writeFile(t, project, "retained.md", "original input")
-	retained := filepath.Join(project, "retained.md")
-	engine := newEngine(newPlanner(fakeGitInspector{})).WithInputCheck(func() error {
-		_, err := os.Stat(retained)
-		return err
-	})
-	original := transactionRenameHook
-	t.Cleanup(func() { transactionRenameHook = original })
-	transactionRenameHook = func(path string) {
-		if path == "generated.md" {
-			if err := os.Remove(retained); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	intents := []Intent{testIntent("generated.md", "generated", OwnershipGenerated)}
-	_, err := engine.Run(project, testLedger(), intents, ModeApply, func(Ledger) error { return nil })
-	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "rolled back") {
-		t.Fatalf("expected rollback after the retained input disappeared, got %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(project, "generated.md")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("generated output survived rollback: %v", err)
-	}
-}
-
 func TestApplyClaimAfterProjectMoves(t *testing.T) {
 	for _, fixture := range []struct {
 		name        string

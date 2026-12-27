@@ -35,8 +35,8 @@ type Adapter struct {
 	// StandDown names the other selected hosts that also run
 	// .cursor/hooks.json hooks and dispatch their own native copy.
 	StandDown []string
-	// GrokUsesClaudeFreshness selects the Claude Code advisory under Grok.
-	GrokUsesClaudeFreshness bool
+	// FreshnessStandDown names hosts already served by another advisory.
+	FreshnessStandDown []string
 }
 
 // New returns the Cursor adapter.

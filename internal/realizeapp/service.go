@@ -515,7 +515,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, incompatible
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
-	engine := service.engine
 	var instructions []byte
 	if !tracked {
 		instructions, err = loadProjectInstructions(ctx, root, agentIDs)
@@ -605,30 +604,15 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			switch native := candidate.(type) {
 			case claudecode.Adapter:
 				native.StandDown = hookHosts.HookImporters("claude-code")
+				native.FreshnessStandDown, err = freshnessStandDown(snapshot, carried, agentIDs, visible, policy, "cursor")
 				adapters[i] = native
 			case cursor.Adapter:
 				native.StandDown = hookHosts.HookImporters("cursor")
-				if policy != freshness.PolicyNone && slices.Contains(visible.Agents, "grok") {
-					native.GrokUsesClaudeFreshness = slices.Contains(agentIDs, "claude-code")
-					if !native.GrokUsesClaudeFreshness {
-						native.GrokUsesClaudeFreshness, err = retainsClaudeFreshness(snapshot, carried)
-						if err != nil {
-							return Result{}, err
-						}
-						expected := native.GrokUsesClaudeFreshness
-						engine = engine.WithInputCheck(func() error {
-							live, err := retainsClaudeFreshness(snapshot, carried)
-							if err != nil {
-								return err
-							}
-							if live != expected {
-								return diagnostic.WithAdvice(errors.New("retained Claude freshness binding changed during realization"), "retry against current checkout state")
-							}
-							return nil
-						})
-					}
-				}
+				native.FreshnessStandDown, err = freshnessStandDown(snapshot, carried, agentIDs, visible, policy, "claude-code")
 				adapters[i] = native
+			}
+			if err != nil {
+				return Result{}, err
 			}
 		}
 		if hookPackage, present := freshness.HookPackage(policy); present {
@@ -891,9 +875,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var plan realize.Plan
 	var runErr error
 	if project != nil {
-		plan, runErr = engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
+		plan, runErr = service.engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
 	} else {
-		plan, runErr = engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
+		plan, runErr = service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
 	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
 		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
@@ -956,29 +940,66 @@ func refuseWithoutHostAgents(selected, present []string, id, reason string, prod
 	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), reason, strings.Join(missing, " --agent "))
 }
 
-func retainsClaudeFreshness(project adapter.Snapshot, carried realize.Ledger) (bool, error) {
-	var binding, executable bool
+// When both bindings are rendered together, Cursor uses its native advisory
+// and Grok imports Claude's. In a subset the omitted binding cannot change,
+// so defer only on hosts where that retained command actually dispatches.
+func freshnessStandDown(project adapter.Snapshot, carried realize.Ledger, selected []string, visible adapter.Selection, policy freshness.Policy, companion string) ([]string, error) {
+	if policy == freshness.PolicyNone {
+		return nil, nil
+	}
+	if slices.Contains(selected, companion) {
+		if companion == "cursor" {
+			return []string{"cursor"}, nil
+		}
+		return visible.HookImporters("cursor"), nil
+	}
+	command, err := retainedFreshnessCommand(project, carried, companion)
+	if err != nil {
+		return nil, err
+	}
+	var hosts []string
+	for _, host := range visible.HookImporters("claude-code") {
+		if adapter.HookRunsUnder(command, host) {
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts, nil
+}
+
+func retainedFreshnessCommand(project adapter.Snapshot, carried realize.Ledger, agent string) (string, error) {
+	var command string
+	var executable bool
+	translator := agent != "cursor"
 	for _, target := range carried.Targets {
 		for _, entry := range target.Entries {
-			if entry.Adapter != "claude-code" || !adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
+			if entry.Adapter != agent {
+				continue
+			}
+			isTranslator := agent == "cursor" && target.Path == ".cursor/hooks/"+adapter.HookTranslatorBasename
+			if !isTranslator && !adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
 				continue
 			}
 			file, err := project.ReadFile(target.Path)
 			if errors.Is(err, os.ErrNotExist) {
-				return false, nil
+				return "", nil
 			}
 			if err != nil {
-				return false, err
+				return "", err
 			}
-			switch entry.ArtifactKind {
-			case realize.ArtifactFile:
+			switch {
+			case isTranslator:
+				translator = file.Hash == entry.ManagedHash
+			case entry.ArtifactKind == realize.ArtifactFile:
 				executable = file.Mode.Perm()&0o100 != 0 && file.Hash == entry.ManagedHash
-			case realize.ArtifactStructuredEntry:
-				binding = preserve.HasManagedJSONEntry(target.Path, file.Content, entry.ManagedHash)
+			case entry.ArtifactKind == realize.ArtifactStructuredEntry:
+				command = preserve.ManagedSessionStartCommand(target.Path, file.Content, entry.ManagedHash)
 			}
 		}
 	}
-	return binding && executable, nil
+	if executable && translator {
+		return command, nil
+	}
+	return "", nil
 }
 
 func retainedHookAdapters(carried realize.Ledger) adapter.Selection {

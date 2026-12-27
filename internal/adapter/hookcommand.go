@@ -119,22 +119,34 @@ var hookStandDowns = []struct{ host, clause string }{
 	{"cursor", `[ -z "${CURSOR_VERSION-}" ] || [ -n "${CLAUDECODE-}" ] || exit 0; `},
 }
 
-// HookStandDown returns the POSIX shell prefix that makes the command for
-// owner exit 0 without output when one of hosts runs it. It is empty when
-// hosts names none. Grok uses an imported freshness advisory even when
-// it has no package hooks. Only a second imported advisory stands down.
-func HookStandDown(owner OwnerRef, hosts []string, grokUsesOtherFreshness bool) string {
+// HookStandDown renders the hosts that dispatch another copy of this hook.
+func HookStandDown(owner OwnerRef, hosts, freshnessHosts []string) string {
+	if IsBuiltinFreshnessHook(owner.Source, owner.ArtifactID, owner.SourcePath) {
+		hosts = freshnessHosts
+	}
 	var prefix strings.Builder
 	for _, standDown := range hookStandDowns {
-		enabled := slices.Contains(hosts, standDown.host)
-		if standDown.host == "grok" && IsBuiltinFreshnessHook(owner.Source, owner.ArtifactID, owner.SourcePath) {
-			enabled = grokUsesOtherFreshness
-		}
-		if enabled {
+		if slices.Contains(hosts, standDown.host) {
 			prefix.WriteString(standDown.clause)
 		}
 	}
 	return prefix.String()
+}
+
+// HookRunsUnder reports whether a retained ACR command dispatches on host.
+func HookRunsUnder(command, host string) bool {
+	if command == "" {
+		return false
+	}
+	for _, standDown := range hookStandDowns {
+		if rest, found := strings.CutPrefix(command, standDown.clause); found {
+			if standDown.host == host {
+				return false
+			}
+			command = rest
+		}
+	}
+	return true
 }
 
 // StripHookStandDown removes a HookStandDown prefix, so a handler is the same

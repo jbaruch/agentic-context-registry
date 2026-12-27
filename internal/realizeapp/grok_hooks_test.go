@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -469,6 +470,117 @@ func TestHookStandDownKeepsFreshnessUnderGrok(t *testing.T) {
 			if freshnessHookCount(t, test.path, config) != 1 || bytes.Contains(config, []byte("GROK_HOOK_EVENT")) != test.standDown {
 				t.Errorf("realize %v: %s freshness binding under Grok: want stand-down %t, got %s", args, test.path, test.standDown, config)
 			}
+		}
+	}
+}
+
+// A subset preserves omitted bindings. Exercise the shell commands seen by
+// each host, including imports left behind by the preceding realization.
+func TestFreshnessSubsetTransitions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows realization supports only Codex")
+	}
+	probe := filepath.Join(t.TempDir(), "acr")
+	writeFixture(t, probe, []byte("#!/bin/sh\n[ \"$1 $2\" = 'freshness run' ] && echo ran >> \"$dispatch_log\"\n"), 0o755)
+	for _, agents := range [][]string{{"claude-code", "cursor", "grok"}, {"claude-code", "cursor", "grok", "codex"}} {
+		var subsets [][]string
+		for mask := 1; mask < 1<<len(agents); mask++ {
+			var subset []string
+			for i, id := range agents {
+				if mask&(1<<i) != 0 {
+					subset = append(subset, id)
+				}
+			}
+			subsets = append(subsets, subset)
+		}
+		for _, from := range subsets {
+			for _, to := range subsets {
+				t.Run(strings.Join(agents, "+")+"/"+strings.Join(from, "+")+"/"+strings.Join(to, "+"), func(t *testing.T) {
+					checkFreshnessTransition(t, probe, agents, from, to)
+				})
+			}
+		}
+	}
+}
+
+func checkFreshnessTransition(t *testing.T, probe string, agents, from, to []string) {
+	t.Helper()
+	root := t.TempDir()
+	state := dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: agents},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+	}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	app := &Application{service: NewService(noPackageLoader{}), fallback: cli.UnavailableApplication{}}
+	var realized []string
+	for _, subset := range [][]string{from, to} {
+		args := []string{"realize", "--project", root}
+		for _, id := range subset {
+			args = append(args, "--agent", id)
+		}
+		_, stderr, code := runCLI(t, app, args...)
+		// A subset selecting Grok must include all its configured producers.
+		if slices.Contains(subset, "grok") && len(subset) < len(agents) {
+			if code != cli.ExitUsage || !strings.Contains(stderr, "--agent grok also needs") {
+				t.Fatalf("realize %v: expected omitted-host refusal, got %d: %s", subset, code, stderr)
+			}
+			continue
+		}
+		if code != cli.ExitSuccess {
+			t.Fatalf("realize %v: exit %d: %s", subset, code, stderr)
+		}
+		realized = append(realized, subset...)
+	}
+
+	configs := map[string]string{
+		"claude-code": ".claude/settings.json", "cursor": ".cursor/hooks.json",
+		"grok": grok.HooksConfig, "codex": ".codex/config.toml",
+	}
+	for _, host := range []struct {
+		id, env string
+		loads   []string
+	}{
+		{"claude-code", "CLAUDECODE=1", []string{"claude-code"}},
+		{"cursor", "CURSOR_VERSION=1", []string{"cursor", "claude-code"}},
+		{"grok", "GROK_HOOK_EVENT=SessionStart", []string{"grok", "cursor", "claude-code"}},
+		{"codex", "", []string{"codex"}},
+	} {
+		if !slices.Contains(agents, host.id) {
+			continue
+		}
+		log := filepath.Join(root, host.id+".log")
+		writeFixture(t, log, nil, 0o600)
+		want := ""
+		for _, owner := range host.loads {
+			// Grok has no native freshness binding. Count calls from its imports.
+			if owner != "grok" && slices.Contains(realized, owner) {
+				want = "ran\n"
+			}
+			path := configs[owner]
+			data, err := os.ReadFile(filepath.Join(root, path))
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, command := range freshnessCommands(t, path, data) {
+				cmd := exec.Command("sh", "-c", command)
+				cmd.Dir = root
+				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ACR_BIN=" + probe, "dispatch_log=" + log}
+				if host.env != "" {
+					cmd.Env = append(cmd.Env, host.env)
+				}
+				cmd.Stdin = strings.NewReader(`{"session_id":"fixture","source":"startup"}`)
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s running %s: %v: %s", host.id, path, err, output)
+				}
+			}
+		}
+		if got := string(readProjectFile(t, root, host.id+".log")); got != want {
+			t.Errorf("%s freshness calls = %q, want %q", host.id, got, want)
 		}
 	}
 }

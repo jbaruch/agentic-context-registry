@@ -380,16 +380,53 @@ func canonicalJSON(format adapter.ConfigFormat, raw []byte) ([]byte, bool) {
 	return escaped.Bytes(), !bytes.Equal(escaped.Bytes(), raw)
 }
 
-// HasManagedJSONEntry checks a single retained entry independently of edits
-// elsewhere in the same settings file. Invalid JSON cannot supply a binding.
-func HasManagedJSONEntry(path string, content []byte, managedHash string) bool {
+// ManagedSessionStartCommand checks a retained Claude or Cursor handler in
+// isolation. Hash the decoded value in its native writer's field order so
+// reformatting an operator's shared JSON file cannot change dispatch.
+func ManagedSessionStartCommand(path string, content []byte, managedHash string) string {
 	document, err := parseJSONDocument(path, content, false)
 	if err != nil {
-		return false
+		return ""
 	}
-	return slices.ContainsFunc(document.locations(), func(location *configLocation) bool {
-		return ownedEntryMatches(adapter.ConfigJSON, location, managedHash)
-	})
+	for _, location := range document.locations() {
+		if location.kind != adapter.ConfigElement || len(location.container) != 2 || location.container[0] != "hooks" {
+			continue
+		}
+		var value map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(location.raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&value); err != nil {
+			continue
+		}
+		var command string
+		switch location.container[1] {
+		case "SessionStart":
+			hooks, _ := value["hooks"].([]any)
+			if len(hooks) != 1 {
+				continue
+			}
+			handler, _ := hooks[0].(map[string]any)
+			command, _ = handler["command"].(string)
+			if len(handler) != 2 || handler["type"] != "command" {
+				continue
+			}
+			// Claude's writer emits type before command. Keep every other
+			// member in the digest, including any operator additions.
+			hooks[0] = struct {
+				Type    string `json:"type"`
+				Command string `json:"command"`
+			}{"command", command}
+		case "sessionStart":
+			command, _ = value["command"].(string)
+		default:
+			continue
+		}
+		raw, err := json.Marshal(value)
+		if command != "" && err == nil && structuredEntryHash(adapter.ConfigJSON, location.container, location.kind, location.key, raw) == managedHash {
+			return command
+		}
+	}
+	return ""
 }
 
 func ownedEntryMatches(format adapter.ConfigFormat, location *configLocation, managedHash string) bool {

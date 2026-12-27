@@ -500,14 +500,14 @@ func TestHookSignatureAdoptsAcrossStandDown(t *testing.T) {
 		}
 		return []byte(`{"hooks":[{"type":"command","command":` + string(command) + `}]}`)
 	}
-	both := HookStandDown(OwnerRef{}, []string{"grok", "cursor"}, false)
+	both := HookStandDown(OwnerRef{}, []string{"grok", "cursor"}, nil)
 	for _, tc := range []struct {
 		name              string
 		adapter           string
 		current, observed []byte
 	}{
-		{"cursor gains grok", "cursor", encodeCursor(HookStandDown(OwnerRef{}, []string{"grok"}, false) + cursorCommand), encodeCursor(cursorCommand)},
-		{"cursor loses grok", "cursor", encodeCursor(cursorCommand), encodeCursor(HookStandDown(OwnerRef{}, []string{"grok"}, false) + cursorCommand)},
+		{"cursor gains grok", "cursor", encodeCursor(HookStandDown(OwnerRef{}, []string{"grok"}, nil) + cursorCommand), encodeCursor(cursorCommand)},
+		{"cursor loses grok", "cursor", encodeCursor(cursorCommand), encodeCursor(HookStandDown(OwnerRef{}, []string{"grok"}, nil) + cursorCommand)},
 		{"claude gains companions", "claude-code", claudeGroup(both), claudeGroup("")},
 		{"claude loses companions", "claude-code", claudeGroup(""), claudeGroup(both)},
 	} {
