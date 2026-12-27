@@ -234,7 +234,7 @@ thead th { color: var(--mint); font-size: 15px }
 #catalog { padding: 26px 0 48px; overflow-wrap: anywhere }
 #catalog a { color: var(--mint); text-decoration: underline; text-underline-offset: 4px }
 #catalog .hook-note { color: #ffe0d1; padding: 14px 18px }
-.snapshot, #hint, .facts, .constraints { color: var(--muted); font-size: 15px }
+.snapshot, #hint, #discovery, .facts, .constraints { color: var(--muted); font-size: 15px }
 .state { margin-block: 16px; padding: 14px 18px; border-radius: 14px; background: #111c34; font-size: 16px }
 .state.warn { background: #211c2a }
 .state.warn p { color: #ffc6ac }
@@ -250,7 +250,7 @@ thead th { color: var(--mint); font-size: 15px }
 #catalog button { font-weight: 600; color: var(--mint) }
 #catalog button:hover:enabled { color: #080c19; background: var(--mint) }
 #catalog button:disabled { opacity: .55; cursor: default }
-#facets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 16px }
+#facets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; margin-top: 16px }
 .toggle { display: none }
 .constraints { margin-top: 12px }
 .result-bar, .identity, .facts, .install { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px }
@@ -264,6 +264,8 @@ thead th { color: var(--mint); font-size: 15px }
 .plugin .identity { grid-column: 1 }
 .plugin h3 { margin: 0; font-size: 24px; letter-spacing: -.025em }
 .identity code { color: #adbbff }
+.stars { color: var(--mint); font-weight: 600; white-space: nowrap }
+.stars .compact { display: none }
 .plugin > a { grid-column: 2; grid-row: 1; display: flex; align-items: center; min-height: 44px; font-weight: 550 }
 .description { margin-top: 4px; color: #e2e9ff; white-space: pre-wrap }
 .facts { margin-top: 8px; gap: 4px 24px }
@@ -287,6 +289,8 @@ mark { background: #b5f9e7; color: #080c19; border-radius: 3px }
   .install code { flex-basis: 100% }
 }
 @media (max-width: 570px) {
+  .stars .full { display: none }
+  .stars .compact { display: inline }
   .catalog-page header { gap: 8px }
   .catalog-page nav { gap: 12px }
   .catalog-page header nav a[href="../#trust"] { display: none }

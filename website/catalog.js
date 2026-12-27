@@ -1,15 +1,14 @@
 // Light reader for catalog.json schema 1 (internal/catalog/catalog-json.md).
 // The crawler validates the document before it publishes it. This page checks
-// only what it needs to stay safe: the JSON parses, the document and row
-// versions are 1, and a source or commit it puts in a link or command is
-// well formed. React renders every other field as text.
+// the schema version, numeric star counts and the source and commit used
+// in links and commands. React renders other fields as text.
 
 const staleAfterMs = 48 * 3_600_000
 
 /**
  * @typedef {{
  *   schema_version: 1, source: string, commit: string, version: string, tag: string,
- *   checked_at: string, description?: string, os?: string[],
+ *   checked_at: string, stars?: number, description?: string, os?: string[],
  *   skills: string[], rules: string[], scripts: string[], hooks: [string, string][],
  * }} Plugin
  * @typedef {{ schema_version: 1, generated_at: string, partial: boolean, plugins: Plugin[] }} Catalog
@@ -39,7 +38,8 @@ export function parseCatalog(text) {
     throw error
   }
   if (!isObject(data) || data.schema_version !== 1 || !Array.isArray(data.plugins)) return null
-  if (!data.plugins.every(row => isObject(row) && row.schema_version === 1)) return null
+  if (!data.plugins.every(row => isObject(row) && row.schema_version === 1 &&
+    (row.stars === undefined || (typeof row.stars === 'number' && Number.isSafeInteger(row.stars) && row.stars >= 0)))) return null
   return /** @type {Catalog} */ (data)
 }
 
@@ -121,6 +121,8 @@ export function snapshot(text) {
   return { catalog, entries, owners }
 }
 
+export const starOptions = [['10', '10+'], ['100', '100+'], ['1000', '1,000+']]
+
 export function readView() {
   const params = new URLSearchParams(location.search)
   /** @param {string} key @param {string[]} choices */
@@ -136,7 +138,8 @@ export function readView() {
     hooks: choice('hooks', ['has', 'none']),
     os: choice('os', Object.keys(systems)),
     owner: /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/.test(owner) ? owner : '',
-    sort: choice('sort', ['checked', 'artifacts']) || 'name',
+    stars: choice('stars', starOptions.map(([value]) => value)),
+    sort: choice('sort', ['name', 'checked', 'artifacts']) || 'stars',
     page: Number.isSafeInteger(page) && page > 0 ? page : 1,
   }
 }
@@ -147,7 +150,7 @@ export function readView() {
 export function writeView(view, push) {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(view)) {
-    if (!value || (key === 'sort' && value === 'name') || (key === 'page' && value === 1)) continue
+    if (!value || (key === 'sort' && value === 'stars') || (key === 'page' && value === 1)) continue
     params.set(key, String(value))
   }
   const url = location.pathname + (params.size ? '?' + params : '') + location.hash
@@ -162,7 +165,9 @@ export function results(entries, view) {
   const query = view.q.trim().toLowerCase().replace(/^acr\s+install\s+/, '').replace(/^['"]|['"]$/g, '')
   const pin = /^(?:github:)?([^\s@]+\/[^\s@]+)@([a-f0-9]{40})$/.exec(query)
   const terms = (pin ? pin[1] : query).split(/\s+/).map(term => term.replace(/^github:/, '')).filter(Boolean)
+  const minimum = Number(view.stars)
   const matches = entries.filter(({ plugin, owner, os, ids, text, name }) =>
+    (!minimum || (plugin.stars ?? 0) >= minimum) &&
     (!view.owner || owner === view.owner) &&
     (!view.type || ids[view.type].length) &&
     (!view.hooks || (view.hooks === 'has') === Boolean(ids.hooks.length)) &&
@@ -170,6 +175,7 @@ export function results(entries, view) {
     (!pin || (name === pin[1] && plugin.commit === pin[2])) &&
     terms.every(term => text.includes(term)))
   matches.sort((a, b) => {
+    if (view.sort === 'stars' && a.plugin.stars !== b.plugin.stars) return (b.plugin.stars ?? -1) - (a.plugin.stars ?? -1)
     if (view.sort === 'checked' && a.checked !== b.checked) return b.checked - a.checked
     if (view.sort === 'artifacts' && a.count !== b.count) return b.count - a.count
     return a.name < b.name ? -1 : a.name > b.name ? 1 : 0

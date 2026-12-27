@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  age, installCommand, isStale, readView, results, snapshot, systems, treeURL, typeLabels, writeView,
+  age, installCommand, isStale, readView, results, snapshot, starOptions, systems, treeURL, typeLabels, writeView,
 } from './catalog.js'
 
 /** @typedef {import('./catalog.js').Entry} Entry */
@@ -9,6 +9,8 @@ import {
 /** @typedef {NonNullable<ReturnType<typeof snapshot>>} Snapshot */
 
 const artifacts = Object.entries(typeLabels)
+const stars = new Intl.NumberFormat()
+const compactStars = new Intl.NumberFormat(undefined, { notation: 'compact', maximumSignificantDigits: 2 })
 const formatter = new Intl.DateTimeFormat('en-GB', {
   day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
 })
@@ -99,7 +101,16 @@ function Row({ entry, terms }) {
   }
   const risk = [ids.hooks.length && 'Hooks', ids.scripts.length && 'scripts'].filter(Boolean).join(' and ')
   return <li className="plugin">
-    <div className="identity"><h3>{highlight(name, terms)}</h3><code>{String(plugin.version)}</code></div>
+    <div className="identity">
+      <h3>{highlight(name, terms)}</h3><code>{String(plugin.version)}</code>
+      <span className="stars" role="img" aria-label={plugin.stars === undefined
+        ? 'GitHub stars unknown' : stars.format(plugin.stars) + (plugin.stars === 1 ? ' GitHub star' : ' GitHub stars')}>
+        ★ {plugin.stars === undefined ? '—' : <>
+          <span className="full">{stars.format(plugin.stars)}</span>
+          <span className="compact">{compactStars.format(plugin.stars)}</span>
+        </>}
+      </span>
+    </div>
     {Boolean(plugin.description) && <p className="description">{highlight(String(plugin.description), terms)}</p>}
     <div className="facts">
       <span>{scope(os)}</span>
@@ -204,6 +215,7 @@ function Catalog() {
     { key: 'hooks', label: 'Hooks', options: [['has', 'Has hooks'], ['none', 'No hooks']] },
     { key: 'os', label: 'OS', options: Object.entries(systems) },
     { key: 'owner', label: 'Owner', options: ownerOptions },
+    { key: 'stars', label: 'Minimum stars', options: starOptions },
   ]
   const active = facets.flatMap(({ key, label, options }) => {
     const value = options.find(([id]) => id === view[/** @type {keyof View} */ (key)])
@@ -253,14 +265,16 @@ function Catalog() {
     </div>}
     <div className="result-bar">
       <h2 ref={heading} tabIndex={-1}><span className="sr-only">Results </span><span role="status">{count}</span></h2>
-      {filtered && size > 0 && <button className="clear" onClick={() => update({ q: '', type: '', hooks: '', os: '', owner: '' })}>Clear search and filters</button>}
+      {filtered && size > 0 && <button className="clear" onClick={() => update({ q: '', type: '', hooks: '', os: '', owner: '', stars: '' })}>Clear search and filters</button>}
       <label>Sort
-        <select value={view.sort} onChange={event => update({ sort: event.target.value })}>
-          <option value="name">Name A–Z</option>
+        <select aria-describedby="discovery" value={view.sort} onChange={event => update({ sort: event.target.value })}>
+          <option value="stars">Most stars</option>
+          <option value="name">Name</option>
           <option value="checked">Recently checked</option>
           <option value="artifacts">Most artifacts</option>
         </select>
       </label>
+      <p id="discovery">Discovery only. No security review</p>
     </div>
     <div aria-busy={data === undefined} role="region" aria-label="Matching plugins">
       {data && !size && <p>If you know the repository, use the install reference in its README.</p>}

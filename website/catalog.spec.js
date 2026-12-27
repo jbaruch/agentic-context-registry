@@ -27,6 +27,7 @@ const row = { schema_version: 1, source: 'github:acme/tools#review', commit: 'b'
 const doc = { schema_version: 1, generated_at: '2026-12-24T03:17:00Z', partial: false, plugins: [row] }
 
 for (const [label, text] of /** @type {[string, string][]} */ ([
+  ...[-1, 0.5, '10', null].map(stars => [`invalid stars ${stars}`, JSON.stringify({ ...doc, plugins: [{ ...row, stars }] })]),
   ['a JSON null', 'null'],
   ['an unsupported document version', JSON.stringify({ ...doc, schema_version: 2 })],
   ['plugins that are not a list', JSON.stringify({ ...doc, plugins: {} })],
@@ -230,6 +231,59 @@ for (const width of [1440, 320]) {
       await fits(page)
     })
 
+    test('most stars by default, ties by name and unknown after zero', async ({ page }) => {
+      await serveCatalog(page, data => ({ ...data, plugins: [
+        notes, network, tools, kit, { ...notes, source: 'github:zero/stars', stars: 0 },
+      ] }))
+      await page.goto('/catalog/')
+      const { titles, sort, rows } = controls(page)
+      await expect(sort).toHaveValue('stars')
+      await expect(sort).toHaveAccessibleDescription('Discovery only. No security review')
+      await expect(page.locator('#discovery')).toBeVisible()
+      await expect(titles).toHaveText([...names.slice(0, 3), 'zero/stars', names[3]])
+      const popular = rows.first().getByRole('img', { name: '1,234 GitHub stars' })
+      await expect(popular).toHaveJSProperty('innerText', width === 320 ? '★ 1.2K' : '★ 1,234')
+      await expect(rows.nth(3).getByRole('img')).toHaveAccessibleName('0 GitHub stars')
+      await expect(rows.last().getByRole('img', { name: 'GitHub stars unknown' })).toHaveText('★ —')
+      await fits(page)
+    })
+
+    test('minimum stars includes each threshold and survives navigation', async ({ page }) => {
+      const requests = await serveCatalog(page, data => {
+        data.plugins[0].stars = 1000
+        data.plugins[1].stars = 100
+        return data
+      })
+      await page.goto('/catalog/')
+      const { titles, clear, sort } = controls(page)
+      await openFilters(page)
+      const minimum = page.getByRole('combobox', { name: 'Minimum stars' })
+      await expect(minimum.locator('option')).toHaveText(['Any', '10+', '100+', '1,000+'])
+      for (const [index, value] of ['10', '100', '1000'].entries()) {
+        await minimum.selectOption(value)
+        await expect(titles).toHaveText(names.slice(0, 3 - index))
+        await expect(page).toHaveURL(new RegExp('/catalog/\\?stars=' + value + '$'))
+      }
+      await expect(page.locator('.constraints')).toHaveText('Minimum stars: 1,000+')
+      await page.goBack()
+      await expect(minimum).toHaveValue('100')
+      await expect(titles).toHaveText(names.slice(0, 2))
+      await sort.selectOption('name')
+      await expect(page).toHaveURL(/stars=100&sort=name$/)
+      expect(requests).toHaveLength(1)
+      await page.reload()
+      await expect(titles).toHaveText(names.slice(0, 2))
+      await expect(sort).toHaveValue('name')
+      await openFilters(page)
+      await expect(minimum).toHaveValue('100')
+      await clear.click()
+      await expect(minimum).toHaveValue('')
+      await expect(titles).toHaveText(names)
+      await sort.selectOption('stars')
+      await expect(page).toHaveURL(/\/catalog\/$/)
+      await fits(page)
+    })
+
     test('sort ties, deep links, reload, back and forward', async ({ page }) => {
       const requests = await serveCatalog(page, data => {
         delete data.plugins[3].checked_at
@@ -268,11 +322,11 @@ for (const width of [1440, 320]) {
 
     test('unknown owner stays active, invalid enums are ignored', async ({ page }) => {
       await serveCatalog(page)
-      await page.goto('/catalog/?owner=gone&type=bad&os=x&sort=age&hooks=false')
+      await page.goto('/catalog/?owner=gone&type=bad&os=x&sort=age&hooks=false&stars=50')
       const { status, clear, titles, sort } = controls(page)
       await expect(status).toContainText('No plugins match')
       await expect(page.locator('.constraints')).toHaveText('Owner: gone')
-      await expect(sort).toHaveValue('name')
+      await expect(sort).toHaveValue('stars')
       await clear.click()
       await expect(titles).toHaveText(names)
     })
