@@ -237,9 +237,9 @@ func (item skillItem) summary(preview, dryRun, blocked bool) string {
 		case "installed":
 			label = "Would install"
 		case "updated":
-			label = "preview"
+			label = "Would update"
 		case "removed":
-			label = "preview"
+			label = "Would remove"
 		case "foreign":
 			if blocked {
 				label = "setup blocked"
@@ -263,7 +263,11 @@ func (item skillItem) summary(preview, dryRun, blocked bool) string {
 				if preview && action != "keep" {
 					verb = "Would " + action
 				}
-				message.WriteString(diagnostic.Textf(" — %s %s", verb, strings.Join(names, ", ")))
+				if label == verb {
+					message.WriteString(diagnostic.Textf(" — %s", strings.Join(names, ", ")))
+				} else {
+					message.WriteString(diagnostic.Textf(" — %s %s", verb, strings.Join(names, ", ")))
+				}
 			}
 		}
 	}

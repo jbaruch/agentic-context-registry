@@ -46,7 +46,7 @@ type skillPlan struct {
 func digest(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
 
 func receipt(hashes []string) string {
-	body := "ACR skill hashes v1\n" + strings.Join(hashes, "\n") + "\n"
+	body := "ACR skill hashes schema_version=1\n" + strings.Join(hashes, "\n") + "\n"
 	return body + digest(body) + "\n"
 }
 
@@ -75,7 +75,7 @@ func readReceipt(root *os.Root) ([]string, string, error) {
 	for _, hash := range hashes {
 		if hash != "-" {
 			b, err := hex.DecodeString(hash)
-			if err != nil || len(b) != sha256.Size {
+			if err != nil || len(b) != sha256.Size || strings.ToLower(hash) != hash {
 				return empty, "", nil
 			}
 		}
@@ -202,7 +202,10 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			}
 		case !owned:
 			actions[name] = skillFile{name, "keep", false}
-			// An edited marked entry point still routes to the installed reference.
+			// An outdated legacy file cannot be refreshed without ownership evidence.
+			if setup && record == "" && status == "outdated" {
+				p.blocked = true
+			}
 			if setup && (!regular || strings.TrimSpace(body) == "" || name == "SKILL.md" && status == "foreign") {
 				p.blocked = true
 			}

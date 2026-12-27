@@ -444,3 +444,19 @@ func TestSkillSetupPreflightsAllSelectedAgents(t *testing.T) {
 		t.Fatalf("receipt collision: %q, %v", body, err)
 	}
 }
+
+func TestSkillSetupRefusesStaleLegacyCopy(t *testing.T) {
+	project := t.TempDir()
+	skillProject(t, project)
+	dir := filepath.Join(project, ".cursor", "skills", "acr")
+	writeTestFile(t, filepath.Join(dir, "SKILL.md"), cli.BundledSkill("0.9.0"))
+	writeTestFile(t, filepath.Join(dir, "references/cli.md"), cli.SkillCLIReference())
+	result, err := runSkill(t, "setup", "cursor")
+	var conflict *cli.Error
+	if !errors.As(err, &conflict) || conflict.ExitCode != cli.ExitConflict || !strings.Contains(conflict.Remedy, "aside") || !strings.Contains(result.Message, "Nothing was written.") {
+		t.Fatalf("stale legacy setup: %+v, %v", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, skillReceipt)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setup claimed the legacy copy: %v", err)
+	}
+}

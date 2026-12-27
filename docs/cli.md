@@ -334,7 +334,9 @@ codex: Would install (PROJECT/.codex/skills/acr) — Would write .acr-skill-hash
 Nothing was written.
 ```
 
-Setup records the hashes of the files it writes in `.acr-skill-hashes` inside the skill directory. Setup and remove replace or delete a bundled file only while its content matches the recorded hash. Both keep edits, personal files and files from installations without a hash record. Status reports `current`, `outdated`, `missing` or `foreign` by inspecting the installed skill.
+Setup records the hashes of the files it writes in `.acr-skill-hashes` inside the skill directory. Setup and remove replace or delete a bundled file only while its content matches the recorded hash. Both keep edits, personal files and files from installations without a hash record. If an older installation has stale bundled files and no usable hash record, move the directory aside and rerun setup to install the current bundle. Status reports `current`, `outdated`, `missing` or `foreign` by inspecting the installed skill.
+
+The bundled skill lifecycle in `internal/setupapp` owns the receipt format. Setup writes four LF-terminated lines. The first is the literal `ACR skill hashes schema_version=1`. The second and third are the lowercase hexadecimal SHA-256 hashes of the exact bytes written for `SKILL.md` and `references/cli.md`, in that order. A dash means ACR has no recorded hash for that file. The fourth line is the lowercase hexadecimal SHA-256 of the first three lines including their line endings. Setup and remove validate that format and compare each recorded hash with the live file before replacing or deleting it. An absent, malformed or unsupported receipt grants no ownership. Remove also deletes the validated receipt.
 
 Use `--force` to install alongside personal files. If a personal entry occupies a required location and prevents installation, setup exits 4 before writing. Move the conflicting entry aside and retry. Setup and remove need no interactive confirmation. Preview either operation with `--dry-run` to see the files ACR would write, replace, remove or keep.
 
