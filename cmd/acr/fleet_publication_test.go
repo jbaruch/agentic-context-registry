@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/fleettest"
 )
 
 // fleetPin is the merged ACR commit the shipped CLI pins translated callers to.
@@ -39,12 +41,21 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Built before the journey isolates HOME, so the module cache stays shared.
-	binary := filepath.Join(t.TempDir(), "acr")
-	build := exec.Command("go", "build", "-o", binary, "./cmd/acr")
-	build.Dir = filepath.Join("..", "..")
+	binary := journeyBuiltBinary(t)
+	publisher := fleettest.Checkout(t, fleetPin)
+	bin := t.TempDir()
+	// Route the pinned CLI's GitHub requests to the same local release fixture.
+	bridge, err := os.ReadFile(filepath.Join("testdata", "fleet_github.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(publisher, "cmd", "acr", "fleet_github.go"), bridge, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-o", filepath.Join(bin, "acr"), "./cmd/acr")
+	build.Dir = publisher
 	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, output)
+		t.Fatalf("build publisher %s: %v\n%s", fleetPin, err, output)
 	}
 	github := newJourneyGitHub(t)
 	project := newJourneyProject(t, github)
@@ -109,22 +120,14 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	journeyGit(t, root, "push", "--quiet", "origin", "main")
 
 	// The translated job's inputs drive the release script, as the workflow does.
-	shimDir := t.TempDir()
-	shim := "#!/bin/sh\nexec '" + os.Args[0] + "' -- \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "acr"), []byte(shim), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "publish-from-branch.py"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := filepath.Join(publisher, "scripts", "publish-from-branch.py")
 	github.AttachRemote(target, remote)
 	publish := func() map[string]string {
 		t.Helper()
 		source := journeyGit(t, root, "rev-parse", "HEAD")
 		command := exec.Command("python3", "-I", "-c", pinnedClock, script)
 		command.Dir = root
-		command.Env = append(os.Environ(), "PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		command.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 			journeySubprocessEndpoint+"="+github.Endpoint(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 			"GITHUB_REF_TYPE=branch", "GITHUB_REF_NAME=main", "GITHUB_SHA="+source,
 			"STAMP_CHANGELOG=true", "PRE_PUBLISH_SCRIPT=.github/scripts/pre-publish-gate.sh")

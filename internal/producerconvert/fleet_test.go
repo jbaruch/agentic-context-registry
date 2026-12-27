@@ -3,10 +3,12 @@ package producerconvert
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/fleettest"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -93,12 +95,15 @@ func TestFleetPublisherSupportsConvertedSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// v0.23.0's schemas/agent-plugin.schema.json accepts versions 1 through 4.
-	const pin = "1a80595d89fba49b5bae626f8b537633216d816d"
 	workflow := read(t, root, ".github/workflows/publish.yml")
-	if value.SchemaVersion != 4 || !strings.Contains(workflow, "publish-from-branch.yml@"+pin+"\n") ||
-		!strings.Contains(workflow, "acr-version: '"+pin+"'\n") {
-		t.Fatalf("expected the v0.23.0 fleet publisher for a schema-4 exclude, got schema %d and workflow:\n%s", value.SchemaVersion, workflow)
+	if value.SchemaVersion != 4 || !strings.Contains(workflow, "publish-from-branch.yml@"+fleetPublisherPin+"\n") ||
+		!strings.Contains(workflow, "acr-version: '"+fleetPublisherPin+"'\n") {
+		t.Fatalf("expected a pinned publisher for a schema-4 exclude, got schema %d and workflow:\n%s", value.SchemaVersion, workflow)
+	}
+	validate := exec.Command("go", "run", "./cmd/acr", "validate", root, "--json")
+	validate.Dir = fleettest.Checkout(t, fleetPublisherPin)
+	if output, err := validate.CombinedOutput(); err != nil {
+		t.Fatalf("publisher %s rejected the converted manifest: %v\n%s", fleetPublisherPin, err, output)
 	}
 }
 
