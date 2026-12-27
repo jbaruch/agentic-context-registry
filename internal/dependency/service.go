@@ -282,7 +282,16 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		}
 		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}, nil
 	}
-	if selectedSetup != nil && !dryRun {
+	// Selected GitHub and npm installs reserve the recoverable publication slot.
+	// Ordinary setup may write its state beside a disjoint native journal.
+	if selectedSetup != nil && !dryRun && !strings.Contains(source, "#") && !strings.HasPrefix(source, "npm:") {
+		_, err := writeClaimedStateFrom(project, beforeFiles, state, func() (func() error, error) {
+			return realize.ClaimRootInstallState(ctx, project, selectedSetup.Track)
+		})
+		if err != nil {
+			return ChangeResult{}, err
+		}
+	} else if selectedSetup != nil && !dryRun {
 		edits, err := stateFileEdits(beforeFiles, state)
 		if err != nil {
 			return ChangeResult{}, err
