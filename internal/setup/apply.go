@@ -81,9 +81,9 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 type CapabilityCheck func(context.Context, *os.Root, *dependency.State) error
 
 func apply(ctx context.Context, root string, selection Selection, dryRun, migrateInstructions bool, check CapabilityCheck) (result Result, err error) {
-	readRoot, err := os.OpenRoot(root)
+	readRoot, err := realize.OpenProjectRoot(root)
 	if err != nil {
-		return Result{}, realize.WrapProjectAccessError("open project directory to load dependency state", err)
+		return Result{}, err
 	}
 	defer readRoot.Close()
 	agents := append([]string(nil), selection.Agents...)
@@ -219,7 +219,7 @@ func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []
 		return Selected{}, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	state, _, err := dependency.LoadRootStateFiles(project)
+	state, before, err := dependency.LoadRootStateFiles(project)
 	if err != nil {
 		return Selected{}, err
 	}
@@ -235,7 +235,7 @@ func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []
 		return Selected{Stored: state.Project.Agents, Conflicts: conflicts}, nil
 	}
 	state.Project.Agents = append([]string(nil), agents...)
-	if err := dependency.WriteRootState(project, state); err != nil {
+	if err := dependency.WriteSetupState(project, before, state); err != nil {
 		return Selected{}, err
 	}
 	return Selected{Stored: state.Project.Agents, Written: true}, nil

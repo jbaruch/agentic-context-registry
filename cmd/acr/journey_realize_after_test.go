@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -264,7 +265,7 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	refused := project.run(4, "install", pin, "--non-interactive", "--json")
 	failure := journeyError(t, refused.stderr)
 	message, _ := failure["message"].(string)
-	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run 'acr realize'") {
+	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run acr realize --non-interactive --json --project ") {
 		t.Fatalf("install over an occupied target = %q, want the realization conflict naming the written state and plain realize", refused.stderr)
 	}
 	if journeyEnvelope(t, refused.stderr)["result"].(map[string]any)["changed"] != true {
@@ -491,6 +492,19 @@ func TestSharedSkillPreflightChecksOnlyPackageFiles(t *testing.T) {
 	assertProjectFile(t, project, note, "My notes\n", 0644)
 }
 
+func pasteRecovery(t *testing.T, dir, line string) string {
+	t.Helper()
+	command := exec.Command("sh", "-c", line)
+	command.Dir = dir
+	var stdout, stderr strings.Builder
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("%s: %v\n%s%s", line, err, stdout.String(), stderr.String())
+	}
+	return stdout.String()
+}
+
 func TestInitRecoveryCommandsLoadLockedPlugins(t *testing.T) {
 	for _, keep := range []string{"Cursor", "Antigravity"} {
 		t.Run(keep, func(t *testing.T) {
@@ -502,19 +516,22 @@ func TestInitRecoveryCommandsLoadLockedPlugins(t *testing.T) {
 			before := project.snapshot()
 			out := project.run(4, "init", "--agent", "antigravity", "--agent", "cursor", "--agent", "claude-code", "--non-interactive")
 			project.assertUnchanged(before, "init conflict")
-			_, remedy, ok := strings.Cut(out.stderr, "Keep "+keep+": acr ")
+			_, remedy, ok := strings.Cut(out.stderr, "Keep "+keep+": ")
 			if !ok || !strings.Contains(out.stderr, "1 skill") || strings.Contains(out.stderr, "retry your original") {
 				t.Fatal(out.stderr)
 			}
 			command, _, _ := strings.Cut(remedy, "\n")
-			t.Chdir(project.root)
-			fixed := project.runExact(0, strings.Fields(command)...)
-			_, next, ok := strings.Cut(fixed.stdout, "Run 'acr ")
-			command, _, complete := strings.Cut(next, "' to load the locked plugins.")
-			if !ok || !complete {
-				t.Fatal(fixed.stdout)
+			dir := t.TempDir()
+			t.Setenv(journeySubprocessEndpoint, github.Endpoint())
+			t.Setenv("ACR_TEST_BINARY", os.Args[0])
+			const fixtureCLI = `acr() { "$ACR_TEST_BINARY" -- "$@"; }; `
+			fixed := pasteRecovery(t, dir, fixtureCLI+command)
+			_, next, ok := strings.Cut(fixed, "To load the locked plugins, run ")
+			if !ok {
+				t.Fatal(fixed)
 			}
-			project.runExact(0, strings.Fields(command)...)
+			command, _, _ = strings.Cut(next, "\n")
+			pasteRecovery(t, dir, fixtureCLI+command)
 		})
 	}
 }

@@ -54,8 +54,7 @@ func TestCapabilitySummary(t *testing.T) {
 		want         string
 	}{
 		{"owner report", many, `antigravity cannot load 35 rules, 7 skills from jbaruch/coding-policy, jbaruch/software-factory.
-  - Run acr init --agent antigravity --agent codex --non-interactive
-  - Or, with Claude instructions importing root AGENTS.md, run acr init --agent antigravity --agent claude-code --non-interactive
+  - Select a compatible companion agent for Antigravity.
   - Run acr realize without --agent to configure shared skills.`},
 		{"hook event", []UnsupportedCombination{hook}, `cursor cannot load 1 hook (stop) from owner/plugin.
   - Remove the unsupported selection or artifact.`},
@@ -64,7 +63,7 @@ cursor cannot load 1 hook (stop) from owner/plugin.
   - Remove the unsupported selection or artifact.`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := (&UnsupportedError{Combinations: tc.combinations, Agents: []string{"antigravity"}}).TextMessage(); got != tc.want {
+			if got := (&UnsupportedError{Combinations: tc.combinations}).TextMessage(); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})

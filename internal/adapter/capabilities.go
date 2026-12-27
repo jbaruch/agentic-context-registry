@@ -42,8 +42,8 @@ type UnsupportedCombination struct {
 type UnsupportedError struct {
 	Combinations []UnsupportedCombination
 	// Guidance supplies the remedy for a selection conflict.
-	Guidance           string
-	Agents             []string
+	Guidance string
+
 	Skills             int
 	Choices            []string
 	WouldEnableSharing bool
@@ -94,7 +94,7 @@ func (err *UnsupportedError) TextMessage() string {
 				label += " (" + strings.Join(events, ", ") + ")"
 			}
 			kinds = append(kinds, label)
-			if len(err.Choices) > 0 && kind == ArtifactRule && (id == "antigravity" || id == "cursor") {
+			if len(err.Choices) > 0 {
 				continue
 			}
 			if remedies := g.remedies[kind]; len(remedies) > 0 {
@@ -104,15 +104,8 @@ func (err *UnsupportedError) TextMessage() string {
 			step := err.Guidance
 			if id == "antigravity" && step == "" {
 				switch kind {
-				case ArtifactRule:
-					steps.Add(err.hostCommands(kind)...)
-					continue
-				case ArtifactScript:
-					if g.counts[ArtifactRule] > 0 {
-						continue
-					}
-					steps.Add(err.hostCommands(kind)...)
-					continue
+				case ArtifactRule, ArtifactScript:
+					step = "Select a compatible companion agent for Antigravity."
 				case ArtifactSkill:
 					step = "Run acr realize without --agent to configure shared skills."
 				}
@@ -223,21 +216,4 @@ func CompanionAgents(kind ArtifactKind) []string {
 		return []string{"codex", "claude-code", "cursor"}
 	}
 	return []string{"codex", "claude-code"}
-}
-
-func (err *UnsupportedError) hostCommands(kind ArtifactKind) []string {
-	var steps []string
-	for _, host := range CompanionAgents(kind) {
-		ids := slices.Sorted(slices.Values(append(slices.Clone(err.Agents), host)))
-		command := "acr init --agent " + strings.Join(ids, " --agent ") + " --non-interactive"
-		if kind == ArtifactRule && host == "claude-code" {
-			command = "Or, with Claude instructions importing root AGENTS.md, run " + command
-		} else if len(steps) > 0 {
-			command = "Or run " + command
-		} else {
-			command = "Run " + command
-		}
-		steps = append(steps, command)
-	}
-	return steps
 }

@@ -91,7 +91,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	return result, err
 }
 
-func (application *Application) chooseHost(ctx context.Context, kind realizeapp.Choice, agents []string) (string, error) {
+func (application *Application) chooseHost(ctx context.Context, kind realizeapp.Choice, options []realizeapp.SelectionOption) (string, error) {
 	question := Question{ID: "delivery-agent", Prompt: "Which agent should deliver plugin scripts for Antigravity?", Kind: QuestionSingleChoice, Cancel: "cancel"}
 	if kind == realizeapp.RuleHost {
 		question.Prompt = "Which agent should write the root AGENTS.md that Antigravity reads?"
@@ -99,13 +99,11 @@ func (application *Application) chooseHost(ctx context.Context, kind realizeapp.
 	if kind == realizeapp.RuleConsumer {
 		question.Prompt = "Cursor would load rules twice alongside Antigravity. Which agent should ACR keep?"
 	}
-	for _, agent := range agents {
-		label := agent
-		if kind == realizeapp.RuleConsumer && agent == "antigravity" {
-			label = "Antigravity with Codex as its rule host"
-		}
-		if kind == realizeapp.RuleHost && agent == "claude-code" {
-			label = "Claude Code (requires an instruction host that imports root AGENTS.md)"
+	for _, option := range options {
+		agent := option.Name
+		label := strings.Join(option.Agents, ", ")
+		if len(option.Agents) > 1 {
+			label = agent + " — select " + label
 		}
 		question.Options = append(question.Options, Option{Value: agent, Label: label})
 	}

@@ -40,7 +40,7 @@ Domain commands outside the [bundled skill lifecycle](#bundled-agent-skill) supp
 are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, and `copilot`. Without flags,
 `realize` and `check` use the sorted `agents` selection in `agents.yaml`.
 
-Install checks the resolved plugins against the proposed selection before writing `agents.yaml` or `.agents/registry.lock`. Install, init with locked packages, and full realize enable shared skills when Antigravity needs them. A terminal run asks which agent should host rules in root `AGENTS.md`. With `--non-interactive` or `--json`, run one of the displayed setup commands from the project directory and follow its completion message. Dry runs preview the change. `--lock-only` skips realization and its capability check.
+Install checks the resolved plugins against the proposed selection before writing `agents.yaml` or `.agents/registry.lock`. Install, init with locked packages, and full realize enable shared skills when Antigravity needs them. A terminal run asks which agent should host rules in root `AGENTS.md`. With `--non-interactive` or `--json`, run one of the displayed setup commands. Each targets the original project, carries forward applicable flags, and keeps compatible agents. Dry runs preview the change. `--lock-only` skips realization and its capability check.
 
 - **Detection.** `acr init` also detects Claude Code from `.claude/settings.local.json`
   and Grok from a regular `.grok/config.toml`. Selecting Grok requires schema version 7 or later

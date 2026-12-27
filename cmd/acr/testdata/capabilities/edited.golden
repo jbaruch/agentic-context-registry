@@ -14,4 +14,4 @@ acr install: agents.yaml and .agents/registry.lock were written. No native files
   .agents/skills/acr__jbaruch__coding-policy__skill-03/SKILL.md
   .agents/skills/acr__jbaruch__coding-policy__skill-04/SKILL.md
 save your edits elsewhere and restore the generated files
-Then run 'acr realize'.
+Then run acr realize --non-interactive --project '<project>'

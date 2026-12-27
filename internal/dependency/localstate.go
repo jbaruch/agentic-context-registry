@@ -52,7 +52,7 @@ func prepareStateWrites(before []realize.StateFile, state State) ([]realize.Stat
 	if err != nil {
 		return nil, err
 	}
-	projectData, err = PreserveSharingEdit(before[0].BeforeContent, projectData)
+	projectData, err = PreserveSelectionEdit(before[0].BeforeContent, projectData)
 	if err != nil {
 		return nil, err
 	}

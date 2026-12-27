@@ -37,7 +37,7 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	response := cli.Result{Message: initMessage(result, invocation.DryRun), Value: result}
+	response := cli.Result{Message: initMessage(ctx, result, invocation.DryRun), Value: result}
 	if result.InstructionNotice != "" {
 		response.Notices = []cli.Notice{{Code: "instruction_migration_skipped", Message: result.InstructionNotice}}
 	}
@@ -536,14 +536,14 @@ func setupError(err error) error {
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: "setup_failed", Message: err.Error(), Cause: err}
 }
 
-func initMessage(result setup.Result, dryRun bool) string {
+func initMessage(ctx context.Context, result setup.Result, dryRun bool) string {
 	if len(result.InstructionHosts) != 0 {
 		return instructionMigrationMessage(result, dryRun)
 	}
 	selection := strings.Join(result.Agents, ", ")
-	followup := "Run 'acr install SOURCE' to add a package."
+	followup := "To add a package, run " + cli.RecoveryCommand(ctx, cli.CommandInstall, nil) + " SOURCE"
 	if result.HasLockedPackages {
-		followup = "Run 'acr realize' to load the locked plugins."
+		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 	}
 	if len(result.Agents) > 1 {
 		verb := "Selected agents"

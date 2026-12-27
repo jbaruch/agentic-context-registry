@@ -5,9 +5,8 @@ stdout
 stderr
 acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive
-  - Or, with Claude instructions importing root AGENTS.md, run acr init --agent antigravity --agent claude-code --non-interactive
-Nothing was written. Then retry your original 'acr install' command.
+  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+Nothing was written. Then retry: acr install --non-interactive --project '<project>'
 
 Enter
 $ acr install
@@ -15,14 +14,12 @@ exit 4
 stdout
 stderr
 Which agent should write the root AGENTS.md that Antigravity reads?
-  1) codex
-  2) Claude Code (requires an instruction host that imports root AGENTS.md)
-  3) Cancel
+  1) codex — select antigravity, codex
+  2) Cancel
 Answer with a number or a name: acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive
-  - Or, with Claude instructions importing root AGENTS.md, run acr init --agent antigravity --agent claude-code --non-interactive
-Nothing was written. Then retry your original 'acr install' command.
+  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+Nothing was written. Then retry: acr install --project '<project>'
 
 Cancel
 $ acr install
@@ -30,28 +27,12 @@ exit 4
 stdout
 stderr
 Which agent should write the root AGENTS.md that Antigravity reads?
-  1) codex
-  2) Claude Code (requires an instruction host that imports root AGENTS.md)
-  3) Cancel
+  1) codex — select antigravity, codex
+  2) Cancel
 Answer with a number or a name: acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive
-  - Or, with Claude instructions importing root AGENTS.md, run acr init --agent antigravity --agent claude-code --non-interactive
-Nothing was written. Then retry your original 'acr install' command.
-
-Claude without import
-$ acr install
-exit 4
-stdout
-stderr
-Which agent should write the root AGENTS.md that Antigravity reads?
-  1) codex
-  2) Claude Code (requires an instruction host that imports root AGENTS.md)
-  3) Cancel
-Answer with a number or a name: acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
-4 skills pending for Antigravity.
-  - Configure the selected rule host to write root AGENTS.md. For Claude Code, import @AGENTS.md from CLAUDE.md.
-Nothing was written. Then retry your original 'acr install' command.
+  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+Nothing was written. Then retry: acr install --project '<project>'
 
 Codex
 $ acr install
@@ -61,9 +42,8 @@ Dependency state updated in agents.yaml and .agents/registry.lock.
 Applied 11 realization change(s) for antigravity, codex.
 stderr
 Which agent should write the root AGENTS.md that Antigravity reads?
-  1) codex
-  2) Claude Code (requires an instruction host that imports root AGENTS.md)
-  3) Cancel
+  1) codex — select antigravity, codex
+  2) Cancel
 Answer with a number or a name: shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.
@@ -76,8 +56,8 @@ Dependency state updated in agents.yaml and .agents/registry.lock.
 Applied 11 realization change(s) for antigravity, claude-code.
 stderr
 Which agent should write the root AGENTS.md that Antigravity reads?
-  1) codex
-  2) Claude Code (requires an instruction host that imports root AGENTS.md)
+  1) codex — select antigravity, codex
+  2) claude-code — select antigravity, claude-code
   3) Cancel
 Answer with a number or a name: shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
@@ -89,11 +69,11 @@ exit 0
 stdout
 Selected agents in agents.yaml with freshness none:
 antigravity, codex
-Run 'acr realize' to load the locked plugins.
+To load the locked plugins, run acr realize --project '<project>'
 stderr
 Which agent should write the root AGENTS.md that Antigravity reads?
-  1) codex
-  2) Claude Code (requires an instruction host that imports root AGENTS.md)
+  1) codex — select antigravity, codex
+  2) claude-code — select antigravity, claude-code
   3) Cancel
 Answer with a number or a name:\x20
 realize host prompt
@@ -103,8 +83,8 @@ stdout
 Applied 12 realization change(s) for antigravity, codex.
 stderr
 Which agent should write the root AGENTS.md that Antigravity reads?
-  1) codex
-  2) Claude Code (requires an instruction host that imports root AGENTS.md)
+  1) codex — select antigravity, codex
+  2) claude-code — select antigravity, claude-code
   3) Cancel
 Answer with a number or a name: local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.

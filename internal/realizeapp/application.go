@@ -28,7 +28,7 @@ func NewApplication(github dependency.GitHub) *Application {
 	return &Application{service: NewService(resolver), fallback: dependency.NewApplicationWithPreflight(github, checkInstallCapabilities)}
 }
 
-func capabilityError(err *adapter.UnsupportedError, command cli.Command, untouched bool) *cli.Error {
+func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command cli.Command, untouched bool) *cli.Error {
 	combinations := slices.Clone(err.Combinations)
 	for i := range combinations {
 		if combinations[i].Code == "" {
@@ -39,7 +39,16 @@ func capabilityError(err *adapter.UnsupportedError, command cli.Command, untouch
 	if untouched && command == cli.CommandInit {
 		message += "\nNothing was written."
 	} else if untouched {
-		message += "\nNothing was written. Then retry your original 'acr " + string(command) + "' command."
+		var selection []string
+		if command == cli.CommandRealize || command == cli.CommandCheck {
+			selection = []string{}
+		}
+		retry := cli.RecoveryCommand(ctx, command, selection)
+		completesCommand := strings.HasSuffix(message, "run "+retry)
+		message += "\nNothing was written."
+		if !completesCommand {
+			message += " Then retry: " + retry
+		}
 	}
 	return &cli.Error{ExitCode: cli.ExitConflict, Code: adapter.CodeUnsupportedAdapterCapability, Message: message, Combinations: combinations, Actionable: true, Cause: err}
 }
@@ -106,13 +115,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			if errors.As(err, &scoped) {
 				return cli.Result{}, err
 			}
-			return cli.Result{}, realizationError(err, invocation.Command)
+			return cli.Result{}, realizationError(ctx, err, invocation.Command)
 		}
 		const message = "Prepared the owning worktree for removal. You can now remove it with Git. The shared exclusion fence remains until reconciliation from a surviving worktree."
 		return cli.Result{Message: "Prepared the owning worktree for removal.\nYou can now remove it with Git.\nThe shared exclusion fence remains until reconciliation from a surviving worktree.", Value: map[string]string{"message": message}}, nil
 	case cli.CommandReconcileExclusion:
 		if err := realize.ReconcileGitExclusion(ctx, invocation.ProjectDirectory, invocation.ExclusionFenceHash); err != nil {
-			return cli.Result{}, realizationError(err, invocation.Command)
+			return cli.Result{}, realizationError(ctx, err, invocation.Command)
 		}
 		return cli.Result{Message: "Retired the prepared Git exclusion fence. Shared files and project outputs were left unchanged."}, nil
 	default:
@@ -138,7 +147,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				})
 			}
 		}
-		return output, realizationError(err, invocation.Command)
+		return output, realizationError(ctx, err, invocation.Command)
 	}
 	message := realizationMessage(mode, result)
 	if result.RolledBack {
@@ -183,7 +192,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		if !errors.As(err, &concurrent) {
 			result.Message = change.Details(invocation.DryRun)
 		}
-		return result, afterResolveError(err, invocation, change.Changed)
+		return result, afterResolveError(ctx, err, invocation, change.Changed)
 	}
 	message := realizationMessage(mode, realized)
 	if realized.RolledBack {
@@ -216,9 +225,9 @@ type resolvedRealization struct {
 
 // afterResolveError keeps the exit classification of a realization failure
 // and says what the dependency step already wrote. A dry run wrote nothing.
-func afterResolveError(err error, invocation cli.Invocation, changed bool) error {
+func afterResolveError(ctx context.Context, err error, invocation cli.Invocation, changed bool) error {
 	failure := cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
-	if classified := (*cli.Error)(nil); errors.As(realizationError(err, invocation.Command), &classified) {
+	if classified := (*cli.Error)(nil); errors.As(realizationError(ctx, err, invocation.Command), &classified) {
 		failure = *classified
 	}
 	var conflicts *realize.ConflictError
@@ -246,15 +255,15 @@ func afterResolveError(err error, invocation cli.Invocation, changed bool) error
 		if conflicts != nil {
 			boundary = "%s and %s were written. No native files changed." + separator
 		}
-		followup := "fix the cause, then run 'acr realize'"
+		followup := "fix the cause, then run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 		if conflicts != nil && conflicts.TextMessage() != "" {
-			followup = "Then run 'acr realize'."
+			followup = "Then run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 		}
-		failure.Message = fmt.Sprintf(boundary+"%s"+separator+followup,
-			dependency.ProjectFilename, dependency.LockFilename, failure.Message)
+		failure.Message = fmt.Sprintf(boundary+"%s"+separator+"%s",
+			dependency.ProjectFilename, dependency.LockFilename, failure.Message, followup)
 	default:
-		failure.Message = fmt.Sprintf("realization failed"+separator+"%s and %s were already current: %s"+separator+"fix the cause, then run 'acr realize'",
-			dependency.ProjectFilename, dependency.LockFilename, failure.Message)
+		failure.Message = fmt.Sprintf("realization failed"+separator+"%s and %s were already current: %s"+separator+"fix the cause, then run %s",
+			dependency.ProjectFilename, dependency.LockFilename, failure.Message, cli.RecoveryCommand(ctx, cli.CommandRealize, nil))
 	}
 	failure.Actionable = true
 	return &failure
@@ -270,7 +279,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		if errors.As(err, &invalid) {
 			return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: invalid.Error(), Cause: err}
 		}
-		return cli.Result{}, realizationError(err, cli.CommandUninstall)
+		return cli.Result{}, realizationError(ctx, err, cli.CommandUninstall)
 	}
 	result, err := application.service.uninstall(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun, invocation.LockOnly)
 	if err != nil {
@@ -279,7 +288,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 				ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err,
 			})
 		}
-		return cli.Result{}, uninstallError(err)
+		return cli.Result{}, uninstallError(ctx, err)
 	}
 	return cli.Result{
 		Message: uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
@@ -288,7 +297,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 	}, nil
 }
 
-func uninstallError(err error) error {
+func uninstallError(ctx context.Context, err error) error {
 	if notDeclared := dependency.NotDeclaredCLIError(err); notDeclared != nil {
 		return notDeclared
 	}
@@ -296,7 +305,7 @@ func uninstallError(err error) error {
 	if errors.As(err, &remaining) {
 		return &cli.Error{ExitCode: cli.ExitOperational, Code: "remaining_packages_unavailable", Message: err.Error(), Cause: err}
 	}
-	return realizationError(err, cli.CommandUninstall)
+	return realizationError(ctx, err, cli.CommandUninstall)
 }
 
 // uninstallMessage names the removed release, how many targets were deleted
@@ -362,7 +371,7 @@ func realizationNotices(notices []adapter.Notice) []cli.Notice {
 	return result
 }
 
-func realizationError(err error, command cli.Command) error {
+func realizationError(ctx context.Context, err error, command cli.Command) error {
 	var usage *cli.Error
 	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict") {
 		return usage
@@ -386,7 +395,7 @@ func realizationError(err error, command cli.Command) error {
 	}
 	var capability *adapter.UnsupportedError
 	if errors.As(err, &capability) {
-		return capabilityError(capability, command, command == cli.CommandRealize || command == cli.CommandCheck)
+		return capabilityError(ctx, capability, command, command == cli.CommandRealize || command == cli.CommandCheck)
 	}
 	var compatibility *manifest.CompatibilityError
 	if errors.As(err, &compatibility) {

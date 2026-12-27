@@ -631,13 +631,20 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if err != nil {
 		var unsupported *adapter.UnsupportedError
 		if errors.As(err, &unsupported) {
-			unsupported.Agents = agentIDs
-			for _, combination := range unsupported.Combinations {
-				if combination.AdapterID == "antigravity" && combination.Kind == adapter.ArtifactSkill {
-					if state.Project.SharedSkills {
-						unsupported.Guidance = "Run acr realize without --agent to use every agent in agents.yaml"
-					}
-					break
+			proposed := state.Project
+			proposed.Agents = slices.Sorted(slices.Values(slices.Concat(proposed.Agents, agentIDs)))
+			proposed.Agents = slices.Compact(proposed.Agents)
+			choice, options, optionErr := selectionOptions(ctx, root, proposed, packages, unsupported, state.Project.SharedSkills, cli.CommandRealize)
+			if optionErr != nil {
+				return Result{}, optionErr
+			}
+			unsupported.Choices = selectionCommands(ctx, choice, options)
+			if len(selected) > 0 && slices.ContainsFunc(options, func(o SelectionOption) bool { return slices.Equal(o.Agents, state.Project.Agents) }) {
+				unsupported.Choices = []string{"  - For all selected agents, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})}
+			}
+			for i, c := range unsupported.Combinations {
+				if c.AdapterID == "antigravity" && c.Kind == adapter.ArtifactSkill {
+					unsupported.Combinations[i].Remedy = "To configure shared skills for all selected agents, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})
 				}
 			}
 		}
@@ -838,7 +845,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return nil, err
 		}
-		projectData, err = dependency.PreserveSharingEdit(files[0].BeforeContent, projectData)
+		projectData, err = dependency.PreserveSelectionEdit(files[0].BeforeContent, projectData)
 		if err != nil {
 			return nil, err
 		}

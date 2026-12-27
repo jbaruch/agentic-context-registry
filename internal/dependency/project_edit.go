@@ -11,11 +11,9 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-// PreserveSharingEdit applies an automatic shared-skill change to the exact
-// document the transaction read. Ordinary project rewrites retain their
-// existing encoding contract. A later realization of the same declarations
-// must keep the edited document too.
-func PreserveSharingEdit(before, encoded []byte) ([]byte, error) {
+// PreserveSelectionEdit edits the transaction's original YAML for selection
+// changes and reuses it for subsequent writes of the same declarations.
+func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 	if len(before) == 0 || bytes.Equal(before, encoded) {
 		return encoded, nil
 	}
@@ -26,12 +24,24 @@ func PreserveSharingEdit(before, encoded []byte) ([]byte, error) {
 	if err := yaml.Unmarshal(encoded, &next); err != nil {
 		return nil, err
 	}
-	sortState(&old, &Lockfile{})
-	if next.SharedSkills && reflect.DeepEqual(old, next) {
+	normalizeSelection(&old)
+	if reflect.DeepEqual(old, next) {
 		return before, nil
 	}
-	if !next.SharedSkills || old.SharedSkills {
-		return encoded, nil
+	// Ordinary dependency rewrites can retire entire declarations or holds.
+	// Preserve the source for selection changes and additive installs.
+	if slices.Equal(old.Agents, next.Agents) && old.SharedSkills == next.SharedSkills && !reflect.DeepEqual(old.Dependencies, next.Dependencies) {
+		if len(next.Dependencies) <= len(old.Dependencies) {
+			return encoded, nil
+		}
+		// A canonical input has no authored layout or comments to retain.
+		canonical, err := yaml.Marshal(old)
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Equal(before, canonical) {
+			return encoded, nil
+		}
 	}
 	var doc, wanted yaml.Node
 	if err := yaml.Unmarshal(before, &doc); err != nil {
@@ -58,18 +68,28 @@ func PreserveSharingEdit(before, encoded []byte) ([]byte, error) {
 	limit := len(out)
 	for _, edit := range e.edits {
 		if edit.offset < 0 || edit.offset+edit.length > limit {
-			return nil, fmt.Errorf("overlapping edits in agents.yaml while enabling shared skills")
+			return nil, fmt.Errorf("overlapping edits in agents.yaml while updating the project selection")
 		}
 		limit = edit.offset
 		out = out[:edit.offset] + edit.text + out[edit.offset+edit.length:]
 	}
 	var actual Project
 	err := yaml.Unmarshal([]byte(out), &actual)
-	sortState(&actual, &Lockfile{})
+	normalizeSelection(&actual)
 	if err != nil || !reflect.DeepEqual(actual, next) {
-		return nil, fmt.Errorf("could not preserve the layout of agents.yaml while enabling shared skills. Nothing was written")
+		return nil, fmt.Errorf("could not preserve the layout of agents.yaml while updating the project selection. Nothing was written")
 	}
 	return []byte(out), nil
+}
+
+func normalizeSelection(project *Project) {
+	sortState(project, &Lockfile{})
+	if len(project.Agents) == 0 {
+		project.Agents = nil
+	}
+	if len(project.Dependencies) == 0 {
+		project.Dependencies = nil
+	}
 }
 
 type replacement struct {
@@ -202,14 +222,7 @@ func (e *projectEdit) value(old, next *yaml.Node) error {
 					}
 					if end < len(e.source) && e.source[end] == ',' {
 						end++
-					} else {
-						for start > 0 && e.source[start-1] == ' ' {
-							start--
-						}
-						if start > 0 && e.source[start-1] == ',' {
-							start--
-						}
-					}
+					} // A trailing comma is valid YAML and may belong to another removal.
 					e.edits = append(e.edits, replacement{start, end - start, ""})
 				} else {
 					start = strings.LastIndex(e.source[:pos], "-")

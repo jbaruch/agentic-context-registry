@@ -3,10 +3,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -70,7 +72,7 @@ func TestCapabilityOutput(t *testing.T) {
 				reverify2Put(t, p.root, "agents.yaml", settings.String(), 0644)
 			}
 			var output strings.Builder
-			run := func(label, answer string, code int, args ...string) {
+			run := func(label, answer string, code int, args ...string) journeyRun {
 				t.Helper()
 				var input io.Reader = strings.NewReader("")
 				if answer != "" {
@@ -82,6 +84,7 @@ func TestCapabilityOutput(t *testing.T) {
 				}
 				r := p.runStdin(input, code, args...)
 				fmt.Fprintf(&output, "%s\n$ acr %s\nexit %d\nstdout\n%sstderr\n%s\n", label, strings.Join(args, " "), code, r.stdout, r.stderr)
+				return r
 			}
 			const owner = "claude-code, cursor, antigravity"
 			switch scenario {
@@ -103,8 +106,7 @@ func TestCapabilityOutput(t *testing.T) {
 				selectAgents("antigravity")
 				run("unattended", "", 4, "install", "--non-interactive")
 				run("Enter", "\n", 4, "install")
-				run("Cancel", "3\n", 4, "install")
-				run("Claude without import", "2\n", 4, "install")
+				run("Cancel", "2\n", 4, "install")
 				run("Codex", "1\n", 0, "install")
 				selectAgents("antigravity")
 				reverify2Put(t, p.root, "CLAUDE.md", "@AGENTS.md\n", 0644)
@@ -148,10 +150,27 @@ func TestCapabilityOutput(t *testing.T) {
 				lock("coding-policy")
 				selectAgents("codex, antigravity")
 				p.run(0, "install", "--non-interactive")
+				saved := map[string]string{}
 				for i := 1; i <= 4; i++ {
-					reverify2Put(t, p.root, fmt.Sprintf(".agents/skills/acr__jbaruch__coding-policy__skill-%02d/SKILL.md", i), "local changes\n", 0644)
+					name := fmt.Sprintf(".agents/skills/acr__jbaruch__coding-policy__skill-%02d/SKILL.md", i)
+					original, err := os.ReadFile(p.path(name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					saved[name] = string(original)
+					reverify2Put(t, p.root, name, "local changes\n", 0644)
 				}
-				run("four edited skills", "", 4, "install", "file:../ux-skills", "--non-interactive")
+				r := run("four edited skills", "", 4, "install", "file:../ux-skills", "--non-interactive")
+				for name, data := range saved {
+					reverify2Put(t, p.root, name, data, 0644)
+				}
+				_, cmd, ok := strings.Cut(r.stderr, "Then run ")
+				if !ok {
+					t.Fatal(r.stderr)
+				}
+				t.Setenv("PATH", filepath.Dir(journeyBuiltBinary(t))+string(os.PathListSeparator)+os.Getenv("PATH"))
+				pasteRecovery(t, t.TempDir(), strings.TrimSpace(cmd))
+				p.run(0, "check")
 			}
 			golden := filepath.Join("testdata", "capabilities", scenario+".golden")
 			want, err := os.ReadFile(golden)
@@ -160,9 +179,182 @@ func TestCapabilityOutput(t *testing.T) {
 			}
 			// Keep trailing terminal prompt spaces visible in the golden.
 			expected := strings.ReplaceAll(string(want), "\\x20\n", " \n")
-			if strings.TrimSuffix(output.String(), "\n") != expected {
-				t.Fatalf("command output differs from %s:\n%s", golden, output.String())
+			actual := strings.ReplaceAll(output.String(), p.root, "<project>")
+			if strings.TrimSuffix(actual, "\n") != expected {
+				t.Fatalf("command output differs from %s:\n%s", golden, actual)
 			}
 		})
+	}
+}
+
+func recoveryProject(t *testing.T, mixed bool) *journeyProject {
+	t.Helper()
+	p := newJourneyProject(t, nil)
+	parent := t.TempDir()
+	p.root = filepath.Join(parent, "team's project")
+	if err := os.Mkdir(p.root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	capabilityPackage(t, parent, "ux-hooks", 1, 1, 1)
+	p.run(0, "install", "file:../ux-hooks", "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	settings := "schemaVersion: 7\nagents: [antigravity, cursor, claude-code"
+	if mixed {
+		settings += ", grok"
+	}
+	settings += "] # routing\nfreshness: none\ndependencies:\n  - {source: github:jbaruch/ux-hooks, requested: local, path: ../ux-hooks}\n# team notes\n"
+	reverify2Put(t, p.root, "agents.yaml", "# team header\n"+settings, 0644)
+	return p
+}
+
+func TestCapabilityRecoveryKeepsComments(t *testing.T) {
+	for _, answer := range []string{"1", "2"} {
+		t.Run(answer, func(t *testing.T) {
+			p := recoveryProject(t, false)
+			master, slave := openTerminalPair(t)
+			if _, err := master.WriteString(answer + "\n"); err != nil {
+				t.Fatal(err)
+			}
+			p.runStdin(slave, 0, "install")
+			data, err := os.ReadFile(p.path("agents.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, note := range []string{"# team header\n", "] # routing\n", "\n# team notes\n"} {
+				if !strings.Contains(string(data), note) {
+					t.Errorf("lost %q in %s", note, data)
+				}
+			}
+		})
+	}
+}
+
+func TestCapabilityRecoveryCommands(t *testing.T) {
+	binary := journeyBuiltBinary(t)
+	for _, scenario := range []string{"keep", "host", "mixed", "install"} {
+		for choice := range 2 {
+			t.Run(fmt.Sprintf("%s/%d", scenario, choice), func(t *testing.T) {
+				p := recoveryProject(t, scenario == "mixed")
+				invoking := t.TempDir()
+				paste := t.TempDir()
+				args := []string{"init", "--agent=antigravity", "--non-interactive"}
+				if scenario != "host" {
+					args = append(args, "--agent", "claude-code", "--agent", "cursor")
+				} else {
+					reverify2Put(t, p.root, "AGENTS.md", "Team rules\n", 0644)
+					reverify2Put(t, p.root, "CLAUDE.md", "@AGENTS.md\n", 0644)
+				}
+				if scenario == "install" {
+					capabilityPackage(t, filepath.Dir(p.root), "another", 1, 1, 0)
+					args = []string{"install", "file:../another", "--freshness", "outdated", "--non-interactive"}
+				} else if scenario == "mixed" {
+					args = append(args, "--agent", "grok")
+					paste = p.root
+				} else {
+					args = append(args, "--freshness=outdated")
+				}
+				t.Chdir(invoking)
+				target, err := filepath.Rel(invoking, p.root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := p.runExact(4, append(args, "--project", target)...)
+				var choices []string
+				var retry string
+				for line := range strings.SplitSeq(r.stderr, "\n") {
+					if _, command, ok := strings.Cut(line, "Then retry: "); ok {
+						retry = command
+					}
+					if _, command, ok := strings.Cut(line, "acr init --agent"); ok {
+						choices = append(choices, "acr init --agent"+command)
+					}
+				}
+				if len(choices) != 2 {
+					t.Fatalf("expected two choices in %s", r.stderr)
+				}
+				t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+				output := pasteRecovery(t, paste, choices[choice])
+				project := loadJourneyState(t, p).Project
+				if scenario != "mixed" && project.Freshness != "outdated" {
+					t.Errorf("recovery saved freshness %q: %s", project.Freshness, output)
+				}
+				if scenario != "host" {
+					want := []string{"claude-code", "cursor"}
+					if choice == 1 {
+						want = []string{"antigravity", "claude-code", "codex"}
+					}
+					if !slices.Equal(project.Agents, want) {
+						t.Errorf("recovery selected %v, want %v", project.Agents, want)
+					}
+				}
+				followup := ""
+				for line := range strings.SplitSeq(output, "\n") {
+					if cmd, ok := strings.CutPrefix(line, "To load the locked plugins, run "); ok {
+						followup = cmd
+					}
+				}
+				if followup == "" {
+					t.Fatalf("missing realization command in %s", output)
+				}
+				pasteRecovery(t, paste, followup)
+				if scenario == "install" {
+					if retry == "" {
+						t.Fatalf("missing install command in %s", r.stderr)
+					}
+					pasteRecovery(t, paste, retry)
+					if len(loadJourneyState(t, p).Project.Dependencies) != 2 {
+						t.Fatal("install retry lost its source")
+					}
+				}
+				data, err := os.ReadFile(p.path("agents.yaml"))
+				if err != nil || !strings.Contains(string(data), "# team header\n") || !strings.Contains(string(data), "] # routing\n") || !strings.Contains(string(data), "# team notes\n") {
+					t.Errorf("recovery lost project layout: %s, %v", data, err)
+				}
+				for _, dir := range []string{invoking, paste} {
+					if dir != p.root {
+						if _, err := os.Stat(filepath.Join(dir, "agents.yaml")); !os.IsNotExist(err) {
+							t.Errorf("unexpected caller state: %v", err)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCapabilityRecoveryPreview(t *testing.T) {
+	binary := journeyBuiltBinary(t)
+	p := recoveryProject(t, false)
+	before := p.snapshot()
+	r := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--track", "--dry-run", "--freshness", "outdated", "--json")
+	message, ok := journeyError(t, r.stderr)["message"].(string)
+	if !ok {
+		t.Fatal(r.stderr)
+	}
+	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var previews int
+	for line := range strings.SplitSeq(message, "\n") {
+		if !strings.HasPrefix(line, "Keep ") {
+			continue
+		}
+		_, cmd, ok := strings.Cut(line, ": ")
+		if !ok {
+			t.Fatal(line)
+		}
+		out := pasteRecovery(t, t.TempDir(), cmd)
+		var response struct {
+			OK     bool
+			Result struct {
+				Freshness string
+				Tracked   bool `json:"track_realized"`
+			}
+		}
+		if err := json.Unmarshal([]byte(out), &response); err != nil || !response.OK || !response.Result.Tracked || response.Result.Freshness != "outdated" {
+			t.Fatalf("preview settings: %s (%v)", out, err)
+		}
+		p.assertUnchanged(before, cmd)
+		previews++
+	}
+	if previews != 2 {
+		t.Fatalf("expected two previews in %s", message)
 	}
 }

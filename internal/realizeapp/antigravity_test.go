@@ -36,7 +36,7 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 		{"oversized rule host", []string{"codex", "antigravity"}, true, "AGENTS.md", strings.Repeat("é", 11_995) + "\n", "limit 24000 bytes", nil},
 		{"deeper host", []string{"codex", "antigravity"}, true, "AGENTS.md", "@guide.md\n", "redirected to [\"guide.md\"]. Copy any instructions that must still load automatically", nil},
 		{"missing rule producer", []string{"antigravity"}, true, "AGENTS.md", "user\n", "acr init --agent antigravity --agent codex", nil},
-		{"disabled shared skills", []string{"codex", "antigravity"}, false, "AGENTS.md", "user\n", "Run acr realize without --agent", nil},
+		{"disabled shared skills", []string{"codex", "antigravity"}, false, "AGENTS.md", "user\n", "all selected agents, run acr realize", nil},
 		{"cursor rule duplicate", []string{"codex", "cursor", "antigravity"}, true, "AGENTS.md", "user\n", ".cursor/rules", nil},
 		{name: "planned root with carried Cursor", agents: []string{"codex", "antigravity"}, carried: []string{"cursor"}, want: ".cursor/rules"},
 		{name: "planned Cursor with carried root", agents: []string{"cursor"}, carried: []string{"codex", "antigravity"}, want: ".cursor/rules"},
@@ -95,7 +95,7 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 			if result, err := service.Run(ctx, root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
 				t.Fatalf("repeat check: %v", err)
 			}
-			if _, err := service.Run(ctx, root, []string{"antigravity"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "Run acr realize without --agent") || strings.Contains(err.Error(), "Enable sharedSkills") {
+			if _, err := service.Run(ctx, root, []string{"antigravity"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "all selected agents, run acr realize") || strings.Contains(err.Error(), "Enable sharedSkills") {
 				t.Fatalf("subset accepted stale outputs: %v", err)
 			}
 		})

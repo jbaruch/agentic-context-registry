@@ -50,7 +50,8 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	if !ok {
 		return r.renderError("", wantsJSON(args[1:]), usageError("unknown command %q\nrun 'acr help' to list available commands", args[0]))
 	}
-	invocation, help, err := parseInvocation(command, args[1:])
+	var original commandLine
+	invocation, help, err := parseInvocation(command, args[1:], &original)
 	if err != nil {
 		return r.renderError(string(command), wantsJSON(args[1:]), commandError(err))
 	}
@@ -83,6 +84,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	}
 
 	var notices []Notice
+	ctx = context.WithValue(ctx, commandLineKey{}, original)
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
 	if r.build.IsDevelopment() {

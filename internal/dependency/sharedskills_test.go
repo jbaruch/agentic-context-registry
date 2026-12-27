@@ -46,7 +46,7 @@ func TestSharingEditPreservesOriginalYAML(t *testing.T) {
 			want := tc.expected
 
 			candidate := []byte("schemaVersion: 6\nagents: [antigravity, codex]\nsharedSkills: true\n")
-			got, err := PreserveSharingEdit([]byte(tc.original), candidate)
+			got, err := PreserveSelectionEdit([]byte(tc.original), candidate)
 			if err != nil || string(got) != want {
 				t.Fatalf("project edit = %q, %v; want %q", got, err, want)
 			}
