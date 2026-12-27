@@ -29,6 +29,13 @@ var nativeSurfaces = map[string]struct {
 	"copilot":     {".github", ".github/hooks/acr.json", adapter.ConfigJSON},
 }
 
+// ACR reserves package/artifact names and its 64-hex compact form.
+var compactArtifactName = regexp.MustCompile(`^acr____(?:skills-sh__|tessl__)?[0-9a-f]{64}$`)
+
+func reservedArtifactName(name string) bool {
+	return strings.Count(name, "__") >= 3 || compactArtifactName.MatchString(name)
+}
+
 var blockReference = regexp.MustCompile(`(?m)^<!-- acr:begin id=[a-f0-9]{64} source=([^ ]+) artifact=([^ ]+) adapter=([^ ]+) `)
 
 type nativeTrace struct {
@@ -89,8 +96,20 @@ func nativeTraces(snapshot adapter.DirectorySnapshot, agents []string, shared bo
 			if !strings.HasPrefix(name, "acr__") {
 				continue
 			}
+			if dir == ".cursor/rules" {
+				stem, ok := strings.CutSuffix(name, ".mdc")
+				if ok && !entry.Mode.IsDir() && reservedArtifactName(stem) {
+					traces = append(traces, nativeTrace{path: entry.Path, name: stem})
+				}
+				continue
+			}
+			if !reservedArtifactName(name) {
+				continue
+			}
 			if !entry.Mode.IsDir() {
-				traces = append(traces, nativeTrace{path: entry.Path, name: strings.TrimSuffix(name, ".mdc")})
+				if entry.Mode&fs.ModeSymlink != 0 {
+					traces = append(traces, nativeTrace{path: entry.Path, name: name})
+				}
 				continue
 			}
 			files, err := adapter.WalkSnapshot(snapshot, entry.Path)

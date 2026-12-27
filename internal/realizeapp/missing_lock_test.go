@@ -3,15 +3,18 @@ package realizeapp
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 func TestMissingLockUninstall(t *testing.T) {
@@ -195,5 +198,48 @@ func TestMissingLockKeepsSurvivingPackage(t *testing.T) {
 	}
 	if got := loadStateForRecovery(t, project); len(got.Project.Dependencies) != 1 || got.Project.Dependencies[0].Source != secondSource || len(got.Lock.Dependencies) != 0 {
 		t.Fatalf("unexpected survivor state: %#v", got)
+	}
+}
+
+func TestCheckDistinguishesCursorRulesFromOtherFiles(t *testing.T) {
+	project, _, app := uninstallFixture(t, []string{"cursor"})
+	realizeProject(t, app, project)
+	for _, name := range []string{"acr__notes.mdc", "acr__example__first__rule.txt"} {
+		writeFixture(t, filepath.Join(project, ".cursor/rules", name), []byte("project notes\n"), 0644)
+	}
+	if _, err := app.service.Run(t.Context(), project, nil, realize.ModeCheck); err != nil {
+		t.Fatal(err)
+	}
+	const rule = ".cursor/rules/acr__example__first__rule.mdc"
+	writeFixture(t, filepath.Join(project, rule), []byte("leftover rule\n"), 0644)
+	result, err := app.service.Run(t.Context(), project, nil, realize.ModeCheck)
+	var drift *realize.ChangesError
+	if !errors.As(err, &drift) || !result.Plan.HasChanges() || !slices.ContainsFunc(result.Plan.Operations, func(op realize.Operation) bool { return op.Path == rule }) {
+		t.Fatalf("check plan: %+v (%v)", result.Plan, err)
+	}
+}
+
+func TestMissingLockRecoversNewerRealizationThanIndex(t *testing.T) {
+	project, loader, app := uninstallFixture(t, []string{"cursor"}, firstSource)
+	initRepository(t, project)
+	realizeProject(t, app, project)
+	gitFixtureCommand(t, project, "add", "-f", "--", dependency.LockFilename)
+
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "rules/guidance.md"), []byte("# Updated guidance\n"), 0644)
+	realizeProject(t, app, project)
+	const rule = ".cursor/rules/acr__example__first__guidance.mdc"
+	if !bytes.Contains(readProjectFile(t, project, rule), []byte("Updated guidance")) {
+		t.Fatal("new rule was not realized")
+	}
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+	if code != cli.ExitSuccess {
+		t.Fatalf("uninstall: %d %s", code, stderr)
+	}
+	_, err := os.Stat(filepath.Join(project, rule))
+	if !os.IsNotExist(err) {
+		t.Fatalf("newer rule remains: %v", err)
 	}
 }

@@ -888,7 +888,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	if mode == realize.ModeCheck && runErr == nil {
-		runErr = checkOrphanOutputs(root, state, agentIDs, state.Project.SharedSkills && ownsShared, committed, boundReceipt)
+		runErr = checkOrphanOutputs(root, state, agentIDs, state.Project.SharedSkills && ownsShared, committed, boundReceipt, &plan)
 	}
 	return Result{Agents: agentIDs, Plan: plan, Notices: notices}, runErr
 }

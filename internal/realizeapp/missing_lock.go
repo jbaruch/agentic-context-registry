@@ -53,8 +53,11 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 		records[target.Path] = target
 	}
 	for _, target := range indexed.Targets {
-		records[target.Path] = target
-		// Git holds the ownership ledger itself, including shared targets.
+		// Keep a newer checkout receipt when its exact file still exists.
+		// Git supplies the other records, including shared targets.
+		if !boundPaths[target.Path] {
+			records[target.Path] = target
+		}
 		boundPaths[target.Path] = true
 	}
 	ledger.Targets = nil
@@ -102,7 +105,7 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 		if ok && slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return traceMatchesEntry(trace, entry) }) {
 			continue
 		}
-		if trace.from(source) || strings.HasPrefix(trace.name, "acr____") {
+		if trace.from(source) || compactArtifactName.MatchString(trace.name) {
 			unproven[trace.path] = true
 		}
 	}
@@ -198,7 +201,7 @@ func translatorContent(agent string) []byte {
 	}
 }
 
-func checkOrphanOutputs(root *os.Root, state dependency.State, agents []string, shared bool, ledger, receipt realize.Ledger) error {
+func checkOrphanOutputs(root *os.Root, state dependency.State, agents []string, shared bool, ledger, receipt realize.Ledger, plan *realize.Plan) error {
 	traces, err := nativeTraces(adapter.SnapshotFromRoot(root), agents, shared, realize.ModeCheck)
 	if err != nil {
 		return err
@@ -230,11 +233,10 @@ func checkOrphanOutputs(root *os.Root, state dependency.State, agents []string, 
 	if len(orphan) == 0 {
 		return nil
 	}
-	var plan realize.Plan
 	for _, name := range slices.Sorted(maps.Keys(orphan)) {
 		plan.Operations = append(plan.Operations, realize.Operation{Kind: realize.OperationRemove, Path: name, Reason: "output from an undeclared package"})
 	}
-	return &realize.ChangesError{Plan: plan}
+	return &realize.ChangesError{Plan: *plan}
 }
 
 func recoverUninstallState(ctx context.Context, root *os.Root, state dependency.State, source string) (dependency.State, error) {
