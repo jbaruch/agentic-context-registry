@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -26,14 +27,14 @@ type Selection struct {
 
 // Result reports what the project declares after Apply.
 type Result struct {
-	Changed           bool     `json:"changed"`
-	Agents            []string `json:"agents"`
-	Freshness         string   `json:"freshness"`
-	TrackRealized     bool     `json:"track_realized,omitempty"`
-	InstructionHosts  []string `json:"instructionHosts,omitempty"`
-	HasLockedPackages bool     `json:"-"`
-	SharedEnabled     bool     `json:"-"`
-	InstructionNotice string   `json:"-"`
+	Changed           bool       `json:"changed"`
+	Agents            []string   `json:"agents"`
+	Freshness         string     `json:"freshness"`
+	TrackRealized     bool       `json:"track_realized,omitempty"`
+	InstructionHosts  []string   `json:"instructionHosts,omitempty"`
+	HasLockedPackages bool       `json:"-"`
+	SharingNotice     cli.Notice `json:"-"`
+	InstructionNotice string     `json:"-"`
 }
 
 // Configured reports whether the project already has an agents.yaml. Absence,
@@ -78,7 +79,7 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 	return apply(ctx, root, selection, dryRun, true, check)
 }
 
-type CapabilityCheck func(context.Context, *os.Root, *dependency.State, []byte) error
+type CapabilityCheck func(context.Context, *os.Root, *dependency.State) error
 
 func apply(ctx context.Context, root string, selection Selection, dryRun, migrateInstructions bool, check CapabilityCheck) (result Result, err error) {
 	readRoot, err := realize.OpenProjectRoot(root)
@@ -88,7 +89,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	defer readRoot.Close()
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
-	var enabled bool
+	var sharingNotice cli.Notice
 	var checked []realize.StateFile
 	var before []realize.StateFile
 	plan := func(root *os.Root) (dependency.State, Result, instructionMigration, error) {
@@ -104,19 +105,24 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 				state.Project.Agents = agents
 				state.Project.Freshness = selection.Freshness
 				state.Project.TrackRealized = project.TrackRealized || selection.Track
-				if err := check(ctx, root, &state, files[0].BeforeContent); err != nil {
+				if err := check(ctx, root, &state); err != nil {
 					return dependency.State{}, Result{}, instructionMigration{}, err
 				}
-				enabled = state.Project.SharedSkills && !project.SharedSkills
+				if state.Project.SharedSkills && !project.SharedSkills {
+					sharingNotice, err = dependency.SharedSkillsNotice(files[0].BeforeContent, dryRun)
+					if err != nil {
+						return dependency.State{}, Result{}, instructionMigration{}, err
+					}
+				}
 				agents = state.Project.Agents
 			} else if !reflect.DeepEqual(checked, files) {
 				return dependency.State{}, Result{}, instructionMigration{}, errors.New("dependency state changed during setup preflight. Retry acr init")
 			}
 		}
 		result := Result{
-			SharedEnabled:     enabled,
+			SharingNotice:     sharingNotice,
 			HasLockedPackages: len(state.Lock.Dependencies) > 0,
-			Changed:           enabled || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
+			Changed:           sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
 			Agents:            agents,
 			Freshness:         selection.Freshness,
 			TrackRealized:     selection.Track || project.TrackRealized,
@@ -161,7 +167,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 		return result, nil
 	}
 	state.Project.Agents = agents
-	if enabled {
+	if sharingNotice.Code != "" {
 		state.Project.SharedSkills = true
 		state.Project.SchemaVersion = max(state.Project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 	}

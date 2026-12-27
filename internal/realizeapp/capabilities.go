@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"go.yaml.in/yaml/v4"
-
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -23,7 +21,6 @@ type hostChoiceKey struct{}
 type Choice string
 
 const (
-	SharedSkills Choice = "shared-skills"
 	RuleHost     Choice = "rule-host"
 	ScriptHost   Choice = "script-host"
 	RuleConsumer Choice = "rule-consumer"
@@ -47,17 +44,13 @@ func WithHostChoice(ctx context.Context, ask HostChoice) context.Context {
 	return context.WithValue(ctx, hostChoiceKey{}, ask)
 }
 
-func checkProjectCapabilities(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, command cli.Command, original []byte) error {
+func checkProjectCapabilities(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, command cli.Command) error {
 	originalSharing := project.SharedSkills
 	var skills int
 	for _, pkg := range packages {
 		skills += len(pkg.Manifest.Artifacts.Skills)
 	}
 	autoShare := skills > 0 && slices.Contains(project.Agents, "antigravity")
-	explicitSharing, err := hasAuthoredSharing(original, autoShare && !originalSharing)
-	if err != nil {
-		return err
-	}
 	project.SharedSkills = originalSharing || autoShare
 	refused, err := selectionRefusal(ctx, root, *project, packages, len(packages) != 0 && (command == cli.CommandInit || command == cli.CommandUpdate || autoShare))
 	if err != nil {
@@ -86,44 +79,17 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 				refused.Skills = skills
 			}
 			refused.WouldEnableSharing = !originalSharing && choice == RuleConsumer && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
-			refused.Choices = selectionCommands(ctx, choice, options, explicitSharing)
+			refused.Choices = selectionCommands(ctx, choice, options)
 			return capabilityError(ctx, refused, command, true)
 		}
 	}
 	if project.SharedSkills {
-		if explicitSharing {
-			if err := confirmSharedSkills(ctx, command); err != nil {
-				return err
-			}
-		}
 		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 		if skills > 0 && (!originalSharing || command == cli.CommandInstall) {
 			return checkNewSharedTrees(root, packages, originalSharing)
 		}
 	}
 	return nil
-}
-
-func hasAuthoredSharing(original []byte, enabling bool) (bool, error) {
-	if !enabling {
-		return false, nil
-	}
-	var fields map[string]yaml.Node
-	if err := yaml.Unmarshal(original, &fields); err != nil {
-		return false, err
-	}
-	_, present := fields["sharedSkills"]
-	return present, nil
-}
-
-func confirmSharedSkills(ctx context.Context, command cli.Command) error {
-	if ask, _ := ctx.Value(hostChoiceKey{}).(HostChoice); ask != nil {
-		answer, err := ask(ctx, SharedSkills, nil)
-		if err != nil || answer == "yes" {
-			return err
-		}
-	}
-	return cli.Error{ExitCode: cli.ExitConflict, Code: adapter.CodeUnsupportedAdapterCapability, Actionable: true}.WithMessage("Antigravity needs shared skills. agents.yaml explicitly sets sharedSkills to false. Nothing was written.\nTo approve the change in a terminal, run %s", cli.InteractiveRecoveryCommand(ctx, command, nil))
 }
 
 func selectionOptions(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, refused *adapter.UnsupportedError, sharing bool, command cli.Command) (Choice, []SelectionOption, error) {
@@ -165,7 +131,7 @@ type selectionRenderError struct{ error }
 
 func (err *selectionRenderError) Unwrap() error { return err.error }
 
-func selectionCommands(ctx context.Context, choice Choice, options []SelectionOption, explicitSharing bool) []string {
+func selectionCommands(ctx context.Context, choice Choice, options []SelectionOption) []string {
 	var commands []string
 	for _, option := range options {
 		label := "  - Run "
@@ -178,9 +144,6 @@ func selectionCommands(ctx context.Context, choice Choice, options []SelectionOp
 			label = "  - Or run "
 		}
 		command := cli.RecoveryCommand(ctx, cli.CommandInit, option.Agents)
-		if option.shared && explicitSharing {
-			command = cli.InteractiveRecoveryCommand(ctx, cli.CommandInit, option.Agents)
-		}
 		commands = append(commands, label+command)
 	}
 	return commands
@@ -380,7 +343,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 }
 
 // CheckInitCapabilities checks the locked manifests against the proposed setup selection.
-func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency.State, resolver *dependency.Resolver, original []byte) error {
+func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency.State, resolver *dependency.Resolver) error {
 	// These adapters accept every artifact and hook event and impose no
 	// cross-agent discovery limits of their own. Setup can stay offline.
 	if !slices.ContainsFunc(state.Project.Agents, func(id string) bool {
@@ -388,7 +351,7 @@ func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency
 	}) {
 		return nil
 	}
-	return resolver.CheckCapabilityPackages(ctx, root, state, cli.CommandInit, original, checkProjectCapabilities)
+	return resolver.CheckCapabilityPackages(ctx, root, state, cli.CommandInit, checkProjectCapabilities)
 }
 
 // Before selecting a newly enabled shared tree, refuse an occupied destination.

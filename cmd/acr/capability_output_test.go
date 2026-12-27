@@ -359,35 +359,6 @@ func TestCapabilityRecoveryPreview(t *testing.T) {
 	}
 }
 
-func TestApproveExplicitSharing(t *testing.T) {
-	p := newJourneyProject(t, nil)
-	parent := t.TempDir()
-	capabilityPackage(t, parent, "skill", 0, 0, 1)
-	p.run(0, "install", filepath.Join(parent, "skill"), "--lock-only", "--agent", "antigravity", "--freshness", "none", "--non-interactive")
-	original, err := os.ReadFile(p.path("agents.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings := string(original) + "sharedSkills: false # team decision\n"
-	reverify2Put(t, p.root, "agents.yaml", settings, 0644)
-	before := p.snapshot()
-	master, slave := openTerminalPair(t)
-	if _, err := master.WriteString("\n"); err != nil {
-		t.Fatal(err)
-	}
-	p.runStdin(slave, 4, "install")
-	p.assertUnchanged(before, "default No")
-	check := p.run(4, "check", "--json")
-	if !strings.Contains(journeyError(t, check.stderr)["message"].(string), "run acr realize --project '") {
-		t.Fatal(check.stderr)
-	}
-	if _, err := master.WriteString("yes\n"); err != nil {
-		t.Fatal(err)
-	}
-	p.runStdin(slave, 0, "install")
-	assertProjectFile(t, p, "agents.yaml", strings.Replace(settings, "sharedSkills: false", "sharedSkills: true", 1), 0644)
-}
-
 func TestPreflightRenderedRuleLimit(t *testing.T) {
 	parent := t.TempDir()
 	capabilityPackage(t, parent, "large", 1, 1, 0)

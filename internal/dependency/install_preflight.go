@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -14,10 +16,11 @@ import (
 )
 
 // InstallPreflight checks the final selection against the manifests of the exact proposed lock.
-type InstallPreflight func(context.Context, *os.Root, *Project, []adapter.Package, cli.Command, []byte) error
+type InstallPreflight func(context.Context, *os.Root, *Project, []adapter.Package, cli.Command) error
 
 type installPreflight struct {
-	sharedEnabled bool
+	sharingNotice cli.Notice
+	preview       bool
 	check         InstallPreflight
 	packages      map[manifestKey]adapter.Package
 	cleanups      []func() error
@@ -75,13 +78,15 @@ func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *
 		return withPackageCleanup(nil, p.release())
 	}
 	before := state.Project.SharedSkills
-	err := service.resolver.CheckCapabilityPackages(ctx, root, state, p.command, original, p.check)
-	p.sharedEnabled = !before && state.Project.SharedSkills
+	err := service.resolver.CheckCapabilityPackages(ctx, root, state, p.command, p.check)
+	if err == nil && !before && state.Project.SharedSkills {
+		p.sharingNotice, err = SharedSkillsNotice(original, p.preview)
+	}
 	return withPackageCleanup(err, p.release())
 }
 
 // CheckCapabilityPackages keeps verified trees available while the planner renders its candidates.
-func (resolver *Resolver) CheckCapabilityPackages(ctx context.Context, root *os.Root, state *State, command cli.Command, original []byte, check InstallPreflight) (err error) {
+func (resolver *Resolver) CheckCapabilityPackages(ctx context.Context, root *os.Root, state *State, command cli.Command, check InstallPreflight) (err error) {
 	var verified map[manifestKey]adapter.Package
 	if p, ok := ctx.Value(installPreflightKey{}).(*installPreflight); ok {
 		verified = p.packages
@@ -100,15 +105,29 @@ func (resolver *Resolver) CheckCapabilityPackages(ctx context.Context, root *os.
 		}
 		packages = append(packages, value)
 	}
-	return check(ctx, root, &state.Project, packages, command, original)
+	return check(ctx, root, &state.Project, packages, command)
 }
 
-func SharedSkillsNotice(preview bool) cli.Notice {
+// SharedSkillsNotice describes automatic enablement using the original project YAML.
+func SharedSkillsNotice(original []byte, preview bool) (cli.Notice, error) {
+	var previous struct {
+		SharedSkills *bool `yaml:"sharedSkills"`
+	}
+	if err := yaml.Unmarshal(original, &previous); err != nil {
+		return cli.Notice{}, err
+	}
+	if previous.SharedSkills != nil {
+		verb := "Changed"
+		if preview {
+			verb = "Would change"
+		}
+		return cli.Notice{Code: "shared_skills_enabled", Message: verb + " sharedSkills from false to true in agents.yaml so Antigravity can load plugin skills."}, nil
+	}
 	verb := "Enabled"
 	if preview {
 		verb = "Would enable"
 	}
-	return cli.Notice{Code: "shared_skills_enabled", Message: verb + " shared skills in agents.yaml for Antigravity."}
+	return cli.Notice{Code: "shared_skills_enabled", Message: verb + " shared skills in agents.yaml for Antigravity."}, nil
 }
 
 func ApplyOfferedAgents(project *Project, before realize.StateFile, invocation *cli.Invocation) error {

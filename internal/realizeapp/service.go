@@ -517,13 +517,18 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if incompatible != nil && (removal == nil || runtime.GOOS == "windows") {
 		return Result{}, incompatible
 	}
-	sharedEnabled := false
+	var sharingNotice cli.Notice
 	if configure && len(selected) == 0 && slices.Contains(agentIDs, "antigravity") {
 		before := state.Project.SharedSkills
-		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, cli.CommandRealize, expectedFiles[0].BeforeContent); err != nil {
+		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, cli.CommandRealize); err != nil {
 			return Result{}, err
 		}
-		sharedEnabled = state.Project.SharedSkills && !before
+		if state.Project.SharedSkills && !before {
+			sharingNotice, err = dependency.SharedSkillsNotice(expectedFiles[0].BeforeContent, mode != realize.ModeApply)
+			if err != nil {
+				return Result{}, err
+			}
+		}
 		projectAgents = slices.Concat(state.Project.Agents, retainedAgents)
 		visible = adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
 		adapters, agentIDs, err = selectAdapters(state.Project.Agents, state.Project.SharedSkills, visible)
@@ -611,19 +616,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			if optionErr != nil {
 				return Result{}, optionErr
 			}
-			var original []byte
-			if len(expectedFiles) > 0 {
-				original = expectedFiles[0].BeforeContent
-			}
-			explicitSharing, err := hasAuthoredSharing(original, !state.Project.SharedSkills)
-			if err != nil {
-				return Result{}, err
-			}
 			configureAll := cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})
-			if explicitSharing {
-				configureAll = cli.InteractiveRecoveryCommand(ctx, cli.CommandRealize, []string{})
-			}
-			unsupported.Choices = selectionCommands(ctx, choice, options, explicitSharing)
+			unsupported.Choices = selectionCommands(ctx, choice, options)
 			if len(selected) > 0 && slices.ContainsFunc(options, func(o SelectionOption) bool { return slices.Equal(o.Agents, state.Project.Agents) }) {
 				unsupported.Choices = []string{"  - For all selected agents, run " + configureAll}
 			}
@@ -884,9 +878,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
 	}
-	if sharedEnabled && runErr == nil {
-		notice := dependency.SharedSkillsNotice(mode != realize.ModeApply)
-		notices = append(notices, adapter.Notice{Code: notice.Code, Message: notice.Message})
+	if sharingNotice.Code != "" && runErr == nil {
+		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
 	return Result{Agents: agentIDs, Plan: plan, Notices: notices}, runErr
 }

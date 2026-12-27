@@ -41,8 +41,8 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if result.InstructionNotice != "" {
 		response.Notices = []cli.Notice{{Code: "instruction_migration_skipped", Message: result.InstructionNotice}}
 	}
-	if result.SharedEnabled {
-		response.Notices = append(response.Notices, dependency.SharedSkillsNotice(invocation.DryRun))
+	if result.SharingNotice.Code != "" {
+		response.Notices = append(response.Notices, result.SharingNotice)
 	}
 	return response, nil
 }

@@ -549,13 +549,11 @@ func TestAutomaticSharingPreservesProjectYAML(t *testing.T) {
 			project.run(0, "install", plugin.source, "--lock-only", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			const settings = "# Team routing\r\nschemaVersion: 6\r\nfreshness: none\r\nagents: [codex, antigravity]\r\nsharedSkills: false # Keep private\r\ndependencies:\r\n  - source: github:example/alpha\r\n    requested: latest\r\n"
 			reverify2Put(t, project.root, "agents.yaml", settings, 0644)
-			before := project.snapshot()
-			refused := project.run(4, command, "--non-interactive")
-			if !strings.Contains(refused.stderr, "run acr "+command+" --project '"+project.root+"'") {
-				t.Fatal(refused.stderr)
+			changed := project.run(0, command, "--non-interactive")
+			if strings.Count(changed.stderr, "Changed sharedSkills from false to true in agents.yaml so Antigravity can load plugin skills.") != 1 {
+				t.Fatal(changed.stderr)
 			}
-			project.assertUnchanged(before, "explicit sharedSkills refusal")
-
+			assertProjectFile(t, project, "agents.yaml", strings.Replace(settings, "sharedSkills: false", "sharedSkills: true", 1), 0644)
 			missing := strings.Replace(settings, "sharedSkills: false # Keep private\r\n", "", 1)
 			reverify2Put(t, project.root, "agents.yaml", missing, 0644)
 			enabled := project.run(0, command, "--non-interactive")

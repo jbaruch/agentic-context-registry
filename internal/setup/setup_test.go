@@ -202,7 +202,7 @@ func TestSetupRefusesCommentChangeDuringCapabilityPrompt(t *testing.T) {
 	const original = "# Team policy\nschemaVersion: 6\nagents: [antigravity]\nsharedSkills: false\nfreshness: none\n"
 	root := projectWith(t, map[string]string{dependency.ProjectFilename: original})
 	const edited = original + "# Concurrent edit\n"
-	_, err := Initialize(t.Context(), root, Selection{Agents: []string{"antigravity"}, Freshness: "none"}, false, func(_ context.Context, dir *os.Root, state *dependency.State, _ []byte) error {
+	_, err := Initialize(t.Context(), root, Selection{Agents: []string{"antigravity"}, Freshness: "none"}, false, func(_ context.Context, dir *os.Root, state *dependency.State) error {
 		state.Project.SharedSkills = true
 		return dir.WriteFile(dependency.ProjectFilename, []byte(edited), 0644)
 	})

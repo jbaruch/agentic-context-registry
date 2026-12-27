@@ -16,7 +16,7 @@ import (
 
 func TestInstallReportsRefusalAndPackageCleanupFailure(t *testing.T) {
 	const cleanupFailure = "permission denied removing temporary package"
-	check := func(ctx context.Context, _ *os.Root, _ *Project, _ []adapter.Package, _ cli.Command, _ []byte) error {
+	check := func(ctx context.Context, _ *os.Root, _ *Project, _ []adapter.Package, _ cli.Command) error {
 		preflight := ctx.Value(installPreflightKey{}).(*installPreflight)
 		preflight.cleanups = append(preflight.cleanups, func() error { return errors.New(cleanupFailure) })
 		return cli.NewActionableError(cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational,

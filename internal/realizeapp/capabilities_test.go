@@ -31,7 +31,7 @@ func TestInstallCapabilityPreflightOwnerReport(t *testing.T) {
 		}
 	}
 	project := dependency.Project{Agents: []string{"antigravity"}, Freshness: "none"}
-	err = checkProjectCapabilities(t.Context(), root, &project, packages, cli.CommandInstall, nil)
+	err = checkProjectCapabilities(t.Context(), root, &project, packages, cli.CommandInstall)
 	var refusal *cli.Error
 	const want = `antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
 7 skills pending for Antigravity.

@@ -31,8 +31,8 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, r
 	app := &Application{inner: inner, prompter: prompter, detect: detectProject, host: host}
 	if len(remotes) > 0 {
 		resolver := dependency.NewResolver(remotes[0])
-		app.check = func(ctx context.Context, root *os.Root, state *dependency.State, original []byte) error {
-			return realizeapp.CheckInitCapabilities(ctx, root, state, resolver, original)
+		app.check = func(ctx context.Context, root *os.Root, state *dependency.State) error {
+			return realizeapp.CheckInitCapabilities(ctx, root, state, resolver)
 		}
 	}
 	return app
@@ -92,31 +92,22 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 }
 
 func (application *Application) chooseHost(ctx context.Context, kind realizeapp.Choice, options []realizeapp.SelectionOption) (string, error) {
-	var question Question
-	if kind == realizeapp.SharedSkills {
-		question = Question{
-			ID: "shared-skills", Prompt: "agents.yaml explicitly sets sharedSkills to false. Enable shared skills for Antigravity?",
-			Kind: QuestionSingleChoice, Cancel: "no",
-			Options: []Option{{Value: "no", Label: "No", Selected: true}, {Value: "yes", Label: "Yes"}},
-		}
-	} else {
-		question = Question{ID: "delivery-agent", Prompt: "Which agent should deliver plugin scripts for Antigravity?", Kind: QuestionSingleChoice, Cancel: "cancel"}
-		if kind == realizeapp.RuleHost {
-			question.Prompt = "Which agent should write the root AGENTS.md that Antigravity reads?"
-		}
-		if kind == realizeapp.RuleConsumer {
-			question.Prompt = "Cursor would load rules twice alongside Antigravity. Which agent should ACR keep?"
-		}
-		for _, option := range options {
-			agent := option.Name
-			label := strings.Join(option.Agents, ", ")
-			if len(option.Agents) > 1 {
-				label = agent + " — select " + label
-			}
-			question.Options = append(question.Options, Option{Value: agent, Label: label})
-		}
-		question.Options = append(question.Options, Option{Value: "cancel", Label: "Cancel"})
+	question := Question{ID: "delivery-agent", Prompt: "Which agent should deliver plugin scripts for Antigravity?", Kind: QuestionSingleChoice, Cancel: "cancel"}
+	if kind == realizeapp.RuleHost {
+		question.Prompt = "Which agent should write the root AGENTS.md that Antigravity reads?"
 	}
+	if kind == realizeapp.RuleConsumer {
+		question.Prompt = "Cursor would load rules twice alongside Antigravity. Which agent should ACR keep?"
+	}
+	for _, option := range options {
+		agent := option.Name
+		label := strings.Join(option.Agents, ", ")
+		if len(option.Agents) > 1 {
+			label = agent + " — select " + label
+		}
+		question.Options = append(question.Options, Option{Value: agent, Label: label})
+	}
+	question.Options = append(question.Options, Option{Value: "cancel", Label: "Cancel"})
 	answer, err := application.prompter.Ask(ctx, question)
 	if err != nil {
 		return "", err

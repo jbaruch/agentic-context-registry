@@ -52,7 +52,7 @@ func ValidateInstallSource(invocation cli.Invocation) error {
 
 // Execute dispatches dependency-state commands and preserves the shared CLI contract.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (output cli.Result, executeErr error) {
-	preflight := installPreflight{check: application.preflight}
+	preflight := installPreflight{check: application.preflight, preview: invocation.DryRun}
 	if preflight.check != nil && !invocation.LockOnly && (invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
 		preflight.command = invocation.Command
 		defer func() {
@@ -88,8 +88,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			return cli.Result{}, dependencyError(err)
 		}
 		notices := dependencyNotices(result, invocation.DryRun)
-		if preflight.sharedEnabled {
-			notices = append(notices, SharedSkillsNotice(invocation.DryRun))
+		if preflight.sharingNotice.Code != "" {
+			notices = append(notices, preflight.sharingNotice)
 		}
 		for _, locked := range result.Dependencies {
 			if locked.Kind == ResolutionLocal {
@@ -145,8 +145,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 		}
 		notices := dependencyNotices(result, invocation.DryRun)
-		if preflight.sharedEnabled {
-			notices = append(notices, SharedSkillsNotice(invocation.DryRun))
+		if preflight.sharingNotice.Code != "" {
+			notices = append(notices, preflight.sharingNotice)
 		}
 		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: notices}, nil
 	case cli.CommandResume:
