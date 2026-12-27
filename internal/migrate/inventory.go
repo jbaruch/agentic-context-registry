@@ -73,6 +73,11 @@ func inventoryPackage(snapshot adapter.Snapshot, install PackageInstall, agents 
 			Lossy:          rule.Lossy,
 			Natives:        rule.Natives,
 		}
+		if len(rule.Natives) != 0 && !rule.Ambiguous {
+			// Record the installed plugin's expected copy independently of
+			// the native file, including Tessl's own Cursor frontmatter.
+			artifact.nativeHash = HashFinalizationContent(append([]byte("---\nalwaysApply: true\n---\n\n"), rule.SourceBytes...))
+		}
 		if rule.Activation.Mode != "" {
 			artifact.Activation = &ActivationReport{Mode: string(rule.Activation.Mode), Paths: rule.Activation.Paths}
 		}

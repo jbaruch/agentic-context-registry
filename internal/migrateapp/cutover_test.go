@@ -2421,6 +2421,39 @@ func TestFinalizeInspectsRetainedSkillContents(t *testing.T) {
 // the matching basename alone.
 var perAgentSkillSurfaces = []string{".claude/skills", ".codex/skills", ".cursor/skills"}
 
+func TestFinalizeKeepsScriptReplacingNativeSkill(t *testing.T) {
+	const native = ".claude/skills/tessl__review"
+	const script = "#!/bin/sh\necho mine\n"
+	root := writeUnmappedConsumer(t)
+	coexist(t, root)
+	if err := os.Remove(filepath.Join(root, native)); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, native, []byte(script), 0o755)
+	for _, dry := range []bool{true, false} {
+		report, err := finalize(t, root, dry)
+		if err != nil || report.Wrote == dry {
+			t.Fatalf("finalize dry=%v wrote=%v err=%v", dry, report.Wrote, err)
+		}
+		if _, removed := removalRecordFor(report.Removed, native); removed {
+			t.Errorf("user script listed for removal (dry=%v)", dry)
+		}
+		count := 0
+		for _, item := range report.Retained {
+			if item.Path == native && strings.Contains(item.Reason, "left for you to remove") {
+				count++
+			}
+		}
+		if count != 1 || strings.Count(migrate.FormatCoexistenceText(report), native) != 1 {
+			t.Errorf("expected a single cleanup notice for %s, got %+v", native, report.Retained)
+		}
+		if got := readProjectFile(t, root, native); got != script {
+			t.Fatalf("replacement changed to %q", got)
+		}
+	}
+	assertCleanFixtureAbsent(t, root, "tessl.json")
+}
+
 // writePerAgentConsumer gives every covered agent its canonical Tessl skill
 // link plus the two user destinations a repoint can name.
 func writePerAgentConsumer(t *testing.T, root, userSkill string) {

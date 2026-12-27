@@ -38,7 +38,7 @@ The token binds evidence, not project identity. There is no project identifier i
 
 Two source edits deliberately do not invalidate a token. Rewriting the text of a rule `description` does not: `description` never reaches ACR output, the bundle records that the description is dropped, and that stays true whatever it says. Reordering activation globs does not: ACR's activation model sorts them, so the order is not evidence. Everything else in the table above moves the token.
 
-Acceptance answers two gates and only for the artifacts it names: that artifact's `effective-diff` blocker and its `lossy-artifact` blocker. An accepted lossy artifact — a Tessl rule `description`, or the prose clause after the em dash in `applyTo`, which ACR's activation model has no field for — becomes retirable, so its Tessl natives are removed alongside every other identified output instead of being retained. The dropped `applyTo` clause is reported with its text, in the lossy evidence and in the accepted change, because it tells an agent when a rule applies and an operator has to see which condition is being dropped.
+Acceptance clears the `effective-diff` and `lossy-artifact` blockers for the named artifacts. ACR still checks ownership before removing each native file. Lossy rules can include a Tessl `description` or the prose clause after the em dash in `applyTo`. ACR's activation model has no field for either. The report shows the dropped `applyTo` clause in the lossy evidence and the accepted change so you can see which condition the agent will lose.
 
 An artifact is offered for acceptance only when ACR classified it `migratable` and recorded a digest for it. An `unsupported` artifact — an unknown hook event is the ordinary case — has no old behaviour ACR understood, so it is never offered and raises its own `unsupported-artifact` blocker, independently of whatever comparison reason its missing evidence produced. An `ambiguous` artifact is excluded the same way.
 
@@ -92,7 +92,9 @@ Vendored dependencies remain visible in `acr list` and in a non-actionable secti
 
 ## Finalization and recovery
 
-Finalization removes recognized Tessl state under `.tessl/`, `tessl.json`, declared `tessl__*` native artifacts, marked Markdown spans, exact Tessl structured hook elements, the canonical Tessl MCP server entry, and the Tessl-owned `.gitignore` block. Unrelated content is retained. `.agents/` is never removed because it contains the ACR lock and vendor tree.
+Finalization removes recognized Tessl state under `.tessl/`, `tessl.json`, verified `tessl__*` native artifacts, marked Markdown spans, exact Tessl structured hook elements, the canonical Tessl MCP server entry, and the Tessl-owned `.gitignore` block. Unrelated content is retained. `.agents/` is never removed because it contains the ACR lock and vendor tree.
+
+For a Cursor rule, inventory records the hash of the installed plugin’s source with Tessl’s standard `.mdc` header in memory. Finalization removes the copy only if the complete file still matches. A regular file replacing a skill link has no such proof. ACR keeps it and lists it once for manual cleanup.
 
 Finalization removes a hook group only when its bytes match the expected single handler for that host and event. A dispatcher must name the installed plugin and match the agent and schema version. Direct script calls must match a plugin declaration. ACR checks compact JSON and native Codex array tables with the host’s line ending. Reformatting, extra fields, comments inside the group, and split tables can all prevent removal. This check is stricter than [matching ACR’s own ledger entries](preservation.md).
 

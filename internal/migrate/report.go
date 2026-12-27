@@ -73,6 +73,8 @@ type ArtifactReport struct {
 	Natives        []string          `json:"natives,omitempty"`
 	Reason         string            `json:"reason,omitempty"`
 	Remedy         string            `json:"remedy,omitempty"`
+	// Only Cursor rules have a reproducible single-file Tessl rendering.
+	nativeHash string
 }
 
 // ActivationReport is the #4 rule activation after Tessl frontmatter mapping.
@@ -365,7 +367,9 @@ func FormatCoexistenceText(report MigrationReport) string {
 		// A retained file has its own cleanup notice. Keep the full
 		// inventory in JSON without listing that file a second time here.
 		tesslOwned = slices.DeleteFunc(slices.Clone(tesslOwned), func(record OwnershipRecord) bool {
-			return record.Kind == "path" && len(retainedByPath[record.Path]) != 0
+			return slices.ContainsFunc(retainedByPath[record.Path], func(item RetentionRecord) bool {
+				return record.Kind == "path" || record.Kind == item.Kind && record.ID == item.ID
+			})
 		})
 		for _, item := range report.Retained {
 			entries := retainedByPath[item.Path]
