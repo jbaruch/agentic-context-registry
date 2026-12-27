@@ -612,9 +612,16 @@ func TestRefreshSkipsALeadGroupOtherJobsLeftNoRoomFor(t *testing.T) {
 	// The group is admitted after the first file, but outside use of the
 	// token spends five calls per crawler call while the second file is read.
 	github.core = quota{Remaining: 131, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
-	github.outsidePerCall = 5
+	options := testOptions(github, clock)
+	options.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := github.RoundTrip(req)
+		if strings.HasSuffix(req.URL.Path, "/contents/agents.yaml") {
+			github.outsidePerCall = 5
+		}
+		return resp, err
+	})
 
-	value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
+	value, report := refresh(t, emptyCatalog(), options)
 
 	if github.count("owner/multi") != 0 || !value.Partial || report.Counts["skipped"] != 3 || report.Counts["leads"] != 3 {
 		t.Fatalf("partial=%t counts=%v requests=%v", value.Partial, report.Counts, github.requests)
@@ -1271,15 +1278,39 @@ func TestRefreshReportsSearchQuotaAfterReset(t *testing.T) {
 }
 
 func TestRefreshSharesListedRepositoryWithDiscoveredSelector(t *testing.T) {
+	for source, trees := range map[string]int{"github:owner/multi#old": 1, "github:owner/multi": 2} {
+		t.Run(source, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.repository("owner/multi", 10, "old", "new")
+			g.addSearch(producerQuery, 1, hit("owner/multi", 10, "plugins/new/agent-plugin.yaml", false))
+			prior := listedCatalog(10, source)
+			prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-fullCheckEvery))
+			next, report := refresh(t, prior, testOptions(g, &fakeClock{now: fixtureNow}))
+			if len(next.Plugins) != 2 || report.Counts["verified"] != 1 || report.Counts["admitted"] != 1 ||
+				g.count("git/trees/HEAD") != trees || g.count("legacy.tar.gz") != 1 {
+				t.Fatalf("rows=%v counts=%v trees=%d archives=%d", sources(next), report.Counts, g.count("git/trees/HEAD"), g.count("legacy.tar.gz"))
+			}
+		})
+	}
+}
+
+func TestListedRootSurvivesOversizeRecursiveTree(t *testing.T) {
 	g := newFakeGitHub(t)
-	g.repository("owner/multi", 10, "new")
-	g.addSearch(producerQuery, 1, hit("owner/multi", 10, "plugins/new/agent-plugin.yaml", false))
-	prior := listedCatalog(10, "github:owner/multi")
-	prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-fullCheckEvery))
-	next, report := refresh(t, prior, testOptions(g, &fakeClock{now: fixtureNow}))
-	if len(next.Plugins) != 2 || report.Counts["verified"] != 1 || report.Counts["admitted"] != 1 ||
-		g.count("git/trees/HEAD") != 1 || g.count("legacy.tar.gz") != 1 {
-		t.Fatalf("rows=%v counts=%v trees=%d archives=%d", sources(next), report.Counts, g.count("git/trees/HEAD"), g.count("legacy.tar.gz"))
+	g.repository("owner/large", 10)
+	prior := listedCatalog(10, "github:owner/large")
+	prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-expireAfter))
+	o := testOptions(g, &fakeClock{now: fixtureNow})
+	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := g.RoundTrip(req)
+		if err == nil && req.URL.Query().Has("recursive") {
+			resp.Body.Close()
+			resp.Body = io.NopCloser(strings.NewReader(strings.Repeat(" ", 4<<20) + `{"tree":[]}`))
+		}
+		return resp, err
+	})
+	next, report := refresh(t, prior, o)
+	if len(next.Plugins) != 1 || report.Counts["verified"] != 1 {
+		t.Fatalf("root rows=%v counts=%v", sources(next), report.Counts)
 	}
 }
 

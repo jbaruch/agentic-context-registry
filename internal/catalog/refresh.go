@@ -607,16 +607,18 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 	if len(eligible) == 0 {
 		return
 	}
+	recursive := slices.ContainsFunc(eligible, func(source string) bool { return strings.Contains(source, "#") })
 	cache := c.repositories[repository]
 	if cache == nil || cache.id != id {
-		cache = &repositoryCache{id: id, GitHub: c.github, archives: map[string]downloadResult{}, assets: map[int64]downloadResult{}}
-		_, listed := c.prior[eligible[0]]
-		// A listed root can gain a selector in discovery later in the pass.
-		recursive := listed || slices.ContainsFunc(eligible, func(source string) bool { return strings.Contains(source, "#") })
+		cache = &repositoryCache{id: id, recursive: recursive, GitHub: c.github, archives: map[string]downloadResult{}, assets: map[int64]downloadResult{}}
 		cache.tree, cache.treeErr = c.api.repositoryTree(ctx, repository, recursive)
-		if listed {
+		if _, listed := c.prior[eligible[0]]; listed {
 			c.repositories[repository] = cache
 		}
+	} else if recursive && !cache.recursive && cache.treeErr == nil {
+		// Discovery needs selector paths that the listed root's tree did not cover.
+		cache.tree, cache.treeErr = c.api.repositoryTree(ctx, repository, true)
+		cache.recursive = true
 	}
 	if c.rejected(cache.treeErr) {
 		return
@@ -811,11 +813,12 @@ func (c *crawler) publish() (Catalog, Report, error) {
 // validated repository and asset ID instead of supplied links.
 type repositoryCache struct {
 	dependency.GitHub
-	id       int64
-	tree     repositoryTree
-	treeErr  error
-	archives map[string]downloadResult
-	assets   map[int64]downloadResult
+	id        int64
+	tree      repositoryTree
+	treeErr   error
+	recursive bool
+	archives  map[string]downloadResult
+	assets    map[int64]downloadResult
 }
 
 type downloadResult struct {
