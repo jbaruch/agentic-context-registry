@@ -22,6 +22,7 @@ type fakeRepository struct {
 	files       map[string]string // default-branch files
 	links       map[string]string // symlink path -> in-repository target
 	submodules  map[string]bool   // paths that are submodules
+	missingPath bool
 	missingTree bool
 	truncated   bool           // tree listings are truncated and empty
 	status      map[string]int // path suffix -> forced status
@@ -105,6 +106,9 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		}
 		if directory != "" {
 			directory += "/"
+		}
+		if repository.missingPath {
+			return jsonResponse(map[string]any{"tree": []map[string]string{{"type": "blob", "mode": "100644"}}})
 		}
 		if repository.missingTree {
 			return jsonResponse(map[string]any{})

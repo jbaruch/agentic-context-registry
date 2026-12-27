@@ -106,6 +106,9 @@ func (a *api) regularFile(ctx context.Context, repository dependency.Repository,
 		prefix += component
 		index := slices.IndexFunc(tree.Tree, func(entry treeEntry) bool { return entry.Path == prefix })
 		if index < 0 {
+			if slices.ContainsFunc(tree.Tree, func(entry treeEntry) bool { return entry.Path == "" }) {
+				return false, errors.New("GitHub omitted a tree entry path")
+			}
 			if tree.Truncated {
 				return false, errors.New("GitHub truncated the tree listing")
 			}

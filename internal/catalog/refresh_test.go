@@ -48,6 +48,7 @@ func TestRefreshLightChecks(t *testing.T) {
 		{"missing", func(g *fakeGitHub, _ *fakeRepository) { delete(g.repositories, "owner/plugin") }, "removed.missing", false, false},
 		{"transient identity", func(_ *fakeGitHub, r *fakeRepository) { r.status[""] = http.StatusBadGateway }, "deferred", true, true},
 		{"missing full name", func(_ *fakeGitHub, r *fakeRepository) { r.fullName = "" }, "deferred", true, true},
+		{"missing entry path", func(_ *fakeGitHub, r *fakeRepository) { r.missingPath = true }, "deferred", true, true},
 		{"missing tree", func(_ *fakeGitHub, r *fakeRepository) { r.missingTree = true }, "deferred", true, true},
 		{"truncated tree", func(_ *fakeGitHub, r *fakeRepository) { r.truncated = true }, "deferred", true, true},
 		{"transient manifest", func(_ *fakeGitHub, r *fakeRepository) {
