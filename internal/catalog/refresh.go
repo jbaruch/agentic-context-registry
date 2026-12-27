@@ -290,7 +290,7 @@ func (c *crawler) discover(ctx context.Context) []string {
 		}
 		seen[source] = true
 		key, _, _ := strings.Cut(source, "#")
-		cost := 1 // one more manifest read for a queued repository
+		cost := 1 // a sibling may retry an unsuccessful archive download
 		if !queued[key] {
 			cost = verifyCalls
 		}
@@ -621,7 +621,7 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 		}
 		return
 	}
-	cache := &repositoryCache{GitHub: c.github, archives: map[string]downloadResult{}, assets: map[int64]downloadResult{}}
+	cache := &repositoryCache{GitHub: c.github, archives: map[string][]byte{}, assets: map[int64]assetDownload{}}
 	resolver := dependency.NewResolverWithWarnings(cache, c.warnings)
 	for _, source := range present {
 		previous, known := c.prior[source]
@@ -779,11 +779,11 @@ func (c *crawler) publish() (Catalog, Report, error) {
 // validated repository and asset ID instead of supplied links.
 type repositoryCache struct {
 	dependency.GitHub
-	archives map[string]downloadResult
-	assets   map[int64]downloadResult
+	archives map[string][]byte
+	assets   map[int64]assetDownload
 }
 
-type downloadResult struct {
+type assetDownload struct {
 	contents []byte
 	err      error
 }
@@ -801,12 +801,12 @@ func (cache *repositoryCache) DownloadReleaseAsset(ctx context.Context, reposito
 	if asset.ID <= 0 {
 		return nil, errors.New("release asset has no ID")
 	}
-	if contents, ok := cache.assets[asset.ID]; ok {
-		return contents.contents, contents.err
+	if result, ok := cache.assets[asset.ID]; ok {
+		return result.contents, result.err
 	}
 	asset.URL = fmt.Sprintf("%s/repos/%s/%s/releases/assets/%d", apiOrigin, repository.Owner, repository.Name, asset.ID)
 	contents, err := cache.GitHub.DownloadReleaseAsset(ctx, repository, asset)
-	cache.assets[asset.ID] = downloadResult{contents, err}
+	cache.assets[asset.ID] = assetDownload{contents: contents, err: err}
 	return contents, err
 }
 

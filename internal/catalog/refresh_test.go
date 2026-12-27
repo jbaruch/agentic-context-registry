@@ -570,7 +570,7 @@ func TestRefreshAdmitsOnlyTheSelectorsThatFit(t *testing.T) {
 		hit("owner/multi", 10, "plugins/beta/agent-plugin.yaml", false),
 	)
 	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
-	// Seven calls reserve identity, two manifests, release, tag, archive and metadata.
+	// Seven calls cover one repository, including an archive retry for a sibling.
 	github.core = quota{Remaining: 107, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
 
 	value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
@@ -578,7 +578,7 @@ func TestRefreshAdmitsOnlyTheSelectorsThatFit(t *testing.T) {
 	if len(value.Plugins) != 2 || report.Counts["admitted"] != 2 || !value.Partial || report.Counts["skipped"] != 1 {
 		t.Fatalf("sources=%v partial=%t counts=%v", sources(value), value.Partial, report.Counts)
 	}
-	if github.count("/search/") != 1 || github.count("git/trees/HEAD") != 2 {
+	if github.count("/search/") != 1 || github.count("git/trees/HEAD") != 1 {
 		t.Fatalf("spent on results that could not land: %v", github.requests)
 	}
 }
@@ -1186,6 +1186,21 @@ func TestRefreshRotatesDependenciesBeyondConsumerFileCap(t *testing.T) {
 		clock.now = clock.now.Add(24 * time.Hour)
 	}
 	t.Fatal("the twenty-first dependency was never admitted behind unreleasable leads")
+}
+
+func TestRefreshSharesUnavailableReleaseMetadata(t *testing.T) {
+	g := newFakeGitHub(t)
+	multi := g.repository("dep/multi", 10, "beta")
+	multi.release.Assets = []map[string]any{{"id": 7, "name": "acr-package.json", "url": "https://api.github.com/repos/dep/multi/releases/assets/7"}}
+	multi.status["releases/assets/7"] = http.StatusBadGateway
+	g.repository("dep/third", 20)
+	g.addSearch(producerQuery, 3, hit("dep/multi", 10, "agent-plugin.yaml", false),
+		hit("dep/multi", 10, "plugins/beta/agent-plugin.yaml", false), hit("dep/third", 20, "agent-plugin.yaml", false))
+	g.core = quota{Remaining: 113, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+	next, report := refresh(t, emptyCatalog(), testOptions(g, &fakeClock{now: fixtureNow}))
+	if len(next.Plugins) != 3 || report.Counts["leads"] != 3 || g.count("releases/assets/7") != 1 {
+		t.Fatalf("rows=%v counts=%v asset reads=%d", sources(next), report.Counts, g.count("releases/assets/7"))
+	}
 }
 
 func TestRefreshReportsSearchQuotaAfterReset(t *testing.T) {

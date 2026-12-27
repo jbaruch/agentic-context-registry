@@ -45,7 +45,7 @@ func DefaultLimits() Limits {
 
 // verifyCalls reserves the core reads for one new repository:
 // identity, manifest, latest release, tag commit, archive and optional release metadata. Each further
-// selector of the same repository adds one manifest read.
+// selector can retry the archive if the previous download failed.
 const verifyCalls = 6
 
 // consumerReadCalls is the core cost of reading one consumer file: its
