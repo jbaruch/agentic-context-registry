@@ -66,8 +66,7 @@ func (a *api) get(ctx context.Context, path string, query url.Values, limit int6
 	return response.Header, json.Unmarshal(contents, target)
 }
 
-// rateLimit reads the core and code search quotas once per pass, before any
-// other call.
+// rateLimit reads the core and code search quotas for planning and, if the search window expires, reporting.
 func (a *api) rateLimit(ctx context.Context) (core, search quota, err error) {
 	var response struct {
 		Resources struct {

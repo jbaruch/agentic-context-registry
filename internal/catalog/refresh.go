@@ -162,6 +162,14 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 			c.count("skipped.discovery")
 		}
 	}
+	if c.fatal == nil && b.prepareReportProbe() {
+		_, search, err := c.api.rateLimit(ctx)
+		if err != nil {
+			c.count("failed.quota_refresh")
+		} else {
+			b.search, b.searchObserved = search, b.clock.Now()
+		}
+	}
 	if b.haltReason() == "credentials rejected" {
 		return Catalog{}, Report{}, credentialError()
 	}
@@ -736,6 +744,9 @@ func (c *crawler) publish() (Catalog, Report, error) {
 		return Catalog{}, Report{}, err
 	}
 	runOut, searchRunOut, alerts := c.budget.report(c.counts)
+	if c.counts["failed.quota_refresh"] > 0 {
+		alerts = append(alerts, "search quota refresh failed: check GitHub status and retry the report on the next pass")
+	}
 	if c.counts["deferred.search"] > 0 {
 		alerts = append(alerts, "code search deferred: check search quota, GitHub status and token access, then retry")
 	}

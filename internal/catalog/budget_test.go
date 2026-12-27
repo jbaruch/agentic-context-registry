@@ -386,13 +386,13 @@ func TestBudgetObservesCoreHeaders(t *testing.T) {
 	})
 }
 
-func TestRateLimitIsReadOncePerPass(t *testing.T) {
+func TestRateLimitRedirectCannotRepeatProbe(t *testing.T) {
 	b := newBudget(&fakeClock{now: fixtureNow}, DefaultLimits())
 	client := newHTTPClient(respondWith(http.StatusFound, http.Header{"Location": {apiOrigin + "/rate_limit"}}, ""), b)
 
 	_, err := get(client, apiOrigin+"/rate_limit")
 
-	if err == nil || !strings.Contains(err.Error(), "rate_limit is read once per pass") || b.requests["rate_limit"] != 1 {
+	if err == nil || !strings.Contains(err.Error(), "additional rate_limit read is outside the pass budget") || b.requests["rate_limit"] != 1 {
 		t.Fatalf("redirected probe: error = %v, probes = %d", err, b.requests["rate_limit"])
 	}
 }

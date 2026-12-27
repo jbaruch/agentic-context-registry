@@ -1187,3 +1187,37 @@ func TestRefreshRotatesDependenciesBeyondConsumerFileCap(t *testing.T) {
 	}
 	t.Fatal("the twenty-first dependency was never admitted behind unreleasable leads")
 }
+
+func TestRefreshReportsSearchQuotaAfterReset(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			g := newFakeGitHub(t)
+			g.codeSearch.Used, g.codeSearch.Remaining = 4, 6
+			g.repository("owner/plugin", 10)
+			g.addSearch(producerQuery, 1, hit("owner/plugin", 10, "agent-plugin.yaml", false))
+			o := testOptions(g, clock)
+			o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "codeload.github.com" {
+					clock.now = fixtureNow.Add(time.Minute)
+					g.codeSearch = quota{Remaining: 10, Reset: clock.now.Add(time.Minute).Unix()}
+					if status != http.StatusOK {
+						g.rateStatus = status
+					}
+				}
+				return g.RoundTrip(req)
+			})
+			next, report := refresh(t, emptyCatalog(), o)
+			if len(next.Plugins) != 1 || report.Counts["requests.rate_limit"] != 2 {
+				t.Fatalf("rows=%v counts=%v", sources(next), report.Counts)
+			}
+			if status == http.StatusOK {
+				if report.SearchRunOut != "none" || report.Counts["code_search.remaining"] != 10 {
+					t.Fatalf("refreshed quota: %+v", report)
+				}
+			} else if _, ok := report.Counts["code_search.remaining"]; ok || report.SearchRunOut != "unavailable" || strings.Contains(strings.Join(report.Alerts, " "), "code_search quota projected") {
+				t.Fatalf("expired quota: %+v", report)
+			}
+		})
+	}
+}

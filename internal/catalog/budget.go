@@ -88,6 +88,7 @@ type budget struct {
 	// Code search quota from rate_limit, then from every search response.
 	search         quota
 	searchObserved time.Time
+	reportProbe    bool // allows one final rate_limit read after the observed search window resets
 }
 
 func newBudget(clock Clock, limits Limits) *budget {
@@ -217,10 +218,11 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 	start := now
 	switch class {
 	case "rate_limit":
-		if b.requests[class] > 0 {
+		if b.requests[class] > 0 && !b.reportProbe {
 			b.mu.Unlock()
-			return 0, errors.New("crawl budget: rate_limit is read once per pass")
+			return 0, errors.New("crawl budget: additional rate_limit read is outside the pass budget")
 		}
+		b.reportProbe = false
 	case "search":
 		if b.requests[class] >= b.limits.SearchCalls || b.search.Remaining <= b.limits.SearchReserve {
 			b.mu.Unlock()
@@ -376,6 +378,16 @@ var haltAdvice = map[string]string{
 	"throttled":             "GitHub rate-limited the token; rerun after the reset, and check that nothing else uses the crawler's token",
 }
 
+// prepareReportProbe permits one read of the new quota window before publication.
+func (b *budget) prepareReportProbe() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.clock.Now()
+	b.reportProbe = b.requests["rate_limit"] == 1 && b.halted == "" && now.Before(b.deadline) &&
+		!b.searchObserved.IsZero() && b.search.Reset > 0 && now.Unix() >= b.search.Reset
+	return b.reportProbe
+}
+
 // report attributes each quota window to the dedicated crawler principal.
 // A request without confirmed usage leaves that resource unavailable.
 func (b *budget) report(counts map[string]int) (string, string, []string) {
@@ -404,7 +416,7 @@ func (b *budget) report(counts map[string]int) (string, string, []string) {
 	if b.quotaCurrent {
 		coreOut = quotaSignal(counts, "core", b.remaining, b.used, b.reset, now, time.Hour, time.Minute)
 	}
-	if !b.searchObserved.IsZero() && b.search.Reset > 0 {
+	if !b.searchObserved.IsZero() && now.Unix() < b.search.Reset {
 		searchOut = quotaSignal(counts, "code_search", b.search.Remaining, b.search.Used, time.Unix(b.search.Reset, 0), b.searchObserved, time.Minute, time.Second)
 	}
 	if coreOut != "none" && coreOut != "unavailable" {
