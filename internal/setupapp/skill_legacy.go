@@ -1,9 +1,7 @@
 package setupapp
 
 import (
-	"strconv"
-	"strings"
-
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
@@ -22,13 +20,12 @@ func matchesLegacyBundle(name, body, desired, hash string) bool {
 	if body == desired || legacySkillHashes[hash] == name {
 		return true
 	}
-	if name == "SKILL.md" {
-		_, tail, found := strings.Cut(body, "\n  acr-version: ")
-		if found {
-			line, _, _ := strings.Cut(tail, "\n")
-			version, err := strconv.Unquote(line)
-			return err == nil && body == cli.BundledSkill(version)
-		}
-	}
-	return false
+	return name == "SKILL.md" && body == cli.BundledSkill(skillVersion(body))
+}
+
+func skillVersion(body string) string {
+	fields, _, _ := adapter.ParseFrontmatter([]byte(body), "SKILL.md")
+	metadata, _ := fields["metadata"].(map[string]any)
+	version, _ := metadata["acr-version"].(string)
+	return version
 }

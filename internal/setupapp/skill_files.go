@@ -234,6 +234,9 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			}
 		case !owned:
 			actions[name] = skillFile{name, "keep", false}
+			if setup && record == "" && name == "SKILL.md" && status == "outdated" && skillVersion(body) != skillVersion(markdown) {
+				p.conflictPath = name
+			}
 			if setup && (!regular || strings.TrimSpace(body) == "" || name == "SKILL.md" && status == "foreign") {
 				p.conflictPath = name
 			}
@@ -292,7 +295,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 		}
 	}
 	p.hashes = hashes
-	if setup && (len(p.writes) > 0 || adopted) {
+	if setup && (len(p.writes) > 0 || adopted || record != "") {
 		data := hashes.encode()
 		if record != data || actions["references/"].Action == "create" {
 			action := "write"

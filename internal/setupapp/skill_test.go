@@ -577,3 +577,37 @@ func TestSharedSkillReportsEveryAgent(t *testing.T) {
 		t.Fatalf("shared destination: %s, %v", result.Message, err)
 	}
 }
+
+func TestSkillEditedLegacyVersionConflict(t *testing.T) {
+	project := t.TempDir()
+	skillProject(t, project)
+	dir := filepath.Join(project, ".cursor", "skills", "acr")
+	body := cli.BundledSkill("0.9.0") + "\nOwner edits\n"
+	writeTestFile(t, filepath.Join(dir, "SKILL.md"), body)
+	result, err := runSkill(t, "setup", "cursor")
+	var conflict *cli.Error
+	if !errors.As(err, &conflict) || conflict.Code != "skill_conflict" || !strings.Contains(conflict.Remedy, "SKILL.md") || !strings.Contains(result.Message, "Nothing was written") {
+		t.Fatalf("edited legacy skill: %+v, %v", result, err)
+	}
+	if actual, err := os.ReadFile(filepath.Join(dir, "SKILL.md")); err != nil || string(actual) != body {
+		t.Fatalf("lost legacy edits: %q, %v", actual, err)
+	}
+}
+
+func TestSkillSetupMigratesCurrentV1Receipt(t *testing.T) {
+	root := openSkillRoot(t)
+	files := digest(testSkill) + "\n" + digest(testReference) + "\n"
+	v1 := "ACR skill hashes schema_version=1\n" + files
+	writeTestFile(t, filepath.Join(root.Name(), "acr", skillReceipt), v1+digest(v1)+"\n")
+	setup := plannedSkill(t, root, "setup", testSkill)
+	if !slices.Contains(setup.files, skillFile{skillReceipt, "replace", true}) {
+		t.Fatalf("migration omitted receipt: %+v", setup.files)
+	}
+	if err := setup.apply(testSkill, testReference); err != nil {
+		t.Fatal(err)
+	}
+	v2 := "ACR skill hashes schema_version=2\n" + files + "-\n-\n"
+	if data, err := root.ReadFile("acr/" + skillReceipt); err != nil || string(data) != v2+digest(v2)+"\n" {
+		t.Fatalf("v2 receipt: %q, %v", data, err)
+	}
+}
