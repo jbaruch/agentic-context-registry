@@ -21,6 +21,7 @@ import (
 // UninstallResult reports one removed dependency and the realization pass that
 // removed its owned artifacts.
 type UninstallResult struct {
+	contents          *cli.PackageContents
 	Source            string                         `json:"source"`
 	Changed           bool                           `json:"changed"`
 	Removed           *dependency.LockedDependency   `json:"removed,omitempty"`
@@ -286,6 +287,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		return UninstallResult{}, err
 	}
 	result.effects = uninstallEffectsByAgent(previous, realized.Plan, source)
+	result.contents = realized.PackageContents
 	result.Plan, result.Notices = realized.Plan, realized.Notices
 	result.Changed = result.Changed || realized.Plan.HasChanges()
 	return result, nil

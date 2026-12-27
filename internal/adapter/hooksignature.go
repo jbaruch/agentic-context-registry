@@ -47,6 +47,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 		if json.Unmarshal([]byte(quoted), &command) != nil {
 			return false, nil
 		}
+		command = stripRecordedHookGuard(command)
 		if words, ok := strings.CutPrefix(command, ClaudeHookProjectPrefix); ok {
 			word := claudeShellPath.FindString(words)
 			if word == "" {
@@ -101,6 +102,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 	if err != nil {
 		return false, nil
 	}
+	command, priorCommand = stripRecordedHookGuard(command), stripRecordedHookGuard(priorCommand)
 	end := "\nacr_hook_status=$?\n"
 	if entry.AdapterID == "copilot" || entry.AdapterID == "grok" {
 		end = "; then acr_hook_status=0; else acr_hook_status=$?; fi\n"
@@ -173,6 +175,23 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 		return false, stale()
 	}
 	return true, nil
+}
+
+// Recognize earlier guards only for ownership during a full rewrite. Their
+// session_id-only checks and silent exits are unsafe for retained dispatch.
+func stripRecordedHookGuard(command string) string {
+	for _, guard := range hookGuards {
+		if body, ok := strings.CutPrefix(command, guard.markers); ok {
+			return body
+		}
+		if body, ok := strings.CutPrefix(command, hookFunction); ok {
+			guard.sessionField = "session_id"
+			if body, ok := strings.CutSuffix(body, guard.suffix()); ok {
+				return body
+			}
+		}
+	}
+	return StripHookStandDown(command)
 }
 
 // A handler gaining or losing its shell restriction is still the same handler.

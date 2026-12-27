@@ -479,3 +479,51 @@ func TestHookSignatureStripsOnlyTheRenderedToolMatcher(t *testing.T) {
 		}
 	}
 }
+
+// A companion host joining or leaving adds or drops the stand-down prefix.
+// Both forms are the same ACR handler, so a lost ledger re-adopts it instead
+// of appending a second command.
+func TestHookSignatureAdoptsAcrossStandDown(t *testing.T) {
+	owner := OwnerRef{Source: "github:example/pkg", ArtifactID: "start", Kind: ArtifactHook, SourcePath: "hooks/start.sh", Event: manifest.HookSessionStart}
+	encodeCursor := func(command string) []byte {
+		value, err := json.Marshal(map[string]string{"command": command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	cursorCommand := TranslatedHookCommand(".cursor/hooks/acr-hook.py", "cursor", owner.Event, ".cursor/hooks/acr__example__pkg__start/start.sh", []string{"original"})
+	claudeGroup := func(commandText string) []byte {
+		command, err := json.Marshal(commandText)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []byte(`{"hooks":[{"type":"command","command":` + string(command) + `}]}`)
+	}
+	plain := ClaudeHookProjectPrefix + "'.claude/hooks/acr__example__pkg__start/start.sh' 'original'"
+	both := GuardHookCommand("claude-code", plain, owner, []string{"grok", "cursor"}, nil)
+	prior := hookGuard{hosts: "grok", markers: grokMarkerGuard, sessionField: "session_id", standDown: "exit 0"}
+	guardedCursor := GuardHookCommand("cursor", cursorCommand, owner, []string{"grok"}, nil)
+	for _, tc := range []struct {
+		name              string
+		adapter           string
+		current, observed []byte
+	}{
+		{"cursor gains grok", "cursor", encodeCursor(guardedCursor), encodeCursor(cursorCommand)},
+		{"cursor loses grok", "cursor", encodeCursor(cursorCommand), encodeCursor(guardedCursor)},
+		{"upgrade Claude guard", "claude-code", claudeGroup(both), claudeGroup(grokMarkerGuard + cursorMarkerGuard + plain)},
+		{"upgrade Cursor guard", "cursor", encodeCursor(guardedCursor), encodeCursor(grokMarkerGuard + cursorCommand)},
+		{"upgrade silent Cursor guard", "cursor", encodeCursor(guardedCursor), encodeCursor(hookFunction + cursorCommand + prior.suffix())},
+		{"upgrade shared Claude session guard", "claude-code", claudeGroup(both), claudeGroup(hookFunction + plain + prior.suffix())},
+		{"claude gains companions", "claude-code", claudeGroup(both), claudeGroup(plain)},
+		{"claude loses companions", "claude-code", claudeGroup(plain), claudeGroup(both)},
+	} {
+		entry := ConfigEntry{AdapterID: tc.adapter, Owner: owner}
+		if matched, err := MatchesHookSignature(entry, tc.current, tc.observed); !matched || err != nil {
+			t.Errorf("%s: adopted = %t, %v", tc.name, matched, err)
+		}
+	}
+	if matched, _ := MatchesHookSignature(ConfigEntry{AdapterID: "cursor", Owner: owner}, encodeCursor(cursorCommand), encodeCursor("exit 0; "+cursorCommand)); matched {
+		t.Error("adopted a command with a foreign prefix")
+	}
+}

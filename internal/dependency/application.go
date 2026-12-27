@@ -52,10 +52,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			if invocation.FreshnessExplicit {
 				freshnessChoice = []string{string(invocation.Freshness)}
 			}
-			result, err = application.service.InstallLocal(ctx, invocation.ProjectDirectory, invocation.LocalPath, invocation.DryRun, freshnessChoice...)
-			if err == nil && invocation.DryRun && invocation.SelectedInstallSetup != nil {
-				result.proposed.Project.applyInstallPolicy(&invocation)
-			}
+			result, err = application.service.installLocal(ctx, invocation.ProjectDirectory, invocation.LocalPath, invocation.DryRun, invocation.ChooseInstallSetup, freshnessChoice...)
 		} else if invocation.Reconcile {
 			result, err = application.service.reconcile(ctx, invocation.ProjectDirectory, invocation.DryRun, &invocation, resolveSelection{}, nil)
 		} else {
@@ -145,16 +142,16 @@ func (project *Project) applyInstallPolicy(invocation *cli.Invocation) {
 	if invocation == nil {
 		return
 	}
-	if setup := invocation.SelectedInstallSetup; setup != nil {
-		project.Agents = slices.Sorted(slices.Values(setup.Agents))
-		project.Freshness = setup.Freshness
-		if setup.Track {
-			project.EnableTrackedRealization()
-		}
-		return
-	}
 	policy, _ := freshness.Resolve(project.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit)
 	project.Freshness = string(policy)
+}
+
+func (project *Project) applyInstallSetup(setup *cli.InstallSetup) {
+	project.Agents = slices.Sorted(slices.Values(setup.Agents))
+	project.Freshness = setup.Freshness
+	if setup.Track {
+		project.EnableTrackedRealization()
+	}
 }
 
 func dependencyNotices(change ChangeResult, dryRun bool) []cli.Notice {

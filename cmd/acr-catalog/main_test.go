@@ -34,7 +34,7 @@ const fresh = `{"schema_version":1,"source":"github:owner/fresh","repository_id"
 	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + `","checked_at":"2025-12-23T03:17:00Z","skills":[],"rules":[],"scripts":[],"hooks":[]}`
 
 // publicGitHub answers a full quota that resets an hour after fixtureNow,
-// and every repository as public with ID 42, a root manifest and latest
+// empty code search, and every repository as public with ID 42, a root manifest and latest
 // release v1.0.0 at the commit the fresh row lists, except owner/stale, which
 // has no release. It records each request with its Authorization header.
 type publicGitHub struct{ requests []string }
@@ -53,7 +53,10 @@ func (github *publicGitHub) RoundTrip(request *http.Request) (*http.Response, er
 	case strings.HasSuffix(request.URL.Path, "/commits/refs/tags/v1.0.0"):
 		body = `{"sha":"` + strings.Repeat("a", 40) + `"}`
 	case request.URL.Path == "/rate_limit":
-		body = `{"resources":{"core":{"remaining":1000,"used":0,"reset":` + reset + `}}}`
+		body = `{"resources":{"core":{"remaining":1000,"used":0,"reset":` + reset + `},"code_search":{"remaining":10,"used":0,"reset":` + reset + `}}}`
+	case request.URL.Path == "/search/code":
+		header = http.Header{"X-Ratelimit-Resource": {"code_search"}, "X-Ratelimit-Remaining": {"9"}, "X-Ratelimit-Used": {"1"}, "X-Ratelimit-Reset": {strconv.FormatInt(fixtureNow.Add(30*time.Second).Unix(), 10)}}
+		body = `{"total_count":0,"incomplete_results":false,"items":[]}`
 	case len(parts) == 2:
 		body = `{"id":42,"full_name":"` + parts[0] + "/" + parts[1] + `","private":false,"visibility":"public"}`
 	default:
@@ -95,7 +98,7 @@ func TestRunRechecksThePriorCatalog(t *testing.T) {
 	if err != nil || value.GeneratedAt != "2025-12-24T03:17:00Z" || len(value.Plugins) != 1 || value.Plugins[0].Source != "github:owner/fresh" {
 		t.Fatalf("catalog = %#v, %v", value, err)
 	}
-	for _, line := range []string{"partial=false\n", "confirmed=2\n", "unchanged=1\n", "removed.no_release=1\n", "published=1\n", "requests.core=7\n", "requests.rate_limit=1\n", "core.affordable=400\n", "core.used=1\n", "core.run_out=none\n"} {
+	for _, line := range []string{"partial=false\n", "confirmed=2\n", "unchanged=1\n", "removed.no_release=1\n", "published=1\n", "requests.core=7\n", "requests.rate_limit=2\n", "core.affordable=400\n", "core.used=1\n", "core.run_out=none\n", "code_search.run_out=unavailable\n"} {
 		if !strings.Contains(stdout.String(), line) {
 			t.Fatalf("report = %q, want line %q", &stdout, line)
 		}
@@ -121,7 +124,7 @@ func TestRunRefusesUnavailablePrior(t *testing.T) {
 		if exit := run(context.Background(), []string{"-prior", path, "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 1 {
 			t.Fatalf("%s: exit = %d", name, exit)
 		}
-		if !strings.Contains(stderr.String(), "Repair or restore it") || stdout.Len() != 0 {
+		if !strings.Contains(stderr.String(), "Repair or restore it, or run an explicit -bootstrap") || stdout.Len() != 0 {
 			t.Fatalf("%s: stderr = %q, stdout = %q", name, &stderr, &stdout)
 		}
 	}
@@ -178,22 +181,48 @@ func TestRunReportsOutputFailures(t *testing.T) {
 
 func TestRunHelp(t *testing.T) {
 	var out, diag bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, nil, nil, &out, &diag); code != 0 || !strings.Contains(diag.String(), "-prior") || !strings.Contains(diag.String(), "dedicated") {
+	if code := run(context.Background(), []string{"--help"}, nil, nil, &out, &diag); code != 0 || !strings.Contains(diag.String(), "acr-catalog (-prior FILE | -bootstrap) -out FILE") || !strings.Contains(diag.String(), "dedicated") {
 		t.Fatalf("help returned %d, %q", code, &diag)
+	}
+}
+
+func TestRunBootstrapsOnlyWhenAsked(t *testing.T) {
+	t.Setenv(tokenVariable, "github_pat_fixture")
+	github := &publicGitHub{}
+	directory := t.TempDir()
+	out := filepath.Join(directory, "catalog.json")
+	var stdout, stderr bytes.Buffer
+
+	if exit := run(context.Background(), []string{"-bootstrap", "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 0 {
+		t.Fatalf("exit = %d, stderr = %s", exit, &stderr)
+	}
+	file, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if value, err := catalog.Decode(file); err != nil || len(value.Plugins) != 0 || value.GeneratedAt != "2025-12-24T03:17:00Z" {
+		t.Fatalf("bootstrap catalog = %#v, %v", value, err)
+	}
+	if !strings.Contains(stdout.String(), "partial=false\n") || !strings.Contains(stdout.String(), "requests.search=2\n") {
+		t.Fatalf("report = %s", &stdout)
 	}
 }
 
 func TestRunRejectsIncompleteUsage(t *testing.T) {
 	for name, args := range map[string][]string{
-		"parse":          {"-unknown"},
-		"missing prior":  {"-out", "catalog.json"},
-		"missing out":    {"-prior", "prior.json"},
-		"extra argument": {"-prior", "prior.json", "-out", "catalog.json", "extra"},
+		"ambiguous start":       {"-prior", "prior.json", "-bootstrap", "-out", "catalog.json"},
+		"bootstrap without out": {"-bootstrap"},
+		"parse":                 {"-unknown"},
+		"missing prior":         {"-out", "catalog.json"},
+		"missing out":           {"-prior", "prior.json"},
+		"extra argument":        {"-prior", "prior.json", "-out", "catalog.json", "extra"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			github := &publicGitHub{}
 			var stdout, stderr bytes.Buffer
-			if exit := run(context.Background(), args, &fakeClock{now: fixtureNow}, &publicGitHub{}, &stdout, &stderr); exit != 2 || stderr.Len() == 0 || stdout.Len() != 0 {
-				t.Fatalf("exit=%d stdout=%q stderr=%q", exit, &stdout, &stderr)
+			if exit := run(context.Background(), args, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 2 || stderr.Len() == 0 || stdout.Len() != 0 || len(github.requests) != 0 {
+				t.Fatalf("exit=%d stdout=%q stderr=%q requests=%v", exit, &stdout, &stderr, github.requests)
 			}
 		})
 	}

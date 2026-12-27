@@ -141,7 +141,7 @@ func TestRefreshSendsOnlyTheExplicitToken(t *testing.T) {
 
 	value, report := refresh(t, listedCatalog(10, "github:owner/plugin", "github:owner/plugin#beta"), testOptions(github, clock))
 
-	if len(value.Plugins) != 2 || value.Partial || report.Counts["requests.core"] != 4 || report.Counts["requests.rate_limit"] != 1 || len(github.requests) != 5 {
+	if len(value.Plugins) != 2 || value.Partial || report.Counts["requests.core"] != 4 || report.Counts["requests.rate_limit"] != 1 || report.Counts["requests.search"] != 2 || len(github.requests) != 7 {
 		t.Fatalf("plugins=%v partial=%t counts=%v requests=%v", sources(value), value.Partial, report.Counts, github.requests)
 	}
 	for _, request := range github.requests {
@@ -207,6 +207,30 @@ func TestRefreshRetriesMissingReleaseArchive(t *testing.T) {
 	retried, report := refresh(t, next, options)
 	row, ok := find(retried, prior.Plugins[0].Source)
 	if !ok || row.Commit != commit || report.Counts["verified"] != 1 {
+		t.Fatalf("after archive recovery: row=%+v counts=%v", row, report.Counts)
+	}
+}
+
+func TestRefreshRetriesDiscoveredSelectorAfterArchive404(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	repository := github.repository("owner/multi", 10, "beta")
+	github.addSearch(producerQuery, 1, hit("owner/multi", 10, "plugins/beta/agent-plugin.yaml", false))
+	commit := repository.tagRefs[repository.release.Tag]
+	archive := repository.archives[commit]
+	delete(repository.archives, commit)
+	options := testOptions(github, clock)
+
+	next, report := refresh(t, emptyCatalog(), options)
+	if !next.Partial || len(next.Plugins) != 0 || report.Counts["deferred.leads"] != 1 {
+		t.Fatalf("after archive 404: rows=%v partial=%v counts=%v", sources(next), next.Partial, report.Counts)
+	}
+
+	clock.now = fixtureNow.Add(24 * time.Hour)
+	repository.archives[commit] = archive
+	retried, report := refresh(t, next, options)
+	row, ok := find(retried, "github:owner/multi#beta")
+	if !ok || row.Commit != commit || report.Counts["admitted"] != 1 {
 		t.Fatalf("after archive recovery: row=%+v counts=%v", row, report.Counts)
 	}
 }
@@ -344,7 +368,7 @@ func TestRefreshStopsWhenTheTokenIsSpentElsewhere(t *testing.T) {
 	}
 }
 
-const overflowAlert = "snapshot size limit omitted rows: if overflow recurs, raise maxBytes in internal/catalog and catalog-json.md"
+const overflowAlert = "snapshot size limit omitted rows; they stay unlisted until found again: if overflow recurs, raise maxBytes in internal/catalog and catalog-json.md"
 
 func TestRefreshAlertsWhenRowsOverflow(t *testing.T) {
 	github := newFakeGitHub(t)
@@ -388,6 +412,270 @@ func TestRefreshKeepsExactLimitPartialRow(t *testing.T) {
 	next, report := refresh(t, prior, testOptions(github, &fakeClock{now: fixtureNow}))
 	if !next.Partial || len(next.Plugins) != 1 || report.Counts["overflow"] != 0 {
 		t.Fatalf("rows=%d partial=%t report=%#v", len(next.Plugins), next.Partial, report)
+	}
+}
+
+func TestRefreshDiscoversProducersAndConsumerDependencies(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	multi := github.repository("owner/multi", 10)
+	github.publish(multi, "1.0.0", []string{"", "alpha", "beta"})
+	multi.files["plugins/x/y/agent-plugin.yaml"] = "present"
+	app := github.repository("user/app", 20)
+	app.files["agents.yaml"] = "schemaVersion: 2\ndependencies:\n" +
+		"  - source: github:dep/one\n    requested: v0.9.0\n" +
+		"  - source: github:dep/one\n    requested: latest\n" +
+		"  - source: github:secret/private\n    requested: latest\n" +
+		"  - source: vendor:team/kit\n    requested: local\n" +
+		"  - source: github:owner/multi#alpha\n    requested: latest\n"
+	github.publish(github.repository("dep/one", 30), "2.0.0", []string{""})
+	secret := github.repository("secret/private", 40)
+	secret.private, secret.visibility = true, "private"
+	github.publish(secret, "1.0.0", []string{""})
+	github.addSearch(producerQuery, 7,
+		hit("owner/multi", 10, "agent-plugin.yaml", false),
+		hit("owner/multi", 10, "plugins/alpha/agent-plugin.yaml", false),
+		hit("owner/multi", 10, "plugins/beta/agent-plugin.yaml", false),
+		hit("owner/multi", 10, "plugins/x/y/agent-plugin.yaml", false),
+		hit("owner/multi", 10, "docs/agent-plugin.yaml", false),
+		hit("owner/multi", 10, "agent-plugin.yaml", false),
+		hit("hidden/repo", 50, "agent-plugin.yaml", true),
+	)
+	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+
+	value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
+
+	want := []string{"github:dep/one", "github:owner/multi", "github:owner/multi#alpha", "github:owner/multi#beta"}
+	if !slices.Equal(sources(value), want) || value.Partial {
+		t.Fatalf("sources = %v partial=%t, want %v complete", sources(value), value.Partial, want)
+	}
+	root, _ := find(value, "github:owner/multi")
+	if root.RepositoryID != "10" || root.Version != "1.0.0" || root.Tag != "v1.0.0" || root.CheckedAt != formatUTC(fixtureNow) ||
+		root.Description != "Finds facts." || !slices.Equal(root.Skills, []string{"helper"}) || !slices.Equal(root.Rules, []string{"guide"}) {
+		t.Fatalf("root row = %#v", root)
+	}
+	if got := github.count("owner/multi/legacy.tar.gz"); got != 1 {
+		t.Fatalf("selectors of one repository downloaded its archive %d times, want 1", got)
+	}
+	if github.count("secret/private/contents") != 0 || github.count("secret/private/tarball") != 0 || github.count("hidden/repo") != 0 {
+		t.Fatalf("crawler read private repository content: %v", github.requests)
+	}
+	for _, request := range github.requests {
+		bearer := request.authorization == "Bearer crawl-token"
+		if request.host == "api.github.com" != bearer {
+			t.Fatalf("request to %s%s carried Authorization %q", request.host, request.path, request.authorization)
+		}
+	}
+	for key := range report.Counts {
+		for _, leaked := range []string{"secret", "private", "app", "crawl-token"} {
+			if strings.Contains(key, leaked) {
+				t.Fatalf("report key %q leaks %q", key, leaked)
+			}
+		}
+	}
+}
+
+func TestRefreshStopsOnCredentialRejectionDuringDiscovery(t *testing.T) {
+	for name, reject := range map[string]func(*fakeGitHub, *fakeRepository){
+		"first search page":  func(g *fakeGitHub, _ *fakeRepository) { g.searchStatus = map[int]int{1: http.StatusUnauthorized} },
+		"second search page": func(g *fakeGitHub, _ *fakeRepository) { g.searchStatus = map[int]int{2: http.StatusUnauthorized} },
+		"consumer file":      func(_ *fakeGitHub, app *fakeRepository) { app.status["contents/agents.yaml"] = http.StatusUnauthorized },
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			github := newFakeGitHub(t)
+			app := github.repository("user/app", 20)
+			app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/one\n"
+			for range 101 {
+				github.addSearch(consumerQuery, 101, hit("user/app", 20, "agents.yaml", false))
+			}
+			reject(github, app)
+
+			if _, _, err := Refresh(context.Background(), emptyCatalog(), testOptions(github, clock)); !errors.Is(err, ErrCredentials) {
+				t.Fatalf("error = %v, want ErrCredentials and no snapshot", err)
+			}
+		})
+	}
+}
+
+func TestRefreshMarksIncompleteConsumerReadsPartial(t *testing.T) {
+	for name, limit := range map[string]func(*Options, *fakeRepository){
+		"transient read":      func(_ *Options, app *fakeRepository) { app.status["contents/agents.yaml"] = http.StatusBadGateway },
+		"oversized file":      func(options *Options, _ *fakeRepository) { options.Limits.ConsumerFileBytes = 16 },
+		"per-file source cap": func(options *Options, _ *fakeRepository) { options.Limits.LeadsPerFile = 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			github := newFakeGitHub(t)
+			app := github.repository("user/app", 20)
+			app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/one\n  - source: github:dep/two\n"
+			github.publish(github.repository("dep/one", 30), "1.0.0", []string{""})
+			github.publish(github.repository("dep/two", 40), "1.0.0", []string{""})
+			github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+			options := testOptions(github, clock)
+			limit(&options, app)
+
+			value, _ := refresh(t, emptyCatalog(), options)
+
+			if !value.Partial {
+				t.Fatalf("incomplete consumer read published partial=false: %v", sources(value))
+			}
+		})
+	}
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	app := github.repository("user/app", 20)
+	app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/one\n"
+	github.publish(github.repository("dep/one", 30), "1.0.0", []string{""})
+	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+	options := testOptions(github, clock)
+	options.Limits.LeadsPerFile = 1
+	if value, _ := refresh(t, emptyCatalog(), options); value.Partial || !slices.Equal(sources(value), []string{"github:dep/one"}) {
+		t.Fatalf("a file exactly at the cap was marked partial: %#v", value)
+	}
+}
+
+func TestRefreshSkipsDiscoveryWithoutVerificationCapacity(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	github.publish(github.repository("dep/one", 30), "1.0.0", []string{""})
+	github.addSearch(producerQuery, 1, hit("dep/one", 30, "agent-plugin.yaml", false))
+	// Four affordable core calls cannot admit a new source.
+	github.core = quota{Remaining: 104, Reset: fixtureNow.Add(time.Hour).Unix()}
+
+	value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
+
+	if github.count("/search/") != 0 || !value.Partial || len(value.Plugins) != 0 || report.Counts["skipped.discovery"] != 1 {
+		t.Fatalf("partial=%t counts=%v requests=%v", value.Partial, report.Counts, github.requests)
+	}
+}
+
+func TestRefreshReservesVerificationBeforeConsumerReads(t *testing.T) {
+	for name, test := range map[string]struct {
+		affordable int
+		listed     bool
+	}{
+		// Seven calls cover one producer, but no consumer read.
+		"seven calls skip the consumer page": {7, false},
+		// Three consumer calls plus seven verification calls fit exactly.
+		"ten calls list the lead": {10, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			github := newFakeGitHub(t)
+			app := github.repository("user/app", 20)
+			app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/one\n"
+			github.publish(github.repository("dep/one", 30), "1.0.0", []string{""})
+			github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+			// A near reset lets the few affordable calls go at the window pace.
+			github.core = quota{Remaining: 100 + test.affordable, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+
+			value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
+
+			if test.listed {
+				if !slices.Equal(sources(value), []string{"github:dep/one"}) {
+					t.Fatalf("sources = %v counts = %v", sources(value), report.Counts)
+				}
+				return
+			}
+			if github.count("/search/") != 1 || github.count("user/app") != 0 || !value.Partial || len(value.Plugins) != 0 || report.Counts["skipped.consumer"] != 1 {
+				t.Fatalf("partial=%t counts=%v requests=%v", value.Partial, report.Counts, github.requests)
+			}
+		})
+	}
+}
+
+func TestRefreshSharesReservationAcrossSelectors(t *testing.T) {
+	// Seven calls cover both selectors. Including the root reserves one fallback read.
+	for allowance, want := range map[int]int{7: 2, 8: 3} {
+		t.Run(fmt.Sprintf("allowance=%d", allowance), func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			github := newFakeGitHub(t)
+			multi := github.repository("owner/multi", 10)
+			github.publish(multi, "1.0.0", []string{"", "alpha", "beta"})
+			github.addSearch(producerQuery, 3,
+				hit("owner/multi", 10, "agent-plugin.yaml", false),
+				hit("owner/multi", 10, "plugins/alpha/agent-plugin.yaml", false),
+				hit("owner/multi", 10, "plugins/beta/agent-plugin.yaml", false),
+			)
+			github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+			github.core = quota{Remaining: 100 + allowance, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+
+			value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
+
+			if len(value.Plugins) != want || report.Counts["admitted"] != want || !value.Partial || report.Counts["skipped"] != 3-want {
+				t.Fatalf("sources=%v partial=%t counts=%v", sources(value), value.Partial, report.Counts)
+			}
+			if github.count("/search/") != 1 || github.count("git/trees/HEAD") != 1 {
+				t.Fatalf("spent on results that could not land: %v", github.requests)
+			}
+		})
+	}
+}
+
+func TestRefreshStopsReadingOnceLeadsAreFull(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	github.publish(github.repository("dep/one", 30), "1.0.0", []string{""})
+	github.addSearch(producerQuery, 1, hit("dep/one", 30, "agent-plugin.yaml", false))
+	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+	options := testOptions(github, clock)
+	options.Limits.NewSources = 1
+
+	value, _ := refresh(t, emptyCatalog(), options)
+
+	if github.count("/search/") != 1 || !value.Partial || !slices.Equal(sources(value), []string{"github:dep/one"}) {
+		t.Fatalf("searches=%d partial=%t sources=%v", github.count("/search/"), value.Partial, sources(value))
+	}
+}
+
+func TestRefreshSkipsALeadGroupOtherJobsLeftNoRoomFor(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	multi := github.repository("owner/multi", 10)
+	github.publish(multi, "1.0.0", []string{"", "alpha", "beta"})
+	one := github.repository("user/one", 20)
+	one.files["agents.yaml"] = "dependencies:\n  - source: github:owner/multi\n  - source: github:owner/multi#alpha\n  - source: github:owner/multi#beta\n"
+	two := github.repository("user/two", 21)
+	two.files["agents.yaml"] = one.files["agents.yaml"]
+	github.addSearch(consumerQuery, 2, hit("user/one", 20, "agents.yaml", false), hit("user/two", 21, "agents.yaml", false))
+	// The group is admitted after the first file, but outside use of the
+	// token spends five calls per crawler call while the second file is read.
+	github.core = quota{Remaining: 131, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+	options := testOptions(github, clock)
+	options.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := github.RoundTrip(req)
+		if strings.HasSuffix(req.URL.Path, "/contents/agents.yaml") {
+			github.outsidePerCall = 5
+		}
+		return resp, err
+	})
+
+	value, report := refresh(t, emptyCatalog(), options)
+
+	if github.count("owner/multi") != 0 || !value.Partial || report.Counts["skipped"] != 3 || report.Counts["leads"] != 3 {
+		t.Fatalf("partial=%t counts=%v requests=%v", value.Partial, report.Counts, github.requests)
+	}
+}
+
+func TestRefreshStopsSearchingWhenNoLeadCouldLand(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	github.publish(github.repository("dep/one", 30), "1.0.0", []string{""})
+	app := github.repository("user/app", 20)
+	app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/two\n"
+	github.addSearch(producerQuery, 1, hit("dep/one", 30, "agent-plugin.yaml", false))
+	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+	options := testOptions(github, clock)
+	// Ten core calls are 4 s apart. One verification fits a 28 s pass from
+	// its start, but the queued one and another do not fit after the 7 s
+	// wait for a second search.
+	options.Limits.CoreCalls, options.Limits.Window, options.Limits.SearchGap = 10, 28*time.Second, 7*time.Second
+
+	value, report := refresh(t, emptyCatalog(), options)
+
+	if github.count("/search/") != 1 || !value.Partial || !slices.Equal(sources(value), []string{"github:dep/one"}) {
+		t.Fatalf("searches=%d partial=%t sources=%v counts=%v", github.count("/search/"), value.Partial, sources(value), report.Counts)
 	}
 }
 
@@ -657,9 +945,11 @@ func TestRefreshWarnsOnFullCheckBacklog(t *testing.T) {
 	repository.status["releases/latest"] = http.StatusBadGateway
 	clock.now = fixtureNow.Add(fullCheckEvery)
 
+	github.repository("owner/new", 20)
+	github.addSearch(producerQuery, 1, hit("owner/new", 20, "agent-plugin.yaml", false))
 	_, report := refresh(t, first, testOptions(github, clock))
 
-	if !slices.Contains(report.Alerts, "full-check backlog: 1 due rows at 0 completions per pass; due rows will expire unpublished: check the deferred and requests.core counts, then raise Limits.CoreCalls or run passes more often") {
+	if report.Counts["admitted"] != 1 || !slices.Contains(report.Alerts, "full-check backlog: 1 due rows at 0 completions per pass; due rows will expire unpublished: check the deferred and requests.core counts, then raise Limits.CoreCalls or run passes more often") {
 		t.Fatalf("alerts = %v, want backlog warning at zero progress", report.Alerts)
 	}
 }
@@ -807,5 +1097,367 @@ func TestVerificationDefersUnreadableSkillDirectory(t *testing.T) {
 	c.failed(source, manifest.ConsumerError(err), "invalid")
 	if !errors.Is(err, fs.ErrPermission) || !c.partial || len(c.rows) != 1 || c.counts["deferred.storage"] != 1 {
 		t.Fatalf("error=%v rows=%v counts=%v", err, c.rows, c.counts)
+	}
+}
+
+func emptyCatalog() Catalog {
+	return Catalog{SchemaVersion: SchemaVersion, GeneratedAt: "1970-01-01T00:00:00Z", Plugins: []Plugin{}}
+}
+
+func TestRefreshRotatesDiscoveryUnderSaturation(t *testing.T) {
+	seen := map[string]bool{}
+	for day := range 6 {
+		g := newFakeGitHub(t)
+		clock := &fakeClock{now: fixtureNow.Add(time.Duration(day) * 24 * time.Hour)}
+		g.core.Reset = clock.now.Add(time.Hour).Unix()
+		for _, name := range []string{"dep/unreleased", "dep/producer", "dep/consumer"} {
+			g.repository(name, 10)
+		}
+		g.repositories["dep/unreleased"].release = nil
+		g.addSearch(producerQuery, 2, hit("dep/unreleased", 10, "agent-plugin.yaml", false), hit("dep/producer", 10, "agent-plugin.yaml", false))
+		for _, name := range []string{"app/empty", "app/use"} {
+			app := g.repository(name, 20)
+			app.files["agents.yaml"] = "dependencies: []"
+			if name == "app/use" {
+				app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/consumer\n"
+			}
+			g.addSearch(consumerQuery, 2, hit(name, 20, "agents.yaml", false))
+		}
+		o := testOptions(g, clock)
+		o.Limits.NewSources = 1
+		o.Limits.ConsumerFiles = 1
+		value, _ := refresh(t, emptyCatalog(), o)
+		for _, p := range value.Plugins {
+			seen[p.Source] = true
+		}
+	}
+	for _, name := range []string{"github:dep/producer", "github:dep/consumer"} {
+		if !seen[name] {
+			t.Errorf("never discovered %s", name)
+		}
+	}
+}
+
+func TestRefreshReservesMetadataForEachRepository(t *testing.T) {
+	g := newFakeGitHub(t)
+	for _, name := range []string{"dep/one", "dep/two"} {
+		r := g.repository(name, 10)
+		r.release.Assets = []map[string]any{{"id": 7, "name": "acr-package.json", "url": "https://api.github.com/repos/" + name + "/releases/assets/7"}}
+		r.assets[7] = []byte(`{"metadataVersion":2}`)
+		g.addSearch(producerQuery, 2, hit(name, 10, "agent-plugin.yaml", false))
+	}
+	g.core = quota{Remaining: 110, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+	next, rep := refresh(t, emptyCatalog(), testOptions(g, &fakeClock{now: fixtureNow}))
+	if len(next.Plugins) != 1 || rep.Counts["leads"] != 1 || rep.Counts["warnings"] != 1 {
+		t.Fatalf("rows=%v report=%v", sources(next), rep)
+	}
+}
+
+func TestRefreshSearchTotalChangesBetweenPages(t *testing.T) {
+	for _, total := range []int{200, 201, 199} {
+		t.Run(fmt.Sprintf("200 to %d", total), func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.repository("dep/listable", 20)
+			for range 100 {
+				g.addSearch(producerQuery, 200, hit("dep/private", 10, "agent-plugin.yaml", true))
+			}
+			for range min(100, total-100) {
+				g.addSearch(producerQuery, 200, hit("dep/listable", 20, "agent-plugin.yaml", false))
+			}
+			o := testOptions(g, &fakeClock{now: fixtureNow})
+			o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				q := req.URL.Query()
+				if q.Get("q") == producerQuery && q.Get("page") == "2" {
+					g.total[producerQuery] = total
+				}
+				return g.RoundTrip(req)
+			})
+			next, _ := refresh(t, emptyCatalog(), o)
+			if _, ok := find(next, "github:dep/listable"); !ok || next.Partial != (total != 200) {
+				t.Fatalf("partial=%v sources=%v", next.Partial, sources(next))
+			}
+		})
+	}
+}
+
+func TestRefreshReachesNextPageWhenFirstPageFillsSlots(t *testing.T) {
+	g := newFakeGitHub(t)
+	unreleased := g.repository("dep/unreleased", 10)
+	unreleased.release = nil
+	g.repository("dep/listable", 20)
+	for i := range 100 {
+		manifestPath := fmt.Sprintf("plugins/plugin-%d/agent-plugin.yaml", i)
+		unreleased.files[manifestPath] = "present"
+		g.addSearch(producerQuery, 101, hit("dep/unreleased", 10, manifestPath, false))
+	}
+	g.addSearch(producerQuery, 101, hit("dep/listable", 20, "agent-plugin.yaml", false))
+	opts := testOptions(g, &fakeClock{now: fixtureNow})
+	opts.Limits.NewSources = 1
+	next, _ := refresh(t, emptyCatalog(), opts)
+	if _, ok := find(next, "github:dep/listable"); !ok {
+		t.Fatalf("second page never reached: %v", sources(next))
+	}
+}
+
+func TestRefreshReportsDeferredDiscoveryReads(t *testing.T) {
+	for _, tc := range []struct{ name, route, alert string }{
+		{"search", "", "code search deferred"},
+		{"lead verification", "releases/latest", "lead verification deferred"},
+		{"consumer identity", "", "consumer reads deferred"},
+		{"consumer file", "contents/agents.yaml", "consumer reads deferred"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			if tc.name == "search" {
+				g.searchStatus = map[int]int{1: http.StatusBadGateway}
+			} else if tc.name == "lead verification" {
+				r := g.repository("user/app", 20)
+				r.status[tc.route] = http.StatusBadGateway
+				g.addSearch(producerQuery, 1, hit("user/app", 20, "agent-plugin.yaml", false))
+			} else {
+				r := g.repository("user/app", 20)
+				r.status[tc.route] = http.StatusBadGateway
+				g.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+			}
+			next, report := refresh(t, emptyCatalog(), testOptions(g, &fakeClock{now: fixtureNow}))
+			var matching []string
+			for _, alert := range report.Alerts {
+				if strings.Contains(alert, tc.alert) {
+					matching = append(matching, alert)
+				}
+			}
+			if !next.Partial || len(matching) != 1 || !strings.Contains(matching[0], "retry") || strings.Contains(matching[0], "user/app") {
+				t.Fatalf("partial=%t alerts=%v", next.Partial, report.Alerts)
+			}
+		})
+	}
+}
+
+func TestRefreshRotatesDependenciesBeyondConsumerFileCap(t *testing.T) {
+	var declarations strings.Builder
+	declarations.WriteString("dependencies:\n")
+	for i := range 21 {
+		fmt.Fprintf(&declarations, "  - source: github:dep/plugin-%d\n", i)
+	}
+	clock := &fakeClock{now: fixtureNow}
+	prior := emptyCatalog()
+	for range 8 {
+		github := newFakeGitHub(t)
+		github.core.Reset = clock.now.Add(time.Hour).Unix()
+		github.repository("user/app", 20).files["agents.yaml"] = declarations.String()
+		github.repository("dep/plugin-20", 21)
+		github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+		options := testOptions(github, clock)
+		options.Limits.NewSources = 1
+		next, _ := refresh(t, prior, options)
+		if _, listed := find(next, "github:dep/plugin-20"); listed {
+			return
+		}
+		prior = next
+		clock.now = clock.now.Add(24 * time.Hour)
+	}
+	t.Fatal("the twenty-first dependency was never admitted behind unreleasable leads")
+}
+
+func TestRefreshDiscoversAfterAnExhaustedSearchWindowResets(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	g := newFakeGitHub(t)
+	g.codeSearch = quota{Remaining: 2, Used: 8, Reset: fixtureNow.Add(time.Minute).Unix()}
+	g.repository("owner/prior", 10)
+	g.repository("owner/new", 20)
+	g.addSearch(producerQuery, 1, hit("owner/new", 20, "agent-plugin.yaml", false))
+	o := testOptions(g, clock)
+	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/repos/owner/prior" {
+			clock.now = fixtureNow.Add(time.Minute)
+			g.codeSearch = quota{Remaining: 10, Reset: clock.now.Add(time.Minute).Unix()}
+		}
+		return g.RoundTrip(req)
+	})
+	next, report := refresh(t, listedCatalog(10, "github:owner/prior"), o)
+	if _, listed := find(next, "github:owner/new"); !listed || report.Counts["requests.search"] != 2 {
+		t.Fatalf("rows=%v counts=%v", sources(next), report.Counts)
+	}
+}
+
+func TestRefreshSharesUnavailableReleaseMetadata(t *testing.T) {
+	g := newFakeGitHub(t)
+	multi := g.repository("dep/multi", 10, "beta")
+	multi.release.Assets = []map[string]any{{"id": 7, "name": "acr-package.json", "url": "https://api.github.com/repos/dep/multi/releases/assets/7"}}
+	multi.status["releases/assets/7"] = http.StatusBadGateway
+	g.repository("dep/third", 20)
+	g.addSearch(producerQuery, 3, hit("dep/multi", 10, "agent-plugin.yaml", false),
+		hit("dep/multi", 10, "plugins/beta/agent-plugin.yaml", false), hit("dep/third", 20, "agent-plugin.yaml", false))
+	g.core = quota{Remaining: 115, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+	next, report := refresh(t, emptyCatalog(), testOptions(g, &fakeClock{now: fixtureNow}))
+	if len(next.Plugins) != 3 || report.Counts["leads"] != 3 || g.count("releases/assets/7") != 1 {
+		t.Fatalf("rows=%v counts=%v asset reads=%d", sources(next), report.Counts, g.count("releases/assets/7"))
+	}
+}
+
+func TestRefreshReportsSearchQuotaAfterReset(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			g := newFakeGitHub(t)
+			g.codeSearch.Used, g.codeSearch.Remaining = 4, 6
+			g.repository("owner/plugin", 10)
+			g.addSearch(producerQuery, 1, hit("owner/plugin", 10, "agent-plugin.yaml", false))
+			o := testOptions(g, clock)
+			o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "codeload.github.com" {
+					clock.now = fixtureNow.Add(time.Minute)
+					g.core = quota{Remaining: 5000, Reset: clock.now.Add(time.Hour).Unix()}
+					g.codeSearch = quota{Remaining: 10, Reset: clock.now.Add(time.Minute).Unix()}
+					if status != http.StatusOK {
+						g.rateStatus = status
+					}
+				}
+				resp, err := g.RoundTrip(req)
+				if err == nil && req.URL.Path == "/rate_limit" && !clock.now.Before(fixtureNow.Add(time.Minute)) {
+					resp.Header.Set("X-RateLimit-Used", "3")
+				}
+				return resp, err
+			})
+			next, report := refresh(t, emptyCatalog(), o)
+			if len(next.Plugins) != 1 || report.Counts["requests.rate_limit"] != 2 {
+				t.Fatalf("rows=%v counts=%v", sources(next), report.Counts)
+			}
+			if status == http.StatusOK {
+				if _, used := report.Counts["code_search.used"]; used || report.SearchRunOut != "unavailable" || report.Counts["code_search.remaining"] != 10 || report.Counts["core.remaining"] != 5000 || report.Counts["core.used"] != 3 {
+					t.Fatalf("refreshed quota: %+v", report)
+				}
+			} else if _, ok := report.Counts["code_search.remaining"]; ok || report.SearchRunOut != "unavailable" || strings.Contains(strings.Join(report.Alerts, " "), "code_search quota projected") {
+				t.Fatalf("expired quota: %+v", report)
+			}
+		})
+	}
+}
+
+func TestRefreshSharesListedRepositoryWithDiscoveredSelector(t *testing.T) {
+	for source, trees := range map[string]int{"github:owner/multi#old": 1, "github:owner/multi": 2} {
+		t.Run(source, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.repository("owner/multi", 10, "old", "new")
+			g.addSearch(producerQuery, 1, hit("owner/multi", 10, "plugins/new/agent-plugin.yaml", false))
+			prior := listedCatalog(10, source)
+			prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-fullCheckEvery))
+			next, report := refresh(t, prior, testOptions(g, &fakeClock{now: fixtureNow}))
+			if len(next.Plugins) != 2 || report.Counts["verified"] != 1 || report.Counts["admitted"] != 1 ||
+				g.count("git/trees/HEAD") != trees || g.count("legacy.tar.gz") != 1 {
+				t.Fatalf("rows=%v counts=%v trees=%d archives=%d", sources(next), report.Counts, g.count("git/trees/HEAD"), g.count("legacy.tar.gz"))
+			}
+		})
+	}
+}
+
+func TestListedRootSurvivesOversizeRecursiveTree(t *testing.T) {
+	for mixed, deferred := range map[bool]int{false: 0, true: 1} {
+		t.Run(fmt.Sprintf("mixed=%t", mixed), func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.repository("owner/large", 10, "nested")
+			prior := listedCatalog(10, "github:owner/large")
+			if mixed {
+				prior = listedCatalog(10, "github:owner/large", "github:owner/large#nested")
+			}
+			prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-expireAfter))
+			o := testOptions(g, &fakeClock{now: fixtureNow})
+			o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp, err := g.RoundTrip(req)
+				if err == nil && req.URL.Query().Has("recursive") {
+					resp.Body.Close()
+					resp.Body = io.NopCloser(strings.NewReader(strings.Repeat(" ", 4<<20) + `{"tree":[]}`))
+				}
+				return resp, err
+			})
+			next, report := refresh(t, prior, o)
+			if _, ok := find(next, "github:owner/large"); !ok || report.Counts["verified"] != 1 || report.Counts["deferred"] != deferred {
+				t.Fatalf("root rows=%v counts=%v", sources(next), report.Counts)
+			}
+		})
+	}
+}
+
+func TestRefreshReservesIdentityRetry(t *testing.T) {
+	g := newFakeGitHub(t)
+	for _, name := range []string{"dep/one", "dep/two"} {
+		r := g.repository(name, 10)
+		r.release.Assets = []map[string]any{{"id": 7, "name": "acr-package.json"}}
+		r.assets[7] = []byte(`{"metadataVersion":2}`)
+		g.addSearch(producerQuery, 2, hit(name, 10, "agent-plugin.yaml", false))
+	}
+	g.core = quota{Remaining: 112, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+	o := testOptions(g, &fakeClock{now: fixtureNow})
+	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := g.RoundTrip(req)
+		if err == nil && strings.HasPrefix(req.URL.Path, "/repos/dep/") && strings.Count(req.URL.Path, "/") == 3 && g.count(req.URL.Path) == 1 {
+			resp.StatusCode = http.StatusNotFound
+		}
+		return resp, err
+	})
+	next, report := refresh(t, emptyCatalog(), o)
+	if len(next.Plugins) != 1 || report.Counts["leads"] != 1 || !next.Partial {
+		t.Fatalf("rows=%v counts=%v partial=%v", sources(next), report.Counts, next.Partial)
+	}
+}
+
+func TestRefreshDefersMalformedSearchPage(t *testing.T) {
+	for _, body := range []string{
+		`{}`, `null`, `[]`, `{"incomplete_results":false,"items":[]}`, `{"incomplete_results":false,"total_count":null,"items":[]}`,
+		`{"incomplete_results":false,"total_count":1.5,"items":[]}`, `{"incomplete_results":false,"total_count":-1,"items":[]}`,
+		`{"incomplete_results":false,"total_count":0}`, `{"incomplete_results":false,"total_count":0,"items":null}`, `{"incomplete_results":false,"total_count":0,"items":{}}`,
+		`{"incomplete_results":false,"total_count":1,"items":[]}`, `{"incomplete_results":false,"total_count":2,"items":[{}]}`, `{"incomplete_results":false,"total_count":0,"items":[{}]}`,
+		`{"total_count":0,"items":[]}`, `{"total_count":0,"items":[],"incomplete_results":null}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			o := testOptions(g, &fakeClock{now: fixtureNow})
+			o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp, err := g.RoundTrip(req)
+				if err == nil && req.URL.Query().Get("q") == producerQuery {
+					resp.Body.Close()
+					resp.Body = io.NopCloser(strings.NewReader(body))
+				}
+				return resp, err
+			})
+			next, report := refresh(t, emptyCatalog(), o)
+			if !next.Partial || report.Counts["deferred.search"] != 1 {
+				t.Fatalf("partial=%v counts=%v", next.Partial, report.Counts)
+			}
+		})
+	}
+}
+
+func TestRefreshDiscoversSelectorAfterShallowTreeFailure(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.repository("owner/multi", 10, "new")
+	g.addSearch(producerQuery, 1, hit("owner/multi", 10, "plugins/new/agent-plugin.yaml", false))
+	o := testOptions(g, &fakeClock{now: fixtureNow})
+	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := g.RoundTrip(req)
+		if err == nil && req.URL.Path == "/repos/owner/multi/git/trees/HEAD" && !req.URL.Query().Has("recursive") {
+			resp.StatusCode = http.StatusBadGateway
+		}
+		return resp, err
+	})
+	next, report := refresh(t, listedCatalog(10, "github:owner/multi"), o)
+	if _, ok := find(next, "github:owner/multi#new"); !ok || !next.Partial || report.Counts["deferred"] != 1 || g.count("git/trees/HEAD") != 2 || g.count("legacy.tar.gz") != 1 {
+		t.Fatalf("rows=%v report=%v requests=%v", sources(next), report, g.requests)
+	}
+}
+
+func TestIncompleteSearchReportsRetryAndKeepsHits(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.incompleteSearch = true
+	g.repository("owner/plugin", 10)
+	g.addSearch(producerQuery, 1, hit("owner/plugin", 10, "agent-plugin.yaml", false))
+	next, report := refresh(t, emptyCatalog(), testOptions(g, &fakeClock{now: fixtureNow}))
+	if _, ok := find(next, "github:owner/plugin"); !ok || !next.Partial || report.Counts["incomplete.search"] != 2 {
+		t.Fatalf("rows=%v partial=%v counts=%v", sources(next), next.Partial, report.Counts)
+	}
+	if !slices.ContainsFunc(report.Alerts, func(alert string) bool {
+		return strings.Contains(alert, "incomplete") && strings.Contains(alert, "retry")
+	}) {
+		t.Fatalf("incomplete search alerts = %v", report.Alerts)
 	}
 }

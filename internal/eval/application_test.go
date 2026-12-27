@@ -43,6 +43,9 @@ artifacts:
     - id: check
       event: stop
       path: hooks/check.sh
+    - id: close
+      event: session-end
+      path: hooks/check.sh
 `)
 	write(t, dir, "skills/search/SKILL.md", "---\nname: search\ndescription: Find routes.\n---\n# Search\n")
 	write(t, dir, "hooks/check.sh", "#!/bin/sh\necho hook >> \"$STARTED\"\n")
@@ -117,7 +120,11 @@ func TestOfflinePreview(t *testing.T) {
 				t.Fatalf("scenario: %v", s)
 			}
 		}
-		if !strings.Contains(fmt.Sprint(p["notices"]), "adapter_hook_skipped") || !strings.Contains(fmt.Sprint(p["hooks"]), "id:check") {
+		notices := fmt.Sprint(p["notices"])
+		wantSkipped := tc.agent == nil // Antigravity skips session-end. Grok delivers both hooks.
+		if strings.Contains(notices, "adapter_hook_skipped") != wantSkipped ||
+			strings.Contains(notices, "antigravity skips hook close (session-end)") != wantSkipped ||
+			strings.Contains(notices, "skips hook check (stop)") || !strings.Contains(fmt.Sprint(p["hooks"]), "id:check") {
 			t.Fatal(out)
 		}
 	}

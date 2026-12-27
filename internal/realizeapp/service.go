@@ -112,10 +112,11 @@ func (err *MaterializationError) Unwrap() error {
 
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
-	Agents     []string         `json:"agents"`
-	Plan       realize.Plan     `json:"plan"`
-	Notices    []adapter.Notice `json:"notices,omitempty"`
-	RolledBack bool             `json:"rolledBack,omitempty"`
+	PackageContents *cli.PackageContents `json:"-"`
+	Agents          []string             `json:"agents"`
+	Plan            realize.Plan         `json:"plan"`
+	Notices         []adapter.Notice     `json:"notices,omitempty"`
+	RolledBack      bool                 `json:"rolledBack,omitempty"`
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -403,13 +404,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if err != nil {
 		return Result{}, err
 	}
-	if err := refuseWithoutHostAgents(agentIDs, slices.Concat(state.Project.Agents, retainedAgents), "grok", "Grok", []string{"claude-code", "codex", "cursor"}); err != nil {
+	if err := refuseWithoutHostAgents(agentIDs, slices.Concat(state.Project.Agents, retainedAgents), "grok", "Grok reads the files that agent realizes", []string{"claude-code", "codex", "cursor"}); err != nil {
 		return Result{}, err
 	}
 	if err := refuseCopiesOfRetained(agentIDs, state.Project.SharedSkills && ownsShared, carried, "grok", "Grok", grok.SkillsRoot, []string{"claude-code", "codex"}, []string{"claude-code", "cursor"}); err != nil {
 		return Result{}, err
 	}
-	if err := refuseWithoutHostAgents(agentIDs, slices.Concat(state.Project.Agents, retainedAgents), "copilot", "Copilot", []string{"claude-code", "codex", "grok"}); err != nil {
+	if err := refuseWithoutHostAgents(agentIDs, slices.Concat(state.Project.Agents, retainedAgents), "copilot", "Copilot reads the files that agent realizes", []string{"claude-code", "codex", "grok"}); err != nil {
 		return Result{}, err
 	}
 	if err := refuseCopiesOfRetained(agentIDs, state.Project.SharedSkills && ownsShared, carried, "copilot", "Copilot", copilot.SkillsRoot,
@@ -485,6 +486,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 
 	packages := make([]adapter.Package, 0, len(state.Lock.Dependencies))
+	var contents cli.PackageContents
 	var cleanups []func() error
 	defer func() {
 		for index := len(cleanups) - 1; index >= 0; index-- {
@@ -507,6 +509,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, &MaterializationError{Source: locked.Source, Err: loadErr}
 		}
 		cleanups = append(cleanups, cleanup)
+		kinds := materialized.Manifest.Artifacts.LayoutContents()
+		contents.Rules = contents.Rules || kinds.Rules
+		contents.Skills = contents.Skills || kinds.Skills
+		contents.Scripts = contents.Scripts || kinds.Scripts
 		packages = append(packages, adapter.Package{Source: locked.Source, Root: os.DirFS(materialized.Root), Manifest: materialized.Manifest})
 	}
 	if err := realize.VerifyProjectRoot(root); err != nil {
@@ -522,6 +528,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, incompatible
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
+	engine := service.engine
 	var instructions []byte
 	if !tracked {
 		instructions, err = loadProjectInstructions(ctx, root, agentIDs)
@@ -562,6 +569,16 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err := refuseCopilotOverlap(visible, agentIDs, state.Project.Agents, ownsShared, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
+		// A subset that keeps another host's hook entries would leave that
+		// binding as it was, so it must select that host too.
+		if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 }) {
+			kept := retainedHookAdapters(carried)
+			for _, id := range agentIDs {
+				if err := refuseWithoutHostAgents(agentIDs, kept.Agents, id, "the retained host also runs these hooks", kept.HookImporters(id)); err != nil {
+					return Result{}, err
+				}
+			}
+		}
 		for i, candidate := range adapters {
 			if service.publicationLayout || (runtime.GOOS != "darwin" && runtime.GOOS != "linux") {
 				continue
@@ -594,6 +611,32 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				copilotHookLayout = found && prefix == ""
 				native.GitRoot = copilotHookLayout
 				adapters[i] = native
+			}
+		}
+		var hookHosts adapter.Selection
+		if grokHookLayout {
+			hookHosts.Agents = append(hookHosts.Agents, "grok")
+		}
+		if slices.Contains(agentIDs, "cursor") {
+			hookHosts.Agents = append(hookHosts.Agents, "cursor")
+		}
+		for i, candidate := range adapters {
+			var check func() error
+			switch native := candidate.(type) {
+			case claudecode.Adapter:
+				native.StandDown = hookHosts.HookImporters("claude-code")
+				native.FreshnessStandDown, check, err = freshnessStandDown(snapshot, carried, agentIDs, visible, policy, "cursor")
+				adapters[i] = native
+			case cursor.Adapter:
+				native.StandDown = hookHosts.HookImporters("cursor")
+				native.FreshnessStandDown, check, err = freshnessStandDown(snapshot, carried, agentIDs, visible, policy, "claude-code")
+				adapters[i] = native
+			}
+			if err != nil {
+				return Result{}, err
+			}
+			if check != nil {
+				engine = engine.WithInputCheck(check)
 			}
 		}
 		if hookPackage, present := freshness.HookPackage(policy); present {
@@ -686,8 +729,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		switch {
 		case len(activeCompanions) > 0:
 			recovery = fmt.Sprintf(" ACR registers this hook for %s in this realization.", strings.Join(activeCompanions, ", "))
-		case slices.Contains(state.Project.Agents, "claude-code") && slices.Contains(state.Project.Agents, "cursor"):
-			recovery = " Cursor also loads Claude Code hooks, so remove claude-code or cursor from agents.yaml and run acr realize without --agent to register this hook."
 		case slices.ContainsFunc(state.Project.Agents, deliversHooks):
 			recovery = " Run acr realize without --agent to register this hook for the compatible agents already in agents.yaml."
 		default:
@@ -708,7 +749,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
 	if !selectiveRemoval && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
-		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, selectedAntigravity, selectedAntigravity && !configuredAntigravity); err != nil {
+		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity); err != nil {
 			return Result{}, err
 		}
 	}
@@ -861,9 +902,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var plan realize.Plan
 	var runErr error
 	if project != nil {
-		plan, runErr = service.engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
+		plan, runErr = engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
 	} else {
-		plan, runErr = service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
+		plan, runErr = engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
 	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
 		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
@@ -891,7 +932,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if mode == realize.ModeCheck && runErr == nil {
 		runErr = checkOrphanOutputs(root, state, agentIDs, state.Project.SharedSkills && ownsShared, committed, boundReceipt, &plan)
 	}
-	return Result{Agents: agentIDs, Plan: plan, Notices: notices}, runErr
+	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
 }
 
 // coversConfiguredAgents reports whether this invocation's selection includes
@@ -913,7 +954,7 @@ func coversConfiguredAgents(selected, configured []string) bool {
 
 // refuseWithoutHostAgents requires a consumer's configured or retained producers
 // to be selected alongside it in a subset.
-func refuseWithoutHostAgents(selected, present []string, id, name string, producers []string) error {
+func refuseWithoutHostAgents(selected, present []string, id, reason string, producers []string) error {
 	if !slices.Contains(selected, id) {
 		return nil
 	}
@@ -926,7 +967,114 @@ func refuseWithoutHostAgents(selected, present []string, id, name string, produc
 	if len(missing) == 0 {
 		return nil
 	}
-	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s reads the files that agent realizes\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), name, strings.Join(missing, " --agent "))
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), reason, strings.Join(missing, " --agent "))
+}
+
+const reorderedHandlerAdvice = "For a reordered handler, restore ACR's field order before retrying with both agents (type before command in Claude Code, command before timeout in Cursor). If you want to drop the retained binding and it is the file's only session-start handler, delete it and retry the original subset."
+
+// When both bindings are rendered together, Cursor uses its native advisory
+// and Grok imports Claude's. In a subset,
+// defer only where the retained command dispatches and recheck it during apply.
+func freshnessStandDown(project adapter.Snapshot, carried realize.Ledger, selected []string, visible adapter.Selection, policy freshness.Policy, companion string) ([]string, func() error, error) {
+	if slices.Contains(selected, companion) {
+		if companion == "cursor" {
+			return []string{"cursor"}, nil, nil
+		}
+		return visible.HookImporters("cursor"), nil, nil
+	}
+	command, err := retainedFreshnessCommand(project, carried, companion, policy)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Cursor can disable Claude imports. Its native binding must always run
+	// there, even when the retained binding came from an older realization.
+	cursorNative := companion == "cursor"
+	if command != "" && adapter.HookRunsUnder(command, "cursor") != cursorNative {
+		return nil, nil, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("the retained %s freshness hook needs a new Cursor guard; add --agent %s or run without --agent. %s", companion, companion, reorderedHandlerAdvice)
+	}
+	var hosts []string
+	for _, host := range visible.HookImporters("claude-code") {
+		if adapter.HookRunsUnder(command, host) {
+			hosts = append(hosts, host)
+		}
+	}
+	check := func() error {
+		live, err := retainedFreshnessCommand(project, carried, companion, policy)
+		if err != nil {
+			return err
+		}
+		if live != command {
+			return diagnostic.WithAdvice(fmt.Errorf("retained %s freshness binding changed during realization", companion), "retry against current checkout state")
+		}
+		return nil
+	}
+	return hosts, check, nil
+}
+
+func retainedFreshnessCommand(project adapter.Snapshot, carried realize.Ledger, agent string, policy freshness.Policy) (string, error) {
+	var command, executable string
+	translator := agent != "cursor"
+	for _, target := range carried.Targets {
+		for _, entry := range target.Entries {
+			if entry.Adapter != agent {
+				continue
+			}
+			isTranslator := agent == "cursor" && target.Path == ".cursor/hooks/"+adapter.HookTranslatorBasename
+			if !isTranslator && !adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
+				continue
+			}
+			file, err := project.ReadFile(target.Path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			if (isTranslator || entry.ArtifactKind == realize.ArtifactFile) && file.Hash != entry.ManagedHash {
+				return "", diagnostic.WithAdvice(fmt.Errorf("retained freshness input %s has changed", target.Path), "restore the managed file and retry")
+			}
+			switch {
+			case isTranslator:
+				translator = true
+			case entry.ArtifactKind == realize.ArtifactFile:
+				if file.Mode.Perm()&0o100 != 0 {
+					executable = target.Path
+				}
+			case entry.ArtifactKind == realize.ArtifactStructuredEntry:
+				command, err = preserve.ManagedSessionStartCommand(target.Path, file.Content, entry.ManagedHash)
+				if err != nil {
+					return "", diagnostic.WithAdvice(err, "restore the recorded SessionStart handler, including its field order, and retry")
+				}
+			}
+		}
+	}
+	if command == "" || executable == "" || !translator {
+		return "", nil
+	}
+	if pkg, enabled := freshness.HookPackage(policy); enabled {
+		hook := pkg.Manifest.Artifacts.Hooks[0]
+		owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
+		render := cursor.New().HookCommand
+		if agent == "claude-code" {
+			render = claudecode.New().HookCommand
+		}
+		if adapter.StripHookStandDown(command) == render(owner, executable, hook.Args) {
+			return command, nil
+		}
+	}
+	return "", cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("the retained %s freshness binding needs to be reconciled with policy %s; add --agent %s or run without --agent. %s", agent, policy, agent, reorderedHandlerAdvice)
+}
+
+func retainedHookAdapters(carried realize.Ledger) adapter.Selection {
+	var kept []string
+	for _, target := range carried.Targets {
+		for _, entry := range target.Entries {
+			if entry.ArtifactKind == realize.ArtifactStructuredEntry && !slices.Contains(kept, entry.Adapter) {
+				kept = append(kept, entry.Adapter)
+			}
+		}
+	}
+	return adapter.Selection{Agents: kept}
 }
 
 // retainedOutputs names the agents whose outputs a subset run keeps, and
@@ -987,9 +1135,8 @@ func hasGrokPackageEvent(packages []adapter.Package) bool {
 	return false
 }
 
-// Grok also discovers Claude Code and Cursor bindings. Do not publish a native
-// gate alongside an imported package binding, or rely on an imported copy
-// when native projection is skipped. A subset can retain either kind.
+// Grok also loads the skill trees other agents write. A subset can retain
+// one of them.
 //
 // visible is every agent whose outputs the project holds and its shared skill
 // layout. adapter.Selection decides which of them Grok cannot sit beside, the
@@ -1009,36 +1156,13 @@ func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, re
 		return nil
 	}
 	visible.Agents = append(slices.Clone(visible.Agents), "grok")
-	companion := len(visible.GrokHookCompanions()) != 0
-	var hooks, skills []adapter.UnsupportedCombination
+	var skills []adapter.UnsupportedCombination
 	for _, pkg := range packages {
-		for _, hook := range pkg.Manifest.Artifacts.Hooks {
-			hooks = append(hooks, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: hook.ID, Kind: adapter.ArtifactHook, Event: hook.Event})
-		}
 		for _, skill := range pkg.Manifest.Artifacts.Skills {
 			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
 		}
 	}
-	visible.Hooks, visible.Skills = len(hooks) != 0, len(skills) != 0
-	if visible.Refuses(adapter.ConflictGrokHooks) {
-		return fmt.Errorf("%w. Grok also discovers the package hooks ACR writes for Claude Code and Cursor, which can duplicate native dispatch or fail open. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook", &adapter.UnsupportedError{Combinations: hooks})
-	}
-	for _, ledger := range retained {
-		for _, target := range ledger.Targets {
-			for _, entry := range target.Entries {
-				if entry.ArtifactKind != realize.ArtifactStructuredEntry || adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
-					continue
-				}
-				imported := entry.Adapter == "claude-code" && target.Path == ".claude/settings.json" ||
-					entry.Adapter == "cursor" && target.Path == ".cursor/hooks.json"
-				native := entry.Adapter == "grok" && target.Path == grok.HooksConfig
-				if imported || native && companion {
-					combination := adapter.UnsupportedCombination{AdapterID: "grok", Source: entry.Source, ArtifactID: entry.ArtifactID, Kind: adapter.ArtifactHook}
-					return fmt.Errorf("%w. The --agent selection retains package hook %q in %s, which Grok can still discover. Choose Grok without Claude Code or Cursor and run acr realize without --agent to retire stale outputs", &adapter.UnsupportedError{Combinations: []adapter.UnsupportedCombination{combination}}, entry.ArtifactID, target.Path)
-				}
-			}
-		}
-	}
+	visible.Skills = len(skills) != 0
 	if visible.Refuses(adapter.ConflictGrokSkillTrees) {
 		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(visible.GrokSkillTrees(), " and "))
 	}
@@ -1134,7 +1258,7 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 	// The coordinator refreshes shared skills only when all configured agents
 	// are selected, including when the last shared skill needs to be removed.
 	if !ownsShared && (retainedSharedSkills || visible.Skills && visible.SharedSkills) {
-		return refuseWithoutHostAgents(selected, configured, "copilot", "Copilot", configured)
+		return refuseWithoutHostAgents(selected, configured, "copilot", "Copilot reads the files that agent realizes", configured)
 	}
 	return nil
 }
@@ -1151,8 +1275,8 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 		}
 		switch id {
 		case "antigravity":
-			rules := len(adapter.Selection{Agents: ids}.AntigravityRuleProducers()) != 0
-			adapters = append(adapters, antigravity.Adapter{Rules: rules, Skills: sharedSkills, Scripts: rules || slices.Contains(ids, "cursor")})
+			selection := adapter.Selection{Agents: ids}
+			adapters = append(adapters, antigravity.Adapter{Rules: len(selection.AntigravityRuleProducers()) != 0, Skills: sharedSkills, Scripts: selection.AntigravityScripts()})
 		case "claude-code":
 			adapters = append(adapters, claudecode.New())
 		case "codex":

@@ -8,10 +8,23 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/dependencytest"
+	"github.com/jbaruch/agentic-context-registry/internal/freshnessapp"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
+	"github.com/jbaruch/agentic-context-registry/internal/setupapp"
 )
 
 // withInstalledAgents puts executables with exactly the named commands ahead
@@ -66,5 +79,214 @@ func TestComposedBinarySelectsAnInstalledAgentBesideProjectFiles(t *testing.T) {
 				t.Fatalf("init exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
 			}
 		})
+	}
+}
+
+// Accept the actual prompt defaults and install the package in a Git checkout
+// so Grok has a native hook to write. A saved but unrealizable selection fails
+// the install itself, even if the setup question looked correct.
+func TestGrokFirstInstallDefaults(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	for _, skills := range []bool{false, true} {
+		pkg := grokSetupPackage(t, skills)
+		remote := dependencytest.NewRemote()
+		remote.Latest[pkg.source] = dependency.Release{ID: 1, Tag: pkg.tag}
+		remote.Commits[pkg.source+"@refs/tags/"+pkg.tag] = pkg.commit
+		remote.Archives[pkg.source+"@"+pkg.commit] = pkg.archive
+		for mask := 1; mask < 8; mask++ {
+			var commands, installed []string
+			for i, agent := range []string{"claude-code", "cursor", "grok"} {
+				if mask&(1<<i) != 0 {
+					installed = append(installed, agent)
+					commands = append(commands, []string{"claude", "cursor-agent", "grok"}[i])
+				}
+			}
+			sources := []string{pkg.source}
+			if mask == 7 {
+				sources = append(sources, "./package")
+			}
+			for _, source := range sources {
+				t.Run(fmt.Sprintf("%s/skills=%t/%s", strings.Join(installed, "+"), skills, source), func(t *testing.T) {
+					root := t.TempDir()
+					if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+						t.Fatalf("git init: %s: %v", out, err)
+					}
+					if source == "./package" {
+						dir := filepath.Join(root, "package")
+						if err := os.Mkdir(dir, 0755); err != nil {
+							t.Fatal(err)
+						}
+						if err := dependency.ExtractPackageArchive(pkg.archive, dir); err != nil {
+							t.Fatal(err)
+						}
+					}
+					withInstalledAgents(t, commands...)
+					run := func(answer string) (int, string) {
+						var stderr bytes.Buffer
+						prompt := setupapp.NewTerminalPrompter(strings.NewReader(answer), &stderr, true)
+						app := setupapp.NewApplication(realizeapp.NewApplication(remote), prompt, setup.LocalHost())
+						runner := cli.New(io.Discard, &stderr, app, cli.Build{Version: "test"})
+						code := runner.Run(t.Context(), []string{"install", source, "--project", root, "--freshness", "none"})
+						return code, stderr.String()
+					}
+					if skills && mask == 7 {
+						if code, stderr := run(""); code != cli.ExitUsage || !strings.Contains(stderr, "setup cancelled") {
+							t.Fatalf("cancelled setup exit %d: %s", code, stderr)
+						}
+						for _, path := range []string{dependency.ProjectFilename, dependency.LockFilename} {
+							if _, err := os.Stat(filepath.Join(root, path)); !os.IsNotExist(err) {
+								t.Fatalf("%s after cancellation: %v", path, err)
+							}
+						}
+					}
+					code, stderr := run("\n")
+					if code != 0 {
+						t.Fatalf("install exit %d: %s", code, stderr)
+					}
+					project, err := dependency.LoadProject(root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := installed
+					if skills && mask == 7 {
+						want = []string{"claude-code", "cursor"}
+						if !strings.Contains(stderr, "Grok would load the same package skill") || strings.Contains(stderr, "--agent claude-code --agent cursor --agent grok") {
+							t.Fatalf("expected the skill conflict and a compatible suggestion: %s", stderr)
+						}
+					}
+					if !slices.Equal(project.Agents, want) {
+						t.Fatalf("saved agents %v, want %v", project.Agents, want)
+					}
+					if slices.Contains(want, "grok") && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") {
+						if _, err := os.Stat(filepath.Join(root, ".grok/hooks/acr.json")); err != nil {
+							t.Fatalf("Grok hook: %v", err)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func grokSetupPackage(t *testing.T, skills bool) *journeyPackage {
+	t.Helper()
+	const name = "example/defaults"
+	metadata := "schemaVersion: 1\nname: " + name + "\nversion: 1.0.0\nsource:\n  repository: https://github.com/" + name + "\nartifacts:\n  hooks:\n    - id: start\n      event: session-start\n      path: hooks/start.sh\n"
+	files := []journeyFile{{path: "hooks/start.sh", body: "#!/bin/sh\nexit 0\n", executable: true}}
+	if skills {
+		metadata += "  skills:\n    - id: guide\n      path: skills/guide\n"
+		files = append(files, journeyFile{path: "skills/guide/SKILL.md", body: "---\nname: guide\ndescription: Project guide\n---\n"})
+	}
+	return newJourneyPackageFrom(t, name, "1.0.0", append(files, journeyFile{path: "agent-plugin.yaml", body: metadata}))
+}
+
+// firstInstallCLI runs install and freshness against a real local package. Its
+// directory has a space so the refusal's printed shell command needs quoting.
+func firstInstallCLI(t *testing.T, skills bool, answer string, commands ...string) (*cli.Runner, string, *bytes.Buffer) {
+	t.Helper()
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	withInstalledAgents(t, commands...)
+	root := t.TempDir()
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	dir := filepath.Join(root, "local package")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := dependency.ExtractPackageArchive(grokSetupPackage(t, skills).archive, dir); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	prompt := setupapp.NewTerminalPrompter(strings.NewReader(answer), &stderr, true)
+	app := setupapp.NewApplication(freshnessapp.NewApplication(nil), prompt, setup.LocalHost())
+	return cli.New(io.Discard, &stderr, app, cli.Build{Version: "test"}), root, &stderr
+}
+
+func TestVerifiedGrokExplicitRefusal(t *testing.T) {
+	runner, root, stderr := firstInstallCLI(t, true, "")
+	code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none", "--non-interactive", "--agent", "claude-code", "--agent", "cursor", "--agent", "grok"})
+	if code != cli.ExitUsage {
+		t.Errorf("refusal exit %d: %s", code, stderr)
+	}
+	for _, path := range []string{dependency.ProjectFilename, dependency.LockFilename} {
+		if _, err := os.Stat(filepath.Join(root, path)); !os.IsNotExist(err) {
+			t.Errorf("after refusal %s: %v", path, err)
+		}
+	}
+	_, retry, ok := strings.Cut(stderr.String(), "\nacr install ")
+	if !ok {
+		t.Fatalf("no retry in %q", stderr)
+	}
+	// Let the shell parse the command exactly as pasted, then run the
+	// recovered argv through the same CLI.
+	command := "acr() { printf '%s\\0' \"$@\"; }\nacr install " + strings.TrimSuffix(retry, "\n")
+	output, err := exec.Command("/bin/sh", "-c", command).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	code = runner.Run(t.Context(), strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00"))
+	if code != 0 {
+		t.Fatalf("retry exit %d: %s", code, stderr)
+	}
+	project, err := dependency.LoadProject(root)
+	if err != nil || !slices.Equal(project.Agents, []string{"claude-code", "cursor"}) || project.Freshness != "none" {
+		t.Fatalf("retried project %+v: %v", project, err)
+	}
+}
+
+func TestVerifiedGrokTerminalRetry(t *testing.T) {
+	runner, root, stderr := firstInstallCLI(t, true, "1 3 5\n\n", "claude", "cursor-agent", "grok")
+	code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none"})
+	if code != 0 || strings.Count(stderr.String(), "Which agents") != 2 || !strings.Contains(stderr.String(), "Grok would load the same package skill") {
+		t.Fatalf("retry exit %d: %s", code, stderr)
+	}
+	project, err := dependency.LoadProject(root)
+	if err != nil || !slices.Equal(project.Agents, []string{"claude-code", "cursor"}) {
+		t.Fatalf("accepted default %v: %v", project.Agents, err)
+	}
+}
+
+func TestVerifiedHookOnlySelection(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []string
+	}{
+		{"Enter", nil},
+		{"all", []string{"--agent", "all", "--non-interactive"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner, root, stderr := firstInstallCLI(t, false, "\n", "agy", "claude", "cursor-agent", "grok")
+			args := []string{"install", "./local package", "--project", root, "--freshness", "none"}
+			if code := runner.Run(t.Context(), append(args, tc.flags...)); code != 0 {
+				t.Fatalf("install exit %d: %s", code, stderr)
+			}
+			project, err := dependency.LoadProject(root)
+			if err != nil || !slices.Equal(project.Agents, []string{"antigravity", "claude-code", "cursor", "grok"}) {
+				t.Fatalf("hook hosts %v: %v", project.Agents, err)
+			}
+		})
+	}
+}
+
+func TestVerifiedGrokSessionStartOffer(t *testing.T) {
+	runner, root, stderr := firstInstallCLI(t, false, "", "claude", "cursor-agent", "grok")
+	if code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none", "--agent", "claude-code", "--agent", "cursor", "--lock-only"}); code != 0 {
+		t.Fatalf("install exit %d: %s", code, stderr)
+	}
+	if !strings.Contains(stderr.String(), "acr init --agent claude-code --agent cursor --agent grok") {
+		t.Errorf("lock-only install lost its verified manifest: %s", stderr)
+	}
+	for _, tc := range []struct{ policy, want string }{
+		{"install", "acr init --agent claude-code --agent cursor --agent grok"},
+		{"none", "if a package ships skills"},
+	} {
+		stderr.Reset()
+		if code := runner.Run(t.Context(), []string{"freshness", "run", "--project", root, "--policy", tc.policy}); code != 0 || !strings.Contains(stderr.String(), tc.want) {
+			t.Errorf("%s exit %d, want %q: %s", tc.policy, code, tc.want, stderr)
+		}
 	}
 }

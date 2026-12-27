@@ -44,7 +44,8 @@ Unknown fields are invalid. Every Go read and write validates types, bounds,
 dates, ordering, uniqueness, source grammar, SemVer and the tag–version match.
 A missing, corrupt or unsupported snapshot is unavailable: the crawler stops
 without writing, the live site stays published, and the operator repairs or
-restores the file.
+restores the file. Only an explicit `acr-catalog -bootstrap` rebuilds from
+empty within the normal pass limits.
 
 A display reader is exempt from that full validation, because only the
 crawler publishes the file and it validates before writing. The display reader
@@ -66,7 +67,16 @@ The pass report's `core.used` includes all use of that principal in the current
 quota window. `requests.core` counts attempts, including transport failures.
 After a core request without valid quota headers, the report omits usage and
 projection counts and prints `core.run_out=unavailable` until GitHub confirms
-usage again.
+usage again. The same report includes the independent minute-long code-search
+window under `code_search.*`. Its projection uses the last confirmed search
+reading and attributes the window’s use to the dedicated crawler principal.
+The first page in each window establishes a baseline. Later pages measure
+calls per second since that observation. Before two page observations, the
+estimate uses the window average if GitHub reports multiple calls.
+After the search window expires, one probe can refresh the core quota and the
+search allowance. The probe reports core usage from its headers. Search usage
+and projections require search response headers from the current window. Until
+then, the report prints `code_search.run_out=unavailable`.
 
 Lifecycle per pass:
 
@@ -74,19 +84,24 @@ Lifecycle per pass:
   a daily rotation, as many as the pass allows. A light check confirms public
   identity, the same repository ID, the default-branch manifest, and the
   latest release and its tag. Light checks never advance `checked_at`.
+- While verification capacity remains, code search for producer manifests
+  and consumer `agents.yaml` dependencies supplies new sources. A new source
+  is listed only after full verification.
 - A row is fully verified when its tag or commit changes and when
   `checked_at` is five days old: the release archive at the tag's commit
   must pass the same verification as an install.
 - Confirmed nonpublic, missing (two 404s), moved or reused repositories,
   withdrawn manifest paths, absent releases or tags and definitive
   validation failures remove the row. A changed repository ID ends the check for that
-  source. Inconclusive reads of the listed repository
+  source. Its replacement can enter only through later discovery and full
+  verification as a new source. Inconclusive reads of the listed repository
   keep its row unchanged.
 - Rows reach expiry seven days after `checked_at` and are not published.
-- Packing keeps surviving rows in source order,
+- Packing keeps surviving rows first, then new rows, each in source order,
   and skips whole rows that do not fit.
-- A pass that leaves a listed row unchecked, defers an inconclusive read or
-  omits rows is partial.
+- A pass that leaves a listed row unchecked, skips discovery, defers an
+  inconclusive read, reads truncated or incomplete search results or omits
+  rows is partial.
 
 To change the shape, bump `schema_version`, ship readers of both versions
 first, migrate through the crawler, then retire the old reader.
