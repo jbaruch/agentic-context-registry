@@ -79,7 +79,7 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
 			target := path.Join(".claude/hooks", name, adapter.SourceBasename(hook.Path))
 			outputs = append(outputs, adapter.GeneratedOutput(target, 0o755, owner, file.Content))
-			encoded, err := json.Marshal(claudeMatcherGroup{Matcher: adapter.HookToolMatcher(adapterID, hook.Tool), Hooks: []claudeCommandHook{{Type: "command", Command: candidate.projectCommand(owner, target, hook.Args)}}})
+			encoded, err := json.Marshal(claudeMatcherGroup{Matcher: adapter.HookToolMatcher(adapterID, hook.Tool), Hooks: []claudeCommandHook{{Type: "command", Command: candidate.HookCommand(owner, target, hook.Args)}}})
 			if err != nil {
 				return nil, fmt.Errorf("encode hook %q: %w", hook.ID, err)
 			}
@@ -112,9 +112,9 @@ type claudeCommandHook struct {
 	Command string `json:"command"`
 }
 
-// Claude supplies its project directory. Copilot runs imported hooks from the
+// HookCommand renders a Claude Code hook. Claude supplies its project directory. Copilot runs imported hooks from the
 // repository root, where the shell's working directory anchors the hook.
-func (candidate Adapter) projectCommand(owner adapter.OwnerRef, target string, args []string) string {
+func (candidate Adapter) HookCommand(owner adapter.OwnerRef, target string, args []string) string {
 	var command strings.Builder
 	command.WriteString(adapter.HookStandDown(owner, candidate.StandDown, candidate.FreshnessStandDown))
 	command.WriteString(adapter.ClaudeHookProjectPrefix)

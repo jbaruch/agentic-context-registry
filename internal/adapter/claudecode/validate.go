@@ -42,7 +42,7 @@ func (candidate Adapter) Validate(_ context.Context, request adapter.ValidateReq
 			return err
 		}
 		planned := adapter.PlannedHook(request, owner)
-		want := claudeCommandHook{Type: "command", Command: candidate.projectCommand(owner, strings.Join([]string{".claude/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/"), planned.Args)}
+		want := claudeCommandHook{Type: "command", Command: candidate.HookCommand(owner, strings.Join([]string{".claude/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/"), planned.Args)}
 		matches := 0
 		for event, groups := range document.Hooks {
 			for _, rawGroup := range groups {

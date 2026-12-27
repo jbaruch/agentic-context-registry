@@ -949,18 +949,21 @@ func refuseWithoutHostAgents(selected, present []string, id, reason string, prod
 // and Grok imports Claude's. In a subset,
 // defer only where the retained command dispatches and recheck it during apply.
 func freshnessStandDown(project adapter.Snapshot, carried realize.Ledger, selected []string, visible adapter.Selection, policy freshness.Policy, companion string) ([]string, func() error, error) {
-	if policy == freshness.PolicyNone {
-		return nil, nil, nil
-	}
 	if slices.Contains(selected, companion) {
 		if companion == "cursor" {
 			return []string{"cursor"}, nil, nil
 		}
 		return visible.HookImporters("cursor"), nil, nil
 	}
-	command, err := retainedFreshnessCommand(project, carried, companion)
+	command, err := retainedFreshnessCommand(project, carried, companion, policy)
 	if err != nil {
 		return nil, nil, err
+	}
+	// Cursor can disable Claude imports. Its native binding must always run
+	// there, even when the retained binding came from an older realization.
+	cursorNative := companion == "cursor"
+	if command != "" && adapter.HookRunsUnder(command, "cursor") != cursorNative {
+		return nil, nil, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("the retained %s freshness hook needs a new Cursor guard; add --agent %s or run without --agent", companion, companion)
 	}
 	var hosts []string
 	for _, host := range visible.HookImporters("claude-code") {
@@ -969,7 +972,7 @@ func freshnessStandDown(project adapter.Snapshot, carried realize.Ledger, select
 		}
 	}
 	check := func() error {
-		live, err := retainedFreshnessCommand(project, carried, companion)
+		live, err := retainedFreshnessCommand(project, carried, companion, policy)
 		if err != nil {
 			return err
 		}
@@ -981,9 +984,8 @@ func freshnessStandDown(project adapter.Snapshot, carried realize.Ledger, select
 	return hosts, check, nil
 }
 
-func retainedFreshnessCommand(project adapter.Snapshot, carried realize.Ledger, agent string) (string, error) {
-	var command string
-	var executable bool
+func retainedFreshnessCommand(project adapter.Snapshot, carried realize.Ledger, agent string, policy freshness.Policy) (string, error) {
+	var command, executable, modified string
 	translator := agent != "cursor"
 	for _, target := range carried.Targets {
 		for _, entry := range target.Entries {
@@ -1003,18 +1005,43 @@ func retainedFreshnessCommand(project adapter.Snapshot, carried realize.Ledger, 
 			}
 			switch {
 			case isTranslator:
-				translator = file.Hash == entry.ManagedHash
+				if file.Hash != entry.ManagedHash {
+					modified = target.Path
+				}
+				translator = true
 			case entry.ArtifactKind == realize.ArtifactFile:
-				executable = file.Mode.Perm()&0o100 != 0 && file.Hash == entry.ManagedHash
+				if file.Hash != entry.ManagedHash {
+					modified = target.Path
+				}
+				if file.Mode.Perm()&0o100 != 0 {
+					executable = target.Path
+				}
 			case entry.ArtifactKind == realize.ArtifactStructuredEntry:
-				command = preserve.ManagedSessionStartCommand(target.Path, file.Content, entry.ManagedHash)
+				command, err = preserve.ManagedSessionStartCommand(target.Path, file.Content, entry.ManagedHash)
+				if err != nil {
+					return "", diagnostic.WithAdvice(err, "review the retained handler and realize both agents together")
+				}
 			}
 		}
 	}
-	if executable && translator {
-		return command, nil
+	if command == "" || executable == "" || !translator {
+		return "", nil
 	}
-	return "", nil
+	if modified != "" {
+		return "", diagnostic.WithAdvice(fmt.Errorf("retained freshness input %s has changed", modified), "review the edit and realize both agents together")
+	}
+	if pkg, enabled := freshness.HookPackage(policy); enabled {
+		hook := pkg.Manifest.Artifacts.Hooks[0]
+		owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
+		render := cursor.New().HookCommand
+		if agent == "claude-code" {
+			render = claudecode.New().HookCommand
+		}
+		if adapter.StripHookStandDown(command) == render(owner, executable, hook.Args) {
+			return command, nil
+		}
+	}
+	return "", cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("the retained %s freshness binding needs to be reconciled with policy %s; add --agent %s or run without --agent", agent, policy, agent)
 }
 
 func retainedHookAdapters(carried realize.Ledger) adapter.Selection {

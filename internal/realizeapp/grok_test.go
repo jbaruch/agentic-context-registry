@@ -420,6 +420,13 @@ func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		edited := bytes.Replace(sorted, []byte(`"type":"command"`), []byte(`"type":"command","timeout":30`), 1)
+		writeFixture(t, filepath.Join(root, settings), edited, 0o644)
+		tree := hashProjectTree(t, root)
+		_, diagnostic, status := runCLI(t, application, "realize", "--project", root, "--agent", "cursor")
+		if status == cli.ExitSuccess || !strings.Contains(diagnostic, settings) || !reflect.DeepEqual(tree, hashProjectTree(t, root)) {
+			t.Fatalf("edited retained handler: exit %d, stderr %q", status, diagnostic)
+		}
 		writeFixture(t, filepath.Join(root, settings), sorted, 0o644)
 		marshal := application.service.marshalState
 		application.service.marshalState = func(state dependency.State) ([]byte, []byte, error) {

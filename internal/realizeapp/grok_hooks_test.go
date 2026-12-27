@@ -481,7 +481,7 @@ func TestFreshnessSubsetTransitions(t *testing.T) {
 		t.Skip("Windows realization supports only Codex")
 	}
 	probe := filepath.Join(t.TempDir(), "acr")
-	writeFixture(t, probe, []byte("#!/bin/sh\n[ \"$1 $2\" = 'freshness run' ] && echo ran >> \"$dispatch_log\"\n"), 0o755)
+	writeFixture(t, probe, []byte("#!/bin/sh\n[ \"$1 $2\" = 'freshness run' ] && printf '%s %s\\n' \"$5\" \"$6\" >> \"$dispatch_log\"\n"), 0o755)
 	for _, agents := range [][]string{{"claude-code", "cursor", "grok"}, {"claude-code", "cursor", "grok", "codex"}} {
 		var subsets [][]string
 		for mask := 1; mask < 1<<len(agents); mask++ {
@@ -494,46 +494,105 @@ func TestFreshnessSubsetTransitions(t *testing.T) {
 			subsets = append(subsets, subset)
 		}
 		for _, from := range subsets {
-			for _, to := range subsets {
-				t.Run(strings.Join(agents, "+")+"/"+strings.Join(from, "+")+"/"+strings.Join(to, "+"), func(t *testing.T) {
-					checkFreshnessTransition(t, probe, agents, from, to)
-				})
-			}
+			t.Run(strings.Join(agents, "+")+"/"+strings.Join(from, "+"), func(t *testing.T) {
+				start := t.TempDir()
+				state := dependency.State{
+					Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: agents, Freshness: "install"},
+					Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+				}
+				if err := dependency.WriteState(start, state); err != nil {
+					t.Fatal(err)
+				}
+				previous := from
+				if !realizeFreshnessSubset(t, start, agents, from, "") {
+					previous = nil
+				}
+				for _, to := range subsets {
+					for _, policy := range []string{"install", "outdated"} {
+						t.Run(strings.Join(to, "+")+"/"+policy, func(t *testing.T) {
+							checkFreshnessTransition(t, start, probe, agents, previous, to, policy)
+						})
+					}
+				}
+			})
 		}
 	}
 }
 
-func checkFreshnessTransition(t *testing.T, probe string, agents, from, to []string) {
+func checkFreshnessTransition(t *testing.T, start, probe string, agents, previous, to []string, policy string) {
 	t.Helper()
 	root := t.TempDir()
-	state := dependency.State{
-		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: agents},
-		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
-	}
-	if err := dependency.WriteState(root, state); err != nil {
+	if err := os.CopyFS(root, os.DirFS(start)); err != nil {
 		t.Fatal(err)
 	}
-	app := &Application{service: NewService(noPackageLoader{}), fallback: cli.UnavailableApplication{}}
-	var realized []string
-	for _, subset := range [][]string{from, to} {
-		args := []string{"realize", "--project", root}
-		for _, id := range subset {
-			args = append(args, "--agent", id)
+	if policy != "install" {
+		current, err := dependency.LoadState(root)
+		if err != nil {
+			t.Fatal(err)
 		}
-		_, stderr, code := runCLI(t, app, args...)
-		// A subset selecting Grok must include all its configured producers.
-		if slices.Contains(subset, "grok") && len(subset) < len(agents) {
-			if code != cli.ExitUsage || !strings.Contains(stderr, "--agent grok also needs") {
-				t.Fatalf("realize %v: expected omitted-host refusal, got %d: %s", subset, code, stderr)
-			}
-			continue
+		current.Project.Freshness = policy
+		if err := dependency.WriteState(root, current); err != nil {
+			t.Fatal(err)
 		}
-		if code != cli.ExitSuccess {
-			t.Fatalf("realize %v: exit %d: %s", subset, code, stderr)
-		}
-		realized = append(realized, subset...)
 	}
 
+	// A retained Claude-only hook still runs in Cursor. Changing
+	// either companion's policy also needs a joint realization.
+	selectClaude, selectCursor := slices.Contains(to, "claude-code"), slices.Contains(to, "cursor")
+	keptClaude, keptCursor := slices.Contains(previous, "claude-code"), slices.Contains(previous, "cursor")
+	var companion string
+	switch {
+	case selectCursor && !selectClaude && keptClaude && (!keptCursor || policy != "install"):
+		companion = "claude-code"
+	case selectClaude && !selectCursor && keptCursor && policy != "install":
+		companion = "cursor"
+	}
+	policies := map[string]string{}
+	for _, id := range previous {
+		policies[id] = "install"
+	}
+	if realizeFreshnessSubset(t, root, agents, to, companion) {
+		for _, id := range to {
+			policies[id] = policy
+		}
+		if selectClaude && keptCursor {
+			policies["cursor"] = policy
+		}
+		if selectCursor && keptClaude {
+			policies["claude-code"] = policy
+		}
+	}
+	checkFreshnessDispatch(t, root, probe, agents, policies)
+}
+
+func realizeFreshnessSubset(t *testing.T, root string, agents, subset []string, companion string) bool {
+	t.Helper()
+	app := &Application{service: NewService(noPackageLoader{}), fallback: cli.UnavailableApplication{}}
+	args := []string{"realize", "--project", root}
+	for _, id := range subset {
+		args = append(args, "--agent", id)
+	}
+	var refusal string
+	if slices.Contains(subset, "grok") && len(subset) < len(agents) {
+		refusal = "--agent grok also needs"
+	} else if companion != "" {
+		refusal = "add --agent " + companion
+	}
+	_, stderr, code := runCLI(t, app, args...)
+	if code == cli.ExitSuccess {
+		if refusal != "" {
+			t.Errorf("realize %v succeeded, want refusal %q", subset, refusal)
+		}
+		return true
+	}
+	if refusal == "" || code != cli.ExitUsage || !strings.Contains(stderr, refusal) {
+		t.Fatalf("realize %v exit %d: %s", subset, code, stderr)
+	}
+	return false
+}
+
+func checkFreshnessDispatch(t *testing.T, root, probe string, agents []string, policies map[string]string) {
+	t.Helper()
 	configs := map[string]string{
 		"claude-code": ".claude/settings.json", "cursor": ".cursor/hooks.json",
 		"grok": grok.HooksConfig, "codex": ".codex/config.toml",
@@ -544,6 +603,7 @@ func checkFreshnessTransition(t *testing.T, probe string, agents, from, to []str
 	}{
 		{"claude-code", "CLAUDECODE=1", []string{"claude-code"}},
 		{"cursor", "CURSOR_VERSION=1", []string{"cursor", "claude-code"}},
+		{"cursor", "CURSOR_VERSION=1", []string{"cursor"}},
 		{"grok", "GROK_HOOK_EVENT=SessionStart", []string{"grok", "cursor", "claude-code"}},
 		{"codex", "", []string{"codex"}},
 	} {
@@ -555,8 +615,8 @@ func checkFreshnessTransition(t *testing.T, probe string, agents, from, to []str
 		want := ""
 		for _, owner := range host.loads {
 			// Grok has no native freshness binding. Count calls from its imports.
-			if owner != "grok" && slices.Contains(realized, owner) {
-				want = "ran\n"
+			if policy := policies[owner]; owner != "grok" && policy != "" {
+				want = "--policy " + policy + "\n"
 			}
 			path := configs[owner]
 			data, err := os.ReadFile(filepath.Join(root, path))
@@ -580,7 +640,7 @@ func checkFreshnessTransition(t *testing.T, probe string, agents, from, to []str
 			}
 		}
 		if got := string(readProjectFile(t, root, host.id+".log")); got != want {
-			t.Errorf("%s freshness calls = %q, want %q", host.id, got, want)
+			t.Errorf("%s loading %v: freshness calls = %q, want %q", host.id, host.loads, got, want)
 		}
 	}
 }
