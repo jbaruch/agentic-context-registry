@@ -305,7 +305,12 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 		}
 		ownerKey := configOwnerKey(entry.Source, entry.ArtifactID, entry.Adapter)
 		if len(matches) == 0 {
-			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content%s", entry.ArtifactID, configDifference(format, document, entry, desired)))
+			reason, proposal := configDifference(format, document, entry, desired)
+			message := fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content", entry.ArtifactID)
+			return nil, &ConflictError{
+				Code: CodeConfigConflict, Path: target.Path, Message: message + "; " + reason + proposal,
+				text: diagnostic.Textf("Kept %s. %s\n%s", target.Path, reason, message),
+			}
 		}
 		if len(matches) > 1 {
 			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one current entry matches %s (managed hash %s)", entry.ArtifactID, entry.ManagedHash))

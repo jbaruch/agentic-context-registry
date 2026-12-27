@@ -650,3 +650,29 @@ func TestFinalizationRemovalAfterKeyReorder(t *testing.T) {
 		})
 	}
 }
+
+func TestEditedHookRefusalKeepsCommandsInJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range reorderCases {
+		t.Run(tc.path, func(t *testing.T) {
+			t.Parallel()
+			project, app := reorderedCheckout(t, tc.agents, tc.path, tc.seed)
+			path := filepath.Join(project, tc.path)
+			edited := bytes.ReplaceAll(readFile(t, path), []byte("example__first"), []byte("example__edited"))
+			writeFixture(t, path, edited, 0o644)
+			_, text, code := runCLI(t, app, "realize", "--project", project)
+			if code != cli.ExitConflict || !strings.Contains(text, tc.path) || !strings.Contains(text, "edited or removed") ||
+				strings.Count(text, "restore the managed entry") != 1 || strings.Contains(text, "session.sh") ||
+				len(text) > 480 || strings.Count(text, "\n") > 3 {
+				t.Errorf("expected concise managed-entry refusal, exit %d, %d bytes: %.480s", code, len(text), text)
+			}
+			_, detail, code := runCLI(t, app, "realize", "--project", project, "--json")
+			if code != cli.ExitConflict || !json.Valid([]byte(detail)) || !strings.Contains(detail, "session.sh") {
+				t.Errorf("missing expected command in JSON, exit %d: %.480s", code, detail)
+			}
+			if !bytes.Equal(readFile(t, path), edited) {
+				t.Error("refusal changed the edited config")
+			}
+		})
+	}
+}

@@ -12,11 +12,16 @@ type ConflictError struct {
 	Code    string
 	Path    string
 	Message string
+	text    string
 }
 
 func (err *ConflictError) Error() string {
 	return fmt.Sprintf("%s: %s: %s", err.Code, err.Path, err.Message)
 }
+
+// TextMessage supplies a concise alternative when the JSON diagnostic
+// includes the full proposed entry.
+func (err *ConflictError) TextMessage() string { return err.text }
 
 // Compiler is the production preservation-aware SharedCompiler.
 type Compiler struct{}

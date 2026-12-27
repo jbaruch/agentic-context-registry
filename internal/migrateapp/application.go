@@ -13,6 +13,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/freshnessapp"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 	"github.com/jbaruch/agentic-context-registry/internal/publishapp"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -169,12 +170,14 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	})
 	if err != nil {
 		failure := migrateCLIError(err)
-		// The detailed report is what names the gate that fired. Dropping it
-		// here left exit 4 with a bare code and an operator diffing two runs
-		// to learn why; the CLI already renders result.Value as the JSON
-		// envelope's result and result.Message after the text diagnostic.
 		if report.SchemaVersion == 0 {
 			return cli.Result{}, failure
+		}
+		// Config conflicts already name the path, cause and recovery. Keep
+		// the inventory in the JSON envelope without repeating it in text.
+		var conflict *preserve.ConflictError
+		if errors.As(err, &conflict) {
+			return cli.Result{Value: report}, failure
 		}
 		var refusal *Error
 		if len(report.Packages) == 0 && errors.As(err, &refusal) && refusal.Code == cli.CodeUnmappedPackage {
@@ -261,7 +264,9 @@ func migrateCLIError(err error) error {
 	if errors.As(err, &tesslTarget) {
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "tessl_owned_target", Message: diagnostic.Escape(err.Error()), Cause: err}
 	}
-	return &cli.Error{ExitCode: cli.ExitOperational, Code: "migrate_failed", TextMessage: diagnostic.AdviceText(err), Message: diagnostic.Escape(err.Error()), Cause: err}
+	text := diagnostic.AdviceText(err)
+	var conflict *preserve.ConflictError
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: "migrate_failed", TextMessage: text, Message: diagnostic.Escape(err.Error()), Cause: err, Actionable: text != "" && errors.As(err, &conflict)}
 }
 
 func migrateError(err error) *cli.Error {

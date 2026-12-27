@@ -22,6 +22,25 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
+func TestFinalizeConfigRefusalKeepsInventoryInJSON(t *testing.T) {
+	const path = ".claude/settings.json"
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, path, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"tessl hook run --unknown"}]}]}}`)
+	coexist(t, root)
+	app := &Application{service: newService(vendorPanicRemote{})}
+	args := []string{"migrate", "tessl", "--project", root, "--finalize", "--dry-run"}
+	_, text, code := runCLI(t, app, args...)
+	if code != cli.ExitConflict || !strings.Contains(text, path) || !strings.Contains(text, "hooks.Stop") ||
+		!strings.Contains(text, "remove") || strings.Contains(text, "Package inventory") || strings.Count(text, "\n") > 3 || len(text) > 420 {
+		t.Errorf("expected a short refusal and remedy, exit %d, %d bytes: %.420s", code, len(text), text)
+	}
+	_, detail, code := runCLI(t, app, append(args, "--json")...)
+	var envelope struct{ Result migrate.MigrationReport }
+	if err := json.Unmarshal([]byte(detail), &envelope); err != nil || code != cli.ExitConflict || len(envelope.Result.TesslOwned) == 0 || !hasBlocker(envelope.Result, blockerPlanFailed, path) {
+		t.Fatalf("missing refusal report, exit %d, err %v: %.420s", code, err, detail)
+	}
+}
+
 func TestFinalizeWithoutTesslInstallation(t *testing.T) {
 	for _, tc := range []struct {
 		name, cause string

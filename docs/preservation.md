@@ -60,7 +60,9 @@ A structured managed hash binds the format, decoded container path, entry kind, 
 
 An upgrade can add, remove or change package fields after a reorder if exactly one observed entry still reproduces the **previous** digest. Editing the observed entry conflicts even if the edit matches the new package. If ACR cannot reproduce the digest, for example because the old writer used an unknown key order, it refuses the upgrade. Restore the entry as last written by ACR and run `acr realize --dry-run`.
 
-When the current contribution reproduces the recorded digest, a conflict can identify the first differing field or array length. For hook arrays, ACR identifies a candidate only if its matcher and command select a single handler. Otherwise the diagnostic names the event and expected matcher. If the old value is unavailable during upgrade or removal, the diagnostic gives the unmatched digest.
+When the current contribution reproduces the recorded digest, a conflict can identify the first differing field or array length. For hook arrays, ACR identifies a candidate only if its matcher and command select a single handler. Otherwise the diagnostic names the event and expected matcher. If the old value is unavailable during upgrade or removal, the diagnostic gives the unmatched digest. Use `--json` to inspect the full proposed entry when available.
+
+JSON removal preserves whitespace around each member and its comma, including blank lines, indentation and line endings.
 
 A desired entry with no ledger entry is adopted when exactly one unowned entry sits in the container the run writes to and already holds the value the run writes. This lets a fresh clone or linked worktree without a committed lockfile realize a committed `.claude/settings.json`, `.codex/config.toml`, or `.cursor/hooks.json`. Adoption uses the managed-hash matcher above, so a re-indented JSON entry is adopted in its layout and a Codex hook is matched as the array tables ACR renders. The file's bytes do not change; only the ledger gains the entry.
 

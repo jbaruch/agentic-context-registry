@@ -16,8 +16,8 @@ import (
 
 // A ledger keeps a digest, not a copy of the old value. Compare fields only
 // when the current contribution can reproduce that digest.
-func configDifference(format adapter.ConfigFormat, document configDocument, recorded realize.Entry, desired []adapter.ConfigEntry) string {
-	noMatch := "; no current entry matches recorded hash " + recorded.ManagedHash
+func configDifference(format adapter.ConfigFormat, document configDocument, recorded realize.Entry, desired []adapter.ConfigEntry) (reason, proposal string) {
+	noMatch := "no current entry matches recorded hash " + recorded.ManagedHash
 	owner := configOwnerKey(recorded.Source, recorded.ArtifactID, recorded.Adapter)
 	for _, entry := range desired {
 		if desiredOwnerKey(entry) != owner {
@@ -27,14 +27,14 @@ func configDifference(format adapter.ConfigFormat, document configDocument, reco
 		if container == "" {
 			container = "the document root"
 		}
-		advice := fmt.Sprintf("; ACR would write %s in %s", entry.EncodedValue, container)
+		proposal = fmt.Sprintf("; ACR would write %s in %s", entry.EncodedValue, container)
 		path := strings.Join(entry.Container, ".")
 		if entry.Kind == adapter.ConfigField {
 			path = strings.TrimPrefix(path+"."+entry.Key, ".")
 		}
 		expected := &configLocation{container: entry.Container, kind: entry.Kind, key: entry.Key, raw: entry.EncodedValue}
 		if !ownedEntryMatches(format, expected, recorded.ManagedHash) {
-			return noMatch + advice
+			return noMatch, proposal
 		}
 		if path == "" {
 			path = "$"
@@ -76,14 +76,14 @@ func configDifference(format adapter.ConfigFormat, document configDocument, reco
 					expected = fmt.Sprintf("matcher %q", matcher)
 				}
 			}
-			return fmt.Sprintf("; no current element at %s can be uniquely identified, expected %s", path, expected) + advice
+			return fmt.Sprintf("no current element at %s can be uniquely identified, expected %s", path, expected), proposal
 		}
 		if len(details) == 0 {
-			return fmt.Sprintf("; no current %s at %s", entry.Kind, path) + advice
+			return fmt.Sprintf("no current %s at %s", entry.Kind, path), proposal
 		}
-		return "; compared with the recorded entry: " + strings.Join(details, "; ") + advice
+		return details[0], proposal
 	}
-	return noMatch
+	return noMatch, ""
 }
 
 // A neighbour may have the old matcher after a matcher edit. Attribute a
