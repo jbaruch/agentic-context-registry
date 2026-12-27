@@ -263,7 +263,8 @@ check the answer independently in `criteria.json`.
 }
 ```
 
-Use 1 to 10 uniquely named criteria with positive integer weights. Each
+Use 1 to 10 uniquely named criteria with positive integer weights. The
+`max_score` values in each checklist must total at most 1,000,000. Each
 criterion earns its full weight when met and zero otherwise. Split a criterion
 when you need to distinguish multiple outcomes. Keep keys unique and use
 only the fields shown. For a negative control, add a package prompt where

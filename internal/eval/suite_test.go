@@ -2,6 +2,7 @@ package eval
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,7 @@ func TestCriteriaContract(t *testing.T) {
 		"negative":            strings.Replace(rubric, ":2", ":-1", 1),
 		"fraction":            strings.Replace(rubric, ":2", ":1.5", 1),
 		"over cap":            strings.Replace(rubric, ":2", fmt.Sprintf(":%d", maxTotalScore+1), 1),
-		"overflow":            strings.Replace(rubric, ":2", ":9223372036854775807", 1),
+		"overflow":            strings.Replace(checklist(2), ":1}]", fmt.Sprintf(":%d}]", math.MaxInt), 1),
 		"summed over cap":     strings.Replace(checklist(2), `"max_score":1`, fmt.Sprintf(`"max_score":%d`, maxTotalScore/2+1), 2),
 	} {
 		t.Run(name, func(t *testing.T) {

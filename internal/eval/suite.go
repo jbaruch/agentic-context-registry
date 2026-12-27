@@ -196,9 +196,10 @@ func decodeCriteria(data []byte) ([]criterion, error) {
 		if strings.TrimSpace(row.Name) == "" || seen[row.Name] || strings.TrimSpace(row.Description) == "" || row.MaxScore <= 0 {
 			return nil, fmt.Errorf("checklist[%d] needs a unique name, a description and a positive integer max_score", i)
 		}
-		if total += row.MaxScore; total > maxTotalScore {
+		if row.MaxScore > maxTotalScore-total {
 			return nil, fmt.Errorf("checklist max_score values must total at most %d", maxTotalScore)
 		}
+		total += row.MaxScore
 		seen[row.Name] = true
 		criteria = append(criteria, criterion{ID: row.Name, Weight: row.MaxScore})
 	}
