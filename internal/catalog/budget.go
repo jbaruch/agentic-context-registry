@@ -255,8 +255,13 @@ func (b *budget) report(counts map[string]int) (string, []string) {
 	var alerts []string
 	if b.halted != "" {
 		advice := haltAdvice[b.halted]
-		if b.halted == "throttled" && b.retryAfter != "" {
+		switch {
+		case b.halted == "throttled" && b.retryAfter != "":
 			advice = b.retryAfter
+		case b.halted == "core quota headroom" && !b.quotaCurrent:
+			advice = "retry with a fresh core quota reading"
+		case b.halted == "core quota headroom" && b.remaining-b.limits.CoreReserve > b.projectedOutside(now):
+			advice = "the planned allowance is spent but core quota is available; retry now for a fresh allowance"
 		}
 		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+advice)
 	}

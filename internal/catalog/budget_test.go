@@ -492,3 +492,23 @@ func TestRequestTimeoutExcludesPacing(t *testing.T) {
 		}
 	})
 }
+
+func TestBudgetReportsFreshHeadroomAfterRollover(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	limits := DefaultLimits()
+	b := newBudget(clock, limits)
+	b.plan(quota{Remaining: limits.CoreReserve + 1, Reset: fixtureNow.Add(time.Second).Unix()})
+	if _, err := b.admit(context.Background(), "core"); err != nil {
+		t.Fatal(err)
+	}
+	clock.now = fixtureNow.Add(time.Second)
+	b.observe(coreHeader(4999, 1, "X-RateLimit-Reset", strconv.FormatInt(clock.now.Add(time.Hour).Unix(), 10)))
+	if _, err := b.admit(context.Background(), "core"); stopReason(err) != "core quota headroom" {
+		t.Fatalf("expected end of planned allowance, got %v", err)
+	}
+	counts := map[string]int{}
+	_, alerts := b.report(counts)
+	if counts["core.remaining"] != 4999 || !strings.Contains(strings.Join(alerts, " "), "retry now") {
+		t.Fatalf("remaining=%d alerts=%v", counts["core.remaining"], alerts)
+	}
+}
