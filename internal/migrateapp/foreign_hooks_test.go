@@ -236,13 +236,46 @@ func TestFinalizeMatchesDeclaredScriptArguments(t *testing.T) {
 }
 
 func TestFinalizeProtectsShellEscapedScript(t *testing.T) {
+	for _, tc := range []struct{ name, handler string }{
+		{"escaped space", `"command":"bash .tessl/plugins/example/orphan/hooks/my\\ hook.sh --keep"`},
+		{"quoted script", `"command":"bash \".tessl/plugins/example/orphan/hooks/my hook.sh\" --keep"`},
+		{"literal argument", `"command":"bash","args":[".tessl/plugins/example/orphan/hooks/my hook.sh"]`},
+		{"shell wrapper", `"command":"/bin/bash -c 'bash .tessl/plugins/example/orphan/hooks/my\\ hook.sh'"`},
+		{"Windows path", `"command":"bash \".tessl\\plugins\\example\\orphan\\hooks\\my hook.sh\""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, ".tessl/plugins/example/orphan/hooks/my hook.sh", "#!/bin/sh\n")
+			writeProjectFile(t, root, ".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command",`+tc.handler+`}]}]}}`)
+			coexist(t, root)
+			before := hashTreeWithModes(t, root)
+			report, err := finalize(t, root, false)
+			if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+				t.Fatalf("retained script reference should block all writes, wrote=%v, err=%v", report.Wrote, err)
+			}
+		})
+	}
+}
+
+func TestFinalizeRetainsUnrelatedEscapedScript(t *testing.T) {
+	const script = ".tessl/plugins/example/orphan/hooks/my hook.sh"
+	const settings = ".claude/settings.json"
+	const caller = `{"hooks":[{"type":"command","command":"bash other/.tessl/plugins/example/orphan/hooks/my\\ hook.sh --keep"}]}`
 	root := writeUnmappedConsumer(t)
-	writeProjectFile(t, root, ".tessl/plugins/example/orphan/hooks/my hook.sh", "#!/bin/sh\n")
-	writeProjectFile(t, root, ".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash .tessl/plugins/example/orphan/hooks/my\\ hook.sh --keep"}]}]}}`)
+	writeProjectFile(t, root, script, "#!/bin/sh\n")
+	writeProjectFile(t, root, "other/"+script, "echo keep\n")
+	writeProjectFile(t, root, settings, `{"hooks":{"Stop":[`+caller+`]}}`)
 	coexist(t, root)
-	before := hashTreeWithModes(t, root)
+	before := readProjectFile(t, root, settings)
 	report, err := finalize(t, root, false)
-	if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
-		t.Fatalf("escaped script reference should block all writes, wrote=%v, err=%v", report.Wrote, err)
+	if err != nil || !report.Wrote {
+		t.Fatalf("unrelated escaped path blocked finalization: %v", err)
+	}
+	assertCleanFixtureAbsent(t, root, script)
+	if got := readProjectFile(t, root, settings); got != before || !strings.Contains(got, caller) {
+		t.Fatalf("expected the unrelated caller and settings to survive intact, got %q", got)
+	}
+	if got := readProjectFile(t, root, "other/"+script); got != "echo keep\n" {
+		t.Fatalf("unrelated script changed to %q", got)
 	}
 }

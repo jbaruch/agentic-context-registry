@@ -154,42 +154,71 @@ func (host finalizationConfig) checkRetainedHooks(content []byte, projectDirecto
 	return nil
 }
 
-// A backslash can escape the next character in a shell command or separate
-// Windows path components. Either interpretation can veto deletion.
+// Keep paths intact across shell quotes and escapes. Arguments can also be
+// literal paths, including spaces, without any shell quoting.
 func referencesDeletion(value, projectDirectory string, deleted map[string]bool) bool {
-	value = strings.NewReplacer("'", "", "\"", "").Replace(value)
-	if strings.Contains(value, "\\") {
-		unescaped := strings.NewReplacer("\\\n", "", "\\", "").Replace(value)
-		if mentionsDeletedPath(unescaped, projectDirectory, deleted) {
-			return true
-		}
-		value = strings.ReplaceAll(value, "\\", "/")
-	}
-	return mentionsDeletedPath(value, projectDirectory, deleted)
-}
-
-// Match whole operands so run.sh.bak stays independent of run.sh.
-func mentionsDeletedPath(value, projectDirectory string, deleted map[string]bool) bool {
-	if filepath.IsAbs(projectDirectory) {
-		value = strings.ReplaceAll(value, filepath.ToSlash(projectDirectory)+"/", "")
-	}
-	// A quoted filename can itself contain word separators.
-	const delimiters = " \t\n\r;&|()<>=`"
-	for name := range deleted {
-		if strings.ContainsAny(name, delimiters) && strings.Contains(value, name) {
-			return true
-		}
-	}
-	for _, word := range strings.FieldsFunc(value, func(r rune) bool {
-		return strings.ContainsRune(delimiters, r)
-	}) {
+	matches := func(word string) bool {
 		if strings.HasPrefix(word, "$") {
 			_, word, _ = strings.Cut(word, "/")
 		}
+		word = path.Clean(word)
+		if filepath.IsAbs(projectDirectory) {
+			word = strings.TrimPrefix(word, filepath.ToSlash(projectDirectory)+"/")
+		}
 		// Antigravity starts one directory below the project root.
-		if deleted[strings.TrimPrefix(path.Clean(word), "../")] {
+		return deleted[strings.TrimPrefix(word, "../")]
+	}
+	mentions := func(command string) bool {
+		if matches(command) {
 			return true
 		}
+		words := hookOperands(command)
+		for i, word := range words {
+			if matches(word) {
+				return true
+			}
+			// Grok invokes a shell with the script in one quoted operand.
+			if i > 0 && words[i-1] == "-c" && slices.ContainsFunc(hookOperands(word), matches) {
+				return true
+			}
+		}
+		return false
 	}
-	return false
+	// A backslash can also be a Windows path separator.
+	return mentions(value) || strings.Contains(value, "\\") && mentions(strings.ReplaceAll(value, "\\", "/"))
+}
+
+func hookOperands(command string) []string {
+	var words []string
+	var word strings.Builder
+	var quote byte
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case c == '\\' && quote != '\'' && i+1 < len(command):
+			i++
+			if command[i] != '\n' {
+				word.WriteByte(command[i])
+			}
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else {
+				word.WriteByte(c)
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case strings.IndexByte(" \t\n\r;&|()<>=`", c) >= 0:
+			if word.Len() != 0 {
+				words = append(words, word.String())
+				word.Reset()
+			}
+		default:
+			word.WriteByte(c)
+		}
+	}
+	if word.Len() != 0 {
+		words = append(words, word.String())
+	}
+	return words
 }
