@@ -574,30 +574,39 @@ func TestBudgetReportsCodeSearchWindow(t *testing.T) {
 	b.observeSearch(header)
 	counts := map[string]int{}
 	_, _, alerts := b.report(counts)
-	if counts["code_search.used"] != 8 || counts["code_search.utilization_percent"] != 80 || counts["code_search.projected_at_reset"] != -12 || !strings.Contains(strings.Join(alerts, " "), "code_search quota projected to run out at "+formatUTC(fixtureNow.Add(5*time.Second))) {
+	if counts["code_search.used"] != 8 || counts["code_search.utilization_percent"] != 80 || counts["code_search.projected_at_reset"] != -14 || !strings.Contains(strings.Join(alerts, " "), "code_search quota projected to run out at "+formatUTC(fixtureNow.Add(5*time.Second))) {
 		t.Fatalf("counts=%v alerts=%v", counts, alerts)
 	}
 }
 
 func TestCodeSearchProjectionUsesIntervalsBetweenRequests(t *testing.T) {
 	for _, test := range []struct {
-		name    string
-		used    int
-		elapsed time.Duration
-		want    string
+		name            string
+		previous, pages int
+		first, gap      time.Duration
+		perMinute       int
+		want            string
 	}{
-		{"first page", 1, 0, "none"},
-		{"two paced pages", 2, 7 * time.Second, "none"},
-		{"four paced pages", 4, 21 * time.Second, "none"},
-		{"unpaced burst", 2, time.Second, formatUTC(fixtureNow.Add(9 * time.Second))},
+		{"first page", 0, 1, 0, 0, 0, "none"},
+		{"two paced pages", 0, 2, 0, 7 * time.Second, 9, "none"},
+		{"four paced pages", 0, 4, 0, 7 * time.Second, 9, "none"},
+		{"unpaced burst", 0, 2, 0, time.Second, 60, formatUTC(fixtureNow.Add(9 * time.Second))},
+		{"earlier usage", 3, 2, 25 * time.Second, 15 * time.Second, 4, "none"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			clock := &fakeClock{now: fixtureNow.Add(test.elapsed)}
+			clock := &fakeClock{now: fixtureNow}
 			b := newBudget(clock, DefaultLimits())
-			b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, quota{Used: test.used, Remaining: 10 - test.used, Reset: fixtureNow.Add(time.Minute).Unix()})
-			_, runOut, alerts := b.report(map[string]int{})
-			if runOut != test.want || (len(alerts) > 0) != (test.want != "none") {
-				t.Fatalf("runOut=%s alerts=%v", runOut, alerts)
+			reset := fixtureNow.Add(time.Minute).Unix()
+			b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, quota{Used: test.previous, Remaining: 10 - test.previous, Reset: reset})
+			for page := 0; page < test.pages; page++ {
+				clock.now = fixtureNow.Add(test.first + time.Duration(page)*test.gap)
+				used := test.previous + page + 1
+				b.observeSearch(coreHeader(10-used, used, "X-RateLimit-Resource", "code_search", "X-RateLimit-Reset", strconv.FormatInt(reset, 10)))
+			}
+			counts := map[string]int{}
+			_, runOut, alerts := b.report(counts)
+			if counts["code_search.per_minute"] != test.perMinute || runOut != test.want || (len(alerts) > 0) != (test.want != "none") {
+				t.Fatalf("counts=%v runOut=%s alerts=%v", counts, runOut, alerts)
 			}
 		})
 	}

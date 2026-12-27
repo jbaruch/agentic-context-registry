@@ -88,6 +88,8 @@ type budget struct {
 	// Code search quota from rate_limit, then from every search response.
 	search         quota
 	searchObserved time.Time
+	firstPageAt    time.Time
+	firstPageUsed  int
 	quotaProbe     bool // allows one additional rate_limit read after the observed search window resets
 }
 
@@ -302,8 +304,11 @@ func (b *budget) observeSearch(header http.Header) {
 		b.halt("quota headers missing")
 		return
 	}
-	b.search = q
-	b.searchObserved = b.clock.Now()
+	now := b.clock.Now()
+	if b.firstPageAt.IsZero() || q.Reset != b.search.Reset {
+		b.firstPageAt, b.firstPageUsed = now, q.Used
+	}
+	b.search, b.searchObserved = q, now
 }
 
 func readQuota(header http.Header, resource string) (quota, bool) {
@@ -422,10 +427,19 @@ func (b *budget) report(counts map[string]int) (string, string, []string) {
 	}
 	coreOut, searchOut := "unavailable", "unavailable"
 	if b.quotaCurrent {
-		coreOut = quotaSignal(counts, "core", b.remaining, b.used, b.reset, now, time.Hour, time.Minute)
+		rate := float64(b.used) / max(now.Sub(b.reset.Add(-time.Hour)), time.Minute).Seconds()
+		coreOut = quotaSignal(counts, "core", b.remaining, b.used, b.reset, now, rate)
 	}
 	if !b.searchObserved.IsZero() && now.Unix() < b.search.Reset {
-		searchOut = quotaSignal(counts, "code_search", b.search.Remaining, b.search.Used, time.Unix(b.search.Reset, 0), b.searchObserved, time.Minute, time.Second)
+		reset := time.Unix(b.search.Reset, 0)
+		var rate float64
+		if !b.firstPageAt.IsZero() && b.searchObserved.After(b.firstPageAt) {
+			rate = float64(max(b.search.Used-b.firstPageUsed, 0)) / b.searchObserved.Sub(b.firstPageAt).Seconds()
+		} else if b.search.Used > 1 {
+			// Before a measured interval, prior calls provide a window-average estimate.
+			rate = float64(b.search.Used) / max(b.searchObserved.Sub(reset.Add(-time.Minute)), time.Second).Seconds()
+		}
+		searchOut = quotaSignal(counts, "code_search", b.search.Remaining, b.search.Used, reset, b.searchObserved, rate)
 	}
 	if coreOut != "none" && coreOut != "unavailable" {
 		alerts = append(alerts, "core quota projected to run out at "+coreOut+", before its reset at "+formatUTC(b.reset)+"; lower Limits.CoreCalls, and check that nothing else uses the crawler's token")
@@ -437,20 +451,13 @@ func (b *budget) report(counts map[string]int) (string, string, []string) {
 }
 
 // quotaSignal projects the dedicated crawler principal's observed usage.
-func quotaSignal(counts map[string]int, resource string, remaining, used int, reset, now time.Time, period, minimumSample time.Duration) string {
+func quotaSignal(counts map[string]int, resource string, remaining, used int, reset, now time.Time, rate float64) string {
 	counts[resource+".remaining"] = remaining
 	counts[resource+".used"] = used
 	if limit := remaining + used; limit > 0 {
 		counts[resource+".utilization_percent"] = used * 100 / limit
 	}
-	rateCount := used
-	if resource == "code_search" {
-		// The first page supplies a starting observation. Two pages seven
-		// seconds apart establish one interval, not two requests per interval.
-		rateCount = max(used-1, 0)
-	}
-	rate := float64(rateCount) / max(now.Sub(reset.Add(-period)), minimumSample).Seconds()
-	if period == time.Hour {
+	if resource == "core" {
 		counts[resource+".per_hour"] = int(math.Round(rate * 3600))
 	} else {
 		counts[resource+".per_minute"] = int(math.Round(rate * 60))

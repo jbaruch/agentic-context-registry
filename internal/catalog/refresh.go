@@ -188,6 +188,7 @@ func (c *crawler) refreshQuota(ctx context.Context, forSearch bool) bool {
 	c.budget.mu.Lock()
 	defer c.budget.mu.Unlock()
 	c.budget.observeCore(core)
+	c.budget.firstPageAt = time.Time{}
 	c.budget.search, c.budget.searchObserved = search, c.budget.clock.Now()
 	return true
 }
