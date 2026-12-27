@@ -975,10 +975,30 @@ func TestInvalidStateSkipsOfferAndNamesFile(t *testing.T) {
 			if _, asked := prompter.question("unselected-agents"); asked {
 				t.Fatalf("asked to add agents with an invalid %s", test.filename)
 			}
-			if !strings.Contains(stderr, "could not load the project state") || !strings.Contains(stderr, "did not offer") || !strings.Contains(stderr, "fix "+test.filename) {
+			if !strings.Contains(stderr, "could not load the project state") || !strings.Contains(stderr, "did not offer") || !strings.Contains(stderr, test.filename) {
 				t.Fatalf("stderr = %q, want the skipped offer to identify %s for repair", stderr, test.filename)
 			}
 		})
+	}
+}
+
+func TestSymlinkedStateDirectorySkipsOfferAndNamesDirectory(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, ".agents")); err != nil {
+		t.Fatal(err)
+	}
+	prompter := yesPrompter()
+	application := installedApplication(succeeding(), prompter, nil, "claude")
+
+	_, stderr, _ := runSetupCLI(t, application, "update", "--project", root)
+
+	if _, asked := prompter.question("unselected-agents"); asked {
+		t.Fatal("asked to add agents with a symlinked state directory")
+	}
+	if !strings.Contains(stderr, "did not offer") || !strings.Contains(stderr, ".agents must be a directory") || strings.Contains(stderr, "fix "+dependency.LockFilename) {
+		t.Fatalf("stderr = %q, want the refusal to direct repair to the state directory", stderr)
 	}
 }
 

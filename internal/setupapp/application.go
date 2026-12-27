@@ -208,14 +208,7 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	}
 	stored, snapshot, err := setup.StoredSnapshot(invocation.ProjectDirectory)
 	if err != nil {
-		// Validation errors can omit the path. Check the project alone to
-		// distinguish an invalid selection from a broken lock.
-		filename := dependency.LockFilename
-		if _, projectErr := dependency.LoadProject(invocation.ProjectDirectory); projectErr != nil {
-			filename = dependency.ProjectFilename
-			err = projectErr
-		}
-		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix " + filename + ", then run 'acr init' in the project directory."}}, nil
+		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix the reported problem, then run 'acr init' in the project directory."}}, nil
 	}
 	offer, ok := application.unselectedFrom(invocation.ProjectDirectory, stored)
 	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {

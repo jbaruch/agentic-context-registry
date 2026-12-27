@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -150,11 +152,19 @@ type Snapshot struct {
 
 // StoredSnapshot returns the stored selection and the exact agents.yaml
 // before-image it was decoded from, so a proposal and the compare-and-set in
-// SelectAgents rest on one read. Errors include lockfile failures.
+// SelectAgents rest on one read. The error names the state file that failed.
 func StoredSnapshot(root string) (Selection, Snapshot, error) {
 	state, files, err := dependency.LoadStateFiles(root)
 	if err != nil {
-		return Selection{}, Snapshot{}, err
+		// Read and decode errors already name the path and may prescribe a
+		// directory repair. Only validation needs help identifying the file.
+		if strings.HasPrefix(err.Error(), "load ") || strings.HasPrefix(err.Error(), "open project directory") {
+			return Selection{}, Snapshot{}, err
+		}
+		if _, projectErr := dependency.LoadProject(root); projectErr != nil {
+			return Selection{}, Snapshot{}, diagnostic.WithContext(dependency.ProjectFilename, projectErr)
+		}
+		return Selection{}, Snapshot{}, diagnostic.WithContext(dependency.LockFilename, err)
 	}
 	var snapshot Snapshot
 	for _, file := range files {
