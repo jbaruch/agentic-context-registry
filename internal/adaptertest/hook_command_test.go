@@ -29,13 +29,17 @@ func TestCompleteExampleRendersAndRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value.SchemaVersion != 2 || !reflect.DeepEqual(value.OS, []string{"darwin", "linux"}) {
-		t.Fatalf("complete example must demonstrate the Unix allowlist in v2: %#v", value)
+	if value.SchemaVersion != manifest.SchemaVersionEvals || value.Evals != "checks/scenarios" {
+		t.Fatalf("complete example must demonstrate a custom eval directory in v5: %#v", value)
+	}
+	if !reflect.DeepEqual(value.OS, []string{"darwin", "linux"}) {
+		t.Fatalf("complete example must demonstrate the Unix allowlist: %#v", value)
 	}
 	current := adapter.Package{Source: "github:" + value.Name, Root: os.DirFS(packageRoot), Manifest: value}
 	legacy := current
 	legacy.Manifest.SchemaVersion = manifest.SchemaVersionV1
 	legacy.Manifest.OS = nil
+	legacy.Manifest.Evals = ""
 	if err := manifest.Validate(packageRoot, legacy.Manifest); err != nil {
 		t.Fatal(err)
 	}
@@ -53,9 +57,9 @@ func TestCompleteExampleRendersAndRuns(t *testing.T) {
 			root := t.TempDir()
 			previous := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
 			v1, _ := planNativePackages(t, root, []adapter.Package{legacy}, previous, tc.natives...)
-			v2, _ := planNativePackages(t, root, []adapter.Package{current}, previous, tc.natives...)
-			if !v2.HasChanges() || !reflect.DeepEqual(v1, v2) {
-				t.Fatal("the complete example must plan the same nonempty native output in v1 and v2")
+			v5, _ := planNativePackages(t, root, []adapter.Package{current}, previous, tc.natives...)
+			if !v5.HasChanges() || !reflect.DeepEqual(v1, v5) {
+				t.Fatal("the complete example must plan the same nonempty native output in v1 and v5")
 			}
 		})
 	}
