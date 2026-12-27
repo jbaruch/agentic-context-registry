@@ -380,8 +380,24 @@ func openStateRoot(root string) (*os.Root, error) {
 	return project, nil
 }
 
+// LoadProject reads agents.yaml alone so callers can inspect the selection
+// even when the dependency lock is invalid.
+func LoadProject(root string) (Project, error) {
+	projectRoot, err := openStateRoot(root)
+	if err != nil {
+		return Project{}, err
+	}
+	defer projectRoot.Close()
+	state, _, err := loadRootStateFiles(projectRoot, false)
+	return state.Project, err
+}
+
 // LoadRootStateFiles reads state and its before-images from the selected checkout.
 func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error) {
+	return loadRootStateFiles(projectRoot, true)
+}
+
+func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realize.StateFile, error) {
 	project := Project{SchemaVersion: BaselineSchemaVersion}
 	lock := Lockfile{SchemaVersion: BaselineSchemaVersion}
 	var files []realize.StateFile
@@ -394,6 +410,9 @@ func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error
 		{LockFilename, &lock, "lockfile"},
 	} {
 		if item.path == LockFilename {
+			if !includeLock {
+				continue
+			}
 			if _, err := validateStateDirectory(projectRoot); err != nil {
 				return State{}, nil, fmt.Errorf("load %s: %w", LockFilename, err)
 			}

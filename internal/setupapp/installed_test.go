@@ -961,6 +961,53 @@ func TestUnreadableAgentsFileSkipsTheOfferWithANotice(t *testing.T) {
 	}
 }
 
+func writeMalformedLock(t *testing.T, root string) {
+	t.Helper()
+	path := filepath.Join(root, dependency.LockFilename)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("dependencies: [\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMalformedLockSkipsOfferAndNamesLock(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	writeMalformedLock(t, root)
+	prompter := yesPrompter()
+	application := installedApplication(succeeding(), prompter, nil, "claude")
+
+	_, stderr, _ := runSetupCLI(t, application, "update", "--project", root)
+
+	if _, asked := prompter.question("unselected-agents"); asked {
+		t.Fatal("asked to add agents with a malformed lock")
+	}
+	if !strings.Contains(stderr, "could not load the project state") || !strings.Contains(stderr, dependency.LockFilename) || !strings.Contains(stderr, "did not offer") {
+		t.Fatalf("stderr = %q, want the skipped offer to name the malformed lock", stderr)
+	}
+}
+
+func TestMalformedLockAfterYesKeepsRealizeAdvice(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed", Message: "fetch interrupted"}}}}
+	inner.during = func() { writeMalformedLock(t, root) }
+	application := installedApplication(inner, yesPrompter(), nil, "claude")
+
+	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
+
+	if exitCode != cli.ExitOperational || !strings.Contains(stderr, "fetch interrupted") {
+		t.Fatalf("exit = %d, stderr = %q, want the original command failure", exitCode, stderr)
+	}
+	if strings.Contains(stderr, cli.CodeSelectedAgentsChanged) || strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize'") {
+		t.Fatalf("stderr = %q, want the accepted selection and realize advice despite the malformed lock", stderr)
+	}
+}
+
 // A command that fails after a yes keeps the selection and says to realize it.
 func TestFailedCommandAfterYesSaysToRealize(t *testing.T) {
 	t.Parallel()

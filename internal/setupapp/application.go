@@ -254,7 +254,7 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 // notRealizedNotice reports the live selection after a failed command. The
 // realize advice holds only while the accepted agents are still selected.
 func (application *Application) notRealizedNotice(projectDirectory string, accepted []string) cli.Notice {
-	live, err := setup.Stored(projectDirectory)
+	live, err := dependency.LoadProject(projectDirectory)
 	if err != nil {
 		return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: "could not re-read " + dependency.ProjectFilename + " after the error (" + err.Error() + "), so the accepted agents may no longer be selected; check which agents it selects before running 'acr realize'."}
 	}
