@@ -10,7 +10,7 @@ import (
 )
 
 // fleetPin is the merged ACR commit the shipped CLI pins translated callers to.
-const fleetPin = "a20ca68f30357d98a532024306889df8830ff8cf"
+const fleetPin = "1a80595d89fba49b5bae626f8b537633216d816d"
 
 // pinnedDay and pinnedClock run the release script with its UTC clock fixed
 // one second before midnight, so a day rollover mid-test cannot change the
@@ -55,6 +55,8 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	files := map[string]string{
 		".tessl-plugin/plugin.json":           `{"name":"jbaruch/frequent-flyer-advocate","version":"0.9.40","description":"Frequent flyer advocacy","author":{"name":"Baruch"},"license":"MIT","skills":["skills/track"]}` + "\n",
 		"skills/track/SKILL.md":               "---\nname: track\ndescription: Track status-qualifying flights.\n---\n# Track\n",
+		".tesslignore":                        "skills/track/local.txt\n",
+		"skills/track/local.txt":               "excluded\n",
 		"CHANGELOG.md":                        "# Changelog\n\n## 0.9.40 — 2026-11-10\n\n- Earlier fix (#55)\n",
 		".gitignore":                          "__pycache__/\n",
 		"tests/test_track.py":                 "import unittest\n\n\nclass Track(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
