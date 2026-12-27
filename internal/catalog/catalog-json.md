@@ -2,9 +2,9 @@
 
 Owner: `internal/catalog`, run by `cmd/acr-catalog`. The crawler is the only
 writer and the only migrator, and its next pass reads the file back. A display
-reader, such as a website search page, may read it under the lighter checks
-below. Install, update, verification, freshness and realization never read this
-file or contact its host.
+reader, such as the website's search (`website/catalog.js`), may read it under
+the lighter checks below. Install, update, verification, freshness and
+realization never read this file or contact its host.
 
 The snapshot is one UTF-8 JSON document of at most 500,000 bytes, including
 the trailing newline. There is no other state: no leads, consumer graph,
@@ -19,7 +19,7 @@ array element, or a `null` or missing field is corrupt.
 | --- | --- |
 | `schema_version` | Integer `1`. Any other value is unsupported. |
 | `generated_at` | Whole-second UTC RFC 3339 time of the pass, such as `2026-12-24T03:17:00Z`. |
-| `partial` | Required boolean. True when the pass skipped work, deferred an inconclusive read, read truncated or incomplete search results, or omitted rows to fit the size limit. |
+| `partial` | Required boolean. True when the pass skipped work, deferred an inconclusive read, read truncated or incomplete search results, or omitted rows to fit the size limit. Refresh carries a prior true value forward because checking the surviving rows cannot rule out earlier omissions. |
 | `plugins` | Array of plugin rows sorted by `source`, unique. May be empty. |
 
 Each plugin row is one fully verified latest stable GitHub Release. An
@@ -57,11 +57,36 @@ must still:
 - render descriptions and every other string as untrusted text, never as HTML.
   The filter above is defence in depth, not sanitization.
 
+Set `ACR_CATALOG_TOKEN` to a read-only token for a dedicated GitHub App
+installation or a fine-grained token for a crawler-only account. Grant read
+access to public contents. Reserve the installation or account for the crawler
+across all jobs and tokens. When using an installation token in Actions, bind
+`GITHUB_TOKEN` to `${{ github.token }}` so the crawler can reject the job token.
+The pass report's `core.used` includes all use of that principal in the current
+quota window. `requests.core` counts attempts, including transport failures.
+After a core request without valid quota headers, the report omits usage and
+projection counts and prints `core.run_out=unavailable` until GitHub confirms
+usage again.
+
 Lifecycle per pass:
 
+- Listed sources are checked, due full checks oldest first, then the rest in
+  a daily rotation, as many as the pass allows. A light check confirms public
+  identity, the same repository ID, the default-branch manifest, and the
+  latest release and its tag. Light checks never advance `checked_at`.
+- A row is fully verified when its tag or commit changes and when
+  `checked_at` is five days old: the release archive at the tag's commit
+  must pass the same verification as an install.
+- Confirmed nonpublic, missing (two 404s), moved or reused repositories,
+  withdrawn manifest paths, absent releases or tags and definitive
+  validation failures remove the row. A changed repository ID ends the check for that
+  source. Inconclusive reads of the listed repository
+  keep its row unchanged.
 - Rows reach expiry seven days after `checked_at` and are not published.
-- Packing keeps rows in source order and skips whole rows that do not fit.
-- A pass that leaves a listed row unchecked is partial.
+- Packing keeps surviving rows in source order,
+  and skips whole rows that do not fit.
+- A pass that leaves a listed row unchecked, defers an inconclusive read or
+  omits rows is partial.
 
 To change the shape, bump `schema_version`, ship readers of both versions
 first, migrate through the crawler, then retire the old reader.

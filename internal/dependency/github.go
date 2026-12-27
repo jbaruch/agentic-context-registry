@@ -243,6 +243,7 @@ type GitHubClient struct {
 	token                      string
 	tokenOnce                  sync.Once
 	tokenProvider              func(context.Context) string
+	requireToken               bool
 }
 
 // ClientOption adjusts one construction detail of the production GitHub
@@ -259,6 +260,21 @@ func WithHTTPClient(httpClient *http.Client) ClientOption {
 	return func(client *GitHubClient) {
 		if httpClient != nil {
 			client.httpClient = httpClient
+		}
+	}
+}
+
+// WithTokenProvider replaces credential discovery with provider and makes
+// every authenticated request fail before networking when it supplies no
+// token. Ambient environment, gh and Git credentials are never consulted.
+func WithTokenProvider(provider func(context.Context) string) ClientOption {
+	return func(client *GitHubClient) {
+		client.requireToken = true
+		client.tokenProvider = func(ctx context.Context) string {
+			if provider == nil {
+				return ""
+			}
+			return strings.TrimSpace(provider(ctx))
 		}
 	}
 }
@@ -504,7 +520,7 @@ func (client *GitHubClient) DownloadArchive(ctx context.Context, repository Repo
 	}
 	contents, err := io.ReadAll(io.LimitReader(response.Body, maxArchiveBytes+1))
 	if err != nil {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("read archive for %s at %s: %w", repository.String(), commit, diagnostic.OpaqueError(err)), "retry the download")
+		return nil, &RemoteError{Err: diagnostic.WithAdvice(fmt.Errorf("read archive for %s at %s: %w", repository.String(), commit, diagnostic.OpaqueError(err)), "retry the download")}
 	}
 	if len(contents) > maxArchiveBytes {
 		return nil, diagnostic.WithAdvice(fmt.Errorf("archive for %s exceeds %d MiB", repository.String(), maxArchiveBytes>>20), "reduce package size and retry")
@@ -650,6 +666,9 @@ func (client *GitHubClient) newRequest(ctx context.Context, method, requestURL s
 		// unauthenticated client for later requests.
 		client.token = client.tokenProvider(context.WithoutCancel(ctx))
 	})
+	if client.requireToken && client.token == "" {
+		return nil, diagnostic.WithAdvice(errors.New("create GitHub request: the explicit token provider supplied no token"), "configure the explicit read-only GitHub token provider and retry")
+	}
 	if client.token != "" {
 		request.Header.Set("Authorization", "Bearer "+client.token)
 	}
