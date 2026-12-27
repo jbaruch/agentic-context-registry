@@ -123,7 +123,7 @@ func (prompter *TerminalPrompter) confirmSkillEdit(ctx context.Context, path, su
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read skill replacement choice: %w", err)
+		return false, diagnostic.WithAdvice(fmt.Errorf("read skill replacement choice: %w", err), "check terminal input and retry, or pass --replace-edited to replace your edits")
 	}
 	answer := strings.ToLower(strings.TrimSpace(line))
 	return answer == "y" || answer == "yes", nil

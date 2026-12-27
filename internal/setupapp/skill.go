@@ -132,6 +132,9 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			if inspectErr == nil && p.conflictPath == "" && p.editedHash != "" && !invocation.DryRun && invocation.Output != cli.OutputJSON && prompter != nil && prompter.Interactive() {
 				replace, err := prompter.confirmSkillEdit(ctx, path, p.editSummary)
 				if err != nil {
+					if diagnostic.AdviceText(err) != "" {
+						return result, cli.NewActionableError(cli.Error{Message: err.Error(), Cause: err})
+					}
 					return result, err
 				}
 				if replace {

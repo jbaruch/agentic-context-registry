@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
@@ -722,5 +723,25 @@ func TestSkillEditedEntryPrompt(t *testing.T) {
 				t.Fatalf("replacement=%t, err=%v", string(got) == markdown, err)
 			}
 		})
+	}
+}
+
+func TestSkillPromptReadFailure(t *testing.T) {
+	project := t.TempDir()
+	skillProject(t, project)
+	file := filepath.Join(project, ".cursor/skills/acr/SKILL.md")
+	edited := cli.BundledSkill("1") + "owner note\n"
+	writeTestFile(t, file, edited)
+	var stderr strings.Builder
+	prompt := NewTerminalPrompter(iotest.ErrReader(io.ErrClosedPipe), &stderr, true)
+	app := cli.ApplicationFunc(func(ctx context.Context, inv cli.Invocation) (cli.Result, error) {
+		return RunSkill(ctx, inv, machineWith(), "1", prompt)
+	})
+	exit := cli.New(io.Discard, &stderr, app, cli.Build{Version: "1"}).Run(t.Context(), []string{"skill", "setup", "--project", "--agent", "cursor"})
+	if exit != cli.ExitOperational || !strings.Contains(stderr.String(), "terminal input") || !strings.Contains(stderr.String(), "--replace-edited") {
+		t.Fatalf("exit %d: %s", exit, stderr.String())
+	}
+	if actual, err := os.ReadFile(file); err != nil || string(actual) != edited {
+		t.Fatalf("lost edits: %v", err)
 	}
 }
