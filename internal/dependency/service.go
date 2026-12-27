@@ -221,6 +221,9 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	}
 	before := cloneState(state)
 	if runtime.GOOS != "windows" {
+		if err := ApplyOfferedAgents(&state.Project, beforeFiles[0], invocation); err != nil {
+			return ChangeResult{}, err
+		}
 		state.Project.applyInstallPolicy(invocation)
 	}
 	declaration := Declaration{Source: source, Requested: requested}
@@ -256,6 +259,9 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	selection := resolveSelection{installSource: source, ifMissing: ifMissing, explicitHold: choice == DowngradeHold}
 	state, outcome, err := service.resolveState(ctx, root, state, map[string]bool{source: refresh}, selection)
 	if err != nil {
+		return ChangeResult{}, err
+	}
+	if err := service.checkInstall(ctx, project, &state); err != nil {
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
@@ -348,6 +354,9 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 	}
 	before := cloneState(state)
 	if runtime.GOOS != "windows" {
+		if err := ApplyOfferedAgents(&state.Project, beforeFiles[0], invocation); err != nil {
+			return ChangeResult{}, err
+		}
 		state.Project.applyInstallPolicy(invocation)
 	}
 	refresh := make(map[string]bool)
@@ -362,6 +371,9 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 	}
 	state, outcome, err := service.resolveState(ctx, root, state, refresh, selection)
 	if err != nil {
+		return ChangeResult{}, err
+	}
+	if err := service.checkInstall(ctx, project, &state); err != nil {
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
@@ -767,13 +779,14 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				locks = append(locks, *existing)
 				continue
 			}
-			_, locked, cleanup, err := snapshotLocal(sourceRoot)
+			pkg, locked, cleanup, err := snapshotLocal(sourceRoot)
 			if err != nil {
 				return State{}, resolveOutcome{}, err
 			}
 			if err := cleanup(); err != nil {
 				return State{}, resolveOutcome{}, err
 			}
+			rememberManifest(ctx, locked.Source, locked.ContentHash, pkg.Manifest)
 			if locked.Source != declaration.Source {
 				return State{}, resolveOutcome{}, localError(cli.CodeLocalSourceChanged, declaration, fmt.Errorf("manifest identifies %s", cli.DiagnosticToken(locked.Source)))
 			}

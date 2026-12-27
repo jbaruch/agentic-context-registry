@@ -33,13 +33,16 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	result, err := setup.Initialize(ctx, invocation.ProjectDirectory, selection, invocation.DryRun)
+	result, err := setup.Initialize(ctx, invocation.ProjectDirectory, selection, invocation.DryRun, application.check)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
 	response := cli.Result{Message: initMessage(result, invocation.DryRun), Value: result}
 	if result.InstructionNotice != "" {
 		response.Notices = []cli.Notice{{Code: "instruction_migration_skipped", Message: result.InstructionNotice}}
+	}
+	if result.SharedEnabled {
+		response.Notices = append(response.Notices, dependency.SharedSkillsNotice(invocation.DryRun))
 	}
 	return response, nil
 }
@@ -167,7 +170,11 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 			return invocation, err
 		}
 		layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track)
-		if conflicts := layout.Conflicts(detected); len(conflicts) != 0 {
+		if contains(detected, "antigravity") {
+			layout.SharedSkills = true
+		}
+		conflicts := slices.DeleteFunc(layout.Conflicts(detected), func(c adapter.SelectionConflict) bool { return c.Kind == adapter.ConflictAntigravityRules })
+		if len(conflicts) != 0 {
 			example := ""
 			if compatible, _ := setup.Compatible(project, installed, layout); len(compatible) != 0 && len(layout.Conflicts(compatible)) == 0 {
 				example = ", for example " + agentFlags(compatible)
@@ -234,7 +241,7 @@ func explain(conflict adapter.SelectionConflict) explanation {
 			fix:   " once codex or claude-code realizes package rules into root AGENTS.md",
 		}
 		if conflict.Kind == adapter.ConflictAntigravitySkills {
-			found.fix = ", then add 'sharedSkills: true' to " + dependency.ProjectFilename
+			found.fix = " (ACR enables shared skills when a plugin needs them)"
 		}
 		return found
 	case adapter.ConflictAntigravityRuleContent:

@@ -140,10 +140,11 @@ func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration
 		if declaration.Requested == "latest" && !isStableTesslVersion(version) || declaration.Requested != "latest" && declaration.Requested != version {
 			return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("invalid Tessl version candidate for %s", declaration.Source), "resolve the declared version again")
 		}
-		_, digest, cleanup, err := materializeTessl(ctx, declaration.Source, version)
+		pkg, digest, cleanup, err := materializeTessl(ctx, declaration.Source, version)
 		if err != nil {
 			return LockedDependency{}, err
 		}
+		rememberManifest(ctx, declaration.Source, digest, pkg.Manifest)
 		if err := cleanup(); err != nil {
 			return LockedDependency{}, err
 		}
@@ -160,10 +161,11 @@ func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration
 			return LockedDependency{}, errPublicSkillsUnavailable
 		}
 		locked := LockedDependency{Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionCommit, Commit: candidate.commit}
-		_, digest, cleanup, err := resolver.skillsSH.MaterializePublicSkill(ctx, locked)
+		pkg, digest, cleanup, err := resolver.skillsSH.MaterializePublicSkill(ctx, locked)
 		if err != nil {
 			return LockedDependency{}, err
 		}
+		rememberManifest(ctx, declaration.Source, digest, pkg.Manifest)
 		locked.ContentHash = digest
 		if err := errors.Join(validateSkillsSHResolution(locked), cleanup()); err != nil {
 			return LockedDependency{}, err
@@ -175,10 +177,11 @@ func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration
 		if version.Name != name || !isNPMVersion(version.Version) || declaration.Requested != "latest" && declaration.Requested != version.Version {
 			return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("invalid npm version candidate for %s", declaration.Source), "resolve the declared version again")
 		}
-		_, digest, cleanup, err := materializeNPM(ctx, declaration.Source, version)
+		pkg, digest, cleanup, err := materializeNPM(ctx, declaration.Source, version)
 		if err != nil {
 			return LockedDependency{}, err
 		}
+		rememberManifest(ctx, declaration.Source, digest, pkg.Manifest)
 		if err := cleanup(); err != nil {
 			return LockedDependency{}, err
 		}

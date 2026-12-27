@@ -85,7 +85,7 @@ func TestGrokRefusesPackageHooksClaudeOrCursorWouldLoad(t *testing.T) {
 					t.Fatalf("%s stdout = %q, stderr = %q (%v)", command, stdout, stderr, err)
 				}
 				if exitCode != cli.ExitConflict || reply.Error.Code != "unsupported_adapter_capability" ||
-					!strings.Contains(reply.Error.Message, `cannot realize hook "deny" event "pre-tool-use"`) ||
+					!strings.Contains(reply.Error.Message, "1 hook (pre-tool-use)") || !strings.Contains(stderr, `"artifactId":"deny"`) ||
 					!strings.Contains(reply.Error.Message, "Remove grok from agents.yaml") {
 					t.Fatalf("%s exit = %d, error = %#v", command, exitCode, reply.Error)
 				}

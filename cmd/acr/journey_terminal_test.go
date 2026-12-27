@@ -80,3 +80,29 @@ func journeyInitTerminalCancel(t *testing.T) int {
 	}
 	return 1
 }
+
+func TestCapabilityHostPrompt(t *testing.T) {
+	for _, command := range []string{"install", "init"} {
+		t.Run(command, func(t *testing.T) {
+			github := newJourneyGitHub(t)
+			plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+			github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+			project := newJourneyProject(t, github)
+			args := []string{command}
+			if command == "install" {
+				args = append(args, plugin.source)
+			} else {
+				project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			}
+			master, slave := openTerminalPair(t)
+			if _, err := master.WriteString("codex\n"); err != nil {
+				t.Fatal(err)
+			}
+			result := project.runStdin(slave, 0, append(args, "--agent", "antigravity", "--freshness", "none")...)
+			state := loadJourneyState(t, project)
+			if strings.Count(result.stderr, "Which agent should write") != 1 || !strings.Contains(result.stderr, "Claude Code") || strings.Count(result.stderr, "Set sharedSkills: true") != 1 || !state.Project.SharedSkills || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity", "codex"}) {
+				t.Fatalf("selection: %+v\n%s", state.Project, result.stderr)
+			}
+		})
+	}
+}

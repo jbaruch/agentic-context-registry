@@ -20,7 +20,7 @@ type Selection struct {
 	Freshness string
 	Track     bool
 	// SharedSkills is the stored shared skill layout. Stored reports it and
-	// Apply never writes it.
+	// Apply preserves it.
 	SharedSkills bool
 }
 
@@ -31,6 +31,7 @@ type Result struct {
 	Freshness         string   `json:"freshness"`
 	TrackRealized     bool     `json:"track_realized,omitempty"`
 	InstructionHosts  []string `json:"instructionHosts,omitempty"`
+	SharedEnabled     bool     `json:"-"`
 	InstructionNotice string   `json:"-"`
 }
 
@@ -64,15 +65,21 @@ func Stored(root string) (Selection, error) {
 // owners add — is preserved. Re-applying the same selection reports no change
 // and writes nothing, and a dry run never writes.
 func Apply(ctx context.Context, root string, selection Selection, dryRun bool) (Result, error) {
-	return apply(ctx, root, selection, dryRun, false)
+	return apply(ctx, root, selection, dryRun, false, nil)
 }
 
 // Initialize also migrates tracked project instructions on explicit init.
-func Initialize(ctx context.Context, root string, selection Selection, dryRun bool) (Result, error) {
-	return apply(ctx, root, selection, dryRun, true)
+func Initialize(ctx context.Context, root string, selection Selection, dryRun bool, checks ...CapabilityCheck) (Result, error) {
+	var check CapabilityCheck
+	if len(checks) > 0 {
+		check = checks[0]
+	}
+	return apply(ctx, root, selection, dryRun, true, check)
 }
 
-func apply(ctx context.Context, root string, selection Selection, dryRun, migrateInstructions bool) (result Result, err error) {
+type CapabilityCheck func(context.Context, *os.Root, *dependency.State) error
+
+func apply(ctx context.Context, root string, selection Selection, dryRun, migrateInstructions bool, check CapabilityCheck) (result Result, err error) {
 	readRoot, err := os.OpenRoot(root)
 	if err != nil {
 		return Result{}, realize.WrapProjectAccessError("open project directory to load dependency state", err)
@@ -80,14 +87,33 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	defer readRoot.Close()
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
+	var enabled bool
+	var checked *dependency.State
 	plan := func(root *os.Root) (dependency.State, Result, instructionMigration, error) {
 		state, _, err := dependency.LoadRootStateFiles(root)
 		if err != nil {
 			return dependency.State{}, Result{}, instructionMigration{}, err
 		}
 		project := state.Project
+		if check != nil {
+			if checked == nil {
+				original := state
+				checked = &original
+				state.Project.Agents = agents
+				state.Project.Freshness = selection.Freshness
+				state.Project.TrackRealized = project.TrackRealized || selection.Track
+				if err := check(ctx, root, &state); err != nil {
+					return dependency.State{}, Result{}, instructionMigration{}, err
+				}
+				enabled = state.Project.SharedSkills && !project.SharedSkills
+				agents = state.Project.Agents
+			} else if !reflect.DeepEqual(*checked, state) {
+				return dependency.State{}, Result{}, instructionMigration{}, errors.New("dependency state changed during setup preflight. Retry acr init")
+			}
+		}
 		result := Result{
-			Changed:       !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
+			SharedEnabled: enabled,
+			Changed:       enabled || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
 			Agents:        agents,
 			Freshness:     selection.Freshness,
 			TrackRealized: selection.Track || project.TrackRealized,
@@ -132,6 +158,10 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 		return result, nil
 	}
 	state.Project.Agents = agents
+	if enabled {
+		state.Project.SharedSkills = true
+		state.Project.SchemaVersion = max(state.Project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
+	}
 	state.Project.Freshness = selection.Freshness
 	if selection.Track {
 		state.Project.EnableTrackedRealization()

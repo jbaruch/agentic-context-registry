@@ -289,10 +289,11 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 			Command string `json:"command,omitempty"`
 			Result  any    `json:"result,omitempty"`
 			Error   struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-				Field   string `json:"field,omitempty"`
-				Remedy  string `json:"remedy,omitempty"`
+				Code         string `json:"code"`
+				Message      string `json:"message"`
+				Field        string `json:"field,omitempty"`
+				Remedy       string `json:"remedy,omitempty"`
+				Combinations any    `json:"combinations,omitempty"`
 			} `json:"error"`
 		}{
 			OK:      false,
@@ -303,6 +304,7 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 		envelope.Error.Message = message
 		envelope.Error.Field = err.Field
 		envelope.Error.Remedy = err.Remedy
+		envelope.Error.Combinations = err.Combinations
 		var encoded bytes.Buffer
 		encoder := json.NewEncoder(&encoded)
 		encoder.SetEscapeHTML(false)

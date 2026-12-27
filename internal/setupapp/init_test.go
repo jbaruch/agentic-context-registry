@@ -418,9 +418,15 @@ func TestFirstInstallWithoutAgentsYamlRunsInitQuestions(t *testing.T) {
 	if question, asked := prompter.question("freshness"); !asked || len(question.Options) == 0 || question.Options[0].Value != "install" || !question.Options[0].Selected {
 		t.Fatalf("first install freshness question = %#v, want install first and selected", question)
 	}
-	project := loadedProject(t, root)
-	if !reflect.DeepEqual(project.Agents, []string{"codex"}) || project.Freshness != "none" {
-		t.Fatalf("first install wrote %#v", project)
+	if _, err := os.Stat(filepath.Join(root, "agents.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("setup wrote before resolution: %v", err)
+	}
+	if len(inner.calls) != 1 || inner.calls[0].SelectedInstallSetup == nil {
+		t.Fatal("missing first install setup")
+	}
+	proposed := inner.calls[0].SelectedInstallSetup
+	if !reflect.DeepEqual(proposed.Agents, []string{"codex"}) || proposed.Freshness != "none" {
+		t.Fatalf("first install proposed %#v", proposed)
 	}
 	if len(inner.calls) != 1 {
 		t.Fatalf("inner application called %d time(s), want 1", len(inner.calls))

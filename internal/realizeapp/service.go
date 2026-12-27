@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"os"
 	"reflect"
 	"runtime"
@@ -24,6 +23,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/grok"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -121,10 +121,10 @@ type Result struct {
 // Run renders and executes one realization mode against the project's own
 // persisted dependency state.
 func (service *Service) Run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode) (Result, error) {
-	return service.run(ctx, projectDirectory, selected, mode, false, false, nil)
+	return service.run(ctx, projectDirectory, selected, mode, false, false, nil, nil)
 }
 
-func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool, resolved *dependency.ChangeResult) (result Result, err error) {
+func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool, resolved *dependency.ChangeResult, invocation *cli.Invocation) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
 		return Result{}, err
@@ -208,10 +208,13 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		return Result{RolledBack: rolledBack}, &ConcurrentStateChangeError{}
 	}
 	desired := state
+	if err := dependency.ApplyOfferedAgents(&desired.Project, files[0], invocation); err != nil {
+		return Result{}, err
+	}
 	if track {
 		desired.Project.EnableTrackedRealization()
 	}
-	result, err = service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, project, nil, nil)
+	result, err = service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, project, nil, nil, invocation != nil && invocation.Command == cli.CommandRealize)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -324,7 +327,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
 	}
-	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil)
+	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil, false)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -342,17 +345,17 @@ func (service *Service) RunState(ctx context.Context, projectDirectory string, s
 	if err != nil {
 		return Result{}, err
 	}
-	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, nil, nil, nil)
+	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, nil, nil, nil, false)
 }
 
 // ApplyStateFromWithVendorTrees applies migration state and the new vendor
 // packages it declares in the same journal. planVendors observes the project
 // under the mutation claim, after recovery.
 func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, project *realize.ProjectClaim, expected, state dependency.State, selected []string, planVendors func() (realize.VendorTreeChanges, error)) (Result, error) {
-	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, project, planVendors, nil)
+	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, project, planVendors, nil, false)
 }
 
-func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery) (result Result, err error) {
+func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery, configure bool) (result Result, err error) {
 	projectDirectory := root.Name()
 	tracked := state.Project.TrackRealized
 	if tracked {
@@ -514,6 +517,20 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if incompatible != nil && (removal == nil || runtime.GOOS == "windows") {
 		return Result{}, incompatible
 	}
+	sharedEnabled := false
+	if configure && len(selected) == 0 && slices.Contains(agentIDs, "antigravity") {
+		before := state.Project.SharedSkills
+		if err := resolveSelection(ctx, &state.Project, packages); err != nil {
+			return Result{}, err
+		}
+		sharedEnabled = state.Project.SharedSkills && !before
+		projectAgents = slices.Concat(state.Project.Agents, retainedAgents)
+		visible = adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
+		adapters, agentIDs, err = selectAdapters(state.Project.Agents, state.Project.SharedSkills, visible)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	snapshot := adapter.SnapshotFromRoot(root)
 	var instructions []byte
 	if !tracked {
@@ -614,12 +631,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if err != nil {
 		var unsupported *adapter.UnsupportedError
 		if errors.As(err, &unsupported) {
+			unsupported.Agents = agentIDs
 			for _, combination := range unsupported.Combinations {
 				if combination.AdapterID == "antigravity" && combination.Kind == adapter.ArtifactSkill {
 					if state.Project.SharedSkills {
-						return Result{}, fmt.Errorf("%w. Run acr realize without --agent to use every agent in agents.yaml", err)
+						unsupported.Guidance = "Run acr realize without --agent to use every agent in agents.yaml"
 					}
-					return Result{}, fmt.Errorf("%w. Enable sharedSkills: true in agents.yaml and run acr realize", err)
+					break
 				}
 			}
 		}
@@ -870,6 +888,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
 	}
+	if sharedEnabled && runErr == nil {
+		notice := dependency.SharedSkillsNotice(mode != realize.ModeApply)
+		notices = append(notices, adapter.Notice{Code: notice.Code, Message: notice.Message})
+	}
 	return Result{Agents: agentIDs, Plan: plan, Notices: notices}, runErr
 }
 
@@ -1000,7 +1022,7 @@ func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, re
 	}
 	visible.Hooks, visible.Skills = len(hooks) != 0, len(skills) != 0
 	if visible.Refuses(adapter.ConflictGrokHooks) {
-		return fmt.Errorf("%w. Grok also discovers the package hooks ACR writes for Claude Code and Cursor, which can duplicate native dispatch or fail open. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook", &adapter.UnsupportedError{Combinations: hooks})
+		return &adapter.UnsupportedError{Combinations: hooks, Guidance: "Grok also discovers the package hooks ACR writes for Claude Code and Cursor, which can duplicate native dispatch or fail open. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook"}
 	}
 	for _, ledger := range retained {
 		for _, target := range ledger.Targets {
@@ -1013,13 +1035,13 @@ func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, re
 				native := entry.Adapter == "grok" && target.Path == grok.HooksConfig
 				if imported || native && companion {
 					combination := adapter.UnsupportedCombination{AdapterID: "grok", Source: entry.Source, ArtifactID: entry.ArtifactID, Kind: adapter.ArtifactHook}
-					return fmt.Errorf("%w. The --agent selection retains package hook %q in %s, which Grok can still discover. Choose Grok without Claude Code or Cursor and run acr realize without --agent to retire stale outputs", &adapter.UnsupportedError{Combinations: []adapter.UnsupportedCombination{combination}}, entry.ArtifactID, target.Path)
+					return &adapter.UnsupportedError{Combinations: []adapter.UnsupportedCombination{combination}, Guidance: fmt.Sprintf("The --agent selection retains package hook %q in %s, which Grok can still discover. Choose Grok without Claude Code or Cursor and run acr realize without --agent to retire stale outputs", entry.ArtifactID, target.Path)}
 				}
 			}
 		}
 	}
 	if visible.Refuses(adapter.ConflictGrokSkillTrees) {
-		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(visible.GrokSkillTrees(), " and "))
+		return &adapter.UnsupportedError{Combinations: skills, Guidance: fmt.Sprintf("Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", strings.Join(visible.GrokSkillTrees(), " and "))}
 	}
 	return nil
 }
@@ -1108,7 +1130,7 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 		}
 	}
 	if visible.Refuses(adapter.ConflictCopilotSkillTrees) {
-		return fmt.Errorf("%w. Copilot loads %s. Keep only one of claude-code and sharedSkills beside copilot", &adapter.UnsupportedError{Combinations: skills}, strings.Join(visible.CopilotSkillTrees(), " and "))
+		return &adapter.UnsupportedError{Combinations: skills, Guidance: fmt.Sprintf("Copilot loads %s. Keep only one of claude-code and sharedSkills beside copilot", strings.Join(visible.CopilotSkillTrees(), " and "))}
 	}
 	// The coordinator refreshes shared skills only when all configured agents
 	// are selected, including when the last shared skill needs to be removed.

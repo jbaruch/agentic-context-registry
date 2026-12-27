@@ -2,6 +2,8 @@ package adapter
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,42 +28,105 @@ func IsBuiltinFreshnessHook(source, id, path string) bool {
 // pairing a selected adapter cannot realize. Event is empty for non-hook
 // artifact classes.
 type UnsupportedCombination struct {
-	AdapterID  string
-	Source     string
-	ArtifactID string
-	Kind       ArtifactKind
-	Event      manifest.HookEvent
+	Remedy     string             `json:"-"`
+	Code       string             `json:"code"`
+	AdapterID  string             `json:"adapter"`
+	Source     string             `json:"source"`
+	ArtifactID string             `json:"artifactId"`
+	Kind       ArtifactKind       `json:"kind"`
+	Event      manifest.HookEvent `json:"event,omitempty"`
 }
 
 // UnsupportedError reports every unsupported combination found during the
 // coordinator's capability preflight, before any adapter's Plan runs.
 type UnsupportedError struct {
 	Combinations []UnsupportedCombination
+	// Guidance supplies the remedy for a selection conflict.
+	Guidance string
+	Agents   []string
 }
 
-func (err *UnsupportedError) Error() string       { return err.message("; ", fmt.Sprintf) }
-func (err *UnsupportedError) TextMessage() string { return err.message("\n", diagnostic.Textf) }
-func (err *UnsupportedError) message(separator string, sprintf func(string, ...any) string) string {
-	parts := make([]string, 0, len(err.Combinations))
-	for _, combination := range err.Combinations {
-		if combination.Event != "" {
-			parts = append(parts, sprintf("%s: adapter %q cannot realize %s %q event %q from %s",
-				CodeUnsupportedAdapterCapability, combination.AdapterID, combination.Kind, combination.ArtifactID, combination.Event, combination.Source))
-			continue
+func (err *UnsupportedError) Error() string {
+	return CodeUnsupportedAdapterCapability + ": " + err.TextMessage()
+}
+func (err *UnsupportedError) TextMessage() string {
+	type group struct {
+		counts   map[ArtifactKind]int
+		sources  map[string]bool
+		events   map[manifest.HookEvent]bool
+		remedies map[ArtifactKind][]string
+	}
+	groups := map[string]*group{}
+	for _, c := range err.Combinations {
+		g := groups[c.AdapterID]
+		if g == nil {
+			g = &group{map[ArtifactKind]int{}, map[string]bool{}, map[manifest.HookEvent]bool{}, map[ArtifactKind][]string{}}
+			groups[c.AdapterID] = g
 		}
-		guidance := ""
-		if combination.AdapterID == "antigravity" {
-			switch combination.Kind {
-			case ArtifactRule:
-				guidance = separator + "select Codex with a root AGENTS.md host, or configure Claude to share that host"
-			case ArtifactScript:
-				guidance = separator + "also select Claude Code, Codex or Cursor to deliver scripts"
+		if c.Remedy != "" && !slices.Contains(g.remedies[c.Kind], c.Remedy) {
+			g.remedies[c.Kind] = append(g.remedies[c.Kind], c.Remedy)
+		}
+		g.counts[c.Kind]++
+		g.sources[strings.TrimPrefix(c.Source, "github:")] = true
+		if c.Event != "" {
+			g.events[c.Event] = true
+		}
+	}
+	var lines, steps []string
+	for _, id := range slices.Sorted(maps.Keys(groups)) {
+		g := groups[id]
+		var kinds []string
+		for _, kind := range slices.Sorted(maps.Keys(g.counts)) {
+			n := g.counts[kind]
+			label := fmt.Sprintf("%d %s", n, kind)
+			if n != 1 {
+				label += "s"
+			}
+			if kind == ArtifactHook && len(g.events) > 0 {
+				var events []string
+				for _, event := range slices.Sorted(maps.Keys(g.events)) {
+					events = append(events, string(event))
+				}
+				label += " (" + strings.Join(events, ", ") + ")"
+			}
+			kinds = append(kinds, label)
+			if remedies := g.remedies[kind]; len(remedies) > 0 {
+				for _, remedy := range remedies {
+					if !slices.Contains(steps, remedy) {
+						steps = append(steps, remedy)
+					}
+				}
+				continue
+			}
+			step := err.Guidance
+			if id == "antigravity" && step == "" {
+				switch kind {
+				case ArtifactRule:
+					steps = append(steps, hostCommands(err.Agents, kind)...)
+					continue
+				case ArtifactScript:
+					if g.counts[ArtifactRule] > 0 {
+						continue
+					}
+					steps = append(steps, hostCommands(err.Agents, kind)...)
+					continue
+				case ArtifactSkill:
+					step = "Run acr realize without --agent to configure shared skills."
+				}
+			}
+			if step == "" {
+				step = "Remove the unsupported selection or artifact."
+			}
+			if !slices.Contains(steps, step) {
+				steps = append(steps, step)
 			}
 		}
-		parts = append(parts, sprintf("%s: adapter %q cannot realize %s %q from %s",
-			CodeUnsupportedAdapterCapability, combination.AdapterID, combination.Kind, combination.ArtifactID, combination.Source)+guidance)
+		lines = append(lines, diagnostic.Textf("%s cannot load %s from %s.", id, strings.Join(kinds, ", "), strings.Join(slices.Sorted(maps.Keys(g.sources)), ", ")))
 	}
-	return "unsupported adapter capabilities: " + strings.Join(parts, separator)
+	for _, step := range steps {
+		lines = append(lines, "  - "+diagnostic.Escape(step))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // unsupportedCombinations checks every (adapter, source, artifact ID,
@@ -134,4 +199,28 @@ func sortedAndUnique[T ~string](values []T) bool {
 		}
 	}
 	return true
+}
+
+func CompanionAgents(kind ArtifactKind) []string {
+	if kind == ArtifactScript {
+		return []string{"codex", "claude-code", "cursor"}
+	}
+	return []string{"codex", "claude-code"}
+}
+
+func hostCommands(agents []string, kind ArtifactKind) []string {
+	var steps []string
+	for _, host := range CompanionAgents(kind) {
+		ids := slices.Sorted(slices.Values(append(slices.Clone(agents), host)))
+		command := "acr init --agent " + strings.Join(ids, " --agent ")
+		if kind == ArtifactRule && host == "claude-code" {
+			command = "Or, with Claude instructions importing root AGENTS.md, run " + command
+		} else if len(steps) > 0 {
+			command = "Or run " + command
+		} else {
+			command = "Run " + command
+		}
+		steps = append(steps, command)
+	}
+	return steps
 }

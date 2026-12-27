@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -25,7 +25,21 @@ type Application struct {
 // NewApplication constructs the complete shipped application boundary.
 func NewApplication(github dependency.GitHub) *Application {
 	resolver := dependency.NewResolver(github)
-	return &Application{service: NewService(resolver), fallback: dependency.NewApplication(github)}
+	return &Application{service: NewService(resolver), fallback: dependency.NewApplicationWithPreflight(github, checkInstallCapabilities)}
+}
+
+func capabilityError(err *adapter.UnsupportedError, command cli.Command, untouched bool) *cli.Error {
+	combinations := slices.Clone(err.Combinations)
+	for i := range combinations {
+		if combinations[i].Code == "" {
+			combinations[i].Code = adapter.CodeUnsupportedAdapterCapability
+		}
+	}
+	message := err.TextMessage()
+	if untouched {
+		message += "\nNothing was written. Then retry your original 'acr " + string(command) + "' command."
+	}
+	return &cli.Error{ExitCode: cli.ExitConflict, Code: adapter.CodeUnsupportedAdapterCapability, Message: message, Combinations: combinations, Actionable: true, Cause: err}
 }
 
 // NewWindowsApplication admits only the native Codex project journey, without
@@ -102,7 +116,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
-	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track, mode == realize.ModeApply, nil)
+	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track, mode == realize.ModeApply, nil, &invocation)
 	const rollbackMessage = "Rolled back the interrupted transaction."
 	if err != nil {
 		var pending *realize.PendingTransactionError
@@ -160,7 +174,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		mode = realize.ModeDryRun
 		realized, err = application.service.RunState(change.PreviewContext(ctx), invocation.ProjectDirectory, state, nil, mode)
 	} else {
-		realized, err = application.service.run(ctx, invocation.ProjectDirectory, nil, mode, false, true, &change)
+		realized, err = application.service.run(ctx, invocation.ProjectDirectory, nil, mode, false, true, &change, nil)
 	}
 	if err != nil {
 		return result, afterResolveError(err, invocation, change.Changed)
@@ -352,7 +366,7 @@ func realizationError(err error, command cli.Command) error {
 	}
 	var capability *adapter.UnsupportedError
 	if errors.As(err, &capability) {
-		return &cli.Error{ExitCode: cli.ExitConflict, Code: adapter.CodeUnsupportedAdapterCapability, Message: err.Error(), Cause: err}
+		return capabilityError(capability, command, command == cli.CommandRealize || command == cli.CommandCheck)
 	}
 	var compatibility *manifest.CompatibilityError
 	if errors.As(err, &compatibility) {

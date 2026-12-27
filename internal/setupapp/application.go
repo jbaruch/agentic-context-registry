@@ -3,11 +3,14 @@ package setupapp
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -19,18 +22,29 @@ type Application struct {
 	prompter Prompter
 	detect   detector
 	host     setup.Host
+	check    setup.CapabilityCheck
 }
 
 // NewApplication wraps the shipped application boundary with the interactive
 // setup flow. host is the machine searched for installed agents: the binary
 // passes setup.LocalHost() and a test passes the machine it wants.
-func NewApplication(inner cli.Application, prompter Prompter, host setup.Host) *Application {
-	return &Application{inner: inner, prompter: prompter, detect: detectProject, host: host}
+func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, remotes ...dependency.GitHub) *Application {
+	app := &Application{inner: inner, prompter: prompter, detect: detectProject, host: host}
+	if len(remotes) > 0 {
+		resolver := dependency.NewResolver(remotes[0])
+		app.check = func(ctx context.Context, root *os.Root, state *dependency.State) error {
+			return realizeapp.CheckInitCapabilities(ctx, root, state, resolver)
+		}
+	}
+	return app
 }
 
 // Execute asks whatever the invocation needs, then delegates. Eligible
 // commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	if application.interactive(invocation) && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall) {
+		ctx = realizeapp.WithHostChoice(ctx, application.chooseHost)
+	}
 	invocation, err := application.expandAllAgents(ctx, invocation)
 	if err != nil {
 		return cli.Result{}, setupError(err)
@@ -56,7 +70,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	var changed []cli.Notice
 	if !setupRan {
 		// A first install just asked which agents to select, so the user chose.
-		accepted, changed, err = application.offerUnselected(ctx, invocation)
+		accepted, changed, err = application.offerUnselected(ctx, &invocation)
 		if err != nil {
 			return cli.Result{}, setupError(err)
 		}
@@ -76,6 +90,29 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)...)
 	}
 	return result, err
+}
+
+func (application *Application) chooseHost(ctx context.Context, kind adapter.ArtifactKind, agents []string) (string, error) {
+	question := Question{ID: "delivery-agent", Prompt: "Which agent should deliver plugin scripts for Antigravity?", Kind: QuestionSingleChoice, Cancel: "cancel"}
+	if kind == adapter.ArtifactRule {
+		question.Prompt = "Which agent should write the root AGENTS.md that Antigravity reads?"
+	}
+	for _, agent := range agents {
+		label := agent
+		if kind == adapter.ArtifactRule && agent == "claude-code" {
+			label = "Claude Code (requires an instruction host that imports root AGENTS.md)"
+		}
+		question.Options = append(question.Options, Option{Value: agent, Label: label})
+	}
+	question.Options = append(question.Options, Option{Value: "cancel", Label: "Cancel"})
+	answer, err := application.prompter.Ask(ctx, question)
+	if err != nil {
+		return "", err
+	}
+	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] == "cancel" {
+		return "", nil
+	}
+	return answer.Values[0], nil
 }
 
 // setupFirstInstall answers the init questions before the first acr install
@@ -98,18 +135,7 @@ func (application *Application) setupFirstInstall(ctx context.Context, invocatio
 	if err != nil {
 		return setup.Selection{}, true, err
 	}
-	if strings.Contains(invocation.Source, "#") || strings.HasPrefix(invocation.Source, "npm:") {
-		// Install persists this selection with the dependency only after resolution.
-		return selection, true, nil
-	}
-	if _, err := setup.Apply(ctx, invocation.ProjectDirectory, selection, invocation.DryRun); err != nil {
-		return setup.Selection{}, true, err
-	}
-	if invocation.DryRun {
-		// Nothing was written, so the preview carries the selection instead.
-		return selection, true, nil
-	}
-	return setup.Selection{}, true, nil
+	return selection, true, nil
 }
 
 // chooseDowngrade asks the three-option rollback question and re-invokes the
@@ -198,8 +224,8 @@ func (application *Application) asks(invocation cli.Invocation) bool {
 // yes wrote, or, when another acr init changed agents.yaml meanwhile, the
 // notice that replaces the usual one. A pending journal that blocks the write
 // leaves the offer to the notice: realization owns that recovery.
-func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) (accepted []string, changed []cli.Notice, err error) {
-	if !application.asks(invocation) {
+func (application *Application) offerUnselected(ctx context.Context, invocation *cli.Invocation) (accepted []string, changed []cli.Notice, err error) {
+	if !application.asks(*invocation) {
 		return nil, nil, nil
 	}
 	configured, err := setup.Configured(invocation.ProjectDirectory)
@@ -234,6 +260,11 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		return nil, nil, nil
 	}
 	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track)
+	if invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandRealize {
+		invocation.OfferedAgents = offer.proposed
+		invocation.OfferedAgainst = snapshot.Content
+		return nil, nil, nil
+	}
 	selected, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, snapshot, offer.proposed, layout)
 	if err != nil || selected.Written {
 		return selected.Stored, nil, err

@@ -393,3 +393,40 @@ func journeyUninstallLockOnly(t *testing.T) int {
 	}
 	return 3
 }
+
+func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	project := newJourneyProject(t, github)
+	empty := project.snapshot()
+	project.run(4, "install", alpha.source, "--agent", "antigravity", "--freshness", "none", "--non-interactive")
+	project.assertUnchanged(empty, "a capability refusal on first install")
+	source := t.TempDir()
+	if err := dependency.ExtractPackageArchive(alpha.archive, source); err != nil {
+		t.Fatal(err)
+	}
+	auth := snapshotProjectTree(t, project.stateHome)
+	project.run(4, "install", source, "--agent", "antigravity", "--freshness", "none", "--non-interactive")
+	project.assertUnchanged(empty, "a refused first local install")
+	assertTreeUnchanged(t, auth, project.stateHome, "refused local authorization")
+	reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 6\nagents: [antigravity]\nfreshness: none\n", 0o644)
+	reverify2Put(t, project.root, ".agents/registry.lock", "schemaVersion: 2\n", 0o644)
+	before := project.snapshot()
+	refused := project.run(4, "install", alpha.source, "--non-interactive")
+	project.assertUnchanged(before, "unsupported package")
+	if !strings.Contains(refused.stderr, "Nothing was written.") || !strings.Contains(refused.stderr, "acr init --agent antigravity --agent codex") {
+		t.Fatalf("install: %s", refused.stderr)
+	}
+	failed := project.run(4, "install", alpha.source, "--json")
+	details := journeyError(t, failed.stderr)
+	combos := details["combinations"].([]any)
+	if details["code"] != "unsupported_adapter_capability" || len(combos) == 0 || combos[0].(map[string]any)["source"] != alpha.source {
+		t.Fatalf("capability JSON: %s", failed.stderr)
+	}
+	project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
+	installed := project.run(0, "install", alpha.source, "--non-interactive")
+	if !loadJourneyState(t, project).Project.SharedSkills || strings.Count(installed.stderr, "Set sharedSkills: true") != 1 {
+		t.Fatalf("auto-fix: %s", installed.stderr)
+	}
+}

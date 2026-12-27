@@ -16,14 +16,22 @@ import (
 
 // Application wires issue #5 dependency commands to the CLI boundary.
 type Application struct {
-	service  *Service
-	fallback cli.Application
+	preflight InstallPreflight
+	service   *Service
+	fallback  cli.Application
 }
 
 // NewApplication constructs the dependency application with production
 // fallbacks for commands owned by later implementation issues.
 func NewApplication(github GitHub) *Application {
 	return &Application{service: NewService(NewResolver(github)), fallback: cli.UnavailableApplication{}}
+}
+
+// NewApplicationWithPreflight checks capability refusals before install commits state.
+func NewApplicationWithPreflight(github GitHub, check InstallPreflight) *Application {
+	app := NewApplication(github)
+	app.preflight = check
+	return app
 }
 
 // ValidateInstallSource checks explicit install notation before first-install
@@ -45,17 +53,15 @@ func ValidateInstallSource(invocation cli.Invocation) error {
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	switch invocation.Command {
 	case cli.CommandInstall:
+		preflight := installPreflight{check: application.preflight}
+		if preflight.check != nil && !invocation.LockOnly {
+			preflight.manifests = make(map[manifestKey]manifest.Manifest)
+			ctx = context.WithValue(ctx, installPreflightKey{}, &preflight)
+		}
 		var result ChangeResult
 		var err error
 		if invocation.LocalPath != "" {
-			var freshnessChoice []string
-			if invocation.FreshnessExplicit {
-				freshnessChoice = []string{string(invocation.Freshness)}
-			}
-			result, err = application.service.InstallLocal(ctx, invocation.ProjectDirectory, invocation.LocalPath, invocation.DryRun, freshnessChoice...)
-			if err == nil && invocation.DryRun && invocation.SelectedInstallSetup != nil {
-				result.proposed.Project.applyInstallPolicy(&invocation)
-			}
+			result, err = application.service.installLocal(ctx, invocation.ProjectDirectory, invocation.LocalPath, invocation.DryRun, &invocation)
 		} else if invocation.Reconcile {
 			result, err = application.service.reconcile(ctx, invocation.ProjectDirectory, invocation.DryRun, &invocation, resolveSelection{}, nil)
 		} else {
@@ -70,12 +76,16 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			result, err = application.service.install(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, choice, invocation.DryRun, invocation.IfMissing, &invocation)
 		}
 		if err != nil {
-			if commandErr, ok := err.(*cli.Error); ok {
+			var commandErr *cli.Error
+			if errors.As(err, &commandErr) {
 				return cli.Result{}, commandErr
 			}
 			return cli.Result{}, dependencyError(err)
 		}
 		notices := dependencyNotices(result, invocation.DryRun)
+		if preflight.sharedEnabled {
+			notices = append(notices, SharedSkillsNotice(invocation.DryRun))
+		}
 		for _, locked := range result.Dependencies {
 			if locked.Kind == ResolutionLocal {
 				message, text := LocalNotice(invocation.ProjectDirectory, Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path})
