@@ -1153,6 +1153,33 @@ func TestRefreshReservesMetadataForEachRepository(t *testing.T) {
 	}
 }
 
+func TestRefreshSearchTotalChangesBetweenPages(t *testing.T) {
+	for _, total := range []int{200, 201, 199} {
+		t.Run(fmt.Sprintf("200 to %d", total), func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.repository("dep/listable", 20)
+			for range 100 {
+				g.addSearch(producerQuery, 200, hit("dep/private", 10, "agent-plugin.yaml", true))
+			}
+			for range min(100, total-100) {
+				g.addSearch(producerQuery, 200, hit("dep/listable", 20, "agent-plugin.yaml", false))
+			}
+			o := testOptions(g, &fakeClock{now: fixtureNow})
+			o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				q := req.URL.Query()
+				if q.Get("q") == producerQuery && q.Get("page") == "2" {
+					g.total[producerQuery] = total
+				}
+				return g.RoundTrip(req)
+			})
+			next, _ := refresh(t, emptyCatalog(), o)
+			if _, ok := find(next, "github:dep/listable"); !ok || next.Partial != (total != 200) {
+				t.Fatalf("partial=%v sources=%v", next.Partial, sources(next))
+			}
+		})
+	}
+}
+
 func TestRefreshReachesNextPageWhenFirstPageFillsSlots(t *testing.T) {
 	g := newFakeGitHub(t)
 	unreleased := g.repository("dep/unreleased", 10)

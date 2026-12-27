@@ -376,7 +376,7 @@ func (c *crawler) discover(ctx context.Context) []string {
 // search uses page one's total to rotate the first page and first hit
 // considered. Both channels get priority in turn, even with a single slot.
 func (c *crawler) search(ctx context.Context, more func(int) bool, visit func(int, []searchHit, int64) bool, queries ...string) {
-	read := func(channel, page int) searchPage {
+	read := func(channel, page, firstTotal int) searchPage {
 		if c.refreshQuota(ctx, true) && (c.fatal != nil || !more(channel)) {
 			return searchPage{}
 		}
@@ -385,7 +385,7 @@ func (c *crawler) search(ctx context.Context, more func(int) bool, visit func(in
 			c.rejected(err)
 			c.partial = true
 			c.count("deferred.search")
-		} else if *result.Incomplete {
+		} else if *result.Incomplete || (page > 1 && result.Total != firstTotal) {
 			c.partial = true
 			c.count("incomplete.search")
 		}
@@ -397,7 +397,7 @@ func (c *crawler) search(ctx context.Context, more func(int) bool, visit func(in
 		if !more(channel) {
 			continue
 		}
-		first := read(channel, 1)
+		first := read(channel, 1, 0)
 		if c.fatal != nil {
 			return
 		}
@@ -406,7 +406,7 @@ func (c *crawler) search(ctx context.Context, more func(int) bool, visit func(in
 		primary := 1 + int(turn%int64(pages))
 		c.partial = c.partial || pages > 2
 		if primary != 1 && more(channel) {
-			result := read(channel, primary)
+			result := read(channel, primary, first.Total)
 			if c.fatal != nil || !visit(channel, result.Items, rotation) {
 				return
 			}
@@ -415,7 +415,7 @@ func (c *crawler) search(ctx context.Context, more func(int) bool, visit func(in
 			return
 		}
 		if primary == 1 && pages > 1 && more(channel) {
-			result := read(channel, 2+int(rotation%int64(pages-1)))
+			result := read(channel, 2+int(rotation%int64(pages-1)), first.Total)
 			if c.fatal != nil || !visit(channel, result.Items, rotation) {
 				return
 			}
