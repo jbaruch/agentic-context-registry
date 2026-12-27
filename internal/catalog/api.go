@@ -8,7 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
+	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -80,57 +80,48 @@ type treeEntry struct {
 	Type string `json:"type"`
 }
 
-// regularFile reports whether filePath is a regular file on the default
-// branch, from its tree entry's mode. The Contents API cannot tell: it serves
-// a symlink to a regular file as type "file" with the target's content.
+// regularFile verifies a regular blob and each of its directory ancestors
+// in one default-branch tree. Resolving HEAD:<directory> directly can
+// traverse a gitlink to another commit in the same repository.
 func (a *api) regularFile(ctx context.Context, repository dependency.Repository, filePath string) (bool, error) {
-	entry, err := a.entry(ctx, repository, filePath)
-	if status(err) == http.StatusUnprocessableEntity && path.Dir(filePath) != "." {
-		parent, parentErr := a.entry(ctx, repository, path.Dir(filePath))
-		if parentErr != nil {
-			return false, parentErr
-		}
-		if parent.Mode == "100644" || parent.Mode == "100755" || parent.Mode == "120000" || parent.Mode == "160000" {
-			return false, nil
-		}
-	}
-	return entry.Type == "blob" && (entry.Mode == "100644" || entry.Mode == "100755"), err
-}
-
-func (a *api) entry(ctx context.Context, repository dependency.Repository, filePath string) (treeEntry, error) {
-	directory, name := path.Split(filePath)
-	treeish := "HEAD"
-	if directory != "" {
-		treeish += ":" + strings.TrimSuffix(directory, "/")
-	}
-	segments := strings.Split(treeish, "/")
-	for index, segment := range segments {
-		segments[index] = url.PathEscape(segment)
+	endpoint := "/repos/" + url.PathEscape(repository.Owner) + "/" + url.PathEscape(repository.Name) + "/git/trees/HEAD"
+	if strings.Contains(filePath, "/") {
+		endpoint += "?recursive=1"
 	}
 	var tree struct {
 		Truncated bool        `json:"truncated"`
 		Tree      []treeEntry `json:"tree"`
 	}
-	endpoint := "/repos/" + url.PathEscape(repository.Owner) + "/" + url.PathEscape(repository.Name) + "/git/trees/" + strings.Join(segments, "/")
 	if err := a.get(ctx, endpoint, 4<<20, &tree); err != nil {
 		if status(err) == http.StatusNotFound {
-			return treeEntry{}, nil
+			return false, nil
 		}
-		return treeEntry{}, err
+		return false, err
 	}
 	if tree.Tree == nil {
-		return treeEntry{}, errors.New("GitHub omitted the tree listing")
+		return false, errors.New("GitHub omitted the tree listing")
 	}
-	for _, entry := range tree.Tree {
-		if entry.Path == name {
-			if entry.Mode == "" || entry.Type == "" {
-				return treeEntry{}, errors.New("GitHub omitted tree entry metadata")
+	prefix := ""
+	for component := range strings.SplitSeq(filePath, "/") {
+		prefix += component
+		index := slices.IndexFunc(tree.Tree, func(entry treeEntry) bool { return entry.Path == prefix })
+		if index < 0 {
+			if tree.Truncated {
+				return false, errors.New("GitHub truncated the tree listing")
 			}
-			return entry, nil
+			return false, nil
 		}
+		entry := tree.Tree[index]
+		if entry.Mode == "" || entry.Type == "" {
+			return false, errors.New("GitHub omitted tree entry metadata")
+		}
+		if prefix == filePath {
+			return entry.Type == "blob" && (entry.Mode == "100644" || entry.Mode == "100755"), nil
+		}
+		if entry.Type != "tree" || entry.Mode != "040000" {
+			return false, nil
+		}
+		prefix += "/"
 	}
-	if tree.Truncated {
-		return treeEntry{}, errors.New("GitHub truncated the tree listing")
-	}
-	return treeEntry{}, nil
+	return false, nil
 }

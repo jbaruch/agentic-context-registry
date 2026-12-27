@@ -99,6 +99,10 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		return jsonResponse(map[string]any{"id": repository.id, "full_name": repository.fullName, "private": repository.private, "visibility": repository.visibility})
 	case strings.HasPrefix(rest, "git/trees/HEAD"):
 		directory := strings.TrimPrefix(strings.TrimPrefix(rest, "git/trees/HEAD"), ":")
+		if repository.submodules[directory] {
+			// A gitlink to an in-repository commit resolves to its root tree.
+			directory = ""
+		}
 		if directory != "" {
 			directory += "/"
 		}
@@ -106,10 +110,26 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 			return jsonResponse(map[string]any{})
 		}
 		entries := []map[string]string{}
+		recursive := request.URL.Query().Has("recursive")
+		directories := map[string]bool{}
 		add := func(name, mode, kind string) {
-			if entry, ok := strings.CutPrefix(name, directory); ok && !strings.Contains(entry, "/") {
-				entries = append(entries, map[string]string{"path": entry, "mode": mode, "type": kind})
+			entry, ok := strings.CutPrefix(name, directory)
+			if !ok {
+				return
 			}
+			for index := range entry {
+				if entry[index] == '/' {
+					parent := entry[:index]
+					if !directories[parent] {
+						entries = append(entries, map[string]string{"path": parent, "mode": "040000", "type": "tree"})
+						directories[parent] = true
+					}
+					if !recursive {
+						return
+					}
+				}
+			}
+			entries = append(entries, map[string]string{"path": entry, "mode": mode, "type": kind})
 		}
 		for name := range repository.files {
 			if _, linked := repository.links[name]; !linked {
@@ -144,12 +164,6 @@ func (github *fakeGitHub) count(fragment string) int {
 		}
 	}
 	return total
-}
-
-func (github *fakeGitHub) resetRequests() {
-	github.mu.Lock()
-	defer github.mu.Unlock()
-	github.requests = nil
 }
 
 func testOptions(github *fakeGitHub, clock *fakeClock) Options {

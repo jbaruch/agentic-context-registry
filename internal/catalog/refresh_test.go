@@ -152,8 +152,9 @@ func TestRefreshRotatesKnownSourcesAcrossPasses(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	github := newFakeGitHub(t)
 	slugs := []string{"a", "b", "c", "d", "e"}
-	github.repository("owner/big", 10, slugs...)
-	github.repository("owner/small", 20)
+	// Withdraw all six manifests so the rows removed reveal which slots ran.
+	github.repository("owner/big", 10)
+	delete(github.repository("owner/small", 20).files, "agent-plugin.yaml")
 	var listed []string
 	for _, slug := range slugs {
 		listed = append(listed, "github:owner/big#"+slug)
@@ -165,23 +166,21 @@ func TestRefreshRotatesKnownSourcesAcrossPasses(t *testing.T) {
 
 	checked := map[string]bool{}
 	for day := 1; day <= 5; day++ {
-		github.resetRequests()
 		clock.now = fixtureNow.Add(time.Duration(day) * 24 * time.Hour)
 		next, report := refresh(t, prior, options)
-		if !next.Partial || len(next.Plugins) != 6 || report.Counts["confirmed"] != 2 {
+		if !next.Partial || len(next.Plugins) != 4 || report.Counts["removed.withdrawn"] != 2 {
 			t.Fatalf("day %d: partial=%t rows=%v counts=%v", day, next.Partial, sources(next), report.Counts)
 		}
-		for _, request := range github.requests {
-			checked[request.path] = true
+		for _, plugin := range prior.Plugins {
+			if _, listed := find(next, plugin.Source); !listed {
+				checked[plugin.Source] = true
+			}
 		}
 	}
-	for _, slug := range slugs {
-		if !checked["/repos/owner/big/git/trees/HEAD:plugins/"+slug] {
-			t.Fatalf("source %s was never checked: %v", slug, checked)
+	for _, plugin := range prior.Plugins {
+		if !checked[plugin.Source] {
+			t.Errorf("source %s was never checked", plugin.Source)
 		}
-	}
-	if !checked["/repos/owner/small/git/trees/HEAD"] {
-		t.Fatal("the smaller repository never got a turn")
 	}
 }
 
@@ -275,5 +274,16 @@ func TestRefreshConfirmsNonDirectorySelector(t *testing.T) {
 		if len(next.Plugins) != 0 || rep.Counts["removed.withdrawn"] != 1 {
 			t.Fatalf("link=%t report=%v", link, rep)
 		}
+	}
+}
+
+func TestRefreshWithdrawsSelectorBehindGitlink(t *testing.T) {
+	github := newFakeGitHub(t)
+	repository := github.repository("owner/plugin", 10)
+	repository.submodules["plugins/beta"] = true
+
+	next, report := refresh(t, listedCatalog(10, "github:owner/plugin#beta"), testOptions(github, &fakeClock{now: fixtureNow}))
+	if len(next.Plugins) != 0 || report.Counts["removed.withdrawn"] != 1 {
+		t.Fatalf("gitlink selector: rows=%v counts=%v", sources(next), report.Counts)
 	}
 }
