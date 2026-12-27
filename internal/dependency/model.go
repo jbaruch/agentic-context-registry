@@ -720,6 +720,17 @@ func validateState(project Project, lock Lockfile) error {
 			return diagnostic.WithAdvice(fmt.Errorf("%s realizationHash requires realization", LockFilename), "restore the reviewed lock or remove the hash and run a full 'acr realize'")
 		}
 	}
+	declarations := make(map[string]Declaration, len(project.Dependencies))
+	if err := validateProjectFields(project, declarations); err != nil {
+		return diagnostic.WithContext(ProjectFilename, err)
+	}
+	if err := validateLockedDependencies(lock, declarations); err != nil {
+		return diagnostic.WithContext(LockFilename, err)
+	}
+	return nil
+}
+
+func validateProjectFields(project Project, declarations map[string]Declaration) error {
 	seenAgents := make(map[string]struct{}, len(project.Agents))
 	for index, agentID := range project.Agents {
 		switch agentID {
@@ -737,7 +748,6 @@ func validateState(project Project, lock Lockfile) error {
 	default:
 		return diagnostic.WithAdvice(fmt.Errorf("freshness has unsupported policy %q", project.Freshness), "use outdated, install, or none")
 	}
-	declarations := make(map[string]Declaration, len(project.Dependencies))
 	for index, declaration := range project.Dependencies {
 		scheme, err := SourceScheme(declaration.Source)
 		if err != nil {
@@ -773,6 +783,10 @@ func validateState(project Project, lock Lockfile) error {
 		}
 		declarations[declaration.Source] = declaration
 	}
+	return nil
+}
+
+func validateLockedDependencies(lock Lockfile, declarations map[string]Declaration) error {
 	seenLocks := make(map[string]struct{}, len(lock.Dependencies))
 	for index, dependency := range lock.Dependencies {
 		scheme, err := SourceScheme(dependency.Source)

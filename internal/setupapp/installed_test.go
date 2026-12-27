@@ -956,17 +956,24 @@ func writeInvalidStateFile(t *testing.T, root, filename, body string) {
 func TestInvalidStateSkipsOfferAndNamesFile(t *testing.T) {
 	t.Parallel()
 
+	const invalidPolicy = "schemaVersion: 2\nagents: [codex]\nfreshness: bogus\n"
 	for _, test := range []struct {
-		name, filename, body string
+		name, project, lock, filename string
 	}{
-		{"malformed project", dependency.ProjectFilename, "schemaVersion: 2\nagents: [\n"},
-		{"invalid policy", dependency.ProjectFilename, "schemaVersion: 2\nagents: [codex]\nfreshness: bogus\n"},
-		{"malformed lock", dependency.LockFilename, "dependencies: [\n"},
-		{"invalid lock entry", dependency.LockFilename, "schemaVersion: 2\ndependencies: [{}]\n"},
+		{"malformed project", "schemaVersion: 2\nagents: [\n", "", dependency.ProjectFilename},
+		{"invalid policy", invalidPolicy, "", dependency.ProjectFilename},
+		{"malformed lock", "", "dependencies: [\n", dependency.LockFilename},
+		{"invalid lock entry", "", "schemaVersion: 2\ndependencies: [{}]\n", dependency.LockFilename},
+		{"lock schema fails before policy", invalidPolicy, "schemaVersion: 999\n", dependency.LockFilename},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := storedProject(t)
-			writeInvalidStateFile(t, root, test.filename, test.body)
+			if test.project != "" {
+				writeInvalidStateFile(t, root, dependency.ProjectFilename, test.project)
+			}
+			if test.lock != "" {
+				writeInvalidStateFile(t, root, dependency.LockFilename, test.lock)
+			}
 			prompter := yesPrompter()
 			application := installedApplication(succeeding(), prompter, nil, "claude")
 
@@ -997,7 +1004,8 @@ func TestSymlinkedStateDirectorySkipsOfferAndNamesDirectory(t *testing.T) {
 	if _, asked := prompter.question("unselected-agents"); asked {
 		t.Fatal("asked to add agents with a symlinked state directory")
 	}
-	if !strings.Contains(stderr, "did not offer") || !strings.Contains(stderr, ".agents must be a directory") || strings.Contains(stderr, "fix "+dependency.LockFilename) {
+	if !strings.Contains(stderr, "did not offer") || !strings.Contains(stderr, ".agents must be a directory") ||
+		strings.Contains(stderr, "fix "+dependency.LockFilename) || strings.Contains(stderr, "fix the file it names") {
 		t.Fatalf("stderr = %q, want the refusal to direct repair to the state directory", stderr)
 	}
 }

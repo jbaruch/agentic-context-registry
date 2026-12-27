@@ -8,11 +8,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
-	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -156,15 +154,7 @@ type Snapshot struct {
 func StoredSnapshot(root string) (Selection, Snapshot, error) {
 	state, files, err := dependency.LoadStateFiles(root)
 	if err != nil {
-		// Read and decode errors already name the path and may prescribe a
-		// directory repair. Only validation needs help identifying the file.
-		if strings.HasPrefix(err.Error(), "load ") || strings.HasPrefix(err.Error(), "open project directory") {
-			return Selection{}, Snapshot{}, err
-		}
-		if _, projectErr := dependency.LoadProject(root); projectErr != nil {
-			return Selection{}, Snapshot{}, diagnostic.WithContext(dependency.ProjectFilename, projectErr)
-		}
-		return Selection{}, Snapshot{}, diagnostic.WithContext(dependency.LockFilename, err)
+		return Selection{}, Snapshot{}, err
 	}
 	var snapshot Snapshot
 	for _, file := range files {
