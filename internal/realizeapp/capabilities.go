@@ -54,12 +54,12 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	project.SharedSkills = originalSharing || autoShare
 	refused, err := selectionRefusal(ctx, root, *project, packages, len(packages) != 0 && (command == cli.CommandInit || command == cli.CommandUpdate || autoShare))
 	if err != nil {
-		return err
+		return realizationError(ctx, err, command)
 	}
 	if len(refused.Combinations) > 0 {
 		choice, options, err := selectionOptions(ctx, root, *project, packages, refused, originalSharing, command)
 		if err != nil {
-			return err
+			return realizationError(ctx, err, command)
 		}
 		if ask, _ := ctx.Value(hostChoiceKey{}).(HostChoice); ask != nil && len(options) > 0 {
 			name, err := ask(ctx, choice, options)

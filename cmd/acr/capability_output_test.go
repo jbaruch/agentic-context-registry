@@ -460,3 +460,20 @@ func TestGrokScopedRecoveryCommands(t *testing.T) {
 		})
 	}
 }
+
+func TestPreflightDuplicateHookConflict(t *testing.T) {
+	p := newJourneyProject(t, nil)
+	parent := t.TempDir()
+	capabilityPackage(t, parent, "ux-hooks", 1, 1, 1)
+	plugin := filepath.Join(parent, "ux-hooks")
+	p.run(0, "install", plugin, "--agent", "codex", "--agent", "antigravity", "--freshness", "none", "--lock-only", "--non-interactive")
+	reverify2Put(t, p.root, ".agent/hooks.json", `{"hooks":{},"hooks":{}}`, 0644)
+	before := p.snapshot()
+	for _, command := range []string{"realize", "install"} {
+		out := p.run(4, command, "--json")
+		if code := journeyError(t, out.stderr)["code"]; code != "realization_conflict" {
+			t.Fatalf("%s returned %v", command, code)
+		}
+	}
+	p.assertUnchanged(before, "duplicate hook keys")
+}
