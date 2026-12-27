@@ -529,10 +529,10 @@ func TestRefreshReservesVerificationBeforeConsumerReads(t *testing.T) {
 		affordable int
 		listed     bool
 	}{
-		// Six calls cover one producer, but no consumer read.
-		"six calls skip the consumer page": {6, false},
-		// Two read calls plus six verification calls fit exactly.
-		"eight calls list the lead": {8, true},
+		// Seven calls cover one producer, but no consumer read.
+		"seven calls skip the consumer page": {7, false},
+		// Three consumer calls plus seven verification calls fit exactly.
+		"ten calls list the lead": {10, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			clock := &fakeClock{now: fixtureNow}
@@ -559,7 +559,7 @@ func TestRefreshReservesVerificationBeforeConsumerReads(t *testing.T) {
 	}
 }
 
-func TestRefreshAdmitsOnlyTheSelectorsThatFit(t *testing.T) {
+func TestRefreshSharesReservationAcrossSelectors(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	github := newFakeGitHub(t)
 	multi := github.repository("owner/multi", 10)
@@ -570,12 +570,12 @@ func TestRefreshAdmitsOnlyTheSelectorsThatFit(t *testing.T) {
 		hit("owner/multi", 10, "plugins/beta/agent-plugin.yaml", false),
 	)
 	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
-	// Seven calls cover one repository, including an archive retry for a sibling.
+	// Seven calls cover the repository and all three selectors.
 	github.core = quota{Remaining: 107, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
 
 	value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
 
-	if len(value.Plugins) != 2 || report.Counts["admitted"] != 2 || !value.Partial || report.Counts["skipped"] != 1 {
+	if len(value.Plugins) != 3 || report.Counts["admitted"] != 3 || !value.Partial || report.Counts["skipped"] != 0 {
 		t.Fatalf("sources=%v partial=%t counts=%v", sources(value), value.Partial, report.Counts)
 	}
 	if github.count("/search/") != 1 || github.count("git/trees/HEAD") != 1 {
@@ -630,10 +630,10 @@ func TestRefreshStopsSearchingWhenNoLeadCouldLand(t *testing.T) {
 	github.addSearch(producerQuery, 1, hit("dep/one", 30, "agent-plugin.yaml", false))
 	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
 	options := testOptions(github, clock)
-	// Ten core calls are 4 s apart. One verification fits a 24 s pass from
+	// Ten core calls are 4 s apart. One verification fits a 28 s pass from
 	// its start, but the queued one and another do not fit after the 7 s
 	// wait for a second search.
-	options.Limits.CoreCalls, options.Limits.Window, options.Limits.SearchGap = 10, 24*time.Second, 7*time.Second
+	options.Limits.CoreCalls, options.Limits.Window, options.Limits.SearchGap = 10, 28*time.Second, 7*time.Second
 
 	value, report := refresh(t, emptyCatalog(), options)
 
@@ -1224,7 +1224,7 @@ func TestRefreshSharesUnavailableReleaseMetadata(t *testing.T) {
 	g.repository("dep/third", 20)
 	g.addSearch(producerQuery, 3, hit("dep/multi", 10, "agent-plugin.yaml", false),
 		hit("dep/multi", 10, "plugins/beta/agent-plugin.yaml", false), hit("dep/third", 20, "agent-plugin.yaml", false))
-	g.core = quota{Remaining: 113, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+	g.core = quota{Remaining: 114, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
 	next, report := refresh(t, emptyCatalog(), testOptions(g, &fakeClock{now: fixtureNow}))
 	if len(next.Plugins) != 3 || report.Counts["leads"] != 3 || g.count("releases/assets/7") != 1 {
 		t.Fatalf("rows=%v counts=%v asset reads=%d", sources(next), report.Counts, g.count("releases/assets/7"))
@@ -1249,19 +1249,76 @@ func TestRefreshReportsSearchQuotaAfterReset(t *testing.T) {
 						g.rateStatus = status
 					}
 				}
-				return g.RoundTrip(req)
+				resp, err := g.RoundTrip(req)
+				if err == nil && req.URL.Path == "/rate_limit" && !clock.now.Before(fixtureNow.Add(time.Minute)) {
+					resp.Header.Set("X-RateLimit-Used", "3")
+				}
+				return resp, err
 			})
 			next, report := refresh(t, emptyCatalog(), o)
 			if len(next.Plugins) != 1 || report.Counts["requests.rate_limit"] != 2 {
 				t.Fatalf("rows=%v counts=%v", sources(next), report.Counts)
 			}
 			if status == http.StatusOK {
-				if report.SearchRunOut != "none" || report.Counts["code_search.remaining"] != 10 || report.Counts["core.remaining"] != 5000 || report.Counts["core.used"] != 0 {
+				if _, used := report.Counts["code_search.used"]; used || report.SearchRunOut != "unavailable" || report.Counts["code_search.remaining"] != 10 || report.Counts["core.remaining"] != 5000 || report.Counts["core.used"] != 3 {
 					t.Fatalf("refreshed quota: %+v", report)
 				}
 			} else if _, ok := report.Counts["code_search.remaining"]; ok || report.SearchRunOut != "unavailable" || strings.Contains(strings.Join(report.Alerts, " "), "code_search quota projected") {
 				t.Fatalf("expired quota: %+v", report)
 			}
 		})
+	}
+}
+
+func TestRefreshSharesListedRepositoryWithDiscoveredSelector(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.repository("owner/multi", 10, "new")
+	g.addSearch(producerQuery, 1, hit("owner/multi", 10, "plugins/new/agent-plugin.yaml", false))
+	prior := listedCatalog(10, "github:owner/multi")
+	prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-fullCheckEvery))
+	next, report := refresh(t, prior, testOptions(g, &fakeClock{now: fixtureNow}))
+	if len(next.Plugins) != 2 || report.Counts["verified"] != 1 || report.Counts["admitted"] != 1 ||
+		g.count("git/trees/HEAD") != 1 || g.count("legacy.tar.gz") != 1 {
+		t.Fatalf("rows=%v counts=%v trees=%d archives=%d", sources(next), report.Counts, g.count("git/trees/HEAD"), g.count("legacy.tar.gz"))
+	}
+}
+
+func TestRefreshReservesIdentityRetry(t *testing.T) {
+	g := newFakeGitHub(t)
+	for _, name := range []string{"dep/one", "dep/two"} {
+		r := g.repository(name, 10)
+		r.release.Assets = []map[string]any{{"id": 7, "name": "acr-package.json"}}
+		r.assets[7] = []byte(`{"metadataVersion":2}`)
+		g.addSearch(producerQuery, 2, hit(name, 10, "agent-plugin.yaml", false))
+	}
+	g.core = quota{Remaining: 112, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+	o := testOptions(g, &fakeClock{now: fixtureNow})
+	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := g.RoundTrip(req)
+		if err == nil && strings.HasPrefix(req.URL.Path, "/repos/dep/") && strings.Count(req.URL.Path, "/") == 3 && g.count(req.URL.Path) == 1 {
+			resp.StatusCode = http.StatusNotFound
+		}
+		return resp, err
+	})
+	next, report := refresh(t, emptyCatalog(), o)
+	if len(next.Plugins) != 1 || report.Counts["leads"] != 1 || !next.Partial {
+		t.Fatalf("rows=%v counts=%v partial=%v", sources(next), report.Counts, next.Partial)
+	}
+}
+
+func TestRefreshDefersSearchPageMissingItems(t *testing.T) {
+	g := newFakeGitHub(t)
+	o := testOptions(g, &fakeClock{now: fixtureNow})
+	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := g.RoundTrip(req)
+		if err == nil && req.URL.Query().Get("q") == producerQuery {
+			resp.Body.Close()
+			resp.Body = io.NopCloser(strings.NewReader(`{"total_count":1,"incomplete_results":false}`))
+		}
+		return resp, err
+	})
+	next, report := refresh(t, emptyCatalog(), o)
+	if !next.Partial || report.Counts["deferred.search"] != 1 {
+		t.Fatalf("partial=%v counts=%v", next.Partial, report.Counts)
 	}
 }

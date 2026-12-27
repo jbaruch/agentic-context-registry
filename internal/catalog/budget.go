@@ -43,14 +43,12 @@ func DefaultLimits() Limits {
 	}
 }
 
-// verifyCalls reserves the core reads for one new repository:
-// identity, manifest, latest release, tag commit, archive and optional release metadata. Each further
-// selector can retry the archive if the previous download failed.
-const verifyCalls = 6
+// verifyCalls includes two identity reads (a 404 is retried), the tree,
+// release, tag commit, archive and optional release metadata.
+const verifyCalls = 7
 
-// consumerReadCalls is the core cost of reading one consumer file: its
-// repository identity and its Contents.
-const consumerReadCalls = 2
+// A consumer file needs up to two identity reads and one Contents read.
+const consumerReadCalls = 3
 
 // quota is one GitHub rate-limit resource as rate_limit reports it.
 type quota struct {
@@ -430,10 +428,14 @@ func (b *budget) report(counts map[string]int) (string, string, []string) {
 		rate := float64(b.used) / max(now.Sub(b.reset.Add(-time.Hour)), time.Minute).Seconds()
 		coreOut = quotaSignal(counts, "core", b.remaining, b.used, b.reset, now, rate)
 	}
-	if !b.searchObserved.IsZero() && now.Unix() < b.search.Reset {
+	searchCurrent := !b.searchObserved.IsZero() && now.Unix() < b.search.Reset
+	if searchCurrent {
+		counts["code_search.remaining"] = b.search.Remaining
+	}
+	if searchCurrent && !b.firstPageAt.IsZero() {
 		reset := time.Unix(b.search.Reset, 0)
 		var rate float64
-		if !b.firstPageAt.IsZero() && b.searchObserved.After(b.firstPageAt) {
+		if b.searchObserved.After(b.firstPageAt) {
 			rate = float64(max(b.search.Used-b.firstPageUsed, 0)) / b.searchObserved.Sub(b.firstPageAt).Seconds()
 		} else if b.search.Used > 1 {
 			// Before a measured interval, prior calls provide a window-average estimate.

@@ -86,19 +86,20 @@ func credentialError() error {
 }
 
 type crawler struct {
-	limits   Limits
-	now      time.Time
-	day      int64
-	budget   *budget
-	api      *api
-	github   *dependency.GitHubClient
-	warnings *countingWriter
-	prior    map[string]Plugin
-	rows     map[string]Plugin // published candidates by source
-	added    map[string]bool   // rows admitted or replaced from scratch
-	partial  bool
-	fatal    error
-	counts   map[string]int
+	limits       Limits
+	now          time.Time
+	day          int64
+	budget       *budget
+	api          *api
+	github       *dependency.GitHubClient
+	warnings     *countingWriter
+	repositories map[dependency.Repository]*repositoryCache
+	prior        map[string]Plugin
+	rows         map[string]Plugin // published candidates by source
+	added        map[string]bool   // rows admitted or replaced from scratch
+	partial      bool
+	fatal        error
+	counts       map[string]int
 }
 
 // Refresh runs one pass over the validated prior snapshot, then discovers
@@ -132,7 +133,8 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 		api: &api{client: httpClient, token: token},
 		github: dependency.NewGitHubClient(dependency.WithHTTPClient(httpClient),
 			dependency.WithTokenProvider(func(context.Context) string { return token })),
-		warnings: &countingWriter{}, prior: map[string]Plugin{}, rows: map[string]Plugin{},
+		repositories: map[dependency.Repository]*repositoryCache{},
+		warnings:     &countingWriter{}, prior: map[string]Plugin{}, rows: map[string]Plugin{},
 		added: map[string]bool{}, counts: map[string]int{},
 	}
 	for _, plugin := range prior.Plugins {
@@ -304,14 +306,14 @@ func (c *crawler) discover(ctx context.Context) []string {
 		}
 		seen[source] = true
 		key, _, _ := strings.Cut(source, "#")
-		cost := 1 // a sibling may retry an unsuccessful archive download
+		cost := 0 // siblings share the repository reads and immutable downloads
 		if !queued[key] {
 			cost = verifyCalls
 		}
 		if c.budget.spare() < reserved+cost {
 			c.partial = true
 			c.count("skipped")
-			return c.budget.spare() > reserved
+			return true // later hits may be siblings of an admitted lead
 		}
 		queued[key] = true
 		reserved += cost
@@ -527,9 +529,8 @@ func (c *crawler) checkLeads(ctx context.Context, leads []string) {
 	}
 	for _, key := range repositories {
 		// Discovery reserved each group's calls, but outside use of the
-		// token may have spent them since. A group that cannot finish would spend for
-		// nothing; a smaller later group may still fit.
-		if c.fatal != nil || c.budget.spare() < verifyCalls-1+len(byRepository[key]) {
+		// token may have spent them since.
+		if c.fatal != nil || c.budget.spare() < verifyCalls {
 			c.partial = true
 			c.counts["skipped"] += len(byRepository[key])
 			continue
@@ -591,7 +592,6 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 	}
 	var present []string
 	var eligible []string
-	recursive := false
 	for i, source := range sources {
 		if prior, known := c.prior[source]; known && prior.RepositoryID != repositoryID(id) {
 			c.remove(source, "reused")
@@ -603,21 +603,30 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 			continue
 		}
 		eligible = append(eligible, source)
-		recursive = recursive || strings.Contains(source, "#")
 	}
 	if len(eligible) == 0 {
 		return
 	}
-	tree, err := c.api.repositoryTree(ctx, repository, recursive)
-	if c.rejected(err) {
+	cache := c.repositories[repository]
+	if cache == nil || cache.id != id {
+		cache = &repositoryCache{id: id, GitHub: c.github, archives: map[string]downloadResult{}, assets: map[int64]downloadResult{}}
+		_, listed := c.prior[eligible[0]]
+		// A listed root can gain a selector in discovery later in the pass.
+		recursive := listed || slices.ContainsFunc(eligible, func(source string) bool { return strings.Contains(source, "#") })
+		cache.tree, cache.treeErr = c.api.repositoryTree(ctx, repository, recursive)
+		if listed {
+			c.repositories[repository] = cache
+		}
+	}
+	if c.rejected(cache.treeErr) {
 		return
 	}
 	for _, source := range eligible {
-		if err != nil {
+		if cache.treeErr != nil {
 			c.deferOne()
 			continue
 		}
-		exists, err := tree.regularFile(manifestPath(source))
+		exists, err := cache.tree.regularFile(manifestPath(source))
 		switch {
 		case exists:
 			c.count("confirmed")
@@ -642,7 +651,6 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 		}
 		return
 	}
-	cache := &repositoryCache{GitHub: c.github, archives: map[string][]byte{}, assets: map[int64]assetDownload{}}
 	resolver := dependency.NewResolverWithWarnings(cache, c.warnings)
 	for _, source := range present {
 		previous, known := c.prior[source]
@@ -803,11 +811,14 @@ func (c *crawler) publish() (Catalog, Report, error) {
 // validated repository and asset ID instead of supplied links.
 type repositoryCache struct {
 	dependency.GitHub
-	archives map[string][]byte
-	assets   map[int64]assetDownload
+	id       int64
+	tree     repositoryTree
+	treeErr  error
+	archives map[string]downloadResult
+	assets   map[int64]downloadResult
 }
 
-type assetDownload struct {
+type downloadResult struct {
 	contents []byte
 	err      error
 }
@@ -825,12 +836,12 @@ func (cache *repositoryCache) DownloadReleaseAsset(ctx context.Context, reposito
 	if asset.ID <= 0 {
 		return nil, errors.New("release asset has no ID")
 	}
-	if result, ok := cache.assets[asset.ID]; ok {
-		return result.contents, result.err
+	if contents, ok := cache.assets[asset.ID]; ok {
+		return contents.contents, contents.err
 	}
 	asset.URL = fmt.Sprintf("%s/repos/%s/%s/releases/assets/%d", apiOrigin, repository.Owner, repository.Name, asset.ID)
 	contents, err := cache.GitHub.DownloadReleaseAsset(ctx, repository, asset)
-	cache.assets[asset.ID] = assetDownload{contents: contents, err: err}
+	cache.assets[asset.ID] = downloadResult{contents, err}
 	return contents, err
 }
 

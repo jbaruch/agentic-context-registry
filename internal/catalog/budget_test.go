@@ -563,7 +563,7 @@ func TestBudgetReportsCodeSearchWindow(t *testing.T) {
 	b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, quota{Remaining: 9, Used: 1, Reset: fixtureNow.Add(30 * time.Second).Unix()})
 	initial := map[string]int{}
 	_, runOut, _ := b.report(initial)
-	if initial["code_search.projected_at_reset"] != 9 || initial["code_search.utilization_percent"] != 10 || runOut != "none" {
+	if _, used := initial["code_search.used"]; used || initial["code_search.remaining"] != 9 || runOut != "unavailable" {
 		t.Fatalf("initial search window: counts=%v runOut=%s", initial, runOut)
 	}
 	header := http.Header{}

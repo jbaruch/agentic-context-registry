@@ -73,9 +73,10 @@ reading and attributes the window’s use to the dedicated crawler principal.
 The first page in each window establishes a baseline. Later pages measure
 calls per second since that observation. Before two page observations, the
 estimate uses the window average if GitHub reports multiple calls.
-After the window expires, the crawler can refresh both quotas once per pass
-to resume searches held at the reserve or report current usage before publication. Without a current reading it omits search usage and projections and
-prints `code_search.run_out=unavailable`.
+After the search window expires, one probe can refresh the core quota and the
+search allowance. The probe reports core usage from its headers. Search usage
+and projections require search response headers from the current window. Until
+then, the report prints `code_search.run_out=unavailable`.
 
 Lifecycle per pass:
 

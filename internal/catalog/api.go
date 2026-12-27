@@ -35,7 +35,7 @@ func status(err error) int {
 	return 0
 }
 
-func (a *api) get(ctx context.Context, path string, query url.Values, limit int64, target any) error {
+func (a *api) get(ctx context.Context, path string, query url.Values, limit int64, target any) (http.Header, error) {
 	location := apiOrigin + path
 	if len(query) > 0 {
 		location += "?" + query.Encode()
@@ -74,13 +74,18 @@ func (a *api) rateLimit(ctx context.Context) (core, search quota, err error) {
 			CodeSearch *quota `json:"code_search"`
 		} `json:"resources"`
 	}
-	if err := a.get(ctx, "/rate_limit", nil, 1<<20, &response); err != nil {
+	header, err := a.get(ctx, "/rate_limit", nil, 1<<20, &response)
+	if err != nil {
 		return quota{}, quota{}, err
 	}
 	if response.Resources.Core == nil || response.Resources.CodeSearch == nil {
 		return quota{}, quota{}, errors.New("GitHub rate_limit response is incomplete")
 	}
-	return *response.Resources.Core, *response.Resources.CodeSearch, nil
+	core, ok := readQuota(header, "core")
+	if !ok {
+		return quota{}, quota{}, errors.New("GitHub omitted valid core quota headers")
+	}
+	return core, *response.Resources.CodeSearch, nil
 }
 
 type repositoryInfo struct {
@@ -92,7 +97,7 @@ type repositoryInfo struct {
 
 func (a *api) repository(ctx context.Context, repository dependency.Repository) (repositoryInfo, error) {
 	var info repositoryInfo
-	err := a.get(ctx, "/repos/"+url.PathEscape(repository.Owner)+"/"+url.PathEscape(repository.Name), nil, 1<<20, &info)
+	_, err := a.get(ctx, "/repos/"+url.PathEscape(repository.Owner)+"/"+url.PathEscape(repository.Name), nil, 1<<20, &info)
 	return info, err
 }
 
@@ -114,7 +119,7 @@ func (a *api) repositoryTree(ctx context.Context, repository dependency.Reposito
 		query = url.Values{"recursive": {"1"}}
 	}
 	var tree repositoryTree
-	err := a.get(ctx, endpoint, query, 4<<20, &tree)
+	_, err := a.get(ctx, endpoint, query, 4<<20, &tree)
 	if status(err) == http.StatusNotFound {
 		return repositoryTree{}, nil
 	}
@@ -171,7 +176,7 @@ func (a *api) file(ctx context.Context, repository dependency.Repository, filePa
 	}
 	var file contentsFile
 	endpoint := "/repos/" + url.PathEscape(repository.Owner) + "/" + url.PathEscape(repository.Name) + "/contents/" + strings.Join(segments, "/")
-	if err := a.get(ctx, endpoint, nil, int64(maxBytes)*2+(64<<10), &file); err != nil {
+	if _, err := a.get(ctx, endpoint, nil, int64(maxBytes)*2+(64<<10), &file); err != nil {
 		if status(err) == http.StatusNotFound {
 			return nil, false, nil
 		}
@@ -208,6 +213,9 @@ type searchPage struct {
 func (a *api) search(ctx context.Context, query string, page int) (searchPage, error) {
 	var result searchPage
 	values := url.Values{"q": {query}, "per_page": {"100"}, "page": {fmt.Sprint(page)}}
-	err := a.get(ctx, "/search/code", values, 16<<20, &result)
+	_, err := a.get(ctx, "/search/code", values, 16<<20, &result)
+	if err == nil && result.Total > 0 && result.Items == nil {
+		return searchPage{}, errors.New("GitHub omitted the search items")
+	}
 	return result, err
 }
