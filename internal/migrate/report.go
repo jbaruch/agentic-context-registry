@@ -352,6 +352,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 			}
 		}
 	}
+	tesslOwned := report.TesslOwned
 	if finalizeMode {
 		builder.WriteString("\nRetained Tessl output\n")
 		if len(report.Retained) == 0 {
@@ -361,6 +362,11 @@ func FormatCoexistenceText(report MigrationReport) string {
 		for _, item := range report.Retained {
 			retainedByPath[item.Path] = append(retainedByPath[item.Path], item)
 		}
+		// A retained file has its own cleanup notice. Keep the full
+		// inventory in JSON without listing that file a second time here.
+		tesslOwned = slices.DeleteFunc(slices.Clone(tesslOwned), func(record OwnershipRecord) bool {
+			return record.Kind == "path" && len(retainedByPath[record.Path]) != 0
+		})
 		for _, item := range report.Retained {
 			entries := retainedByPath[item.Path]
 			delete(retainedByPath, item.Path)
@@ -426,7 +432,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 		}
 	}
 	writeOwnershipSection(&builder, "Tool-owned", report.ToolOwned)
-	writeOwnershipSection(&builder, "Tessl-owned (frozen)", report.TesslOwned)
+	writeOwnershipSection(&builder, "Tessl-owned (frozen)", tesslOwned)
 	writeOwnershipSection(&builder, "Unmanaged (preserved)", report.Unmanaged)
 	builder.WriteString("\nEffective differences\n")
 	if len(report.EffectiveDiffs) == 0 {

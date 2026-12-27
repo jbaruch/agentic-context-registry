@@ -1,6 +1,8 @@
 package migrateapp
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -86,21 +88,12 @@ func TestFinalizeRefusesUnprovenHookGroups(t *testing.T) {
 	}
 }
 
-func TestFinalizeRefusesExtraHookArguments(t *testing.T) {
-	const path = ".claude/settings.json"
-	for _, tc := range []struct{ name, handler string }{
-		{"dispatcher", `{"type":"command","command":"tessl hook run","args":["keep"]}`},
-		{"plugin script", `{"type":"command","command":"bash","args":[".tessl/plugins/example/orphan/hooks/run.sh","keep"]}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := writeUnmappedConsumer(t)
-			writeProjectFile(t, root, ".tessl/plugins/example/orphan/hooks/run.sh", "#!/bin/sh\n")
-			writeProjectFile(t, root, path, `{"hooks":{"Stop":[{"hooks":[`+tc.handler+`]}]}}`)
-			plan, _, err := planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
-			if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || len(plan.Edits) != 0 {
-				t.Fatalf("expected a hooks.Stop conflict without edits, got %d edits, err=%v", len(plan.Edits), err)
-			}
-		})
+func TestFinalizeRefusesExtraDispatcherArguments(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, ".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"tessl hook run","args":["keep"]}]}]}}`)
+	plan, _, err := planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || len(plan.Edits) != 0 {
+		t.Fatalf("expected a hooks.Stop conflict without edits, got %d edits, err=%v", len(plan.Edits), err)
 	}
 }
 
@@ -169,6 +162,7 @@ func TestFinalizeRequiresExactDispatcher(t *testing.T) {
 		{"indented handler", claude, strings.Replace(settings, "[{", "[{\n  ", 1)},
 		{"wrong group shape", claude, strings.Replace(settings, group, `{"command":"`+strings.Replace(command, "codex", "claude-code", 1)+`"}`, 1)},
 		{"uninstalled plugin", codex, strings.Replace(native, "example/orphan", "example/other", 1)},
+		{"split argument list", claude, `{"hooks":{"Stop":[{"hooks":[{"command":"tessl","args":["hook","run"]}]}]}}`},
 		{"unrelated path", claude, strings.Replace(settings, ".tessl/plugins/example/orphan", "./private-project", 1)},
 		{"wrong event", codex, strings.Replace(native, `--event=\"Stop\"`, `--event=\"SessionStart\"`, 1)},
 		{"wrong agent", claude, strings.Replace(settings, "--agent=claude-code", "--agent=cursor", 1)},
@@ -186,33 +180,9 @@ func TestFinalizeRequiresExactDispatcher(t *testing.T) {
 	}
 }
 
-func TestFinalizeProtectsScriptsUsedByRetainedHooks(t *testing.T) {
-	const script = ".tessl/plugins/example/orphan/hooks/run.sh"
-	for _, tc := range []struct{ name, path, handler string }{
-		{"command arguments", ".claude/settings.json", `{"command":"bash .tessl/plugins/example/orphan/hooks/run.sh --keep"}`},
-		{"shell chain", ".claude/settings.json", `{"command":"echo start && \"${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/orphan/hooks/run.sh\""}`},
-		{"bundled shell options", ".claude/settings.json", `{"command":"bash -lc 'exec .tessl/plugins/example/orphan/hooks/run.sh'"}`},
-		{"additional shell options", ".claude/settings.json", `{"command":"bash -c -e -- 'exec .tessl/plugins/example/orphan/hooks/run.sh'"}`},
-		{"nested shells", ".claude/settings.json", `{"command":"bash -c \"sh -ec 'exec .tessl/plugins/example/orphan/hooks/run.sh --keep'\""}`},
-		{"argument list", ".claude/settings.json", `{"command":"wrapper","args":["--script",".tessl/plugins/example/orphan/hooks/run.sh"]}`},
-		{"local config", ".claude/settings.local.json", `{"command":"bash .tessl/plugins/example/orphan/hooks/run.sh"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := writeUnmappedConsumer(t)
-			writeProjectFile(t, root, script, "#!/bin/sh\n")
-			writeProjectFile(t, root, tc.path, `{"hooks":{"Stop":[{"hooks":[`+tc.handler+`]}]}}`)
-			coexist(t, root)
-			before := hashTreeWithModes(t, root)
-			report, err := finalize(t, root, false)
-			if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
-				t.Fatalf("expected a retained caller to block all writes, wrote=%v, err=%v", report.Wrote, err)
-			}
-		})
-	}
-}
-
 func TestFinalizeMatchesDeclaredScriptArguments(t *testing.T) {
 	const manifest = ".tessl/plugins/example/alpha/.tessl-plugin/plugin.json"
+	const script = ".tessl/plugins/example/alpha/hooks/session-start.sh"
 	const settings = ".claude/settings.json"
 	for _, tc := range []struct{ name, declaration, handler string }{
 		{"argv", `"command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/session-start.sh","session-end"]`,
@@ -226,35 +196,15 @@ func TestFinalizeMatchesDeclaredScriptArguments(t *testing.T) {
 			content := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command",` + tc.handler + `}]}]}}`
 			writeProjectFile(t, root, settings, content)
 			plan, _, err := planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
-			if err != nil || string(planPaths(plan)[settings].After) != `{"hooks":{"SessionStart":[]}}` {
-				t.Fatalf("exact declared invocation should be removed: %v", err)
+			edits := planPaths(plan)
+			if err != nil || string(edits[settings].After) != `{"hooks":{"SessionStart":[]}}` || edits[script].Operation != "" {
+				t.Fatalf("remove only the exact invocation and retain the script: %v", err)
 			}
 			writeProjectFile(t, root, settings, strings.Replace(content, "session-end", "user-argument", 1))
 			plan, _, err = planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
-			if err == nil || !strings.Contains(err.Error(), "hooks.SessionStart") || len(plan.Edits) != 0 {
-				t.Fatalf("changed argument should block all edits: %v", err)
-			}
-		})
-	}
-}
-
-func TestFinalizeProtectsShellEscapedScript(t *testing.T) {
-	for _, tc := range []struct{ name, handler string }{
-		{"escaped space", `"command":"bash .tessl/plugins/example/orphan/hooks/my\\ hook.sh --keep"`},
-		{"quoted script", `"command":"bash \".tessl/plugins/example/orphan/hooks/my hook.sh\" --keep"`},
-		{"literal argument", `"command":"bash","args":[".tessl/plugins/example/orphan/hooks/my hook.sh"]`},
-		{"shell wrapper", `"command":"/bin/bash -c 'bash .tessl/plugins/example/orphan/hooks/my\\ hook.sh'"`},
-		{"Windows path", `"command":"bash \".tessl\\plugins\\example\\orphan\\hooks\\my hook.sh\""`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := writeUnmappedConsumer(t)
-			writeProjectFile(t, root, ".tessl/plugins/example/orphan/hooks/my hook.sh", "#!/bin/sh\n")
-			writeProjectFile(t, root, ".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command",`+tc.handler+`}]}]}}`)
-			coexist(t, root)
-			before := hashTreeWithModes(t, root)
-			report, err := finalize(t, root, false)
-			if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
-				t.Fatalf("retained script reference should block all writes, wrote=%v, err=%v", report.Wrote, err)
+			edits = planPaths(plan)
+			if err != nil || edits[settings].Operation != "" || edits[script].Operation != "" {
+				t.Fatalf("changed argument must keep both invocation and script: %v", err)
 			}
 		})
 	}
@@ -274,11 +224,137 @@ func TestFinalizeRetainsUnrelatedEscapedScript(t *testing.T) {
 	if err != nil || !report.Wrote {
 		t.Fatalf("unrelated escaped path blocked finalization: %v", err)
 	}
-	assertCleanFixtureAbsent(t, root, script)
+	if got := readProjectFile(t, root, script); got != "#!/bin/sh\n" {
+		t.Fatalf("unowned plugin script changed to %q", got)
+	}
 	if got := readProjectFile(t, root, settings); got != before || !strings.Contains(got, caller) {
 		t.Fatalf("expected the unrelated caller and settings to survive intact, got %q", got)
 	}
 	if got := readProjectFile(t, root, "other/"+script); got != "echo keep\n" {
 		t.Fatalf("unrelated script changed to %q", got)
+	}
+}
+
+func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
+	const command = "tessl  hook run --plugin-path=.tessl/plugins/example/orphan"
+	const group = `{"hooks":[{"type":"command","command":"` + command + `"}]}`
+	for _, tc := range []struct{ path, config string }{
+		{".claude/settings.json", `{"hooks":{"Stop":[` + group + `]}}`},
+		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"` + command + `"}]}}`},
+		{".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command', command='" + command + "'}]\n"},
+		{".github/hooks/tessl.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"` + command + `"}]}}`},
+		{".grok/hooks/local.json", `{"hooks":{"Stop":[` + group + `]}}`},
+		{".agent/hooks.json", `{"local":{"Stop":[{"type":"command","Command":"` + command + `"}]}}`},
+		{".gemini/settings.json", `{"hooks":{"Stop":[` + group + `]}}`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, tc.path, tc.config)
+			coexist(t, root)
+			before := hashTreeWithModes(t, root)
+			report, err := finalize(t, root, false)
+			if err == nil || !strings.Contains(err.Error(), tc.path) || !strings.Contains(err.Error(), "dispatcher") || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+				t.Fatalf("expected path-specific dispatcher refusal without writes, wrote=%v, err=%v", report.Wrote, err)
+			}
+		})
+	}
+}
+
+func TestFinalizeKeepsUnownedScriptsAcrossAdapters(t *testing.T) {
+	const script = ".tessl/plugins/example/orphan/hooks/run.sh"
+	const body = "#!/bin/sh\necho keep\n"
+	for _, tc := range []struct{ path, config string }{
+		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"p=.tessl/plugins/example/orphan/hooks; bash $p/run.sh"}]}]}}`},
+		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"bash alias.sh"}]}}`},
+		{".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command', command=\"bash -c -o pipefail 'bash " + script + "'\"}]\n"},
+		{".github/hooks/local.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","cwd":".tessl/plugins/example/orphan","bash":"bash hooks/run.sh"}]}}`},
+		{".grok/hooks/local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -lc 'exec ` + script + `'"}]}]}}`},
+		{".agent/hooks.json", `{"local":{"Stop":[{"type":"command","Command":"bash ../` + script + `"}]}}`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, script, body)
+			if tc.path == ".cursor/hooks.json" {
+				if err := os.Symlink(script, filepath.Join(root, "alias.sh")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeProjectFile(t, root, tc.path, tc.config)
+			coexist(t, root)
+			before := readProjectFile(t, root, tc.path)
+			for _, dry := range []bool{true, false} {
+				report, err := finalize(t, root, dry)
+				if err != nil || report.Wrote == dry {
+					t.Fatalf("finalize dry=%v, wrote=%v: %v", dry, report.Wrote, err)
+				}
+				count := 0
+				for _, item := range report.Retained {
+					if item.Path == script && strings.Contains(item.Reason, "left for you to remove") {
+						count++
+					}
+				}
+				text := migrate.FormatCoexistenceText(report)
+				if count != 1 || strings.Count(text, "left for you to remove") != 1 || strings.Count(text, script) != 1 {
+					t.Fatalf("want one manual cleanup notice, got retained=%v", report.Retained)
+				}
+				if _, found := removedPaths(report)[script]; found {
+					t.Fatal("script listed for deletion")
+				}
+				if readProjectFile(t, root, tc.path) != before || readProjectFile(t, root, script) != body {
+					t.Fatal("retained hook or script changed")
+				}
+			}
+			assertCleanFixtureAbsent(t, root, "tessl.json")
+		})
+	}
+}
+
+func TestFinalizeScriptRequiresOwnedPluginCopy(t *testing.T) {
+	const plugin = ".tessl/plugins/example/orphan/"
+	const script = plugin + "hooks/script"
+	const body = "echo keep\n"
+	root := writeUnmappedConsumer(t)
+	ledger := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
+	cases := []struct {
+		path      string
+		ownership realize.Ownership
+		hashOf    string
+	}{
+		{script, realize.OwnershipGenerated, body},
+		{plugin + "bin/changed", realize.OwnershipGenerated, "echo old\n"},
+		{plugin + "tasks/helper.py", realize.OwnershipShared, body},
+		{".tessl/plugins/example/orphan-other/hooks/script", realize.OwnershipGenerated, body},
+		{".tessl/local.sh", realize.OwnershipGenerated, body},
+		{plugin + "hooks/unrecorded.sh", "", ""},
+	}
+	for _, tc := range cases {
+		writeProjectFile(t, root, tc.path, body)
+		if tc.ownership == "" {
+			continue
+		}
+		hash := migrate.HashFinalizationContent([]byte(tc.hashOf))
+		ledger.Targets = append(ledger.Targets, realize.Target{
+			Path: tc.path, Mode: 0o644, Ownership: tc.ownership, OutputHash: hash,
+			Entries: []realize.Entry{{
+				Source: "vendor:example/orphan", ArtifactKind: realize.ArtifactFile, ArtifactID: "script",
+				SourcePath: "hooks/script", Adapter: "codex", AdapterVersion: "1", ManagedHash: hash,
+			}},
+		})
+	}
+	if err := realize.ValidateLedger(ledger); err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := planFinalization(root, projectInventory(t, root), ledger, migrate.AcceptedSet{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits := planPaths(plan)
+	if edit := edits[script]; edit.Operation != "delete" || string(edit.Before) != body {
+		t.Fatalf("missing verified deletion: %+v", edit)
+	}
+	for _, tc := range cases[1:] {
+		if _, ok := edits[tc.path]; ok {
+			t.Errorf("unproven deletion of %s", tc.path)
+		}
 	}
 }

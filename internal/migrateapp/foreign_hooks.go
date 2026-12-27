@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -20,9 +18,14 @@ func dispatcherCommand(root, event, agent string) string {
 	return fmt.Sprintf("tessl hook run --plugin-path=%q --event=%q --agent=%s --schema-version=1", root, event, agent)
 }
 
-func isDispatcher(command string) bool {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(command), "tessl hook run")
-	return ok && (rest == "" || strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, "\t"))
+// This check can only veto a plan. Removal still requires the exact group bytes.
+func isDispatcher(command string, args any) bool {
+	words := strings.Fields(command)
+	if len(words) == 1 && words[0] == "tessl" {
+		argv, _ := args.([]any)
+		return len(argv) >= 2 && argv[0] == "hook" && argv[1] == "run"
+	}
+	return len(words) >= 3 && words[0] == "tessl" && words[1] == "hook" && words[2] == "run"
 }
 
 // Build removal evidence from the installation and the host. No part of the
@@ -84,22 +87,22 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 	})
 }
 
-func walkHookCommands(value any, visit func(command string, args any) bool) bool {
+func (host finalizationConfig) walkHookCommands(value any, visit func(command string, args any) bool) bool {
 	switch node := value.(type) {
 	case map[string]any:
-		for _, key := range []string{"command", "command_windows", "bash", "powershell"} {
-			if command, ok := node[key].(string); ok && visit(command, node["args"]) {
-				return true
+		for key, child := range node {
+			if key == "command" || key == "command_windows" || key == "bash" || key == "powershell" || host.antigravity && strings.EqualFold(key, "command") {
+				if command, ok := child.(string); ok && visit(command, node["args"]) {
+					return true
+				}
 			}
-		}
-		for _, child := range node {
-			if walkHookCommands(child, visit) {
+			if host.walkHookCommands(child, visit) {
 				return true
 			}
 		}
 	case []any:
 		for _, item := range node {
-			if walkHookCommands(item, visit) {
+			if host.walkHookCommands(item, visit) {
 				return true
 			}
 		}
@@ -116,7 +119,7 @@ func (host finalizationConfig) hookEvents(content []byte) (map[string]any, error
 	if err := decode(content, &document); err != nil {
 		return nil, &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path, Message: "cannot verify retained hooks, repair the config before retrying"}
 	}
-	if host.readOnlyHooks && strings.HasSuffix(host.path, "/hooks.json") {
+	if host.antigravity {
 		// Antigravity keys the top level by hook name.
 		return document, nil
 	}
@@ -124,111 +127,21 @@ func (host finalizationConfig) hookEvents(content []byte) (map[string]any, error
 	return events, nil
 }
 
-// Check post-splice hooks even in hosts without edits. Decoded commands
-// can veto deletion but cannot establish ownership.
-func (host finalizationConfig) checkRetainedHooks(content []byte, projectDirectory string, deleted map[string]bool) error {
+// Check the planned bytes even for read-only hosts and hosts without splices.
+func (host finalizationConfig) checkRetainedHooks(content []byte) error {
 	events, err := host.hookEvents(content)
 	if err != nil {
 		return err
 	}
 	for _, event := range slices.Sorted(maps.Keys(events)) {
-		if walkHookCommands(events[event], func(command string, args any) bool {
-			if host.agent != "" && isDispatcher(command) {
-				return true
+		if host.walkHookCommands(events[event], isDispatcher) {
+			location := "hooks." + event
+			if host.antigravity {
+				location = event
 			}
-			if referencesDeletion(command, projectDirectory, deleted) {
-				return true
-			}
-			items, _ := args.([]any)
-			for _, item := range items {
-				if arg, ok := item.(string); ok && referencesDeletion(arg, projectDirectory, deleted) {
-					return true
-				}
-			}
-			return false
-		}) {
 			return &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path,
-				Message: fmt.Sprintf("mixed hook group at %s, separate the foreign command from other handlers, fields and comments and redirect any retained script references before retrying", migrate.DiagnosticToken("hooks."+event))}
+				Message: fmt.Sprintf("unmatched Tessl dispatcher at %s. Review and remove that dispatcher before retrying", migrate.DiagnosticToken(location))}
 		}
 	}
 	return nil
-}
-
-// Keep paths intact across shell quotes and escapes. Arguments can also be
-// literal paths, including spaces, without any shell quoting.
-func referencesDeletion(value, projectDirectory string, deleted map[string]bool) bool {
-	matches := func(word string) bool {
-		if strings.HasPrefix(word, "$") {
-			_, word, _ = strings.Cut(word, "/")
-		}
-		word = path.Clean(word)
-		if filepath.IsAbs(projectDirectory) {
-			word = strings.TrimPrefix(word, filepath.ToSlash(projectDirectory)+"/")
-		}
-		// Antigravity starts one directory below the project root.
-		return deleted[strings.TrimPrefix(word, "../")]
-	}
-	// A backslash can also be a Windows path separator.
-	return hookReferencesPath(value, matches) ||
-		strings.Contains(value, "\\") && hookReferencesPath(strings.ReplaceAll(value, "\\", "/"), matches)
-}
-
-func hookReferencesPath(command string, matches func(string) bool) bool {
-	if matches(command) {
-		return true
-	}
-	shellCommand := false
-	for _, word := range hookOperands(command) {
-		if matches(word) {
-			return true
-		}
-		// A shell can bundle -c with other options (-lc) or put more
-		// options before the operand that supplies its command.
-		if options, ok := strings.CutPrefix(word, "-"); ok {
-			if !strings.HasPrefix(options, "-") && strings.Contains(options, "c") {
-				shellCommand = true
-			}
-			continue
-		}
-		if shellCommand && hookReferencesPath(word, matches) {
-			return true
-		}
-		shellCommand = false
-	}
-	return false
-}
-
-func hookOperands(command string) []string {
-	var words []string
-	var word strings.Builder
-	var quote byte
-	for i := 0; i < len(command); i++ {
-		c := command[i]
-		switch {
-		case c == '\\' && quote != '\'' && i+1 < len(command):
-			i++
-			if command[i] != '\n' {
-				word.WriteByte(command[i])
-			}
-		case quote != 0:
-			if c == quote {
-				quote = 0
-			} else {
-				word.WriteByte(c)
-			}
-		case c == '\'' || c == '"':
-			quote = c
-		case strings.IndexByte(" \t\n\r;&|()<>=`", c) >= 0:
-			if word.Len() != 0 {
-				words = append(words, word.String())
-				word.Reset()
-			}
-		default:
-			word.WriteByte(c)
-		}
-	}
-	if word.Len() != 0 {
-		words = append(words, word.String())
-	}
-	return words
 }

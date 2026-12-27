@@ -31,7 +31,7 @@ func planNativeFixture(t *testing.T, target string, extra func(t *testing.T, roo
 			Natives: []string{".claude/skills/tessl__review"},
 		}},
 	}}}
-	plan, err := PlanFinalization(openSnapshot(t, root), inventory, AcceptedSet{})
+	plan, err := PlanFinalization(openSnapshot(t, root), inventory, AcceptedSet{}, nil, nil)
 	if err != nil {
 		t.Fatalf("plan finalization: %v", err)
 	}

@@ -48,13 +48,21 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 		return migrate.FinalizePlan{}, nil, err
 	}
 	defer func() { err = errors.Join(err, snapshot.Close()) }()
+	installs, err := migrate.LoadInstalls(snapshot)
+	if err != nil {
+		return migrate.FinalizePlan{}, nil, err
+	}
 	managed := make(map[string][]string, len(ledger.Targets))
+	generated := make(map[string]string)
 	for _, target := range ledger.Targets {
 		for _, entry := range target.Entries {
 			managed[target.Path] = append(managed[target.Path], entry.ManagedHash)
+			if target.Ownership == realize.OwnershipGenerated && entry.ArtifactKind == realize.ArtifactFile && entry.ManagedHash == target.OutputHash {
+				generated[target.Path] = target.OutputHash
+			}
 		}
 	}
-	plan, err = migrate.PlanFinalization(snapshot, inventory, accepted)
+	plan, err = migrate.PlanFinalization(snapshot, inventory, accepted, installs, generated)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
 	}
@@ -71,16 +79,6 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 	canonicalMCP, mcpRetained, mcpBlockers := mcpRetirementDecisions(inventory)
 	plan.Retained = append(plan.Retained, mcpRetained...)
 	blockers = append(blockers, mcpBlockers...)
-	installs, err := migrate.LoadInstalls(snapshot)
-	if err != nil {
-		return migrate.FinalizePlan{}, nil, err
-	}
-	deleted := make(map[string]bool)
-	for _, edit := range plan.Edits {
-		if edit.Operation == "delete" {
-			deleted[edit.Path] = true
-		}
-	}
 	hosts, err := finalizationConfigHosts(snapshot)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
@@ -157,7 +155,7 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 			}
 		}
 		if host.agent != "" || host.readOnlyHooks {
-			if err := host.checkRetainedHooks(after, projectDirectory, deleted); err != nil {
+			if err := host.checkRetainedHooks(after); err != nil {
 				return migrate.FinalizePlan{}, nil, err
 			}
 		}
@@ -213,6 +211,7 @@ type finalizationConfig struct {
 	format        adapter.ConfigFormat
 	agent         string
 	readOnlyHooks bool
+	antigravity   bool
 }
 
 // finalizationConfigs are the structured hosts finalization may splice Tessl
@@ -227,11 +226,14 @@ func finalizationConfigs() []finalizationConfig {
 	}
 }
 
-// Read each config once. Local and other agents' hooks can veto deletion
-// of a script, but never supply removal selectors.
+// An unmatched dispatcher in a local or other agent's config can veto
+// finalization, but read-only hosts never supply removal selectors.
 func finalizationConfigHosts(snapshot adapter.DirectorySnapshot) ([]finalizationConfig, error) {
 	hosts := finalizationConfigs()
-	readOnly := []string{".claude/settings.local.json", ".agent/hooks.json", ".agents/hooks.json", "_agent/hooks.json", "_agents/hooks.json"}
+	for _, path := range []string{".agent/hooks.json", ".agents/hooks.json", "_agent/hooks.json", "_agents/hooks.json"} {
+		hosts = append(hosts, finalizationConfig{path: path, format: adapter.ConfigJSON, readOnlyHooks: true, antigravity: true})
+	}
+	readOnly := []string{".claude/settings.local.json"}
 	for _, dir := range []string{".github/hooks", ".grok/hooks"} {
 		files, err := snapshot.ReadDir(dir)
 		if errors.Is(err, fs.ErrNotExist) {
