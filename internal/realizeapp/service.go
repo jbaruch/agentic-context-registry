@@ -550,7 +550,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				Message: fmt.Sprintf("uninstall skipped rendering surviving packages and retained their existing ownership: %v", incompatible),
 			})
 		} else {
-			notices = append(notices, adapter.Notice{Code: "unlocked_dependencies", Message: "The remaining packages have no locked versions. Run 'acr install' to restore them."})
+			message := "The remaining packages have no locked versions. Their Tessl content pins require a reviewed copy of .agents/registry.lock."
+			if removal.restoreCommand != "" {
+				message = fmt.Sprintf("The remaining packages have no locked versions. Run '%s' to restore them.", removal.restoreCommand)
+			}
+			notices = append(notices, adapter.Notice{Code: "unlocked_dependencies", Message: message})
 		}
 	} else {
 		// The generated freshness hook is added after this check: it only

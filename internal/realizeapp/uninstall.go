@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -30,9 +31,9 @@ type UninstallResult struct {
 
 	// unselected names the ledger's agents when agents.yaml selects none, so
 	// a --lock-only follow-up can name what plain realize would not select.
-	unselected      []string
-	restoreVersions bool
-	effects         map[string]*uninstallEffects
+	unselected     []string
+	restoreCommand string
+	effects        map[string]*uninstallEffects
 }
 
 var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original 'acr uninstall' command with the same arguments")
@@ -151,6 +152,12 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 		}
 	}
 	removal := uninstallRecovery{source: source, unlockedSurvivors: !before[1].BeforeExists && len(pruned.Project.Dependencies) != len(pruned.Lock.Dependencies)}
+	if removal.unlockedSurvivors {
+		removal.restoreCommand = dependency.RecoveryInstallCommand(pruned)
+		if lockOnly && removal.restoreCommand == "" {
+			return UninstallResult{}, cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: "Removal stopped. Several surviving Tessl packages need reviewed content pins. Nothing was written.\nRestore the reviewed .agents/registry.lock, then retry this uninstall."})
+		}
+	}
 	var result UninstallResult
 	if localSource && !dryRun {
 		err = dependency.ChangeLocalRemoval(projectDirectory, source, func() error {
@@ -233,7 +240,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		agents = []string{}
 	}
-	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected, restoreVersions: removal.unlockedSurvivors}
+	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected, restoreCommand: removal.restoreCommand}
 	if lockOnly || len(agents) == 0 && !shared {
 		// No adapter work is needed. Publish the prune and any vendor cleanup
 		// intent without rendering, writing a receipt, or inspecting Git.
@@ -288,6 +295,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 // cannot run on the current OS. It does not waive materialization failures.
 type uninstallRecovery struct {
 	unlockedSurvivors bool
+	restoreCommand    string
 	source            string
 	vendor            *realize.VendorTreeRemovalPlan
 	cleanup           realize.DirectoryCleanup

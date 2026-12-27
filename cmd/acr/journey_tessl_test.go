@@ -708,6 +708,36 @@ func TestCLITesslUpdateRequiresExactPin(t *testing.T) {
 	project.assertUnchanged(before, "missing exact Tessl pin on update")
 }
 
+func TestCLIUninstallMissingLockWithTesslSurvivor(t *testing.T) {
+	newTesslJourneyRegistry(t)
+	github := newInProcessJourneyGitHub(t)
+	pkg := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+	project := journeyConsumer(t, github, pkg, "codex")
+	project.run(0, "install", tesslFixturePin, "--non-interactive")
+	if err := os.Remove(project.path(dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	stopped := project.run(0, "uninstall", pkg.source, "--lock-only")
+	if !strings.Contains(stopped.stdout, "Run 'acr install "+tesslFixturePin+"'") {
+		t.Fatalf("follow-up: %s", stopped.stdout)
+	}
+	project.run(0, "install", tesslFixturePin, "--non-interactive")
+	assertProjectAbsent(t, project, nativeSkillDirectory(".codex", pkg.fullName, "advocate")+"/SKILL.md")
+	project.run(0, "check")
+}
+
+func TestCLIUninstallLockOnlyWithMultipleMissingTesslPins(t *testing.T) {
+	project := newJourneyProject(t, nil)
+	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\ndependencies:\n  - source: github:example/alpha\n    requested: latest\n  - source: tessl:acme/demo\n    requested: 1.2.3\n  - source: tessl:acme/other\n    requested: 1.2.3\n", 0o644)
+	before := project.snapshot()
+	out := project.run(cli.ExitConflict, "uninstall", "github:example/alpha", "--lock-only")
+	if !strings.Contains(out.output(), "Restore the reviewed .agents/registry.lock") {
+		t.Fatal(out.output())
+	}
+	project.assertUnchanged(before, "uninstall with multiple missing Tessl pins")
+}
+
 func TestCLITesslMixedPins(t *testing.T) {
 	registry := newTesslJourneyRegistry(t)
 	registry.pages[""] = tesslStablePage("1.2.3")
