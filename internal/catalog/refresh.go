@@ -121,7 +121,11 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 		return Catalog{}, Report{}, c.fatal
 	}
 	if err != nil {
-		return Catalog{}, Report{}, diagnostic.WithAdvice(fmt.Errorf("read rate limits: %w", err), "retry the pass later")
+		advice := "retry the pass later"
+		if b.retryAfter != "" {
+			advice = b.retryAfter
+		}
+		return Catalog{}, Report{}, diagnostic.WithAdvice(fmt.Errorf("read rate limits: %w", err), advice)
 	}
 	b.plan(core)
 	c.checkKnown(ctx)

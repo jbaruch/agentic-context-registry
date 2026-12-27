@@ -187,23 +187,30 @@ func (b *budget) release(class string) {
 	b.requests[class]--
 }
 
-// observe tracks core quota from a core response. Missing or malformed quota
-// headers halt fetching, because the headroom they feed would go stale.
-func (b *budget) observe(header http.Header) {
+func readQuota(header http.Header, resource string) (quota, bool) {
 	remaining, remainingErr := strconv.Atoi(header.Get("X-RateLimit-Remaining"))
 	used, usedErr := strconv.Atoi(header.Get("X-RateLimit-Used"))
 	reset, resetErr := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64)
+	valid := header.Get("X-RateLimit-Resource") == resource && errors.Join(remainingErr, usedErr, resetErr) == nil &&
+		remaining >= 0 && used >= 0 && reset > 0
+	return quota{Remaining: remaining, Used: used, Reset: reset}, valid
+}
+
+// observe tracks core quota from a core response. Missing or malformed quota
+// headers halt fetching, because the headroom they feed would go stale.
+func (b *budget) observe(header http.Header) {
+	q, ok := readQuota(header, "core")
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if header.Get("X-RateLimit-Resource") != "core" || errors.Join(remainingErr, usedErr, resetErr) != nil {
+	if !ok {
 		b.halt("quota headers missing")
 		return
 	}
-	if resetAt := time.Unix(reset, 0); !resetAt.Equal(b.reset) {
-		b.reset, b.baselineUsed, b.windowStart = resetAt, used, b.requests["core"]
+	if resetAt := time.Unix(q.Reset, 0); !resetAt.Equal(b.reset) {
+		b.reset, b.baselineUsed, b.windowStart = resetAt, q.Used, b.requests["core"]
 	}
-	b.outsideUsed = max(used-b.baselineUsed-(b.requests["core"]-b.windowStart), 0)
-	b.remaining, b.used, b.quotaCurrent = remaining, used, true
+	b.outsideUsed = max(q.Used-b.baselineUsed-(b.requests["core"]-b.windowStart), 0)
+	b.remaining, b.used, b.quotaCurrent = q.Remaining, q.Used, true
 }
 
 // room returns how many body bytes the next read may take: what is left of

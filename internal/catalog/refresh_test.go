@@ -332,3 +332,29 @@ func TestRefreshWithdrawsSelectorBehindGitlink(t *testing.T) {
 		t.Fatalf("gitlink selector: rows=%v counts=%v", sources(next), report.Counts)
 	}
 }
+
+func TestOpeningProbeUsesCoreHeaders(t *testing.T) {
+	g := newFakeGitHub(t)
+	o := testOptions(g, &fakeClock{now: fixtureNow})
+	o.Limits.CoreCalls = 0
+	o.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := g.RoundTrip(req)
+		if err == nil && req.URL.Path == "/rate_limit" {
+			resp.Header = coreHeader(997, 3)
+		}
+		return resp, err
+	})
+	_, report := refresh(t, listedCatalog(10), o)
+	if report.Counts["core.used"] != 3 || report.Counts["core.remaining"] != 997 {
+		t.Fatalf("probe counts = %v", report.Counts)
+	}
+}
+
+func TestOpeningThrottleReportsRetryAfter(t *testing.T) {
+	o := testOptions(newFakeGitHub(t), &fakeClock{now: fixtureNow})
+	o.Transport = respondWith(http.StatusTooManyRequests, http.Header{"Retry-After": {"120"}}, "")
+	_, _, err := Refresh(context.Background(), listedCatalog(10), o)
+	if err == nil || !strings.Contains(diagnostic.AdviceText(err), "retry after 120 seconds") {
+		t.Fatalf("opening throttle = %v", err)
+	}
+}

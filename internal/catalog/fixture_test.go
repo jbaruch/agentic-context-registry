@@ -86,6 +86,7 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 	}
 	route := request.URL.Path
 	if route == "/rate_limit" {
+		header = coreHeader(github.core.Remaining, github.core.Used, "X-RateLimit-Reset", strconv.FormatInt(github.core.Reset, 10))
 		if github.rateStatus != 0 {
 			return respond(github.rateStatus, nil)
 		}
