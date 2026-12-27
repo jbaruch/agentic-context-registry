@@ -641,6 +641,7 @@ func TestCommandsReportUnselectedAgentsOnce(t *testing.T) {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
 			root := storedProject(t)
+			writeTestFile(t, filepath.Join(root, dependency.LockFilename), "schemaVersion: 2\n")
 			prompter := &recordingPrompter{interactive: true}
 			application := installedApplication(succeeding(), prompter, nil, "claude", "codex")
 			args := append(strings.Fields(command), "--project", root)
@@ -661,6 +662,31 @@ func TestCommandsReportUnselectedAgentsOnce(t *testing.T) {
 				t.Fatalf("%s asked = %v, want %v", command, asked, want.asks)
 			}
 		})
+	}
+}
+
+func TestMissingLockUninstallRefusesBeforeOfferingAgents(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	projectFile := filepath.Join(root, dependency.ProjectFilename)
+	before, err := os.ReadFile(projectFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: "ownership is unproven"}
+	inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: refusal}}}
+	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{"yes"}}}}
+	application := installedApplication(inner, prompter, nil, "claude", "codex")
+	_, stderr, code := runSetupCLI(t, application, "uninstall", "owner/repo", "--project", root)
+	if code != cli.ExitConflict || !strings.Contains(stderr, refusal.Message) {
+		t.Fatalf("uninstall: %d %s", code, stderr)
+	}
+	after, err := os.ReadFile(projectFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, asked := prompter.question("unselected-agents"); asked || string(after) != string(before) {
+		t.Fatalf("agent selection changed before ownership was checked: asked=%v, project=%s", asked, after)
 	}
 }
 
