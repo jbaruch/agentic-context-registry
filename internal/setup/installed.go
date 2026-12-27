@@ -85,11 +85,13 @@ func (host Host) hasHomeDirectory(name string) bool {
 }
 
 // Layout is what setup knows of the project an agent selection is realized
-// into. Setup checks the known layout before package resolution.
+// into, including whether an install has verified a skill-free package.
 type Layout struct {
 	// SharedSkills is the sharedSkills setting agents.yaml stores; a project
 	// without the file has none, and setup never writes it.
 	SharedSkills bool
+	// WithoutPackageSkills is true when the install verified a skill-free package.
+	WithoutPackageSkills bool
 	// RuleHosts reports the conflicts that depend on the project's
 	// instruction files, as adapter.RuleHostConflicts does. Nil reports none.
 	RuleHosts func(agents []string) []adapter.SelectionConflict
@@ -100,9 +102,8 @@ type Layout struct {
 // print a command that selects them.
 func (layout Layout) Conflicts(agents []string) []adapter.SelectionConflict {
 	conflicts := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Rules: true, Skills: true}.Conflicts()
-	// In the default layout Grok can run hooks beside both native hosts.
-	// Only realization knows whether a package would duplicate skills.
-	if !layout.SharedSkills {
+	// Other agents keep their existing setup requirements.
+	if layout.WithoutPackageSkills {
 		conflicts = slices.DeleteFunc(conflicts, func(conflict adapter.SelectionConflict) bool {
 			return conflict.Kind == adapter.ConflictGrokSkillTrees
 		})
@@ -131,28 +132,37 @@ func Compatible(kept, candidates []string, layout Layout) (selected []string, wi
 }
 
 // CompatibleDefaults prefers project agents for initial setup, but can
-// withhold a project agent when the instruction files refuse its rule delivery.
+// withhold a project agent to avoid duplicate Grok skills or an incompatible instruction host.
 func CompatibleDefaults(project, installed []string, layout Layout) (selected []string, withheld []Withheld) {
 	return compatible(project, installed, layout, true)
 }
 
-func compatible(kept, candidates []string, layout Layout, resolveRuleHosts bool) (selected []string, withheld []Withheld) {
+func compatible(kept, candidates []string, layout Layout, initial bool) (selected []string, withheld []Withheld) {
 	selected = Union(kept, candidates)
 	existing := layout.Conflicts(Union(kept))
 	for {
-		conflict, agent, found := firstAdded(layout.Conflicts(selected), existing, kept)
+		conflicts := layout.Conflicts(selected)
+		conflict, agent, found := firstAdded(conflicts, existing, kept)
 		if !found {
-			if !resolveRuleHosts || layout.RuleHosts == nil {
+			if !initial {
 				break
 			}
-			refusals := layout.RuleHosts(selected)
-			if len(refusals) == 0 {
-				break
+			// Even a project-detected Grok must have a single skill tree.
+			index := slices.IndexFunc(conflicts, func(c adapter.SelectionConflict) bool {
+				return c.Kind == adapter.ConflictGrokSkillTrees
+			})
+			if index >= 0 {
+				conflict = conflicts[index]
+			} else {
+				if layout.RuleHosts == nil {
+					break
+				}
+				refusals := layout.RuleHosts(selected)
+				if len(refusals) == 0 {
+					break
+				}
+				conflict = refusals[0]
 			}
-			// The remaining rule-host refusal involves project agents.
-			// Follow its removal order and keep the other project agents
-			// preferred on the next iteration.
-			conflict = refusals[0]
 			agent = conflict.Agents[0]
 		}
 		selected = slices.DeleteFunc(selected, func(other string) bool { return other == agent })

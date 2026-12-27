@@ -111,6 +111,9 @@ type Invocation struct {
 	// dependency only after resolution succeeds. Under --dry-run it is the
 	// selection the real install would make, and nothing publishes it.
 	SelectedInstallSetup *InstallSetup
+	// ChooseInstallSetup answers first-install questions after verification when
+	// the presence of package skills changes the agents selected by default.
+	ChooseInstallSetup func(skillFree bool) (*InstallSetup, error) `json:"-"`
 }
 
 // AllAgents is the --agent value that stands for every detected agent. It is

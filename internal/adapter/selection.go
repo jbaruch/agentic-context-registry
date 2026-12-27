@@ -14,8 +14,7 @@ import (
 // Selection is an agent set in a project layout, and what the packages
 // realized into it ship. It is the one statement of which agents realization
 // accepts together: realization asks it with the artifacts its packages
-// carry, and setup, which runs before any package is resolved, asks it with
-// rule and skill checks enabled and applies its default-selection policy.
+// carry. Setup uses the same predicate to choose compatible defaults.
 type Selection struct {
 	// Agents is every agent whose outputs the project holds.
 	Agents []string

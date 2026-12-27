@@ -29,7 +29,7 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	selection, err := application.chooseSetup(ctx, invocation, configured)
+	selection, err := application.chooseSetup(ctx, &invocation, configured)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
@@ -44,53 +44,58 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	return response, nil
 }
 
-// chooseSetup answers the agent and freshness questions without writing them.
-func (application *Application) chooseSetup(ctx context.Context, invocation cli.Invocation, configured bool) (setup.Selection, error) {
+// chooseSetup answers the setup questions without writing the selection.
+// When a first install needs the package manifest to choose its defaults,
+// it leaves the questions on the invocation for the verified install.
+func (application *Application) chooseSetup(ctx context.Context, invocation *cli.Invocation, configured bool) (setup.Selection, error) {
 	stored, err := setup.Stored(invocation.ProjectDirectory)
 	if err != nil {
 		return setup.Selection{}, err
 	}
-	agents, err := application.chooseAgents(ctx, invocation, configured, stored)
-	if err != nil {
-		return setup.Selection{}, err
+	finish := func(agents []string, err error) (setup.Selection, error) {
+		if err != nil {
+			return setup.Selection{}, err
+		}
+		policy, err := application.chooseFreshness(ctx, *invocation, stored)
+		if err != nil {
+			return setup.Selection{}, err
+		}
+		return setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track}, nil
 	}
-	policy, err := application.chooseFreshness(ctx, invocation, stored)
-	if err != nil {
-		return setup.Selection{}, err
-	}
-	return setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track}, nil
-}
 
-// chooseAgents resolves the agent selection. A repeated --agent wins outright
-// and replaces a stored selection, which is the only way to narrow one. On a
-// project that already has an agents.yaml the stored selection is
-// pre-selected and detection only contributes candidates, so nothing is
-// overwritten silently.
-//
-// A project with no agents.yaml pre-selects every agent its tree shows, as it
-// always has, and every agent installed on the machine except one
-// setup.Compatible withholds because realization would refuse it beside them.
-// A layout refusal among project agents also needs a compatible default.
-// A withheld agent the answer still omits is reported by name, also when
-// nothing else is left to select.
-//
-// A configured project that cannot prompt returns its stored selection before
-// detection runs. Detection contributes only candidates for a question nobody
-// will be asked, so running it would let a malformed detected agent file fail
-// an acr init --non-interactive that has nothing to decide.
-func (application *Application) chooseAgents(ctx context.Context, invocation cli.Invocation, configured bool, stored setup.Selection) ([]string, error) {
+	// Explicit flags replace the stored selection. In a configured project
+	// that cannot prompt, detection cannot change the answer.
 	if len(invocation.Agents) != 0 {
-		return supportedAgents(invocation.Agents)
+		return finish(supportedAgents(invocation.Agents))
 	}
-	interactive := application.interactive(invocation)
+	interactive := application.interactive(*invocation)
 	if configured && !interactive {
-		return refuseEmptySelection(stored.Agents)
+		return finish(refuseEmptySelection(stored.Agents))
 	}
 	project, installed, err := application.detectAgents(ctx, invocation.ProjectDirectory)
 	if err != nil {
-		return nil, err
+		return setup.Selection{}, err
 	}
-	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track)
+	choose := func(skillFree bool) (setup.Selection, error) {
+		layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track)
+		layout.WithoutPackageSkills = skillFree
+		return finish(application.askAgents(ctx, project, installed, stored, layout, configured, interactive))
+	}
+	detected := adapter.Selection{Agents: setup.Union(project, installed), Skills: true, SharedSkills: stored.SharedSkills}
+	if invocation.Command == cli.CommandInstall && !configured && detected.Refuses(adapter.ConflictGrokSkillTrees) {
+		invocation.ChooseInstallSetup = func(skillFree bool) (*cli.InstallSetup, error) {
+			selection, err := choose(skillFree)
+			if err != nil {
+				return nil, setupError(err)
+			}
+			return &cli.InstallSetup{Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track}, nil
+		}
+		return setup.Selection{}, nil
+	}
+	return choose(false)
+}
+
+func (application *Application) askAgents(ctx context.Context, project, installed []string, stored setup.Selection, layout setup.Layout, configured, interactive bool) ([]string, error) {
 	preselected, withheld := stored.Agents, []setup.Withheld(nil)
 	if !configured {
 		preselected, withheld = setup.CompatibleDefaults(project, installed, layout)
@@ -256,11 +261,13 @@ func explain(conflict adapter.SelectionConflict) explanation {
 			reason: "grok loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import, this project's instruction files put package rules where grok would miss them or see them twice, and realization refuses that once a package ships a rule",
 			label:  "does not load this project's package rule file exactly once",
 		}
-	default:
+	case adapter.ConflictGrokSkillTrees:
 		return explanation{
-			reason: "grok also loads the skill trees ACR realizes for claude-code and cursor and the shared .agents/skills, and realization refuses two of them once a package ships a skill",
-			label:  "grok would load two package skill trees",
+			reason: "Grok would load the same package skill from multiple directories",
+			label:  "would load duplicate package skills in Grok",
 		}
+	default:
+		return explanation{reason: "realization refuses this agent selection", label: "incompatible agent selection"}
 	}
 }
 

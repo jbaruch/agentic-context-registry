@@ -399,7 +399,7 @@ func TestFirstInstallRejectsInvalidSourceBeforePrompting(t *testing.T) {
 func TestFirstInstallWithoutAgentsYamlRunsInitQuestions(t *testing.T) {
 	t.Parallel()
 
-	agents := []string{"claude-code", "cursor", "grok"}
+	agents := []string{"claude-code", "grok"}
 	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{
 		"agents":    {Values: agents},
 		"freshness": {Values: []string{"none"}},
@@ -407,14 +407,14 @@ func TestFirstInstallWithoutAgentsYamlRunsInitQuestions(t *testing.T) {
 	inner := &scriptedApplication{outcomes: []scriptedOutcome{{result: cli.Result{Message: "installed"}}}}
 	root := t.TempDir()
 
-	_, stderr, exitCode := runSetupCLI(t, installedApplication(inner, prompter, nil, "claude", "cursor-agent", "grok"),
+	_, stderr, exitCode := runSetupCLI(t, installedApplication(inner, prompter, nil, "claude", "grok"),
 		"install", "github:owner/plugin", "--project", root)
 
 	if exitCode != cli.ExitSuccess || stderr != "" {
 		t.Fatalf("first install exit = %d, stderr = %q", exitCode, stderr)
 	}
 	if question, asked := prompter.question("agents"); !asked || !reflect.DeepEqual(selectedOptions(question), agents) {
-		t.Fatalf("first install asked %#v, want all three installed agents selected", prompter.asked)
+		t.Fatalf("first install asked %#v, want both installed agents selected", prompter.asked)
 	}
 	if question, asked := prompter.question("freshness"); !asked || len(question.Options) == 0 || question.Options[0].Value != "install" || !question.Options[0].Selected {
 		t.Fatalf("first install freshness question = %#v, want install first and selected", question)

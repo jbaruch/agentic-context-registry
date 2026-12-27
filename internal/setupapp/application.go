@@ -38,7 +38,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInit {
 		return application.initialize(ctx, invocation)
 	}
-	selection, setupRan, err := application.setupFirstInstall(ctx, invocation)
+	selection, setupRan, err := application.setupFirstInstall(ctx, &invocation)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
@@ -83,7 +83,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 // list, is the trigger: a project that deliberately selected nothing must not
 // be asked again on every install. A bare acr install reconciles declarations
 // a project without an agents.yaml does not have, so it asks nothing.
-func (application *Application) setupFirstInstall(ctx context.Context, invocation cli.Invocation) (selection setup.Selection, ran bool, err error) {
+func (application *Application) setupFirstInstall(ctx context.Context, invocation *cli.Invocation) (selection setup.Selection, ran bool, err error) {
 	if invocation.Command != cli.CommandInstall || (invocation.Source == "" && invocation.LocalPath == "") {
 		return setup.Selection{}, false, nil
 	}
@@ -91,12 +91,18 @@ func (application *Application) setupFirstInstall(ctx context.Context, invocatio
 	if err != nil || configured {
 		return setup.Selection{}, false, err
 	}
-	if err := dependency.ValidateInstallSource(invocation); err != nil {
+	if err := dependency.ValidateInstallSource(*invocation); err != nil {
 		return setup.Selection{}, false, err
 	}
 	selection, err = application.chooseSetup(ctx, invocation, configured)
 	if err != nil {
 		return setup.Selection{}, true, err
+	}
+	if invocation.ChooseInstallSetup != nil {
+		if !invocation.DryRun {
+			err = realize.CheckSetupMutation(invocation.ProjectDirectory, invocation.Track)
+		}
+		return selection, true, err
 	}
 	if strings.Contains(invocation.Source, "#") || strings.HasPrefix(invocation.Source, "npm:") {
 		// Install persists this selection with the dependency only after resolution.

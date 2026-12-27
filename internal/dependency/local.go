@@ -231,6 +231,10 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 // InstallLocal authorizes the named canonical directory, then records the real
 // package version and inventory hash without inventing remote provenance.
 func (service *Service) InstallLocal(ctx context.Context, project, localPath string, dryRun bool, freshnessChoice ...string) (result ChangeResult, err error) {
+	return service.installLocal(ctx, project, localPath, dryRun, nil, freshnessChoice...)
+}
+
+func (service *Service) installLocal(ctx context.Context, project, localPath string, dryRun bool, chooseSetup func(bool) (*cli.InstallSetup, error), freshnessChoice ...string) (result ChangeResult, err error) {
 	if err := validateLocalPath(RequestedLocal, localPath); err != nil {
 		return result, err
 	}
@@ -238,7 +242,7 @@ func (service *Service) InstallLocal(ctx context.Context, project, localPath str
 	if err != nil {
 		return result, localError(cli.CodeLocalSourceUnavailable, Declaration{Path: localPath}, err)
 	}
-	_, locked, cleanup, err := snapshotLocal(root)
+	pkg, locked, cleanup, err := snapshotLocal(root)
 	if err != nil {
 		return result, err
 	}
@@ -248,8 +252,15 @@ func (service *Service) InstallLocal(ctx context.Context, project, localPath str
 		return result, err
 	}
 	locked.Path = localPath
+	var setup *cli.InstallSetup
+	if chooseSetup != nil {
+		setup, err = chooseSetup(len(pkg.Manifest.Artifacts.Skills) == 0)
+		if err != nil {
+			return result, err
+		}
+	}
 	apply := func() error {
-		if !dryRun {
+		if !dryRun && setup == nil {
 			// Explicit PATH is consent to repair this project. Recover before
 			// reading before-images or considering an unchanged shortcut.
 			if err := realize.RecoverTransactions(ctx, project); err != nil {
@@ -272,6 +283,12 @@ func (service *Service) InstallLocal(ctx context.Context, project, localPath str
 		}
 		if policy, persist := freshness.Resolve(state.Project.Freshness, chosen, len(freshnessChoice) > 0); persist {
 			state.Project.Freshness = string(policy)
+		}
+		if setup != nil {
+			if beforeFiles[0].BeforeExists {
+				return stateChanged(ProjectFilename)
+			}
+			state.Project.applyInstallSetup(setup)
 		}
 		declaration := Declaration{Source: locked.Source, Requested: RequestedLocal, Path: localPath}
 		if index, found := findDeclaration(state.Project.Dependencies, locked.Source); found {
@@ -301,6 +318,13 @@ func (service *Service) InstallLocal(ctx context.Context, project, localPath str
 		}
 		if !result.Changed {
 			return checkClaimedState(ctx, opened, beforeFiles)
+		}
+		if setup != nil {
+			edits, err := stateFileEdits(beforeFiles, state)
+			if err != nil {
+				return err
+			}
+			return realize.CommitSelectedInstall(ctx, opened, setup.Track, edits)
 		}
 		return writeExpectedLocalState(ctx, opened, beforeFiles, state)
 	}
