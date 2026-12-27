@@ -3,13 +3,9 @@ package producerconvert
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/jbaruch/agentic-context-registry/internal/fleettest"
-	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 // ffaCaller is frequent-flyer-advocate 142babbb .github/workflows/publish.yml,
@@ -81,29 +77,6 @@ func refusedBeforeWrites(t *testing.T, root string, opts Options, name, reason s
 			t.Fatal("refusal changed source")
 		}
 		absent(t, root, ReceiptPath)
-	}
-}
-
-func TestFleetPublisherSupportsConvertedSchema(t *testing.T) {
-	root, opts := fleetFixture(t, ffaCaller(t))
-	put(t, root, ".tesslignore", "skills/track/local.txt\n", 0o644)
-	put(t, root, "skills/track/local.txt", "excluded\n", 0o644)
-	if _, err := Convert(opts); err != nil {
-		t.Fatal(err)
-	}
-	value, err := manifest.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	workflow := read(t, root, ".github/workflows/publish.yml")
-	if value.SchemaVersion != 4 || !strings.Contains(workflow, "publish-from-branch.yml@"+fleetPublisherPin+"\n") ||
-		!strings.Contains(workflow, "acr-version: '"+fleetPublisherPin+"'\n") {
-		t.Fatalf("expected a pinned publisher for a schema-4 exclude, got schema %d and workflow:\n%s", value.SchemaVersion, workflow)
-	}
-	validate := exec.Command("go", "run", "./cmd/acr", "validate", root, "--json")
-	validate.Dir = fleettest.Checkout(t, fleetPublisherPin)
-	if output, err := validate.CombinedOutput(); err != nil {
-		t.Fatalf("publisher %s rejected the converted manifest: %v\n%s", fleetPublisherPin, err, output)
 	}
 }
 

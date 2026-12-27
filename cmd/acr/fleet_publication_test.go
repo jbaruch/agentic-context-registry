@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jbaruch/agentic-context-registry/internal/fleettest"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 // fleetPin is the merged ACR commit the shipped CLI pins translated callers to.
@@ -29,6 +29,23 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 `
 
+// A shallow CI checkout may lack the publisher object. Fetch only the
+// workflow's exact pin into the disposable clone in that case.
+func fleetPublisherCheckout(t *testing.T) string {
+	t.Helper()
+	publisher := t.TempDir()
+	source, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	journeyGit(t, publisher, "clone", "--quiet", "--shared", "--no-checkout", source, ".")
+	if exec.Command("git", "-C", publisher, "cat-file", "-e", fleetPin+"^{commit}").Run() != nil {
+		journeyGit(t, publisher, "fetch", "--quiet", "--depth=1", "https://github.com/jbaruch/agentic-context-registry.git", fleetPin)
+	}
+	journeyGit(t, publisher, "checkout", "--quiet", "--detach", fleetPin)
+	return publisher
+}
+
 // TestFleetCallerConvertsAndPublishesEndToEnd converts the frozen
 // frequent-flyer-advocate 142babbb caller (testdata, provenance in
 // fixture-provenance.md) over synthetic package history, then runs the
@@ -42,7 +59,7 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary := journeyBuiltBinary(t)
-	publisher := fleettest.Checkout(t, fleetPin)
+	publisher := fleetPublisherCheckout(t)
 	bin := t.TempDir()
 	// Route the pinned CLI's GitHub requests to the same local release fixture.
 	bridge, err := os.ReadFile(filepath.Join("testdata", "fleet_github.go"))
@@ -99,6 +116,14 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	stdout, stderr, exit = hostileRunBinary(t, binary, project.stateHome, strings.NewReader(""), append(migrate, "--package-version", "0.9.41")...)
 	if exit != 0 || journeyResult(t, stdout)["wrote"] != true {
 		t.Fatalf("migrate exit=%d\n%s\n%s", exit, stdout, stderr)
+	}
+	// Keep the exclude fixture on the highest schema the converter emits.
+	converted, err := manifest.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if converted.SchemaVersion != 4 {
+		t.Fatalf("expected schema 4 for the converted exclude, got %d", converted.SchemaVersion)
 	}
 	want := string(frozen)
 	for _, edit := range [][2]string{
