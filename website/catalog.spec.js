@@ -116,7 +116,7 @@ test('compact stars stay below the threshold until the row qualifies', async ({ 
 
 test('clipboard denial selects the entire command for keyboard copying', async ({ page }) => {
   await page.setViewportSize({ width: 768, height: 900 })
-  await serveCatalog(page)
+  await serveWithPausedClock(page)
   await page.goto('/catalog/?q=hooks-kit')
   const item = controls(page).rows
   await page.evaluate(() => {
@@ -134,14 +134,37 @@ test('clipboard denial selects the entire command for keyboard copying', async (
   await page.keyboard.press('Shift+Tab')
   await expect(command).toBeFocused()
   expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(expected)
+  await page.clock.fastForward(3001)
+  await expect(item.getByRole('status')).toContainText('manually')
+  await page.keyboard.press('ControlOrMeta+c')
+  await expect(item.getByRole('status', { includeHidden: true })).toBeEmpty()
+})
+
+/** @param {import('@playwright/test').Page} page */
+async function serveWithPausedClock(page) {
+  await page.clock.install({ time: now })
+  await page.clock.pauseAt(new Date(now.getTime() + 10000))
+  await serveCatalog(page, undefined, { controlledTimers: true })
+}
+
+test('cutting search text clears the copied confirmation', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await serveWithPausedClock(page)
+  await page.goto('/catalog/?q=acme')
+  const { rows, query } = controls(page)
+  const item = rows.first()
+  await item.getByRole('button').click()
+  await expect(item.getByRole('status')).toHaveText('Copied')
+  await query.selectText()
+  await query.press('ControlOrMeta+x')
+  await expect(query).toHaveValue('')
+  await expect(item.getByRole('status', { includeHidden: true })).toBeEmpty()
 })
 
 test('only the last copied row confirms the clipboard contents', async ({ page, context }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-  await page.clock.install({ time: now })
-  await page.clock.pauseAt(new Date(now.getTime() + 10000))
-  await serveCatalog(page, undefined, { controlledTimers: true })
+  await serveWithPausedClock(page)
   await page.goto('/catalog/')
   const { rows } = controls(page)
   for (const index of [0, 1]) {
@@ -246,9 +269,7 @@ for (const width of [1440, 320]) {
     })
 
     test('clearing pending typing, Enter and Back never restore a stale timer', async ({ page }) => {
-      await page.clock.install({ time: now })
-      await page.clock.pauseAt(new Date(now.getTime() + 10000))
-      await serveCatalog(page, undefined, { controlledTimers: true })
+      await serveWithPausedClock(page)
       await page.goto('/catalog/')
       const { query, titles, sort } = controls(page)
       await expect(titles).toHaveText(names)

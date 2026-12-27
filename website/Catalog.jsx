@@ -144,11 +144,13 @@ const List = memo(function List(/** @type {{ rows: Entry[], terms: string[] }} *
   useEffect(() => {
     if (!copy) return
     const clear = () => setCopy(null)
-    const timeout = window.setTimeout(clear, 3000)
+    const timeout = copy.message === 'Copied' ? window.setTimeout(clear, 3000) : undefined
     document.addEventListener('copy', clear)
+    document.addEventListener('cut', clear)
     return () => {
       clearTimeout(timeout)
       document.removeEventListener('copy', clear)
+      document.removeEventListener('cut', clear)
     }
   }, [copy])
   return <ul className="plugins" role="list">{rows.map(entry =>
