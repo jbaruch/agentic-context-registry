@@ -114,7 +114,24 @@ test('compact stars stay below the threshold until the row qualifies', async ({ 
   await fits(page)
 })
 
-test('clipboard denial selects the entire command for keyboard copying', async ({ page }) => {
+test('filtering out a denied card discards its manual copy instruction', async ({ page }) => {
+  await serveCatalog(page)
+  await page.goto('/catalog/')
+  const { rows, query } = controls(page)
+  const item = rows.filter({ has: page.getByRole('heading', { name: names[0], exact: true }) })
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError') }
+  })
+  await item.getByRole('button').click()
+  await expect(item.getByRole('status')).toContainText('manually')
+  await query.fill('#review')
+  await expect(item).toHaveCount(0)
+  await page.getByRole('button', { name: 'Clear search and filters' }).click()
+  await expect(item.getByRole('status', { includeHidden: true })).toBeEmpty()
+})
+
+test('clipboard denial selects the entire command for keyboard copying', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.setViewportSize({ width: 768, height: 900 })
   await serveWithPausedClock(page)
   await page.goto('/catalog/?q=hooks-kit')
@@ -123,20 +140,25 @@ test('clipboard denial selects the entire command for keyboard copying', async (
     navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError') }
   })
   const copy = item.getByRole('button')
-  const command = item.locator('.install code')
+  const command = item.getByRole('textbox')
   await copy.press('Enter')
   await expect(command).toBeFocused()
   await expect(item.getByRole('status')).toContainText('manually')
   const expected = "acr install '" + kit.source + '@' + kit.commit + "'"
-  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(expected)
+  await expect(command).toHaveValue(expected)
+  await expect(command).toHaveJSProperty('selectionStart', 0)
+  await expect(command).toHaveJSProperty('selectionEnd', expected.length)
+  await command.press('ArrowRight')
   await page.keyboard.press('Tab')
   await expect(copy).toBeFocused()
   await page.keyboard.press('Shift+Tab')
   await expect(command).toBeFocused()
-  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(expected)
+  await expect(command).toHaveJSProperty('selectionStart', 0)
+  await expect(command).toHaveJSProperty('selectionEnd', expected.length)
   await page.clock.fastForward(3001)
   await expect(item.getByRole('status')).toContainText('manually')
   await page.keyboard.press('ControlOrMeta+c')
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(expected)
   await expect(item.getByRole('status', { includeHidden: true })).toBeEmpty()
 })
 
@@ -196,8 +218,8 @@ for (const failure of ['missing clipboard', 'TypeError']) {
     const item = controls(page).rows
     await item.getByRole('button').click()
     await expect(item.getByRole('status')).toContainText('manually')
-    await expect(item.locator('.install code')).toBeFocused()
-    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("acr install '" + kit.source + '@' + kit.commit + "'")
+    await expect(item.getByRole('textbox')).toBeFocused()
+    await expect(item.getByRole('textbox')).toHaveValue("acr install '" + kit.source + '@' + kit.commit + "'")
   })
 }
 
@@ -507,7 +529,7 @@ for (const width of [1440, 320]) {
       })
       await item.getByRole('button').click()
       await expect(item.getByRole('status')).toContainText('manually')
-      await expect(item.locator('.install code')).toHaveCSS('user-select', 'all')
+      await expect(item.getByRole('textbox')).toHaveJSProperty('readOnly', true)
       await page.evaluate(() => {
         navigator.clipboard.writeText = async () => { throw new Error('Unexpected copy error') }
       })

@@ -78,23 +78,42 @@ function Inventory({ entry: { plugin, ids, os }, terms }) {
   </dl>
 }
 
-/** @typedef {{ command: string, message: string }} CopyStatus */
-
-/** @param {{ entry: Entry, terms: string[], copy: CopyStatus | null, setCopy: (status: CopyStatus) => void }} props */
-function Row({ entry, terms, copy, setCopy }) {
+/** @param {{ entry: Entry, terms: string[] }} props */
+function Row({ entry, terms }) {
   const { plugin, name, ids, os } = entry
-  const commandText = useRef(/** @type {HTMLElement | null} */ (null))
   const [open, setOpen] = useState(false)
+  const [feedback, setFeedback] = useState('')
+  // Keep the field mounted while native copy reads its selection after the copy event.
+  const [manual, setManual] = useState(false)
+  const commandText = useRef(/** @type {HTMLInputElement | null} */ (null))
   const command = installCommand(plugin)
+  useEffect(() => {
+    if (!feedback) return
+    const clear = () => setFeedback('')
+    const timeout = feedback === 'Copied' ? window.setTimeout(clear, 3000) : undefined
+    document.addEventListener('copy', clear)
+    document.addEventListener('cut', clear)
+    document.addEventListener('catalog-copy', clear)
+    return () => {
+      clearTimeout(timeout)
+      document.removeEventListener('copy', clear)
+      document.removeEventListener('cut', clear)
+      document.removeEventListener('catalog-copy', clear)
+    }
+  }, [feedback])
   async function copyCommand() {
+    setFeedback('')
+    let message = 'Copied'
     try {
       await navigator.clipboard.writeText(command)
-      setCopy({ command, message: 'Copied' })
     } catch (error) {
       if (!(error instanceof DOMException || error instanceof TypeError)) throw error
+      setManual(true)
+      message = 'Copy failed. Copy the selected command manually.'
       commandText.current?.focus()
-      setCopy({ command, message: 'Copy failed. Copy the selected command manually.' })
     }
+    document.dispatchEvent(new Event('catalog-copy'))
+    setFeedback(message)
   }
   const counts = []
   let match = ''
@@ -132,29 +151,19 @@ function Row({ entry, terms, copy, setCopy }) {
     </details>
     {risk && <p className="hook-note"><b>{risk === 'scripts' ? 'Scripts' : risk} can run code.</b> Inspect the source before installing.</p>}
     <div className="install">
-      <code ref={commandText} tabIndex={0} onFocus={event => window.getSelection()?.selectAllChildren(event.currentTarget)}>{command}</code>
+      {manual
+        ? <input ref={commandText} readOnly autoFocus value={command} aria-label={'Pinned command for ' + name}
+          onFocus={event => event.currentTarget.select()} />
+        : <code tabIndex={0} onFocus={event => window.getSelection()?.selectAllChildren(event.currentTarget)}>{command}</code>}
       <button type="button" onClick={copyCommand} aria-label={'Copy pinned command for ' + name}>Copy pinned command</button>
-      <span role="status">{copy?.command === command ? copy.message : ''}</span>
+      <span role="status">{feedback}</span>
     </div>
   </li>
 }
 
 const List = memo(function List(/** @type {{ rows: Entry[], terms: string[] }} */ { rows, terms }) {
-  const [copy, setCopy] = useState(/** @type {CopyStatus | null} */ (null))
-  useEffect(() => {
-    if (!copy) return
-    const clear = () => setCopy(null)
-    const timeout = copy.message === 'Copied' ? window.setTimeout(clear, 3000) : undefined
-    document.addEventListener('copy', clear)
-    document.addEventListener('cut', clear)
-    return () => {
-      clearTimeout(timeout)
-      document.removeEventListener('copy', clear)
-      document.removeEventListener('cut', clear)
-    }
-  }, [copy])
   return <ul className="plugins" role="list">{rows.map(entry =>
-    <Row key={entry.plugin.source + '@' + entry.plugin.commit} entry={entry} terms={terms} copy={copy} setCopy={setCopy} />)}</ul>
+    <Row key={entry.plugin.source + '@' + entry.plugin.commit} entry={entry} terms={terms} />)}</ul>
 })
 
 /** @param {{ data: Snapshot }} props */
