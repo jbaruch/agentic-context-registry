@@ -52,11 +52,12 @@ type budget struct {
 	halted   string
 	requests map[string]int
 	// Core quota from rate_limit, then from every core response.
-	remaining   int
-	used        int
-	reset       time.Time
-	priorUsed   int // the token's calls in the quota window before this pass's own
-	windowStart int // requests["core"] when the current window began
+	remaining    int
+	used         int
+	quotaCurrent bool
+	reset        time.Time
+	priorUsed    int // the token's calls in the quota window before this pass's own
+	windowStart  int // requests["core"] when the current window began
 }
 
 func newBudget(clock Clock, limits Limits) *budget {
@@ -73,7 +74,7 @@ func (b *budget) plan(core quota) {
 	defer b.mu.Unlock()
 	now := b.clock.Now()
 	b.remaining, b.reset, b.priorUsed = core.Remaining, time.Unix(core.Reset, 0), core.Used
-	b.used = core.Used
+	b.used, b.quotaCurrent = core.Used, true
 	b.windowStart = b.requests["core"]
 	affordable := max(core.Remaining-b.projectedPrior(now)-b.limits.CoreReserve, 0)
 	b.allowed = min(affordable, b.limits.CoreCalls)
@@ -168,6 +169,9 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 		b.requests[class]--
 		return 0, &budgetError{reason: b.halted}
 	}
+	if class == "core" {
+		b.quotaCurrent = false // Only a response with quota headers confirms usage.
+	}
 	return min(b.limits.RequestTimeout, b.deadline.Sub(now)), nil
 }
 
@@ -194,7 +198,7 @@ func (b *budget) observe(header http.Header) {
 		// A new quota window: the crawler's calls so far count against the old one.
 		b.reset, b.windowStart = resetAt, b.requests["core"]
 	}
-	b.remaining, b.used = remaining, used
+	b.remaining, b.used, b.quotaCurrent = remaining, used, true
 	b.priorUsed = max(used-(b.requests["core"]-b.windowStart), 0)
 }
 
@@ -234,7 +238,7 @@ var haltAdvice = map[string]string{
 // reset at the current pace. The operator reserves the installation or account for the
 // crawler, so its quota usage includes the crawler's earlier passes. It returns when that pace runs the quota out, as a UTC time, or
 // "none" when the quota lasts until the reset, and the stop and run-out
-// alerts.
+// alerts. An unconfirmed core request makes the quota signal unavailable.
 func (b *budget) report(counts map[string]int) (string, []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -244,6 +248,13 @@ func (b *budget) report(counts map[string]int) (string, []string) {
 	}
 	counts["bytes"] = int(b.bytes)
 	counts["core.affordable"] = b.allowed
+	var alerts []string
+	if b.halted != "" {
+		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+haltAdvice[b.halted])
+	}
+	if !b.quotaCurrent {
+		return "unavailable", alerts
+	}
 	counts["core.remaining"] = b.remaining
 	used := b.used
 	counts["core.used"] = used
@@ -261,10 +272,6 @@ func (b *budget) report(counts map[string]int) (string, []string) {
 		if at := now.Add(time.Duration(float64(b.remaining) / rate * float64(time.Second))); at.Before(b.reset) {
 			runOut = formatUTC(at)
 		}
-	}
-	var alerts []string
-	if b.halted != "" {
-		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+haltAdvice[b.halted])
 	}
 	if runOut != "none" {
 		alerts = append(alerts, "core quota projected to run out at "+runOut+", before its reset at "+formatUTC(b.reset)+"; lower Limits.CoreCalls, and check that nothing else uses the crawler's token")

@@ -57,7 +57,8 @@ func (systemClock) Sleep(ctx context.Context, duration time.Duration) error {
 type Report struct {
 	Counts map[string]int
 	// QuotaRunOut is when the core quota runs out at the current pace: a UTC
-	// RFC 3339 time, or "none" when it lasts until its reset.
+	// RFC 3339 time, "none" when it lasts until reset, or "unavailable"
+	// when GitHub has not confirmed usage.
 	QuotaRunOut string
 	Alerts      []string
 }

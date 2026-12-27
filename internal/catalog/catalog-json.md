@@ -63,7 +63,10 @@ access to public contents. Reserve the installation or account for the crawler
 across all jobs and tokens. When using an installation token in Actions, bind
 `GITHUB_TOKEN` to `${{ github.token }}` so the crawler can reject the job token.
 The pass report's `core.used` includes all use of that principal in the current
-quota window. `requests.core` counts requests made during this pass.
+quota window. `requests.core` counts attempts, including transport failures.
+After a core request without valid quota headers, the report omits usage and
+projection counts and prints `core.run_out=unavailable` until GitHub confirms
+usage again.
 
 Lifecycle per pass:
 

@@ -375,7 +375,9 @@ func TestTransportErrorCountsOnlyTowardLocalCap(t *testing.T) {
 	}
 	counts := map[string]int{}
 	runOut, alerts := b.report(counts)
-	if counts["requests.core"] != 1 || counts["core.used"] != 0 || counts["core.projected_at_reset"] != 5 || runOut != "none" || len(alerts) != 0 {
+	_, hasUsage := counts["core.used"]
+	_, hasProjection := counts["core.projected_at_reset"]
+	if counts["requests.core"] != 1 || hasUsage || hasProjection || runOut != "unavailable" || len(alerts) != 0 {
 		t.Fatalf("counts = %v, run-out = %q, alerts = %v", counts, runOut, alerts)
 	}
 	if _, err := get(client, apiOrigin+"/repos/owner/plugin"); stopReason(err) != "core call cap" {
