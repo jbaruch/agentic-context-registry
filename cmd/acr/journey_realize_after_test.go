@@ -430,3 +430,17 @@ func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
 		t.Fatalf("auto-fix: %s", installed.stderr)
 	}
 }
+
+func TestInitWithFullCapabilityAgentsWorksOffline(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	project.run(0, "install", plugin.source, "--agent", "codex", "--lock-only", "--non-interactive")
+	project.github = nil
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	project.run(0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	if got := loadJourneyState(t, project).Project.Agents; !reflect.DeepEqual(got, []string{"cursor"}) {
+		t.Fatalf("offline selection: %v", got)
+	}
+}

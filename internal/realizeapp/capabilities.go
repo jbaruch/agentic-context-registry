@@ -157,6 +157,13 @@ func checkRuleLayout(ctx context.Context, root *os.Root, project dependency.Proj
 
 // CheckInitCapabilities checks the locked manifests against the proposed setup selection.
 func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency.State, resolver *dependency.Resolver) error {
+	// These adapters accept every artifact and hook event and impose no
+	// cross-agent discovery limits of their own. Setup can stay offline.
+	if !slices.ContainsFunc(state.Project.Agents, func(id string) bool {
+		return id != "codex" && id != "claude-code" && id != "cursor"
+	}) {
+		return nil
+	}
 	packages, err := resolver.CapabilityPackages(ctx, root, state.Lock.Dependencies)
 	if err != nil {
 		return err
