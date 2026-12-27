@@ -211,6 +211,30 @@ func TestRefreshRetriesMissingReleaseArchive(t *testing.T) {
 	}
 }
 
+func TestRefreshRetriesDiscoveredSelectorAfterArchive404(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	repository := github.repository("owner/multi", 10, "beta")
+	github.addSearch(producerQuery, 1, hit("owner/multi", 10, "plugins/beta/agent-plugin.yaml", false))
+	commit := repository.tagRefs[repository.release.Tag]
+	archive := repository.archives[commit]
+	delete(repository.archives, commit)
+	options := testOptions(github, clock)
+
+	next, report := refresh(t, emptyCatalog(), options)
+	if !next.Partial || len(next.Plugins) != 0 || report.Counts["deferred.leads"] != 1 {
+		t.Fatalf("after archive 404: rows=%v partial=%v counts=%v", sources(next), next.Partial, report.Counts)
+	}
+
+	clock.now = fixtureNow.Add(24 * time.Hour)
+	repository.archives[commit] = archive
+	retried, report := refresh(t, next, options)
+	row, ok := find(retried, "github:owner/multi#beta")
+	if !ok || row.Commit != commit || report.Counts["admitted"] != 1 {
+		t.Fatalf("after archive recovery: row=%+v counts=%v", row, report.Counts)
+	}
+}
+
 func TestFailedArchiveLeavesAllowanceForNextDueRow(t *testing.T) {
 	g := newFakeGitHub(t)
 	multi := g.repository("owner/multi", 10, "alpha")
