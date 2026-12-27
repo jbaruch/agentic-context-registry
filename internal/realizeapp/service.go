@@ -209,7 +209,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	}
 	desired := state
 	if err := dependency.ApplyOfferedAgents(&desired.Project, files[0], invocation); err != nil {
-		return Result{}, err
+		return Result{RolledBack: rolledBack}, err
 	}
 	if track {
 		desired.Project.EnableTrackedRealization()
