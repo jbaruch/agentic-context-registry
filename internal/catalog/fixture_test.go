@@ -259,7 +259,7 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		}
 		hits := github.search[query]
 		start := min((page-1)*100, len(hits))
-		return jsonResponse(searchPage{Total: github.total[query], Incomplete: github.incompleteSearch, Items: hits[start:min(start+100, len(hits))]})
+		return jsonResponse(searchPage{Total: github.total[query], Incomplete: &github.incompleteSearch, Items: hits[start:min(start+100, len(hits))]})
 	}
 	github.core.Remaining -= 1 + github.outsidePerCall
 	github.core.Used += 1 + github.outsidePerCall

@@ -206,7 +206,7 @@ type searchHit struct {
 
 type searchPage struct {
 	Total      int         `json:"total_count"`
-	Incomplete bool        `json:"incomplete_results"`
+	Incomplete *bool       `json:"incomplete_results"`
 	Items      []searchHit `json:"items"`
 }
 
@@ -218,8 +218,8 @@ func (a *api) search(ctx context.Context, query string, page int) (searchPage, e
 	if _, err := a.get(ctx, "/search/code", values, 16<<20, &result); err != nil {
 		return searchPage{}, err
 	}
-	if result.Total < 0 || result.Items == nil {
-		return searchPage{}, errors.New("GitHub omitted a valid search count or items array")
+	if result.Total < 0 || result.Items == nil || result.Incomplete == nil {
+		return searchPage{}, errors.New("GitHub omitted a valid search count, items array or completion status")
 	}
 	remaining := result.Total - (page-1)*pageSize
 	if remaining < 0 || len(result.Items) != min(pageSize, remaining) || (page > 1 && remaining == 0) {

@@ -1352,10 +1352,11 @@ func TestRefreshReservesIdentityRetry(t *testing.T) {
 
 func TestRefreshDefersMalformedSearchPage(t *testing.T) {
 	for _, body := range []string{
-		`{}`, `null`, `[]`, `{"items":[]}`, `{"total_count":null,"items":[]}`,
-		`{"total_count":1.5,"items":[]}`, `{"total_count":-1,"items":[]}`,
-		`{"total_count":0}`, `{"total_count":0,"items":null}`, `{"total_count":0,"items":{}}`,
-		`{"total_count":1,"items":[]}`, `{"total_count":2,"items":[{}]}`, `{"total_count":0,"items":[{}]}`,
+		`{}`, `null`, `[]`, `{"incomplete_results":false,"items":[]}`, `{"incomplete_results":false,"total_count":null,"items":[]}`,
+		`{"incomplete_results":false,"total_count":1.5,"items":[]}`, `{"incomplete_results":false,"total_count":-1,"items":[]}`,
+		`{"incomplete_results":false,"total_count":0}`, `{"incomplete_results":false,"total_count":0,"items":null}`, `{"incomplete_results":false,"total_count":0,"items":{}}`,
+		`{"incomplete_results":false,"total_count":1,"items":[]}`, `{"incomplete_results":false,"total_count":2,"items":[{}]}`, `{"incomplete_results":false,"total_count":0,"items":[{}]}`,
+		`{"total_count":0,"items":[]}`, `{"total_count":0,"items":[],"incomplete_results":null}`,
 	} {
 		t.Run(body, func(t *testing.T) {
 			g := newFakeGitHub(t)
