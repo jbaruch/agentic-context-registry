@@ -116,12 +116,11 @@ type claudeCommandHook struct {
 // repository root, where the shell's working directory anchors the hook.
 func (candidate Adapter) HookCommand(owner adapter.OwnerRef, target string, args []string) string {
 	var command strings.Builder
-	command.WriteString(adapter.HookStandDown(owner, candidate.StandDown, candidate.FreshnessStandDown))
 	command.WriteString(adapter.ClaudeHookProjectPrefix)
 	command.WriteString(adapter.SingleQuote(target))
 	for _, arg := range args {
 		command.WriteByte(' ')
 		command.WriteString(adapter.SingleQuote(arg))
 	}
-	return command.String()
+	return adapter.GuardHookCommand(command.String(), owner, candidate.StandDown, candidate.FreshnessStandDown)
 }

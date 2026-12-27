@@ -493,23 +493,26 @@ func TestHookSignatureAdoptsAcrossStandDown(t *testing.T) {
 		return value
 	}
 	cursorCommand := TranslatedHookCommand(".cursor/hooks/acr-hook.py", "cursor", owner.Event, ".cursor/hooks/acr__example__pkg__start/start.sh", []string{"original"})
-	claudeGroup := func(prefix string) []byte {
-		command, err := json.Marshal(prefix + ClaudeHookProjectPrefix + "'.claude/hooks/acr__example__pkg__start/start.sh' 'original'")
+	claudeGroup := func(commandText string) []byte {
+		command, err := json.Marshal(commandText)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return []byte(`{"hooks":[{"type":"command","command":` + string(command) + `}]}`)
 	}
-	both := HookStandDown(OwnerRef{}, []string{"grok", "cursor"}, nil)
+	plain := ClaudeHookProjectPrefix + "'.claude/hooks/acr__example__pkg__start/start.sh' 'original'"
+	both := GuardHookCommand(plain, owner, []string{"grok", "cursor"}, nil)
 	for _, tc := range []struct {
 		name              string
 		adapter           string
 		current, observed []byte
 	}{
-		{"cursor gains grok", "cursor", encodeCursor(HookStandDown(OwnerRef{}, []string{"grok"}, nil) + cursorCommand), encodeCursor(cursorCommand)},
-		{"cursor loses grok", "cursor", encodeCursor(cursorCommand), encodeCursor(HookStandDown(OwnerRef{}, []string{"grok"}, nil) + cursorCommand)},
-		{"claude gains companions", "claude-code", claudeGroup(both), claudeGroup("")},
-		{"claude loses companions", "claude-code", claudeGroup(""), claudeGroup(both)},
+		{"cursor gains grok", "cursor", encodeCursor(GuardHookCommand(cursorCommand, owner, []string{"grok"}, nil)), encodeCursor(cursorCommand)},
+		{"cursor loses grok", "cursor", encodeCursor(cursorCommand), encodeCursor(GuardHookCommand(cursorCommand, owner, []string{"grok"}, nil))},
+		{"upgrade Claude guard", "claude-code", claudeGroup(both), claudeGroup(grokMarkerGuard + cursorMarkerGuard + plain)},
+		{"upgrade Cursor guard", "cursor", encodeCursor(GuardHookCommand(cursorCommand, owner, []string{"grok"}, nil)), encodeCursor(grokMarkerGuard + cursorCommand)},
+		{"claude gains companions", "claude-code", claudeGroup(both), claudeGroup(plain)},
+		{"claude loses companions", "claude-code", claudeGroup(plain), claudeGroup(both)},
 	} {
 		entry := ConfigEntry{AdapterID: tc.adapter, Owner: owner}
 		if matched, err := MatchesHookSignature(entry, tc.current, tc.observed); !matched || err != nil {

@@ -102,58 +102,88 @@ func SortedEvents() []manifest.HookEvent {
 	}
 }
 
-// Another selected host also runs the hook file an adapter writes. Each
-// clause ends the command silently under that host, whose own native binding
-// dispatches the hook instead.
-//
-//   - Grok sets GROK_HOOK_EVENT on every hook process it starts:
-//     https://docs.grok.com/build/features/hooks.md ("Environment Variables").
-//     A nested Grok inherits CLAUDECODE or CURSOR_VERSION. Clear both when
-//     launching it so imported copies stand down (docs/adapters.md#grok).
-//   - Cursor sets CURSOR_VERSION on every hook process, imported Claude Code
-//     hooks included. Claude Code sets CLAUDECODE=1 on its own hook
-//     processes, so a CURSOR_VERSION inherited from a Cursor terminal cannot
-//     silence a hook Claude Code runs.
-var hookStandDowns = []struct{ host, clause string }{
-	{"grok", `[ -z "${GROK_HOOK_EVENT-}" ] || [ -n "${CLAUDECODE-}${CURSOR_VERSION-}" ] || exit 0; `},
-	{"cursor", `[ -z "${CURSOR_VERSION-}" ] || [ -n "${CLAUDECODE-}" ] || exit 0; `},
+// Only conflicting host markers require inspecting stdin. The sentinel preserves
+// trailing whitespace when replaying the original JSON to the native handler.
+const hookFunction = "acr_dispatch_hook() {\n"
+const resolveHookHost = `
+}
+if { [ -n "${GROK_SESSION_ID-}" ] && [ -n "${CLAUDECODE-}${CURSOR_VERSION-}" ]; } ||
+   { [ -n "${CLAUDECODE-}" ] && [ -n "${CURSOR_VERSION-}" ]; }; then
+  acr_input=$(cat && printf .) || exit 1
+  if ! acr_host=$(printf '%s' "${acr_input%.}" | python3 -I -c '
+import json, os, sys
+payload = json.load(sys.stdin.buffer)
+session = os.environ.get("GROK_SESSION_ID")
+cursor = os.environ.get("CURSOR_VERSION")
+if session and session == payload.get("session_id"):
+    print("grok")
+elif cursor and (cursor == payload.get("cursor_version") or not os.environ.get("CLAUDECODE")):
+    print("cursor")
+'); then
+    acr_host=
+    printf '%s\n' 'ACR could not identify the hook host. Check Python 3 and the hook JSON. Running the native handler.' >&2
+  fi
+  case "$acr_host" in `
+
+// These clauses also identify entries from before session-aware dispatch.
+const grokMarkerGuard = `[ -z "${GROK_HOOK_EVENT-}" ] || [ -n "${CLAUDECODE-}${CURSOR_VERSION-}" ] || exit 0; `
+const cursorMarkerGuard = `[ -z "${CURSOR_VERSION-}" ] || [ -n "${CLAUDECODE-}" ] || exit 0; `
+
+type hookGuard struct {
+	hosts   string
+	markers string
 }
 
-// HookStandDown renders the hosts that dispatch another copy of this hook.
-func HookStandDown(owner OwnerRef, hosts, freshnessHosts []string) string {
+var hookGuards = []hookGuard{
+	{"grok|cursor", grokMarkerGuard + cursorMarkerGuard},
+	{"grok", grokMarkerGuard},
+	{"cursor", cursorMarkerGuard},
+}
+
+func (guard hookGuard) suffix() string {
+	return resolveHookHost + guard.hosts + `) exit 0;; esac
+  printf '%s' "${acr_input%.}" | acr_dispatch_hook
+else
+  ` + guard.markers + `acr_dispatch_hook
+fi`
+}
+
+// GuardHookCommand leaves dispatch to the selected importer with its own binding.
+func GuardHookCommand(command string, owner OwnerRef, hosts, freshnessHosts []string) string {
 	if IsBuiltinFreshnessHook(owner.Source, owner.ArtifactID, owner.SourcePath) {
 		hosts = freshnessHosts
 	}
-	var prefix strings.Builder
-	for _, standDown := range hookStandDowns {
-		if slices.Contains(hosts, standDown.host) {
-			prefix.WriteString(standDown.clause)
+	for _, guard := range hookGuards {
+		if slices.Contains(hosts, "grok") == strings.Contains(guard.hosts, "grok") &&
+			slices.Contains(hosts, "cursor") == strings.Contains(guard.hosts, "cursor") {
+			return hookFunction + command + guard.suffix()
 		}
 	}
-	return prefix.String()
+	return command
+}
+
+func splitHookGuard(command string) (string, string) {
+	body, wrapped := strings.CutPrefix(command, hookFunction)
+	if !wrapped {
+		return command, ""
+	}
+	for _, guard := range hookGuards {
+		if body, ok := strings.CutSuffix(body, guard.suffix()); ok {
+			return body, guard.hosts
+		}
+	}
+	return command, ""
 }
 
 // HookRunsUnder reports whether a retained ACR command dispatches on host.
 func HookRunsUnder(command, host string) bool {
-	if command == "" {
-		return false
-	}
-	for _, standDown := range hookStandDowns {
-		if rest, found := strings.CutPrefix(command, standDown.clause); found {
-			if standDown.host == host {
-				return false
-			}
-			command = rest
-		}
-	}
-	return true
+	_, hosts := splitHookGuard(command)
+	return command != "" && !slices.Contains(strings.Split(hosts, "|"), host)
 }
 
-// StripHookStandDown removes a HookStandDown prefix, so a handler is the same
-// handler whichever companion hosts it stood down for.
+// StripHookStandDown removes a current guard. Subset realization must reconcile
+// older guards before relying on them for dispatch in a retained binding.
 func StripHookStandDown(command string) string {
-	for _, standDown := range hookStandDowns {
-		command = strings.TrimPrefix(command, standDown.clause)
-	}
-	return command
+	body, _ := splitHookGuard(command)
+	return body
 }

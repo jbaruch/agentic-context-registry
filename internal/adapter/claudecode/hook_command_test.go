@@ -285,15 +285,58 @@ func runWithHostEnv(t *testing.T, project, command string, env []string) string 
 	process.Dir = t.TempDir()
 	for _, variable := range os.Environ() {
 		name, _, _ := strings.Cut(variable, "=")
-		if name != "GROK_HOOK_EVENT" && name != "CURSOR_VERSION" && name != "CLAUDECODE" {
+		if name != "GROK_SESSION_ID" && name != "GROK_HOOK_EVENT" && name != "CURSOR_VERSION" && name != "CLAUDECODE" {
 			process.Env = append(process.Env, variable)
 		}
 	}
 	process.Env = append(process.Env, "CLAUDE_PROJECT_DIR="+project)
 	process.Env = append(process.Env, env...)
+	process.Stdin = strings.NewReader(`{"session_id":"inner"}`)
 	process.Stdout, process.Stderr = &output, &output
 	if err := process.Run(); err != nil {
 		t.Fatalf("run %s: %v\n%s", command, err, output.String())
 	}
 	return output.String()
+}
+
+// Inspecting an inherited session must preserve Claude's raw stdin and exit-2
+// decision, including when the dispatcher cannot decode the payload.
+func TestNestedClaudeHookPreservesInputAndDecision(t *testing.T) {
+	root := t.TempDir()
+	script := "gate.sh"
+	if err := os.WriteFile(filepath.Join(root, script), []byte("#!/bin/sh\ncat\nexit 2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	command := (claudecode.Adapter{StandDown: []string{"grok", "cursor"}}).HookCommand(adapter.OwnerRef{}, script, nil)
+	for _, test := range []struct {
+		name, input               string
+		missingPython, diagnostic bool
+	}{
+		{"child session", "{\"tool_input\":{\"session_id\":\"outer\"},\"session_id\":\"inner\"}\n\n", false, false},
+		{"invalid JSON", "{broken\n", false, true},
+		{"missing interpreter", `{"session_id":"inner"}`, true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", command)
+			cmd.Dir = root
+			path := os.Getenv("PATH")
+			if test.missingPython {
+				path = t.TempDir()
+				if err := os.Symlink("/bin/cat", filepath.Join(path, "cat")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd.Env = []string{"PATH=" + path, "CLAUDECODE=1", "GROK_HOOK_EVENT=pre_tool_use", "GROK_SESSION_ID=outer"}
+			cmd.Stdin = strings.NewReader(test.input)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err == nil || cmd.ProcessState.ExitCode() != 2 || string(out) != test.input {
+				t.Fatalf("exit %v, stdout %q, want exit 2 and %q", err, out, test.input)
+			}
+			if strings.Contains(stderr.String(), "could not identify the hook host") != test.diagnostic {
+				t.Fatalf("unexpected host diagnostic: %q", stderr.String())
+			}
+		})
+	}
 }

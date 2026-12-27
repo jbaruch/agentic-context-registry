@@ -158,7 +158,7 @@ func TestHookStandsDownUnderGrok(t *testing.T) {
 		cmd := exec.Command("sh", "-c", document.Hooks["sessionStart"][0].Command)
 		cmd.Dir = root
 		for _, variable := range os.Environ() {
-			if name, _, _ := strings.Cut(variable, "="); name != "GROK_HOOK_EVENT" && name != "CURSOR_VERSION" && name != "CLAUDECODE" {
+			if name, _, _ := strings.Cut(variable, "="); name != "GROK_SESSION_ID" && name != "GROK_HOOK_EVENT" && name != "CURSOR_VERSION" && name != "CLAUDECODE" {
 				cmd.Env = append(cmd.Env, variable)
 			}
 		}

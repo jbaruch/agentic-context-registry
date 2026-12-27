@@ -143,7 +143,7 @@ test('the support matrix exposes non-fatal hook skips and their CI signal', asyn
   await expect(notice).toContainText('adapter_hook_skipped')
   await expect(notice).toContainText('result.notices')
   await support.getByText('Using several agents in one repo', { exact: true }).click()
-  await expect(support.getByText('env -u CLAUDECODE -u CURSOR_VERSION grok', { exact: true })).toBeVisible()
+  await expect(support.getByText(/Grok runs each package hook once, including when launched inside Claude Code or Cursor/)).toBeVisible()
   await expect(support.getByRole('row', { name: /Grok/ })).toContainText('6/6')
   await expect(support.getByRole('row', { name: /Antigravity/ })).toContainText('4/6')
   await expect(support.getByText(/Antigravity skips SessionEnd and UserPromptSubmit/)).toBeVisible()
