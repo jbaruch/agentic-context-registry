@@ -274,6 +274,8 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 		{".grok/hooks/local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + command + `"}]}]}}`},
 		{".agent/hooks.json", `{"local":{"Stop":[{"type":"command","Command":"jq .name ../` + manifest + `"}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"jq","args":[".name","` + manifest + `"]}]}]}}`},
+		{".github/hooks/windows.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path .tessl\\plugins\\example\\orphan\\.tessl-plugin\\plugin.json,other.json"}]}}`},
+		{".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command', command='echo keep', command_windows='Get-Content -Path other.json," + manifest + "'}]\n"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
@@ -295,6 +297,22 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFinalizeKeepsCommaInBashFilename(t *testing.T) {
+	const config = ".github/hooks/local.json"
+	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
+	const sibling = manifest + ",other.json"
+	const settings = `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"cat ` + sibling + `","powershell":"Write-Output keep"}]}}`
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, sibling, "keep\n")
+	writeProjectFile(t, root, config, settings)
+	coexist(t, root)
+	report, err := finalize(t, root, false)
+	if err != nil || !report.Wrote || readProjectFile(t, root, config) != settings || readProjectFile(t, root, sibling) != "keep\n" {
+		t.Fatalf("expected Bash hook and comma filename to survive, wrote=%v err=%v", report.Wrote, err)
+	}
+	assertCleanFixtureAbsent(t, root, manifest)
 }
 
 func TestFinalizeLocalHookPathSpellings(t *testing.T) {

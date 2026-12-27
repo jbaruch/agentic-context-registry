@@ -88,12 +88,12 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 	})
 }
 
-func (host finalizationConfig) walkHookCommands(value any, visit func(command string, hook map[string]any) bool) bool {
+func (host finalizationConfig) walkHookCommands(value any, visit func(field, command string, hook map[string]any) bool) bool {
 	switch node := value.(type) {
 	case map[string]any:
 		for key, child := range node {
 			if key == "command" || key == "command_windows" || key == "bash" || key == "powershell" || host.antigravity && strings.EqualFold(key, "command") {
-				if command, ok := child.(string); ok && visit(command, node) {
+				if command, ok := child.(string); ok && visit(key, command, node) {
 					return true
 				}
 			}
@@ -130,11 +130,16 @@ func (host finalizationConfig) hookEvents(content []byte) (map[string]any, error
 
 // A literal path can veto a planned deletion. Absence of a literal never
 // proves ownership. Keep the command opaque, including quoted text.
-func (host finalizationConfig) plannedHookInput(command string, hook map[string]any, edits []migrate.FinalizeEdit, roots []string) string {
+func (host finalizationConfig) plannedHookInput(field, command string, hook map[string]any, edits []migrate.FinalizeEdit, roots []string) string {
 	var cwd string
 	if strings.HasPrefix(host.path, ".github/hooks/") {
 		cwd, _ = hook["cwd"].(string)
 		cwd = strings.TrimSuffix(strings.TrimPrefix(strings.ReplaceAll(cwd, "\\", "/"), "./"), "/")
+	}
+	const boundaries = " \t\r\n'\";&|<>()"
+	commandBoundaries := boundaries
+	if field == "powershell" || field == "command_windows" {
+		commandBoundaries += ","
 	}
 	values := []string{command}
 	args, _ := hook["args"].([]any)
@@ -148,8 +153,13 @@ func (host finalizationConfig) plannedHookInput(command string, hook map[string]
 			continue
 		}
 		relative, inside := strings.CutPrefix(edit.Path, cwd+"/")
-		for _, value := range values {
-			if mentionsHookPath(value, edit.Path, roots) || inside && mentionsHookPath(value, relative, roots) {
+		for i, value := range values {
+			// Only the command field can contain a PowerShell list. Each argv entry is already separate.
+			delimiters := boundaries
+			if i == 0 {
+				delimiters = commandBoundaries
+			}
+			if mentionsHookPath(value, edit.Path, roots, delimiters) || inside && mentionsHookPath(value, relative, roots, delimiters) {
 				return edit.Path
 			}
 		}
@@ -159,8 +169,7 @@ func (host finalizationConfig) plannedHookInput(command string, hook map[string]
 
 // Match spellings of a known filename without interpreting the command.
 // The same suffix in a different directory is a different input.
-func mentionsHookPath(value, filename string, roots []string) bool {
-	const delimiters = " \t\r\n'\";&|<>()"
+func mentionsHookPath(value, filename string, roots []string, delimiters string) bool {
 	contains := func(spelling string) bool {
 		for rest := value; rest != ""; {
 			before, after, found := strings.Cut(rest, spelling)
@@ -209,11 +218,11 @@ func (host finalizationConfig) checkRetainedHooks(content []byte, edits []migrat
 			location = event
 		}
 		var input string
-		dispatcher := host.walkHookCommands(events[event], func(command string, hook map[string]any) bool {
+		dispatcher := host.walkHookCommands(events[event], func(field, command string, hook map[string]any) bool {
 			if isDispatcher(command, hook["args"]) {
 				return true
 			}
-			if path := host.plannedHookInput(command, hook, edits, roots); path != "" && (input == "" || path < input) {
+			if path := host.plannedHookInput(field, command, hook, edits, roots); path != "" && (input == "" || path < input) {
 				input = path
 			}
 			return false
