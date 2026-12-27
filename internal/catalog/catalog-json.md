@@ -93,9 +93,10 @@ because the page sorts and filters by the observed value.
 - Listed sources are checked, due full checks oldest first, then the rest in
   a daily rotation, as many as the pass allows. A light check confirms public
   identity, the same repository ID, the default-branch manifest, and the
-  latest release and its tag. Admission and successful light and full checks
-  copy `stars` from the repository response's `stargazers_count`. A missing
-  or invalid count defers the check and preserves the prior row for retry.
+  latest release and its tag. Each pass applies the latest valid public
+  repository `stargazers_count` to every row with that repository ID, even
+  when the pass skips or defers a plugin check. A missing or invalid count
+  defers the check and preserves the prior count until a valid read.
   Light checks never advance `checked_at`.
 - While verification capacity remains, code search for producer manifests
   and consumer `agents.yaml` dependencies supplies new sources. A new source
@@ -108,7 +109,7 @@ because the page sorts and filters by the observed value.
   validation failures remove the row. A changed repository ID ends the check for that
   source. Its replacement can enter only through later discovery and full
   verification as a new source. Inconclusive reads of the listed repository
-  keep its row unchanged.
+  preserve its release data and verification time.
 - Rows reach expiry seven days after `checked_at` and are not published.
 - Packing keeps surviving rows first, then new rows, each in source order,
   and skips whole rows that do not fit.

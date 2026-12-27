@@ -746,6 +746,26 @@ func TestRefreshVerifiesTheReleasedManifest(t *testing.T) {
 	}
 }
 
+func TestRefreshSharesStarsWithSkippedSibling(t *testing.T) {
+	github := newFakeGitHub(t)
+	repo := github.repository("owner/multi", 10)
+	github.publish(repo, "1.0.0", []string{"", "alpha"})
+	options := testOptions(github, &fakeClock{now: fixtureNow})
+	prior, _ := refresh(t, listedCatalog(10, "github:owner/multi", "github:owner/multi#alpha"), options)
+
+	repo.stars = 25
+	options.Limits.KnownSources = 1
+	next, report := refresh(t, prior, options)
+	if len(next.Plugins) != 2 || report.Counts["unchanged"] != 1 || report.Counts["skipped"] != 1 {
+		t.Fatalf("sources = %v, counts = %v", sources(next), report.Counts)
+	}
+	for _, plugin := range next.Plugins {
+		if plugin.Stars != 25 {
+			t.Errorf("%s has %d stars, want 25", plugin.Source, plugin.Stars)
+		}
+	}
+}
+
 func TestRefreshSchedulesFullChecks(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	github := newFakeGitHub(t)

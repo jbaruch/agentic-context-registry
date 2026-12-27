@@ -94,6 +94,7 @@ type crawler struct {
 	github       *dependency.GitHubClient
 	warnings     *countingWriter
 	repositories map[dependency.Repository]*repositoryCache
+	stars        map[string]int64 // latest valid count this pass by repository ID
 	prior        map[string]Plugin
 	rows         map[string]Plugin // published candidates by source
 	added        map[string]bool   // rows admitted or replaced from scratch
@@ -134,6 +135,7 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 		github: dependency.NewGitHubClient(dependency.WithHTTPClient(httpClient),
 			dependency.WithTokenProvider(func(context.Context) string { return token })),
 		repositories: map[dependency.Repository]*repositoryCache{},
+		stars:        map[string]int64{},
 		warnings:     &countingWriter{}, prior: map[string]Plugin{}, rows: map[string]Plugin{},
 		added: map[string]bool{}, counts: map[string]int{},
 	}
@@ -575,6 +577,7 @@ func (c *crawler) identity(ctx context.Context, repository dependency.Repository
 	case *info.Private || info.Visibility != "public":
 		return "nonpublic", repositoryInfo{}
 	}
+	c.stars[repositoryID(info.ID)] = *info.Stars
 	return "", info
 }
 
@@ -681,8 +684,6 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 	for _, source := range present {
 		previous, known := c.prior[source]
 		if known && previous.Tag == release.Tag && previous.Commit == commit && c.now.Sub(c.checkedAt(previous)) < fullCheckEvery {
-			previous.Stars = *info.Stars
-			c.rows[source] = previous
 			c.count("unchanged")
 			continue
 		}
@@ -704,7 +705,7 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 			}
 			continue
 		}
-		row := c.row(source, info, verified)
+		row := c.row(source, id, verified)
 		if err := row.validate(c.now); err != nil {
 			c.remove(source, "invalid")
 			continue
@@ -740,10 +741,10 @@ func (c *crawler) failed(source string, err error, reason string) {
 	}
 }
 
-func (c *crawler) row(source string, info repositoryInfo, verified dependency.VerifiedRelease) Plugin {
+func (c *crawler) row(source string, id int64, verified dependency.VerifiedRelease) Plugin {
 	value := verified.Manifest
 	plugin := Plugin{
-		SchemaVersion: SchemaVersion, Source: source, RepositoryID: repositoryID(info.ID), Stars: *info.Stars,
+		SchemaVersion: SchemaVersion, Source: source, RepositoryID: repositoryID(id),
 		Version: verified.Lock.PackageVersion, Tag: verified.Lock.Tag, Commit: verified.Lock.Commit,
 		CheckedAt: formatUTC(c.now), Description: safeDescription(value.Description),
 		Skills: []string{}, Rules: []string{}, Scripts: []string{}, Hooks: [][2]string{},
@@ -777,6 +778,9 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	var oldestDue time.Time
 	due := 0
 	for source, plugin := range c.rows {
+		if stars, ok := c.stars[plugin.RepositoryID]; ok {
+			plugin.Stars = stars
+		}
 		age := c.now.Sub(c.checkedAt(plugin))
 		if age >= expireAfter {
 			c.count("expired")
