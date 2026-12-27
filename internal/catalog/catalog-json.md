@@ -31,6 +31,7 @@ starting with a letter.
 | `schema_version` | Integer `1`, equal to the document version. |
 | `source` | Canonical `github:owner/repo` or `github:owner/repo#slug`, with a repository name of at most 100 characters. |
 | `repository_id` | GitHub repository ID as a decimal string of 1 to 19 digits with no leading zero. Detects moves and name reuse. |
+| `stars` | Required integer from 0 through 9,007,199,254,740,991 (the largest safe integer in JavaScript). All plugins in a repository share its GitHub star count. |
 | `version` | SemVer 2.0 from the verified `agent-plugin.yaml`. |
 | `tag` | Release tag naming `version`, with at most one leading `v`. |
 | `commit` | 40 lowercase hex characters the tag resolved to. |
@@ -53,6 +54,7 @@ must still:
 
 - treat a document that is not JSON, or whose document or any row
   `schema_version` is not `1`, as unavailable;
+- reject the document if any row lacks a non-negative safe integer `stars`;
 - check `source` and `commit` against the grammar above before putting them in
   a link or command, and leave out a row that fails;
 - render descriptions and every other string as untrusted text, never as HTML.
@@ -83,7 +85,10 @@ Lifecycle per pass:
 - Listed sources are checked, due full checks oldest first, then the rest in
   a daily rotation, as many as the pass allows. A light check confirms public
   identity, the same repository ID, the default-branch manifest, and the
-  latest release and its tag. Light checks never advance `checked_at`.
+  latest release and its tag. Admission and successful light and full checks
+  copy `stars` from the repository response's `stargazers_count`. A missing
+  or invalid count defers the check and preserves the prior row for retry.
+  Light checks never advance `checked_at`.
 - While verification capacity remains, code search for producer manifests
   and consumer `agents.yaml` dependencies supplies new sources. A new source
   is listed only after full verification.

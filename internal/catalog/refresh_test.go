@@ -123,6 +123,28 @@ func TestRefreshLightChecks(t *testing.T) {
 	}
 }
 
+func TestRefreshDefersInvalidStars(t *testing.T) {
+	for _, stars := range []any{nil, "7", -1, 0.5, int64(1 << 53)} {
+		t.Run(fmt.Sprint(stars), func(t *testing.T) {
+			g := newFakeGitHub(t)
+			repo := g.repository("owner/plugin", 10)
+			repo.stars = stars
+			prior := listedCatalog(10, "github:owner/plugin")
+			prior.Plugins[0].Stars = 15
+			options := testOptions(g, &fakeClock{now: fixtureNow.Add(time.Hour)})
+			next, report := refresh(t, prior, options)
+			if !next.Partial || report.Counts["deferred"] != 1 || !reflect.DeepEqual(next.Plugins, prior.Plugins) {
+				t.Fatalf("incomplete count changed listing: %#v, %v", next, report.Counts)
+			}
+			repo.stars = 0
+			retried, _ := refresh(t, next, options)
+			if len(retried.Plugins) != 1 || retried.Plugins[0].Stars != 0 {
+				t.Fatalf("retry failed to record zero stars: %#v", retried.Plugins)
+			}
+		})
+	}
+}
+
 func TestRefreshMissingRepositoryNeedsTwoNotFound(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	github := newFakeGitHub(t)
@@ -419,6 +441,7 @@ func TestRefreshDiscoversProducersAndConsumerDependencies(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	github := newFakeGitHub(t)
 	multi := github.repository("owner/multi", 10)
+	multi.stars = 1234
 	github.publish(multi, "1.0.0", []string{"", "alpha", "beta"})
 	multi.files["plugins/x/y/agent-plugin.yaml"] = "present"
 	app := github.repository("user/app", 20)
@@ -448,6 +471,11 @@ func TestRefreshDiscoversProducersAndConsumerDependencies(t *testing.T) {
 	want := []string{"github:dep/one", "github:owner/multi", "github:owner/multi#alpha", "github:owner/multi#beta"}
 	if !slices.Equal(sources(value), want) || value.Partial {
 		t.Fatalf("sources = %v partial=%t, want %v complete", sources(value), value.Partial, want)
+	}
+	for _, plugin := range value.Plugins {
+		if plugin.RepositoryID == "10" && plugin.Stars != 1234 {
+			t.Errorf("%s has %d stars, want 1234", plugin.Source, plugin.Stars)
+		}
 	}
 	root, _ := find(value, "github:owner/multi")
 	if root.RepositoryID != "10" || root.Version != "1.0.0" || root.Tag != "v1.0.0" || root.CheckedAt != formatUTC(fixtureNow) ||
@@ -725,17 +753,27 @@ func TestRefreshSchedulesFullChecks(t *testing.T) {
 	github.publish(repository, "1.0.0", []string{""})
 	first := listed(t, github, clock, "owner/plugin", 10)
 
+	repository.stars = 21
 	clock.now = fixtureNow.Add(fullCheckEvery - time.Hour)
 	unchanged, report := refresh(t, first, testOptions(github, clock))
 	if github.count("legacy.tar.gz") != 0 || unchanged.Plugins[0].CheckedAt != first.Plugins[0].CheckedAt || report.Counts["unchanged"] != 1 {
 		t.Fatalf("light check downloaded or advanced checked_at: %#v, %v", unchanged.Plugins[0], report.Counts)
 	}
 
+	if unchanged.Plugins[0].Stars != 21 {
+		t.Fatalf("light check stars = %d, want 21", unchanged.Plugins[0].Stars)
+	}
+
+	repository.stars = 12
 	clock.now = fixtureNow.Add(fullCheckEvery)
 	start := clock.now
 	due, _ := refresh(t, unchanged, testOptions(github, clock))
 	if github.count("legacy.tar.gz") != 1 || due.Plugins[0].CheckedAt != formatUTC(start) {
 		t.Fatalf("due row was not fully verified: %#v", due.Plugins[0])
+	}
+
+	if due.Plugins[0].Stars != 12 {
+		t.Fatalf("full check stars = %d, want 12", due.Plugins[0].Stars)
 	}
 
 	github.resetRequests()

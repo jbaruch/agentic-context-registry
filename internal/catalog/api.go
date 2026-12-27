@@ -94,6 +94,7 @@ type repositoryInfo struct {
 	FullName   string `json:"full_name"`
 	Private    *bool  `json:"private"`
 	Visibility string `json:"visibility"`
+	Stars      *int64 `json:"stargazers_count"`
 }
 
 func (a *api) repository(ctx context.Context, repository dependency.Repository) (repositoryInfo, error) {
