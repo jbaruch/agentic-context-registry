@@ -16,7 +16,6 @@ import (
 )
 
 type preview struct {
-	Run             bool       `json:"run"`
 	Package         string     `json:"package"`
 	Version         string     `json:"version"`
 	Agent           *string    `json:"agent"`

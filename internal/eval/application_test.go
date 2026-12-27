@@ -117,9 +117,6 @@ func TestOfflinePreview(t *testing.T) {
 				t.Fatalf("scenario: %v", s)
 			}
 		}
-		if run, ok := p["run"]; !ok || run != false {
-			t.Errorf("run = %v in %s", run, out)
-		}
 		if !strings.Contains(fmt.Sprint(p["notices"]), "adapter_hook_skipped") || !strings.Contains(fmt.Sprint(p["hooks"]), "id:check") {
 			t.Fatal(out)
 		}
