@@ -61,6 +61,7 @@ func TestSnapshotRejectsInvalidCatalogs(t *testing.T) {
 		"short commit":         func(value *Catalog) { value.Plugins[0].Commit = "abc1234" },
 		"tag mismatch":         func(value *Catalog) { value.Plugins[0].Tag = "v9.9.9" },
 		"bad version":          func(value *Catalog) { value.Plugins[0].Version, value.Plugins[0].Tag = "1.2", "1.2" },
+		"prerelease":           func(value *Catalog) { value.Plugins[0].Version, value.Plugins[0].Tag = "1.2.3-rc.1", "v1.2.3-rc.1" },
 		"future check":         func(value *Catalog) { value.Plugins[0].CheckedAt = "2025-12-25T00:00:00Z" },
 		"null skills":          func(value *Catalog) { value.Plugins[0].Skills = nil },
 		"unsorted rules":       func(value *Catalog) { value.Plugins[0].Rules = []string{"b", "a"} },

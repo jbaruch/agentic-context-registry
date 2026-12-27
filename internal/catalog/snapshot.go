@@ -15,6 +15,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
@@ -145,8 +147,8 @@ func (plugin Plugin) validate(generated time.Time) error {
 	if !repositoryIDPattern.MatchString(plugin.RepositoryID) {
 		return errors.New("repository_id must be a positive decimal string")
 	}
-	if !packageref.TesslVersion.MatchString(plugin.Version) {
-		return errors.New("version must be SemVer")
+	if !packageref.TesslVersion.MatchString(plugin.Version) || semver.Prerelease("v"+plugin.Version) != "" {
+		return errors.New("version must be stable SemVer")
 	}
 	if !dependency.TagMatchesVersion(plugin.Tag, plugin.Version) {
 		return errors.New("tag must match version")
