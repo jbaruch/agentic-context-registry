@@ -298,11 +298,13 @@ func (item skillItem) summary(agents string, preview bool) string {
 	}
 	message.WriteString(diagnostic.Textf("%s: %s (%s)", agents, label, item.Path))
 	if item.Status != "failed" {
-		for _, action := range []string{"create", "write", "replace", "remove", "keep", "keep receipt", "keep directory"} {
+		for _, action := range []string{"create", "write", "replace", "remove", "keep", "keep receipt", "keep directory", "keep unreadable"} {
 			var names []string
 			for _, file := range item.Files {
 				kind := file.Action
-				if kind == "keep" && strings.HasSuffix(file.Path, "/") {
+				if file.Unreadable {
+					kind = "keep unreadable"
+				} else if kind == "keep" && strings.HasSuffix(file.Path, "/") {
 					kind = "keep directory"
 				} else if kind == "keep" && file.Owned && file.Path == skillReceipt {
 					kind = "keep receipt"
@@ -312,7 +314,7 @@ func (item skillItem) summary(agents string, preview bool) string {
 				}
 			}
 			if len(names) > 0 {
-				verb := map[string]string{"create": "created", "keep directory": "kept directories", "keep receipt": "kept receipt", "write": "wrote", "replace": "replaced", "remove": "removed", "keep": "kept (user files)"}[action]
+				verb := map[string]string{"create": "created", "keep directory": "kept directories", "keep receipt": "kept receipt", "keep unreadable": "kept (unreadable)", "write": "wrote", "replace": "replaced", "remove": "removed", "keep": "kept (user files)"}[action]
 				if preview && !strings.HasPrefix(action, "keep") {
 					verb = "Would " + action
 				}

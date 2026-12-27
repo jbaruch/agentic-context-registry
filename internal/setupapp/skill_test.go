@@ -419,7 +419,7 @@ func TestSkillPreviewUsesRecordedHashes(t *testing.T) {
 	root := openSkillRoot(t)
 	writeTestFile(t, filepath.Join(root.Name(), "acr", "notes.md"), "my notes")
 	plan := plannedSkill(t, root, "setup", testSkill+"updated")
-	want := []skillFile{{skillReceipt, "replace", true}, {"SKILL.md", "replace", true}, {"notes.md", "keep", false}}
+	want := []skillFile{{Path: skillReceipt, Action: "replace", Owned: true}, {Path: "SKILL.md", Action: "replace", Owned: true}, {Path: "notes.md", Action: "keep"}}
 	if !slices.Equal(plan.files, want) {
 		t.Fatalf("upgrade preview = %+v", plan.files)
 	}
@@ -506,7 +506,7 @@ func TestSkillPreservesExistingDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{"./", "references/"} {
-		if !slices.Contains(skillItems(t, result)[0].Files, skillFile{dir, "keep", false}) {
+		if !slices.Contains(skillItems(t, result)[0].Files, skillFile{Path: dir, Action: "keep"}) {
 			t.Errorf("preview omits retained directory %s: %s", dir, result.Message)
 		}
 	}
@@ -625,7 +625,7 @@ func TestSkillSetupMigratesCurrentV1Receipt(t *testing.T) {
 	v1 := "ACR skill hashes schema_version=1\n" + files
 	writeTestFile(t, filepath.Join(root.Name(), "acr", skillReceipt), v1+digest(v1)+"\n")
 	setup := plannedSkill(t, root, "setup", testSkill)
-	if !slices.Contains(setup.files, skillFile{skillReceipt, "replace", true}) {
+	if !slices.Contains(setup.files, skillFile{Path: skillReceipt, Action: "replace", Owned: true}) {
 		t.Fatalf("migration omitted receipt: %+v", setup.files)
 	}
 	if err := setup.apply(testSkill, testReference); err != nil {
@@ -902,6 +902,37 @@ func TestSkillRemoveKeepsVersionEditOnRetry(t *testing.T) {
 	}
 }
 
+func unreadableSkillNotes(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix directory permissions enforced for the test user")
+	}
+	dir := ".claude/skills/acr/private"
+	writeTestFile(t, filepath.Join(dir, "notes.md"), "personal")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "notes.md")); err != nil || string(data) != "personal" {
+			t.Errorf("personal notes: %q, %v", data, err)
+		}
+	})
+}
+
+func TestSkillKeepsUnreadablePersonalDirectory(t *testing.T) {
+	skillProject(t, t.TempDir())
+	unreadableSkillNotes(t)
+	for _, command := range []string{"setup", "status", "remove"} {
+		result, err := runSkill(t, command, "claude-code", "cursor")
+		if err != nil || strings.Count(result.Message, "private/") != 1 || !strings.Contains(result.Message, "kept (unreadable) private/") || !strings.Contains(result.Message, "cursor:") {
+			t.Errorf("%s: %s, %v", command, result.Message, err)
+		}
+	}
+}
+
 func TestSkillLinkedReceiptSkipsOnlyAffectedDestination(t *testing.T) {
 	skillProject(t, t.TempDir())
 	if _, err := runSkill(t, "setup", "claude-code"); err != nil {
@@ -919,20 +950,25 @@ func TestSkillLinkedReceiptSkipsOnlyAffectedDestination(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []struct{ command, cursor string }{{"setup", "installed"}, {"status", "current"}, {"remove", "removed"}} {
-		var stderr strings.Builder
-		app := cli.ApplicationFunc(func(ctx context.Context, inv cli.Invocation) (cli.Result, error) {
-			return RunSkill(ctx, inv, machineWith(), "1.0.0", nil)
-		})
-		args := []string{"skill", step.command, "--project", "--agent", "claude-code", "--agent", "cursor"}
-		if step.command == "setup" {
-			args = append(args, "--force")
-		}
-		exit := cli.New(io.Discard, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), args)
-		output := stderr.String()
-		claude, _, _ := strings.Cut(output, "\n")
-		if exit != cli.ExitConflict || strings.Count(claude, skillReceipt) != 1 || !strings.Contains(claude, "symlink") || !strings.Contains(output, "cursor: "+step.cursor) {
-			t.Errorf("%s: exit %d, output %q", step.command, exit, output)
+	unreadableSkillNotes(t)
+	for _, interactive := range []bool{false, true} {
+		for _, step := range []struct{ command, cursor string }{{"setup", "installed"}, {"status", "current"}, {"remove", "removed"}} {
+			var stderr strings.Builder
+			prompt := NewTerminalPrompter(strings.NewReader(""), &stderr, interactive)
+			app := cli.ApplicationFunc(func(ctx context.Context, inv cli.Invocation) (cli.Result, error) {
+				return RunSkill(ctx, inv, machineWith(), "1.0.0", prompt)
+			})
+			args := []string{"skill", step.command, "--project", "--agent", "claude-code", "--agent", "cursor"}
+			if step.command == "setup" {
+				args = append(args, "--force")
+			}
+			exit := cli.New(io.Discard, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), args)
+			output := stderr.String()
+			claude, _, _ := strings.Cut(output, "\n")
+			if exit != cli.ExitConflict || strings.Count(claude, skillReceipt) != 1 || !strings.Contains(claude, "symlink") ||
+				strings.Count(output, "private/") != 1 || !strings.Contains(claude, "kept (unreadable) private/") || !strings.Contains(output, "cursor: "+step.cursor) {
+				t.Errorf("%s interactive=%t: exit %d, output %q", step.command, interactive, exit, output)
+			}
 		}
 	}
 	if got, err := os.Readlink(link); err != nil || got != target {

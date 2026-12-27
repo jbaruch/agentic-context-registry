@@ -27,9 +27,10 @@ var skillNames = []string{"SKILL.md", "references/cli.md"}
 var skillDirectories = []string{".", "references"}
 
 type skillFile struct {
-	Path   string `json:"path"`
-	Action string `json:"action"`
-	Owned  bool   `json:"owned"`
+	Path       string `json:"path"`
+	Action     string `json:"action"`
+	Owned      bool   `json:"owned"`
+	Unreadable bool   `json:"unreadable,omitempty"`
 }
 
 type skillPlan struct {
@@ -158,7 +159,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			if !info.IsDir() {
 				p.status = "foreign"
 				if p.invocation.Subcommand != "status" {
-					p.files = []skillFile{{".", "keep", false}}
+					p.files = []skillFile{{Path: ".", Action: "keep"}}
 				}
 				if setup {
 					p.conflictPath = "."
@@ -178,6 +179,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 	if entries[skillReceipt].FileMode&os.ModeSymlink != 0 {
 		p.status = "blocked"
 		p.conflictPath = skillReceipt
+		p.reportPersonalEntries(entries)
 		return nil
 	}
 	hashes := emptyHashes()
@@ -191,6 +193,9 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 	}
 	_, hasReceipt := entries[skillReceipt]
 	for name, entry := range entries {
+		if entry.unreadable {
+			continue
+		}
 		file, err := classifySkillFile(installed, name, entry.FileMode, desired, hashes, hasReceipt)
 		if err != nil {
 			return err
@@ -211,12 +216,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 				}
 			}
 		}
-		for name, file := range entries {
-			if file.kind == skillPersonalLink {
-				p.files = append(p.files, skillFile{name, "keep", false})
-			}
-		}
-		sort.Slice(p.files, func(i, j int) bool { return p.files[i].Path < p.files[j].Path })
+		p.reportPersonalEntries(entries)
 		return nil
 	}
 	p.writes = map[string]string{}
@@ -238,7 +238,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			if setup {
 				p.writes[name] = desired[i]
 				hashes[i] = digest(desired[i])
-				actions[name] = skillFile{name, "write", false}
+				actions[name] = skillFile{Path: name, Action: "write"}
 			}
 			continue
 		}
@@ -250,10 +250,10 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 		switch {
 		case setup && file.IsRegular() && file.body == desired[i]:
 			if !owned {
-				actions[name] = skillFile{name, "keep", false}
+				actions[name] = skillFile{Path: name, Action: "keep"}
 			}
 		case !owned:
-			actions[name] = skillFile{name, "keep", false}
+			actions[name] = skillFile{Path: name, Action: "keep"}
 			if !setup {
 				if file.editedEntry {
 					p.editedHash = file.hash
@@ -265,7 +265,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 					p.writes[name] = desired[i]
 					p.discard[name] = file.hash
 					hashes[i] = digest(desired[i])
-					actions[name] = skillFile{name, "replace", false}
+					actions[name] = skillFile{Path: name, Action: "replace"}
 					continue
 				}
 				p.editSummary = skillDiffSummary(file.body, desired[i])
@@ -278,17 +278,17 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			p.writes[name] = desired[i]
 			p.discard[name] = file.hash
 			hashes[i] = digest(desired[i])
-			actions[name] = skillFile{name, "replace", true}
+			actions[name] = skillFile{Path: name, Action: "replace", Owned: true}
 		default:
 			p.discard[name] = file.hash
-			actions[name] = skillFile{name, "remove", true}
+			actions[name] = skillFile{Path: name, Action: "remove", Owned: true}
 		}
 	}
 	for name, entry := range entries {
 		if name == skillReceipt && record != "" || slices.Contains(skillNames, name) || name == "references" && entry.IsDir() {
 			continue
 		}
-		actions[name] = skillFile{name, "keep", false}
+		actions[name] = skillFile{Path: name, Action: "keep"}
 	}
 
 	if !setup && record != "" {
@@ -300,7 +300,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 				break
 			}
 		}
-		actions[skillReceipt] = skillFile{skillReceipt, action, true}
+		actions[skillReceipt] = skillFile{Path: skillReceipt, Action: action, Owned: true}
 		if action == "remove" {
 			p.discard[skillReceipt] = digest(record)
 		}
@@ -323,11 +323,11 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 		name := dir + "/"
 		switch {
 		case setup && !exists:
-			actions[name] = skillFile{name, "create", false}
+			actions[name] = skillFile{Path: name, Action: "create"}
 		case !exists:
 			continue
 		case !owned:
-			actions[name] = skillFile{name, "keep", false}
+			actions[name] = skillFile{Path: name, Action: "keep"}
 		case !setup:
 			remove := true
 			for child, action := range actions {
@@ -340,7 +340,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			if remove {
 				action = "remove"
 			}
-			actions[name] = skillFile{name, action, true}
+			actions[name] = skillFile{Path: name, Action: action, Owned: true}
 		}
 	}
 	p.hashes = hashes
@@ -356,7 +356,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 				p.discard[skillReceipt] = digest(record)
 			}
 			p.writes[skillReceipt] = data
-			actions[skillReceipt] = skillFile{skillReceipt, action, record != ""}
+			actions[skillReceipt] = skillFile{Path: skillReceipt, Action: action, Owned: record != ""}
 		}
 	}
 	for _, file := range actions {
@@ -364,6 +364,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			continue
 		}
 		if entries[file.Path].IsDir() {
+			file.Unreadable = entries[file.Path].unreadable
 			file.Path += "/"
 		}
 		p.files = append(p.files, file)
@@ -389,6 +390,17 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 	return nil
 }
 
+func (p *skillPlan) reportPersonalEntries(entries map[string]installedSkillFile) {
+	for name, file := range entries {
+		if file.unreadable {
+			p.files = append(p.files, skillFile{Path: name + "/", Action: "keep", Unreadable: true})
+		} else if file.kind == skillPersonalLink {
+			p.files = append(p.files, skillFile{Path: name, Action: "keep"})
+		}
+	}
+	sort.Slice(p.files, func(i, j int) bool { return p.files[i].Path < p.files[j].Path })
+}
+
 type skillOwnership int
 
 const (
@@ -402,6 +414,7 @@ const (
 
 type installedSkillFile struct {
 	fs.FileMode
+	unreadable  bool
 	usable      bool // the entry point has ACR frontmatter and a nonempty body
 	editedEntry bool // replacing this entry requires explicit approval
 	kind        skillOwnership
@@ -451,15 +464,28 @@ func isACRSkill(data []byte) bool {
 }
 
 // Use native names because fs.FS paths must be valid UTF-8.
-func readSkillEntries(root *os.Root, dir string, entries map[string]installedSkillFile) error {
+func skillChildren(root *os.Root, dir string) ([]fs.DirEntry, error) {
 	f, err := root.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	children, err := f.ReadDir(-1)
+	if closeErr := f.Close(); closeErr != nil {
+		return nil, errors.Join(err, closeErr)
+	}
+	return children, err
+}
+
+func readSkillEntries(root *os.Root, dir string, entries map[string]installedSkillFile) error {
+	children, err := skillChildren(root, dir)
+	if errors.Is(err, os.ErrPermission) && dir != "." && dir != "references" {
+		entries[dir] = installedSkillFile{FileMode: os.ModeDir, unreadable: true}
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	children, err := f.ReadDir(-1)
-	if err := errors.Join(err, f.Close()); err != nil {
-		return err
-	}
+	var dirs []string
 	for _, child := range children {
 		name := filepath.Join(dir, child.Name())
 		// Ask this directory whether a differently spelled bundled name resolves.
@@ -479,9 +505,17 @@ func readSkillEntries(root *os.Root, dir string, entries map[string]installedSki
 		}
 		entries[name] = installedSkillFile{FileMode: child.Type()}
 		if child.IsDir() {
-			if err := readSkillEntries(root, name, entries); err != nil {
-				return err
-			}
+			dirs = append(dirs, name)
+		}
+	}
+	// Inventory personal directories for the keep report even on a blocked install.
+	blocked := entries[skillReceipt].FileMode&os.ModeSymlink != 0
+	for _, name := range dirs {
+		if blocked && name == "references" {
+			continue
+		}
+		if err := readSkillEntries(root, name, entries); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -575,7 +609,7 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 		return diagnostic.WithAdvice(errors.New("skill changed during the operation"), "retry")
 	}
 
-	removeTree := slices.Contains(p.files, skillFile{"./", "remove", true})
+	removeTree := slices.Contains(p.files, skillFile{Path: "./", Action: "remove", Owned: true})
 	if !removeTree {
 		for name, hash := range p.discard {
 			moved := filepath.Join(stage, filepath.Base(name))
@@ -588,7 +622,7 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 			}
 		}
 		hashes := p.hashes
-		if slices.Contains(p.files, skillFile{"references/", "create", false}) {
+		if slices.Contains(p.files, skillFile{Path: "references/", Action: "create"}) {
 			target := filepath.Join(previous, "references")
 			if err = root.Mkdir(target, 0755); err != nil {
 				return err
@@ -611,7 +645,7 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 				return err
 			}
 		}
-		if slices.Contains(p.files, skillFile{"references/", "remove", true}) {
+		if slices.Contains(p.files, skillFile{Path: "references/", Action: "remove", Owned: true}) {
 			retired := filepath.Join(stage, "references")
 			if err = root.Rename(filepath.Join(previous, "references"), retired); err != nil {
 				return err
@@ -649,7 +683,7 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 	}
 	for i := len(skillDirectories) - 1; i >= 0; i-- {
 		name := skillDirectories[i]
-		if !slices.Contains(p.files, skillFile{name + "/", "remove", true}) {
+		if !slices.Contains(p.files, skillFile{Path: name + "/", Action: "remove", Owned: true}) {
 			continue
 		}
 		dir := filepath.Join(previous, name)
