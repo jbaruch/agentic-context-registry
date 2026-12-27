@@ -260,6 +260,6 @@ func recoverUninstallState(ctx context.Context, root *os.Root, state dependency.
 	if err != nil {
 		return state, err
 	}
-	state.Lock.Realization, err = realize.EncodeLedger(ledger)
+	err = state.Lock.RecoverRealization(ledger)
 	return state, err
 }

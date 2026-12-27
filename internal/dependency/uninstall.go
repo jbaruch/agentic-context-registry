@@ -55,6 +55,19 @@ func PruneDependency(state State, source string) (State, *LockedDependency, erro
 	return pruned, removed, nil
 }
 
+// RecoverRealization stamps a reconstructed lock for the ownership it must
+// carry, even when the receipt could not supply any package version rows.
+func (lock *Lockfile) RecoverRealization(ledger realize.Ledger) error {
+	encoded, err := realize.EncodeLedger(ledger)
+	if err != nil {
+		return err
+	}
+	lock.Realization = encoded
+	lock.RealizationHash = ""
+	lock.SchemaVersion, _ = requiredLockSchema(*lock, ledger.SchemaVersion)
+	return nil
+}
+
 // RecoverIndexedLock validates the indexed lock against the live declarations
 // without restoring it to the worktree.
 func RecoverIndexedLock(ctx context.Context, root *os.Root, project Project) (State, error) {
