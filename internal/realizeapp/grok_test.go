@@ -661,9 +661,15 @@ func TestGrokRuleHostsCoverAgentsOutsideTheSubset(t *testing.T) {
 		if content, err := os.ReadFile(filepath.Join(projectRoot, "CLAUDE.md")); err != nil || string(content) != "@AGENTS.md\n" {
 			t.Fatalf("claude-code subset wrote CLAUDE.md = %q, %v", content, err)
 		}
-		realizeGrokSubset(t, application, projectRoot, "--agent", "codex")
+		before := hashProjectTree(t, projectRoot)
+		_, stderr, code := runCLI(t, application, "realize", "--project", projectRoot, "--agent", "codex")
+		if code != cli.ExitUsage || !strings.Contains(stderr, "add --agent claude-code") || !reflect.DeepEqual(before, hashProjectTree(t, projectRoot)) {
+			t.Fatalf("Codex-only run with a retained Claude block: exit %d, %s", code, stderr)
+		}
 		assertGrokSeesOneCopy(t, projectRoot, ".claude/skills", "AGENTS.md")
 		realizeGrokSubset(t, application, projectRoot, "--agent", "claude-code", "--agent", "codex")
+		assertGrokSeesOneCopy(t, projectRoot, ".claude/skills", "AGENTS.md")
+		realizeGrokSubset(t, application, projectRoot, "--agent", "codex")
 		assertGrokSeesOneCopy(t, projectRoot, ".claude/skills", "AGENTS.md")
 		if stdout, stderr, exitCode := runCLI(t, application, "check", "--project", projectRoot); exitCode != cli.ExitSuccess {
 			t.Fatalf("check exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)

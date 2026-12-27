@@ -600,14 +600,37 @@ func TestCursorRefusesDuplicateDesktopSkills(t *testing.T) {
 }
 
 func TestClaudeSubsetWritesImportedRootRules(t *testing.T) {
-	root, _, app := uninstallFixture(t, []string{"claude-code", "codex", "cursor"}, firstSource)
-	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("@AGENTS.md\n"), 0644)
-	writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes\n"), 0644)
-	if _, err := app.service.Run(t.Context(), root, []string{"claude-code"}, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	if countIn(t, root, []string{"AGENTS.md"}, "# Guidance from") != 1 {
-		t.Fatal("Claude's imported host is missing the package rule")
+	for _, companion := range []string{"cursor", "grok"} {
+		t.Run(companion, func(t *testing.T) {
+			root, loader, app := uninstallFixture(t, []string{"claude-code", "codex", companion}, firstSource)
+			writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("@AGENTS.md\n"), 0644)
+			writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes\n"), 0644)
+			check := func(body string) {
+				t.Helper()
+				if _, err := app.service.Run(t.Context(), root, []string{"claude-code"}, realize.ModeApply); err != nil {
+					t.Fatal(err)
+				}
+				if countIn(t, root, []string{"AGENTS.md"}, body) != 1 {
+					t.Fatalf("Claude's imported host is missing %q", body)
+				}
+			}
+			check("# Guidance from " + firstSource)
+			state, err := dependency.LoadState(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock := &state.Lock.Dependencies[0]
+			lock.Commit, lock.ContentHash = strings.Repeat("b", 40), "sha256:"+strings.Repeat("1", 64)
+			lock.Tag, lock.PackageVersion, lock.ReleaseID = "v2.0.0", "2.0.0", 2
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			writeFixture(t, filepath.Join(loader.packages[firstSource].root, "rules/guidance.md"), []byte("# Revised guidance\n"), 0644)
+			check("# Revised guidance")
+			if countIn(t, root, []string{"AGENTS.md"}, "# Guidance from") != 0 {
+				t.Fatal("Claude's imported host retained a stale package rule")
+			}
+		})
 	}
 }
 

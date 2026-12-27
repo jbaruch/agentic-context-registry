@@ -44,6 +44,8 @@ Grok emits these hook artifacts in Linux and macOS Git checkouts only when at le
 
 Claude and Codex rule bundles reuse the preservation compiler's include graph. If `CLAUDE.md` imports `AGENTS.md`, both selections contribute one package block to the shared `AGENTS.md` host; rule bodies are not duplicated. Path-activated rules include their declared globs in the block. Cursor always reads package rules from root `AGENTS.md`. Path rules carry the manifest globs in the block. A full realization retires previously generated Cursor rule files using their ledger ownership and preserves user files. [Cursor rules](https://docs.grok.com/build/agents-window/rules)
 
+When Claude Code imports a shared rule host such as `AGENTS.md`, a fresh `acr realize --agent claude-code` writes the package block there. The same subset refreshes it after a lock update. If a different subset would replace a block owned by an omitted agent, ACR names the owner to include. A full `acr realize` reconciles the shared host in one run.
+
 ### Skill layout
 
 Most agents load more than one project skill tree, and a skill folder ACR writes into two trees one agent loads shows twice there. ACR therefore writes each package skill only into the trees the selected agents need, chosen from each agent's documented discovery and checked with the installed CLIs on 2026-12-24:

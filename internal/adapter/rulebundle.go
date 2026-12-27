@@ -352,8 +352,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		if !ok {
 			return nil, fmt.Errorf("selected instruction roots %q have no shared host", groupRoots)
 		}
-		cursorRoot := slices.ContainsFunc(group, func(root instructionRoot) bool { return root.adapterID == "cursor" })
-		if cursorRoot {
+		if slices.ContainsFunc(group, func(root instructionRoot) bool { return root.adapterID == "cursor" }) {
 			host = "AGENTS.md"
 			for _, root := range group {
 				if !graph.Reachable(root.path, host) {
@@ -362,9 +361,9 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			}
 		}
 		ownerAdapter := instructionHostOwner(group, host, graph)
-		// Cursor pins this group to AGENTS.md. A fresh Claude subset that
-		// imports it can supply the block even when Codex is omitted.
-		if cursorRoot && !selected[ownerAdapter] {
+		// A Claude subset can supply its imported host. buildRuleBundles
+		// refuses to replace a block owned by an omitted adapter.
+		if !selected[ownerAdapter] {
 			for _, root := range group {
 				if root.adapterID == "claude-code" && selected[root.adapterID] && graph.Reachable(root.path, host) {
 					ownerAdapter = root.adapterID
