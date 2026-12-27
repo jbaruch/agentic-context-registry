@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,9 +16,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 var fixtureNow = time.Date(2025, 12, 24, 3, 17, 0, 0, time.UTC)
@@ -661,5 +664,29 @@ func TestVerificationDefersStorageErrors(t *testing.T) {
 		if !c.partial || len(c.rows) != 1 || c.counts["deferred"] != 1 {
 			t.Errorf("%v: rows=%v counts=%v", cause, c.rows, c.counts)
 		}
+	}
+}
+
+type unreadableArtifactFS struct{ fs.FS }
+
+func (f unreadableArtifactFS) Open(name string) (fs.File, error) {
+	if name == "run.sh" {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: syscall.EACCES}
+	}
+	return f.FS.Open(name)
+}
+
+func TestVerificationDefersUnreadableArtifact(t *testing.T) {
+	value := manifest.Manifest{
+		SchemaVersion: 1, Name: "owner/plugin", Version: "1.0.0",
+		Source:    manifest.Source{Repository: "https://github.com/owner/plugin"},
+		Artifacts: manifest.Artifacts{Scripts: []manifest.ScriptArtifact{{ID: "run", Path: "run.sh"}}},
+	}
+	err := manifest.ValidateFS(unreadableArtifactFS{fstest.MapFS{manifest.Filename: {}, "run.sh": {}}}, value)
+	const source = "github:owner/plugin"
+	c := crawler{rows: map[string]Plugin{source: {}}, counts: map[string]int{}, budget: newBudget(&fakeClock{now: fixtureNow}, DefaultLimits())}
+	c.failed(source, manifest.ConsumerError(err), "invalid")
+	if !errors.Is(err, fs.ErrPermission) || !c.partial || len(c.rows) != 1 || c.counts["deferred.storage"] != 1 {
+		t.Fatalf("error=%v rows=%v counts=%v", err, c.rows, c.counts)
 	}
 }
