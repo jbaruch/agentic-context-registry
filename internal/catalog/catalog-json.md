@@ -31,6 +31,7 @@ starting with a letter.
 | `schema_version` | Integer `1`, equal to the document version. |
 | `source` | Canonical `github:owner/repo` or `github:owner/repo#slug`, with a repository name of at most 100 characters. |
 | `repository_id` | GitHub repository ID as a decimal string of 1 to 19 digits with no leading zero. Detects moves and name reuse. |
+| `stars` | Required integer from 0 through 9,007,199,254,740,991 (the largest safe integer in JavaScript). All plugins in a repository share its GitHub star count. |
 | `version` | SemVer 2.0 from the verified `agent-plugin.yaml`. |
 | `tag` | Release tag naming `version`, with at most one leading `v`. |
 | `commit` | 40 lowercase hex characters the tag resolved to. |
@@ -53,6 +54,7 @@ must still:
 
 - treat a document that is not JSON, or whose document or any row
   `schema_version` is not `1`, as unavailable;
+- reject the document if any row lacks a non-negative safe integer `stars`;
 - check `source` and `commit` against the grammar above before putting them in
   a link or command, and leave out a row that fails;
 - render descriptions and every other string as untrusted text, never as HTML.
@@ -78,12 +80,24 @@ search allowance. The probe reports core usage from its headers. Search usage
 and projections require search response headers from the current window. Until
 then, the report prints `code_search.run_out=unavailable`.
 
-Lifecycle per pass:
+## First publication
+
+Schema 1 includes `stars` from the first published snapshot. Start the crawler
+with `-bootstrap` and publish the resulting file after the website reader is
+deployed. Use that file as `-prior` on the next pass. Discard prepublication
+test snapshots that lack counts. A missing count cannot stand in for zero
+because the page sorts and filters by the observed value.
+
+## Lifecycle per pass
 
 - Listed sources are checked, due full checks oldest first, then the rest in
   a daily rotation, as many as the pass allows. A light check confirms public
   identity, the same repository ID, the default-branch manifest, and the
-  latest release and its tag. Light checks never advance `checked_at`.
+  latest release and its tag. Each pass applies the latest valid public
+  repository `stargazers_count` to every row with that repository ID, even
+  when the pass skips or defers a plugin check. A missing or invalid count
+  defers the check and preserves the prior count until a valid read.
+  Light checks never advance `checked_at`.
 - While verification capacity remains, code search for producer manifests
   and consumer `agents.yaml` dependencies supplies new sources. A new source
   is listed only after full verification.
@@ -95,7 +109,7 @@ Lifecycle per pass:
   validation failures remove the row. A changed repository ID ends the check for that
   source. Its replacement can enter only through later discovery and full
   verification as a new source. Inconclusive reads of the listed repository
-  keep its row unchanged.
+  preserve its release data and verification time.
 - Rows reach expiry seven days after `checked_at` and are not published.
 - Packing keeps surviving rows first, then new rows, each in source order,
   and skips whole rows that do not fit.

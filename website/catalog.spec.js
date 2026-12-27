@@ -23,11 +23,11 @@ async function serveCatalog(page, change = catalog => catalog, override = {}) {
   return urls
 }
 
-const row = { schema_version: 1, source: 'github:acme/tools#review', commit: 'b'.repeat(40) }
+const row = { schema_version: 1, source: 'github:acme/tools#review', commit: 'b'.repeat(40), stars: 0 }
 const doc = { schema_version: 1, generated_at: '2026-12-24T03:17:00Z', partial: false, plugins: [row] }
 
 for (const [label, text] of /** @type {[string, string][]} */ ([
-  ...[-1, 0.5, '10', null].map(stars => [`invalid stars ${stars}`, JSON.stringify({ ...doc, plugins: [{ ...row, stars }] })]),
+  ...[undefined, -1, 0.5, '10', null].map(stars => [`invalid stars ${stars}`, JSON.stringify({ ...doc, plugins: [{ ...row, stars }] })]),
   ['a JSON null', 'null'],
   ['an unsupported document version', JSON.stringify({ ...doc, schema_version: 2 })],
   ['plugins that are not a list', JSON.stringify({ ...doc, plugins: {} })],
@@ -414,7 +414,7 @@ for (const width of [1440, 320]) {
       await fits(page)
     })
 
-    test('most stars by default, ties by name and unknown after zero', async ({ page }) => {
+    test('most stars by default, ties by name including zero', async ({ page }) => {
       await serveCatalog(page, data => ({ ...data, plugins: [
         notes, network, tools, kit, { ...notes, source: 'github:zero/stars', stars: 0 },
       ] }))
@@ -423,11 +423,10 @@ for (const width of [1440, 320]) {
       await expect(sort).toHaveValue('stars')
       await expect(sort).toHaveAccessibleDescription('Discovery only. No security review')
       await expect(page.locator('#discovery')).toBeVisible()
-      await expect(titles).toHaveText([...names.slice(0, 3), 'zero/stars', names[3]])
+      await expect(titles).toHaveText([...names, 'zero/stars'])
       const popular = rows.first().getByRole('img', { name: '1,234 GitHub stars' })
       await expect(popular).toHaveJSProperty('innerText', width === 320 ? '★ 1.2K' : '★ 1,234')
       await expect(rows.nth(3).getByRole('img')).toHaveAccessibleName('0 GitHub stars')
-      await expect(rows.last().getByRole('img', { name: 'GitHub stars unknown' })).toHaveText('★ —')
       await fits(page)
     })
 

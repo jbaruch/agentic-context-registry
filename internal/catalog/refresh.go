@@ -94,6 +94,7 @@ type crawler struct {
 	github       *dependency.GitHubClient
 	warnings     *countingWriter
 	repositories map[dependency.Repository]*repositoryCache
+	stars        map[string]int64 // latest valid count this pass by repository ID
 	prior        map[string]Plugin
 	rows         map[string]Plugin // published candidates by source
 	added        map[string]bool   // rows admitted or replaced from scratch
@@ -134,6 +135,7 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 		github: dependency.NewGitHubClient(dependency.WithHTTPClient(httpClient),
 			dependency.WithTokenProvider(func(context.Context) string { return token })),
 		repositories: map[dependency.Repository]*repositoryCache{},
+		stars:        map[string]int64{},
 		warnings:     &countingWriter{}, prior: map[string]Plugin{}, rows: map[string]Plugin{},
 		added: map[string]bool{}, counts: map[string]int{},
 	}
@@ -557,24 +559,26 @@ func (c *crawler) checkLeads(ctx context.Context, leads []string) {
 // identity confirms one public repository from a single GET, rechecking a
 // 404 once. It returns "" when public, otherwise the removal reason or
 // "deferred".
-func (c *crawler) identity(ctx context.Context, repository dependency.Repository) (string, int64) {
+func (c *crawler) identity(ctx context.Context, repository dependency.Repository) (string, repositoryInfo) {
 	info, err := c.api.repository(ctx, repository)
 	if status(err) == http.StatusNotFound {
 		info, err = c.api.repository(ctx, repository)
 	}
 	switch {
 	case c.rejected(err):
-		return "deferred", 0
+		return "deferred", repositoryInfo{}
 	case status(err) == http.StatusNotFound:
-		return "missing", 0
-	case err != nil || info.ID <= 0 || info.Private == nil || info.Visibility == "" || info.FullName == "":
-		return "deferred", 0
+		return "missing", repositoryInfo{}
+	case err != nil || info.ID <= 0 || info.Private == nil || info.Visibility == "" || info.FullName == "",
+		info.Stars == nil || *info.Stars < 0 || *info.Stars > maxStars:
+		return "deferred", repositoryInfo{}
 	case !strings.EqualFold(info.FullName, repository.FullName()):
-		return "moved", 0
+		return "moved", repositoryInfo{}
 	case *info.Private || info.Visibility != "public":
-		return "nonpublic", 0
+		return "nonpublic", repositoryInfo{}
 	}
-	return "", info.ID
+	c.stars[repositoryID(info.ID)] = *info.Stars
+	return "", info
 }
 
 func manifestPath(source string) string {
@@ -587,7 +591,7 @@ func manifestPath(source string) string {
 // checkRepository applies identity verdicts to all siblings. It checks manifests
 // within the slot limit and fully verifies new, changed or due releases.
 func (c *crawler) checkRepository(ctx context.Context, repository dependency.Repository, sources []string, slots int) {
-	verdict, id := c.identity(ctx, repository)
+	verdict, info := c.identity(ctx, repository)
 	switch verdict {
 	case "":
 	case "deferred":
@@ -603,6 +607,7 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 	}
 	var present []string
 	var eligible []string
+	id := info.ID
 	for i, source := range sources {
 		if prior, known := c.prior[source]; known && prior.RepositoryID != repositoryID(id) {
 			c.remove(source, "reused")
@@ -773,6 +778,9 @@ func (c *crawler) publish() (Catalog, Report, error) {
 	var oldestDue time.Time
 	due := 0
 	for source, plugin := range c.rows {
+		if stars, ok := c.stars[plugin.RepositoryID]; ok {
+			plugin.Stars = stars
+		}
 		age := c.now.Sub(c.checkedAt(plugin))
 		if age >= expireAfter {
 			c.count("expired")
