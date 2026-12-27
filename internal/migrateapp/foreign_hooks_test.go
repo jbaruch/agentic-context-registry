@@ -310,6 +310,7 @@ func TestFinalizeLocalHookPathSpellings(t *testing.T) {
 		{"explicit project", `cat "./` + rule + `"`, true},
 		{"Claude directory", `cat "${CLAUDE_PROJECT_DIR}/` + rule + `"`, true},
 		{"absolute path", `cat "PROJECT_ROOT/` + rule + `"`, true},
+		{"home prefix", `cat ~PROJECT_ROOT/` + plugin + `my\ rules/extra.md`, false},
 		{"unrelated name", `cat ~/other-tessl.json`, false},
 		{"unrelated prefix", `cat other/` + plugin + `my\ rules/extra.md`, false},
 		{"Windows prefix", `type "other\.tessl\plugins\example\orphan\my rules\extra.md"`, false},

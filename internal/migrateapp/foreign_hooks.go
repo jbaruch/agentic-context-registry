@@ -160,10 +160,7 @@ func (host finalizationConfig) plannedHookInput(command string, hook map[string]
 // Match spellings of a known filename without interpreting the command.
 // The same suffix in a different directory is a different input.
 func mentionsHookPath(value, filename string, roots []string) bool {
-	nameByte := func(c byte) bool {
-		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
-			c == '_' || c == '-' || c == '.' || c == '/' || c == '\\'
-	}
+	const delimiters = " \t\r\n'\";&|<>()"
 	contains := func(spelling string) bool {
 		for rest := value; rest != ""; {
 			before, after, found := strings.Cut(rest, spelling)
@@ -179,7 +176,9 @@ func mentionsHookPath(value, filename string, roots []string) bool {
 					}
 				}
 			}
-			if (before == "" || !nameByte(before[len(before)-1])) && (after == "" || !nameByte(after[0])) {
+			start := before == "" || strings.IndexByte(delimiters+"=", before[len(before)-1]) >= 0
+			end := after == "" || strings.IndexByte(delimiters, after[0]) >= 0
+			if start && end {
 				return true
 			}
 			rest = after
