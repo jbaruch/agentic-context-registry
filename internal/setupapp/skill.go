@@ -130,7 +130,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		if p == nil {
 			p = &skillPlan{base: root, path: filepath.Join(directory, "acr")}
 			inspectErr = p.inspect(invocation, markdown, reference)
-			if inspectErr == nil && p.editedHash != "" && (p.conflictPath == "" || p.conflictPath == "SKILL.md") {
+			if invocation.Subcommand == "setup" && inspectErr == nil && p.editedHash != "" && (p.conflictPath == "" || p.conflictPath == "SKILL.md") {
 				edits = append(edits, p)
 			}
 			plans[path] = p
@@ -179,7 +179,9 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 				result.ExitCode = cli.ExitConflict
 				entry := filepath.Join(item.Path, p.conflictPath)
 				item.Remedy = fmt.Sprintf("Resolve the conflict at %s before retrying %s.", entry, command)
-				if p.conflictPath == "SKILL.md" && p.editedHash != "" {
+				if p.status == "blocked" {
+					item.Remedy = fmt.Sprintf("Replace the receipt symlink at %s with a regular file and retry.", entry)
+				} else if p.conflictPath == "SKILL.md" && p.editedHash != "" {
 					item.Remedy = fmt.Sprintf("Restore %s or run %s --replace-edited to replace it.", entry, command)
 				}
 			}
@@ -215,7 +217,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		if item.Remedy != "" && conflict == nil {
 			conflict = cli.NewActionableError(cli.Error{
 				ExitCode: cli.ExitConflict, Code: "skill_conflict", Field: item.Path,
-				Message:     fmt.Sprintf("Skill setup conflicts with existing files at %s.", item.Path),
+				Message:     fmt.Sprintf("Skill %s conflicts with existing files at %s.", invocation.Subcommand, item.Path),
 				TextMessage: strings.TrimSuffix(line, "\n"), Remedy: item.Remedy,
 			})
 		} else {
@@ -291,24 +293,26 @@ func (item skillItem) summary(agents string, preview bool) string {
 			label = "Would remove"
 		}
 	}
-	if item.Remedy != "" {
+	if item.Remedy != "" && item.Status != "blocked" {
 		label = "setup blocked"
 	}
 	message.WriteString(diagnostic.Textf("%s: %s (%s)", agents, label, item.Path))
 	if item.Status != "failed" {
-		for _, action := range []string{"create", "write", "replace", "remove", "keep", "keep directory"} {
+		for _, action := range []string{"create", "write", "replace", "remove", "keep", "keep receipt", "keep directory"} {
 			var names []string
 			for _, file := range item.Files {
 				kind := file.Action
 				if kind == "keep" && strings.HasSuffix(file.Path, "/") {
 					kind = "keep directory"
+				} else if kind == "keep" && file.Owned && file.Path == skillReceipt {
+					kind = "keep receipt"
 				}
 				if kind == action {
 					names = append(names, file.Path)
 				}
 			}
 			if len(names) > 0 {
-				verb := map[string]string{"create": "created", "keep directory": "kept directories", "write": "wrote", "replace": "replaced", "remove": "removed", "keep": "kept (user files)"}[action]
+				verb := map[string]string{"create": "created", "keep directory": "kept directories", "keep receipt": "kept receipt", "write": "wrote", "replace": "replaced", "remove": "removed", "keep": "kept (user files)"}[action]
 				if preview && !strings.HasPrefix(action, "keep") {
 					verb = "Would " + action
 				}

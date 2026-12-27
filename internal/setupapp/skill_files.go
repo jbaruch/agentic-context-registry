@@ -175,6 +175,11 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			}
 		}
 	}
+	if entries[skillReceipt].FileMode&os.ModeSymlink != 0 {
+		p.status = "blocked"
+		p.conflictPath = skillReceipt
+		return nil
+	}
 	hashes := emptyHashes()
 	var record string
 	if installed != nil {
@@ -250,6 +255,9 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 		case !owned:
 			actions[name] = skillFile{name, "keep", false}
 			if !setup {
+				if file.editedEntry {
+					p.editedHash = file.hash
+				}
 				continue
 			}
 			if file.editedEntry {
@@ -281,6 +289,21 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			continue
 		}
 		actions[name] = skillFile{name, "keep", false}
+	}
+
+	if !setup && record != "" {
+		// A retained bundled file still needs its receipt on the next removal.
+		action := "remove"
+		for _, name := range skillNames {
+			if actions[name].Action == "keep" {
+				action = "keep"
+				break
+			}
+		}
+		actions[skillReceipt] = skillFile{skillReceipt, action, true}
+		if action == "remove" {
+			p.discard[skillReceipt] = digest(record)
+		}
 	}
 
 	// Decide bottom-up: a retained child also retains its parent.
@@ -335,9 +358,6 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			p.writes[skillReceipt] = data
 			actions[skillReceipt] = skillFile{skillReceipt, action, record != ""}
 		}
-	} else if !setup && record != "" {
-		p.discard[skillReceipt] = digest(record)
-		actions[skillReceipt] = skillFile{skillReceipt, "remove", true}
 	}
 	for _, file := range actions {
 		if p.conflictPath != "" && file.Action != "keep" {

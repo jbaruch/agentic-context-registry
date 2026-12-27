@@ -879,3 +879,69 @@ func TestSkillInterruptAtConfirmation(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillRemoveKeepsVersionEditOnRetry(t *testing.T) {
+	skillProject(t, t.TempDir())
+	if _, err := runSkill(t, "setup", "cursor"); err != nil {
+		t.Fatal(err)
+	}
+	entry := ".cursor/skills/acr/SKILL.md"
+	edited := cli.BundledSkill("team-local-copy")
+	writeTestFile(t, entry, edited)
+	for range 2 {
+		result, err := runSkill(t, "remove", "cursor")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(result.Message, "SKILL.md") != 1 || !strings.Contains(result.Message, "kept (user files) SKILL.md") || !strings.Contains(result.Message, "acr skill setup --project --agent cursor --replace-edited") {
+			t.Errorf("removal report: %s", result.Message)
+		}
+		if got, err := os.ReadFile(entry); err != nil || string(got) != edited {
+			t.Fatalf("edited entry after removal: %v, bytes match=%t", err, string(got) == edited)
+		}
+	}
+}
+
+func TestSkillLinkedReceiptSkipsOnlyAffectedDestination(t *testing.T) {
+	skillProject(t, t.TempDir())
+	if _, err := runSkill(t, "setup", "claude-code"); err != nil {
+		t.Fatal(err)
+	}
+	link := ".claude/skills/acr/" + skillReceipt
+	original, err := os.ReadFile(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "receipt")
+	if err := os.Rename(link, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ command, cursor string }{{"setup", "installed"}, {"status", "current"}, {"remove", "removed"}} {
+		var stderr strings.Builder
+		app := cli.ApplicationFunc(func(ctx context.Context, inv cli.Invocation) (cli.Result, error) {
+			return RunSkill(ctx, inv, machineWith(), "1.0.0", nil)
+		})
+		args := []string{"skill", step.command, "--project", "--agent", "claude-code", "--agent", "cursor"}
+		if step.command == "setup" {
+			args = append(args, "--force")
+		}
+		exit := cli.New(io.Discard, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), args)
+		output := stderr.String()
+		claude, _, _ := strings.Cut(output, "\n")
+		if exit != cli.ExitConflict || strings.Count(claude, skillReceipt) != 1 || !strings.Contains(claude, "symlink") || !strings.Contains(output, "cursor: "+step.cursor) {
+			t.Errorf("%s: exit %d, output %q", step.command, exit, output)
+		}
+	}
+	if got, err := os.Readlink(link); err != nil || got != target {
+		t.Fatalf("receipt link: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != string(original) {
+		t.Errorf("linked receipt changed: %v", err)
+	}
+	if _, err := os.Stat(".cursor/skills/acr/SKILL.md"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Cursor entry after remove: %v", err)
+	}
+}
