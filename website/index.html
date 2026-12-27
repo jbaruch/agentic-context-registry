@@ -150,7 +150,7 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
       <tbody>
         <tr><th scope="row">Claude Code</th><td>.md</td><td>Yes</td><td>Yes</td><td>6/6</td></tr>
         <tr><th scope="row">Codex</th><td>.md</td><td>Yes</td><td>Yes</td><td>6/6</td></tr>
-        <tr><th scope="row">Cursor</th><td>AGENTS.md</td><td>Yes</td><td>Yes</td><td>6/6</td></tr>
+        <tr><th scope="row">Cursor</th><td>.md</td><td>Yes</td><td>Yes</td><td>6/6</td></tr>
         <tr><th scope="row">Grok</th><td>.md</td><td>Yes</td><td>No</td><td>5/6</td></tr>
         <tr><th scope="row">Antigravity</th><td>Shared</td><td>Shared</td><td>Shared</td><td>4/6</td></tr>
         <tr aria-describedby="copilot-files copilot-hooks"><th scope="row">GitHub Copilot CLI</th><td>.md</td><td>Yes</td><td>No</td><td>6/6</td></tr>
@@ -162,7 +162,7 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
     <details>
       <summary>Using several agents in one repo</summary>
       <p>The Scripts column covers standalone scripts. A script inside a skill installs with that skill.</p>
-      <p>Check Cursor's import settings. Loading Claude Code hooks alongside Cursor's own can run the same hook twice.</p>
+      <p>Cursor reads package rules from root <code>AGENTS.md</code>. Check its import settings. Loading Claude Code hooks alongside Cursor's own can run the same hook twice.</p>
       <p>Grok needs a trusted Git checkout for plugin hooks and skips ACR's update hook. ACR refuses plugins with hooks when you pair Grok with Claude Code or Cursor.</p>
       <p>Antigravity needs another agent for standalone scripts and a root <code>AGENTS.md</code> from Codex, Cursor or Claude Code for rules.</p>
       <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md">File locations and hook events by agent ↗</a>
