@@ -727,15 +727,17 @@ func TestCLIUninstallMissingLockWithTesslSurvivor(t *testing.T) {
 	project.run(0, "check")
 }
 
-func TestCLIUninstallLockOnlyWithMultipleMissingTesslPins(t *testing.T) {
+func TestCLIUninstallWithMultipleMissingTesslPins(t *testing.T) {
 	project := newJourneyProject(t, nil)
 	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\ndependencies:\n  - source: github:example/alpha\n    requested: latest\n  - source: tessl:acme/demo\n    requested: 1.2.3\n  - source: tessl:acme/other\n    requested: 1.2.3\n", 0o644)
 	before := project.snapshot()
-	out := project.run(cli.ExitConflict, "uninstall", "github:example/alpha", "--lock-only")
-	if !strings.Contains(out.output(), "Restore the reviewed .agents/registry.lock") {
-		t.Fatal(out.output())
+	for _, args := range [][]string{{"uninstall", "github:example/alpha"}, {"uninstall", "github:example/alpha", "--lock-only"}} {
+		out := project.run(cli.ExitConflict, args...)
+		if !strings.Contains(out.output(), "Restore the reviewed .agents/registry.lock") {
+			t.Fatal(out.output())
+		}
+		project.assertUnchanged(before, strings.Join(args, " "))
 	}
-	project.assertUnchanged(before, "uninstall with multiple missing Tessl pins")
 }
 
 func TestCLITesslMixedPins(t *testing.T) {

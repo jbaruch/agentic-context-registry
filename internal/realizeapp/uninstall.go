@@ -154,7 +154,7 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 	removal := uninstallRecovery{source: source, unlockedSurvivors: !before[1].BeforeExists && len(pruned.Project.Dependencies) != len(pruned.Lock.Dependencies)}
 	if removal.unlockedSurvivors {
 		removal.restoreCommand = dependency.RecoveryInstallCommand(pruned)
-		if lockOnly && removal.restoreCommand == "" {
+		if removal.restoreCommand == "" {
 			return UninstallResult{}, cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: "Removal stopped. Several surviving Tessl packages need reviewed content pins. Nothing was written.\nRestore the reviewed .agents/registry.lock, then retry this uninstall."})
 		}
 	}
