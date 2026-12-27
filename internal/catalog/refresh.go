@@ -325,7 +325,7 @@ func (c *crawler) discover(ctx context.Context) []string {
 				return true
 			}
 			files++
-			for _, source := range c.consumerSources(ctx, hit) {
+			for _, source := range c.consumerSources(ctx, hit, rotation/int64(len(hits))) {
 				if !admit(source) {
 					return false
 				}
@@ -424,7 +424,7 @@ func producerSource(hit searchHit) (string, bool) {
 
 // consumerSources reads one public consumer file after an identity check and
 // returns its GitHub dependency sources. Pins, paths and holds are ignored.
-func (c *crawler) consumerSources(ctx context.Context, hit searchHit) []string {
+func (c *crawler) consumerSources(ctx context.Context, hit searchHit, rotation int64) []string {
 	repository, err := dependency.ParseSource("github:" + strings.ToLower(hit.Repository.FullName))
 	if err != nil {
 		return nil
@@ -462,17 +462,29 @@ func (c *crawler) consumerSources(ctx context.Context, hit searchHit) []string {
 		return nil
 	}
 	var sources []string
+	seen := map[string]bool{}
 	for _, declaration := range project.Dependencies {
-		if scheme, err := dependency.SourceScheme(declaration.Source); err != nil || scheme != dependency.SchemeGitHub || slices.Contains(sources, declaration.Source) {
+		source := declaration.Source
+		if seen[source] || c.prior[source].Source != "" {
 			continue
 		}
-		if len(sources) >= c.limits.LeadsPerFile {
-			c.partial = true
-			break
+		if scheme, err := dependency.SourceScheme(source); err != nil || scheme != dependency.SchemeGitHub {
+			continue
 		}
-		sources = append(sources, declaration.Source)
+		seen[source] = true
+		sources = append(sources, source)
 	}
 	c.count("consumer.files")
+	if len(sources) == 0 {
+		return nil
+	}
+	// Each time this file gets first turn, advance past a different lead.
+	start := int(rotation % int64(len(sources)))
+	sources = slices.Concat(sources[start:], sources[:start])
+	if len(sources) > c.limits.LeadsPerFile {
+		c.partial = true
+		sources = sources[:c.limits.LeadsPerFile]
+	}
 	return sources
 }
 

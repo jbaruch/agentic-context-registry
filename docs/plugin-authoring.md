@@ -362,7 +362,8 @@ How the crawler finds a plugin:
   in public repositories. Only a root manifest (`github:owner/repo`) or one at
   `plugins/<slug>/agent-plugin.yaml` (`github:owner/repo#slug`) counts.
 - GitHub code search for public consumer `agents.yaml` files. Each `github:`
-  dependency source in such a file is a lead, whatever its pin.
+  dependency source in such a file is a lead, whatever its pin. The crawler
+  rotates among unlisted sources before taking up to 20 from one file.
 - Each pass reads at most the first result page of each search and one more
   page when results span multiple pages. The crawler alternates which channel
   goes first and rotates the page and hit it considers first. It stops once it has

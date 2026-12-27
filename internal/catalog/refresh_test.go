@@ -1161,3 +1161,29 @@ func TestRefreshReportsDeferredDiscoveryReads(t *testing.T) {
 		})
 	}
 }
+
+func TestRefreshRotatesDependenciesBeyondConsumerFileCap(t *testing.T) {
+	var declarations strings.Builder
+	declarations.WriteString("dependencies:\n")
+	for i := range 21 {
+		fmt.Fprintf(&declarations, "  - source: github:dep/plugin-%d\n", i)
+	}
+	clock := &fakeClock{now: fixtureNow}
+	prior := emptyCatalog()
+	for range 8 {
+		github := newFakeGitHub(t)
+		github.core.Reset = clock.now.Add(time.Hour).Unix()
+		github.repository("user/app", 20).files["agents.yaml"] = declarations.String()
+		github.repository("dep/plugin-20", 21)
+		github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+		options := testOptions(github, clock)
+		options.Limits.NewSources = 1
+		next, _ := refresh(t, prior, options)
+		if _, listed := find(next, "github:dep/plugin-20"); listed {
+			return
+		}
+		prior = next
+		clock.now = clock.now.Add(24 * time.Hour)
+	}
+	t.Fatal("the twenty-first dependency was never admitted behind unreleasable leads")
+}
