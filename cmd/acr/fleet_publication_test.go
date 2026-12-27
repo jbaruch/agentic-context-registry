@@ -29,8 +29,6 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 `
 
-// A shallow CI checkout may lack the publisher object. Fetch only the
-// workflow's exact pin into the disposable clone in that case.
 func fleetPublisherCheckout(t *testing.T) string {
 	t.Helper()
 	publisher := t.TempDir()
@@ -39,8 +37,8 @@ func fleetPublisherCheckout(t *testing.T) string {
 		t.Fatal(err)
 	}
 	journeyGit(t, publisher, "clone", "--quiet", "--shared", "--no-checkout", source, ".")
-	if exec.Command("git", "-C", publisher, "cat-file", "-e", fleetPin+"^{commit}").Run() != nil {
-		journeyGit(t, publisher, "fetch", "--quiet", "--depth=1", "https://github.com/jbaruch/agentic-context-registry.git", fleetPin)
+	if err := exec.Command("git", "-C", publisher, "cat-file", "-e", fleetPin+"^{commit}").Run(); err != nil {
+		t.Fatalf("publisher %s unavailable in local history: %v; in a shallow checkout, run `git fetch --unshallow`", fleetPin, err)
 	}
 	journeyGit(t, publisher, "checkout", "--quiet", "--detach", fleetPin)
 	return publisher
