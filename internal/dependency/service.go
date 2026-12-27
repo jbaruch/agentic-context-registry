@@ -69,7 +69,7 @@ type ChangeResult struct {
 	Held         []string           `json:"held,omitempty"`
 	Resumed      []string           `json:"resumed,omitempty"`
 	Notices      []string           `json:"notices,omitempty"`
-	// Versions is reported by update only.
+	// Versions is reported by update and session-start freshness only.
 	Versions []VersionChange `json:"versions,omitempty"`
 
 	tesslPins    []LockedDependency
@@ -390,7 +390,11 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}, nil
+	result := ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}
+	if selection.installLatest {
+		result.Versions = versionChanges(before, state, "")
+	}
+	return result, nil
 }
 
 // Update refreshes one or all latest declarations without changing pins.

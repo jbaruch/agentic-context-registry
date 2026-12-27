@@ -27,6 +27,8 @@ const heldSource = "github:owner/plugin"
 type scriptedApplication struct {
 	calls    []cli.Invocation
 	outcomes []scriptedOutcome
+	// during runs inside each call, before its outcome is returned.
+	during func()
 }
 
 type scriptedOutcome struct {
@@ -36,6 +38,9 @@ type scriptedOutcome struct {
 
 func (application *scriptedApplication) Execute(_ context.Context, invocation cli.Invocation) (cli.Result, error) {
 	application.calls = append(application.calls, invocation)
+	if application.during != nil {
+		application.during()
+	}
 	if len(application.calls) > len(application.outcomes) {
 		return cli.Result{}, fmt.Errorf("unexpected call %d to the inner application", len(application.calls))
 	}

@@ -179,6 +179,41 @@ func TestFreshnessInstallLeavesArchiveCacheUntouched(t *testing.T) {
 	}
 }
 
+func TestFreshnessInstallNamesUpdatedPackages(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			github := newInProcessJourneyGitHub(t)
+			project := newJourneyProject(t, github)
+			project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			seed := func(repository, version string) string {
+				pkg := newJourneySmallPackage(t, repository, version)
+				github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+				return pkg.source
+			}
+			project.run(0, "install", seed("example/alpha", "1.0.0"), "--non-interactive")
+			project.run(0, "install", seed("example/beta", "1.0.0"), "--non-interactive")
+			seed("example/alpha", "1.1.0")
+
+			args := []string{"freshness", "run", "--policy", "install"}
+			if format == "text" {
+				const want = "restart_required: Restart affected agents to load freshness changes: codex\ngithub:example/alpha v1.0.0 -> v1.1.0\n"
+				if got := project.run(0, args...).stderr; got != want {
+					t.Fatalf("notice = %q, want %q", got, want)
+				}
+				return
+			}
+			versions, _ := journeyResult(t, project.run(0, append(args, "--json")...).stdout)["versions"].([]any)
+			if len(versions) != 1 {
+				t.Fatalf("versions = %v, want only the moved dependency", versions)
+			}
+			moved, _ := versions[0].(map[string]any)
+			if moved["source"] != "github:example/alpha" || moved["from"] != "v1.0.0" || moved["to"] != "v1.1.0" {
+				t.Fatalf("moved dependency = %v", moved)
+			}
+		})
+	}
+}
+
 func TestPackageArchiveCacheWarningPreservesJSONError(t *testing.T) {
 	for _, command := range []string{"realize", "migrate"} {
 		t.Run(command, func(t *testing.T) {
