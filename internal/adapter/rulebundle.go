@@ -29,21 +29,31 @@ type instructionRoot struct {
 	path      string
 }
 
-// buildRuleBundles plans package rule blocks for the selected adapters and
-// reports whether this run writes them into root AGENTS.md.
+// RetainedCursorRuleError identifies a subset that needs Cursor to retire its
+// former package block or whole-file rule before another writer takes over.
+type RetainedCursorRuleError struct{ Path string }
+
+func (e *RetainedCursorRuleError) Error() string {
+	return fmt.Sprintf("this selection keeps Cursor rules in %s and would write a second copy in AGENTS.md; add --agent cursor or run without --agent", e.Path)
+}
+
+// buildRuleBundles plans package rule blocks for the selected adapters.
 // visible names every agent whose instruction files the project keeps:
 // configured, selected and retained. Grok and Copilot read their files, and
 // Cursor reads root AGENTS.md, so when one of them is visible or selected the
 // hosts are planned across every visible Markdown adapter and refused there,
 // while only selected adapters receive outputs. That keeps an --agent subset
 // from writing a copy the whole project would refuse.
-func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, visible, configured []string, compiler SharedCompiler, source []byte) (map[string]ruleBundleContributions, bool, error) {
+func (coordinator *Coordinator) buildRuleBundles(project Snapshot, packages []Package) (map[string]ruleBundleContributions, error) {
+	source := coordinator.ProjectInstructions
+	visible, configured := coordinator.visible, coordinator.configured
+
 	selected := make(map[string]bool)
-	for _, candidate := range adapters {
+	for _, candidate := range coordinator.adapters {
 		selected[candidate.Descriptor().ID] = true
 	}
 	planned := selected
-	if len(source) != 0 || selected["grok"] || selected["copilot"] || selected["cursor"] || slices.Contains(visible, "grok") || slices.Contains(visible, "copilot") {
+	if len(source) != 0 || selected["grok"] || selected["copilot"] || slices.Contains(visible, "cursor") || selected["cursor"] || slices.Contains(visible, "grok") || slices.Contains(visible, "copilot") {
 		planned = maps.Clone(selected)
 		for _, id := range visible {
 			planned[id] = true
@@ -53,8 +63,8 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	var hosts []ruleHost
 	if len(source) != 0 {
 		candidates := sourceCandidates(source, planned)
-		if _, err := planRuleHosts(project, planned, compiler, candidates); err != nil {
-			return nil, false, err
+		if _, err := planRuleHosts(project, planned, coordinator.compiler, candidates); err != nil {
+			return nil, err
 		}
 		for _, id := range []string{"codex", "claude-code", "grok", "copilot", "cursor", "antigravity"} {
 			if !slices.Contains(configured, id) && (len(configured) > 0 || !selected[id]) {
@@ -64,38 +74,39 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 				addProjectBlock(result, id, "AGENTS.md", "project-instructions", source)
 			} else if len(selected) != 0 {
 				if _, _, err := readRuleInstructionRoot(project, "AGENTS.md"); errors.Is(err, fs.ErrNotExist) {
-					return nil, false, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full acr realize or include its owner with --agent %s", id))
+					return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full acr realize or include its owner with --agent %s", id))
 				} else if err != nil {
-					return nil, false, err
+					return nil, err
 				}
 			}
-			if id != "cursor" {
-				hosts = []ruleHost{{id, "AGENTS.md"}}
-			}
+			hosts = []ruleHost{{id, "AGENTS.md"}}
 			break
 		}
 		if selected["claude-code"] {
 			addProjectBlock(result, "claude-code", "CLAUDE.md", "project-instructions-import", []byte("@AGENTS.md"))
 		}
 	} else {
-		if !planned["claude-code"] && !planned["codex"] && !planned["grok"] && !planned["copilot"] {
-			return nil, false, nil
+		if !planned["claude-code"] && !planned["codex"] && !planned["grok"] && !planned["copilot"] && !planned["cursor"] {
+			return nil, nil
 		}
 		hasRules := false
 		for _, pkg := range packages {
 			hasRules = hasRules || len(pkg.Manifest.Artifacts.Rules) != 0
 		}
 		if !hasRules {
-			return nil, false, nil
+			return nil, nil
 		}
 		var err error
-		hosts, err = planRuleHosts(project, planned, compiler, nil)
+		hosts, err = planRuleHosts(project, planned, coordinator.compiler, nil)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
 	for _, target := range hosts {
 		host, ownerAdapter := target.path, target.owner
+		if !selected[ownerAdapter] && selected["cursor"] && host == "AGENTS.md" {
+			ownerAdapter = "cursor" // The caller refuses a carried owner before rendering.
+		}
 		if !selected[ownerAdapter] {
 			// The host belongs to an agent this run leaves alone.
 			continue
@@ -104,13 +115,18 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			if len(pkg.Manifest.Artifacts.Rules) == 0 {
 				continue
 			}
-			references, err := PackageSkillReferences(pkg, nativeSkillsRoot(adapters, ownerAdapter))
+			if host == "AGENTS.md" && !selected["cursor"] {
+				if err := checkRetainedCursorRules(coordinator.carried, pkg.Source); err != nil {
+					return nil, err
+				}
+			}
+			references, err := PackageSkillReferences(pkg, nativeSkillsRoot(coordinator.adapters, ownerAdapter))
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			body, err := renderRuleBundle(pkg, references)
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			owner := OwnerRef{
 				Source: pkg.Source, ArtifactID: packageRulesID(pkg.Source), SourcePath: manifest.Filename, Kind: ArtifactRule,
@@ -131,10 +147,22 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 		})
 		result[adapterID] = bundle
 	}
-	// Only a host this run writes delivers the rules; an omitted owner's root
-	// file is credited from its carried ledger by the caller.
-	rootRules := slices.ContainsFunc(hosts, func(host ruleHost) bool { return host.path == AntigravityRuleFile && selected[host.owner] })
-	return result, rootRules, nil
+	return result, nil
+}
+
+func checkRetainedCursorRules(carried realize.Ledger, source string) error {
+	for _, target := range carried.Targets {
+		legacy := strings.HasPrefix(target.Path, ".cursor/rules/")
+		if target.Path != "AGENTS.md" && !legacy {
+			continue
+		}
+		for _, entry := range target.Entries {
+			if entry.Adapter == "cursor" && entry.Source == source && (legacy || IsPackageRulesID(entry.ArtifactID)) {
+				return &RetainedCursorRuleError{Path: target.Path}
+			}
+		}
+	}
+	return nil
 }
 
 // ProjectInstructionSource reads the opt-in file in a Git worktree.
@@ -255,13 +283,16 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	}
 	if planned["grok"] && !planned["claude-code"] && !planned["codex"] {
 		root := "AGENTS.md"
-		if len(grokFiles) != 0 {
+		if len(grokFiles) != 0 && !planned["cursor"] {
 			root = grokFiles[0]
 		}
 		roots = append(roots, instructionRoot{adapterID: "grok", path: root})
 	}
 	if planned["copilot"] && len(roots) == 0 {
 		roots = append(roots, instructionRoot{adapterID: "copilot", path: "AGENTS.md"})
+	}
+	if planned["cursor"] {
+		roots = append(roots, instructionRoot{"cursor", "AGENTS.md"})
 	}
 	if candidates != nil {
 		// The canonical host is planned even if only an alternate native root exists on disk.
@@ -270,9 +301,11 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			roots = append(roots, instructionRoot{adapterID: "claude-code", path: "CLAUDE.md"})
 		}
 	}
-	selectedRoots := make([]string, len(roots))
-	for index, root := range roots {
-		selectedRoots[index] = root.path
+	var selectedRoots []string
+	for _, root := range roots {
+		if !slices.Contains(selectedRoots, root.path) {
+			selectedRoots = append(selectedRoots, root.path)
+		}
 	}
 	provider, ok := compiler.(IncludeGraphProvider)
 	if !ok {
@@ -314,6 +347,14 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		host, ok := graph.DeepestSharedHost(groupRoots)
 		if !ok {
 			return nil, fmt.Errorf("selected instruction roots %q have no shared host", groupRoots)
+		}
+		if slices.ContainsFunc(group, func(root instructionRoot) bool { return root.adapterID == "cursor" }) {
+			host = "AGENTS.md"
+			for _, root := range group {
+				if !graph.Reachable(root.path, host) {
+					return nil, visibleRuleHostErrorf("cursor", ConflictCursorRuleHost, group, "Cursor reads root AGENTS.md. Make %s import AGENTS.md so both agents can load the package rules", root.path)
+				}
+			}
 		}
 		ownerAdapter := instructionHostOwner(group, host, graph)
 		if ownerAdapter == "grok" || ownerAdapter == "copilot" {
@@ -410,7 +451,7 @@ func instructionHostOwner(group []instructionRoot, host string, graph Instructio
 			return root.adapterID
 		}
 	}
-	return "claude-code"
+	return "cursor"
 }
 
 var copilotInstructionNames = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", ".github/copilot-instructions.md"}

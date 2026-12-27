@@ -21,7 +21,7 @@ import (
 //     (copilot skill list).
 //     https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills
 //   - Cursor 2026.12.23 loads .cursor/skills and .agents/skills, and
-//     .claude/skills, .codex/skills and .grok/skills while its third-party
+//     .claude/skills and .codex/skills while its third-party
 //     setting is on, the default (skill roots in the cursor-agent bundle).
 //     https://docs.grok.com/build/agents-window/skills
 //   - Grok 1.0.116 loads .grok/skills, .agents/skills, .claude/skills and
@@ -33,7 +33,7 @@ var skillReaders = map[string][]string{
 	"claude-code": {".claude/skills"},
 	"codex":       {".codex/skills", realize.SharedSurfaceRoot},
 	"copilot":     {".github/skills", realize.SharedSurfaceRoot, ".claude/skills"},
-	"cursor":      {".cursor/skills", realize.SharedSurfaceRoot, ".claude/skills", ".codex/skills", ".grok/skills"},
+	"cursor":      {".cursor/skills", realize.SharedSurfaceRoot, ".claude/skills", ".codex/skills"},
 	"grok":        {".grok/skills", realize.SharedSurfaceRoot, ".claude/skills", ".cursor/skills"},
 	"antigravity": {".agent/skills", realize.SharedSurfaceRoot},
 }
@@ -64,6 +64,7 @@ var agentNames = map[string]string{
 // SkillLayout is where package skills land for one agent set.
 type SkillLayout struct {
 	// loaded maps each agent to the written trees it loads, its own first.
+	readers  map[string][]string
 	loaded   map[string][]string
 	problems map[string]error
 }
@@ -129,12 +130,33 @@ func (selection Selection) SkillLayout(ctx context.Context) SkillLayout {
 			best, bestScore = written, score
 		}
 	}
-	layout := SkillLayout{loaded: map[string][]string{}, problems: problems}
-	for _, agent := range agents {
-		layout.loaded[agent] = loadedTrees(readers[agent], best)
+	// Unknown settings require a native delivery path, but a host might
+	// still see retained imports. Include them in subset checks.
+	for agent := range problems {
+		readers[agent] = skillReaders[agent]
+	}
+	// The CLI additionally scans Grok's tree with imports on (index.js,
+	// cursor-agent 2026.12.23). Count it for visibility and subset safety
+	// after choosing a delivery path supported by the documented hosts.
+	if slices.Contains(readers["cursor"], ".claude/skills") {
+		readers["cursor"] = append(slices.Clone(readers["cursor"]), ".grok/skills")
+	}
+	return (SkillLayout{readers: readers, problems: problems}).VisibleTrees(best)
+}
+
+// VisibleTrees filters this settings snapshot to the trees actually present.
+func (layout SkillLayout) VisibleTrees(written []string) SkillLayout {
+	layout.loaded = make(map[string][]string)
+	for agent, reads := range layout.readers {
+		if loaded := loadedTrees(reads, written); len(loaded) > 0 {
+			layout.loaded[agent] = loaded
+		}
 	}
 	return layout
 }
+
+// Loaded returns the chosen skill trees an agent discovers, in priority order.
+func (layout SkillLayout) Loaded(agent string) []string { return layout.loaded[agent] }
 
 func loadedTrees(reads, written []string) []string {
 	return slices.DeleteFunc(slices.Clone(reads), func(tree string) bool { return !slices.Contains(written, tree) })
@@ -199,7 +221,14 @@ func (layout SkillLayout) Notices() []Notice {
 	var notices []Notice
 	for _, agent := range slices.Sorted(maps.Keys(layout.loaded)) {
 		loaded, name := layout.loaded[agent], agentNames[agent]
+		if agent == "cursor" && slices.Contains(loaded, ".grok/skills") {
+			name = "Cursor CLI"
+		}
 		if err := layout.problems[agent]; err != nil {
+			if !slices.Contains(loaded, OwnSkillTree(agent)) {
+				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Run acr realize without --agent to provide %s.", name, err, OwnSkillTree(agent))})
+				continue
+			}
 			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. Extra copies may be visible. Check the setting and run acr realize again.", name, err, OwnSkillTree(agent))})
 			continue
 		}

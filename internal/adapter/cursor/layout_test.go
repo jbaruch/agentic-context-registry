@@ -58,11 +58,11 @@ func TestCursorReadsSharedRulesAndSkills(t *testing.T) {
 			var paths []string
 			for _, intent := range intents {
 				paths = append(paths, intent.Path)
-				if intent.Path == ".cursor/rules/acr__sample__native__guide.mdc" && !strings.Contains(string(intent.Content), "Use "+tc.rule) {
+				if intent.Path == "AGENTS.md" && !strings.Contains(string(intent.Content), "Use "+tc.rule) {
 					t.Fatalf("rule links %q, want %s", intent.Content, tc.rule)
 				}
 			}
-			if got := slices.Contains(paths, ".cursor/rules/acr__sample__native__guide.mdc"); got != (tc.rule != "") {
+			if got := slices.Contains(paths, ".cursor/rules/acr__sample__native__guide.mdc"); got || !slices.Contains(paths, "AGENTS.md") {
 				t.Fatalf("Cursor rule written = %t in %v", got, paths)
 			}
 			if got := slices.Contains(paths, ".cursor/skills/acr__sample__native__review/SKILL.md"); got != tc.skill {

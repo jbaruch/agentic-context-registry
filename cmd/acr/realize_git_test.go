@@ -237,7 +237,7 @@ func TestBuiltRealizeUsesEnclosingGitWorktree(t *testing.T) {
 	writeProjectText(t, worktree, gitExcludePath, "*.local\n")
 	const nested = "consumer [dev]"
 	const child = nested + "/child"
-	const generated = ".cursor/rules/acr__local__example__boundaries.mdc"
+	const generated = ".cursor/skills/acr__local__example__advocate/SKILL.md"
 	const tracked = nested + "/" + generated
 	const ignored = child + "/" + generated
 	pkg := newJourneyPackage(t, "local/example", "1.0.0")
@@ -305,7 +305,7 @@ func TestBuiltRealizeRetiresLegacyGitExclusions(t *testing.T) {
 	if err := dependency.ExtractPackageArchive(pkg.archive, source); err != nil {
 		t.Fatal(err)
 	}
-	const generated = ".cursor/rules/acr__local__example__boundaries.mdc"
+	const generated = ".cursor/skills/acr__local__example__advocate/SKILL.md"
 	const prefix = "# user comment\r\n*.local\n"
 	const suffix = "# keep this unterminated comment"
 	legacy := "# BEGIN ACR GENERATED OUTPUTS\r\n/" + generated + "\r\n# END ACR GENERATED OUTPUTS\r\n"
@@ -420,7 +420,7 @@ func TestBuiltLinkedUninstallPreservesInterBlockUserBytes(t *testing.T) {
 	// Verbatim separator emitted by 78f64a0 for original.
 	const genuine = "# ACR WORKTREE OUTPUTS v1 ADDED SEPARATOR sha256:3de0a1f5bd5a937d72f150ca932426c5baa7810b15aca0f7b8ee65539a336b44\n"
 	for _, scope := range []string{"", "consumer"} {
-		const generatedAlpha = ".cursor/rules/acr__local__alpha__boundaries.mdc"
+		const generatedAlpha = ".cursor/skills/acr__local__alpha__advocate/SKILL.md"
 		for _, test := range []struct {
 			name, original, edit, old, later string
 		}{
@@ -506,7 +506,7 @@ func TestBuiltLinkedUninstallPreservesInterBlockUserBytes(t *testing.T) {
 							t.Fatal(err)
 						}
 						indexes[index] = string(indexBytes)
-						generated[index] = filepath.ToSlash(filepath.Join(scope, ".cursor/rules/acr__local__"+name+"__boundaries.mdc"))
+						generated[index] = filepath.ToSlash(filepath.Join(scope, ".cursor/skills/acr__local__"+name+"__advocate/SKILL.md"))
 						project := newJourneyProject(t, nil)
 						projects[index] = project
 						project.root = filepath.Join(linked, scope)
@@ -600,7 +600,7 @@ func TestBuiltLinkedUninstallPreservesInterBlockUserBytes(t *testing.T) {
 				writeProjectText(t, project.root, gitExcludePath, test.content)
 				project.runBinary(binary, 0, "install", "file:"+sources[0], "--agent", "cursor", "--freshness", "none", "--non-interactive")
 				project.runBinary(binary, 0, "realize")
-				const generated = ".cursor/rules/acr__local__alpha__boundaries.mdc"
+				const generated = ".cursor/skills/acr__local__alpha__advocate/SKILL.md"
 				if got := readProjectText(t, project.root, gitExcludePath); !strings.HasPrefix(got, test.content) {
 					t.Fatalf("realize changed existing user bytes: %q", got)
 				}
@@ -662,7 +662,7 @@ func TestBuiltSiblingRealizationsShareGitExclusions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const generated = ".cursor/rules/acr__local__example__boundaries.mdc"
+	const generated = ".cursor/skills/acr__local__example__advocate/SKILL.md"
 	var retry []*journeyProject
 	for _, attempt := range attempts {
 		err := attempt.command.Wait()

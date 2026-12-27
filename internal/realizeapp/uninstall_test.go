@@ -913,9 +913,9 @@ func TestUninstallCoversEveryLedgerAgentNotOnlyDeclaredAgents(t *testing.T) {
 func TestUninstallOnlyTouchesLedgerAndStatePaths(t *testing.T) {
 	t.Parallel()
 
-	// Cursor alone writes its rules as excluded .mdc files, which plans the
+	// Each package has its own generated hook script, which plans the
 	// exclude update.
-	projectRoot, _, application := uninstallFixture(t, []string{"cursor"}, firstSource, secondSource)
+	projectRoot, _, application := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource, secondSource)
 	initRepository(t, projectRoot)
 	realizeProject(t, application, projectRoot)
 	unmanaged := map[string]string{
@@ -976,14 +976,14 @@ func TestUninstallOnlyTouchesLedgerAndStatePaths(t *testing.T) {
 func TestUninstallPrunesOnlyTheRemovedTargetFromTheGitExcludeBlock(t *testing.T) {
 	t.Parallel()
 
-	projectRoot, _, application := uninstallFixture(t, []string{"cursor"}, firstSource, secondSource)
+	projectRoot, _, application := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource, secondSource)
 	initRepository(t, projectRoot)
 	excludeFile := filepath.Join(projectRoot, filepath.FromSlash(gitExcludeFile))
 	writeFixture(t, excludeFile, []byte("# operator exclusion\nbuild/\n"), 0o644)
 	realizeProject(t, application, projectRoot)
 
-	removed := "/.cursor/rules/acr__example__first__guidance.mdc"
-	surviving := "/.cursor/rules/acr__example__second__guidance.mdc"
+	removed := "/.cursor/hooks/acr__example__first__session/session.sh"
+	surviving := "/.cursor/hooks/acr__example__second__session/session.sh"
 	patternsBefore := excludePatterns(t, projectRoot)
 	if !contains(patternsBefore, removed) || !contains(patternsBefore, surviving) {
 		t.Fatalf("exclusion block before uninstall = %#v, want both packages' targets", patternsBefore)

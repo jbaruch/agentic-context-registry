@@ -70,9 +70,9 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"agents":["cursor"]`) {
 		t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}
-	target := filepath.Join(projectRoot, ".cursor", "rules", "acr__example__all-agents__guidance.mdc")
+	target := filepath.Join(projectRoot, "AGENTS.md")
 	content, err := os.ReadFile(target)
-	if err != nil || string(content) != "---\nalwaysApply: true\n---\n# Guidance\n" {
+	if err != nil || !strings.Contains(string(content), "# Guidance\n") {
 		t.Fatalf("realized rule = %q, %v", content, err)
 	}
 	loaded, err := dependency.LoadState(projectRoot)
@@ -80,7 +80,7 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	ledger, err := realize.DecodeLedger(loaded.Lock.Realization)
-	if err != nil || !ledgerHasTarget(ledger, ".cursor/rules/acr__example__all-agents__guidance.mdc") ||
+	if err != nil || !ledgerHasTarget(ledger, "AGENTS.md") ||
 		!ledgerHasTarget(ledger, ".cursor/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh") {
 		t.Fatalf("persisted ledger = %#v, %v", ledger, err)
 	}

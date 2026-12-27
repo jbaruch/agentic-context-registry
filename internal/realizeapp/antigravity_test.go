@@ -37,8 +37,9 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 		{"deeper host", []string{"codex", "antigravity"}, true, "AGENTS.md", "@guide.md\n", "redirected to [\"guide.md\"]. Copy any instructions that must still load automatically", nil},
 		{"missing rule producer", []string{"antigravity"}, true, "AGENTS.md", "user\n", "select Codex", nil},
 		{"own skill tree", []string{"codex", "antigravity"}, false, "AGENTS.md", "user\n", "", nil},
+		{"cursor supplies the root rules", []string{"cursor", "antigravity"}, true, "AGENTS.md", "user\n", "", nil},
 		{"cursor reads the root rules", []string{"codex", "cursor", "antigravity"}, true, "AGENTS.md", "user\n", "", nil},
-		{name: "planned root with carried Cursor", agents: []string{"codex", "antigravity"}, carried: []string{"cursor"}, want: ".cursor/rules"},
+		{name: "planned root with carried Cursor", agents: []string{"codex", "antigravity"}, carried: []string{"cursor"}, want: "--agent cursor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if len(tc.carried) != 0 {

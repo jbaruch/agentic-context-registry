@@ -184,11 +184,15 @@ func TestGrokShowsOneSkillCopyPerCombination(t *testing.T) {
 		{name: "cursor", agents: []string{"cursor", "grok"}, tree: ".cursor/skills", host: "AGENTS.md", link: ".cursor/skills"},
 		{name: "shared", agents: []string{"grok"}, shared: true, tree: ".agents/skills", host: "AGENTS.md", link: ".agents/skills"},
 		{name: "codex", agents: []string{"codex", "grok"}, tree: ".grok/skills", host: "AGENTS.md", link: ".codex/skills"},
-		{name: "claude-code and cursor", agents: []string{"claude-code", "cursor", "grok"}, tree: ".claude/skills", host: "CLAUDE.md", link: ".claude/skills"},
+		{name: "claude-code and cursor", agents: []string{"claude-code", "cursor", "grok"}, tree: ".claude/skills", host: "AGENTS.md", link: ".claude/skills"},
 		{name: "cursor and shared", agents: []string{"cursor", "grok"}, shared: true, tree: ".agents/skills", host: "AGENTS.md", link: ".agents/skills"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			projectRoot, application := grokSkillFixture(t, test.agents, test.shared)
+			if test.name == "claude-code and cursor" {
+				writeFixture(t, filepath.Join(projectRoot, "CLAUDE.md"), []byte("@AGENTS.md\n"), 0644)
+				writeFixture(t, filepath.Join(projectRoot, "AGENTS.md"), []byte("Project notes.\n"), 0644)
+			}
 			if stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot); exitCode != cli.ExitSuccess || strings.Contains(stderr, "loads each package skill from") {
 				t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 			}
@@ -612,7 +616,7 @@ func TestGrokRuleHostsCoverAgentsOutsideTheSubset(t *testing.T) {
 			}
 		})
 	}
-	t.Run("subset without a Markdown agent", func(t *testing.T) {
+	t.Run("Cursor subset beside configured Grok", func(t *testing.T) {
 		projectRoot, packageRoot, state, value := realizationFixture(t)
 		state.Project.Agents = []string{"claude-code", "codex", "grok"}
 		state.Project.Freshness = "none"

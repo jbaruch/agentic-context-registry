@@ -58,11 +58,6 @@ func NativeError(code, format string, args ...any) error {
 
 // NativeArtifactName returns the native directory name for one package artifact.
 func NativeArtifactName(source, artifactID string) (string, error) {
-	return NativeArtifactFilename(source, artifactID, "")
-}
-
-// NativeArtifactFilename bounds selected GitHub and public registry names, including their suffix.
-func NativeArtifactFilename(source, artifactID, suffix string) (string, error) {
 	scheme, identity, hasScheme := strings.Cut(source, ":")
 	owner, repository, found := strings.Cut(identity, "/")
 	if !hasScheme || scheme == "" || !found || owner == "" || repository == "" || strings.Contains(repository, "/") {
@@ -76,28 +71,28 @@ func NativeArtifactFilename(source, artifactID, suffix string) (string, error) {
 			return "", fmt.Errorf("source %q must use skills-sh:owner/repository#slug", source)
 		}
 		compactPrefix = "acr____skills-sh__"
-		name = compactPrefix + owner + "__" + selection[2] + "__" + selection[3] + "__" + artifactID + suffix
+		name = compactPrefix + owner + "__" + selection[2] + "__" + selection[3] + "__" + artifactID
 	} else if bare, plugin, selected := strings.Cut(repository, "#"); selected {
 		if scheme != "github" || bare == "" || plugin == "" {
 			return "", fmt.Errorf("source %q must use github:owner/repository#plugin to select a plugin", source)
 		}
-		name = "acr___" + owner + "__" + bare + "__" + plugin + "__" + artifactID + suffix
+		name = "acr___" + owner + "__" + bare + "__" + plugin + "__" + artifactID
 	} else if scheme == "npm" {
 		// Four underscores followed by npm distinguish this from selected
 		// GitHub names and compact names (which start with a hex digest).
-		name = "acr____npm__" + owner + "__" + repository + "__" + artifactID + suffix
+		name = "acr____npm__" + owner + "__" + repository + "__" + artifactID
 	} else if scheme == "tessl" {
 		if !packageref.TesslSource.MatchString(source) {
 			return "", fmt.Errorf("source %q must use tessl:workspace/package", source)
 		}
 		compactPrefix = "acr____tessl__"
-		name = compactPrefix + owner + "__" + repository + "__" + artifactID + suffix
+		name = compactPrefix + owner + "__" + repository + "__" + artifactID
 	} else {
-		return "acr__" + owner + "__" + repository + "__" + artifactID + suffix, nil
+		return "acr__" + owner + "__" + repository + "__" + artifactID, nil
 	}
 	if len(name) > realize.MaxNativeComponentBytes {
 		digest := sha256.Sum256([]byte(source + "\x00" + artifactID))
-		return fmt.Sprintf("%s%x%s", compactPrefix, digest, suffix), nil
+		return fmt.Sprintf("%s%x", compactPrefix, digest), nil
 	}
 	return name, nil
 }
@@ -647,10 +642,6 @@ func namespacedOutput(id, target string, owner OwnerRef) bool {
 	root := nativeRoot(id)
 	if root == "" {
 		return false
-	}
-	if id == "cursor" && owner.Kind == ArtifactRule {
-		name, err := NativeArtifactFilename(owner.Source, owner.ArtifactID, ".mdc")
-		return err == nil && target == root+"/rules/"+name
 	}
 	name, err := NativeArtifactName(owner.Source, owner.ArtifactID)
 	if err != nil {

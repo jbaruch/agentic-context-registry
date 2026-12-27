@@ -356,7 +356,7 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 
 	// Model a dependency edit awaiting cleanup. Codex and Cursor read the
 	// shared skills only a full run refreshes, so their subsets are refused.
-	// Claude Code writes its own tree, so a Claude Code-only run must carry
+	// With Cursor imports off, a Claude Code-only run must carry
 	// the omitted Codex, Cursor and coordinator ownership for the removed
 	// plugin.
 	pruned, _, err := dependency.PruneDependency(tracked, beta)
@@ -374,6 +374,7 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 		}
 		project.assertUnchanged(before, "refused "+agent+" subset")
 	}
+	disableCursorImports(t)
 	project.run(0, "realize", "--agent", "claude-code")
 	carried := loadJourneyState(t, project)
 	if carried.Project.SchemaVersion != 8 || carried.Lock.SchemaVersion != 7 || carried.Lock.Realization["schemaVersion"] != 3 ||

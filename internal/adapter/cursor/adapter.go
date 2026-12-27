@@ -40,10 +40,6 @@ type Adapter struct {
 	// Skills names another realized tree Cursor loads package skills from,
 	// so it writes no .cursor/skills copy. Empty writes .cursor/skills.
 	Skills string
-	// RootRules reports that root AGENTS.md, which Cursor loads, carries the
-	// package rules, so it writes no .cursor/rules copy.
-	// https://docs.grok.com/build/agents-window/rules
-	RootRules bool
 }
 
 // SkillsRoot is the tree Cursor loads package skills from.
@@ -52,13 +48,6 @@ func (candidate Adapter) SkillsRoot() string {
 		return SkillsRoot
 	}
 	return candidate.Skills
-}
-
-// WithRootRules returns the adapter for a realization whose package rules
-// land in root AGENTS.md.
-func (candidate Adapter) WithRootRules() adapter.Adapter {
-	candidate.RootRules = true
-	return candidate
 }
 
 // New returns the Cursor adapter.
@@ -121,18 +110,7 @@ func (candidate Adapter) planGeneratedFiles(packages []adapter.Package) ([]adapt
 	var items []adapter.PlanItem
 	hookCount := 0
 	for _, pkg := range adapter.SortedPackages(packages) {
-		rules, skills := candidate.artifacts(pkg)
-		for _, rule := range rules {
-			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
-			if err != nil {
-				return nil, 0, err
-			}
-			items = append(items, adapter.PlanItem{
-				Owner:  adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule},
-				Target: path.Join(".cursor/rules", name), Kind: adapter.OutputGeneratedFile, Mode: 0o644,
-			})
-		}
-		for _, skill := range skills {
+		for _, skill := range candidate.skills(pkg) {
 			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
 			if err != nil {
 				return nil, 0, err
@@ -187,10 +165,4 @@ func nativeEvent(event manifest.HookEvent) (string, bool) {
 	}
 	value, ok := values[event]
 	return value, ok
-}
-
-func sortedRules(values []manifest.RuleArtifact) []manifest.RuleArtifact {
-	result := append([]manifest.RuleArtifact(nil), values...)
-	sort.SliceStable(result, func(left, right int) bool { return result[left].ID < result[right].ID })
-	return result
 }

@@ -1,9 +1,11 @@
 package adapter
 
 import (
+	"encoding/base64"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -114,14 +116,18 @@ func TestSkillLayoutServesEverySelection(t *testing.T) {
 				if len(loaded) == 0 {
 					t.Fatalf("%v shared=%t: %s loads no skill tree", selected, shared, agent)
 				}
+				name := agentNames[agent]
+				if agent == "cursor" && slices.Contains(loaded, ".grok/skills") {
+					name = "Cursor CLI"
+				}
 				named := slices.ContainsFunc(notices, func(notice Notice) bool {
-					return strings.HasPrefix(notice.Message, agentNames[agent]+" loads each package skill from "+strings.Join(loaded, " and "))
+					return strings.HasPrefix(notice.Message, name+" loads each package skill from "+strings.Join(loaded, " and "))
 				})
 				if (len(loaded) > 1) != named {
 					t.Fatalf("%v shared=%t: %s loads %v, notices %+v", selected, shared, agent, loaded, notices)
 				}
 				gated := slices.ContainsFunc(notices, func(notice Notice) bool {
-					return strings.HasPrefix(notice.Message, agentNames[agent]+" loads package skills only from "+loaded[0]+", which it reads while ")
+					return strings.HasPrefix(notice.Message, name+" loads package skills only from "+loaded[0]+", which it reads while ")
 				})
 				if (len(loaded) == 1 && switchFor(agent, loaded[0]) != "") != gated {
 					t.Fatalf("%v shared=%t: %s loads only %v through a setting, notices %+v", selected, shared, agent, loaded, notices)
@@ -230,6 +236,50 @@ func TestGrokConditionalSkillSetting(t *testing.T) {
 		layout := Selection{Agents: []string{"claude-code", "grok"}}.SkillLayout(t.Context())
 		if tree := layout.Tree("grok"); tree != test.tree {
 			t.Fatalf("tree = %s, want %s", tree, test.tree)
+		}
+	}
+}
+
+func TestCompatibilityUsesAvailableProjectTrees(t *testing.T) {
+	defaultSkillSettings(t)
+	for _, tc := range []struct {
+		env    string
+		agents []string
+		cursor string
+	}{
+		{"GROK_CLAUDE_SKILLS_ENABLED", []string{"claude-code", "cursor", "grok"}, ".claude/skills"},
+		{"GROK_CURSOR_SKILLS_ENABLED", []string{"cursor", "grok"}, ".cursor/skills"},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			t.Setenv(tc.env, "false")
+			layout := Selection{Agents: tc.agents}.SkillLayout(t.Context())
+			if layout.Tree("cursor") != tc.cursor || layout.Tree("grok") != ".grok/skills" {
+				t.Fatalf("Cursor reads %s, Grok reads %s", layout.Tree("cursor"), layout.Tree("grok"))
+			}
+			if !slices.ContainsFunc(layout.Notices(), func(n Notice) bool {
+				return strings.Contains(n.Message, "Cursor CLI loads each package skill from "+tc.cursor+" and .grok/skills")
+			}) {
+				t.Fatalf("missing CLI discovery notice: %v", layout.Notices())
+			}
+		})
+	}
+}
+
+func TestGrokManagedRequirements(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS preferences domain")
+	}
+	defaultSkillSettings(t)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, payload := range []string{base64.StdEncoding.EncodeToString([]byte("[compat.claude]\nskills = false\n")), "malformed!"} {
+		body := "#!/bin/sh\n[ \"$5 $6\" = 'ai.x.grok requirements_toml_base64' ] || exit 2\nprintf '%s\\n' 'base64:" + payload + "'\n"
+		if err := os.WriteFile(filepath.Join(dir, "osascript"), []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+		layout := Selection{Agents: []string{"claude-code", "grok"}}.SkillLayout(t.Context())
+		if !layout.Writes("grok") || (layout.problems["grok"] != nil) != (payload == "malformed!") {
+			t.Fatalf("payload %q: %+v", payload, layout)
 		}
 	}
 }

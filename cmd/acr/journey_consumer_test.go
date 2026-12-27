@@ -2,11 +2,13 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
@@ -378,6 +380,13 @@ func journeyRealizeSuccess(t *testing.T) int {
 	settled := project.snapshot()
 	project.run(0, "realize")
 	project.assertUnchanged(settled, "a repeated acr realize")
+	if refused := project.run(cli.ExitUsage, "realize", "--agent", "codex"); !strings.Contains(refused.stderr, ".claude/skills") {
+		t.Fatalf("expected the other Cursor skill tree in the refusal: %s", refused.stderr)
+	}
+	project.assertUnchanged(settled, "an incomplete Cursor skill update")
+	disableCursorImports(t)
+	project.run(0, "realize")
+	settled = project.snapshot()
 	project.run(0, "realize", "--agent", "codex")
 	project.assertUnchanged(settled, "acr realize --agent codex")
 
@@ -387,6 +396,20 @@ func journeyRealizeSuccess(t *testing.T) int {
 	}
 	project.assertUnchanged(settled, "acr realize --dry-run")
 	return written
+}
+
+func disableCursorImports(t *testing.T) {
+	t.Helper()
+	profile := t.TempDir()
+	t.Setenv("CURSOR_USER_DATA_DIR", profile)
+	db := filepath.Join(profile, "User/globalStorage/state.vscdb")
+	if err := os.MkdirAll(filepath.Dir(db), 0755); err != nil {
+		t.Fatal(err)
+	}
+	const sql = "PRAGMA user_version=1; CREATE TABLE ItemTable(key TEXT UNIQUE, value BLOB); INSERT INTO ItemTable VALUES ('cursor/thirdPartyExtensibilityEnabled','false')"
+	if out, err := exec.Command("sqlite3", "-batch", "-init", os.DevNull, db, sql).CombinedOutput(); err != nil {
+		t.Fatalf("disable Cursor imports: %v: %s", err, out)
+	}
 }
 
 func journeyRealizeRefusals(t *testing.T) int {

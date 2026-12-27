@@ -3,6 +3,7 @@ package adapter_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -48,6 +49,23 @@ func TestReadmeSupportedAgentTableMatchesAdapters(t *testing.T) {
 	sort.Strings(ids)
 	if got, want := strings.Join(ids, ","), "claude-code,codex,cursor"; got != want {
 		t.Fatalf("registered adapter IDs = %q, want %q", got, want)
+	}
+}
+
+func TestReadmeShowsCursorRuleHost(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(string(content), "\n") {
+		if strings.HasPrefix(line, ".cursor/rules/") {
+			t.Fatalf("obsolete generated rule in example: %s", line)
+		}
+	}
+	if !slices.ContainsFunc(strings.Split(string(content), "\n"), func(line string) bool {
+		return strings.HasPrefix(line, "AGENTS.md ") && strings.Contains(line, "Cursor")
+	}) {
+		t.Fatal("example must identify root AGENTS.md as Cursor's rule source")
 	}
 }
 

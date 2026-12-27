@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"path"
 	"reflect"
 	"runtime"
 	"slices"
@@ -564,7 +566,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				}
 			}
 		}
-		if err := refuseBorrowedOutputs(agentIDs, state.Project.Agents, state.Project.SharedSkills && ownsShared, packages, carried, skillLayout); err != nil {
+		if err := refuseBorrowedOutputs(agentIDs, state.Project.Agents, projectAgents, state.Project.SharedSkills && ownsShared, packages, carried, skillLayout); err != nil {
 			return Result{}, err
 		}
 		for i, candidate := range adapters {
@@ -634,7 +636,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if coordinatorErr != nil {
 			return Result{}, coordinatorErr
 		}
-		coordinator.SeeAgents(projectAgents, state.Project.Agents)
+		coordinator.SeeAgents(projectAgents, state.Project.Agents, carried)
 		coordinator.ProjectInstructions = instructions
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
@@ -656,10 +658,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	if err != nil {
+		var required *adapter.RetainedCursorRuleError
+		if errors.As(err, &required) {
+			return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s", required)
+		}
 		return Result{}, err
-	}
-	if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
-		notices = append(notices, skillLayout.Notices()...)
 	}
 	if len(instructions) > 0 {
 		for _, ledger := range []realize.Ledger{committed, applied} {
@@ -722,6 +725,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		intents = append(intents, shared...)
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
+	}
+	if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
+		trees, err := realizedSkillTrees(root, intents, carried)
+		if err != nil {
+			return Result{}, err
+		}
+		notices = append(notices, skillLayout.VisibleTrees(trees).Notices()...)
 	}
 	if incompatible == nil && selectedAntigravity && skillLayout.Tree("antigravity") == realize.SharedSurfaceRoot && !(state.Project.SharedSkills && ownsShared) &&
 		slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
@@ -1117,6 +1127,34 @@ func retainedOutputs(carried realize.Ledger) ([]string, bool) {
 	return agents, shared
 }
 
+// Include a retained tree only if one of its recorded skills still exists
+// locally. A pulled lock can precede realization on this machine.
+func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize.Ledger) ([]string, error) {
+	trees := map[string]bool{}
+	for _, i := range intents {
+		if i.Action == realize.ActionEnsure && path.Base(i.Path) == "SKILL.md" {
+			trees[path.Dir(path.Dir(i.Path))] = true
+		}
+	}
+	for _, target := range carried.Targets {
+		tree := path.Dir(path.Dir(target.Path))
+		if trees[tree] || path.Base(target.Path) != "SKILL.md" {
+			continue
+		}
+		info, err := root.Lstat(target.Path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().IsRegular() {
+			trees[tree] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(trees)), nil
+}
+
 // refuseCopiesOfRetained detects a subset that adds copies beside a retained
 // consumer's native rules.
 func refuseCopiesOfRetained(selected []string, carried realize.Ledger, id, name string, ruleProducers []string) error {
@@ -1261,26 +1299,65 @@ var errNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters se
 // refuseBorrowedOutputs refuses a subset whose agent loads package skills or
 // rules another agent writes while leaving that agent out: nothing would
 // refresh them for the locked packages, or write them on a fresh checkout.
-func refuseBorrowedOutputs(selected, configured []string, writesShared bool, packages []adapter.Package, carried realize.Ledger, layout adapter.SkillLayout) error {
+func refuseBorrowedOutputs(selected, configured, visible []string, writesShared bool, packages []adapter.Package, carried realize.Ledger, layout adapter.SkillLayout) error {
 	skills := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 })
+	writers := map[string]bool{realize.SharedSurfaceRoot: writesShared}
 	for _, id := range selected {
-		tree := layout.Tree(id)
-		if layout.Writes(id) || !skills && !slices.ContainsFunc(carried.Targets, func(target realize.Target) bool { return strings.HasPrefix(target.Path, tree+"/") }) {
+		if layout.Writes(id) {
+			writers[layout.Tree(id)] = true
+		}
+	}
+	// A subset can retain a native tree retired by the new settings. A
+	// fresh checkout needs only the preferred tree used by rendered links.
+	var present []string
+	for tree, writing := range writers {
+		if writing {
+			present = append(present, tree)
+		}
+	}
+	retained := map[string]bool{}
+	for _, target := range carried.Targets {
+		if path.Base(target.Path) == "SKILL.md" {
+			tree := path.Dir(path.Dir(target.Path))
+			retained[tree] = true
+			present = append(present, tree)
+		}
+	}
+	actual := layout.VisibleTrees(present)
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(visible))) {
+		chosen := slices.Contains(selected, id)
+		trees := actual.Loaded(id)
+		if !chosen && !slices.ContainsFunc(trees, func(tree string) bool { return writers[tree] }) {
 			continue
 		}
-		if tree == realize.SharedSurfaceRoot {
-			if writesShared {
-				continue
-			}
-			missing := slices.DeleteFunc(slices.Clone(configured), func(agent string) bool { return slices.Contains(selected, agent) })
-			if len(missing) == 0 {
-				continue
-			}
-			return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which only a run selecting every configured agent writes\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), id, tree, strings.Join(missing, " --agent "))
+		preferred := layout.Tree(id)
+		if chosen && skills && !slices.Contains(trees, preferred) {
+			trees = append(slices.Clone(trees), preferred)
 		}
-		for _, owner := range adapter.SkillTreeOwners(tree) {
-			if !slices.Contains(selected, owner) {
-				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which %s writes\nrun without --agent or add --agent %s", id, owner, id, tree, owner, owner)
+		for _, tree := range trees {
+			if !retained[tree] && (!skills || !chosen || tree != preferred) {
+				continue
+			}
+			if tree == realize.SharedSurfaceRoot {
+				if writesShared {
+					continue
+				}
+				missing := slices.DeleteFunc(slices.Clone(configured), func(agent string) bool { return slices.Contains(selected, agent) })
+				if len(missing) == 0 {
+					continue
+				}
+				if !chosen {
+					return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s loads package skills from %s and would also see refreshed skills. Run without --agent or add --agent %s", id, tree, strings.Join(missing, " --agent "))
+				}
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which only a run selecting every configured agent writes\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), id, tree, strings.Join(missing, " --agent "))
+			}
+			for _, owner := range adapter.SkillTreeOwners(tree) {
+				if !slices.Contains(selected, owner) {
+					if !chosen {
+						return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s would load refreshed skills and retained skills from %s; add --agent %s or run without --agent", id, tree, owner)
+					}
+					return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which %s writes\nrun without --agent or add --agent %s", id, owner, id, tree, owner, owner)
+				}
 			}
 		}
 	}
@@ -1313,7 +1390,7 @@ func selectAdapters(agentIDs []string, layout adapter.SkillLayout) ([]adapter.Ad
 		switch id {
 		case "antigravity":
 			rules := len(adapter.Selection{Agents: ids}.AntigravityRuleProducers()) != 0
-			adapters = append(adapters, antigravity.Adapter{Rules: rules, Skills: layout.Tree(id), Scripts: rules || slices.Contains(ids, "cursor")})
+			adapters = append(adapters, antigravity.Adapter{Rules: rules, Skills: layout.Tree(id), Scripts: rules})
 		case "claude-code":
 			adapters = append(adapters, claudecode.New())
 		case "codex":

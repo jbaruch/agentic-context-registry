@@ -2,12 +2,14 @@ package adapter
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -29,7 +31,7 @@ func skillDiscovery(ctx context.Context, agents []string) (map[string][]string, 
 				disabled = skillSwitches["cursor"][0].trees
 			}
 		case "grok":
-			disabled, err = grokDisabledSkillTrees()
+			disabled, err = grokDisabledSkillTrees(ctx)
 		}
 		if err != nil {
 			problems[agent] = err
@@ -62,13 +64,17 @@ func cursorThirdPartySkills(ctx context.Context) (bool, error) {
 	}
 	// Query only this key. SQL maps even a malformed value to a constant
 	// so a diagnostic cannot expose anything else from Cursor's database.
-	const query = `SELECT CASE CAST(value AS TEXT) WHEN 'true' THEN 'on' WHEN 'false' THEN 'off' ELSE 'invalid' END
-FROM ItemTable WHERE key = 'cursor/thirdPartyExtensibilityEnabled'`
+	const query = `BEGIN; PRAGMA user_version; SELECT CASE CAST(value AS TEXT) WHEN 'true' THEN 'on' WHEN 'false' THEN 'off' ELSE 'invalid' END
+FROM ItemTable WHERE key = 'cursor/thirdPartyExtensibilityEnabled'; COMMIT`
 	out, err := exec.CommandContext(ctx, "sqlite3", "-batch", "-readonly", "-init", os.DevNull, db, query).Output()
 	if err != nil {
 		return false, fmt.Errorf("read %s with sqlite3: %w", db, err)
 	}
-	switch strings.TrimSpace(string(out)) {
+	version, value, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	if version != "1" {
+		return false, fmt.Errorf("unsupported Cursor settings schema in %s", db)
+	}
+	switch value {
 	case "", "on":
 		return true, nil
 	case "off":
@@ -78,7 +84,7 @@ FROM ItemTable WHERE key = 'cursor/thirdPartyExtensibilityEnabled'`
 	}
 }
 
-func grokDisabledSkillTrees() ([]string, error) {
+func grokDisabledSkillTrees(ctx context.Context) ([]string, error) {
 	dir := os.Getenv("GROK_HOME")
 	if dir == "" {
 		home, err := os.UserHomeDir()
@@ -99,6 +105,11 @@ func grokDisabledSkillTrees() ([]string, error) {
 	requirements := map[string]bool{}
 	for _, path := range []string{filepath.Join(dir, "requirements.toml"), "/etc/grok/requirements.toml"} {
 		if err := readGrokSkillSettings(path, requirements); err != nil {
+			return nil, err
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		if err := readGrokManagedRequirements(ctx, requirements); err != nil {
 			return nil, err
 		}
 	}
@@ -132,6 +143,37 @@ func grokDisabledSkillTrees() ([]string, error) {
 	return disabled, nil
 }
 
+// Grok 1.0.116 reads a base64 TOML payload from this macOS preference.
+func readGrokManagedRequirements(ctx context.Context, requirements map[string]bool) error {
+	const domain, key = "ai.x.grok", "requirements_toml_base64"
+	// The native CLI uses CFPreferences. Reading the effective application
+	// value also includes managed domains which have no user preference file.
+	const readPreference = `ObjC.import("CoreFoundation");
+function run([domain, key]) {
+	const value = ObjC.unwrap(ObjC.castRefToObject($.CFPreferencesCopyAppValue($(key), $(domain))));
+	if (value == null) return "-";
+	if (!$.CFPreferencesAppValueIsForced($(key), $(domain)) || typeof value !== "string")
+		throw Error("unresolved managed preference");
+	return "base64:" + value;
+}`
+	out, err := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", readPreference, domain, key).Output()
+	if err != nil {
+		return fmt.Errorf("read %s %s: %w", domain, key, err)
+	}
+	if strings.TrimSpace(string(out)) == "-" {
+		return nil
+	}
+	payload, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "base64:")
+	if !ok {
+		return fmt.Errorf("unrecognized preference response for %s %s", domain, key)
+	}
+	data, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return fmt.Errorf("invalid base64 in %s %s", domain, key)
+	}
+	return parseGrokSkillSettings(domain+" "+key, data, requirements)
+}
+
 func readGrokSkillSettings(path string, onByHost map[string]bool) error {
 	exists, err := regularSettingsFile(path)
 	if err != nil || !exists {
@@ -141,6 +183,10 @@ func readGrokSkillSettings(path string, onByHost map[string]bool) error {
 	if err != nil {
 		return err
 	}
+	return parseGrokSkillSettings(path, data, onByHost)
+}
+
+func parseGrokSkillSettings(path string, data []byte, onByHost map[string]bool) error {
 	var config map[string]any
 	if err := DecodeTOML(data, &config); err != nil {
 		return fmt.Errorf("invalid TOML in %s", path)

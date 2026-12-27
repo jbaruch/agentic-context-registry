@@ -434,8 +434,8 @@ func TestAcceptedReviewedChangesFinalizeAndStayReported(t *testing.T) {
 	for _, record := range report.Removed {
 		if record.Path == ".cursor/rules/tessl__rule__example__alpha__always-rule.mdc" {
 			removedNative = true
-			if record.Replacement == "" {
-				t.Fatalf("the accepted rule's removal names no ACR replacement: %+v", record)
+			if record.Replacement != "AGENTS.md" {
+				t.Fatalf("expected the accepted rule to point to its Cursor root block: %+v", record)
 			}
 		}
 	}

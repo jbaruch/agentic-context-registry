@@ -214,36 +214,47 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 // exclusion is scoped to Tessl-owned paths rather than to everything reachable
 // through one. A tessl__ instruction file outside .tessl/ is Tessl-owned and is
 // skipped, but the user rule it includes is deeper, unowned, and must still win
-// host selection -- otherwise the fix would push ACR's block back up to AGENTS.md
-// and silently ignore a legitimate candidate.
+// host selection for importing agents. Cursor requires the root itself.
 //
 // The include lives on a tessl__ native, the Tessl-owned shape outside .tessl/.
 func TestReverifyUserRuleBehindATesslOwnedFileStaysAHostCandidate(t *testing.T) {
-	project := seedDualManifestConsumer(t)
-	writeFile(t, project, "AGENTS.md",
-		[]byte("# User title\n\nUser prose lives here.\n\n## Agent Rules <!-- tessl-managed -->\n\n@.tessl/RULES.md\n\n@instructions/tessl__example__alpha.md\n"), 0o644)
-	writeFile(t, project, "instructions/tessl__example__alpha.md", []byte("# Tessl native\n\n@user-rules.md\n"), 0o644)
-	writeFile(t, project, "instructions/user-rules.md", []byte("# User rules\n"), 0o644)
-	tesslBefore := reverifyTesslOwnedSurface(t, project)
-	if _, ok := tesslBefore["instructions/tessl__example__alpha.md"]; !ok {
-		t.Fatal("the tessl__ native outside .tessl/ was not frozen")
-	}
+	for _, cursor := range []bool{false, true} {
+		name := "importing agents"
+		if cursor {
+			name = "Cursor reads root instructions"
+		}
+		t.Run(name, func(t *testing.T) {
+			project := seedDualManifestConsumer(t)
+			if !cursor {
+				if err := os.RemoveAll(filepath.Join(project, ".cursor")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFile(t, project, "AGENTS.md",
+				[]byte("# User title\n\nUser prose lives here.\n\n## Agent Rules <!-- tessl-managed -->\n\n@.tessl/RULES.md\n\n@instructions/tessl__example__alpha.md\n"), 0o644)
+			writeFile(t, project, "instructions/tessl__example__alpha.md", []byte("# Tessl native\n\n@user-rules.md\n"), 0o644)
+			writeFile(t, project, "instructions/user-rules.md", []byte("# User rules\n"), 0o644)
+			tesslBefore := reverifyTesslOwnedSurface(t, project)
+			if _, ok := tesslBefore["instructions/tessl__example__alpha.md"]; !ok {
+				t.Fatal("the tessl__ native outside .tessl/ was not frozen")
+			}
 
-	application := &Application{service: newService(reverifyFullConsumerGitHub(t)), fallback: cli.UnavailableApplication{}}
-	args := append([]string{"migrate", "tessl", "--json", "--project", project}, reverifyMapFlags()...)
-	if _, stderr, exitCode := runCLI(t, application, args...); exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("apply exit = %d, stderr = %q", exitCode, stderr)
-	}
+			application := &Application{service: newService(reverifyFullConsumerGitHub(t)), fallback: cli.UnavailableApplication{}}
+			args := append([]string{"migrate", "tessl", "--json", "--project", project}, reverifyMapFlags()...)
+			if _, stderr, exitCode := runCLI(t, application, args...); exitCode != cli.ExitSuccess || stderr != "" {
+				t.Fatalf("apply exit = %d, stderr = %q", exitCode, stderr)
+			}
 
-	if after := reverifyTesslOwnedSurface(t, project); !mapsEqual(tesslBefore, after) {
-		t.Fatalf("apply changed Tessl-owned bytes or modes\nbefore=%v\nafter=%v", tesslBefore, after)
-	}
-	hostileAssertNoACRSpanUnderTessl(t, project)
-	if userRule := reverifyReadFile(t, project, "instructions/user-rules.md"); !bytes.Contains(userRule, []byte("acr:begin")) {
-		t.Fatalf("the user rule behind the Tessl-owned include was dropped as a host candidate:\n%s", userRule)
-	}
-	if agents := reverifyReadFile(t, project, "AGENTS.md"); bytes.Contains(agents, []byte("acr:begin")) {
-		t.Errorf("host selection stopped at AGENTS.md instead of the deeper user rule:\n%s", agents)
+			if after := reverifyTesslOwnedSurface(t, project); !mapsEqual(tesslBefore, after) {
+				t.Fatalf("apply changed Tessl-owned bytes or modes\nbefore=%v\nafter=%v", tesslBefore, after)
+			}
+			hostileAssertNoACRSpanUnderTessl(t, project)
+			userRule := reverifyReadFile(t, project, "instructions/user-rules.md")
+			agents := reverifyReadFile(t, project, "AGENTS.md")
+			if bytes.Contains(userRule, []byte("acr:begin")) == cursor || bytes.Contains(agents, []byte("acr:begin")) != cursor {
+				t.Fatalf("expected one reachable host with cursor=%t: AGENTS.md=%s, included rule=%s", cursor, agents, userRule)
+			}
+		})
 	}
 }
 

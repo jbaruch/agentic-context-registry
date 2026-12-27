@@ -7,26 +7,19 @@ import (
 	"io/fs"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-// artifacts lists the package rules and skills Cursor writes natively, in
-// ID order.
-func (candidate Adapter) artifacts(pkg adapter.Package) ([]manifest.RuleArtifact, []manifest.SkillArtifact) {
-	var rules []manifest.RuleArtifact
-	if !candidate.RootRules {
-		rules = sortedRules(pkg.Manifest.Artifacts.Rules)
-	}
+func (candidate Adapter) skills(pkg adapter.Package) []manifest.SkillArtifact {
 	var skills []manifest.SkillArtifact
 	if candidate.SkillsRoot() == SkillsRoot {
 		skills = append(skills, pkg.Manifest.Artifacts.Skills...)
 		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
 	}
-	return rules, skills
+	return skills
 }
 
 func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
@@ -37,28 +30,7 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 		if err != nil {
 			return nil, err
 		}
-		rules, skills := candidate.artifacts(pkg)
-		for _, rule := range rules {
-			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
-			if err != nil {
-				return nil, err
-			}
-			file, err := adapter.ReadPackageFile(pkg, rule.Path)
-			if err != nil {
-				return nil, fmt.Errorf("read rule %q from %s: %w", rule.ID, pkg.Source, err)
-			}
-			body, err := adapter.StripLeadingFrontmatter(file.Content)
-			if err != nil {
-				return nil, fmt.Errorf("rule %q from %s: %w", rule.ID, pkg.Source, err)
-			}
-			content, err := cursorRuleContent(rule.Activation, adapter.RebaseMarkdownReferences(body, references))
-			if err != nil {
-				return nil, fmt.Errorf("rule %q from %s: %w", rule.ID, pkg.Source, err)
-			}
-			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule}
-			outputs = append(outputs, adapter.GeneratedOutput(path.Join(".cursor/rules", name), 0o644, owner, content))
-		}
-		for _, skill := range skills {
+		for _, skill := range candidate.skills(pkg) {
 			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
 			if err != nil {
 				return nil, err
@@ -67,7 +39,7 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 			if err != nil {
 				return nil, fmt.Errorf("read skill %q from %s: %w", skill.ID, pkg.Source, err)
 			}
-			nativeRoot := path.Join(".cursor/skills", name)
+			nativeRoot := path.Join(SkillsRoot, name)
 			for _, file := range files {
 				relative := strings.TrimPrefix(strings.TrimPrefix(file.Path, skill.Path), "/")
 				mode := fs.FileMode(0o644)
@@ -137,27 +109,8 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 	return outputs, nil
 }
 
-func cursorRuleContent(activation manifest.RuleActivation, body []byte) ([]byte, error) {
-	var header string
-	switch activation.Mode {
-	case manifest.ActivationAlways:
-		header = "---\nalwaysApply: true\n---\n"
-	case manifest.ActivationPaths:
-		quoted := make([]string, len(activation.Paths))
-		for index, value := range activation.Paths {
-			quoted[index] = strconv.Quote(value)
-		}
-		header = "---\nglobs: [" + strings.Join(quoted, ", ") + "]\nalwaysApply: false\n---\n"
-	default:
-		return nil, adapter.NativeError(adapter.CodeMalformedFrontmatter, "unsupported activation mode %q", activation.Mode)
-	}
-	return append([]byte(header), body...), nil
-}
-
-// HookCommand renders the translated invocation and its host guards.
-func (candidate Adapter) HookCommand(owner adapter.OwnerRef, target string, args []string) string {
-	command := adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, args)
-	return adapter.GuardHookCommand(adapterID, command, owner, candidate.StandDown, candidate.FreshnessStandDown)
+func (candidate Adapter) hookCommand(owner adapter.OwnerRef, target string, args []string) string {
+	return adapter.HookStandDown(owner, candidate.StandDown, candidate.GrokUsesClaudeFreshness) + adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, args)
 }
 
 type cursorCommandHook struct {

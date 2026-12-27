@@ -39,24 +39,6 @@
     },
     {
       "kind": "create",
-      "path": ".cursor/rules/acr__example__all-agents__always-guidance.mdc",
-      "ownershipBefore": "unmanaged",
-      "ownershipAfter": "generated-only",
-      "afterHash": "sha256:5cf592ca5404ced0c939be8741dd7febb7e46819b6ef569523057e0acfc3cada",
-      "reason": "create missing managed output",
-      "mode": 420
-    },
-    {
-      "kind": "create",
-      "path": ".cursor/rules/acr__example__all-agents__path-guidance.mdc",
-      "ownershipBefore": "unmanaged",
-      "ownershipAfter": "generated-only",
-      "afterHash": "sha256:cc841697b6651c983c5c4c9a2a7bd4b57e6a8adfdd88daa433c27bae67eb11e1",
-      "reason": "create missing managed output",
-      "mode": 420
-    },
-    {
-      "kind": "create",
       "path": ".cursor/scripts/acr__example__all-agents__report/report.sh",
       "ownershipBefore": "unmanaged",
       "ownershipAfter": "generated-only",
@@ -90,6 +72,16 @@
       "afterHash": "sha256:ffd6389c4ae4d0f2e6a88b205c606cebfef3ffbc65c218883bd994ba0dd0fbe2",
       "reason": "create missing managed output",
       "mode": 493
+    },
+    {
+      "kind": "merge",
+      "path": "AGENTS.md",
+      "ownershipBefore": "unmanaged",
+      "ownershipAfter": "shared",
+      "beforeHash": "sha256:012195e6b86003ff85048a3b2f6346372d767d55ecf468bd6f93cb511e1bf74d",
+      "afterHash": "sha256:8d4c4bf87322e46d9bc9a9bc8295f7823c77fcf015e03bd86cd1bd9af8abec7c",
+      "reason": "merge managed entries into an existing unmanaged target",
+      "mode": 420
     }
   ],
   "ledger": {
@@ -173,40 +165,6 @@
         ]
       },
       {
-        "path": ".cursor/rules/acr__example__all-agents__always-guidance.mdc",
-        "mode": 420,
-        "ownership": "generated-only",
-        "outputHash": "sha256:5cf592ca5404ced0c939be8741dd7febb7e46819b6ef569523057e0acfc3cada",
-        "entries": [
-          {
-            "source": "github:example/all-agents",
-            "artifactId": "always-guidance",
-            "artifactKind": "file",
-            "sourcePath": "rules/always.md",
-            "adapter": "cursor",
-            "adapterVersion": "1.2.0",
-            "managedHash": "sha256:5cf592ca5404ced0c939be8741dd7febb7e46819b6ef569523057e0acfc3cada"
-          }
-        ]
-      },
-      {
-        "path": ".cursor/rules/acr__example__all-agents__path-guidance.mdc",
-        "mode": 420,
-        "ownership": "generated-only",
-        "outputHash": "sha256:cc841697b6651c983c5c4c9a2a7bd4b57e6a8adfdd88daa433c27bae67eb11e1",
-        "entries": [
-          {
-            "source": "github:example/all-agents",
-            "artifactId": "path-guidance",
-            "artifactKind": "file",
-            "sourcePath": "rules/paths.md",
-            "adapter": "cursor",
-            "adapterVersion": "1.2.0",
-            "managedHash": "sha256:cc841697b6651c983c5c4c9a2a7bd4b57e6a8adfdd88daa433c27bae67eb11e1"
-          }
-        ]
-      },
-      {
         "path": ".cursor/scripts/acr__example__all-agents__report/report.sh",
         "mode": 493,
         "ownership": "generated-only",
@@ -271,6 +229,23 @@
             "adapter": "cursor",
             "adapterVersion": "1.2.0",
             "managedHash": "sha256:ffd6389c4ae4d0f2e6a88b205c606cebfef3ffbc65c218883bd994ba0dd0fbe2"
+          }
+        ]
+      },
+      {
+        "path": "AGENTS.md",
+        "mode": 420,
+        "ownership": "shared",
+        "outputHash": "sha256:8d4c4bf87322e46d9bc9a9bc8295f7823c77fcf015e03bd86cd1bd9af8abec7c",
+        "entries": [
+          {
+            "source": "github:example/all-agents",
+            "artifactId": "package-rules-ac5b80e8efaf650dd16151e36e3c1acc3e73b38717597957a3dde0a5efc4d223",
+            "artifactKind": "managed-block",
+            "sourcePath": "agent-plugin.yaml",
+            "adapter": "cursor",
+            "adapterVersion": "1.2.0",
+            "managedHash": "sha256:6b10e4a7fbc5fb5c2e4bc2060c8c4b179b0685543ebdc4d983093f8d67c08282"
           }
         ]
       }

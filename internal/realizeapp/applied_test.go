@@ -167,16 +167,26 @@ func TestAppliedReceiptRetainsUnselectedEvidenceAfterPull(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Codex and Cursor read the shared skills only a full run refreshes,
-		// so their subsets are refused and leave every record as it was.
+		// Cursor also reads Claude skills, so none of these subsets can
+		// refresh both copies until imports are disabled.
+		if _, err := serviceB.Run(context.Background(), a, []string{agent}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "loads package skills from .agents/skills") {
+			t.Fatalf("--agent %s after a pull: %v", agent, err)
+		}
+		if !reflect.DeepEqual(readApplied(t, a), prior) || !reflect.DeepEqual(loadLedger(t, a), committedBefore) {
+			t.Fatalf("refused --agent %s changed the receipt or ledger", agent)
+		}
 		if agent != "claude-code" {
-			if _, err := serviceB.Run(context.Background(), a, []string{agent}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "loads package skills from .agents/skills") {
-				t.Fatalf("--agent %s after a pull: %v", agent, err)
-			}
-			if !reflect.DeepEqual(readApplied(t, a), prior) || !reflect.DeepEqual(loadLedger(t, a), committedBefore) {
-				t.Fatalf("refused --agent %s changed the receipt or ledger", agent)
-			}
 			continue
+		}
+		// Disabling Cursor imports makes a Claude-only update independent.
+		profile := t.TempDir()
+		t.Setenv("CURSOR_USER_DATA_DIR", profile)
+		db := filepath.Join(profile, "User/globalStorage/state.vscdb")
+		if err := os.MkdirAll(filepath.Dir(db), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("sqlite3", db, "PRAGMA user_version=1; CREATE TABLE ItemTable(key TEXT, value BLOB); INSERT INTO ItemTable VALUES ('cursor/thirdPartyExtensibilityEnabled', 'false')").CombinedOutput(); err != nil {
+			t.Fatalf("fixture database: %v: %s", err, out)
 		}
 		if _, err := serviceB.Run(context.Background(), a, []string{agent}, realize.ModeApply); err != nil {
 			t.Fatalf("sequential --agent %s: %v", agent, err)

@@ -293,15 +293,17 @@ func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) 
 	switch conflict.Kind {
 	case adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
 		return explanation{
-			reason: "antigravity loads package rules only from a root AGENTS.md that codex or claude-code realizes",
-			label:  "needs a root AGENTS.md from codex or claude-code",
-			fix:    " once codex or claude-code realizes package rules into root AGENTS.md",
+			reason: "antigravity loads package rules only from a root AGENTS.md that codex, cursor or claude-code realizes",
+			label:  "needs a root AGENTS.md from codex, cursor or claude-code",
+			fix:    " once codex, cursor or claude-code realizes package rules into root AGENTS.md",
 		}
 	case adapter.ConflictAntigravityRuleContent:
 		return explanation{
 			reason: "root AGENTS.md already exceeds Antigravity's 24,000-byte rule limit or contains an inline include whose expanded size cannot be verified",
 			label:  "root AGENTS.md exceeds or cannot verify Antigravity's rule limit",
 		}
+	case adapter.ConflictCursorRuleHost:
+		return explanation{reason: "Cursor needs the package rules in root AGENTS.md", label: "needs a shared root AGENTS.md"}
 	case adapter.ConflictCopilotRuleHost:
 		return explanation{reason: "this project's instruction files put package rules where copilot would miss them or see them twice", label: "does not load this project's package rule file exactly once"}
 	default: // adapter.ConflictGrokRuleHost

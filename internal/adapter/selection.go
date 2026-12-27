@@ -27,7 +27,7 @@ type ConflictKind string
 
 const (
 	// ConflictAntigravityRules: Antigravity loads package rules only through
-	// the instruction host of codex or claude-code.
+	// the instruction host of codex, cursor or claude-code.
 	ConflictAntigravityRules ConflictKind = "antigravity_rules"
 	// ConflictAntigravityRuleHost: that host is not the root AGENTS.md.
 	ConflictAntigravityRuleHost ConflictKind = "antigravity_rule_host"
@@ -37,6 +37,7 @@ const (
 	// ConflictGrokRuleHost: package rules land in a file Grok does not load,
 	// or in two files it loads both of.
 	ConflictGrokRuleHost    ConflictKind = "grok_rule_host"
+	ConflictCursorRuleHost  ConflictKind = "cursor_rule_host"
 	ConflictCopilotRuleHost ConflictKind = "copilot_rule_host"
 )
 
@@ -82,7 +83,7 @@ func (selection Selection) HookImporters(agent string) []string {
 // AntigravityRuleProducers lists the selected agents whose instruction host
 // can carry package rules to Antigravity.
 func (selection Selection) AntigravityRuleProducers() []string {
-	return selection.present("codex", "claude-code")
+	return selection.present("codex", "claude-code", "cursor")
 }
 
 // AntigravityScripts reports whether a selected companion exposes standalone scripts.

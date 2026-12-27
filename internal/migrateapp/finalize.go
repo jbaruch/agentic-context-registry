@@ -588,6 +588,11 @@ func finalizationRecords(plan migrate.FinalizePlan, ledger realize.Ledger) ([]mi
 			continue
 		}
 		replacement := replacements[edit.Kind+"\x00"+edit.ID]
+		// Inventory selected Cursor for this native and finalization verified
+		// rule coverage. Its replacement is part of the shared package block.
+		if edit.Kind == "rule" && strings.HasPrefix(edit.Path, ".cursor/rules/") {
+			replacement = "AGENTS.md"
+		}
 		if replacement == "" {
 			for key, candidate := range replacements {
 				if strings.HasSuffix(key, "\x00"+edit.ID) && (replacement == "" || candidate < replacement) {
