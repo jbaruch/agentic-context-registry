@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -24,7 +25,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
-	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
@@ -1226,73 +1226,103 @@ func tesslHookOwnership(content []byte, projectDirectory string, inventory migra
 		groups, _ := event.([]any)
 		for _, entry := range groups {
 			group, _ := entry.(map[string]any)
-			preserve.VisitHookCommands(group, func(command string, args any) {
-				dispatcher = dispatcher || tesslDispatcher.MatchString(strings.TrimSpace(command))
-				pluginScript = pluginScript || installedPluginScript(hookScript(command, stringArguments(args)), projectDirectory, inventory)
-			})
+			kind, _ := tesslHookGroup(group, projectDirectory, inventory)
+			dispatcher = dispatcher || kind == "tessl-dispatcher"
+			pluginScript = pluginScript || kind == "tessl-plugin-path-hook"
 		}
 	}
 	return dispatcher, pluginScript
 }
 
-func hookScript(command string, args []string) string {
-	trimmed := strings.TrimSpace(command)
-	// A script at the start of a shell pipeline or compound command does
-	// not prove ownership of the rest of the command.
-	if strings.ContainsAny(trimmed, "&|;<>\n\r`()") {
-		return ""
-	}
-	if trimmed == "bash" || trimmed == "sh" {
-		if len(args) == 0 {
-			return ""
-		}
-		return args[0]
-	}
-	for _, interpreter := range []string{"bash", "sh"} {
-		if rest, found := strings.CutPrefix(trimmed, interpreter+" "); found {
-			return firstCommandToken(rest)
-		}
-	}
-	return firstCommandToken(trimmed)
-}
+// Only literal flag values can be recognized without interpreting a shell.
+const tesslRun = "tessl hook run"
+const tesslWord = `[a-zA-Z0-9_./:@+-]+`
+const tesslValue = `(?:` + tesslWord + `|"` + tesslWord + `"|'` + tesslWord + `')`
 
-func firstCommandToken(command string) string {
-	command = strings.TrimSpace(command)
-	if command == "" {
-		return ""
+var tesslDispatcher = regexp.MustCompile(`^` + tesslRun +
+	`(?:[ \t]+--plugin-path=` + tesslValue + `)?` +
+	`(?:[ \t]+--event=` + tesslValue + `)?` +
+	`(?:[ \t]+--agent=` + tesslValue + `)?` +
+	`(?:[ \t]+--schema-version=1)?$`)
+
+// A command identifies a candidate. Only the complete single-handler value
+// proves ownership, including the absence of overrides and extra fields.
+func tesslHookGroup(group map[string]any, projectDirectory string, inventory migrate.Report) (string, bool) {
+	check := func(handler map[string]any, nested bool) (string, bool) {
+		for _, key := range []string{"command", "command_windows", "bash", "powershell"} {
+			command, ok := handler[key].(string)
+			if !ok {
+				continue
+			}
+			expected := map[string]any{key: command}
+			if nested || key == "bash" || key == "powershell" {
+				expected["type"] = "command"
+			}
+			trimmed := strings.Trim(command, " \t")
+			flags, prefix := strings.CutPrefix(trimmed, tesslRun)
+			var kind string
+			switch {
+			case tesslDispatcher.MatchString(trimmed):
+				kind = "tessl-dispatcher"
+			case prefix && strings.HasPrefix(strings.TrimLeft(flags, " \t"), "--"):
+				return "", true
+			default:
+				script := hookScript(trimmed, handler["args"])
+				if !installedPluginScript(script, projectDirectory, inventory) {
+					continue
+				}
+				kind = "tessl-plugin-path-hook"
+				if trimmed == "bash" || trimmed == "sh" {
+					expected["args"] = []any{script}
+				}
+			}
+			if nested {
+				expected = map[string]any{"hooks": []any{expected}}
+			}
+			if key == "command_windows" || !reflect.DeepEqual(group, expected) {
+				return "", true
+			}
+			return kind, false
+		}
+		return "", false
 	}
-	if command[0] == '\'' || command[0] == '"' {
-		quote := command[0]
-		if end := strings.IndexByte(command[1:], quote); end >= 0 {
-			if rest := command[end+2:]; rest == "" || rest[0] == ' ' || rest[0] == '\t' {
-				return command[1 : end+1]
+	if handlers, ok := group["hooks"].([]any); ok {
+		for _, item := range handlers {
+			handler, _ := item.(map[string]any)
+			if kind, ambiguous := check(handler, true); kind != "" || ambiguous {
+				return kind, ambiguous
 			}
 		}
-		return ""
 	}
-	if fields := strings.Fields(command); len(fields) != 0 {
-		return fields[0]
-	}
-	return ""
+	return check(group, false)
 }
 
-func stringArguments(value any) []string {
-	if values, ok := value.([]string); ok {
-		return append([]string(nil), values...)
-	}
-	items, ok := value.([]any)
-	if !ok {
-		return nil
-	}
-	result := make([]string, 0, len(items))
-	for _, item := range items {
-		text, ok := item.(string)
-		if !ok {
-			return nil
+func hookScript(command string, args any) string {
+	if command == "bash" || command == "sh" {
+		if items, ok := args.([]any); ok && len(items) != 0 {
+			path, _ := items[0].(string)
+			return path
 		}
-		result = append(result, text)
+		return ""
 	}
-	return result
+	for _, interpreter := range []string{"bash ", "sh "} {
+		if rest, found := strings.CutPrefix(command, interpreter); found {
+			command = strings.TrimLeft(rest, " \t")
+			break
+		}
+	}
+	if strings.ContainsAny(command, "&|;<>\n\r`\\()") {
+		return ""
+	}
+	if len(command) >= 2 && (command[0] == '\'' || command[0] == '"') && command[len(command)-1] == command[0] {
+		command = command[1 : len(command)-1]
+	} else if strings.ContainsAny(command, " \t") {
+		return ""
+	}
+	if strings.ContainsAny(command, "'\"") {
+		return ""
+	}
+	return command
 }
 
 func installedPluginScript(script, projectDirectory string, inventory migrate.Report) bool {

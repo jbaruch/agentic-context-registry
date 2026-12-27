@@ -807,9 +807,9 @@ func TestStaleReferenceScanSkipsTrackedSymlinkToProjectFile(t *testing.T) {
 func TestFinalizeRollbackReportListsRemovals(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	spliceEntries := []string{
-		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --slot=one"}]}`,
-		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --slot=two"}]}`,
-		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --slot=three"}]}`,
+		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --agent=claude-code --schema-version=1"}]}`,
+		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event='SessionStart' --agent=claude-code --schema-version=1"}]}`,
+		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=SessionStart --agent=claude-code --schema-version=1"}]}`,
 	}
 	settings := []byte(`{"hooks":{"SessionStart":[` + strings.Join(spliceEntries, ",") + `]}}`)
 	if err := os.WriteFile(filepath.Join(root, ".claude/settings.json"), settings, 0o644); err != nil {

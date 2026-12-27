@@ -3,10 +3,12 @@ package preserve
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // ForeignSelector identifies a non-ACR config entry by positive structural
@@ -66,84 +68,50 @@ func FindEmptyForeignArrays(format adapter.ConfigFormat, filename string, conten
 	return result, nil
 }
 
-// FindForeignHookGroups selects whole event entries by decoded command.
-// A splice cannot remove one handler without removing its siblings.
-func FindForeignHookGroups(format adapter.ConfigFormat, filename string, content []byte, owns func(command string, args any) bool) ([]ForeignSelector, error) {
+// FindForeignHookGroups selects complete, comment-free event entries. The
+// caller distinguishes unrelated groups from ambiguous foreign evidence.
+func FindForeignHookGroups(format adapter.ConfigFormat, filename string, content []byte, classify func(group map[string]any) (owned, ambiguous bool)) ([]ForeignSelector, error) {
 	document, err := parseConfigDocument(format, filename, content, false)
 	if err != nil {
 		return nil, err
+	}
+	// A later TOML table can extend an earlier array element. Match native
+	// groups in event order against the whole document, before checking spans.
+	var events map[string]any
+	next := make(map[string]int)
+	if format == adapter.ConfigTOML {
+		var config map[string]any
+		if err := toml.Unmarshal(content, &config); err != nil {
+			return nil, conflict(CodeConfigConflict, filename, "invalid TOML, repair the config and retry")
+		}
+		events, _ = config["hooks"].(map[string]any)
 	}
 	var result []ForeignSelector
 	for _, location := range document.locations() {
 		if location.kind != adapter.ConfigElement || len(location.container) != 2 || location.container[0] != "hooks" {
 			continue
 		}
-		group, ok := decodedEntry(format, location).(map[string]any)
-		if !ok {
-			continue
-		}
-		var owned, unowned bool
-		complete := VisitHookCommands(group, func(command string, args any) {
-			if owns(command, args) {
-				owned = true
-			} else {
-				unowned = true
+		span, _ := decodedEntry(format, location).(map[string]any)
+		group := span
+		if _, native := location.formatData.(*tomlNativeHookGroup); native {
+			event := location.container[1]
+			groups, _ := events[event].([]any)
+			if next[event] >= len(groups) {
+				return nil, conflict(CodeConfigConflict, filename, fmt.Sprintf("cannot locate hooks.%s, review the event tables before retrying", event))
 			}
-		})
-		if !owned {
+			group, _ = groups[next[event]].(map[string]any)
+			next[event]++
+		}
+		owned, ambiguous := classify(group)
+		if !owned && !ambiguous {
 			continue
 		}
-		if unowned || !complete {
-			return nil, conflict(CodeConfigConflict, filename, fmt.Sprintf("mixed hook group at %s, separate the foreign commands from the other handlers before retrying", strings.Join(location.container, ".")))
+		if ambiguous || location.tableContinuation() != "" || !reflect.DeepEqual(group, span) || (format == adapter.ConfigTOML && hasTOMLComment(tomlEntryDocument(location))) {
+			return nil, conflict(CodeConfigConflict, filename, fmt.Sprintf("mixed hook group at %s, separate the foreign command from other handlers, fields and comments before retrying", strings.Join(location.container, ".")))
 		}
 		result = append(result, ForeignSelector{Container: append([]string(nil), location.container...), Kind: location.kind, Raw: append([]byte(nil), location.raw...)})
 	}
 	return result, nil
-}
-
-// VisitHookCommands visits the decoded commands of one event entry, including
-// platform overrides. It reports whether every handler has a known command shape.
-func VisitHookCommands(group map[string]any, visit func(command string, args any)) bool {
-	keys := [...]string{"command", "command_windows", "bash", "powershell"}
-	complete := true
-	visitHandler := func(handler map[string]any) {
-		_, nested := handler["hooks"]
-		kind, typed := handler["type"]
-		if nested || (typed && kind != "command") {
-			complete = false
-		}
-		found := false
-		for _, key := range keys {
-			if value, present := handler[key]; present {
-				command, ok := value.(string)
-				if !ok {
-					complete = false
-					continue
-				}
-				found = true
-				visit(command, handler["args"])
-			}
-		}
-		if !found {
-			complete = false
-		}
-	}
-	if handlers, grouped := group["hooks"].([]any); grouped {
-		for _, item := range handlers {
-			handler, _ := item.(map[string]any)
-			visitHandler(handler)
-		}
-		for _, key := range keys {
-			if _, present := group[key]; present {
-				// An entry combining a command and a handler list is ambiguous.
-				visitHandler(group)
-				break
-			}
-		}
-	} else {
-		visitHandler(group)
-	}
-	return complete
 }
 
 // ConfigTableAddressable reports whether container is written as its own TOML

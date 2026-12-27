@@ -629,8 +629,12 @@ func TestFinalizationRemovalAfterKeyReorder(t *testing.T) {
 			}
 			content := readFile(t, filepath.Join(project, tc.path))
 			remove := func(literal string) ([]byte, error) {
-				selectors, err := preserve.FindForeignHookGroups(format, tc.path, content, func(command string, _ any) bool {
-					return strings.Contains(command, literal)
+				selectors, err := preserve.FindForeignHookGroups(format, tc.path, content, func(group map[string]any) (bool, bool) {
+					if handlers, ok := group["hooks"].([]any); ok && len(handlers) == 1 {
+						group, _ = handlers[0].(map[string]any)
+					}
+					command, _ := group["command"].(string)
+					return strings.Contains(command, literal), false
 				})
 				if err != nil || len(selectors) == 0 {
 					t.Fatalf("no %q evidence in %s: %v", literal, tc.path, err)

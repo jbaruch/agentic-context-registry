@@ -20,6 +20,7 @@ func TestFinalizeRewrittenInlineHooks(t *testing.T) {
 		{"separate groups", "{hooks=[" + user + "]}, {hooks=[" + dispatcher + "]}", false},
 		{"mixed group", "{hooks=[{type='command',command='echo keep'}, " + dispatcher + "]}", true},
 		{"Windows override", "{hooks=[{type='command',command='tessl hook run',command_windows='echo keep'}]}", true},
+		{"comment inside handlers", "{hooks=[\n # keep my note\n " + dispatcher + ",\n]}", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
@@ -52,6 +53,51 @@ func TestFinalizeRewrittenInlineHooks(t *testing.T) {
 			}
 			if err != nil || got != strings.Replace(before, ", {hooks=["+dispatcher+"]}", "", 1) {
 				t.Fatalf("expected only the dispatcher to be removed: %v, config=%.180s", err, got)
+			}
+		})
+	}
+}
+
+func TestFinalizeRefusesUnprovenHookGroups(t *testing.T) {
+	const path = ".codex/config.toml"
+	const group = "[[hooks.Stop]]\n"
+	const handler = "[[hooks.Stop.hooks]]\ntype='command'\n"
+	const dispatcher = handler + "command='tessl hook run'\n"
+	for _, tc := range []struct{ name, config string }{
+		{"table comment", "[[hooks.Stop]] # keep this note\n" + dispatcher},
+		{"extra handler field", group + dispatcher + "user_note='keep me'\n"},
+		{"extra group field", group + "user_note='keep me'\n" + dispatcher},
+		{"second dispatcher", group + dispatcher + dispatcher},
+		{"dispatcher after other table", group + handler + "command='echo keep'\n[other]\n" + dispatcher},
+		{"escaped quote", group + handler + `command='''tessl hook run --event="Stop\" --agent='"; echo keep; # ' '''` + "\n"},
+		{"unknown flag", group + handler + "command='tessl hook run --event=Stop --slot=one'\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, path, tc.config)
+			coexist(t, root)
+			before := hashTreeWithModes(t, root)
+			report, err := finalize(t, root, false)
+			if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+				t.Fatalf("expected a hooks.Stop conflict without writes, wrote=%v, err=%v, config=%.180q", report.Wrote, err, readProjectFile(t, root, path))
+			}
+		})
+	}
+}
+
+func TestFinalizeRefusesExtraHookArguments(t *testing.T) {
+	const path = ".claude/settings.json"
+	for _, tc := range []struct{ name, handler string }{
+		{"dispatcher", `{"type":"command","command":"tessl hook run","args":["keep"]}`},
+		{"plugin script", `{"type":"command","command":"bash","args":[".tessl/plugins/example/orphan/hooks/run.sh","keep"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, ".tessl/plugins/example/orphan/hooks/run.sh", "#!/bin/sh\n")
+			writeProjectFile(t, root, path, `{"hooks":{"Stop":[{"hooks":[`+tc.handler+`]}]}}`)
+			plan, _, err := planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+			if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || len(plan.Edits) != 0 {
+				t.Fatalf("expected a hooks.Stop conflict without edits, got %d edits, err=%v", len(plan.Edits), err)
 			}
 		})
 	}

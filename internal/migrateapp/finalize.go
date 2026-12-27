@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -42,9 +41,6 @@ func emptyMigrationReport(options Options) migrate.MigrationReport {
 		Blockers: []migrate.Blocker{}, AcceptedChanges: []migrate.AcceptedChange{},
 	}
 }
-
-// A dispatcher may carry Tessl flags, but never a shell prefix or a second command.
-var tesslDispatcher = regexp.MustCompile(`^tessl hook run([ \t]+--[a-zA-Z0-9-]+=("[^"\r\n$\x60]*"|'[^'\r\n]*'|[a-zA-Z0-9_./:@+-]+))*$`)
 
 func planFinalization(projectDirectory string, inventory migrate.Report, ledger realize.Ledger, accepted migrate.AcceptedSet) (plan migrate.FinalizePlan, blockers []migrate.Blocker, err error) {
 	snapshot, err := adapter.NewRootSnapshot(projectDirectory)
@@ -94,9 +90,9 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 					Path: host.path, Kind: "structured-container", ID: "tessl.hooks." + empty.Key, Reason: "empty Tessl hook container",
 				})
 			}
-			selectors, findErr = preserve.FindForeignHookGroups(host.format, host.path, observed.Content, func(command string, args any) bool {
-				return tesslDispatcher.MatchString(strings.TrimSpace(command)) ||
-					installedPluginScript(hookScript(command, stringArguments(args)), projectDirectory, inventory)
+			selectors, findErr = preserve.FindForeignHookGroups(host.format, host.path, observed.Content, func(group map[string]any) (bool, bool) {
+				kind, ambiguous := tesslHookGroup(group, projectDirectory, inventory)
+				return kind != "", ambiguous
 			})
 			if findErr != nil {
 				return migrate.FinalizePlan{}, nil, findErr
