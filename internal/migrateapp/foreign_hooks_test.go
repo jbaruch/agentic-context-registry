@@ -207,3 +207,42 @@ func TestFinalizeProtectsScriptsUsedByRetainedHooks(t *testing.T) {
 		})
 	}
 }
+
+func TestFinalizeMatchesDeclaredScriptArguments(t *testing.T) {
+	const manifest = ".tessl/plugins/example/alpha/.tessl-plugin/plugin.json"
+	const settings = ".claude/settings.json"
+	for _, tc := range []struct{ name, declaration, handler string }{
+		{"argv", `"command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/session-start.sh","session-end"]`,
+			`"command":"bash","args":["${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/alpha/hooks/session-start.sh","session-end"]`},
+		{"command", `"command":"bash \"${TESSL_PLUGIN_DIR}/hooks/session-start.sh\" session-end"`,
+			`"command":"bash \"${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/alpha/hooks/session-start.sh\" session-end"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := seedConsumer(t)
+			writeProjectFile(t, root, manifest, `{"name":"example/alpha","hooks":{"SessionStart":[{"hooks":[{"type":"command",`+tc.declaration+`}]}]}}`)
+			content := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command",` + tc.handler + `}]}]}}`
+			writeProjectFile(t, root, settings, content)
+			plan, _, err := planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+			if err != nil || string(planPaths(plan)[settings].After) != `{"hooks":{"SessionStart":[]}}` {
+				t.Fatalf("exact declared invocation should be removed: %v", err)
+			}
+			writeProjectFile(t, root, settings, strings.Replace(content, "session-end", "user-argument", 1))
+			plan, _, err = planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+			if err == nil || !strings.Contains(err.Error(), "hooks.SessionStart") || len(plan.Edits) != 0 {
+				t.Fatalf("changed argument should block all edits: %v", err)
+			}
+		})
+	}
+}
+
+func TestFinalizeProtectsShellEscapedScript(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, ".tessl/plugins/example/orphan/hooks/my hook.sh", "#!/bin/sh\n")
+	writeProjectFile(t, root, ".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash .tessl/plugins/example/orphan/hooks/my\\ hook.sh --keep"}]}]}}`)
+	coexist(t, root)
+	before := hashTreeWithModes(t, root)
+	report, err := finalize(t, root, false)
+	if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatalf("escaped script reference should block all writes, wrote=%v, err=%v", report.Wrote, err)
+	}
+}

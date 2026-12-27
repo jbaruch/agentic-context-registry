@@ -59,7 +59,7 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 				continue
 			}
 			parsed, err := tesslplugin.ParseHookCommand(hook.Command, hook.Args)
-			if err != nil || len(parsed.Args) != 0 {
+			if err != nil {
 				continue
 			}
 			root := install.Root
@@ -72,7 +72,7 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 				if host.agent != "claude-code" {
 					continue
 				}
-				args = []string{root + "/" + parsed.Path}
+				args = append([]string{root + "/" + parsed.Path}, parsed.Args...)
 			}
 			if err := add(hook.NativeEvent, command, args); err != nil {
 				return nil, err
@@ -154,10 +154,22 @@ func (host finalizationConfig) checkRetainedHooks(content []byte, projectDirecto
 	return nil
 }
 
-// Search all literal operands, including a script followed by arguments or
-// another command. Match whole paths so run.sh.bak stays independent.
+// A backslash can escape the next character in a shell command or separate
+// Windows path components. Either interpretation can veto deletion.
 func referencesDeletion(value, projectDirectory string, deleted map[string]bool) bool {
-	value = strings.NewReplacer("'", "", "\"", "", "\\", "/").Replace(value)
+	value = strings.NewReplacer("'", "", "\"", "").Replace(value)
+	if strings.Contains(value, "\\") {
+		unescaped := strings.NewReplacer("\\\n", "", "\\", "").Replace(value)
+		if mentionsDeletedPath(unescaped, projectDirectory, deleted) {
+			return true
+		}
+		value = strings.ReplaceAll(value, "\\", "/")
+	}
+	return mentionsDeletedPath(value, projectDirectory, deleted)
+}
+
+// Match whole operands so run.sh.bak stays independent of run.sh.
+func mentionsDeletedPath(value, projectDirectory string, deleted map[string]bool) bool {
 	if filepath.IsAbs(projectDirectory) {
 		value = strings.ReplaceAll(value, filepath.ToSlash(projectDirectory)+"/", "")
 	}
