@@ -83,7 +83,11 @@ func TestBundledSkillLifecycle(t *testing.T) {
 	run(0, []item{{"codex", shared, "unchanged"}, {"copilot", shared, "unchanged"}}, "setup")
 	writeProjectText(t, shared, "SKILL.md", strings.Replace(show, "acr-version:", "acr-version: old #", 1))
 	run(0, []item{{"codex", shared, "outdated"}, {"copilot", shared, "outdated"}}, "status")
-	run(0, []item{{"codex", shared, "removed"}, {"copilot", shared, "removed"}}, "remove")
+	receipt := readProjectText(t, shared, ".acr-skill-hashes")
+	run(0, []item{{"codex", shared, "foreign"}, {"copilot", shared, "foreign"}}, "remove")
+	if got := readProjectText(t, shared, ".acr-skill-hashes"); got != receipt {
+		t.Fatal("removal changed the receipt for the edited files")
+	}
 	run(0, []item{{"codex", shared, "outdated"}, {"copilot", shared, "outdated"}}, "status")
 
 	codexHome := filepath.Join(home, "codex-config")
