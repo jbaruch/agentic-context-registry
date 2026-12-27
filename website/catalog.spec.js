@@ -9,12 +9,12 @@ const now = new Date('2026-12-24T12:00:00Z')
  * Serves catalog.json and records the URLs requested for it.
  * @param {import('@playwright/test').Page} page
  * @param {(catalog: any) => any} [change]
- * @param {{ status?: number, body?: string | Buffer }} [override]
+ * @param {{ status?: number, body?: string | Buffer, controlledTimers?: boolean }} [override]
  */
 async function serveCatalog(page, change = catalog => catalog, override = {}) {
   /** @type {string[]} */
   const urls = []
-  await page.clock.setFixedTime(now)
+  if (!override.controlledTimers) await page.clock.setFixedTime(now)
   await page.route('**/catalog.json', route => {
     urls.push(route.request().url())
     const body = override.body ?? JSON.stringify(change(JSON.parse(fixture))) + '\n'
@@ -157,12 +157,12 @@ for (const width of [1440, 320]) {
     })
 
     test('clearing pending typing, Enter and Back never restore a stale timer', async ({ page }) => {
-      await serveCatalog(page)
+      await page.clock.install({ time: now })
+      await page.clock.pauseAt(new Date(now.getTime() + 10000))
+      await serveCatalog(page, undefined, { controlledTimers: true })
       await page.goto('/catalog/')
       const { query, titles, sort } = controls(page)
       await expect(titles).toHaveText(names)
-      await page.clock.install({ time: now })
-      await page.clock.pauseAt(new Date(now.getTime() + 10000))
       await query.fill('#review')
       await page.clock.fastForward(149)
       await expect(titles).toHaveText(names)
