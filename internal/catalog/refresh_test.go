@@ -47,6 +47,8 @@ func TestRefreshLightChecks(t *testing.T) {
 		{"nonpublic", func(_ *fakeGitHub, r *fakeRepository) { r.private, r.visibility = true, "private" }, "removed.nonpublic", false, false},
 		{"missing", func(g *fakeGitHub, _ *fakeRepository) { delete(g.repositories, "owner/plugin") }, "removed.missing", false, false},
 		{"transient identity", func(_ *fakeGitHub, r *fakeRepository) { r.status[""] = http.StatusBadGateway }, "deferred", true, true},
+		{"missing full name", func(_ *fakeGitHub, r *fakeRepository) { r.fullName = "" }, "deferred", true, true},
+		{"missing tree", func(_ *fakeGitHub, r *fakeRepository) { r.missingTree = true }, "deferred", true, true},
 		{"truncated tree", func(_ *fakeGitHub, r *fakeRepository) { r.truncated = true }, "deferred", true, true},
 		{"transient manifest", func(_ *fakeGitHub, r *fakeRepository) {
 			r.status["git/trees/HEAD"] = http.StatusBadGateway
@@ -224,3 +226,54 @@ func TestRefreshKeepsExactLimitPartialRow(t *testing.T) {
 }
 
 func sources(value Catalog) []string { return rowSources(value.Plugins) }
+
+func TestRefreshIdentityAppliesBeyondSlots(t *testing.T) {
+	g := newFakeGitHub(t)
+	r := g.repository("owner/plugin", 10, "beta")
+	r.private = true
+	o := testOptions(g, &fakeClock{now: fixtureNow})
+	o.Limits.KnownSources = 1
+	next, rep := refresh(t, listedCatalog(10, "github:owner/plugin", "github:owner/plugin#beta"), o)
+	if len(next.Plugins) != 0 || rep.Counts["removed.nonpublic"] != 2 {
+		t.Fatalf("rows=%v report=%v", sources(next), rep)
+	}
+}
+
+func TestRefreshVisitsEachBatchBeforeExpiry(t *testing.T) {
+	g := newFakeGitHub(t)
+	var listed []string
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		g.repository("owner/"+name, 10)
+		listed = append(listed, "github:owner/"+name)
+	}
+	clock := &fakeClock{now: fixtureNow}
+	o := testOptions(g, clock)
+	o.Limits.KnownSources = 2
+	prior := listedCatalog(10, listed...)
+	for range 4 {
+		prior, _ = refresh(t, prior, o)
+		clock.now = clock.now.Add(24 * time.Hour)
+	}
+	for _, source := range listed {
+		if g.count(strings.TrimPrefix(source, "github:")+"/git/trees/HEAD") == 0 {
+			t.Errorf("never checked %s", source)
+		}
+	}
+}
+
+func TestRefreshConfirmsNonDirectorySelector(t *testing.T) {
+	for _, link := range []bool{false, true} {
+		g := newFakeGitHub(t)
+		r := g.repository("owner/plugin", 10)
+		if link {
+			r.links["plugins/beta"] = "target"
+		} else {
+			r.files["plugins/beta"] = "file"
+		}
+		r.status["git/trees/HEAD:plugins/beta"] = http.StatusUnprocessableEntity
+		next, rep := refresh(t, listedCatalog(10, "github:owner/plugin#beta"), testOptions(g, &fakeClock{now: fixtureNow}))
+		if len(next.Plugins) != 0 || rep.Counts["removed.withdrawn"] != 1 {
+			t.Fatalf("link=%t report=%v", link, rep)
+		}
+	}
+}

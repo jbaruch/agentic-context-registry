@@ -84,6 +84,20 @@ type treeEntry struct {
 // branch, from its tree entry's mode. The Contents API cannot tell: it serves
 // a symlink to a regular file as type "file" with the target's content.
 func (a *api) regularFile(ctx context.Context, repository dependency.Repository, filePath string) (bool, error) {
+	entry, err := a.entry(ctx, repository, filePath)
+	if status(err) == http.StatusUnprocessableEntity && path.Dir(filePath) != "." {
+		parent, parentErr := a.entry(ctx, repository, path.Dir(filePath))
+		if parentErr != nil {
+			return false, parentErr
+		}
+		if parent.Mode == "100644" || parent.Mode == "100755" || parent.Mode == "120000" || parent.Mode == "160000" {
+			return false, nil
+		}
+	}
+	return entry.Type == "blob" && (entry.Mode == "100644" || entry.Mode == "100755"), err
+}
+
+func (a *api) entry(ctx context.Context, repository dependency.Repository, filePath string) (treeEntry, error) {
 	directory, name := path.Split(filePath)
 	treeish := "HEAD"
 	if directory != "" {
@@ -100,17 +114,23 @@ func (a *api) regularFile(ctx context.Context, repository dependency.Repository,
 	endpoint := "/repos/" + url.PathEscape(repository.Owner) + "/" + url.PathEscape(repository.Name) + "/git/trees/" + strings.Join(segments, "/")
 	if err := a.get(ctx, endpoint, 4<<20, &tree); err != nil {
 		if status(err) == http.StatusNotFound {
-			return false, nil
+			return treeEntry{}, nil
 		}
-		return false, err
+		return treeEntry{}, err
+	}
+	if tree.Tree == nil {
+		return treeEntry{}, errors.New("GitHub omitted the tree listing")
 	}
 	for _, entry := range tree.Tree {
 		if entry.Path == name {
-			return entry.Type == "blob" && (entry.Mode == "100644" || entry.Mode == "100755"), nil
+			if entry.Mode == "" || entry.Type == "" {
+				return treeEntry{}, errors.New("GitHub omitted tree entry metadata")
+			}
+			return entry, nil
 		}
 	}
 	if tree.Truncated {
-		return false, errors.New("GitHub truncated the tree listing")
+		return treeEntry{}, errors.New("GitHub truncated the tree listing")
 	}
-	return false, nil
+	return treeEntry{}, nil
 }

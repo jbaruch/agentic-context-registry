@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -132,47 +133,40 @@ func (c *crawler) checkedAt(plugin Plugin) time.Time {
 }
 
 // rotate shifts values by the UTC day so every one gets a turn.
-func (c *crawler) rotate(values []string) []string {
+func (c *crawler) rotate(values []string, stride int) []string {
 	if len(values) == 0 {
 		return values
 	}
-	shift := int(c.day % int64(len(values)))
+	shift := int((c.day * int64(stride)) % int64(len(values)))
 	return slices.Concat(values[shift:], values[:shift])
 }
 
 // checkKnown revisits listed sources by repository in a daily rotation,
 // within the known-source slots.
 func (c *crawler) checkKnown(ctx context.Context) {
+	ordered := c.rotate(slices.Sorted(maps.Keys(c.prior)), c.limits.KnownSources)
 	byRepository := map[string][]string{}
+	slots := map[string]int{}
 	var repositories []string
-	for source := range c.prior {
+	for i, source := range ordered {
 		key, _, _ := strings.Cut(source, "#")
-		if byRepository[key] == nil {
+		if len(byRepository[key]) == 0 {
 			repositories = append(repositories, key)
 		}
 		byRepository[key] = append(byRepository[key], source)
+		if i < c.limits.KnownSources {
+			slots[key]++
+		}
 	}
-	slices.Sort(repositories)
-	// A repository larger than the remaining slots is checked in rotation
-	// as far as they reach; the rest wait for a later pass.
-	slots := c.limits.KnownSources
-	for _, key := range c.rotate(repositories) {
+	for _, key := range repositories {
 		sources := byRepository[key]
-		slices.Sort(sources)
-		if slots <= 0 || c.budget.haltReason() != "" || c.fatal != nil {
+		if slots[key] == 0 || c.budget.haltReason() != "" || c.fatal != nil {
 			c.partial = true
 			c.counts["skipped"] += len(sources)
 			continue
 		}
-		if len(sources) > slots {
-			sources = c.rotate(sources)
-			c.partial = true
-			c.counts["skipped"] += len(sources) - slots
-			sources = sources[:slots]
-		}
-		slots -= len(sources)
 		repository, _ := dependency.ParseSource(key)
-		c.checkRepository(ctx, repository, sources)
+		c.checkRepository(ctx, repository, sources, slots[key])
 	}
 }
 
@@ -189,7 +183,7 @@ func (c *crawler) identity(ctx context.Context, repository dependency.Repository
 		return "deferred", 0
 	case status(err) == http.StatusNotFound:
 		return "missing", 0
-	case err != nil || info.ID <= 0 || info.Private == nil || info.Visibility == "":
+	case err != nil || info.ID <= 0 || info.Private == nil || info.Visibility == "" || info.FullName == "":
 		return "deferred", 0
 	case !strings.EqualFold(info.FullName, repository.FullName()):
 		return "moved", 0
@@ -209,7 +203,7 @@ func manifestPath(source string) string {
 // checkRepository light-checks the given listed sources of one repository:
 // public identity, the same repository ID and the default-branch manifest.
 // A light check never advances checked_at.
-func (c *crawler) checkRepository(ctx context.Context, repository dependency.Repository, sources []string) {
+func (c *crawler) checkRepository(ctx context.Context, repository dependency.Repository, sources []string, slots int) {
 	verdict, id := c.identity(ctx, repository)
 	switch verdict {
 	case "":
@@ -224,10 +218,15 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 		}
 		return
 	}
-	for _, source := range sources {
+	for i, source := range sources {
 		if c.prior[source].RepositoryID != repositoryID(id) {
 			// The name now belongs to another repository.
 			c.remove(source, "reused")
+			continue
+		}
+		if i >= slots {
+			c.partial = true
+			c.count("skipped")
 			continue
 		}
 		exists, err := c.api.regularFile(ctx, repository, manifestPath(source))

@@ -15,15 +15,16 @@ import (
 
 // fakeRepository is one repository's remote state on the synthetic GitHub.
 type fakeRepository struct {
-	id         int64
-	fullName   string // what GitHub reports, which differs after a move
-	private    bool
-	visibility string
-	files      map[string]string // default-branch files
-	links      map[string]string // symlink path -> in-repository target
-	submodules map[string]bool   // paths that are submodules
-	truncated  bool              // tree listings are truncated and empty
-	status     map[string]int    // path suffix -> forced status
+	id          int64
+	fullName    string // what GitHub reports, which differs after a move
+	private     bool
+	visibility  string
+	files       map[string]string // default-branch files
+	links       map[string]string // symlink path -> in-repository target
+	submodules  map[string]bool   // paths that are submodules
+	missingTree bool
+	truncated   bool           // tree listings are truncated and empty
+	status      map[string]int // path suffix -> forced status
 }
 
 type recorded struct {
@@ -101,7 +102,10 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		if directory != "" {
 			directory += "/"
 		}
-		var entries []map[string]string
+		if repository.missingTree {
+			return jsonResponse(map[string]any{})
+		}
+		entries := []map[string]string{}
 		add := func(name, mode, kind string) {
 			if entry, ok := strings.CutPrefix(name, directory); ok && !strings.Contains(entry, "/") {
 				entries = append(entries, map[string]string{"path": entry, "mode": mode, "type": kind})
@@ -121,7 +125,7 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		if repository.truncated {
 			return jsonResponse(map[string]any{"truncated": true, "tree": []any{}})
 		}
-		if entries == nil && directory != "" {
+		if len(entries) == 0 && directory != "" {
 			return respond(http.StatusNotFound, nil)
 		}
 		return jsonResponse(map[string]any{"truncated": false, "tree": entries})
