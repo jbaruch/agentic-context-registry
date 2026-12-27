@@ -52,14 +52,15 @@ type budget struct {
 	halted   string
 	requests map[string]int
 	// Core quota from rate_limit, then from every core response.
-	remaining    int
-	used         int
-	quotaCurrent bool
-	reset        time.Time
-	baselineUsed int    // usage already reflected in the opening quota
-	windowStart  int    // local core request count at that baseline
-	outsideUsed  int    // additional observed usage by concurrent callers
-	retryAfter   string // validated Retry-After advice for a throttled pass
+	remaining        int
+	used             int
+	quotaCurrent     bool
+	reset            time.Time
+	baselineUsed     int       // usage already reflected in the opening quota
+	windowStart      int       // local core request count at that baseline
+	baselineAt       time.Time // when the opening or rollover quota was observed
+	outsidePerSecond float64   // concurrent use over the observed interval
+	retryAfter       string    // validated Retry-After advice for a throttled pass
 }
 
 func newBudget(clock Clock, limits Limits) *budget {
@@ -76,7 +77,7 @@ func (b *budget) plan(core quota) {
 	now := b.clock.Now()
 	b.remaining, b.reset = core.Remaining, time.Unix(core.Reset, 0)
 	b.used, b.quotaCurrent = core.Used, true
-	b.baselineUsed, b.windowStart = core.Used, b.requests["core"]
+	b.baselineAt, b.baselineUsed, b.windowStart = now, core.Used, b.requests["core"]
 	affordable := max(core.Remaining-b.limits.CoreReserve, 0)
 	b.allowed = min(affordable, b.limits.CoreCalls)
 	if b.allowed > 0 {
@@ -86,8 +87,7 @@ func (b *budget) plan(core quota) {
 
 // projectedOutside projects only concurrent usage observed since the opening reading.
 func (b *budget) projectedOutside(now time.Time) int {
-	elapsed := max(now.Sub(b.reset.Add(-time.Hour)), time.Minute)
-	return int(math.Ceil(float64(b.outsideUsed) / elapsed.Seconds() * max(b.reset.Sub(now), 0).Seconds()))
+	return int(math.Ceil(b.outsidePerSecond * max(b.reset.Sub(now), 0).Seconds()))
 }
 
 // halt records the first stop reason. The caller holds b.mu.
@@ -206,10 +206,13 @@ func (b *budget) observe(header http.Header) {
 		b.halt("quota headers missing")
 		return
 	}
+	now := b.clock.Now()
 	if resetAt := time.Unix(q.Reset, 0); !resetAt.Equal(b.reset) {
+		b.baselineAt = now
 		b.reset, b.baselineUsed, b.windowStart = resetAt, q.Used, b.requests["core"]
 	}
-	b.outsideUsed = max(q.Used-b.baselineUsed-(b.requests["core"]-b.windowStart), 0)
+	outside := max(q.Used-b.baselineUsed-(b.requests["core"]-b.windowStart), 0)
+	b.outsidePerSecond = float64(outside) / max(now.Sub(b.baselineAt), time.Minute).Seconds()
 	b.remaining, b.used, b.quotaCurrent = q.Remaining, q.Used, true
 }
 

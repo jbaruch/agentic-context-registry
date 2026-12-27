@@ -493,6 +493,22 @@ func TestRequestTimeoutExcludesPacing(t *testing.T) {
 	})
 }
 
+func TestMidWindowConcurrentUseConsumesHeadroom(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	b := newBudget(clock, DefaultLimits())
+	reset := fixtureNow.Add(10 * time.Minute).Unix()
+	b.plan(quota{Remaining: 300, Used: 700, Reset: reset})
+	if _, err := b.admit(context.Background(), "core"); err != nil {
+		t.Fatal(err)
+	}
+	// One local call and 50 concurrent calls in one observed minute.
+	clock.now = clock.now.Add(time.Minute)
+	b.observe(coreHeader(249, 751, "X-RateLimit-Reset", strconv.FormatInt(reset, 10)))
+	if _, err := b.admit(context.Background(), "core"); stopReason(err) != "core quota headroom" {
+		t.Fatalf("another call with nine minutes of concurrent use projected: %v", err)
+	}
+}
+
 func TestBudgetReportsFreshHeadroomAfterRollover(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	limits := DefaultLimits()
