@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -55,7 +56,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandInstall:
 		preflight := installPreflight{check: application.preflight}
 		if preflight.check != nil && !invocation.LockOnly {
-			preflight.manifests = make(map[manifestKey]manifest.Manifest)
+			preflight.manifests = make(map[manifestKey]adapter.Package)
 			ctx = context.WithValue(ctx, installPreflightKey{}, &preflight)
 		}
 		var result ChangeResult
@@ -366,20 +367,29 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	} else {
 		message += "."
 	}
+	if details := result.Details(invocation.DryRun); details != "" {
+		message += "\n" + details
+	}
+	return message
+}
+
+// Details reports versions and barriers independently of the dependency write status.
+func (result ChangeResult) Details(dryRun bool) string {
+	var lines []string
 	for _, version := range result.Versions {
-		message += "\n" + version.String()
+		lines = append(lines, version.String())
 	}
 	if len(result.Resumed) != 0 {
-		if invocation.DryRun {
-			message += fmt.Sprintf("\nWould resume latest for %s and retire its rollback barrier.", strings.Join(result.Resumed, ", "))
+		if dryRun {
+			lines = append(lines, fmt.Sprintf("Would resume latest for %s and retire its rollback barrier.", strings.Join(result.Resumed, ", ")))
 		} else {
-			message += fmt.Sprintf("\nResumed latest for %s and retired its rollback barrier.", strings.Join(result.Resumed, ", "))
+			lines = append(lines, fmt.Sprintf("Resumed latest for %s and retired its rollback barrier.", strings.Join(result.Resumed, ", ")))
 		}
 	}
 	if len(result.Held) != 0 {
-		message += fmt.Sprintf("\nHeld behind a rollback barrier: %s.", strings.Join(result.Held, ", "))
+		lines = append(lines, fmt.Sprintf("Held behind a rollback barrier: %s.", strings.Join(result.Held, ", ")))
 	}
-	return message
+	return strings.Join(lines, "\n")
 }
 
 // String renders the change as SOURCE OLD -> NEW, or as SOURCE VERSION

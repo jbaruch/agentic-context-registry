@@ -144,8 +144,7 @@ func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration
 		if err != nil {
 			return LockedDependency{}, err
 		}
-		rememberManifest(ctx, declaration.Source, digest, pkg.Manifest)
-		if err := cleanup(); err != nil {
+		if err := releaseVerified(ctx, declaration.Source, digest, pkg, cleanup); err != nil {
 			return LockedDependency{}, err
 		}
 		return LockedDependency{
@@ -165,9 +164,8 @@ func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration
 		if err != nil {
 			return LockedDependency{}, err
 		}
-		rememberManifest(ctx, declaration.Source, digest, pkg.Manifest)
 		locked.ContentHash = digest
-		if err := errors.Join(validateSkillsSHResolution(locked), cleanup()); err != nil {
+		if err := errors.Join(validateSkillsSHResolution(locked), releaseVerified(ctx, declaration.Source, digest, pkg, cleanup)); err != nil {
 			return LockedDependency{}, err
 		}
 		return locked, nil
@@ -181,8 +179,7 @@ func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration
 		if err != nil {
 			return LockedDependency{}, err
 		}
-		rememberManifest(ctx, declaration.Source, digest, pkg.Manifest)
-		if err := cleanup(); err != nil {
+		if err := releaseVerified(ctx, declaration.Source, digest, pkg, cleanup); err != nil {
 			return LockedDependency{}, err
 		}
 		return LockedDependency{Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionVersion, PackageVersion: version.Version, ContentHash: digest}, nil

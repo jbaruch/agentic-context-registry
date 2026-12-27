@@ -3,12 +3,12 @@ package dependency
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -18,15 +18,25 @@ type InstallPreflight func(context.Context, *os.Root, *Project, []adapter.Packag
 type installPreflight struct {
 	sharedEnabled bool
 	check         InstallPreflight
-	manifests     map[manifestKey]manifest.Manifest
+	manifests     map[manifestKey]adapter.Package
 }
 type installPreflightKey struct{}
 type manifestKey struct{ source, digest string }
 
-func rememberManifest(ctx context.Context, source, digest string, value manifest.Manifest) {
+func capabilityPackage(source string, pkg MaterializedPackage) (adapter.Package, error) {
+	value := adapter.Package{Source: source, Manifest: pkg.Manifest, Root: os.DirFS(pkg.Root)}
+	targets, err := adapter.SharedSkillTargets(value)
+	value.Root = nil
+	value.SharedTargets = targets
+	return value, err
+}
+
+func releaseVerified(ctx context.Context, source, digest string, pkg MaterializedPackage, cleanup func() error) error {
+	var err error
 	if preflight, ok := ctx.Value(installPreflightKey{}).(*installPreflight); ok {
-		preflight.manifests[manifestKey{source, digest}] = value
+		preflight.manifests[manifestKey{source, digest}], err = capabilityPackage(source, pkg)
 	}
+	return errors.Join(err, cleanup())
 }
 
 func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *State) error {
@@ -46,7 +56,7 @@ func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *
 
 // CapabilityPackages reads manifests for the exact proposed lock, reusing packages verified during this install.
 func (resolver *Resolver) CapabilityPackages(ctx context.Context, root *os.Root, lockedPackages []LockedDependency) ([]adapter.Package, error) {
-	var manifests map[manifestKey]manifest.Manifest
+	var manifests map[manifestKey]adapter.Package
 	if preflight, ok := ctx.Value(installPreflightKey{}).(*installPreflight); ok {
 		manifests = preflight.manifests
 	}
@@ -60,22 +70,22 @@ func (resolver *Resolver) CapabilityPackages(ctx context.Context, root *os.Root,
 			if err != nil {
 				return nil, err
 			}
-			value = pkg.Manifest
-			if err := cleanup(); err != nil {
+			value, err = capabilityPackage(locked.Source, pkg)
+			if err := errors.Join(err, cleanup()); err != nil {
 				return nil, err
 			}
 		}
-		packages = append(packages, adapter.Package{Source: locked.Source, Manifest: value})
+		packages = append(packages, value)
 	}
 	return packages, nil
 }
 
 func SharedSkillsNotice(preview bool) cli.Notice {
-	verb := "Set"
+	verb := "Enabled"
 	if preview {
-		verb = "Would set"
+		verb = "Would enable"
 	}
-	return cli.Notice{Code: "shared_skills_enabled", Message: verb + " sharedSkills: true in agents.yaml so Antigravity can load plugin skills."}
+	return cli.Notice{Code: "shared_skills_enabled", Message: verb + " shared skills in agents.yaml for Antigravity."}
 }
 
 func ApplyOfferedAgents(project *Project, before realize.StateFile, invocation *cli.Invocation) error {

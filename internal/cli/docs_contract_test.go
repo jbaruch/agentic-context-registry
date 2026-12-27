@@ -322,6 +322,7 @@ func mutatingHelpFlags(help string) []string {
 	mutable := map[string]bool{
 		"--accept-reviewed-changes": true,
 		"--agent":                   true,
+		"--enable-shared-skills":    true,
 		"--finalize":                true,
 		"--freshness":               true,
 		"--force":                   true,
@@ -353,6 +354,7 @@ func safetyFlagKey(base, flag string) string {
 	suffixes := map[string]string{
 		"--accept-reviewed-changes": "--accept-reviewed-changes TOKEN",
 		"--agent":                   "--agent NAME",
+		"--enable-shared-skills":    "--enable-shared-skills",
 		"--finalize":                "--finalize",
 		"--freshness":               "--freshness POLICY",
 		"--force":                   "--force",

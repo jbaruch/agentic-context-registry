@@ -1,0 +1,25 @@
+two adapters
+$ acr install --non-interactive
+exit 4
+stdout
+stderr
+acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
+grok cannot load 1 hook (pre-tool-use) from jbaruch/ux-hooks.
+4 skills pending for Antigravity.
+  - Configure the selected rule host to write root AGENTS.md. For Claude Code, import @AGENTS.md from CLAUDE.md.
+  - Grok also discovers the package hooks ACR writes for Claude Code and Cursor, which can duplicate native dispatch or fail open. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook
+Nothing was written. Then retry your original 'acr install' command.
+
+multiple adapters
+$ acr install --non-interactive
+exit 4
+stdout
+stderr
+acr install: antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
+cursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory twice.
+grok cannot load 1 hook (pre-tool-use) from jbaruch/ux-hooks.
+7 skills pending for Antigravity. Keeping Antigravity enables shared skills.
+  - Grok also discovers the package hooks ACR writes for Claude Code and Cursor, which can duplicate native dispatch or fail open. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook
+Keep Cursor: acr init --agent cursor --non-interactive
+Keep Antigravity: acr init --agent antigravity --agent codex --non-interactive
+Nothing was written. Then retry your original 'acr install' command.

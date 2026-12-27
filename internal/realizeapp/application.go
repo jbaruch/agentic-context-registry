@@ -36,7 +36,9 @@ func capabilityError(err *adapter.UnsupportedError, command cli.Command, untouch
 		}
 	}
 	message := err.TextMessage()
-	if untouched {
+	if untouched && (command == cli.CommandInit || err.EnableSharing) {
+		message += "\nNothing was written."
+	} else if untouched {
 		message += "\nNothing was written. Then retry your original 'acr " + string(command) + "' command."
 	}
 	return &cli.Error{ExitCode: cli.ExitConflict, Code: adapter.CodeUnsupportedAdapterCapability, Message: message, Combinations: combinations, Actionable: true, Cause: err}
@@ -74,6 +76,9 @@ func checkWindowsSource(invocation cli.Invocation) error {
 
 // Execute dispatches realization and dependency commands.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	if invocation.EnableSharedSkills {
+		ctx = WithSharingPermission(ctx)
+	}
 	var mode realize.Mode
 	switch invocation.Command {
 	case cli.CommandRealize:
@@ -177,6 +182,10 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		realized, err = application.service.run(ctx, invocation.ProjectDirectory, nil, mode, false, true, &change, nil)
 	}
 	if err != nil {
+		var concurrent *ConcurrentStateChangeError
+		if !errors.As(err, &concurrent) {
+			result.Message = change.Details(invocation.DryRun)
+		}
 		return result, afterResolveError(err, invocation, change.Changed)
 	}
 	message := realizationMessage(mode, realized)
@@ -215,6 +224,12 @@ func afterResolveError(err error, invocation cli.Invocation, changed bool) error
 	if classified := (*cli.Error)(nil); errors.As(realizationError(err, invocation.Command), &classified) {
 		failure = *classified
 	}
+	var conflicts *realize.ConflictError
+	if errors.As(err, &conflicts) {
+		if grouped := diagnostic.AdviceText(err); grouped != "" {
+			failure.TextMessage, failure.Message = grouped, grouped
+		}
+	}
 	separator := "; "
 	if invocation.Output != cli.OutputJSON {
 		separator = "\n"
@@ -230,7 +245,15 @@ func afterResolveError(err error, invocation cli.Invocation, changed bool) error
 	case invocation.DryRun:
 		failure.Message = "realization preview failed after resolving dependencies" + separator + "nothing was written: " + failure.Message
 	case changed:
-		failure.Message = fmt.Sprintf("realization failed after %s and %s were written: %s"+separator+"fix the cause, then run 'acr realize'",
+		boundary := "realization failed after %s and %s were written: "
+		if conflicts != nil {
+			boundary = "%s and %s were written. No native files changed." + separator
+		}
+		followup := "fix the cause, then run 'acr realize'"
+		if conflicts != nil && conflicts.TextMessage() != "" {
+			followup = "Then run 'acr realize'."
+		}
+		failure.Message = fmt.Sprintf(boundary+"%s"+separator+followup,
 			dependency.ProjectFilename, dependency.LockFilename, failure.Message)
 	default:
 		failure.Message = fmt.Sprintf("realization failed"+separator+"%s and %s were already current: %s"+separator+"fix the cause, then run 'acr realize'",
@@ -344,7 +367,7 @@ func realizationNotices(notices []adapter.Notice) []cli.Notice {
 
 func realizationError(err error, command cli.Command) error {
 	var usage *cli.Error
-	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented") {
+	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict") {
 		return usage
 	}
 	if local := dependency.LocalCLIError(err); local != nil {

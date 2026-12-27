@@ -127,9 +127,12 @@ type LinkSnapshot interface {
 
 // Package is one resolved dependency's manifest plus its declared file tree.
 type Package struct {
-	Source   string
-	Root     fs.FS
-	Manifest manifest.Manifest
+	// SharedTargets retains only destination names when install preflight has
+	// already released the verified package tree.
+	SharedTargets []string
+	Source        string
+	Root          fs.FS
+	Manifest      manifest.Manifest
 }
 
 // DetectRequest is the input to Adapter.Detect.

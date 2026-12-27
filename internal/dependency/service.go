@@ -785,10 +785,9 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 			if err != nil {
 				return State{}, resolveOutcome{}, err
 			}
-			if err := cleanup(); err != nil {
+			if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 				return State{}, resolveOutcome{}, err
 			}
-			rememberManifest(ctx, locked.Source, locked.ContentHash, pkg.Manifest)
 			if locked.Source != declaration.Source {
 				return State{}, resolveOutcome{}, localError(cli.CodeLocalSourceChanged, declaration, fmt.Errorf("manifest identifies %s", cli.DiagnosticToken(locked.Source)))
 			}

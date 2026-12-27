@@ -572,7 +572,7 @@ func TestAntigravityRealizeEnablesSkills(t *testing.T) {
 	initRepository(t, root)
 	_, stderr, exit := runCLI(t, &Application{service: service}, "realize", "--project", root)
 	state, err := dependency.LoadState(root)
-	if exit != 0 || err != nil || !state.Project.SharedSkills || strings.Count(stderr, "Set sharedSkills: true") != 1 {
+	if exit != 0 || err != nil || !state.Project.SharedSkills || strings.Count(stderr, "Enabled shared skills") != 1 {
 		t.Fatalf("exit %d: %s, state %v, %v", exit, stderr, state.Project, err)
 	}
 }

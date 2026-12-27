@@ -42,8 +42,12 @@ type UnsupportedCombination struct {
 type UnsupportedError struct {
 	Combinations []UnsupportedCombination
 	// Guidance supplies the remedy for a selection conflict.
-	Guidance string
-	Agents   []string
+	Guidance           string
+	Agents             []string
+	Skills             int
+	Choices            []string
+	EnableSharing      bool
+	WouldEnableSharing bool
 }
 
 func (err *UnsupportedError) Error() string {
@@ -72,7 +76,8 @@ func (err *UnsupportedError) TextMessage() string {
 			g.events[c.Event] = true
 		}
 	}
-	var lines, steps []string
+	var lines []string
+	var steps diagnostic.Steps
 	for _, id := range slices.Sorted(maps.Keys(groups)) {
 		g := groups[id]
 		var kinds []string
@@ -90,25 +95,24 @@ func (err *UnsupportedError) TextMessage() string {
 				label += " (" + strings.Join(events, ", ") + ")"
 			}
 			kinds = append(kinds, label)
+			if len(err.Choices) > 0 && kind == ArtifactRule && (id == "antigravity" || id == "cursor") {
+				continue
+			}
 			if remedies := g.remedies[kind]; len(remedies) > 0 {
-				for _, remedy := range remedies {
-					if !slices.Contains(steps, remedy) {
-						steps = append(steps, remedy)
-					}
-				}
+				steps.Add(remedies...)
 				continue
 			}
 			step := err.Guidance
 			if id == "antigravity" && step == "" {
 				switch kind {
 				case ArtifactRule:
-					steps = append(steps, hostCommands(err.Agents, kind)...)
+					steps.Add(err.hostCommands(kind)...)
 					continue
 				case ArtifactScript:
 					if g.counts[ArtifactRule] > 0 {
 						continue
 					}
-					steps = append(steps, hostCommands(err.Agents, kind)...)
+					steps.Add(err.hostCommands(kind)...)
 					continue
 				case ArtifactSkill:
 					step = "Run acr realize without --agent to configure shared skills."
@@ -117,15 +121,29 @@ func (err *UnsupportedError) TextMessage() string {
 			if step == "" {
 				step = "Remove the unsupported selection or artifact."
 			}
-			if !slices.Contains(steps, step) {
-				steps = append(steps, step)
-			}
+			steps.Add(step)
 		}
-		lines = append(lines, diagnostic.Textf("%s cannot load %s from %s.", id, strings.Join(kinds, ", "), strings.Join(slices.Sorted(maps.Keys(g.sources)), ", ")))
+		format := "%s cannot load %s from %s."
+		if len(err.Choices) > 0 && id == "cursor" {
+			format = "%s would load %s from %s twice."
+		}
+		lines = append(lines, diagnostic.Textf(format, id, strings.Join(kinds, ", "), strings.Join(slices.Sorted(maps.Keys(g.sources)), ", ")))
+	}
+	if err.Skills > 0 {
+		label := "skills"
+		if err.Skills == 1 {
+			label = "skill"
+		}
+		status := fmt.Sprintf("%d %s pending for Antigravity.", err.Skills, label)
+		if err.WouldEnableSharing && len(err.Choices) > 0 {
+			status += " Keeping Antigravity enables shared skills."
+		}
+		lines = append(lines, status)
 	}
 	for _, step := range steps {
 		lines = append(lines, "  - "+diagnostic.Escape(step))
 	}
+	lines = append(lines, err.Choices...)
 	return strings.Join(lines, "\n")
 }
 
@@ -208,11 +226,14 @@ func CompanionAgents(kind ArtifactKind) []string {
 	return []string{"codex", "claude-code"}
 }
 
-func hostCommands(agents []string, kind ArtifactKind) []string {
+func (err *UnsupportedError) hostCommands(kind ArtifactKind) []string {
 	var steps []string
 	for _, host := range CompanionAgents(kind) {
-		ids := slices.Sorted(slices.Values(append(slices.Clone(agents), host)))
-		command := "acr init --agent " + strings.Join(ids, " --agent ")
+		ids := slices.Sorted(slices.Values(append(slices.Clone(err.Agents), host)))
+		command := "acr init --agent " + strings.Join(ids, " --agent ") + " --non-interactive"
+		if err.EnableSharing {
+			command += " --enable-shared-skills"
+		}
 		if kind == ArtifactRule && host == "claude-code" {
 			command = "Or, with Claude instructions importing root AGENTS.md, run " + command
 		} else if len(steps) > 0 {

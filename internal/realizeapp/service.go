@@ -214,7 +214,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if track {
 		desired.Project.EnableTrackedRealization()
 	}
-	result, err = service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, project, nil, nil, invocation != nil && invocation.Command == cli.CommandRealize)
+	result, err = service.runRootStateFrom(ctx, root, state, files, desired, selected, mode, project, nil, nil, invocation != nil && invocation.Command == cli.CommandRealize)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -520,7 +520,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	sharedEnabled := false
 	if configure && len(selected) == 0 && slices.Contains(agentIDs, "antigravity") {
 		before := state.Project.SharedSkills
-		if err := resolveSelection(ctx, &state.Project, packages); err != nil {
+		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, cli.CommandRealize); err != nil {
 			return Result{}, err
 		}
 		sharedEnabled = state.Project.SharedSkills && !before
@@ -835,6 +835,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			nextState.Lock.RealizationHash = ""
 		}
 		projectData, lockData, err := service.marshalState(nextState)
+		if err != nil {
+			return nil, err
+		}
+		projectData, err = dependency.PreserveSharingEdit(files[0].BeforeContent, projectData)
 		if err != nil {
 			return nil, err
 		}

@@ -57,7 +57,7 @@ A checkout can lose its ledger while its generated files stay on disk. The usual
 
 An unrecorded file that exactly matches a fresh render returns to `generated-only` ownership. ACR restores a differing file mode. When a release changes the bytes, ACR uses the following signatures.
 
-- The exact `acr__` path the selected adapter generates for a skill tree, hook, script or Cursor rule, including shared skills under `.agents/skills`. ACR replaces only files the current release renders. Local edits at these reserved paths can be lost without the ledger.
+- The exact `acr__` path the selected adapter generates for a skill tree, hook, script or Cursor rule, excluding the coordinator’s shared tree under `.agents/skills`. If an unrecorded shared skill differs from the package, ACR names the file and refuses to replace it. ACR replaces only files the current release renders. Local edits at these reserved paths can be lost without the ledger.
 - Validated Markdown markers claimed by current contributors. A file consisting entirely of those blocks can return to generated ownership even if incremental installs left them in a different order.
 - [Native hook commands](preservation.md#json-and-toml) in the corresponding package and artifact namespace. ACR can recover a config made entirely of recognized handlers even when a new hook is added or earlier installations left handlers in a different order. Empty project containers and comments fall outside this proof. ACR preserves project settings in shared files.
 

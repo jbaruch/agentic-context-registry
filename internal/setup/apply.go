@@ -31,6 +31,7 @@ type Result struct {
 	Freshness         string   `json:"freshness"`
 	TrackRealized     bool     `json:"track_realized,omitempty"`
 	InstructionHosts  []string `json:"instructionHosts,omitempty"`
+	HasLockedPackages bool     `json:"-"`
 	SharedEnabled     bool     `json:"-"`
 	InstructionNotice string   `json:"-"`
 }
@@ -88,17 +89,18 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
 	var enabled bool
-	var checked *dependency.State
+	var checked []realize.StateFile
+	var before []realize.StateFile
 	plan := func(root *os.Root) (dependency.State, Result, instructionMigration, error) {
-		state, _, err := dependency.LoadRootStateFiles(root)
+		state, files, err := dependency.LoadRootStateFiles(root)
 		if err != nil {
 			return dependency.State{}, Result{}, instructionMigration{}, err
 		}
+		before = files
 		project := state.Project
 		if check != nil {
 			if checked == nil {
-				original := state
-				checked = &original
+				checked = files
 				state.Project.Agents = agents
 				state.Project.Freshness = selection.Freshness
 				state.Project.TrackRealized = project.TrackRealized || selection.Track
@@ -107,16 +109,17 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 				}
 				enabled = state.Project.SharedSkills && !project.SharedSkills
 				agents = state.Project.Agents
-			} else if !reflect.DeepEqual(*checked, state) {
+			} else if !reflect.DeepEqual(checked, files) {
 				return dependency.State{}, Result{}, instructionMigration{}, errors.New("dependency state changed during setup preflight. Retry acr init")
 			}
 		}
 		result := Result{
-			SharedEnabled: enabled,
-			Changed:       enabled || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
-			Agents:        agents,
-			Freshness:     selection.Freshness,
-			TrackRealized: selection.Track || project.TrackRealized,
+			SharedEnabled:     enabled,
+			HasLockedPackages: len(state.Lock.Dependencies) > 0,
+			Changed:           enabled || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
+			Agents:            agents,
+			Freshness:         selection.Freshness,
+			TrackRealized:     selection.Track || project.TrackRealized,
 		}
 		var migration instructionMigration
 		if migrateInstructions && !result.TrackRealized {
@@ -166,7 +169,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	if selection.Track {
 		state.Project.EnableTrackedRealization()
 	}
-	if err := dependency.WriteRootState(project, state); err != nil {
+	if err := dependency.WriteSetupState(project, before, state); err != nil {
 		return Result{}, err
 	}
 	return result, nil

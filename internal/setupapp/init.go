@@ -541,9 +541,12 @@ func initMessage(result setup.Result, dryRun bool) string {
 		return instructionMigrationMessage(result, dryRun)
 	}
 	selection := strings.Join(result.Agents, ", ")
+	followup := "Run 'acr install SOURCE' to add a package."
+	if result.HasLockedPackages {
+		followup = "Run 'acr realize' to load the locked plugins."
+	}
 	if len(result.Agents) > 1 {
 		verb := "Selected agents"
-		followup := "Run 'acr install SOURCE' to add a package."
 		if dryRun && result.Changed {
 			verb = "Would select agents"
 			followup = "Rerun without --dry-run to write it."
@@ -560,18 +563,18 @@ func initMessage(result setup.Result, dryRun bool) string {
 		if dryRun && result.Changed {
 			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s.\nRerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)
 		}
-		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\nRun 'acr install SOURCE' to add a package.", dependency.ProjectFilename, selection, result.Freshness)
+		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\n%s", dependency.ProjectFilename, selection, result.Freshness, followup)
 	}
 	switch {
 	case !result.Changed:
-		return fmt.Sprintf("%s already selects %s with freshness %s.\nRun 'acr install SOURCE' to add a package.",
-			dependency.ProjectFilename, selection, result.Freshness)
+		return fmt.Sprintf("%s already selects %s with freshness %s.\n%s",
+			dependency.ProjectFilename, selection, result.Freshness, followup)
 	case dryRun:
 		return fmt.Sprintf("Would select %s with freshness %s in %s.\nRerun without --dry-run to write it.",
 			selection, result.Freshness, dependency.ProjectFilename)
 	default:
-		return fmt.Sprintf("Selected %s with freshness %s in %s.\nRun 'acr install SOURCE' to add a package.",
-			selection, result.Freshness, dependency.ProjectFilename)
+		return fmt.Sprintf("Selected %s with freshness %s in %s.\n%s",
+			selection, result.Freshness, dependency.ProjectFilename, followup)
 	}
 }
 

@@ -67,6 +67,7 @@ const (
 // Invocation is the parsed, shell-independent command contract passed to the
 // application layer.
 type Invocation struct {
+	EnableSharedSkills    bool
 	Command               Command
 	Subcommand            string
 	ProjectDirectory      string

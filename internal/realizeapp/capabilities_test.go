@@ -30,8 +30,9 @@ func TestInstallCapabilityPreflightOwnerReport(t *testing.T) {
 	err = checkInstallCapabilities(t.Context(), root, &project, packages)
 	var refusal *cli.Error
 	const want = `antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
-  - Run acr init --agent antigravity --agent codex
-  - Or, with Claude instructions importing root AGENTS.md, run acr init --agent antigravity --agent claude-code
+7 skills pending for Antigravity.
+  - Run acr init --agent antigravity --agent codex --non-interactive
+  - Or, with Claude instructions importing root AGENTS.md, run acr init --agent antigravity --agent claude-code --non-interactive
 Nothing was written. Then retry your original 'acr install' command.`
 	if !errors.As(err, &refusal) || refusal.Message != want || !project.SharedSkills {
 		t.Fatalf("proposed sharedSkills=%v, error %v", project.SharedSkills, err)

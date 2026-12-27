@@ -45,10 +45,9 @@ func verifyPackageArchive(ctx context.Context, contents []byte, repository Repos
 	if err != nil {
 		return verifiedPackage{}, err
 	}
-	if err := cleanup(); err != nil {
+	if err := releaseVerified(ctx, locked.Source, hash, pkg, cleanup); err != nil {
 		return verifiedPackage{}, err
 	}
-	rememberManifest(ctx, locked.Source, hash, pkg.Manifest)
 	return verifiedPackage{Version: pkg.Manifest.Version, ContentHash: hash, ManifestFilename: pkg.manifestFilename}, nil
 }
 

@@ -2,12 +2,12 @@ package adapter
 
 import (
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io/fs"
 	"path"
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -23,6 +23,37 @@ const SharedSkillsAdapter = "coordinator"
 // moves when the surface's rendering changes, independently of
 // CurrentBoundaryVersion, because no adapter compiles this surface.
 const SharedSkillsVersion = "4"
+
+// SharedSkillTargets lists the destination files without reading their contents.
+func SharedSkillTargets(pkg Package) ([]string, error) {
+	if pkg.Root == nil {
+		return pkg.SharedTargets, nil
+	}
+	var targets []string
+	for _, skill := range pkg.Manifest.Artifacts.Skills {
+		name, err := NativeArtifactName(pkg.Source, skill.ID)
+		if err != nil {
+			return nil, err
+		}
+		err = fs.WalkDir(pkg.Root, skill.Path, func(file string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !entry.IsDir() && !pkg.Manifest.Excluded(file) {
+				targets = append(targets, sharedTarget(name, skill.Path, file))
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return targets, nil
+}
+
+func sharedTarget(name, sourceDir, file string) string {
+	return path.Join(realize.SharedSurfaceRoot, name, strings.TrimPrefix(strings.TrimPrefix(file, sourceDir), "/"))
+}
 
 // SharedSkillIntents renders the coordinator-owned shared skill surface: one
 // generated-only target per file of every package skill, at
@@ -52,14 +83,12 @@ func SharedSkillIntents(packages []Package) ([]realize.Intent, error) {
 			if err != nil {
 				return nil, err
 			}
-			nativeRoot := path.Join(realize.SharedSurfaceRoot, name)
 			files, err := ReadPackageTree(pkg, skill.Path)
 			if err != nil {
 				return nil, fmt.Errorf("read skill %q from %s: %w", skill.ID, pkg.Source, err)
 			}
 			for _, file := range files {
-				relative := strings.TrimPrefix(strings.TrimPrefix(file.Path, skill.Path), "/")
-				target := path.Join(nativeRoot, relative)
+				target := sharedTarget(name, skill.Path, file.Path)
 				if err := realize.ValidateSharedSurfacePath(target); err != nil {
 					return nil, fmt.Errorf("shared skill %q from %s: %w", skill.ID, pkg.Source, err)
 				}
@@ -69,13 +98,12 @@ func SharedSkillIntents(packages []Package) ([]realize.Intent, error) {
 				}
 				content := RebasePackageFileReferences(file, references)
 				intents = append(intents, realize.Intent{
-					Action:           realize.ActionEnsure,
-					RecoverGenerated: true,
-					Path:             target,
-					Owner:            realize.OwnerCoordinator,
-					Content:          content,
-					Mode:             uint32(mode),
-					Ownership:        realize.OwnershipGenerated,
+					Action:    realize.ActionEnsure,
+					Path:      target,
+					Owner:     realize.OwnerCoordinator,
+					Content:   content,
+					Mode:      uint32(mode),
+					Ownership: realize.OwnershipGenerated,
 					Entries: []realize.Entry{{
 						Source: pkg.Source, ArtifactID: skill.ID, ArtifactKind: realize.ArtifactFile,
 						SourcePath: file.Path, Adapter: SharedSkillsAdapter, AdapterVersion: SharedSkillsVersion,

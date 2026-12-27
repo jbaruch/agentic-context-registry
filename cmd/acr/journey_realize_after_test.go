@@ -426,7 +426,7 @@ func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
 	}
 	project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
 	installed := project.run(0, "install", alpha.source, "--non-interactive")
-	if !loadJourneyState(t, project).Project.SharedSkills || strings.Count(installed.stderr, "Set sharedSkills: true") != 1 {
+	if !loadJourneyState(t, project).Project.SharedSkills || strings.Count(installed.stderr, "Enabled shared skills") != 1 {
 		t.Fatalf("auto-fix: %s", installed.stderr)
 	}
 }
@@ -442,5 +442,109 @@ func TestInitWithFullCapabilityAgentsWorksOffline(t *testing.T) {
 	project.run(0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 	if got := loadJourneyState(t, project).Project.Agents; !reflect.DeepEqual(got, []string{"cursor"}) {
 		t.Fatalf("offline selection: %v", got)
+	}
+}
+
+func TestInstallRefusesOccupiedSharedSkillBeforeWriting(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	for _, layout := range []string{"new project", "sharing already enabled"} {
+		t.Run(layout, func(t *testing.T) {
+			project := newJourneyProject(t, github)
+			if layout == "sharing already enabled" {
+				reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 6\nagents: [antigravity, codex]\nsharedSkills: true\nfreshness: none\n", 0644)
+			}
+			const skill = ".agents/skills/acr__example__alpha__advocate/SKILL.md"
+			reverify2Put(t, project.root, skill, "User-owned copy\n", 0644)
+			before := project.snapshot()
+			result := project.run(4, "install", plugin.source, "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			project.assertUnchanged(before, "first install with an occupied shared skill")
+			if !strings.Contains(result.stderr, "ACR does not own "+skill) {
+				t.Fatal(result.stderr)
+			}
+		})
+	}
+}
+
+func TestSharedSkillPreflightChecksOnlyPackageFiles(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	const dir = ".agents/skills/acr__example__alpha__advocate/"
+	const note = dir + "notes.md"
+	const guide = dir + "references/guide.md"
+	reverify2Put(t, project.root, note, "My notes\n", 0644)
+	reverify2Put(t, project.root, guide, "My guide\n", 0644)
+	before := project.snapshot()
+	args := []string{"install", plugin.source, "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive"}
+	out := project.run(4, args...)
+	project.assertUnchanged(before, "occupied support file")
+	if !strings.Contains(out.stderr, "ACR does not own "+guide) {
+		t.Fatal(out.stderr)
+	}
+	if err := os.Remove(project.path(guide)); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, args...)
+	assertProjectFile(t, project, note, "My notes\n", 0644)
+}
+
+func TestInitRecoveryCommandsLoadLockedPlugins(t *testing.T) {
+	for _, keep := range []string{"Cursor", "Antigravity"} {
+		t.Run(keep, func(t *testing.T) {
+			github := newJourneyGitHub(t)
+			plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+			github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+			project := newJourneyProject(t, github)
+			project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			before := project.snapshot()
+			out := project.run(4, "init", "--agent", "antigravity", "--agent", "cursor", "--agent", "claude-code", "--non-interactive")
+			project.assertUnchanged(before, "init conflict")
+			_, remedy, ok := strings.Cut(out.stderr, "Keep "+keep+": acr ")
+			if !ok || !strings.Contains(out.stderr, "1 skill") || strings.Contains(out.stderr, "retry your original") {
+				t.Fatal(out.stderr)
+			}
+			command, _, _ := strings.Cut(remedy, "\n")
+			t.Chdir(project.root)
+			fixed := project.runExact(0, strings.Fields(command)...)
+			_, next, ok := strings.Cut(fixed.stdout, "Run 'acr ")
+			command, _, complete := strings.Cut(next, "' to load the locked plugins.")
+			if !ok || !complete {
+				t.Fatal(fixed.stdout)
+			}
+			project.runExact(0, strings.Fields(command)...)
+		})
+	}
+}
+
+func TestExplicitSharingDecision(t *testing.T) {
+	for _, command := range []string{"install", "init", "realize"} {
+		t.Run(command, func(t *testing.T) {
+			github := newJourneyGitHub(t)
+			plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+			github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+			project := newJourneyProject(t, github)
+			project.run(0, "install", plugin.source, "--lock-only", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			const settings = "# Team routing\r\nschemaVersion: 6\r\nfreshness: none\r\nagents: [codex, antigravity]\r\nsharedSkills: false # Keep private\r\ndependencies:\r\n  - source: github:example/alpha\r\n    requested: latest\r\n"
+			reverify2Put(t, project.root, "agents.yaml", settings, 0644)
+			before := project.snapshot()
+			out := project.run(4, command, "--non-interactive")
+			project.assertUnchanged(before, "explicit sharedSkills refusal")
+			if !strings.Contains(out.stderr, "--enable-shared-skills") {
+				t.Fatal(out.stderr)
+			}
+			project.run(0, command, "--non-interactive", "--enable-shared-skills")
+			assertProjectFile(t, project, "agents.yaml", strings.Replace(settings, "false", "true", 1), 0644)
+
+			missing := strings.Replace(settings, "sharedSkills: false # Keep private\r\n", "", 1)
+			reverify2Put(t, project.root, "agents.yaml", missing, 0644)
+			project.run(0, command, "--non-interactive")
+			after, err := os.ReadFile(project.path("agents.yaml"))
+			if err != nil || strings.Count(string(after), "sharedSkills: true\r\n") != 1 || strings.Replace(string(after), "sharedSkills: true\r\n", "", 1) != missing {
+				t.Fatalf("automatic sharing changed unrelated bytes: %q, %v", after, err)
+			}
+		})
 	}
 }

@@ -248,19 +248,35 @@ func (err *ConflictError) Error() string {
 // TextMessage puts each advised conflict's remedy on its own line.
 func (err *ConflictError) TextMessage() string {
 	lines := make([]string, 0, len(err.Operations))
-	advised := false
-	for _, operation := range err.Operations {
-		cause := strings.TrimSuffix(operation.Reason, "; "+operation.Advice)
-		lines = append(lines, diagnostic.Escape(operation.Path+": "+cause))
-		if operation.Advice != "" {
-			advised = true
-			lines = append(lines, diagnostic.Escape(operation.Advice))
+	modified := 0
+	for _, op := range err.Operations {
+		if strings.TrimSuffix(op.Reason, "; "+op.Advice) == editedGenerated {
+			modified++
 		}
 	}
-	if !advised {
+	if modified > 1 {
+		lines = append(lines, fmt.Sprintf("%d generated files have local edits.", modified))
+	}
+	var steps diagnostic.Steps
+	for _, operation := range err.Operations {
+		cause := strings.TrimSuffix(operation.Reason, "; "+operation.Advice)
+		if modified > 1 && cause == editedGenerated {
+			lines = append(lines, "  "+diagnostic.Escape(operation.Path))
+		} else {
+			lines = append(lines, diagnostic.Escape(operation.Path+": "+cause))
+		}
+		if operation.Advice != "" {
+			steps.Add(diagnostic.Escape(operation.Advice))
+		}
+	}
+	if len(steps) == 0 {
 		return ""
 	}
-	return "realization conflicts: " + strings.Join(lines, "\n")
+	message := strings.Join(append(lines, steps...), "\n")
+	if modified > 1 {
+		return message
+	}
+	return "realization conflicts: " + message
 }
 
 // ChangesError is returned by check mode when a conflict-free plan is non-empty.

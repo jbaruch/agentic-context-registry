@@ -100,7 +100,7 @@ func TestCapabilityHostPrompt(t *testing.T) {
 			}
 			result := project.runStdin(slave, 0, append(args, "--agent", "antigravity", "--freshness", "none")...)
 			state := loadJourneyState(t, project)
-			if strings.Count(result.stderr, "Which agent should write") != 1 || !strings.Contains(result.stderr, "Claude Code") || strings.Count(result.stderr, "Set sharedSkills: true") != 1 || !state.Project.SharedSkills || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity", "codex"}) {
+			if strings.Count(result.stderr, "Which agent should write") != 1 || !strings.Contains(result.stderr, "Claude Code") || strings.Count(result.stderr, "Enabled shared skills") != 1 || !state.Project.SharedSkills || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity", "codex"}) {
 				t.Fatalf("selection: %+v\n%s", state.Project, result.stderr)
 			}
 		})

@@ -252,10 +252,9 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	}
 	// Remove the temporary inventory before any state is written: cleanup
 	// failure cannot turn a completed install into an ambiguous failed install.
-	if err := cleanup(); err != nil {
+	if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 		return result, err
 	}
-	rememberManifest(ctx, locked.Source, locked.ContentHash, pkg.Manifest)
 	locked.Path = localPath
 	opened, err := openStateRoot(project)
 	if err != nil {
