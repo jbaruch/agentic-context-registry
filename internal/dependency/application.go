@@ -53,9 +53,6 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				freshnessChoice = []string{string(invocation.Freshness)}
 			}
 			result, err = application.service.installLocal(ctx, invocation.ProjectDirectory, invocation.LocalPath, invocation.DryRun, invocation.ChooseInstallSetup, freshnessChoice...)
-			if err == nil && invocation.DryRun && invocation.SelectedInstallSetup != nil {
-				result.proposed.Project.applyInstallPolicy(&invocation)
-			}
 		} else if invocation.Reconcile {
 			result, err = application.service.reconcile(ctx, invocation.ProjectDirectory, invocation.DryRun, &invocation, resolveSelection{}, nil)
 		} else {
@@ -143,10 +140,6 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 
 func (project *Project) applyInstallPolicy(invocation *cli.Invocation) {
 	if invocation == nil {
-		return
-	}
-	if setup := invocation.SelectedInstallSetup; setup != nil {
-		project.applyInstallSetup(setup)
 		return
 	}
 	policy, _ := freshness.Resolve(project.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit)

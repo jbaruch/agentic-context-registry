@@ -263,7 +263,7 @@ func (service *Service) InstallLocal(ctx context.Context, project, localPath str
 	return service.installLocal(ctx, project, localPath, dryRun, nil, freshnessChoice...)
 }
 
-func (service *Service) installLocal(ctx context.Context, project, localPath string, dryRun bool, chooseSetup func(bool) (*cli.InstallSetup, error), freshnessChoice ...string) (result ChangeResult, err error) {
+func (service *Service) installLocal(ctx context.Context, project, localPath string, dryRun bool, chooseSetup func(cli.PackageContents) (*cli.InstallSetup, error), freshnessChoice ...string) (result ChangeResult, err error) {
 	if err := validateLocalPath(RequestedLocal, localPath); err != nil {
 		return result, err
 	}
@@ -283,7 +283,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	}
 	var setup *cli.InstallSetup
 	if chooseSetup != nil {
-		setup, err = chooseSetup(len(pkg.Manifest.Artifacts.Skills) == 0)
+		setup, err = chooseSetup(pkg.Manifest.Artifacts.LayoutContents())
 		if err != nil {
 			return result, err
 		}

@@ -25,6 +25,7 @@ const heldSource = "github:owner/plugin"
 // records the invocation it received, so a test asserts what the decorator
 // re-invoked rather than what a domain service happened to write.
 type scriptedApplication struct {
+	chosen   *cli.InstallSetup
 	calls    []cli.Invocation
 	outcomes []scriptedOutcome
 	// during runs inside each call, before its outcome is returned.
@@ -40,6 +41,13 @@ func (application *scriptedApplication) Execute(_ context.Context, invocation cl
 	application.calls = append(application.calls, invocation)
 	if application.during != nil {
 		application.during()
+	}
+	if invocation.ChooseInstallSetup != nil {
+		chosen, err := invocation.ChooseInstallSetup(cli.PackageContents{Rules: true, Skills: true})
+		if err != nil {
+			return cli.Result{}, err
+		}
+		application.chosen = chosen
 	}
 	if len(application.calls) > len(application.outcomes) {
 		return cli.Result{}, fmt.Errorf("unexpected call %d to the inner application", len(application.calls))

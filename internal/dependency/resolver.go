@@ -42,11 +42,11 @@ func (resolver *Resolver) Resolve(ctx context.Context, declaration Declaration) 
 	return locked, err
 }
 
-// The second result reports a verified package with no skills.
-func (resolver *Resolver) resolve(ctx context.Context, declaration Declaration) (LockedDependency, bool, error) {
+// The second result describes the verified manifest for first-install setup.
+func (resolver *Resolver) resolve(ctx context.Context, declaration Declaration) (LockedDependency, cli.PackageContents, error) {
 	candidate, err := resolver.candidate(ctx, declaration)
 	if err != nil {
-		return LockedDependency{}, false, err
+		return LockedDependency{}, cli.PackageContents{}, err
 	}
 	return resolver.resolveAt(ctx, declaration, candidate)
 }
@@ -140,55 +140,55 @@ func (resolver *Resolver) Candidate(ctx context.Context, declaration Declaration
 	}
 }
 
-func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration, candidate resolutionCandidate) (LockedDependency, bool, error) {
+func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration, candidate resolutionCandidate) (LockedDependency, cli.PackageContents, error) {
 	if strings.HasPrefix(declaration.Source, "tessl:") {
 		version := candidate.tesslVersion
 		if declaration.Requested == "latest" && !isStableTesslVersion(version) || declaration.Requested != "latest" && declaration.Requested != version {
-			return LockedDependency{}, false, diagnostic.WithAdvice(fmt.Errorf("invalid Tessl version candidate for %s", declaration.Source), "resolve the declared version again")
+			return LockedDependency{}, cli.PackageContents{}, diagnostic.WithAdvice(fmt.Errorf("invalid Tessl version candidate for %s", declaration.Source), "resolve the declared version again")
 		}
 		pkg, digest, cleanup, err := materializeTessl(ctx, declaration.Source, version)
 		if err != nil {
-			return LockedDependency{}, false, err
+			return LockedDependency{}, cli.PackageContents{}, err
 		}
 		if err := cleanup(); err != nil {
-			return LockedDependency{}, false, err
+			return LockedDependency{}, cli.PackageContents{}, err
 		}
 		return LockedDependency{
 			Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionVersion,
 			PackageVersion: version, ContentHash: digest,
-		}, len(pkg.Manifest.Artifacts.Skills) == 0, nil
+		}, pkg.Manifest.Artifacts.LayoutContents(), nil
 	}
 	if strings.HasPrefix(declaration.Source, "skills-sh:") {
 		if !fullCommitPattern.MatchString(candidate.commit) || declaration.Requested != "latest" && declaration.Requested != candidate.commit {
-			return LockedDependency{}, false, fmt.Errorf("invalid skills-sh commit candidate for %s", declaration.Source)
+			return LockedDependency{}, cli.PackageContents{}, fmt.Errorf("invalid skills-sh commit candidate for %s", declaration.Source)
 		}
 		if resolver.skillsSH == nil {
-			return LockedDependency{}, false, errPublicSkillsUnavailable
+			return LockedDependency{}, cli.PackageContents{}, errPublicSkillsUnavailable
 		}
 		locked := LockedDependency{Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionCommit, Commit: candidate.commit}
 		pkg, digest, cleanup, err := resolver.skillsSH.MaterializePublicSkill(ctx, locked)
 		if err != nil {
-			return LockedDependency{}, false, err
+			return LockedDependency{}, cli.PackageContents{}, err
 		}
 		locked.ContentHash = digest
 		if err := errors.Join(validateSkillsSHResolution(locked), cleanup()); err != nil {
-			return LockedDependency{}, false, err
+			return LockedDependency{}, cli.PackageContents{}, err
 		}
-		return locked, len(pkg.Manifest.Artifacts.Skills) == 0, nil
+		return locked, pkg.Manifest.Artifacts.LayoutContents(), nil
 	}
 	if name, ok := npmPackageName(declaration.Source); ok {
 		version := candidate.npm
 		if version.Name != name || !isNPMVersion(version.Version) || declaration.Requested != "latest" && declaration.Requested != version.Version {
-			return LockedDependency{}, false, diagnostic.WithAdvice(fmt.Errorf("invalid npm version candidate for %s", declaration.Source), "resolve the declared version again")
+			return LockedDependency{}, cli.PackageContents{}, diagnostic.WithAdvice(fmt.Errorf("invalid npm version candidate for %s", declaration.Source), "resolve the declared version again")
 		}
 		pkg, digest, cleanup, err := materializeNPM(ctx, declaration.Source, version)
 		if err != nil {
-			return LockedDependency{}, false, err
+			return LockedDependency{}, cli.PackageContents{}, err
 		}
 		if err := cleanup(); err != nil {
-			return LockedDependency{}, false, err
+			return LockedDependency{}, cli.PackageContents{}, err
 		}
-		return LockedDependency{Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionVersion, PackageVersion: version.Version, ContentHash: digest}, len(pkg.Manifest.Artifacts.Skills) == 0, nil
+		return LockedDependency{Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionVersion, PackageVersion: version.Version, ContentHash: digest}, pkg.Manifest.Artifacts.LayoutContents(), nil
 	}
 	return resolver.resolveGitHubAt(ctx, declaration, candidate.github)
 }
@@ -200,61 +200,61 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 	return locked, err
 }
 
-func (resolver *Resolver) resolveGitHubAt(ctx context.Context, declaration Declaration, release Release) (LockedDependency, bool, error) {
+func (resolver *Resolver) resolveGitHubAt(ctx context.Context, declaration Declaration, release Release) (LockedDependency, cli.PackageContents, error) {
 	repository, plugin, err := parseGitHubSource(declaration.Source)
 	if err != nil {
-		return LockedDependency{}, false, err
+		return LockedDependency{}, cli.PackageContents{}, err
 	}
 	if err := validateRequested(declaration.Requested); err != nil {
-		return LockedDependency{}, false, fmt.Errorf("invalid requested policy %s for %s: %w", cli.DiagnosticToken(declaration.Requested), cli.DiagnosticToken(declaration.Source), err)
+		return LockedDependency{}, cli.PackageContents{}, fmt.Errorf("invalid requested policy %s for %s: %w", cli.DiagnosticToken(declaration.Requested), cli.DiagnosticToken(declaration.Source), err)
 	}
 	if isCommitRequest(declaration.Requested) {
 		commit, err := resolver.github.ResolveCommit(ctx, repository, declaration.Requested)
 		if err != nil {
-			return LockedDependency{}, false, err
+			return LockedDependency{}, cli.PackageContents{}, err
 		}
 		locked := LockedDependency{Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionCommit, Commit: commit}
 		return resolver.finishResolution(ctx, repository, plugin, locked)
 	}
 	if release.ID <= 0 || release.Tag == "" || release.Draft || release.Prerelease {
-		return LockedDependency{}, false, diagnostic.WithAdvice(fmt.Errorf("release candidate for %s is not stable", declaration.Source), "publish a stable GitHub Release and retry")
+		return LockedDependency{}, cli.PackageContents{}, diagnostic.WithAdvice(fmt.Errorf("release candidate for %s is not stable", declaration.Source), "publish a stable GitHub Release and retry")
 	}
 	commit, err := resolver.github.ResolveCommit(ctx, repository, "refs/tags/"+release.Tag)
 	if err != nil {
 		if declaration.Requested == "latest" {
 			err = untaggedLatest(err, declaration.Source, release.Tag)
 		}
-		return LockedDependency{}, false, &ResolutionError{Source: declaration.Source, LatestLookup: declaration.Requested == "latest", Err: err}
+		return LockedDependency{}, cli.PackageContents{}, &ResolutionError{Source: declaration.Source, LatestLookup: declaration.Requested == "latest", Err: err}
 	}
 	locked := LockedDependency{
 		Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionRelease,
 		ReleaseID: release.ID, Tag: release.Tag, Commit: commit,
 	}
-	locked, skillFree, err := resolver.finishResolution(ctx, repository, plugin, locked)
+	locked, contents, err := resolver.finishResolution(ctx, repository, plugin, locked)
 	if err != nil {
-		return LockedDependency{}, false, err
+		return LockedDependency{}, cli.PackageContents{}, err
 	}
 	if err := resolver.verifyReleaseMetadata(ctx, repository, plugin, release, locked); err != nil {
-		return LockedDependency{}, false, err
+		return LockedDependency{}, cli.PackageContents{}, err
 	}
-	return locked, skillFree, nil
+	return locked, contents, nil
 }
 
-func (resolver *Resolver) finishResolution(ctx context.Context, repository Repository, plugin string, locked LockedDependency) (LockedDependency, bool, error) {
+func (resolver *Resolver) finishResolution(ctx context.Context, repository Repository, plugin string, locked LockedDependency) (LockedDependency, cli.PackageContents, error) {
 	archive, err := resolver.github.DownloadArchive(ctx, repository, locked.Commit)
 	if err != nil {
-		return LockedDependency{}, false, err
+		return LockedDependency{}, cli.PackageContents{}, err
 	}
 	verified, err := verifyPackageArchive(ctx, archive, repository, plugin, locked, resolver.warningWriter)
 	if err != nil {
-		return LockedDependency{}, false, err
+		return LockedDependency{}, cli.PackageContents{}, err
 	}
 	if locked.Kind == ResolutionRelease && !TagMatchesVersion(locked.Tag, verified.Version) {
-		return LockedDependency{}, false, diagnostic.WithAdvice(fmt.Errorf("release tag %s does not match package version %s", cli.DiagnosticToken(locked.Tag), cli.DiagnosticToken(verified.Version)), fmt.Sprintf("publish matching %s metadata and retry", verified.ManifestFilename))
+		return LockedDependency{}, cli.PackageContents{}, diagnostic.WithAdvice(fmt.Errorf("release tag %s does not match package version %s", cli.DiagnosticToken(locked.Tag), cli.DiagnosticToken(verified.Version)), fmt.Sprintf("publish matching %s metadata and retry", verified.ManifestFilename))
 	}
 	locked.PackageVersion = verified.Version
 	locked.ContentHash = verified.ContentHash
-	return locked, verified.SkillFree, nil
+	return locked, verified.Contents, nil
 }
 
 func (resolver *Resolver) verifyReleaseMetadata(ctx context.Context, repository Repository, plugin string, release Release, locked LockedDependency) error {

@@ -207,10 +207,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	var selectedSetup *cli.InstallSetup
-	if invocation != nil {
-		selectedSetup = invocation.SelectedInstallSetup
-	}
-	if invocation != nil && (selectedSetup != nil || invocation.ChooseInstallSetup != nil) && beforeFiles[0].BeforeExists {
+	if invocation != nil && invocation.ChooseInstallSetup != nil && beforeFiles[0].BeforeExists {
 		return ChangeResult{}, diagnostic.WithAdvice(fmt.Errorf("project was configured concurrently"), "retry against current state")
 	}
 	if err := CheckWindowsProjectState(state); err != nil {
@@ -259,7 +256,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	if invocation != nil && invocation.ChooseInstallSetup != nil {
-		selectedSetup, err = invocation.ChooseInstallSetup(outcome.skillFree)
+		selectedSetup, err = invocation.ChooseInstallSetup(outcome.contents)
 		if err != nil {
 			return ChangeResult{}, err
 		}
@@ -722,8 +719,8 @@ func (service *Service) ResolveMissingTessl(ctx context.Context, state *State) e
 
 // resolveOutcome reports what one resolution pass did beyond the state itself.
 type resolveOutcome struct {
-	// skillFree describes the single resolved dependency of a fresh install.
-	skillFree   bool
+	// contents describes the single verified dependency of a first install.
+	contents    cli.PackageContents
 	notices     []string
 	noticeTexts []string
 	held        []string
@@ -877,12 +874,12 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 						locked = *decision.Pin
 						err = validateHeldPin(declaration, locked)
 					default:
-						locked, outcome.skillFree, err = service.resolver.resolveAt(ctx, declaration, candidate)
+						locked, outcome.contents, err = service.resolver.resolveAt(ctx, declaration, candidate)
 					}
 				}
 			}
 		} else {
-			locked, outcome.skillFree, err = service.resolver.resolve(ctx, declaration)
+			locked, outcome.contents, err = service.resolver.resolve(ctx, declaration)
 		}
 		if err != nil {
 			var resolution *ResolutionError

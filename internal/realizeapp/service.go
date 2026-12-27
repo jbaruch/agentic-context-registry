@@ -112,10 +112,11 @@ func (err *MaterializationError) Unwrap() error {
 
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
-	Agents     []string         `json:"agents"`
-	Plan       realize.Plan     `json:"plan"`
-	Notices    []adapter.Notice `json:"notices,omitempty"`
-	RolledBack bool             `json:"rolledBack,omitempty"`
+	PackageContents *cli.PackageContents `json:"-"`
+	Agents          []string             `json:"agents"`
+	Plan            realize.Plan         `json:"plan"`
+	Notices         []adapter.Notice     `json:"notices,omitempty"`
+	RolledBack      bool                 `json:"rolledBack,omitempty"`
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -478,6 +479,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 
 	packages := make([]adapter.Package, 0, len(state.Lock.Dependencies))
+	var contents cli.PackageContents
 	var cleanups []func() error
 	defer func() {
 		for index := len(cleanups) - 1; index >= 0; index-- {
@@ -500,6 +502,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, &MaterializationError{Source: locked.Source, Err: loadErr}
 		}
 		cleanups = append(cleanups, cleanup)
+		kinds := materialized.Manifest.Artifacts.LayoutContents()
+		contents.Rules = contents.Rules || kinds.Rules
+		contents.Skills = contents.Skills || kinds.Skills
+		contents.Scripts = contents.Scripts || kinds.Scripts
 		packages = append(packages, adapter.Package{Source: locked.Source, Root: os.DirFS(materialized.Root), Manifest: materialized.Manifest})
 	}
 	if err := realize.VerifyProjectRoot(root); err != nil {
@@ -907,7 +913,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
 	}
-	return Result{Agents: agentIDs, Plan: plan, Notices: notices}, runErr
+	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
 }
 
 // coversConfiguredAgents reports whether this invocation's selection includes
@@ -1250,8 +1256,8 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 		}
 		switch id {
 		case "antigravity":
-			rules := len(adapter.Selection{Agents: ids}.AntigravityRuleProducers()) != 0
-			adapters = append(adapters, antigravity.Adapter{Rules: rules, Skills: sharedSkills, Scripts: rules || slices.Contains(ids, "cursor")})
+			selection := adapter.Selection{Agents: ids}
+			adapters = append(adapters, antigravity.Adapter{Rules: len(selection.AntigravityRuleProducers()) != 0, Skills: sharedSkills, Scripts: selection.AntigravityScripts()})
 		case "claude-code":
 			adapters = append(adapters, claudecode.New())
 		case "codex":

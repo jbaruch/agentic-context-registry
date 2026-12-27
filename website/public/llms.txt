@@ -10,7 +10,7 @@ Install ACR with one of these methods.
 
 Read the bundled skill first with `acr skill show`, and every command with `acr skill show reference`. On macOS or Linux, run `acr skill setup` for your user account or `acr skill setup --project` in a repository. On Windows, use `acr skill show`.
 
-A first install can preselect Grok, Claude Code and Cursor together for a hook-only package. A package with skills would expose two copies to Grok. In a trusted Linux or macOS Git checkout, Grok runs all six package hook events through its native binding. The imported copies stand down. When Copilot reuses Claude Code hooks alongside Cursor, start Copilot with `CURSOR_VERSION` unset.
+A first install can preselect Grok, Claude Code, Cursor and Antigravity together for a hook-only package. A package with skills would expose two copies to Grok. In a trusted Linux or macOS Git checkout, Grok runs all six package hook events through its native binding. When starting Grok inside Claude Code or Cursor, use `env -u CLAUDECODE -u CURSOR_VERSION grok` to prevent inherited variables from activating imported hooks too. When Copilot reuses Claude Code hooks alongside Cursor, start Copilot with `CURSOR_VERSION` unset.
 
 ## Docs
 

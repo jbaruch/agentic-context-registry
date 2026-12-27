@@ -20,8 +20,8 @@ type Selection struct {
 	Agents []string
 	// SharedSkills is the sharedSkills layout of agents.yaml.
 	SharedSkills bool
-	// Rules and Skills report whether a package ships that kind.
-	Rules, Skills bool
+	// Rules, Skills and Scripts report which kinds the packages ship.
+	Rules, Skills, Scripts bool
 }
 
 // ConflictKind names one reason realization refuses a selection.
@@ -49,6 +49,8 @@ const (
 	ConflictGrokRuleHost      ConflictKind = "grok_rule_host"
 	ConflictCopilotSkillTrees ConflictKind = "copilot_skill_trees"
 	ConflictCopilotRuleHost   ConflictKind = "copilot_rule_host"
+	// ConflictPackageScripts means the agent cannot expose standalone scripts.
+	ConflictPackageScripts ConflictKind = "package_scripts"
 )
 
 // AntigravityRuleFile is the only file Antigravity reads package rules from.
@@ -131,6 +133,11 @@ func (selection Selection) AntigravityRuleProducers() []string {
 	return selection.present("codex", "claude-code")
 }
 
+// AntigravityScripts reports whether a selected companion exposes standalone scripts.
+func (selection Selection) AntigravityScripts() bool {
+	return len(selection.AntigravityRuleProducers()) > 0 || selection.has("cursor")
+}
+
 // Conflicts lists the refusals that follow from the agent set, the layout and
 // the shipped artifact kinds alone. RuleHostConflicts adds the ones that
 // depend on the project's instruction files. Antigravity's own requirements
@@ -157,6 +164,13 @@ func (selection Selection) Conflicts() []SelectionConflict {
 	if selection.has("copilot") && selection.has("claude-code") {
 		if selection.Skills && len(selection.CopilotSkillTrees()) > 1 {
 			conflicts = append(conflicts, SelectionConflict{Kind: ConflictCopilotSkillTrees, Agents: []string{"copilot", "claude-code"}})
+		}
+	}
+	if selection.Scripts {
+		for _, agent := range selection.present("grok", "copilot", "antigravity") {
+			if agent != "antigravity" || !selection.AntigravityScripts() {
+				conflicts = append(conflicts, SelectionConflict{Kind: ConflictPackageScripts, Agents: []string{agent}})
+			}
 		}
 	}
 	return conflicts

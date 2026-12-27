@@ -119,6 +119,11 @@ type Artifacts struct {
 	Hooks   []HookArtifact   `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 }
 
+// LayoutContents reports the artifact kinds that constrain the agent selection.
+func (artifacts Artifacts) LayoutContents() cli.PackageContents {
+	return cli.PackageContents{Rules: len(artifacts.Rules) != 0, Skills: len(artifacts.Skills) != 0, Scripts: len(artifacts.Scripts) != 0}
+}
+
 // RuleArtifact is a Markdown instruction and its activation policy.
 type RuleArtifact struct {
 	ID         string         `json:"id" yaml:"id"`

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 // hostWith builds a machine that has exactly the named commands on PATH and
@@ -103,11 +104,16 @@ func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 		wantSelected     []string
 		wantWithheld     map[string]adapter.ConflictKind
 	}{
-		"nothing detected":        {},
-		"grok alone":              {candidates: []string{"grok"}, wantSelected: []string{"grok"}},
-		"grok with codex":         {candidates: []string{"codex", "grok"}, wantSelected: []string{"codex", "grok"}},
-		"grok with claude-code":   {candidates: []string{"claude-code", "grok"}, wantSelected: []string{"claude-code", "grok"}},
-		"companions without grok": {candidates: []string{"claude-code", "cursor"}, wantSelected: []string{"claude-code", "cursor"}},
+		"standalone scripts with a producer": {
+			candidates: []string{"antigravity", "cursor", "grok", "copilot"}, layout: Layout{Contents: &cli.PackageContents{Scripts: true}},
+			wantSelected: []string{"antigravity", "cursor"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictPackageScripts, "copilot": adapter.ConflictPackageScripts},
+		},
+		"standalone scripts without a producer": {candidates: []string{"antigravity"}, layout: Layout{Contents: &cli.PackageContents{Scripts: true}}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictPackageScripts}},
+		"nothing detected":                      {},
+		"grok alone":                            {candidates: []string{"grok"}, wantSelected: []string{"grok"}},
+		"grok with codex":                       {candidates: []string{"codex", "grok"}, wantSelected: []string{"codex", "grok"}},
+		"grok with claude-code":                 {candidates: []string{"claude-code", "grok"}, wantSelected: []string{"claude-code", "grok"}},
+		"companions without grok":               {candidates: []string{"claude-code", "cursor"}, wantSelected: []string{"claude-code", "cursor"}},
 		"grok where codex rules land in a file it does not load": {
 			candidates: []string{"codex", "grok"}, layout: Layout{RuleHosts: override},
 			wantSelected: []string{"codex"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictGrokRuleHost},

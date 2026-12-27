@@ -419,9 +419,9 @@ func TestFirstInstallWithoutAgentsYamlRunsInitQuestions(t *testing.T) {
 	if question, asked := prompter.question("freshness"); !asked || len(question.Options) == 0 || question.Options[0].Value != "install" || !question.Options[0].Selected {
 		t.Fatalf("first install freshness question = %#v, want install first and selected", question)
 	}
-	project := loadedProject(t, root)
-	if !reflect.DeepEqual(project.Agents, agents) || project.Freshness != "none" {
-		t.Fatalf("first install wrote %#v", project)
+	project := inner.chosen
+	if project == nil || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != "none" {
+		t.Fatalf("first install chose %#v", project)
 	}
 	if len(inner.calls) != 1 {
 		t.Fatalf("inner application called %d time(s), want 1", len(inner.calls))
@@ -570,8 +570,8 @@ func TestJSONBoundaryEmitsOneEnvelopeWithoutQuestions(t *testing.T) {
 			if answers.reads != 0 || questions.Len() != 0 {
 				t.Fatalf("%s read stdin %d time(s) and wrote %q", name, answers.reads, questions.String())
 			}
-			if loadedProject(t, root).Freshness != "install" {
-				t.Fatalf("%s did not settle the project: %#v", name, loadedProject(t, root))
+			if inner.chosen == nil || inner.chosen.Freshness != "install" {
+				t.Fatalf("%s chose %#v", name, inner.chosen)
 			}
 		})
 	}

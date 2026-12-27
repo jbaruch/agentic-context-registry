@@ -107,19 +107,19 @@ type Invocation struct {
 	AcceptReviewedChanges string
 	ExclusionFenceHash    string
 
-	// Set by setup, not the parser. Install publishes this selection with the
-	// dependency only after resolution succeeds. Under --dry-run it is the
-	// selection the real install would make, and nothing publishes it.
-	SelectedInstallSetup *InstallSetup
-	// ChooseInstallSetup answers first-install questions after verification when
-	// the presence of package skills changes the agents selected by default.
-	ChooseInstallSetup func(skillFree bool) (*InstallSetup, error) `json:"-"`
+	// ChooseInstallSetup selects agents after verifying the first package and before committing state.
+	ChooseInstallSetup func(PackageContents) (*InstallSetup, error) `json:"-"`
 }
 
 // AllAgents is the --agent value that stands for every detected agent. It is
 // never an adapter ID: the setup application replaces it before any command
 // reads Invocation.Agents.
 const AllAgents = "all"
+
+// PackageContents identifies the artifact kinds that constrain the agent layout.
+type PackageContents struct {
+	Rules, Skills, Scripts bool
+}
 
 // InstallSetup is the selection for an unconfigured project's first install.
 type InstallSetup struct {
@@ -130,11 +130,12 @@ type InstallSetup struct {
 
 // Result is returned by the application layer for rendering by the CLI.
 type Result struct {
-	LockPolicyPath string // Set only when this command wrote the shared lock rule.
-	Message        string
-	Value          any
-	Notices        []Notice
-	ExitCode       int
+	PackageContents *PackageContents // Verified by this invocation, when available.
+	LockPolicyPath  string           // Set only when this command wrote the shared lock rule.
+	Message         string
+	Value           any
+	Notices         []Notice
+	ExitCode        int
 }
 
 // Notice is one non-fatal diagnostic rendered on stderr and echoed in a JSON

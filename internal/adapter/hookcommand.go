@@ -108,8 +108,8 @@ func SortedEvents() []manifest.HookEvent {
 //
 //   - Grok sets GROK_HOOK_EVENT on every hook process it starts:
 //     https://docs.grok.com/build/features/hooks.md ("Environment Variables").
-//     It sets neither CLAUDECODE nor CURSOR_VERSION (grok 1.0.116), so a
-//     Claude Code or Cursor started from a Grok hook still runs its copy.
+//     A nested Grok inherits CLAUDECODE or CURSOR_VERSION. Clear both when
+//     launching it so imported copies stand down (docs/adapters.md#grok).
 //   - Cursor sets CURSOR_VERSION on every hook process, imported Claude Code
 //     hooks included. Claude Code sets CLAUDECODE=1 on its own hook
 //     processes, so a CURSOR_VERSION inherited from a Cursor terminal cannot

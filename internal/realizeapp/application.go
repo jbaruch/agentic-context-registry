@@ -128,7 +128,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
-	return cli.Result{Message: message, Value: result, Notices: realizationNotices(result.Notices)}, nil
+	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(result.Notices)}, nil
 }
 
 // resolveThenRealize runs the dependency step, which writes agents.yaml and
@@ -180,6 +180,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	}
 	result.Notices = mergeNotices(result.Notices, realizationNotices(realized.Notices))
 	realized.Notices = nil
+	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
 	result.Message += "\n" + message
 	return result, nil
@@ -257,9 +258,10 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		return cli.Result{}, uninstallError(err)
 	}
 	return cli.Result{
-		Message: uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
-		Value:   result,
-		Notices: realizationNotices(result.Notices),
+		PackageContents: result.contents,
+		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
+		Value:           result,
+		Notices:         realizationNotices(result.Notices),
 	}, nil
 }
 

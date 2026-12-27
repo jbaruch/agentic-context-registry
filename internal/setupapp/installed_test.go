@@ -256,8 +256,8 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 			},
 		},
 		"install, installed conflict with an alternative": {
-			command: []string{"install", "github:example/team-plugins"}, commands: []string{"claude", "codex", "grok"},
-			want: []string{"--agent all would select claude-code, codex, grok", "once a package ships a rule", "--agent claude-code --agent codex"},
+			command: []string{"install", "github:example/team-plugins", "--non-interactive"}, commands: []string{"claude", "codex", "grok"},
+			want: []string{"once a package ships a rule", "acr install github:example/team-plugins", "--agent claude-code --agent codex"},
 		},
 		"init, project conflict with no alternative": {
 			command: []string{"init"}, project: []string{"claude-code", "cursor", "grok"},
@@ -286,7 +286,7 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 			if test.absent != "" && strings.Contains(stderr, test.absent) {
 				t.Fatalf("stderr = %q, want no %q", stderr, test.absent)
 			}
-			if len(inner.calls) != 0 {
+			if test.command[0] == "init" && len(inner.calls) != 0 {
 				t.Fatalf("a refused --agent all reached the inner application %d time(s)", len(inner.calls))
 			}
 			assertNoProjectFile(t, root)
@@ -354,7 +354,7 @@ func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 const (
 	noticeLead          = "installed_agent_not_selected: Unselected in agents.yaml:\n%s"
 	noticeAdd           = "\nTo add %s, run in the project directory:\nacr init %s\nacr realize"
-	noticeGrok          = "\n%s: would load duplicate package skills in Grok."
+	noticeGrok          = "\n%s: would load duplicate package skills in Grok if a package ships skills."
 	noticeGrokRules     = "\n%s: does not load this project's package rule file exactly once."
 	noticeAgy           = "\nantigravity: needs sharedSkills and a root AGENTS.md from codex or claude-code."
 	noticeAgyContent    = "\nantigravity: root AGENTS.md exceeds or cannot verify Antigravity's rule limit."
@@ -1106,7 +1106,8 @@ func TestFirstInstallDoesNotOfferAgentsTheSetupQuestionJustLeftOut(t *testing.T)
 		"freshness":         {Values: []string{"outdated"}},
 		"unselected-agents": {Values: []string{"yes"}},
 	}}
-	application := installedApplication(succeeding(), prompter, nil, "claude")
+	inner := succeeding()
+	application := installedApplication(inner, prompter, nil, "claude")
 
 	if _, err := application.Execute(t.Context(), installInvocation(root)); err != nil {
 		t.Fatal(err)
@@ -1118,8 +1119,8 @@ func TestFirstInstallDoesNotOfferAgentsTheSetupQuestionJustLeftOut(t *testing.T)
 	if _, asked := prompter.question("unselected-agents"); asked {
 		t.Fatalf("asked %#v, want no offer right after the setup question", prompter.asked)
 	}
-	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
-		t.Fatalf("agents = %#v, want the setup answer", got)
+	if inner.chosen == nil || !reflect.DeepEqual(inner.chosen.Agents, []string{"codex"}) {
+		t.Fatalf("chosen = %#v, want the setup answer", inner.chosen)
 	}
 }
 
