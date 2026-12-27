@@ -312,6 +312,16 @@ requires a latest stable release. ACR release metadata is additive evidence, not
 a prerequisite for every existing package. See [publishing](publishing.md) and
 [installation policies](dependencies.md).
 
+## The plugin catalog
+
+A searchable catalog of public GitHub plugins is planned for
+[context.supply](https://context.supply/). It is not live: the website's search
+section is hidden and nothing is listed yet. It will be for discovery only. It
+will not review security, and install, update, verification and realization will
+never read it, so `acr install owner/repo` works as it does today. Until then,
+put the install command in your README. Follow [issue #430](https://github.com/jbaruch/agentic-context-registry/issues/430)
+for the design and for how listing and withdrawal will work.
+
 ## Diagnose concrete failures
 
 These are example findings, not a claim that every check runs in `acr validate`.

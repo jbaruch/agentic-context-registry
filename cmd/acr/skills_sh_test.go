@@ -213,7 +213,7 @@ func TestSkillsSHCLI(t *testing.T) {
 	remote := dependencytest.NewRemote()
 	gitPkg := newJourneyPackage(t, "acme/demo", "1.0.0")
 	remote.Latest[gitPkg.source] = dependency.Release{ID: 1, Tag: gitPkg.tag}
-	remote.Commits[gitPkg.source+"@"+gitPkg.tag] = gitPkg.commit
+	remote.Commits[gitPkg.source+"@refs/tags/"+gitPkg.tag] = gitPkg.commit
 	remote.Archives[gitPkg.source+"@"+gitPkg.commit] = gitPkg.archive
 	npm := newJourneyNPMRegistry(t)
 	npm.seed("1.2.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "1.2.0", "support")))

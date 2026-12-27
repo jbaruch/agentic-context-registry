@@ -42,7 +42,7 @@ func hostileRelease(t *testing.T, tag string, files map[string]string, metadata 
 		return string(encoded)
 	}
 	release := map[string]any{"id": 42, "tag_name": tag}
-	commitPath := "/repos/example/alpha/commits/" + tag
+	commitPath := "/repos/example/alpha/commits/refs/tags/" + tag
 	archivePath := "/repos/example/alpha/tarball/" + operandCommit
 	transport := &releaselessGitHub{
 		statuses: map[string]int{alphaLatest: 200, commitPath: 200, archivePath: 200},
@@ -107,6 +107,7 @@ func runDiagnostic(t *testing.T, app cli.Application, jsonOutput bool, args ...s
 func TestPublisherOperandsThroughInstallAndMigrate(t *testing.T) {
 	long := hostileOperand + strings.Repeat("z", 1<<20)
 	longToken := truncatedToken("z")
+	tagRefToken := `"refs/tags/` + shownOperand + strings.Repeat("z", 128-len("refs/tags/")-len(hostileOperand)) + `...[truncated]"`
 	computedHash := regexp.MustCompile(`sha256:[0-9a-f]{64}`)
 	packageFiles := func(extra map[string]string) map[string]string {
 		files := map[string]string{"rules/a.md": "Always.\n"}
@@ -139,10 +140,10 @@ func TestPublisherOperandsThroughInstallAndMigrate(t *testing.T) {
 		},
 		{
 			name: "release tag at commit lookup",
-			want: "resolve commit " + longToken + " for github:example/alpha: request GitHub API: dial tcp: connection refused; check network access and retry",
+			want: "resolve commit " + tagRefToken + " for github:example/alpha: request GitHub API: dial tcp: connection refused; check network access and retry",
 			transport: func() *releaselessGitHub {
 				transport := hostileRelease(t, long, packageFiles(nil), nil)
-				transport.failPath = "/repos/example/alpha/commits/" + long
+				transport.failPath = "/repos/example/alpha/commits/refs/tags/" + long
 				return transport
 			},
 		},
@@ -155,7 +156,7 @@ func TestPublisherOperandsThroughInstallAndMigrate(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				transport.bodies["/repos/example/alpha/commits/v1.0.0"] = string(encoded)
+				transport.bodies["/repos/example/alpha/commits/refs/tags/v1.0.0"] = string(encoded)
 				return transport
 			},
 		},

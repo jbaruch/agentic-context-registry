@@ -19,6 +19,9 @@ const (
 	MappingOriginFile     = "mapping-file"
 	MappingOriginCLI      = "cli"
 	MappingOriginVendor   = "vendor"
+	// MappingOriginDeclared marks a Tessl package mapped to the GitHub source
+	// agents.yaml already declares under the same identity.
+	MappingOriginDeclared = "declared"
 )
 
 // Mapping declares how one Tessl package maps to an ACR package source.
@@ -30,6 +33,8 @@ type Mapping struct {
 	Origin       string   `json:"origin,omitempty" yaml:"-"`
 	Overrides    []string `json:"overrides,omitempty" yaml:"-"`
 	Explicit     bool     `json:"-" yaml:"-"`
+	// LocalPath is the declared local row's path, set only for a declared mapping.
+	LocalPath string `json:"-" yaml:"-"`
 }
 
 type mappingDocument struct {
@@ -168,12 +173,15 @@ func ResolveMappings(packages []PackageReport, fileMappings, cliMappings []Mappi
 // ResolveMappingsWithVendor permits an unmapped package to fall back to its
 // local Tessl identity. Explicit mapping tiers still win.
 func ResolveMappingsWithVendor(packages []PackageReport, fileMappings, cliMappings []Mapping, vendorUnmapped bool) ([]Mapping, error) {
-	return ResolveMappingsWithVendorSources(packages, fileMappings, cliMappings, vendorUnmapped, nil, false)
+	return ResolveMappingsWithVendorSources(packages, fileMappings, cliMappings, vendorUnmapped, nil, nil, false)
 }
 
 // ResolveMappingsWithVendorSources also preserves already-vendored package
 // identities when a later migration invocation omits --vendor-unmapped.
-func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cliMappings []Mapping, vendorUnmapped bool, existing map[string]bool, installLatest bool) ([]Mapping, error) {
+//
+// declared holds the project's current declarations. With installLatest, a package no mapping tier names resolves to the
+// declared source of the same identity instead of a colliding tessl: source.
+func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cliMappings []Mapping, vendorUnmapped bool, existing map[string]bool, declared []dependency.Declaration, installLatest bool) ([]Mapping, error) {
 	fileTier, err := canonicalTier(fileMappings, MappingOriginFile)
 	if err != nil {
 		return nil, err
@@ -198,6 +206,11 @@ func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cl
 		}
 		if mapping, ok := cliByPackage[pkg.TesslIdentity]; ok {
 			tiers = append(tiers, mapping)
+		}
+		if len(tiers) == 0 && installLatest && !existing[pkg.TesslIdentity] {
+			if mapping, ok := declaredMapping(pkg, declared); ok {
+				tiers = append(tiers, mapping)
+			}
 		}
 		if len(tiers) == 0 && (vendorUnmapped || existing[pkg.TesslIdentity]) {
 			tiers = append(tiers, Mapping{From: pkg.TesslIdentity, Source: "vendor:" + pkg.TesslIdentity, Requested: "vendored", Origin: MappingOriginVendor, Explicit: true})
@@ -224,6 +237,24 @@ func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cl
 		result = append(result, selected)
 	}
 	return result, nil
+}
+
+// declaredMapping maps a package to the GitHub source the project declares
+// under its identity, keeping the declared request. Under freshness: install
+// the installed Tessl version is discarded, so a declared pin never conflicts.
+// A local row maps too; the caller restores its path.
+func declaredMapping(pkg PackageReport, declared []dependency.Declaration) (Mapping, bool) {
+	source := "github:" + pkg.TesslIdentity
+	for _, declaration := range declared {
+		if declaration.Source == source {
+			mapping := Mapping{From: pkg.TesslIdentity, Source: source, Requested: declaration.Requested, Origin: MappingOriginDeclared, Explicit: true}
+			if declaration.Requested == dependency.RequestedLocal {
+				mapping.LocalPath = declaration.Path
+			}
+			return mapping, true
+		}
+	}
+	return Mapping{}, false
 }
 
 func effectiveRequested(mapping Mapping, tesslVersion string) string {

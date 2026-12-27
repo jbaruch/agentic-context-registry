@@ -69,7 +69,7 @@ type ChangeResult struct {
 	Held         []string           `json:"held,omitempty"`
 	Resumed      []string           `json:"resumed,omitempty"`
 	Notices      []string           `json:"notices,omitempty"`
-	// Versions is reported by update only.
+	// Versions is reported by update and session-start freshness only.
 	Versions []VersionChange `json:"versions,omitempty"`
 
 	tesslPins    []LockedDependency
@@ -390,7 +390,11 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}, nil
+	result := ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}
+	if selection.installLatest {
+		result.Versions = versionChanges(before, state, "")
+	}
+	return result, nil
 }
 
 // Update refreshes one or all latest declarations without changing pins.
@@ -638,7 +642,19 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 		if current && declaration.Hold == nil {
 			continue
 		}
-		decision, err := service.holds.Resolve(ctx, declaration, existing, release)
+		var decision HoldDecision
+		_, projectPolicy := service.holds.(projectHolds)
+		if hold := declaration.Hold; hold != nil && projectPolicy && (existing == nil || !lockMatchesReference(*existing, hold.Pin)) {
+			// The project policy's held lock is missing: report from release
+			// metadata instead of downloading and verifying the held archive only
+			// to discard it. Other policies decide for themselves.
+			decision.Skip = true
+			if beyondBarrier(release, existing, hold) {
+				decision.Notice, decision.NoticeText = resumeSuggestion(declaration.Source, hold, release.Tag)
+			}
+		} else {
+			decision, err = service.holds.Resolve(ctx, declaration, existing, release)
+		}
 		if err != nil {
 			return OutdatedReport{}, &ResolutionError{Source: declaration.Source, Err: fmt.Errorf("resolve hold for %s: %w", declaration.Source, err)}
 		}

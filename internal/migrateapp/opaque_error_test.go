@@ -37,8 +37,8 @@ func TestOpaqueErrorsThroughProductionMigration(t *testing.T) {
 		{"megabyte YAML key", "v1.0.0", "source_not_a_package",
 			`"github:example/alpha" is not an ACR package: validate downloaded github:example/alpha package: decode /fixture/agent-plugin.yaml: yaml: unmarshal errors:\u000a  line 2: field ` + strings.Repeat("k", 16344) + "...[truncated]; fix the package manifest and publish a new release; " + publication, publication,
 			&releaselessGitHub{
-				statuses: map[string]int{alphaVTag: 200, "/repos/example/alpha/commits/v1.0.0": 200, "/repos/example/alpha/tarball/" + commit: 200},
-				bodies:   map[string]string{alphaVTag: `{"id":42,"tag_name":"v1.0.0"}`, "/repos/example/alpha/commits/v1.0.0": `{"sha":"` + commit + `"}`, "/repos/example/alpha/tarball/" + commit: string(archive)},
+				statuses: map[string]int{alphaVTag: 200, "/repos/example/alpha/commits/refs/tags/v1.0.0": 200, "/repos/example/alpha/tarball/" + commit: 200},
+				bodies:   map[string]string{alphaVTag: `{"id":42,"tag_name":"v1.0.0"}`, "/repos/example/alpha/commits/refs/tags/v1.0.0": `{"sha":"` + commit + `"}`, "/repos/example/alpha/tarball/" + commit: string(archive)},
 			}},
 	} {
 		for _, dryRun := range []bool{true, false} {
@@ -97,8 +97,8 @@ func TestManyInvalidDeclarationsThroughProductionMigration(t *testing.T) {
 			root := seedMappedConsumer(t, "1.0.0")
 			before := hashTreeWithModes(t, root)
 			transport := &releaselessGitHub{
-				statuses: map[string]int{alphaVTag: 200, "/repos/example/alpha/commits/v1.0.0": 200, "/repos/example/alpha/tarball/" + commit: 200},
-				bodies:   map[string]string{alphaVTag: `{"id":42,"tag_name":"v1.0.0"}`, "/repos/example/alpha/commits/v1.0.0": `{"sha":"` + commit + `"}`, "/repos/example/alpha/tarball/" + commit: string(archive)},
+				statuses: map[string]int{alphaVTag: 200, "/repos/example/alpha/commits/refs/tags/v1.0.0": 200, "/repos/example/alpha/tarball/" + commit: 200},
+				bodies:   map[string]string{alphaVTag: `{"id":42,"tag_name":"v1.0.0"}`, "/repos/example/alpha/commits/refs/tags/v1.0.0": `{"sha":"` + commit + `"}`, "/repos/example/alpha/tarball/" + commit: string(archive)},
 			}
 			app := productionMigrateApplication(t, transport)
 			mappings, err := migrate.ParseInlineMappings([]string{"example/alpha=github:example/alpha@v1.0.0"})

@@ -357,7 +357,7 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 		message += "."
 	}
 	for _, version := range result.Versions {
-		message += "\n" + versionLine(version)
+		message += "\n" + version.String()
 	}
 	if len(result.Resumed) != 0 {
 		if invocation.DryRun {
@@ -372,9 +372,9 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	return message
 }
 
-// versionLine renders one VersionChange as SOURCE OLD -> NEW, or as
-// SOURCE VERSION unchanged when the lock row did not move.
-func versionLine(version VersionChange) string {
+// String renders the change as SOURCE OLD -> NEW, or as SOURCE VERSION
+// unchanged when the lock row did not move.
+func (version VersionChange) String() string {
 	if !version.Changed {
 		return fmt.Sprintf("%s %s unchanged", version.Source, version.To)
 	}
