@@ -2,14 +2,12 @@ package setupapp
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/copilot"
@@ -23,9 +21,11 @@ import (
 )
 
 type skillItem struct {
-	Agent  string `json:"agent"`
-	Path   string `json:"path"`
-	Status string `json:"status"`
+	Agent  string      `json:"agent"`
+	Path   string      `json:"path"`
+	Status string      `json:"status"`
+	Files  []skillFile `json:"files,omitempty"`
+	Remedy string      `json:"remedy,omitempty"`
 }
 
 func skillLocation(agent string, project bool) (directory, override string) {
@@ -99,20 +99,11 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	}
 
 	items := make([]skillItem, 0, len(agents))
-	results := make(map[string]string)
+	plans := make(map[string]*skillPlan)
 	result := cli.Result{}
 	var message strings.Builder
-	finish := func() {
-		if len(items) == 0 {
-			message.WriteString("No agent skill directories selected.\n")
-		}
-		if invocation.DryRun {
-			message.WriteString("Dry run.\n")
-		}
-		result.Message = strings.TrimSuffix(message.String(), "\n")
-		result.Value = map[string]any{"agents": items, "dryRun": invocation.DryRun}
-	}
 	markdown, reference := cli.BundledSkill(version), cli.SkillCLIReference()
+	var inspectErr error
 	for _, agent := range agents {
 		directory, override := skillLocation(agent, invocation.SkillProject)
 		root := base
@@ -132,277 +123,93 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			return result, err
 		}
 		path := filepath.Join(root, directory, "acr")
-		status, seen := results[path]
-		if !seen {
-			status, err = manageSkill(root, filepath.Join(directory, "acr"), invocation, markdown, reference)
-			if err != nil {
-				items = append(items, skillItem{Agent: agent, Path: path, Status: "failed"})
-				message.WriteString(diagnostic.Textf("%s: failed (%s)\n", agent, path))
-				finish()
-				err = diagnostic.WithContext(fmt.Sprintf("%s skill at %s", agent, path), err)
-				if diagnostic.AdviceText(err) != "" {
-					return result, cli.NewActionableError(cli.Error{Message: err.Error(), Cause: err})
-				}
-				return result, err
-			}
-			results[path] = status
+		p := plans[path]
+		if p == nil {
+			p = &skillPlan{base: root, path: filepath.Join(directory, "acr")}
+			plans[path] = p
+			inspectErr = p.inspect(invocation, markdown, reference)
 		}
-		if status == "foreign" && invocation.Subcommand == "setup" {
+		item := skillItem{Agent: agent, Path: path, Status: p.status, Files: p.files}
+		if inspectErr != nil {
+			item.Status = "failed"
+		}
+		if p.blocked {
 			result.ExitCode = cli.ExitConflict
-		}
-		items = append(items, skillItem{Agent: agent, Path: path, Status: status})
-		message.WriteString(diagnostic.Textf("%s: %s (%s)\n", agent, status, path))
-		if status == "foreign" && invocation.Subcommand == "setup" {
-			message.WriteString("Move the existing entry aside and retry setup.\n")
-		}
-	}
-	finish()
-	return result, nil
-}
-
-func manageSkill(base, path string, invocation cli.Invocation, markdown, reference string) (string, error) {
-	// OpenRoot follows the user agent directory link once and pins its target.
-	root, err := os.OpenRoot(base)
-	// A configured agent home may not exist until its first setup.
-	if errors.Is(err, os.ErrNotExist) {
-		if info, statErr := os.Lstat(base); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-			return "", diagnostic.WithAdvice(err, fmt.Sprintf("repair the symlink at %s so it points to an existing directory", base))
-		} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			return "", statErr
-		}
-		if invocation.Subcommand != "setup" {
-			return "missing", nil
-		}
-		if invocation.DryRun {
-			return "installed", nil
-		}
-		if err := os.MkdirAll(base, 0o755); err != nil {
-			return "", err
-		}
-		root, err = os.OpenRoot(base)
-	}
-	if err != nil {
-		return "", diagnostic.WithAdvice(err, fmt.Sprintf("ensure %s points to an accessible directory", base))
-	}
-	defer root.Close()
-
-	parent := filepath.Dir(path)
-	info, err := root.Lstat(parent)
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "", skillSymlink(filepath.Join(base, parent))
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-
-	status, err := inspectSkill(root, path, markdown, reference)
-	if err != nil {
-		return "", err
-	}
-	switch invocation.Subcommand {
-	case "setup":
-		switch status {
-		case "current":
-			return "unchanged", nil
-		case "foreign":
-			// --force replaces only a directory, never a file named acr.
-			info, err := root.Lstat(path)
-			if err != nil {
-				return "", err
-			}
-			if !invocation.SkillForce || !info.IsDir() {
-				return status, nil
+			item.Remedy = "Move the skill directory aside and retry setup."
+			if p.forceCanInstall {
+				item.Remedy = "Run setup again with --force to install alongside the kept files."
 			}
 		}
-		action := "updated"
-		if status == "missing" {
-			action = "installed"
+		items = append(items, item)
+		if inspectErr != nil {
+			break
 		}
-		if invocation.DryRun {
-			return action, nil
+	}
+	preview := invocation.DryRun || result.ExitCode == cli.ExitConflict
+	seen := make(map[string]bool)
+	var opErr error
+	for i := range items {
+		item := &items[i]
+		p := plans[item.Path]
+		if result.ExitCode == cli.ExitConflict && !p.blocked && item.Status != "failed" {
+			item.Status = "skipped"
+			item.Files = nil
 		}
-		return action, writeSkill(root, path, status, markdown, reference)
-	case "remove":
-		if status == "current" || status == "outdated" {
-			if invocation.DryRun {
-				return "removed", nil
+		if seen[item.Path] {
+			continue
+		}
+		seen[item.Path] = true
+		if item.Status == "failed" {
+			opErr = inspectErr
+		} else if !preview && p.changes() {
+			opErr = p.apply(markdown, reference)
+		}
+		if opErr != nil {
+			item.Status = "failed"
+			item.Files = nil
+			items = items[:i+1]
+		}
+		message.WriteString(item.summary(preview, invocation.DryRun, p.blocked))
+		if opErr != nil {
+			opErr = diagnostic.WithContext(fmt.Sprintf("%s skill at %s", item.Agent, item.Path), opErr)
+			break
+		}
+	}
+	if len(items) == 0 {
+		if invocation.Subcommand == "setup" {
+			scope := ""
+			if invocation.SkillProject {
+				scope = " --project"
 			}
-			aside, err := retireSkill(root, path, status, markdown, reference)
-			if err != nil {
-				return "", err
-			}
-			if err := root.RemoveAll(aside); err != nil {
-				return "", skillCleanupError("delete the removed skill", filepath.Join(root.Name(), aside), err)
-			}
-			return "removed", nil
+			remedy := "Run acr skill setup" + scope + " --agent NAME (codex, claude-code, cursor, antigravity, grok or copilot)."
+			result.ExitCode = cli.ExitConflict
+			opErr = cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "no_skill_agent", Message: "No agent selected.", Remedy: remedy, TextMessage: "No agent selected. " + remedy})
+			preview = true
+		} else {
+			message.WriteString("No agent skill directories selected.\n")
 		}
 	}
-	return status, nil
-}
-
-func inspectSkill(root *os.Root, path, markdown, reference string) (string, error) {
-	info, err := root.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "missing", nil
+	if preview {
+		message.WriteString("Nothing was written.\n")
 	}
-	if err != nil {
-		return "", err
+	result.Message = strings.TrimSuffix(message.String(), "\n")
+	result.Value = map[string]any{"agents": items, "dryRun": invocation.DryRun}
+	if opErr != nil && diagnostic.AdviceText(opErr) != "" {
+		return result, cli.NewActionableError(cli.Error{Message: opErr.Error(), Cause: opErr})
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return "", skillSymlink(filepath.Join(root.Name(), path))
-	}
-	if !info.IsDir() {
-		return "foreign", nil
-	}
-	installed, err := root.OpenRoot(path)
-	if err != nil {
-		return "", err
-	}
-	defer installed.Close()
-	if err := checkSkillTree(installed, "."); err != nil {
-		return "", err
-	}
-	info, err = installed.Lstat("SKILL.md")
-	if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
-		return "foreign", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	body, err := installed.ReadFile("SKILL.md")
-	if err != nil {
-		return "", err
-	}
-	fields, _, _ := adapter.ParseFrontmatter(body, "SKILL.md")
-	metadata, _ := fields["metadata"].(map[string]any)
-	if metadata["generated-by"] != "acr" {
-		return "foreign", nil
-	}
-	// The rendered entry point includes the version, so exact comparison
-	// checks both the version and the skill's text.
-	if string(body) != markdown {
-		return "outdated", nil
-	}
-	for _, name := range []string{"references", "references/cli.md"} {
-		info, err := installed.Lstat(name)
-		if errors.Is(err, os.ErrNotExist) {
-			return "outdated", nil
-		}
-		if err != nil {
-			return "", err
-		}
-		if name == "references" && !info.IsDir() || name != "references" && !info.Mode().IsRegular() {
-			return "outdated", nil
-		}
-	}
-	body, err = installed.ReadFile("references/cli.md")
-	if err != nil {
-		return "", err
-	}
-	if string(body) != reference {
-		return "outdated", nil
-	}
-	return "current", nil
-}
-
-// Use native names because fs.FS paths must be valid UTF-8.
-func checkSkillTree(root *os.Root, dir string) error {
-	f, err := root.Open(dir)
-	if err != nil {
-		return err
-	}
-	entries, err := f.ReadDir(-1)
-	if err := errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		path := filepath.Join(dir, entry.Name())
-		if entry.Type()&os.ModeSymlink != 0 {
-			return skillSymlink(filepath.Join(root.Name(), path))
-		}
-		if entry.IsDir() {
-			if err := checkSkillTree(root, path); err != nil {
-				return err
+	if opErr == nil && result.ExitCode == cli.ExitConflict {
+		for _, item := range items {
+			if item.Remedy != "" {
+				opErr = cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "skill_conflict", Message: fmt.Sprintf("Skill setup conflicts with existing files at %s.", item.Path), TextMessage: "Skill setup cannot proceed.", Field: item.Path, Remedy: item.Remedy})
+				break
 			}
 		}
 	}
-	return nil
+	return result, opErr
 }
 
 func skillSymlink(path string) error {
 	return diagnostic.WithAdvice(fmt.Errorf("skill path contains a symlink at %s", path), "move the symlink aside to use this skill location")
-}
-
-// retireSkill moves the copy at path aside within its directory and verifies
-// that the moved copy is still a directory with the inspected status, so a
-// concurrent replacement is restored rather than deleted or overwritten.
-func retireSkill(root *os.Root, path, status, markdown, reference string) (string, error) {
-	aside := filepath.Join(filepath.Dir(path), ".acr-"+rand.Text())
-	if err := root.Rename(path, aside); err != nil {
-		return "", err
-	}
-	info, err := root.Lstat(aside)
-	if err == nil && !info.IsDir() {
-		err = errors.New("skill is not a directory")
-	}
-	if err == nil {
-		var current string
-		current, err = inspectSkill(root, aside, markdown, reference)
-		if err == nil && current != status {
-			err = diagnostic.WithAdvice(errors.New("skill changed during the operation"), "retry")
-		}
-	}
-	if err != nil {
-		if restoreErr := root.Rename(aside, path); restoreErr != nil {
-			return "", errors.Join(err, fmt.Errorf("restore skill from %s: %w", filepath.Join(root.Name(), aside), restoreErr))
-		}
-		return "", err
-	}
-	return aside, nil
-}
-
-func writeSkill(root *os.Root, path, status, markdown, reference string) (err error) {
-	// Stage both files before replacing a copy.
-	parent := filepath.Dir(path)
-	if err := root.MkdirAll(parent, 0o755); err != nil {
-		return err
-	}
-	payload := filepath.Join(parent, ".acr-"+rand.Text())
-	if err := root.Mkdir(payload, 0o755); err != nil {
-		return err
-	}
-	defer func() {
-		// The payload is gone once it replaces the copy.
-		if removeErr := root.RemoveAll(payload); removeErr != nil {
-			err = errors.Join(err, skillCleanupError("delete staged skill", filepath.Join(root.Name(), payload), removeErr))
-		}
-	}()
-	if err := root.Mkdir(filepath.Join(payload, "references"), 0o755); err != nil {
-		return err
-	}
-	if err := root.WriteFile(filepath.Join(payload, "SKILL.md"), []byte(markdown), 0o644); err != nil {
-		return err
-	}
-	if err := root.WriteFile(filepath.Join(payload, "references", "cli.md"), []byte(reference), 0o644); err != nil {
-		return err
-	}
-	if status == "missing" {
-		return root.Rename(payload, path)
-	}
-	backup, err := retireSkill(root, path, status, markdown, reference)
-	if err != nil {
-		return err
-	}
-	if err := root.Rename(payload, path); err != nil {
-		if restoreErr := root.Rename(backup, path); restoreErr != nil {
-			return errors.Join(err, fmt.Errorf("restore previous skill from %s: %w", filepath.Join(root.Name(), backup), restoreErr))
-		}
-		return err
-	}
-	if err := root.RemoveAll(backup); err != nil {
-		return skillCleanupError("delete the previous skill", filepath.Join(root.Name(), backup), err)
-	}
-	return nil
 }
 
 // skillCleanupError preserves the legacy JSON wording while showing the cause first.
@@ -421,3 +228,48 @@ type skillCleanupFailure struct {
 
 func (e *skillCleanupFailure) TextMessage() string { return e.text }
 func (e *skillCleanupFailure) Unwrap() error       { return e.error }
+
+func (item skillItem) summary(preview, dryRun, blocked bool) string {
+	var message strings.Builder
+	label := item.Status
+	if preview {
+		switch label {
+		case "installed":
+			label = "Would install"
+		case "updated":
+			label = "preview"
+		case "removed":
+			label = "preview"
+		case "foreign":
+			if blocked {
+				label = "setup blocked"
+				if dryRun {
+					label = "Would replace the existing skill, so setup is blocked"
+				}
+			}
+		}
+	}
+	message.WriteString(diagnostic.Textf("%s: %s (%s)", item.Agent, label, item.Path))
+	if item.Status != "failed" {
+		for _, action := range []string{"write", "replace", "remove", "keep"} {
+			var names []string
+			for _, file := range item.Files {
+				if file.Action == action {
+					names = append(names, file.Path)
+				}
+			}
+			if len(names) > 0 {
+				verb := map[string]string{"write": "wrote", "replace": "replaced", "remove": "removed", "keep": "kept (user files)"}[action]
+				if preview && action != "keep" {
+					verb = "Would " + action
+				}
+				message.WriteString(diagnostic.Textf(" — %s %s", verb, strings.Join(names, ", ")))
+			}
+		}
+	}
+	message.WriteByte('\n')
+	if item.Remedy != "" {
+		message.WriteString(item.Remedy + "\n")
+	}
+	return message.String()
+}

@@ -35,7 +35,14 @@ func TestBundledSkillLifecycle(t *testing.T) {
 			OK     bool
 			Result struct{ Agents []item }
 		}
-		if err := json.Unmarshal([]byte(stdout), &envelope); err != nil || envelope.OK != (wantExit == 0) || !slices.Equal(envelope.Result.Agents, want) {
+		payload := stdout
+		if wantExit == 4 {
+			if stdout != "" || !strings.Contains(stderr, `"code":"skill_conflict"`) {
+				t.Fatalf("invalid conflict envelope: stdout=%s stderr=%s", stdout, stderr)
+			}
+			payload = stderr
+		}
+		if err := json.Unmarshal([]byte(payload), &envelope); err != nil || envelope.OK != (wantExit == 0) || !slices.Equal(envelope.Result.Agents, want) {
 			t.Fatalf("%v: stdout=%s stderr=%s, want %+v (decode: %v)", args, stdout, stderr, want, err)
 		}
 	}
@@ -50,6 +57,10 @@ func TestBundledSkillLifecycle(t *testing.T) {
 	run(0, []item{{"claude-code", claude, "foreign"}}, "remove", "--agent", "claude-code")
 	if got := readProjectText(t, claude, "SKILL.md"); !strings.Contains(got, "# Personal") {
 		t.Fatalf("foreign contents changed: %q", got)
+	}
+	run(4, []item{{"claude-code", claude, "foreign"}}, "setup", "--agent", "claude-code", "--force")
+	if err := os.Rename(filepath.Join(claude, "SKILL.md"), filepath.Join(claude, "notes.md")); err != nil {
+		t.Fatal(err)
 	}
 	run(0, []item{{"claude-code", claude, "updated"}}, "setup", "--agent", "claude-code", "--force")
 	run(0, []item{{"claude-code", claude, "unchanged"}}, "setup", "--agent", "claude-code")
@@ -69,11 +80,11 @@ func TestBundledSkillLifecycle(t *testing.T) {
 	}
 	writeProjectText(t, shared, "references/cli.md", "changed")
 	run(0, []item{{"codex", shared, "outdated"}, {"copilot", shared, "outdated"}}, "status")
-	run(0, []item{{"codex", shared, "updated"}, {"copilot", shared, "updated"}}, "setup")
+	run(0, []item{{"codex", shared, "unchanged"}, {"copilot", shared, "unchanged"}}, "setup")
 	writeProjectText(t, shared, "SKILL.md", strings.Replace(show, "acr-version:", "acr-version: old #", 1))
 	run(0, []item{{"codex", shared, "outdated"}, {"copilot", shared, "outdated"}}, "status")
 	run(0, []item{{"codex", shared, "removed"}, {"copilot", shared, "removed"}}, "remove")
-	run(0, []item{{"codex", shared, "missing"}, {"copilot", shared, "missing"}}, "status")
+	run(0, []item{{"codex", shared, "outdated"}, {"copilot", shared, "outdated"}}, "status")
 
 	codexHome := filepath.Join(home, "codex-config")
 	t.Setenv("CODEX_HOME", codexHome)
@@ -152,4 +163,98 @@ func skillJourneys() []journeyCase {
 		}})
 	}
 	return cases
+}
+
+func TestSkillKeepsPersonalFiles(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("Unix skill lifecycle")
+	}
+	project := t.TempDir()
+	t.Chdir(project)
+	path := filepath.Join(project, ".codex", "skills", "acr")
+	run := func(exit int, cmd string, flags ...string) string {
+		t.Helper()
+		out, errout, got := runDocsCLI(nil, append([]string{"skill", cmd, "--project", "--agent", "codex"}, flags...)...)
+		if exit == 4 && out == "" {
+			out, errout = errout, ""
+		}
+		if got != exit || errout != "" {
+			t.Fatalf("%s %v: exit %d, stdout %s, stderr %s", cmd, flags, got, out, errout)
+		}
+		return out
+	}
+	run(0, "setup")
+	body := readProjectText(t, path, "SKILL.md") + "\nMy edits\n"
+	writeProjectText(t, path, "SKILL.md", body)
+	writeProjectText(t, path, "notes.md", "personal")
+	for _, args := range [][]string{{"setup", "--force"}, {"remove", "--dry-run"}, {"remove"}} {
+		out := run(0, args[0], args[1:]...)
+		for _, name := range []string{"notes.md", "SKILL.md"} {
+			if strings.Count(out, name) != 1 || !strings.Contains(out, "kept") {
+				t.Fatalf("missing kept file %s: %s", name, out)
+			}
+		}
+		if len(args) == 2 && args[1] == "--dry-run" {
+			if !strings.Contains(out, "Would remove") || !strings.Contains(out, "references/cli.md") {
+				t.Fatalf("missing removal preview: %s", out)
+			}
+			if _, err := os.Stat(filepath.Join(path, "references", "cli.md")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if readProjectText(t, path, "SKILL.md") != body || readProjectText(t, path, "notes.md") != "personal" {
+			t.Fatal("user files changed")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(path, "references", "cli.md")); !os.IsNotExist(err) {
+		t.Fatalf("owned reference remains: %v", err)
+	}
+	writeProjectText(t, path, "SKILL.md", "# My skill")
+	for _, flags := range [][]string{{"--force", "--dry-run"}, {"--force"}} {
+		out := run(4, "setup", flags...)
+		if !strings.Contains(out, "Nothing was written") || !strings.Contains(out, "notes.md") || strings.Contains(out, "[y/N]") {
+			t.Fatalf("unexpected refusal: %s", out)
+		}
+		if _, err := os.Stat(filepath.Join(path, "references", "cli.md")); !os.IsNotExist(err) {
+			t.Fatalf("partial install: %v", err)
+		}
+	}
+}
+
+func TestSkillRemovalWithoutHashRecord(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("Unix skill lifecycle")
+	}
+	project := t.TempDir()
+	t.Chdir(project)
+	path := filepath.Join(project, ".codex", "skills", "acr")
+	body, _, exit := runDocsCLI(nil, "skill", "show")
+	if exit != 0 {
+		t.Fatalf("show exit %d", exit)
+	}
+	writeProjectText(t, path, "SKILL.md", body)
+	writeProjectText(t, path, "notes.md", "personal")
+	out, errout, exit := runDocsCLI(nil, "skill", "remove", "--project", "--agent", "codex", "--json")
+	var result struct {
+		Result struct {
+			Agents []struct {
+				Files []struct {
+					Action, Path string
+					Owned        bool
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil || exit != 0 || len(result.Result.Agents) != 1 {
+		t.Fatalf("remove: %s %s, %v", out, errout, err)
+	}
+	var kept []string
+	for _, file := range result.Result.Agents[0].Files {
+		if file.Action == "keep" && !file.Owned {
+			kept = append(kept, file.Path)
+		}
+	}
+	if !slices.Equal(kept, []string{"SKILL.md", "notes.md"}) || readProjectText(t, path, "SKILL.md") != body || readProjectText(t, path, "notes.md") != "personal" {
+		t.Fatalf("legacy remove: %s", out)
+	}
 }

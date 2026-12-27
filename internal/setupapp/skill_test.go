@@ -7,8 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -64,10 +64,20 @@ func openSkillRoot(t *testing.T) *os.Root {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Close() })
-	if err := writeSkill(root, "acr", "missing", testSkill, testReference); err != nil {
+	plan := plannedSkill(t, root, "setup", testSkill)
+	if err := plan.apply(testSkill, testReference); err != nil {
 		t.Fatal(err)
 	}
 	return root
+}
+
+func plannedSkill(t *testing.T, root *os.Root, cmd, markdown string) *skillPlan {
+	t.Helper()
+	p := &skillPlan{base: root.Name(), path: "acr"}
+	if err := p.inspect(cli.Invocation{Subcommand: cmd, SkillForce: true}, markdown, testReference); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func assertNoStaging(t *testing.T, dir string) {
@@ -179,7 +189,7 @@ func TestSkillLifecycleWithNonUTF8Directory(t *testing.T) {
 	for _, step := range []struct{ command, status string }{
 		{"status", "current"},
 		{"remove", "removed"},
-		{"status", "missing"},
+		{"status", "foreign"},
 	} {
 		result, err := runSkill(t, step.command, "codex")
 		if err != nil {
@@ -205,7 +215,7 @@ func TestSkillReportsEarlierAgentsOnFailure(t *testing.T) {
 		{Agent: "claude-code", Path: filepath.Join(project, ".claude", "skills", "acr"), Status: "installed"},
 		{Agent: "cursor", Path: filepath.Join(project, ".cursor", "skills", "acr"), Status: "failed"},
 	}
-	if got := skillItems(t, result); !reflect.DeepEqual(got, want) {
+	if got := skillItems(t, result); !slices.EqualFunc(got, want, func(a, b skillItem) bool { return a.Agent == b.Agent && a.Path == b.Path && a.Status == b.Status }) {
 		t.Fatalf("items = %+v, want %+v", got, want)
 	}
 	if !strings.Contains(result.Message, "claude-code: installed") {
@@ -221,8 +231,9 @@ func TestSkillForceRefusesFile(t *testing.T) {
 
 	invocation := cli.Invocation{Command: cli.CommandSkill, Subcommand: "setup", SkillProject: true, SkillForce: true, Agents: []string{"cursor"}}
 	result, err := RunSkill(context.Background(), invocation, machineWith(), "1.0.0")
-	if err != nil {
-		t.Fatal(err)
+	var conflict *cli.Error
+	if !errors.As(err, &conflict) || conflict.Code != "skill_conflict" {
+		t.Fatalf("expected skill conflict, got %v", err)
 	}
 	if got := skillItems(t, result); result.ExitCode != cli.ExitConflict || len(got) != 1 || got[0].Status != "foreign" {
 		t.Fatalf("setup --force over a file: exit=%d items=%+v", result.ExitCode, got)
@@ -314,18 +325,18 @@ func TestSkillRestoresConcurrentReplacement(t *testing.T) {
 	for _, operation := range []string{"remove", "replace"} {
 		t.Run(operation, func(t *testing.T) {
 			root := openSkillRoot(t)
+			cmd := "setup"
+			if operation == "remove" {
+				cmd = "remove"
+			}
+			plan := plannedSkill(t, root, cmd, testSkill+"new")
 			// Another process swaps in a foreign copy after "current" was inspected.
 			if err := root.RemoveAll("acr"); err != nil {
 				t.Fatal(err)
 			}
 			writeTestFile(t, filepath.Join(root.Name(), "acr", "SKILL.md"), "# Personal\n")
 
-			var err error
-			if operation == "remove" {
-				_, err = retireSkill(root, "acr", "current", testSkill, testReference)
-			} else {
-				err = writeSkill(root, "acr", "current", testSkill, testReference)
-			}
+			err := plan.apply(testSkill+"new", testReference)
 			if err == nil {
 				t.Fatal("the replaced copy was accepted")
 			}
@@ -349,7 +360,7 @@ func TestSkillRemoveNeverLeavesPartialCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		matches, _ := filepath.Glob(filepath.Join(project, ".cursor", "skills", "*", "references"))
+		matches, _ := filepath.Glob(filepath.Join(project, ".cursor", "skills", ".acr-*", "previous", "references"))
 		for _, match := range matches {
 			os.Chmod(match, 0o755)
 		}
@@ -368,24 +379,68 @@ func TestSkillRemoveNeverLeavesPartialCopy(t *testing.T) {
 	}
 }
 
-func TestSkillReplaceReportsRetainedBackup(t *testing.T) {
+func TestSkillReplaceRestoresOriginalOnWriteFailure(t *testing.T) {
 	root := openSkillRoot(t)
 	references := filepath.Join(root.Name(), "acr", "references")
 	if err := os.Chmod(references, 0o555); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		matches, _ := filepath.Glob(filepath.Join(root.Name(), ".acr-*", "references"))
-		for _, match := range matches {
-			os.Chmod(match, 0o755)
+		if err := os.Chmod(references, 0o755); err != nil {
+			t.Error(err)
 		}
 	})
-
-	err := writeSkill(root, "acr", "current", testSkill, testReference)
-	if err == nil || !strings.Contains(err.Error(), filepath.Join(root.Name(), ".acr-")) {
-		t.Fatalf("replace: err=%v, want the retained backup named", err)
+	plan := skillPlan{base: root.Name(), path: "acr"}
+	if err := plan.inspect(cli.Invocation{Subcommand: "setup"}, testSkill+"new", testReference+"new"); err != nil {
+		t.Fatal(err)
 	}
-	if status, err := inspectSkill(root, "acr", testSkill, testReference); err != nil || status != "current" {
-		t.Fatalf("replacement status = %q, %v", status, err)
+	err := plan.apply(testSkill+"new", testReference+"new")
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("replace: err=%v, want permission error", err)
+	}
+	assertNoStaging(t, root.Name())
+	if status := plannedSkill(t, root, "status", testSkill).status; status != "current" {
+		t.Fatalf("replacement status = %q", status)
+	}
+}
+
+func TestSkillPreviewUsesRecordedHashes(t *testing.T) {
+	root := openSkillRoot(t)
+	writeTestFile(t, filepath.Join(root.Name(), "acr", "notes.md"), "my notes")
+	plan := plannedSkill(t, root, "setup", testSkill+"updated")
+	want := []skillFile{{skillReceipt, "replace", true}, {"SKILL.md", "replace", true}, {"notes.md", "keep", false}}
+	if !slices.Equal(plan.files, want) {
+		t.Fatalf("upgrade preview = %+v", plan.files)
+	}
+	if err := plan.apply(testSkill+"updated", testReference); err != nil {
+		t.Fatal(err)
+	}
+	remove := plannedSkill(t, root, "remove", testSkill+"updated")
+	if err := remove.apply(testSkill+"updated", testReference); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Stat("acr/SKILL.md"); !os.IsNotExist(err) {
+		t.Fatalf("updated hash did not authorize removal: %v", err)
+	}
+	if body, err := root.ReadFile("acr/notes.md"); err != nil || string(body) != "my notes" {
+		t.Fatalf("notes after removal = %q, %v", body, err)
+	}
+}
+
+func TestSkillSetupPreflightsAllSelectedAgents(t *testing.T) {
+	project := t.TempDir()
+	skillProject(t, project)
+	dir := filepath.Join(project, ".cursor", "skills", "acr")
+	writeTestFile(t, filepath.Join(dir, skillReceipt), "my file")
+	inv := cli.Invocation{Subcommand: "setup", Agents: []string{"claude-code", "cursor"}, SkillForce: true, SkillProject: true}
+	result, err := RunSkill(t.Context(), inv, machineWith(), "1.0")
+	if result.ExitCode != cli.ExitConflict || err == nil || !strings.Contains(result.Message, "kept (user files) "+skillReceipt) {
+		t.Fatalf("conflict result %+v, %v", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(project, ".claude")); !os.IsNotExist(err) {
+		t.Fatalf("earlier agent changed: %v", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(dir, skillReceipt)); err != nil || string(body) != "my file" {
+		t.Fatalf("receipt collision: %q, %v", body, err)
 	}
 }

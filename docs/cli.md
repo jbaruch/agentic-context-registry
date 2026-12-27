@@ -330,11 +330,15 @@ Preview a project install for Codex:
 $ acr skill setup --project --agent codex --dry-run
 # fixture: bare
 # exit: 0
-codex: installed (PROJECT/.codex/skills/acr)
-Dry run.
+codex: Would install (PROJECT/.codex/skills/acr) — Would write .acr-skill-hashes, SKILL.md, references/cli.md
+Nothing was written.
 ```
 
-Setup reports `installed`, `updated`, `unchanged`, or `foreign` for each agent. A foreign copy lacks ACR's ownership marker. Setup leaves it in place and exits `4`. `--force` replaces a foreign directory, but never a file named `acr`. Status reports `current`, `outdated`, `missing`, or `foreign`. A copy is outdated when the version or either bundled file differs. Remove deletes only a marked skill directory and reports `removed`, `missing`, or `foreign`. Setup and remove accept `--dry-run` to preview the same actions. An agent whose skill operation fails reports `failed`. The command then stops with an error whose `result.agents[]` also lists the outcomes of the agents before it. The lifecycle commands support `--json` for per-agent results. A setup refusal returns those results on stdout with `"ok":false`.
+Setup records the hashes of the files it writes in `.acr-skill-hashes` inside the skill directory. Setup and remove replace or delete a bundled file only while its content matches the recorded hash. Both keep edits, personal files and files from installations without a hash record. Status reports `current`, `outdated`, `missing` or `foreign` by inspecting the installed skill.
+
+Use `--force` to install alongside personal files. If a personal entry occupies a required location and prevents installation, setup exits 4 before writing. Move the conflicting entry aside and retry. Setup and remove need no interactive confirmation. Preview either operation with `--dry-run` to see the files ACR would write, replace, remove or keep.
+
+With `--json`, `result.agents[]` reports each agent's status and file actions relative to its skill directory. Setup conflicts return these results and a remedy on stderr with `error.code` set to `skill_conflict`. Setup without a selected agent exits 4 with `no_skill_agent`. Successful JSON results use stdout. Operational failures report the failed agent and preceding outcomes.
 
 ## Skill quality
 
