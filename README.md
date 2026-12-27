@@ -76,6 +76,7 @@ acr skill remove
 acr lint
 acr review
 acr review --runner claude
+acr eval
 acr publish
 acr migrate tessl-plugin
 acr migrate tessl

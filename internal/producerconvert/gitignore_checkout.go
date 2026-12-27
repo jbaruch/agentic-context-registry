@@ -143,7 +143,7 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 
 	parent := agentsDir
 	if err := checkParents(root, agentsIgnoreFile); err == nil {
-		parent, err = ignorePathSpelling(root, agentsDir)
+		parent, err = nativePathSpelling(root, agentsDir)
 		if err != nil {
 			return c, err
 		}
@@ -156,11 +156,11 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 				return c, err
 			}
 		}
-		c.nestedSource, err = ignorePathSpelling(root, path.Join(parent, ".gitignore"))
+		c.nestedSource, err = nativePathSpelling(root, path.Join(parent, ".gitignore"))
 		if err != nil {
 			return c, err
 		}
-		c.nativeLock, err = ignorePathSpelling(root, path.Join(parent, agentsLockName))
+		c.nativeLock, err = nativePathSpelling(root, path.Join(parent, agentsLockName))
 		if err != nil {
 			return c, err
 		}
@@ -272,15 +272,14 @@ func unresolvedLock(mode agentsIgnoreMode, rootRules []ignoreRule) bool {
 	return mode.lock(rootRules, false).line == 0 || mode.lock(rootRules, true).line == 0
 }
 
-// Look up the requested spelling natively first. A distinct entry that only
-// matches under Git's pattern folding is not the file the filesystem opens.
-func ignorePathSpelling(root *os.Root, name string) (string, error) {
+// Return the on-disk spelling reached by native lookup, or empty if absent.
+func nativePathSpelling(root *os.Root, name string) (string, error) {
 	info, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("inspect %s for ignore evaluation: %w", name, err)
+		return "", fmt.Errorf("inspect %s: %w", name, err)
 	}
 	dir, base := path.Split(name)
 	entries, err := fs.ReadDir(root.FS(), path.Dir(name))
@@ -293,7 +292,9 @@ func ignorePathSpelling(root *os.Root, name string) (string, error) {
 		}
 	}
 	for _, entry := range entries {
-		if !ignoreEqualFold(entry.Name(), base) {
+		// Directory identity is unambiguous. Files may have hard links, so
+		// restrict file candidates to aliases of the requested spelling.
+		if info.IsDir() && !entry.IsDir() || !info.IsDir() && !ignoreEqualFold(entry.Name(), base) {
 			continue
 		}
 		authored, err := entry.Info()

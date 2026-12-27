@@ -3,6 +3,8 @@ package producerconvert
 import (
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 func TestStandalonePublishAndIndependentJobs(t *testing.T) {
@@ -21,8 +23,25 @@ func TestStandalonePublishAndIndependentJobs(t *testing.T) {
 	if err != nil || !strings.Contains(string(commented), comment+independentTestJob) {
 		t.Fatalf("lost independent job comment: %s %v", commented, err)
 	}
-	if !strings.Contains(publishWorkflow, "push:\n    tags: ['v*']") || !strings.Contains(publishWorkflow, "path: .") || !strings.Contains(publishWorkflow, "acr-version: v0.7.0") || !strings.Contains(publishWorkflow, "@d3bc96b33b42293aecd1702c04aa94513a3dab1b") {
+	if !strings.Contains(publishWorkflow, "push:\n    tags: ['v*']") || !strings.Contains(publishWorkflow, "path: .") || !strings.Contains(publishWorkflow, "@d3bc96b33b42293aecd1702c04aa94513a3dab1b") {
 		t.Fatal("generated publication contract lost explicit pin, version or path")
+	}
+}
+
+func TestGeneratedPublisherSupportsConvertedSchema(t *testing.T) {
+	root, opts := fixture(t)
+	put(t, opts.PackageRoot, "skills/check/tests/local.txt", "excluded", 0644)
+	if _, err := Convert(opts); err != nil {
+		t.Fatal(err)
+	}
+	value, err := manifest.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// v0.23.0's schemas/agent-plugin.schema.json lists versions 1–4.
+	workflow := read(t, root, publishWorkflowPath)
+	if !strings.Contains(workflow, "\n      acr-version: v0.23.0\n") || value.SchemaVersion != 4 {
+		t.Fatalf("expected a v0.23.0 publisher for the converted schema-4 exclude, got schema %d, workflow %s", value.SchemaVersion, workflow)
 	}
 }
 
