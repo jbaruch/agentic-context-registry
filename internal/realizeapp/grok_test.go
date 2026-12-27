@@ -3,6 +3,7 @@ package realizeapp
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -420,11 +421,15 @@ func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
 		}
 		edited := bytes.Replace(sorted, []byte(`"type":"command"`), []byte(`"type":"command","timeout":30`), 1)
 		writeFixture(t, filepath.Join(root, settings), edited, 0o644)
-		tree := hashProjectTree(t, root)
-		_, diagnostic, status := runCLI(t, application, "realize", "--project", root, "--agent", "cursor")
-		if status == cli.ExitSuccess || !strings.Contains(diagnostic, settings) || !reflect.DeepEqual(tree, hashProjectTree(t, root)) {
-			t.Fatalf("edited retained handler: exit %d, stderr %q", status, diagnostic)
+		checkRefusal := func(path string) {
+			t.Helper()
+			before := hashProjectTree(t, root)
+			_, stderr, code := runCLI(t, application, "realize", "--project", root, "--agent", "cursor")
+			if code == cli.ExitSuccess || !strings.Contains(stderr, path) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+				t.Fatalf("changed retained input %s: exit %d, stderr %q", path, code, stderr)
+			}
 		}
+		checkRefusal(settings)
 		writeFixture(t, filepath.Join(root, settings), []byte(`{"hooks":{}}`), 0o644)
 		checkCursor(false)
 		writeFixture(t, filepath.Join(root, settings), sorted, 0o644)
@@ -445,10 +450,20 @@ func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
 		checkCursor(false)
 		writeFixture(t, filepath.Join(root, settings), sorted, 0o644)
 		checkCursor(true)
-		if err := os.Remove(filepath.Join(root, ".claude/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh")); err != nil {
+		const script = ".claude/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"
+		if err := os.Rename(filepath.Join(root, script), filepath.Join(root, filepath.Dir(script), "moved.sh")); err != nil {
 			t.Fatal(err)
 		}
+		moved := bytes.ReplaceAll(sorted, []byte(script), []byte(filepath.Dir(script)+"/moved.sh"))
+		writeFixture(t, filepath.Join(root, settings), moved, 0o644)
+		setFreshnessPolicy(t, root, "outdated")
+		checkRefusal(settings)
+		writeFixture(t, filepath.Join(root, settings), sorted, 0o644)
 		checkCursor(false)
+
+		writeFixture(t, filepath.Join(root, script), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+		writeFixture(t, filepath.Join(root, settings), []byte(`{"hooks":{}}`), 0o644)
+		checkRefusal(script)
 	})
 	t.Run("retained grok output beside claude-code", func(t *testing.T) {
 		projectRoot, application := grokSkillFixture(t, []string{"grok"}, false)
@@ -507,6 +522,74 @@ func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
 		realizeGrokSubset(t, application, projectRoot, "--agent", "codex", "--agent", "grok")
 		assertGrokSeesOneCopy(t, projectRoot, ".agents/skills", "AGENTS.md")
 	})
+}
+
+func setFreshnessPolicy(t *testing.T, root, policy string) {
+	t.Helper()
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Freshness = policy
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReorderedFreshnessPolicyRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows realization supports only Codex")
+	}
+	for _, tc := range []struct {
+		retained, selected, path string
+		original, reordered      string
+	}{
+		{"claude-code", "cursor", ".claude/settings.json", `"type":"command","command":%s`, `"command":%s,"type":"command"`},
+		{"cursor", "claude-code", ".cursor/hooks.json", `"command":%s,"timeout":600`, `"timeout":600,"command":%s`},
+	} {
+		t.Run(tc.retained, func(t *testing.T) {
+			root := t.TempDir()
+			state := dependency.State{
+				Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"claude-code", "cursor", "grok"}, Freshness: "install"},
+				Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+			}
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			app := &Application{service: NewService(noPackageLoader{}), fallback: cli.UnavailableApplication{}}
+			realizeGrokSubset(t, app, root)
+			setFreshnessPolicy(t, root, "outdated")
+			config := readProjectFile(t, root, tc.path)
+			commands := freshnessCommands(t, tc.path, config)
+			if len(commands) != 1 {
+				t.Fatalf("expected one freshness handler in %s, got %d", tc.path, len(commands))
+			}
+			command, err := json.Marshal(commands[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := []byte(fmt.Sprintf(tc.original, command))
+			reordered := []byte(fmt.Sprintf(tc.reordered, command))
+			if !bytes.Contains(config, original) {
+				t.Fatalf("missing original handler in %s", tc.path)
+			}
+			edited := bytes.Replace(config, original, reordered, 1)
+			writeFixture(t, filepath.Join(root, tc.path), edited, 0o644)
+			tree := hashProjectTree(t, root)
+			_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", tc.selected)
+			if code != cli.ExitUsage || !strings.Contains(stderr, "field order") || !strings.Contains(stderr, "delete") || !reflect.DeepEqual(tree, hashProjectTree(t, root)) {
+				t.Fatalf("reordered %s policy change: exit %d, stderr %q", tc.path, code, stderr)
+			}
+			if tc.retained == "claude-code" {
+				writeFixture(t, filepath.Join(root, tc.path), config, 0o644)
+				realizeGrokSubset(t, app, root, "--agent", tc.selected, "--agent", tc.retained)
+			} else {
+				withoutHandler := bytes.Replace(edited, []byte("{"+string(reordered)+"}"), nil, 1)
+				writeFixture(t, filepath.Join(root, tc.path), withoutHandler, 0o644)
+				realizeGrokSubset(t, app, root, "--agent", tc.selected)
+			}
+		})
+	}
 }
 
 // Grok loads the instruction files of every configured or retained agent, so
