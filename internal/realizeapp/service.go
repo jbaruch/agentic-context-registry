@@ -520,7 +520,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	sharedEnabled := false
 	if configure && len(selected) == 0 && slices.Contains(agentIDs, "antigravity") {
 		before := state.Project.SharedSkills
-		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, cli.CommandRealize); err != nil {
+		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, cli.CommandRealize, expectedFiles[0].BeforeContent); err != nil {
 			return Result{}, err
 		}
 		sharedEnabled = state.Project.SharedSkills && !before
@@ -545,6 +545,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if removal != nil && removal.vendor != nil && mode == realize.ModeApply {
 		planVendors = func() (realize.VendorTreeChanges, error) { return removal.vendor.JournalCleanup(root) }
 	}
+	lockedPackages := packages
 	if incompatible != nil {
 		sourceMode := len(instructions) != 0
 		scoped, carried, appliedCarried = scopeUninstallRecovery(scoped, carried, applied, appliedCarried, removal.source, sourceMode)
@@ -566,38 +567,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err := refuseCopilotOverlap(visible, agentIDs, state.Project.Agents, ownsShared, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
-		for i, candidate := range adapters {
-			if service.publicationLayout || (runtime.GOOS != "darwin" && runtime.GOOS != "linux") {
-				continue
-			}
-			switch native := candidate.(type) {
-			case grok.Adapter:
-				if !hasGrokPackageEvent(packages) {
-					continue
-				}
-				prefix, found, err := realize.GitProjectPrefix(ctx, root)
-				if err != nil {
-					return Result{}, fmt.Errorf("discover Git root for Grok hooks: %w", err)
-				}
-				if found {
-					native.GitPrefix = &prefix
-					adapters[i] = native
-					grokHookLayout = true
-				}
-			case copilot.Adapter:
-				if slices.Contains(agentIDs, "claude-code") {
-					continue
-				}
-				if !slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 }) {
-					continue
-				}
-				prefix, found, err := realize.GitProjectPrefix(ctx, root)
-				if err != nil {
-					return Result{}, fmt.Errorf("discover Git root for Copilot hooks: %w", err)
-				}
-				copilotHookLayout = found && prefix == ""
-				native.GitRoot = copilotHookLayout
-				adapters[i] = native
+		if !service.publicationLayout {
+			grokHookLayout, copilotHookLayout, err = configureNativeHooks(ctx, root, adapters, agentIDs, packages)
+			if err != nil {
+				return Result{}, err
 			}
 		}
 		if hookPackage, present := freshness.HookPackage(policy); present {
@@ -634,17 +607,29 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			proposed := state.Project
 			proposed.Agents = slices.Sorted(slices.Values(slices.Concat(proposed.Agents, agentIDs)))
 			proposed.Agents = slices.Compact(proposed.Agents)
-			choice, options, optionErr := selectionOptions(ctx, root, proposed, packages, unsupported, state.Project.SharedSkills, cli.CommandRealize)
+			choice, options, optionErr := selectionOptions(ctx, root, proposed, lockedPackages, unsupported, state.Project.SharedSkills, cli.CommandRealize)
 			if optionErr != nil {
 				return Result{}, optionErr
 			}
-			unsupported.Choices = selectionCommands(ctx, choice, options)
+			var original []byte
+			if len(expectedFiles) > 0 {
+				original = expectedFiles[0].BeforeContent
+			}
+			explicitSharing, err := hasAuthoredSharing(original, !state.Project.SharedSkills)
+			if err != nil {
+				return Result{}, err
+			}
+			configureAll := cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})
+			if explicitSharing {
+				configureAll = cli.InteractiveRecoveryCommand(ctx, cli.CommandRealize, []string{})
+			}
+			unsupported.Choices = selectionCommands(ctx, choice, options, explicitSharing)
 			if len(selected) > 0 && slices.ContainsFunc(options, func(o SelectionOption) bool { return slices.Equal(o.Agents, state.Project.Agents) }) {
-				unsupported.Choices = []string{"  - For all selected agents, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})}
+				unsupported.Choices = []string{"  - For all selected agents, run " + configureAll}
 			}
 			for i, c := range unsupported.Combinations {
 				if c.AdapterID == "antigravity" && c.Kind == adapter.ArtifactSkill {
-					unsupported.Combinations[i].Remedy = "To configure shared skills for all selected agents, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})
+					unsupported.Combinations[i].Remedy = "To configure shared skills for all selected agents, run " + configureAll
 				}
 			}
 		}
@@ -904,6 +889,44 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		notices = append(notices, adapter.Notice{Code: notice.Code, Message: notice.Message})
 	}
 	return Result{Agents: agentIDs, Plan: plan, Notices: notices}, runErr
+}
+
+func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return false, false, nil
+	}
+	for i, candidate := range adapters {
+		switch native := candidate.(type) {
+		case grok.Adapter:
+			if !hasGrokPackageEvent(packages) {
+				continue
+			}
+			prefix, found, err := realize.GitProjectPrefix(ctx, root)
+			if err != nil {
+				return false, false, fmt.Errorf("discover Git root for Grok hooks: %w", err)
+			}
+			if found {
+				native.GitPrefix = &prefix
+				adapters[i] = native
+				grokHookLayout = true
+			}
+		case copilot.Adapter:
+			if slices.Contains(agentIDs, "claude-code") {
+				continue
+			}
+			if !slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 }) {
+				continue
+			}
+			prefix, found, err := realize.GitProjectPrefix(ctx, root)
+			if err != nil {
+				return false, false, fmt.Errorf("discover Git root for Copilot hooks: %w", err)
+			}
+			copilotHookLayout = found && prefix == ""
+			native.GitRoot = copilotHookLayout
+			adapters[i] = native
+		}
+	}
+	return grokHookLayout, copilotHookLayout, nil
 }
 
 // coversConfiguredAgents reports whether this invocation's selection includes

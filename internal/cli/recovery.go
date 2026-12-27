@@ -21,6 +21,15 @@ type commandLine struct {
 // RecoveryCommand carries the caller's arguments to the recovery step. A new
 // command inherits only options its own parser accepts. A retry keeps its operands.
 func RecoveryCommand(ctx context.Context, command Command, agents []string) string {
+	return recoveryCommand(ctx, command, agents, false)
+}
+
+// InteractiveRecoveryCommand preserves the request while allowing a terminal confirmation.
+func InteractiveRecoveryCommand(ctx context.Context, command Command, agents []string) string {
+	return recoveryCommand(ctx, command, agents, true)
+}
+
+func recoveryCommand(ctx context.Context, command Command, agents []string, interactive bool) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
 	args := []string{"acr", string(command)}
 	for _, agent := range agents {
@@ -28,6 +37,9 @@ func RecoveryCommand(ctx context.Context, command Command, agents []string) stri
 	}
 	for _, option := range line.options {
 		name, _, _ := strings.Cut(option[0], "=")
+		if interactive && (name == "--json" || name == "--non-interactive") {
+			continue
+		}
 		if name == "--project" || name == "--agent" && (agents != nil || command != line.command) {
 			continue
 		}
@@ -38,7 +50,7 @@ func RecoveryCommand(ctx context.Context, command Command, agents []string) stri
 		}
 		args = append(args, option...)
 	}
-	if command == CommandInit && len(agents) > 0 && !slices.Contains(args, "--non-interactive") {
+	if !interactive && command == CommandInit && len(agents) > 0 && !slices.Contains(args, "--non-interactive") {
 		args = append(args, "--non-interactive")
 	}
 	projectArg := -1

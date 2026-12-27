@@ -261,7 +261,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	if err := service.checkInstall(ctx, project, &state); err != nil {
+	if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
@@ -375,7 +375,7 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	if err := service.checkInstall(ctx, project, &state); err != nil {
+	if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
@@ -455,6 +455,11 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
+	if changed {
+		if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
+			return ChangeResult{}, err
+		}
+	}
 	if changed && !dryRun {
 		if _, err := WriteRootStateFrom(ctx, project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -31,7 +32,7 @@ func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 	// Ordinary dependency rewrites can retire entire declarations or holds.
 	// Preserve the source for selection changes and additive installs.
 	if slices.Equal(old.Agents, next.Agents) && old.SharedSkills == next.SharedSkills && !reflect.DeepEqual(old.Dependencies, next.Dependencies) {
-		if len(next.Dependencies) <= len(old.Dependencies) {
+		if len(next.Dependencies) <= len(old.Dependencies) && !onlyLocalPathsChanged(old.Dependencies, next.Dependencies) {
 			return encoded, nil
 		}
 		// A canonical input has no authored layout or comments to retain.
@@ -80,6 +81,15 @@ func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 		return nil, fmt.Errorf("could not preserve the layout of agents.yaml while updating the project selection. Nothing was written")
 	}
 	return []byte(out), nil
+}
+
+func onlyLocalPathsChanged(old, next []Declaration) bool {
+	return slices.EqualFunc(old, next, func(a, b Declaration) bool {
+		if a.Requested == RequestedLocal && b.Requested == RequestedLocal {
+			a.Path = b.Path
+		}
+		return reflect.DeepEqual(a, b)
+	})
 }
 
 func normalizeSelection(project *Project) {
@@ -139,6 +149,12 @@ func (e *projectEdit) mapping(old, next *yaml.Node) error {
 		key, value := next.Content[i].Value, next.Content[i+1]
 		prior := field(old, key)
 		if prior != nil {
+			if key == "path" && prior.Kind == yaml.ScalarNode && value.Kind == yaml.ScalarNode && prior.Value != value.Value {
+				if err := e.replacePath(prior, value.Value); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := e.value(prior, value); err != nil {
 				return err
 			}
@@ -155,6 +171,36 @@ func (e *projectEdit) mapping(old, next *yaml.Node) error {
 			e.insert(first, key+": "+add+e.newline+strings.Repeat(" ", first.Column-1))
 		}
 	}
+	return nil
+}
+
+// A path may need quoting even when the previous path was plain. Replace
+// its complete scalar token so YAML punctuation stays part of the filename.
+func (e *projectEdit) replacePath(node *yaml.Node, path string) error {
+	pos := e.offset(node)
+	source := e.source[pos:]
+	size := len(node.Value)
+	switch {
+	case strings.HasPrefix(source, "'"), strings.HasPrefix(source, "\""):
+		quote := source[0]
+		for size = 1; size < len(source); size++ {
+			if quote == '"' && source[size] == '\\' {
+				size++
+				continue
+			}
+			if source[size] != quote {
+				continue
+			}
+			size++
+			if quote == '\'' && size < len(source) && source[size] == quote {
+				continue
+			}
+			break
+		}
+	case !strings.HasPrefix(source, node.Value):
+		return fmt.Errorf("cannot safely update the local path at agents.yaml line %d", node.Line)
+	}
+	e.edits = append(e.edits, replacement{pos, size, strconv.Quote(path)})
 	return nil
 }
 

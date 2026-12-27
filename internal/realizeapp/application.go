@@ -25,7 +25,7 @@ type Application struct {
 // NewApplication constructs the complete shipped application boundary.
 func NewApplication(github dependency.GitHub) *Application {
 	resolver := dependency.NewResolver(github)
-	return &Application{service: NewService(resolver), fallback: dependency.NewApplicationWithPreflight(github, checkInstallCapabilities)}
+	return &Application{service: NewService(resolver), fallback: dependency.NewApplicationWithPreflight(github, checkProjectCapabilities)}
 }
 
 func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command cli.Command, untouched bool) *cli.Error {
@@ -36,21 +36,23 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 		}
 	}
 	message := err.TextMessage()
-	if untouched && command == cli.CommandInit {
+	if untouched && command == cli.CommandInit && len(err.Choices) != 0 {
 		message += "\nNothing was written."
 	} else if untouched {
-		var selection []string
-		if command == cli.CommandRealize || command == cli.CommandCheck {
-			selection = []string{}
-		}
-		retry := cli.RecoveryCommand(ctx, command, selection)
+		retry := cli.RecoveryCommand(ctx, command, nil)
 		completesCommand := strings.HasSuffix(message, "run "+retry)
 		message += "\nNothing was written."
 		if !completesCommand {
 			message += " Then retry: " + retry
 		}
 	}
-	return &cli.Error{ExitCode: cli.ExitConflict, Code: adapter.CodeUnsupportedAdapterCapability, Message: message, Combinations: combinations, Actionable: true, Cause: err}
+	exit, code := cli.ExitConflict, adapter.CodeUnsupportedAdapterCapability
+	if len(combinations) > 0 && !slices.ContainsFunc(combinations, func(c adapter.UnsupportedCombination) bool {
+		return c.Code != string(adapter.ConflictGrokRuleHost) && c.Code != string(adapter.ConflictCopilotRuleHost)
+	}) {
+		exit, code = cli.ExitOperational, "realization_failed"
+	}
+	return &cli.Error{ExitCode: exit, Code: code, Message: message, Combinations: combinations, Actionable: true, Cause: err}
 }
 
 // NewWindowsApplication admits only the native Codex project journey, without
@@ -373,7 +375,7 @@ func realizationNotices(notices []adapter.Notice) []cli.Notice {
 
 func realizationError(ctx context.Context, err error, command cli.Command) error {
 	var usage *cli.Error
-	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict") {
+	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
 		return usage
 	}
 	if local := dependency.LocalCLIError(err); local != nil {

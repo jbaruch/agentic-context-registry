@@ -28,7 +28,7 @@ func NewApplication(github GitHub) *Application {
 	return &Application{service: NewService(NewResolver(github)), fallback: cli.UnavailableApplication{}}
 }
 
-// NewApplicationWithPreflight checks capability refusals before install commits state.
+// NewApplicationWithPreflight checks capabilities before install or update commits state.
 func NewApplicationWithPreflight(github GitHub, check InstallPreflight) *Application {
 	app := NewApplication(github)
 	app.preflight = check
@@ -51,14 +51,20 @@ func ValidateInstallSource(invocation cli.Invocation) error {
 }
 
 // Execute dispatches dependency-state commands and preserves the shared CLI contract.
-func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (output cli.Result, executeErr error) {
+	preflight := installPreflight{check: application.preflight}
+	if preflight.check != nil && !invocation.LockOnly && (invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
+		preflight.command = invocation.Command
+		defer func() {
+			if err := preflight.release(); err != nil {
+				executeErr = errors.Join(executeErr, err)
+			}
+		}()
+		preflight.packages = make(map[manifestKey]adapter.Package)
+		ctx = context.WithValue(ctx, installPreflightKey{}, &preflight)
+	}
 	switch invocation.Command {
 	case cli.CommandInstall:
-		preflight := installPreflight{check: application.preflight}
-		if preflight.check != nil && !invocation.LockOnly {
-			preflight.manifests = make(map[manifestKey]adapter.Package)
-			ctx = context.WithValue(ctx, installPreflightKey{}, &preflight)
-		}
 		var result ChangeResult
 		var err error
 		if invocation.LocalPath != "" {
@@ -140,7 +146,11 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 					Message: "A pending transaction may restore dependency state. Run 'acr realize' in the owning project before retrying update."})
 			}
 		}
-		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
+		notices := dependencyNotices(result, invocation.DryRun)
+		if preflight.sharedEnabled {
+			notices = append(notices, SharedSkillsNotice(invocation.DryRun))
+		}
+		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: notices}, nil
 	case cli.CommandResume:
 		result, err := application.service.Resume(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
 		if err != nil {
@@ -205,8 +215,9 @@ func dependencyError(err error) error {
 	if transaction := StateTransactionCLIError(err); transaction != nil {
 		return transaction
 	}
-	if usage, ok := err.(*cli.Error); ok && usage.ExitCode == cli.ExitUsage {
-		return usage
+	var commandErr *cli.Error
+	if errors.As(err, &commandErr) {
+		return commandErr
 	}
 	var compatibility *manifest.CompatibilityError
 	if errors.As(err, &compatibility) {

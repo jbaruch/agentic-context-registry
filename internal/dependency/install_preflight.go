@@ -13,71 +13,73 @@ import (
 )
 
 // InstallPreflight checks the final selection against the manifests of the exact proposed lock.
-type InstallPreflight func(context.Context, *os.Root, *Project, []adapter.Package) error
+type InstallPreflight func(context.Context, *os.Root, *Project, []adapter.Package, cli.Command, []byte) error
 
 type installPreflight struct {
 	sharedEnabled bool
 	check         InstallPreflight
-	manifests     map[manifestKey]adapter.Package
+	packages      map[manifestKey]adapter.Package
+	cleanups      []func() error
+	command       cli.Command
 }
 type installPreflightKey struct{}
 type manifestKey struct{ source, digest string }
 
-func capabilityPackage(source string, pkg MaterializedPackage) (adapter.Package, error) {
-	value := adapter.Package{Source: source, Manifest: pkg.Manifest, Root: os.DirFS(pkg.Root)}
-	targets, err := adapter.SharedSkillTargets(value)
-	value.Root = nil
-	value.SharedTargets = targets
-	return value, err
-}
-
-func releaseVerified(ctx context.Context, source, digest string, pkg MaterializedPackage, cleanup func() error) error {
+// Resolution owns these temporary trees until selection planning has read them.
+func (p *installPreflight) release() error {
 	var err error
-	if preflight, ok := ctx.Value(installPreflightKey{}).(*installPreflight); ok {
-		preflight.manifests[manifestKey{source, digest}], err = capabilityPackage(source, pkg)
+	for _, cleanup := range p.cleanups {
+		err = errors.Join(err, cleanup())
 	}
-	return errors.Join(err, cleanup())
-}
-
-func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *State) error {
-	preflight, ok := ctx.Value(installPreflightKey{}).(*installPreflight)
-	if !ok || len(state.Project.Agents) == 0 {
-		return nil
-	}
-	packages, err := service.resolver.CapabilityPackages(ctx, root, state.Lock.Dependencies)
-	if err != nil {
-		return err
-	}
-	before := state.Project.SharedSkills
-	err = preflight.check(ctx, root, &state.Project, packages)
-	preflight.sharedEnabled = !before && state.Project.SharedSkills
+	p.cleanups = nil
+	clear(p.packages)
 	return err
 }
 
-// CapabilityPackages reads manifests for the exact proposed lock, reusing packages verified during this install.
-func (resolver *Resolver) CapabilityPackages(ctx context.Context, root *os.Root, lockedPackages []LockedDependency) ([]adapter.Package, error) {
-	var manifests map[manifestKey]adapter.Package
-	if preflight, ok := ctx.Value(installPreflightKey{}).(*installPreflight); ok {
-		manifests = preflight.manifests
+func releaseVerified(ctx context.Context, source, digest string, pkg MaterializedPackage, cleanup func() error) error {
+	if p, ok := ctx.Value(installPreflightKey{}).(*installPreflight); ok {
+		p.packages[manifestKey{source, digest}] = adapter.Package{Source: source, Manifest: pkg.Manifest, Root: os.DirFS(pkg.Root)}
+		p.cleanups = append(p.cleanups, cleanup)
+		return nil
+	}
+	return cleanup()
+}
+
+func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *State, original []byte) error {
+	p, ok := ctx.Value(installPreflightKey{}).(*installPreflight)
+	if !ok {
+		return nil
+	}
+	if len(state.Project.Agents) == 0 {
+		return p.release()
+	}
+	before := state.Project.SharedSkills
+	err := service.resolver.CheckCapabilityPackages(ctx, root, state, p.command, original, p.check)
+	p.sharedEnabled = !before && state.Project.SharedSkills
+	return errors.Join(err, p.release())
+}
+
+// CheckCapabilityPackages keeps verified trees available while the planner renders its candidates.
+func (resolver *Resolver) CheckCapabilityPackages(ctx context.Context, root *os.Root, state *State, command cli.Command, original []byte, check InstallPreflight) (err error) {
+	var verified map[manifestKey]adapter.Package
+	if p, ok := ctx.Value(installPreflightKey{}).(*installPreflight); ok {
+		verified = p.packages
 	}
 	ctx = WithPackageCache(ctx, root, false)
-	packages := make([]adapter.Package, 0, len(lockedPackages))
-	for _, locked := range lockedPackages {
-		value, found := manifests[manifestKey{locked.Source, locked.ContentHash}]
+	var packages []adapter.Package
+	for _, locked := range state.Lock.Dependencies {
+		value, found := verified[manifestKey{locked.Source, locked.ContentHash}]
 		if !found {
-			// Retained pins may not have needed materialization during resolution.
-			pkg, cleanup, err := resolver.MaterializeLockedAt(ctx, root.Name(), locked)
-			if err != nil {
-				return nil, err
+			pkg, cleanup, loadErr := resolver.MaterializeLockedAt(ctx, root.Name(), locked)
+			if loadErr != nil {
+				return loadErr
 			}
-			value, err = capabilityPackage(locked.Source, pkg)
-			if err := errors.Join(err, cleanup()); err != nil {
-				return nil, err
-			}
+			defer func() { err = errors.Join(err, cleanup()) }()
+			value = adapter.Package{Source: locked.Source, Manifest: pkg.Manifest, Root: os.DirFS(pkg.Root)}
 		}
 		packages = append(packages, value)
 	}
-	return packages, nil
+	return check(ctx, root, &state.Project, packages, command, original)
 }
 
 func SharedSkillsNotice(preview bool) cli.Notice {

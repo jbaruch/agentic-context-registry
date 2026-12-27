@@ -440,7 +440,10 @@ func TestInitWithFullCapabilityAgentsWorksOffline(t *testing.T) {
 	project.run(0, "install", plugin.source, "--agent", "codex", "--lock-only", "--non-interactive")
 	project.github = nil
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	project.run(0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	out := project.run(0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	if !strings.Contains(out.stdout, "acr realize --non-interactive --project '"+project.root+"'") {
+		t.Fatal(out.stdout)
+	}
 	if got := loadJourneyState(t, project).Project.Agents; !reflect.DeepEqual(got, []string{"cursor"}) {
 		t.Fatalf("offline selection: %v", got)
 	}
@@ -546,12 +549,19 @@ func TestAutomaticSharingPreservesProjectYAML(t *testing.T) {
 			project.run(0, "install", plugin.source, "--lock-only", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			const settings = "# Team routing\r\nschemaVersion: 6\r\nfreshness: none\r\nagents: [codex, antigravity]\r\nsharedSkills: false # Keep private\r\ndependencies:\r\n  - source: github:example/alpha\r\n    requested: latest\r\n"
 			reverify2Put(t, project.root, "agents.yaml", settings, 0644)
-			project.run(0, command, "--non-interactive")
-			assertProjectFile(t, project, "agents.yaml", strings.Replace(settings, "false", "true", 1), 0644)
+			before := project.snapshot()
+			refused := project.run(4, command, "--non-interactive")
+			if !strings.Contains(refused.stderr, "run acr "+command+" --project '"+project.root+"'") {
+				t.Fatal(refused.stderr)
+			}
+			project.assertUnchanged(before, "explicit sharedSkills refusal")
 
 			missing := strings.Replace(settings, "sharedSkills: false # Keep private\r\n", "", 1)
 			reverify2Put(t, project.root, "agents.yaml", missing, 0644)
-			project.run(0, command, "--non-interactive")
+			enabled := project.run(0, command, "--non-interactive")
+			if strings.Count(enabled.stderr, "Enabled shared skills") != 1 {
+				t.Fatal(enabled.stderr)
+			}
 			after, err := os.ReadFile(project.path("agents.yaml"))
 			if err != nil || strings.Count(string(after), "sharedSkills: true\r\n") != 1 || strings.Replace(string(after), "sharedSkills: true\r\n", "", 1) != missing {
 				t.Fatalf("automatic sharing changed unrelated bytes: %q, %v", after, err)

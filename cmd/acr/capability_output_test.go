@@ -358,3 +358,134 @@ func TestCapabilityRecoveryPreview(t *testing.T) {
 		t.Fatalf("expected two previews in %s", message)
 	}
 }
+
+func TestApproveExplicitSharing(t *testing.T) {
+	p := newJourneyProject(t, nil)
+	parent := t.TempDir()
+	capabilityPackage(t, parent, "skill", 0, 0, 1)
+	p.run(0, "install", filepath.Join(parent, "skill"), "--lock-only", "--agent", "antigravity", "--freshness", "none", "--non-interactive")
+	original, err := os.ReadFile(p.path("agents.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := string(original) + "sharedSkills: false # team decision\n"
+	reverify2Put(t, p.root, "agents.yaml", settings, 0644)
+	before := p.snapshot()
+	master, slave := openTerminalPair(t)
+	if _, err := master.WriteString("\n"); err != nil {
+		t.Fatal(err)
+	}
+	p.runStdin(slave, 4, "install")
+	p.assertUnchanged(before, "default No")
+	check := p.run(4, "check", "--json")
+	if !strings.Contains(journeyError(t, check.stderr)["message"].(string), "run acr realize --project '") {
+		t.Fatal(check.stderr)
+	}
+	if _, err := master.WriteString("yes\n"); err != nil {
+		t.Fatal(err)
+	}
+	p.runStdin(slave, 0, "install")
+	assertProjectFile(t, p, "agents.yaml", strings.Replace(settings, "sharedSkills: false", "sharedSkills: true", 1), 0644)
+}
+
+func TestPreflightRenderedRuleLimit(t *testing.T) {
+	parent := t.TempDir()
+	capabilityPackage(t, parent, "large", 1, 1, 0)
+	plugin := filepath.Join(parent, "large")
+	// The unmanaged instructions and the package each fit separately.
+	reverify2Put(t, plugin, "rules/rule-01.md", strings.Repeat("b", 12000)+"\n", 0644)
+	for _, command := range []string{"install", "init"} {
+		t.Run(command, func(t *testing.T) {
+			p := newJourneyProject(t, nil)
+			reverify2Put(t, p.root, "AGENTS.md", strings.Repeat("a", 12000)+"\n", 0644)
+			if command == "init" {
+				p.run(0, "install", plugin, "--agent", "codex", "--freshness", "none", "--lock-only", "--non-interactive")
+			}
+			before := p.snapshot()
+			if command == "install" {
+				p.run(4, "install", plugin, "--agent", "codex", "--agent", "antigravity", "--freshness", "none", "--non-interactive")
+			} else {
+				out := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--non-interactive")
+				if strings.Contains(out.stderr, "Keep Antigravity:") || !strings.Contains(out.stderr, "Keep Cursor:") {
+					t.Fatal(out.stderr)
+				}
+				p.run(4, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
+			}
+			p.assertUnchanged(before, "oversized proposed host")
+		})
+	}
+}
+
+func TestLocalReinstallPreservesProjectComment(t *testing.T) {
+	p := newJourneyProject(t, nil)
+	parent := t.TempDir()
+	capabilityPackage(t, parent, "local", 1, 1, 0)
+	first := filepath.Join(parent, "local")
+	second := filepath.Join(parent, "team's relocated #2")
+	p.run(0, "install", first, "--lock-only", "--agent", "codex", "--non-interactive")
+	data, err := os.ReadFile(p.path("agents.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := "# maintainers choose this layout\n" + string(data)
+	reverify2Put(t, p.root, "agents.yaml", settings, 0644)
+	if err := os.Rename(first, second); err != nil {
+		t.Fatal(err)
+	}
+	p.run(0, "install", second, "--non-interactive")
+	after, err := os.ReadFile(p.path("agents.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix, suffix, ok := strings.Cut(settings, first)
+	if !ok || !strings.HasPrefix(string(after), prefix) || !strings.HasSuffix(string(after), suffix) ||
+		loadJourneyState(t, p).Project.Dependencies[0].Path != second {
+		t.Fatalf("relocated declaration: %s", after)
+	}
+}
+
+func TestGrokRuleHostRefusal(t *testing.T) {
+	for _, command := range []string{"install", "update"} {
+		t.Run(command, func(t *testing.T) {
+			github := newJourneyGitHub(t)
+			a := newJourneySmallPackage(t, "example/base", "1.0.0")
+			github.SeedRelease(a.fullName, a.tag, a.commit, a.archive)
+			p := newJourneyProject(t, github)
+			p.run(0, "install", a.source, "--agent", "codex", "--agent", "grok", "--freshness", "none", "--non-interactive")
+			reverify2Put(t, p.root, "AGENTS.override.md", "Override instructions\n", 0644)
+			b := newJourneySmallPackage(t, a.fullName, "2.0.0")
+			github.SeedRelease(b.fullName, b.tag, b.commit, b.archive)
+			before := p.snapshot()
+			out := p.run(1, command, a.source, "--json")
+			if code := journeyError(t, out.stderr)["code"]; code != "realization_failed" {
+				t.Fatalf("code = %v", code)
+			}
+			p.assertUnchanged(before, "Grok host refusal")
+		})
+	}
+}
+
+func TestGrokScopedRecoveryCommands(t *testing.T) {
+	t.Setenv("PATH", filepath.Dir(journeyBuiltBinary(t))+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, command := range []string{"check", "init"} {
+		t.Run(command, func(t *testing.T) {
+			p := newJourneyProject(t, nil)
+			dir := t.TempDir()
+			const manifest = "schemaVersion: 1\nname: example/scripts\nversion: 1.0.0\nsource: {repository: https://github.com/example/scripts}\nartifacts:\n  scripts: [{id: work, path: work.sh}]\n"
+			reverify2Put(t, dir, "agent-plugin.yaml", manifest, 0644)
+			reverify2Put(t, dir, "work.sh", "#!/bin/sh\nexit 0\n", 0755)
+			p.run(0, "install", dir, "--agent", "codex", "--freshness", "none", "--non-interactive")
+			out := p.run(4, command, "--agent", "grok", "--agent", "codex")
+			_, retry, ok := strings.Cut(out.stderr, "Then retry: ")
+			retry, _, _ = strings.Cut(retry, "\n")
+			if !ok || !strings.Contains(retry, "--agent grok --agent codex") {
+				t.Fatal(out.stderr)
+			}
+			p.run(0, "uninstall", "github:example/scripts", "--non-interactive")
+			pasteRecovery(t, t.TempDir(), retry)
+			if command == "init" && !slices.Equal(loadJourneyState(t, p).Project.Agents, []string{"codex", "grok"}) {
+				t.Fatal("retry lost requested agents")
+			}
+		})
+	}
+}

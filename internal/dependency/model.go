@@ -493,11 +493,6 @@ func WriteSetupState(project *os.Root, before []realize.StateFile, state State) 
 	return writeRootStateWith(project, files[0].Content, files[1].Content, before, writeStateFile)
 }
 
-// WriteRootState writes setup state under the caller's project and journal claims.
-func WriteRootState(project *os.Root, state State) error {
-	return writeClaimedState(project, state, writeStateFile)
-}
-
 func writeClaimedState(project *os.Root, state State, writer stateFileWriter) error {
 	projectData, lockData, err := MarshalState(state)
 	if err != nil {

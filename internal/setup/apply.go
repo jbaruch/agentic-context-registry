@@ -78,7 +78,7 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 	return apply(ctx, root, selection, dryRun, true, check)
 }
 
-type CapabilityCheck func(context.Context, *os.Root, *dependency.State) error
+type CapabilityCheck func(context.Context, *os.Root, *dependency.State, []byte) error
 
 func apply(ctx context.Context, root string, selection Selection, dryRun, migrateInstructions bool, check CapabilityCheck) (result Result, err error) {
 	readRoot, err := realize.OpenProjectRoot(root)
@@ -104,7 +104,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 				state.Project.Agents = agents
 				state.Project.Freshness = selection.Freshness
 				state.Project.TrackRealized = project.TrackRealized || selection.Track
-				if err := check(ctx, root, &state); err != nil {
+				if err := check(ctx, root, &state, files[0].BeforeContent); err != nil {
 					return dependency.State{}, Result{}, instructionMigration{}, err
 				}
 				enabled = state.Project.SharedSkills && !project.SharedSkills

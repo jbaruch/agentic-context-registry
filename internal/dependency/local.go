@@ -250,8 +250,8 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	if err != nil {
 		return result, err
 	}
-	// Remove the temporary inventory before any state is written: cleanup
-	// failure cannot turn a completed install into an ambiguous failed install.
+	// Capability preflight may need the verified tree to render the selection.
+	// Release it before publishing the new authorization or dependency state.
 	if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 		return result, err
 	}
@@ -297,7 +297,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		// Only this explicit argument is authorized by this invocation. Other rows
 		// are retained, never adopted or refreshed as a side effect.
 		sortState(&state.Project, &state.Lock)
-		if err := service.checkInstall(ctx, opened, &state); err != nil {
+		if err := service.checkInstall(ctx, opened, &state, beforeFiles[0].BeforeContent); err != nil {
 			return err
 		}
 		result = ChangeResult{Changed: !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies, proposed: &state}

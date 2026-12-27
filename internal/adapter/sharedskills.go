@@ -26,9 +26,6 @@ const SharedSkillsVersion = "4"
 
 // SharedSkillTargets lists the destination files without reading their contents.
 func SharedSkillTargets(pkg Package) ([]string, error) {
-	if pkg.Root == nil {
-		return pkg.SharedTargets, nil
-	}
 	var targets []string
 	for _, skill := range pkg.Manifest.Artifacts.Skills {
 		name, err := NativeArtifactName(pkg.Source, skill.ID)
