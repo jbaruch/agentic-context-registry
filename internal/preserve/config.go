@@ -534,8 +534,7 @@ func RecoverHookOwnership(target realize.Target, observed adapter.ObservedFile, 
 		if e.Adapter == "antigravity" && location.kind == adapter.ConfigField && len(location.container) == 0 && location.key == name && bytes.Contains(location.raw, []byte(hooksRoot+"/"+name+"/")) {
 			continue
 		}
-		version := (e.Adapter == "cursor" && e.ArtifactID == "cursor-hooks-schema") || (e.Adapter == "copilot" && e.ArtifactID == "copilot-hook-config-version")
-		if version && e.Source == adapter.HookTranslatorOwner.Source && len(location.container) == 0 && location.key == "version" && string(location.raw) == "1" {
+		if adapter.IsHookVersionEntry(e) && len(location.container) == 0 && location.key == "version" && string(location.raw) == "1" {
 			continue
 		}
 		return "", conflict(CodeConfigConflict, target.Path, "recorded entry does not identify its native hook")

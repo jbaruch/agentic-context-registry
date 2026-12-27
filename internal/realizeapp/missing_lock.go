@@ -81,7 +81,7 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 	for _, target := range ledger.Targets {
 		// Uninstall cannot adopt receipt claims for a different dependency.
 		if slices.ContainsFunc(target.Entries, func(e realize.Entry) bool {
-			return e.Source != freshness.Source && !slices.ContainsFunc(state.Project.Dependencies, func(d dependency.Declaration) bool { return d.Source == e.Source })
+			return !builtinUninstallEntry(e, true) && !slices.ContainsFunc(state.Project.Dependencies, func(d dependency.Declaration) bool { return d.Source == e.Source })
 		}) {
 			continue
 		}

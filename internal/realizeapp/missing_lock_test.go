@@ -11,8 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -241,5 +243,45 @@ func TestMissingLockRecoversNewerRealizationThanIndex(t *testing.T) {
 	_, err := os.Stat(filepath.Join(project, rule))
 	if !os.IsNotExist(err) {
 		t.Fatalf("newer rule remains: %v", err)
+	}
+}
+
+func TestMissingLockPreservesUndeclaredRegistryPluginRule(t *testing.T) {
+	project, _, app := uninstallFixture(t, []string{"cursor"}, freshness.Source, secondSource)
+	realizeProject(t, app, project)
+	const rule = ".cursor/rules/acr__jbaruch__agentic-context-registry__guidance.mdc"
+	before := readProjectFile(t, project, rule)
+	_, stderr, code := runCLI(t, app, "uninstall", freshness.Source, "--project", project, "--lock-only")
+	if code != cli.ExitSuccess {
+		t.Fatal(stderr)
+	}
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code = runCLI(t, app, "uninstall", secondSource, "--project", project)
+	if code != cli.ExitSuccess || !bytes.Equal(before, readProjectFile(t, project, rule)) {
+		t.Fatalf("unrelated uninstall: %d %s", code, stderr)
+	}
+}
+
+func TestMissingLockRegistryPluginKeepsSurvivingHookRuntime(t *testing.T) {
+	project, _, app := uninstallFixtureWithHooks(t, []string{"cursor"}, freshness.Source, secondSource)
+	realizeProject(t, app, project)
+	const translator = ".cursor/hooks/" + adapter.HookTranslatorBasename
+	before := readProjectFile(t, project, translator)
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runCLI(t, app, "uninstall", freshness.Source, "--project", project)
+	if code != cli.ExitSuccess {
+		t.Fatal(stderr)
+	}
+	var hooks struct{ Version int }
+	config := readProjectFile(t, project, ".cursor/hooks.json")
+	if err := json.Unmarshal(config, &hooks); err != nil {
+		t.Fatal(err)
+	}
+	if hooks.Version != 1 || !bytes.Contains(config, []byte("acr__example__second__session")) || !bytes.Equal(before, readProjectFile(t, project, translator)) {
+		t.Fatalf("incomplete surviving hook: %s", config)
 	}
 }

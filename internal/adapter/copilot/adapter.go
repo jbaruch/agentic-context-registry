@@ -71,12 +71,12 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 			plan.Items = append(plan.Items, adapter.PlanItem{Owner: output.File.Owner, Target: output.Target, Kind: output.Kind, Mode: output.Mode})
 			continue
 		}
-		ownsVersion, err := adapter.OwnJSONHookVersion(request.Project, request.Previous, adapterID, HooksConfig, versionOwner)
+		ownsVersion, err := adapter.OwnJSONHookVersion(request.Project, request.Previous, adapterID, HooksConfig, adapter.CopilotHookVersionOwner)
 		if err != nil {
 			return adapter.NativePlan{}, err
 		}
 		if ownsVersion {
-			plan.Items = append(plan.Items, adapter.PlanItem{Owner: versionOwner, Target: output.Target, Kind: output.Kind, Mode: output.Mode})
+			plan.Items = append(plan.Items, adapter.PlanItem{Owner: adapter.CopilotHookVersionOwner, Target: output.Target, Kind: output.Kind, Mode: output.Mode})
 		}
 		for _, entry := range output.Config.Entries {
 			plan.Items = append(plan.Items, adapter.PlanItem{Owner: entry.Owner, Target: output.Target, Kind: output.Kind, Mode: output.Mode})
@@ -101,9 +101,9 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 	if err != nil || len(hooks) == 0 {
 		return outputs, err
 	}
-	if slices.ContainsFunc(request.Plan.Items, func(item adapter.PlanItem) bool { return item.Owner == versionOwner }) {
+	if slices.ContainsFunc(request.Plan.Items, func(item adapter.PlanItem) bool { return item.Owner == adapter.CopilotHookVersionOwner }) {
 		config := hooks[len(hooks)-1].Config
-		config.Entries = append(config.Entries, adapter.ConfigEntry{Owner: versionOwner, Kind: adapter.ConfigField, Key: "version", EncodedValue: []byte("1")})
+		config.Entries = append(config.Entries, adapter.ConfigEntry{Owner: adapter.CopilotHookVersionOwner, Kind: adapter.ConfigField, Key: "version", EncodedValue: []byte("1")})
 	}
 	return append(outputs, hooks...), nil
 }

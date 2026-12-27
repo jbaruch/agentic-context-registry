@@ -28,11 +28,6 @@ var nativeEvents = map[manifest.HookEvent]string{
 	manifest.HookStop:             "agentStop",
 }
 
-var versionOwner = adapter.OwnerRef{
-	Source: adapter.HookTranslatorOwner.Source, ArtifactID: "copilot-hook-config-version",
-	SourcePath: adapter.HookTranslatorOwner.SourcePath, Kind: adapter.ArtifactHook,
-}
-
 type commandHook struct {
 	Matcher string `json:"matcher,omitempty"`
 	Type    string `json:"type"`

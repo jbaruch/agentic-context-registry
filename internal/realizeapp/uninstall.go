@@ -293,12 +293,19 @@ type uninstallRecovery struct {
 }
 
 func removedEntry(entry realize.Entry, source string, sourceMode bool) bool {
-	projectBlock := sourceMode && entry.Source == adapter.ProjectBlockSource &&
+	return entry.Source == source && !builtinUninstallEntry(entry, sourceMode)
+}
+
+func builtinUninstallEntry(entry realize.Entry, sourceMode bool) bool {
+	if entry.Source != adapter.ProjectBlockSource {
+		return false
+	}
+	translator := entry.ArtifactKind == realize.ArtifactFile && entry.SourcePath == adapter.HookTranslatorOwner.SourcePath &&
+		(entry.ArtifactID == adapter.HookTranslatorOwner.ArtifactID || entry.Adapter == "codex" && entry.ArtifactID == adapter.WindowsHookTranslatorOwner.ArtifactID)
+	projectBlock := sourceMode &&
 		entry.SourcePath == realize.ProjectInstructionsPath && entry.ArtifactKind == realize.ArtifactManagedBlock &&
 		(entry.ArtifactID == "project-instructions" || entry.ArtifactID == "project-instructions-import")
-	return entry.Source == source &&
-		!projectBlock &&
-		!(entry.Source == freshness.Source && entry.ArtifactID == freshness.ArtifactID && entry.SourcePath == freshness.SourcePath)
+	return projectBlock || translator || adapter.IsHookVersionEntry(entry) || adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath)
 }
 
 func scopeUninstallRecovery(scoped, carried, applied, appliedCarried realize.Ledger, source string, sourceMode bool) (realize.Ledger, realize.Ledger, realize.Ledger) {
