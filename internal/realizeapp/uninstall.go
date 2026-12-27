@@ -30,8 +30,9 @@ type UninstallResult struct {
 
 	// unselected names the ledger's agents when agents.yaml selects none, so
 	// a --lock-only follow-up can name what plain realize would not select.
-	unselected []string
-	effects    map[string]*uninstallEffects
+	unselected      []string
+	restoreVersions bool
+	effects         map[string]*uninstallEffects
 }
 
 var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original 'acr uninstall' command with the same arguments")
@@ -232,7 +233,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		agents = []string{}
 	}
-	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
+	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected, restoreVersions: removal.unlockedSurvivors}
 	if lockOnly || len(agents) == 0 && !shared {
 		// No adapter work is needed. Publish the prune and any vendor cleanup
 		// intent without rendering, writing a receipt, or inspecting Git.

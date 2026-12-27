@@ -301,10 +301,16 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	}
 	if lockOnly && len(result.unselected) != 0 {
 		// Plain realize selects nothing here; only --agent reaches the outputs.
+		if result.restoreVersions {
+			return fmt.Sprintf("%s %s. Run 'acr install --lock-only' to restore the remaining package versions, then 'acr realize --agent %s' to remove its native outputs.", verb, removed, strings.Join(result.unselected, " --agent "))
+		}
 		return fmt.Sprintf("%s %s from %s and %s.\nRun 'acr realize --agent %s' to remove its native outputs.",
 			verb, removed, dependency.ProjectFilename, dependency.LockFilename, strings.Join(result.unselected, " --agent "))
 	}
 	if lockOnly {
+		if result.restoreVersions {
+			return fmt.Sprintf("%s %s from %s and %s.\nRun 'acr install' to restore the remaining package versions and remove its native outputs.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
+		}
 		return fmt.Sprintf("%s %s from %s and %s.\nRun 'acr realize' to remove its native outputs.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
 	}
 	effects := "Deleted %d target(s) and spliced %d shared target(s)"
