@@ -118,6 +118,7 @@ func TestSafeDescription(t *testing.T) {
 		"see /Users/someone/notes":                      "",
 		"read /tmp/catalog-notes.txt":                   "",
 		"https://demo:example@host.invalid/docs":        "",
+		"//demo:example@host.invalid/docs":              "",
 		`open \\fileserver\private\notes`:               "",
 		"home ~alice/private":                           "",
 		"home $HOME/private":                            "",
