@@ -151,7 +151,7 @@ function Row({ entry, terms }) {
     </details>
     {risk && <p className="hook-note"><b>{risk === 'scripts' ? 'Scripts' : risk} can run code.</b> Inspect the source before installing.</p>}
     <div className="install">
-      <span role="status" className={manual ? 'manual-copy' : undefined}>{feedback}</span>
+      <span role="status" className={feedback ? (manual ? 'manual-copy' : undefined) : 'sr-only'}>{feedback}</span>
       {manual
         ? <input ref={commandText} readOnly autoFocus value={command} aria-label={'Pinned command for ' + name}
           onFocus={event => event.currentTarget.select()} />

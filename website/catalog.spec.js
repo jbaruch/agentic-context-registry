@@ -198,6 +198,27 @@ async function serveWithPausedClock(page) {
   await serveCatalog(page, undefined, { controlledTimers: true })
 }
 
+for (const outcome of ['success', 'denial']) {
+  test(`copy status is accessible before the first clipboard ${outcome}`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-write'])
+    await serveWithPausedClock(page)
+    await page.goto('/catalog/')
+    const item = controls(page).rows.first()
+    const status = item.getByRole('status')
+    await expect(status).toMatchAriaSnapshot('- status')
+    await expect(status).toBeEmpty()
+    const original = await status.elementHandle()
+    if (outcome === 'denial') {
+      await page.evaluate(() => {
+        navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError') }
+      })
+    }
+    await item.getByRole('button').click()
+    await expect(status).toHaveText(outcome === 'success' ? 'Copied' : 'Copy failed. Copy this command manually:')
+    expect(await status.evaluate((node, first) => node === first, original)).toBe(true)
+  })
+}
+
 test('cutting search text clears the copied confirmation', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await serveWithPausedClock(page)

@@ -280,7 +280,6 @@ mark { background: #b5f9e7; color: #080c19; border-radius: 3px }
 .plugin .hook-note { margin-bottom: 10px }
 .install { padding: 12px 14px; background: #131c33; border: 1px solid var(--edge); border-radius: 14px }
 .install code { flex: 1 1 280px; color: var(--mint); user-select: all; min-width: 0 }
-.install span:empty { display: none }
 .install .manual-copy { flex-basis: 100% }
 #catalog .install button { background: #080c19 }
 #catalog nav { justify-content: center; margin-block: 16px; gap: 12px }
