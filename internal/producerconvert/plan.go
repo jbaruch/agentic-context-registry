@@ -520,8 +520,12 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		if state.Directory || retired[name] || consumerFile(name) || name == plan.rootIgnore || rootIgnoreMetadata(name, state) || !within(selected, name) || strings.HasPrefix(name, ".github/") {
 			continue
 		}
+		relative := name
+		if selected != "." {
+			relative = strings.TrimPrefix(name, selected+"/")
+		}
 		reviewed, ok := replacements[name]
-		if evalsErr == nil && within(path.Join(selected, evalsDir), name) {
+		if evalsErr == nil && withinEvalSuite(evalsDir, relative) {
 			if ok {
 				return plan, invalidInput(name, reviewed.origins[0].field, "remove the replacement to preserve the eval suite verbatim")
 			}
@@ -538,10 +542,6 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		restriction := editRestriction(name, selected, state, true, retired)
 		if notice {
 			restriction = "license and notice bytes must stay unchanged"
-		}
-		relative := name
-		if selected != "." {
-			relative = strings.TrimPrefix(name, selected+"/")
 		}
 		checkoutData := false
 		switch relative {
@@ -1190,6 +1190,19 @@ func sortedPaths(t tree) []string {
 func within(selected, name string) bool {
 	return selected == "." || strings.HasPrefix(name, selected+"/")
 }
+
+// Match the suite even when a case-insensitive filesystem preserves another spelling.
+func withinEvalSuite(dir, name string) bool {
+	for component := range strings.SplitSeq(dir, "/") {
+		first, rest, found := strings.Cut(name, "/")
+		if !found || manifest.PortableComponentKey(first) != manifest.PortableComponentKey(component) {
+			return false
+		}
+		name = rest
+	}
+	return true
+}
+
 func consumerFile(name string) bool {
 	switch path.Base(name) {
 	case "AGENTS.md", "CLAUDE.md", "tessl.json", "tessl-lock.json", "tessl-package.json", "agents.yaml":

@@ -3004,10 +3004,14 @@ func TestProducerModesPreserveEvals(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			root, options := fixture(t)
 			packageDir := options.PackageRoot
+			suite := "evals"
+			if mode == "--acr-only" {
+				suite = "Evals"
+			}
 			files := map[string]string{
-				"evals/README.md":       "Local scenarios\n",
-				"evals/a/task.md":       "Read [the data](skills/check/data.txt).\r\n",
-				"evals/a/criteria.json": `{"context":"local","type":"weighted_checklist","checklist":[{"name":"a","description":"A","max_score":1}]}`,
+				suite + "/README.md":       "Local scenarios\n",
+				suite + "/a/task.md":       "Read [the data](skills/check/data.txt).\r\n",
+				suite + "/a/criteria.json": `{"context":"local","type":"weighted_checklist","checklist":[{"name":"a","description":"A","max_score":1}]}`,
 			}
 			for name, body := range files {
 				put(t, options.PackageRoot, name, body, 0644)
@@ -3029,7 +3033,7 @@ func TestProducerModesPreserveEvals(t *testing.T) {
 			}
 			if mode != "default" {
 				// Preview the optional custom path with a v5-capable CLI.
-				edited := regexp.MustCompile(`(?m)^schemaVersion: \d+$`).ReplaceAllString(string(text), "schemaVersion: 5\nevals: plugins/orbit/evals")
+				edited := regexp.MustCompile(`(?m)^schemaVersion: \d+$`).ReplaceAllString(string(text), "schemaVersion: 5\nevals: plugins/orbit/"+suite)
 				if err := os.WriteFile(manifestPath, []byte(edited), 0o644); err != nil {
 					t.Fatal(err)
 				}
