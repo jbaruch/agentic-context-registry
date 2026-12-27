@@ -80,7 +80,15 @@ search allowance. The probe reports core usage from its headers. Search usage
 and projections require search response headers from the current window. Until
 then, the report prints `code_search.run_out=unavailable`.
 
-Lifecycle per pass:
+## First publication
+
+Schema 1 includes `stars` from the first published snapshot. Start the crawler
+with `-bootstrap` and publish the resulting file after the website reader is
+deployed. Use that file as `-prior` on the next pass. Discard prepublication
+test snapshots that lack counts. A missing count cannot stand in for zero
+because the page sorts and filters by the observed value.
+
+## Lifecycle per pass
 
 - Listed sources are checked, due full checks oldest first, then the rest in
   a daily rotation, as many as the pass allows. A light check confirms public
