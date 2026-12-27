@@ -361,6 +361,28 @@ func TestRateLimitIsReadOncePerPass(t *testing.T) {
 	}
 }
 
+func TestTransportErrorCountsOnlyTowardLocalCap(t *testing.T) {
+	limits := DefaultLimits()
+	limits.CoreCalls, limits.CoreReserve = 1, 0
+	b := newBudget(&fakeClock{now: fixtureNow}, limits)
+	b.plan(quota{Remaining: 5, Reset: fixtureNow.Add(time.Hour).Unix()})
+	client := newHTTPClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, io.ErrUnexpectedEOF
+	}), b)
+
+	if _, err := get(client, apiOrigin+"/repos/owner/plugin"); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("transport error = %v", err)
+	}
+	counts := map[string]int{}
+	runOut, alerts := b.report(counts)
+	if counts["requests.core"] != 1 || counts["core.used"] != 0 || counts["core.projected_at_reset"] != 5 || runOut != "none" || len(alerts) != 0 {
+		t.Fatalf("counts = %v, run-out = %q, alerts = %v", counts, runOut, alerts)
+	}
+	if _, err := get(client, apiOrigin+"/repos/owner/plugin"); stopReason(err) != "core call cap" {
+		t.Fatalf("second request error = %v, want core call cap", err)
+	}
+}
+
 func TestBudgetQuotaSignal(t *testing.T) {
 	const advice = "; lower Limits.CoreCalls, and check that nothing else uses the crawler's token"
 	// Nothing is affordable, so the first call stops at the cap.
