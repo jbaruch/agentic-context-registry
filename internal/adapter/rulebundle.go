@@ -352,7 +352,8 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		if !ok {
 			return nil, fmt.Errorf("selected instruction roots %q have no shared host", groupRoots)
 		}
-		if slices.ContainsFunc(group, func(root instructionRoot) bool { return root.adapterID == "cursor" }) {
+		cursorRoot := slices.ContainsFunc(group, func(root instructionRoot) bool { return root.adapterID == "cursor" })
+		if cursorRoot {
 			host = "AGENTS.md"
 			for _, root := range group {
 				if !graph.Reachable(root.path, host) {
@@ -361,9 +362,9 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			}
 		}
 		ownerAdapter := instructionHostOwner(group, host, graph)
-		// A fresh subset can produce its imported host. buildRuleBundles checks
-		// carried ownership before assigning a selected writer.
-		if !selected[ownerAdapter] {
+		// Cursor pins this group to AGENTS.md. A fresh Claude subset that
+		// imports it can supply the block even when Codex is omitted.
+		if cursorRoot && !selected[ownerAdapter] {
 			for _, root := range group {
 				if root.adapterID == "claude-code" && selected[root.adapterID] && graph.Reachable(root.path, host) {
 					ownerAdapter = root.adapterID

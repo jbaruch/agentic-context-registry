@@ -205,6 +205,7 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 }
 
 func TestLostLedgerPreservesProjectContent(t *testing.T) {
+	cursorImportsOff(t)
 	project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code", "codex", "cursor"}, firstSource)
 	state := loadStateForRecovery(t, project)
 	state.Project.SchemaVersion = dependency.CurrentSchemaVersion

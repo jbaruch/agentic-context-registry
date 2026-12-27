@@ -33,6 +33,7 @@ func directoryProducer(t *testing.T, selected string) (root, source string) {
 }
 
 func TestCleanProducerDirectoryReferences(t *testing.T) {
+	disableCursorImports(t)
 	binary := journeyBuiltBinary(t)
 	for _, selected := range []string{".", "packages/orbit"} {
 		t.Run(selected, func(t *testing.T) {
@@ -226,7 +227,7 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			consumer := newJourneyProject(t, nil)
 			consumer.runBinary(binary, 0, "install", "file:"+root, "--agent", "codex", "--agent", "claude-code", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 			consumer.runBinary(binary, 0, "realize")
-			for _, agent := range []string{".codex", ".claude"} { // Cursor loads these copies.
+			for _, agent := range []string{".codex", ".claude", ".cursor"} {
 				alpha := nativeSkillDirectory(agent, target, "alpha")
 				alphabet := nativeSkillDirectory(agent, target, "alphabet")
 				assertProjectFile(t, consumer, alphabet+"/tests/test_mount.py", strings.ReplaceAll(wantFixture, canonical+"/", alpha+"/"), 0o755)

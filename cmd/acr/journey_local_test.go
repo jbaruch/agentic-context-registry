@@ -27,6 +27,7 @@ func TestLocalInstallManifestVersionAdvice(t *testing.T) {
 }
 
 func TestLocalBuiltCLIJourney(t *testing.T) {
+	disableCursorImports(t)
 	binary := journeyBuiltBinary(t)
 	t.Run("refuse bare name then install explicit path", func(t *testing.T) {
 		project := newJourneyProject(t, nil)
@@ -167,6 +168,7 @@ func TestLocalBuiltCLIJourney(t *testing.T) {
 }
 
 func TestLocalMatchesReleaseNativeOutput(t *testing.T) {
+	disableCursorImports(t)
 	remote := newJourneyGitHub(t)
 	pkg := newJourneyPackage(t, "local/parity", "1.0.0")
 	remote.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)

@@ -15,6 +15,7 @@ import (
 const pythonFixturePath = "skills/alphabet/tests/test_paths.py"
 
 func TestCleanProducerFunctionFixturePaths(t *testing.T) {
+	disableCursorImports(t)
 	const selected = "packages/orbit"
 	const target = "example/renamed"
 	const beforeLF = "# coding: utf_8\nimport os\n\n" +
@@ -152,7 +153,7 @@ func TestCleanProducerFunctionFixturePaths(t *testing.T) {
 			if tc.want == fullWant {
 				cli.run(0, "install", "file:"+root, "--agent", "codex", "--agent", "claude-code", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 				cli.run(0, "realize")
-				for _, agent := range []string{".codex", ".claude"} { // Cursor loads these copies.
+				for _, agent := range []string{".codex", ".claude", ".cursor"} {
 					mount := nativeSkillDirectory(agent, target, "alpha")
 					wantNative := strings.ReplaceAll(tc.want, selected+"/skills/alpha/", mount+"/")
 					assertProjectFile(t, cli, nativeSkillDirectory(agent, target, "alphabet")+"/tests/test_paths.py", wantNative, 0o755)

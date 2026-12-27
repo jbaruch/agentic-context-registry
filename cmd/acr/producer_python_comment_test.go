@@ -15,6 +15,7 @@ import (
 const pythonCommentFile = "skills/alphabet/scripts/sample.py"
 
 func TestCleanProducerPythonCommentDirectory(t *testing.T) {
+	disableCursorImports(t)
 	const target = "example/renamed"
 	const schema = "# Sample schema\n"
 	const template = "\xef\xbb\xbf#!/usr/bin/env python3\r\n" +
@@ -61,7 +62,7 @@ func TestCleanProducerPythonCommentDirectory(t *testing.T) {
 
 			cli.run(0, "install", "file:"+root, "--agent", "codex", "--agent", "claude-code", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 			cli.run(0, "realize")
-			for _, agent := range []string{".codex", ".claude"} { // Cursor loads these copies.
+			for _, agent := range []string{".codex", ".claude", ".cursor"} {
 				mount := nativeSkillDirectory(agent, target, "alpha")
 				assertProjectFile(t, cli, mount+"/state-schema.md", schema, 0o644)
 				assertProjectFile(t, cli, nativeSkillDirectory(agent, target, "alphabet")+"/scripts/sample.py", image(mount+"/"), 0o755)
@@ -109,6 +110,7 @@ func TestCleanProducerPythonCommentDirectory(t *testing.T) {
 }
 
 func TestCleanProducerPythonCommentPreservesBareCREncodingCookie(t *testing.T) {
+	disableCursorImports(t)
 	const nested = "packages/orbit"
 	const direct = "# coding: utf-8/cookie-sample/\n"
 	const first = "# coding: utf-8/cookie-sample\n# coding: latin-1\n"
@@ -144,7 +146,7 @@ func TestCleanProducerPythonCommentPreservesBareCREncodingCookie(t *testing.T) {
 			if test.realize {
 				cli.run(0, "install", "file:"+root, "--agent", "codex", "--agent", "claude-code", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 				cli.run(0, "realize")
-				for _, agent := range []string{".codex", ".claude"} { // Cursor loads these copies.
+				for _, agent := range []string{".codex", ".claude", ".cursor"} {
 					assertProjectFile(t, cli, nativeSkillDirectory(agent, "example/renamed", "alphabet")+"/scripts/sample.py", test.want, 0o644)
 				}
 			}
