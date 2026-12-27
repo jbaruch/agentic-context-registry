@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -2445,6 +2446,7 @@ func writePerAgentConsumer(t *testing.T, root, userSkill string) {
 // package's Tessl plugin tree; a repointed link stays the user's, and its own
 // survival is proved like any other retained entry.
 func TestFinalizeProvesPerAgentRetirementOwnership(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	const teamSkill = "# Team survives\n"
 	for _, surface := range perAgentSkillSurfaces {
 		for _, shape := range []struct {

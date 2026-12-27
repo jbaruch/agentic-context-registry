@@ -9,13 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 )
 
 const pythonCommentFile = "skills/alphabet/scripts/sample.py"
 
 func TestCleanProducerPythonCommentDirectory(t *testing.T) {
-	disableCursorImports(t)
+	adaptertest.DisableCursorImports(t)
 	const target = "example/renamed"
 	const schema = "# Sample schema\n"
 	const template = "\xef\xbb\xbf#!/usr/bin/env python3\r\n" +
@@ -110,7 +111,7 @@ func TestCleanProducerPythonCommentDirectory(t *testing.T) {
 }
 
 func TestCleanProducerPythonCommentPreservesBareCREncodingCookie(t *testing.T) {
-	disableCursorImports(t)
+	adaptertest.DisableCursorImports(t)
 	const nested = "packages/orbit"
 	const direct = "# coding: utf-8/cookie-sample/\n"
 	const first = "# coding: utf-8/cookie-sample\n# coding: latin-1\n"

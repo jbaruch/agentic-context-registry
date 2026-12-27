@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -19,7 +20,7 @@ import (
 // lock, just as Git does; the checkout's A outputs and receipt stay untouched.
 func appliedPullFixture(t *testing.T, git bool) (string, string, *Service, *Service, func()) {
 	t.Helper()
-	cursorImportsOff(t)
+	adaptertest.DisableCursorImports(t)
 	makeVersion := func(version string) (string, *Service) {
 		project, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, true, firstSource)
 		state, err := dependency.LoadState(project)
@@ -425,18 +426,5 @@ func TestAppliedIgnoreRejectsEditDuringStateMarshaling(t *testing.T) {
 	info, err := os.Stat(filepath.Join(project, appliedIgnorePath))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("ignore mode changed: %v, %v", info, err)
-	}
-}
-
-func cursorImportsOff(t *testing.T) {
-	t.Helper()
-	profile := t.TempDir()
-	t.Setenv("CURSOR_USER_DATA_DIR", profile)
-	db := filepath.Join(profile, "User/globalStorage/state.vscdb")
-	if err := os.MkdirAll(filepath.Dir(db), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("sqlite3", "-batch", "-init", os.DevNull, db, "PRAGMA user_version=1; CREATE TABLE ItemTable(key TEXT, value BLOB); INSERT INTO ItemTable VALUES ('cursor/thirdPartyExtensibilityEnabled','false')").CombinedOutput(); err != nil {
-		t.Fatalf("Cursor profile: %v: %s", err, out)
 	}
 }

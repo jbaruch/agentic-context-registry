@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -27,7 +28,7 @@ func TestLocalInstallManifestVersionAdvice(t *testing.T) {
 }
 
 func TestLocalBuiltCLIJourney(t *testing.T) {
-	disableCursorImports(t)
+	adaptertest.DisableCursorImports(t)
 	binary := journeyBuiltBinary(t)
 	t.Run("refuse bare name then install explicit path", func(t *testing.T) {
 		project := newJourneyProject(t, nil)
@@ -168,7 +169,7 @@ func TestLocalBuiltCLIJourney(t *testing.T) {
 }
 
 func TestLocalMatchesReleaseNativeOutput(t *testing.T) {
-	disableCursorImports(t)
+	adaptertest.DisableCursorImports(t)
 	remote := newJourneyGitHub(t)
 	pkg := newJourneyPackage(t, "local/parity", "1.0.0")
 	remote.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)

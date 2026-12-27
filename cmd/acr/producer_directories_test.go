@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 )
@@ -33,7 +34,7 @@ func directoryProducer(t *testing.T, selected string) (root, source string) {
 }
 
 func TestCleanProducerDirectoryReferences(t *testing.T) {
-	disableCursorImports(t)
+	adaptertest.DisableCursorImports(t)
 	binary := journeyBuiltBinary(t)
 	for _, selected := range []string{".", "packages/orbit"} {
 		t.Run(selected, func(t *testing.T) {

@@ -9,11 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 )
 
 func TestCleanProducerPythonDocstringDirectory(t *testing.T) {
-	disableCursorImports(t)
+	adaptertest.DisableCursorImports(t)
 	const target = "example/renamed"
 	const template = "\xef\xbb\xbf#!/usr/bin/env python3\r\n" +
 		"# coding: utf-8\r\n" +

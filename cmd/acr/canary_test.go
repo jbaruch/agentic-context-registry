@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 )
 
 // canaryPackageRoot is the fixture the manual native-agent check installs. The
@@ -48,7 +50,7 @@ const (
 // It deliberately does not run an agent, dispatch the hook, or execute any
 // canary artifact. Runtime loading is the manual half and stays manual.
 func TestCanaryFixturePreparesEveryAdapter(t *testing.T) {
-	disableCursorImports(t)
+	adaptertest.DisableCursorImports(t)
 	project := newJourneyProject(t, nil)
 
 	// Phase 1 — a human file with known bytes and mode, so the later teardown

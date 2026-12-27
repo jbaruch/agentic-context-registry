@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/dependencytest"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
@@ -128,7 +129,7 @@ func seedReferenceRelease(remote *dependencytest.Remote, pkg referencePackage, a
 // installed tree is preserved, because redirecting it would silently run
 // somebody else's helper.
 func TestReferenceMigrationJourneyExecutesTheIntendedHelper(t *testing.T) {
-	disableCursorImports(t)
+	adaptertest.DisableCursorImports(t)
 	rule := referenceRuleBody()
 	ownedManifest := convertReferencePackage(t, ownedReferencePackage, referenceSkillBody(ownedReferencePackage, unrelatedReferencePackage), rule)
 	unrelatedManifest := convertReferencePackage(t, unrelatedReferencePackage, referenceSkillBody(unrelatedReferencePackage, ownedReferencePackage), rule)

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -374,7 +375,7 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 		}
 		project.assertUnchanged(before, "refused "+agent+" subset")
 	}
-	disableCursorImports(t)
+	adaptertest.DisableCursorImports(t)
 	project.run(0, "realize", "--agent", "claude-code")
 	carried := loadJourneyState(t, project)
 	if carried.Project.SchemaVersion != 8 || carried.Lock.SchemaVersion != 7 || carried.Lock.Realization["schemaVersion"] != 3 ||

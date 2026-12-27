@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -98,6 +99,7 @@ func reverifyReadFile(t *testing.T, root, relative string) []byte {
 // only common node, the roots no longer share a host and each receives its own
 // block instead of collapsing onto Tessl's file.
 func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	for _, test := range []struct {
 		name          string
 		claude        []byte
@@ -167,20 +169,18 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 				}
 			}
 
-			// Cursor loads the rules from AGENTS.md and the Claude Code and
-			// Codex skill copies, so it keeps no copy of its own.
+			// Cursor still loads root rules with desktop skill imports off.
 			if !bytes.Contains(agents, []byte("# Always")) {
 				t.Errorf("AGENTS.md = %q, want the migrated rule body Cursor loads", agents)
 			}
 			tree := hashTreeWithModes(t, project)
-			for _, absent := range []string{".cursor/rules/acr__example__alpha__always-rule.mdc", ".cursor/skills/acr__example__alpha__review-change/SKILL.md"} {
-				if _, ok := tree[absent]; ok {
-					t.Errorf("Cursor kept a second copy at %s", absent)
-				}
+			if _, ok := tree[".cursor/rules/acr__example__alpha__always-rule.mdc"]; ok {
+				t.Error("Cursor kept a second copy of the root rule")
 			}
 			for _, native := range []string{
 				".claude/skills/acr__example__alpha__review-change/SKILL.md",
 				".codex/skills/acr__example__alpha__review-change/SKILL.md",
+				".cursor/skills/acr__example__alpha__review-change/SKILL.md",
 			} {
 				if _, ok := tree[native]; !ok {
 					t.Errorf("agent tree lost its ACR native %s", native)
@@ -218,6 +218,7 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 //
 // The include lives on a tessl__ native, the Tessl-owned shape outside .tessl/.
 func TestReverifyUserRuleBehindATesslOwnedFileStaysAHostCandidate(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	for _, cursor := range []bool{false, true} {
 		name := "importing agents"
 		if cursor {

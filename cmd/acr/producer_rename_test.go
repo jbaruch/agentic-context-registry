@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 )
 
 // TestRenamedProducerPublishRoundtrip walks the complete supported sequence a
@@ -22,7 +24,7 @@ import (
 // realized content instructs an agent to run, so the documented procedure in
 // docs/migration-producer.md cannot drift from what the CLI accepts.
 func TestRenamedProducerPublishRoundtrip(t *testing.T) {
-	disableCursorImports(t)
+	adaptertest.DisableCursorImports(t)
 	const tesslIdentity = "legacy-workspace/advocate-plugin"
 	for _, test := range []struct {
 		name, published string

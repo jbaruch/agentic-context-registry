@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -156,7 +157,7 @@ func skillCopies(t *testing.T, root string, trees []string, skill string) []stri
 
 // All six agents realize together when each desktop imports a single tree.
 func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
-	cursorImportsOff(t)
+	adaptertest.DisableCursorImports(t)
 	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "false")
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("Grok and Copilot hook projection is scoped to Linux and macOS")
@@ -278,7 +279,7 @@ func TestSixAgentsMigrateRealizedProjects(t *testing.T) {
 	realizeAgents([]string{"antigravity", "codex", "cursor"}, true)
 	requireExists(t, root, false, cursorRule, cursorSkill, ownSkill)
 	requireExists(t, root, true, sharedSkill, ".cursor/rules/user.mdc")
-	cursorImportsOff(t)
+	adaptertest.DisableCursorImports(t)
 	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "false")
 	realizeAgents(sixAgents, false)
 	requireExists(t, root, false, sharedSkill, cursorRule)
@@ -307,7 +308,7 @@ func TestSubsetNeedsTheAgentsItReadsFrom(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.shared && test.subset == "cursor" {
-				cursorImportsOff(t)
+				adaptertest.DisableCursorImports(t)
 			}
 			if test.shared && test.subset == "grok" {
 				t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "false")
@@ -486,7 +487,7 @@ func TestSubsetCannotMixSkillRevisions(t *testing.T) {
 			t.Fatalf("unresolved Cursor imports permit a mixed revision: %v", err)
 		}
 	})
-	cursorImportsOff(t)
+	adaptertest.DisableCursorImports(t)
 	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "false")
 	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
@@ -563,7 +564,7 @@ func TestCursorClaudeGrokShareOneRuleHost(t *testing.T) {
 }
 
 func TestCursorSubsetRefreshesCLIWithDesktopImportsOff(t *testing.T) {
-	cursorImportsOff(t)
+	adaptertest.DisableCursorImports(t)
 	root, loader, service := sharedSkillFixture(t, []string{"codex", "cursor"}, false, firstSource)
 	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -66,7 +67,7 @@ func cleanProducerFixture(t *testing.T) string {
 // operations use the existing composed-subprocess HTTP lane with the production
 // GitHub client; publication creates the actual assets installed by consumers.
 func TestCleanProducerCLIPublishRoundtrip(t *testing.T) {
-	disableCursorImports(t)
+	adaptertest.DisableCursorImports(t)
 	const target = "example/observatory"
 	binary := journeyBuiltBinary(t)
 	github := newJourneyGitHub(t)

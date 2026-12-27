@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -205,7 +206,7 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 }
 
 func TestLostLedgerPreservesProjectContent(t *testing.T) {
-	cursorImportsOff(t)
+	adaptertest.DisableCursorImports(t)
 	project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code", "codex", "cursor"}, firstSource)
 	state := loadStateForRecovery(t, project)
 	state.Project.SchemaVersion = dependency.CurrentSchemaVersion
