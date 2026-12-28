@@ -140,9 +140,9 @@ type Result struct {
 	ExitCode        int
 }
 
-// Notice is one non-fatal diagnostic rendered on stderr and echoed in a JSON
-// result envelope.
+// Notice is a non-fatal diagnostic included in the JSON result envelope.
 type Notice struct {
+	JSONOnly    bool   `json:"-"` // Omit the stderr copy when the result already carries the notice.
 	TextMessage string `json:"-"`
 	Code        string `json:"code"`
 	Message     string `json:"message"`

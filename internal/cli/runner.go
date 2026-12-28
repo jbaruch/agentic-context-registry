@@ -265,6 +265,9 @@ func (envelope resultEnvelope) MarshalJSON() ([]byte, error) {
 
 func (r *Runner) renderNotices(notices []Notice, human bool) int {
 	for _, notice := range notices {
+		if !human && notice.JSONOnly {
+			continue
+		}
 		message := notice.Message
 		if human && notice.TextMessage != "" {
 			message = notice.TextMessage

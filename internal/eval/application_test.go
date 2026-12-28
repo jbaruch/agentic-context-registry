@@ -121,6 +121,9 @@ func TestOfflinePreview(t *testing.T) {
 			}
 		}
 		notices := fmt.Sprint(p["notices"])
+		if stderr != "" || strings.Count(notices, "Keep secrets out.") != 1 {
+			t.Errorf("preview cautions: %s stderr=%q", notices, stderr)
+		}
 		wantSkipped := tc.agent == nil // Antigravity skips session-end. Grok delivers both hooks.
 		if strings.Contains(notices, "adapter_hook_skipped") != wantSkipped ||
 			strings.Contains(notices, "antigravity skips hook close (session-end)") != wantSkipped ||
@@ -210,8 +213,9 @@ func TestPreviewNoticesOnDevelopmentBuild(t *testing.T) {
 	for _, n := range env.Result.Notices {
 		codes = append(codes, n.Code)
 	}
-	if !slices.Contains(codes, "eval_preview") || !slices.Contains(codes, "development_build") {
-		t.Fatalf("notices = %v", codes)
+	if !slices.Contains(codes, "eval_preview") || !slices.Contains(codes, "development_build") ||
+		!strings.Contains(stderr.String(), "development_build:") || strings.Contains(stderr.String(), "eval_preview:") {
+		t.Fatalf("notices = %v, stderr = %s", codes, &stderr)
 	}
 }
 

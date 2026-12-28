@@ -79,7 +79,7 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 		fmt.Fprintf(&out, "  %s (%s)\n", diagnostic.Escape(s.ID), count(len(s.Criteria), "criterion", "criteria"))
 	}
 	notice := func(code, message string) {
-		notices = append(notices, cli.Notice{Code: code, Message: message})
+		notices = append(notices, cli.Notice{Code: code, Message: message, JSONOnly: true})
 	}
 	notice("eval_preview", "Solvers may be read-only. The judge model sees new answer files, including hook output. Keep secrets out.")
 	if input.EvalRunner != "" {
