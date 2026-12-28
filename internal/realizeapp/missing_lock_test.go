@@ -476,13 +476,13 @@ func TestMissingLockPackageBytecode(t *testing.T) {
 				if !strings.HasSuffix(target.Path, "/helper.py") {
 					continue
 				}
-				for _, leaf := range []string{"__pycache__/helper.cpython-311.pyc", "helper.pyc"} {
+				for _, leaf := range []string{"__pycache__/helper.cpython-311.pyc", "helper.pyc", "__pycache__/unrelated.pyc"} {
 					cache := filepath.Join(project, filepath.Dir(target.Path), leaf)
 					writeFixture(t, cache, []byte("runtime bytecode"), 0644)
 					caches = append(caches, cache)
 				}
 			}
-			if len(caches) != 4 {
+			if len(caches) != 6 {
 				t.Fatalf("skill caches: %v", caches)
 			}
 			if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
@@ -493,12 +493,8 @@ func TestMissingLockPackageBytecode(t *testing.T) {
 			}
 			for _, cache := range caches {
 				data, err := os.ReadFile(cache)
-				if strings.Contains(cache, "acr__example__first__") {
-					if !os.IsNotExist(err) {
-						t.Errorf("departing cache remains: %s", cache)
-					}
-				} else if err != nil || string(data) != "runtime bytecode" {
-					t.Errorf("surviving cache changed: %s (%v)", cache, err)
+				if err != nil || string(data) != "runtime bytecode" {
+					t.Errorf("unrecorded cache changed: %s (%v)", cache, err)
 				}
 			}
 		})

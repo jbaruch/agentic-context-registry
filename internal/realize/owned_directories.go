@@ -132,7 +132,7 @@ type DirectoryCleanup struct {
 // physically removed or already absent generated outputs.
 func UninstallDirectories(root *os.Root, receipt, lock []byte, before, after Ledger, plan Plan, removedSource string) DirectoryCleanup {
 	bindings := boundDirectories(root, receipt)
-	if len(bindings) == 0 && len(plan.cacheDirectories) == 0 {
+	if len(bindings) == 0 {
 		return DirectoryCleanup{}
 	}
 	removed := make(map[string]bool)
@@ -163,7 +163,7 @@ func UninstallDirectories(root *os.Root, receipt, lock []byte, before, after Led
 		protect(target.Path)
 		walkDirectoryParents(target.Path, protect)
 	}
-	cleanup := DirectoryCleanup{lock: lock, bindings: slices.Clone(plan.cacheDirectories)}
+	cleanup := DirectoryCleanup{lock: lock}
 	for _, binding := range bindings {
 		key := directoryKey(binding.Path)
 		if needed[key] {

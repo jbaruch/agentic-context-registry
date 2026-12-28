@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"reflect"
@@ -554,42 +553,6 @@ func packageHookFile(target realize.Target) bool {
 	}
 	entry := target.Entries[0]
 	return strings.HasPrefix(target.Path, nativeSurfaces[entry.Adapter].root+"/hooks/") && adapter.NamespacedLedgerFile(target.Path, entry)
-}
-
-// uninstallBytecode inventories only artifact directories attributed by the
-// ledger. Declared bytecode assets retain ordinary managed-file semantics.
-func uninstallBytecode(snapshot adapter.DirectorySnapshot, ledger realize.Ledger, source string) (map[string]string, error) {
-	roots, recorded := map[string]bool{}, map[string]bool{}
-	for _, target := range ledger.Targets {
-		recorded[target.Path] = true
-		if len(target.Entries) != 1 {
-			continue
-		}
-		entry := target.Entries[0]
-		if entry.Source != source || !adapter.NamespacedLedgerFile(target.Path, entry) {
-			continue
-		}
-		parts := strings.SplitN(target.Path, "/", 4)
-		if len(parts) == 4 {
-			roots[strings.Join(parts[:3], "/")] = true
-		}
-	}
-	caches := map[string]string{}
-	for _, dir := range slices.Sorted(maps.Keys(roots)) {
-		files, err := adapter.WalkSnapshot(snapshot, dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		for name := range adapter.PythonBytecodePaths(files) {
-			if !recorded[name] {
-				caches[name] = dir
-			}
-		}
-	}
-	return caches, nil
 }
 
 // A generated file in Git stays on disk when ownership ends. For a tracked

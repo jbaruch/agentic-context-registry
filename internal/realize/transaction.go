@@ -74,11 +74,9 @@ func NewEngine() *Engine {
 	return &Engine{planner: NewPlanner()}
 }
 
-// WithPackageRemoval removes the verified package hook executables even if
-// tracked, and retires untracked bytecode alongside its package files.
-func (engine Engine) WithPackageRemoval(hooks map[string]bool, cacheRoots map[string]string) *Engine {
+// WithPackageRemoval removes the verified package hook executables even if tracked.
+func (engine Engine) WithPackageRemoval(hooks map[string]bool) *Engine {
 	planner := *engine.planner
-	planner.cacheRoots = cacheRoots
 	planner.uninstalledHooks = hooks
 	engine.planner = &planner
 	return &engine

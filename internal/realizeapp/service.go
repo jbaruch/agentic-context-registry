@@ -551,17 +551,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	snapshot := adapter.SnapshotFromRoot(root)
 	engine := service.engine
 	if removal != nil {
-		caches, err := uninstallBytecode(snapshot, committed, removal.source)
-		if err != nil {
-			return Result{}, err
-		}
 		hooks := map[string]bool{}
 		for _, target := range committed.Targets {
 			if packageHookFile(target) && removedEntry(target.Entries[0], removal.source, true) {
 				hooks[target.Path] = true
 			}
 		}
-		engine = engine.WithPackageRemoval(hooks, caches)
+		engine = engine.WithPackageRemoval(hooks)
 	}
 	var instructions []byte
 	if !tracked {

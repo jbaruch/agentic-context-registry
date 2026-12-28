@@ -18,7 +18,6 @@ import (
 // Planner produces a deterministic, precondition-bound realization plan.
 type Planner struct {
 	git              gitInspector
-	cacheRoots       map[string]string
 	uninstalledHooks map[string]bool
 }
 
@@ -120,13 +119,6 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 		inspected = append(append([]string(nil), paths...), retainedPaths...)
 		sort.Strings(inspected)
 	}
-	if len(planner.cacheRoots) != 0 {
-		inspected = slices.Clone(inspected)
-		for name := range planner.cacheRoots {
-			inspected = append(inspected, name)
-		}
-		sort.Strings(inspected)
-	}
 	gitState, err := planner.git.Inspect(ctx, projectRoot, inspected)
 	if err != nil {
 		return Plan{}, err
@@ -213,9 +205,6 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 		}
 	}
 
-	if err := planner.removeUninstalledBytecode(projectRoot, &plan, gitState.tracked); err != nil {
-		return Plan{}, err
-	}
 	plan.NextLedger = canonicalLedger(plan.NextLedger)
 	if err := planner.planGitExclusions(ctx, projectRoot, gitState, &plan, retainedLedger, exclusion); err != nil {
 		return Plan{}, err
@@ -232,42 +221,6 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 		return plan.Operations[left].Path < plan.Operations[right].Path
 	})
 	return plan, nil
-}
-
-func (planner *Planner) removeUninstalledBytecode(root *os.Root, plan *Plan, tracked map[string]bool) error {
-	if len(planner.cacheRoots) == 0 {
-		return nil
-	}
-	retired := map[string]bool{}
-	for _, op := range plan.Operations {
-		if op.DeletesFile() {
-			walkDirectoryParents(op.Path, func(dir string) { retired[dir] = true })
-		}
-	}
-	for name, dir := range planner.cacheRoots {
-		if !retired[dir] || tracked[name] {
-			continue
-		}
-		if path.Base(name) == "__pycache__" {
-			if id := inspectOwnedDirectory(root, name); id.usable() {
-				plan.cacheDirectories = append(plan.cacheDirectories, directoryBinding{Path: name, directoryIdentity: id})
-			}
-			continue
-		}
-		file, err := snapshotFile(root, name)
-		if err != nil {
-			return err
-		}
-		if !file.exists {
-			continue
-		}
-		plan.Operations = append(plan.Operations, Operation{
-			Kind: OperationRemove, Path: name, OwnershipBefore: OwnershipUnmanaged, OwnershipAfter: OwnershipUnmanaged,
-			BeforeHash: file.hash, Reason: "remove untracked bytecode from the uninstalled package",
-			remove: true, beforeExists: true, beforeMode: uint32(file.mode.Perm()),
-		})
-	}
-	return nil
 }
 
 // A case-insensitive lookup can find a project file outside the exact

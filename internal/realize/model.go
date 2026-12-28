@@ -194,8 +194,7 @@ type Plan struct {
 	TransactionNotes []TransactionNote `json:"transactionNotes,omitempty"`
 
 	// Generated outputs already absent when the planner retired them.
-	absentGenerated  []string
-	cacheDirectories []directoryBinding
+	absentGenerated []string
 
 	// Paths whose observed bytes and mode matched the receipt, not the lock.
 	receiptCompared map[string]bool

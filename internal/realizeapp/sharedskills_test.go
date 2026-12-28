@@ -452,11 +452,7 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 		assertRetiredSkill(t, projectRoot, root)
 	}
 	assertCaches()
-	for _, root := range releaseRoots {
-		if _, err := os.Lstat(filepath.Join(projectRoot, filepath.FromSlash(root), "lib", "__pycache__")); !os.IsNotExist(err) {
-			t.Errorf("uninstalled skill cache in %s: %v", root, err)
-		}
-	}
+	assertReleaseCaches()
 	current()
 	// Exercise retirement when all managed leaves are already absent.
 	for _, target := range loadLedger(t, projectRoot).Targets {
@@ -499,6 +495,7 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 	}
 	assertRootBytecodeCaches(t, projectRoot, otherRoots, true)
 	assertCaches()
+	assertReleaseCaches()
 	current()
 	if got := string(readFile(t, sharedExtra)); got != "shared user content\n" {
 		t.Fatalf("uninstall changed shared undeclared content = %q", got)
@@ -829,14 +826,6 @@ func TestSkillRemovalPreservesUnownedBytecode(t *testing.T) {
 					stdout, stderr, code = runCLI(t, application, args...)
 					if code != cli.ExitSuccess || stderr != "" {
 						t.Fatalf("skill removal = %d, %q, %q", code, stdout, stderr)
-					}
-					if action == "uninstall" {
-						for cache := range runtimeBefore {
-							if _, err := os.Stat(cache); !os.IsNotExist(err) {
-								t.Errorf("uninstalled cache %s remains: %v", cache, err)
-							}
-						}
-						clear(runtimeBefore)
 					}
 					assertPreserved(t)
 					for _, root := range roots {
