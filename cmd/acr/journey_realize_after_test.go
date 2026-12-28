@@ -345,7 +345,7 @@ func journeyUpdateRealizes(t *testing.T) int {
 
 func journeyUninstallLockOnly(t *testing.T) int {
 	github := newJourneyGitHub(t)
-	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	alpha := journeySkillOnlyPackage(t, "example/alpha")
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
 	project := journeyConsumer(t, github, alpha, "codex")
 	guide := nativeSkillDirectory(".codex", alpha.fullName, "advocate") + "/references/guide.md"

@@ -102,6 +102,9 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 		if ok && slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return traceMatchesEntry(trace, entry) }) {
 			continue
 		}
+		if trace.runtimeCache {
+			continue
+		}
 		if slices.ContainsFunc(state.Project.Dependencies, func(d dependency.Declaration) bool { return trace.from(d.Source) }) || compactArtifactName.MatchString(trace.name) {
 			unproven[trace.path] = true
 		}
@@ -212,7 +215,7 @@ func unrecordedOutputs(traces []nativeTrace, declarations []dependency.Declarati
 	orphan := map[string]bool{}
 	builtinName, _ := adapter.NativeArtifactName(freshness.Source, freshness.ArtifactID)
 	for _, trace := range traces {
-		if trace.skillSupport && !recordedSupport[trace.path] {
+		if (trace.skillSupport || trace.runtimeCache) && !recordedSupport[trace.path] {
 			continue
 		}
 		if slices.ContainsFunc(known[trace.path], func(e realize.Entry) bool { return traceMatchesEntry(trace, e) }) {
@@ -236,21 +239,35 @@ func unrecordedOutputs(traces []nativeTrace, declarations []dependency.Declarati
 	return drift, kept
 }
 
-func recoverUninstallState(ctx context.Context, root *os.Root, state dependency.State, source string) (dependency.State, error) {
+func strandedSkillNotices(kept []string) []adapter.Notice {
+	if len(kept) == 0 {
+		return nil
+	}
+	return []adapter.Notice{{Code: "unverified_skill", Message: "Kept " + strings.Join(kept, ", ") + ". No ownership record verifies these skills. Move them outside the native skills directory to disable them."}}
+}
+
+func recoverUninstallState(ctx context.Context, root *os.Root, state dependency.State, source string, missingLock bool) (dependency.State, error) {
 	tracked, err := realize.RootTrackedPaths(ctx, root, []string{dependency.LockFilename})
 	if err != nil {
 		return state, err
 	}
+	evidence := state
 	if tracked[dependency.LockFilename] {
 		indexed, err := dependency.RecoverIndexedLock(ctx, root, state.Project)
 		if err != nil {
 			return state, missingLockRefusal(source, "The indexed lock does not match agents.yaml: "+err.Error())
 		}
-		state = indexed
+		evidence = indexed
+		if missingLock {
+			state = indexed
+		}
 	}
-	ledger, err := recoverRemovalLedger(ctx, root, state, source)
+	ledger, err := recoverRemovalLedger(ctx, root, evidence, source)
 	if err != nil {
 		return state, err
+	}
+	if !missingLock && len(ledger.Targets) == 0 {
+		return state, nil
 	}
 	err = state.Lock.RecoverRealization(ledger)
 	return state, err

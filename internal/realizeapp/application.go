@@ -113,9 +113,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			refusal.Actionable = true
 			return cli.Result{}, refusal
 		}
-		var output cli.Result
+		output := cli.Result{Notices: realizationNotices(result.Notices)}
 		if result.RolledBack {
-			output = cli.Result{Message: rollbackMessage, Value: map[string]bool{"rolledBack": true}}
+			output.Message = rollbackMessage
+			output.Value = map[string]bool{"rolledBack": true}
 			if errors.Is(err, errNoAgentsSelected) {
 				return output, cli.NewActionableError(cli.Error{
 					ExitCode: cli.ExitOperational, Code: "realization_failed", Cause: err,

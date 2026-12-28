@@ -355,15 +355,187 @@ func TestMissingLockDeferredTrackedHooks(t *testing.T) {
 	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
 		t.Fatal(err)
 	}
-	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", project)
-	if code != cli.ExitSuccess || !strings.Contains(out, "acr realize") {
-		t.Fatalf("uninstall %d: %s %s", code, out, diag)
+	before := hashProjectTree(t, project)
+	_, diag, code := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", project)
+	if code != cli.ExitConflict || !strings.Contains(diag, "acr uninstall "+firstSource) || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+		t.Fatalf("unsafe deferred uninstall %d: %s", code, diag)
 	}
-	if !bytes.Contains(readProjectFile(t, project, ".cursor/hooks.json"), []byte("acr__example__first__session")) {
-		t.Fatal("lock-only changed registration")
+	if _, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project); code != cli.ExitSuccess {
+		t.Fatal(diag)
 	}
-	realizeProject(t, app, project)
 	if bytes.Contains(readProjectFile(t, project, ".cursor/hooks.json"), []byte("acr__example__first__session")) {
 		t.Fatal("tracked package hook still registered")
+	}
+	requireExists(t, project, false, ".cursor/hooks/acr__example__first__session/session.sh")
+}
+
+func TestUninstallAfterLockOnlyInstall(t *testing.T) {
+	for agent, surface := range nativeSurfaces {
+		t.Run(agent, func(t *testing.T) {
+			project, pkg := t.TempDir(), t.TempDir()
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			initRepository(t, project)
+			writeFixture(t, filepath.Join(pkg, "agent-plugin.yaml"), []byte("schemaVersion: 1\nname: example/first\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/first\nartifacts:\n  hooks:\n    - id: session\n      event: session-start\n      path: hooks/session.sh\n"), 0644)
+			writeFixture(t, filepath.Join(pkg, "hooks/session.sh"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+			app := NewApplication(noRemote{})
+			if _, err := dependency.NewService(dependency.NewResolver(noRemote{})).InstallLocal(t.Context(), project, pkg, false, "none"); err != nil {
+				t.Fatal(err)
+			}
+			state := loadStateForRecovery(t, project)
+			state.Project.Agents = []string{agent}
+			state.Project.Freshness = "none"
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			if _, diag, code := runCLI(t, app, "realize", "--project", project); code != cli.ExitSuccess {
+				t.Fatal(diag)
+			}
+			executable := surface.root + "/hooks/acr__example__first__session/session.sh"
+			readProjectFile(t, project, executable)
+			if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"install", "--lock-only"}, {"uninstall", firstSource}} {
+				if _, stderr, code := runCLI(t, app, append(args, "--project", project)...); code != cli.ExitSuccess {
+					t.Fatalf("%v: %d %s", args, code, stderr)
+				}
+			}
+			for _, name := range []string{surface.config, executable} {
+				if _, err := os.Stat(filepath.Join(project, name)); !os.IsNotExist(err) {
+					t.Errorf("%s remains after uninstall: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDeferredHookRemovalPreservesUserConfig(t *testing.T) {
+	for _, agent := range []string{"cursor", "copilot"} {
+		t.Run(agent, func(t *testing.T) {
+			project, _, app := uninstallFixtureWithHooks(t, []string{agent}, firstSource)
+			initRepository(t, project)
+			state := loadStateForRecovery(t, project)
+			state.Project.Freshness = "none"
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			realizeProject(t, app, project)
+			config := nativeSurfaces[agent].config
+			gitFixtureCommand(t, project, "add", "-f", "--", config)
+			// A prior lock-only uninstall left the native files and their ledger.
+			state, _, err := dependency.PruneDependency(loadStateForRecovery(t, project), firstSource)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			initial := readProjectFile(t, project, config)
+			start := bytes.IndexByte(initial, '[')
+			end := bytes.LastIndexByte(initial, ']')
+			if start < 0 || end < start {
+				t.Fatalf("missing hook array: %s", initial)
+			}
+			user := `{ "command" : "echo user" }`
+			if agent == "copilot" {
+				user = `{ "type": "command", "bash" : "echo user" }`
+			}
+			prefix := strings.Replace(string(initial[:start+1]), "{", "{\n  \"setting\" : true, ", 1)
+			writeFixture(t, filepath.Join(project, config), []byte(prefix+user+","+string(initial[start+1:])), 0644)
+			realizeProject(t, app, project)
+			if got, want := string(readProjectFile(t, project, config)), prefix+user+string(initial[end:]); got != want {
+				t.Fatalf("user config changed:\ngot  %s\nwant %s", got, want)
+			}
+		})
+	}
+}
+
+func TestMissingLockPackageBytecode(t *testing.T) {
+	for agent := range nativeSurfaces {
+		t.Run(agent, func(t *testing.T) {
+			project, loader, app := uninstallFixtureWithHooks(t, []string{agent}, firstSource, secondSource)
+			initRepository(t, project)
+			for source, pkg := range loader.packages {
+				if agent == "antigravity" {
+					pkg.manifest.Artifacts.Rules = nil
+				}
+				pkg.manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "demo", Path: "skills/demo"}}
+				writeFixture(t, filepath.Join(pkg.root, "skills/demo/SKILL.md"), []byte("---\nname: demo\ndescription: Demo skill\n---\n# Demo\n"), 0644)
+				writeFixture(t, filepath.Join(pkg.root, "skills/demo/helper.py"), []byte("value = 42\n"), 0644)
+				loader.packages[source] = pkg
+			}
+			state := loadStateForRecovery(t, project)
+			state.Project.Freshness = "none"
+			state.Project.SharedSkills = agent == "antigravity"
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			realizeProject(t, app, project)
+			var caches []string
+			for _, target := range projectLedger(t, project).Targets {
+				if !strings.HasSuffix(target.Path, "/helper.py") {
+					continue
+				}
+				for _, leaf := range []string{"__pycache__/helper.cpython-311.pyc", "helper.pyc"} {
+					cache := filepath.Join(project, filepath.Dir(target.Path), leaf)
+					writeFixture(t, cache, []byte("runtime bytecode"), 0644)
+					caches = append(caches, cache)
+				}
+			}
+			if len(caches) != 4 {
+				t.Fatalf("skill caches: %v", caches)
+			}
+			if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+				t.Fatal(err)
+			}
+			if _, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project); code != cli.ExitSuccess {
+				t.Fatalf("uninstall %d: %s", code, diag)
+			}
+			for _, cache := range caches {
+				data, err := os.ReadFile(cache)
+				if strings.Contains(cache, "acr__example__first__") {
+					if !os.IsNotExist(err) {
+						t.Errorf("departing cache remains: %s", cache)
+					}
+				} else if err != nil || string(data) != "runtime bytecode" {
+					t.Errorf("surviving cache changed: %s (%v)", cache, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckReportsStrandedSkillAndHook(t *testing.T) {
+	for agent, surface := range nativeSurfaces {
+		t.Run(agent, func(t *testing.T) {
+			project, loader, app := uninstallFixtureWithHooks(t, []string{agent}, firstSource)
+			initRepository(t, project)
+			if agent == "antigravity" {
+				pkg := loader.packages[firstSource]
+				pkg.manifest.Artifacts.Rules = nil
+				loader.packages[firstSource] = pkg
+			}
+			state := loadStateForRecovery(t, project)
+			state.Project.Freshness = "none"
+			state.Project.SharedSkills = agent == "antigravity"
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			realizeProject(t, app, project)
+			hooks := readProjectFile(t, project, surface.config)
+			if _, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project); code != 0 {
+				t.Fatal(diag)
+			}
+			writeFixture(t, filepath.Join(project, surface.config), hooks, 0644)
+			dir := nativeSkillDirs([]string{agent}, state.Project.SharedSkills)[0]
+			skill := dir + "/acr__example__first__demo/SKILL.md"
+			writeFixture(t, filepath.Join(project, skill), []byte("# Local copy\n"), 0644)
+			for _, args := range [][]string{{"check"}, {"check", "--json"}} {
+				_, diag, code := runCLI(t, app, append(args, "--project", project)...)
+				if code != cli.ExitChanges || !strings.Contains(diag, surface.config) || !strings.Contains(diag, skill) {
+					t.Errorf("%v exit %d: %s", args, code, diag)
+				}
+			}
+		})
 	}
 }

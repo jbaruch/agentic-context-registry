@@ -96,6 +96,19 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 		retained[key] = location
 		delete(previous, key)
 	}
+	// Once only user hooks remain, their schema version belongs to them.
+	// Release the field in place so the byte-range editor preserves its spelling.
+	if len(request.Desired) == 0 && request.Target.Previous != nil && slices.ContainsFunc(document.locations(), func(loc *configLocation) bool {
+		return !loc.managed && loc.kind == adapter.ConfigElement && len(loc.container) == 2 && loc.container[0] == "hooks"
+	}) {
+		for _, entry := range request.Target.Previous.Entries {
+			key := configOwnerKey(entry.Source, entry.ArtifactID, entry.Adapter)
+			if loc := previous[key]; loc != nil && adapter.IsHookVersionEntry(entry) {
+				loc.managed = false
+				delete(previous, key)
+			}
+		}
+	}
 	candidate, rawByIdentity, err := document.apply(request.Desired, previous)
 	if err != nil {
 		return adapter.SharedCompilation{}, err

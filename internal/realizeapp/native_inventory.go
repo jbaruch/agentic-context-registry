@@ -41,6 +41,7 @@ var blockReference = regexp.MustCompile(`(?m)^<!-- acr:begin id=[a-f0-9]{64} sou
 type nativeTrace struct {
 	path, name, source string
 	skillSupport       bool
+	runtimeCache       bool
 }
 
 func nativeHookTraces(snapshot adapter.Snapshot, agents []string, mode realize.Mode) ([]nativeTrace, error) {
@@ -167,9 +168,10 @@ func nativeFileTraces(snapshot adapter.DirectorySnapshot, dirs []string, mode re
 			if err != nil {
 				return nil, err
 			}
+			caches := adapter.PythonBytecodePaths(files)
 			for _, file := range files {
 				if !file.Mode.IsDir() {
-					traces = append(traces, nativeTrace{path: file.Path, name: name, skillSupport: path.Base(dir) == "skills" && file.Path != entry.Path+"/SKILL.md"})
+					traces = append(traces, nativeTrace{path: file.Path, name: name, runtimeCache: caches[file.Path], skillSupport: path.Base(dir) == "skills" && file.Path != entry.Path+"/SKILL.md"})
 				}
 			}
 		}

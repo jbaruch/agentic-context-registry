@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"reflect"
 	"runtime"
@@ -140,8 +142,10 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 	if err != nil {
 		return UninstallResult{}, err
 	}
-	if !before[1].BeforeExists {
-		recovered, err := recoverUninstallState(ctx, root, state, source)
+	// A lock-only install can restore every version without restoring the
+	// realization ledger. Its existence alone says nothing about live hooks.
+	if state.Lock.Realization == nil {
+		recovered, err := recoverUninstallState(ctx, root, state, source, !before[1].BeforeExists)
 		if err != nil {
 			return UninstallResult{}, err
 		}
@@ -166,25 +170,12 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 		case 1:
 			removal.restoreCommand = "acr install " + pins[0]
 		default:
-			args := []string{source}
-			if lockOnly {
-				args = append(args, "--lock-only")
-			}
-			if dryRun {
-				args = append(args, "--dry-run")
-			}
-			if invocation.NonInteractive {
-				args = append(args, "--non-interactive")
-			}
-			if invocation.Output == cli.OutputJSON {
-				args = append(args, "--json")
-			}
-			if projectDirectory != "." {
-				args = append(args, "--project", projectDirectory)
-			}
-			message := fmt.Sprintf("Missing reviewed content pins for %s. Nothing was written.\nRestore the reviewed %s, then run\n%s", strings.Join(pins, ", "), dependency.LockFilename, adapter.ShellJoin("acr uninstall", args))
+			message := fmt.Sprintf("Missing reviewed content pins for %s. Nothing was written.\nRestore the reviewed %s, then run\n%s", strings.Join(pins, ", "), dependency.LockFilename, uninstallRetryCommand(invocation))
 			return UninstallResult{}, cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: message})
 		}
+	}
+	if err := verifyUninstallHooks(root, state, invocation); err != nil {
+		return UninstallResult{}, err
 	}
 	var result UninstallResult
 	if localSource && !dryRun {
@@ -202,6 +193,26 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 		}
 	}
 	return result, err
+}
+
+func uninstallRetryCommand(invocation cli.Invocation) string {
+	args := []string{invocation.Source}
+	if invocation.LockOnly {
+		args = append(args, "--lock-only")
+	}
+	if invocation.DryRun {
+		args = append(args, "--dry-run")
+	}
+	if invocation.NonInteractive {
+		args = append(args, "--non-interactive")
+	}
+	if invocation.Output == cli.OutputJSON {
+		args = append(args, "--json")
+	}
+	if invocation.ProjectDirectory != "." {
+		args = append(args, "--project", invocation.ProjectDirectory)
+	}
+	return adapter.ShellJoin("acr uninstall", args)
 }
 
 func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme, lockOnly bool) (bool, error) {
@@ -478,6 +489,99 @@ func uninstallEffectsByAgent(previous realize.Ledger, plan realize.Plan, source 
 		}
 	}
 	return result
+}
+
+// A state-only uninstall cannot deactivate a live hook. A full uninstall
+// also needs ownership for registrations left on a formerly selected agent.
+func verifyUninstallHooks(root *os.Root, state dependency.State, invocation cli.Invocation) error {
+	ledger, err := realize.DecodeLedger(state.Lock.Realization)
+	if err != nil {
+		return err
+	}
+	recorded := map[string][]realize.Entry{}
+	for _, target := range ledger.Targets {
+		recorded[target.Path] = target.Entries
+	}
+	snapshot := adapter.SnapshotFromRoot(root)
+	agents := slices.Sorted(maps.Keys(nativeSurfaces))
+	traces, err := nativeHookTraces(snapshot, agents, realize.ModeApply)
+	if err != nil {
+		return err
+	}
+	var dirs []string
+	for _, agent := range agents {
+		dirs = append(dirs, nativeSurfaces[agent].root+"/hooks")
+	}
+	files, err := nativeFileTraces(snapshot, dirs, realize.ModeApply)
+	if err != nil {
+		return err
+	}
+	builtin, _ := adapter.NativeArtifactName(freshness.Source, freshness.ArtifactID)
+	var affected []string
+	for _, trace := range append(traces, files...) {
+		if trace.name == builtin || trace.runtimeCache {
+			continue
+		}
+		matched := false
+		departing := trace.from(invocation.Source)
+		for _, e := range recorded[trace.path] {
+			if traceMatchesEntry(trace, e) {
+				matched = true
+				departing = removedEntry(e, invocation.Source, true)
+				break
+			}
+		}
+		if (departing && (invocation.LockOnly || !matched)) || (!matched && compactArtifactName.MatchString(trace.name)) {
+			affected = append(affected, trace.path)
+		}
+	}
+	if len(affected) == 0 {
+		return nil
+	}
+	slices.Sort(affected)
+	paths := pathSummary(slices.Compact(affected))
+	if invocation.LockOnly {
+		invocation.LockOnly = false
+		return cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict",
+			Message: "Lock-only removal would leave package hooks in " + paths + ". Nothing was written.\nRun " + uninstallRetryCommand(invocation) + " to remove the hooks and the declaration together."})
+	}
+	return missingLockRefusal(invocation.Source, "No ownership record verifies the hook in "+paths)
+}
+
+// uninstallBytecode inventories only artifact directories attributed by the
+// ledger. Declared bytecode assets retain ordinary managed-file semantics.
+func uninstallBytecode(snapshot adapter.DirectorySnapshot, ledger realize.Ledger, source string) (map[string]string, error) {
+	roots, recorded := map[string]bool{}, map[string]bool{}
+	for _, target := range ledger.Targets {
+		recorded[target.Path] = true
+		if len(target.Entries) != 1 {
+			continue
+		}
+		entry := target.Entries[0]
+		if entry.Source != source || !adapter.NamespacedLedgerFile(target.Path, entry) {
+			continue
+		}
+		parts := strings.SplitN(target.Path, "/", 4)
+		if len(parts) == 4 {
+			roots[strings.Join(parts[:3], "/")] = true
+		}
+	}
+	caches := map[string]string{}
+	for _, dir := range slices.Sorted(maps.Keys(roots)) {
+		files, err := adapter.WalkSnapshot(snapshot, dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for name := range adapter.PythonBytecodePaths(files) {
+			if !recorded[name] {
+				caches[name] = dir
+			}
+		}
+	}
+	return caches, nil
 }
 
 // A generated file in Git stays on disk when ownership ends. For a tracked

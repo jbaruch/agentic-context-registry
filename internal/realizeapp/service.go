@@ -382,8 +382,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		drift, _ := unrecordedOutputs(traces, nil, committed, realize.Ledger{})
 		if len(drift) > 0 {
+			skills, err := nativeFileTraces(adapter.SnapshotFromRoot(root), nativeSkillDirs(slices.Sorted(maps.Keys(nativeSurfaces)), true), mode)
+			if err != nil {
+				return Result{}, err
+			}
+			_, kept := unrecordedOutputs(skills, state.Project.Dependencies, committed, realize.Ledger{})
 			plan := realize.Plan{Operations: drift}
-			return Result{Plan: plan}, &realize.ChangesError{Plan: plan}
+			return Result{Plan: plan, Notices: strandedSkillNotices(kept)}, &realize.ChangesError{Plan: plan}
 		}
 	}
 	// An explicit --agent list is a non-persisting subset override, so the
@@ -545,6 +550,22 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
 	engine := service.engine
+	if removal != nil {
+		caches, err := uninstallBytecode(snapshot, committed, removal.source)
+		if err != nil {
+			return Result{}, err
+		}
+		hooks := map[string]bool{}
+		for _, t := range committed.Targets {
+			if len(t.Entries) == 1 {
+				e := t.Entries[0]
+				if e.Source == removal.source && adapter.NamespacedLedgerFile(t.Path, e) && strings.HasPrefix(t.Path, nativeSurfaces[e.Adapter].root+"/hooks/") {
+					hooks[t.Path] = true
+				}
+			}
+		}
+		engine = engine.WithPackageRemoval(hooks, caches)
+	}
 	var instructions []byte
 	if !tracked {
 		instructions, err = loadProjectInstructions(ctx, root, agentIDs)
@@ -849,9 +870,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		var kept []string
 		orphanDrift, kept = unrecordedOutputs(traces, state.Project.Dependencies, committed, boundReceipt)
-		if len(kept) > 0 {
-			notices = append(notices, adapter.Notice{Code: "unverified_skill", Message: "Kept " + strings.Join(kept, ", ") + ". No ownership record verifies these skills. Move them outside the native skills directory to disable them."})
-		}
+		notices = append(notices, strandedSkillNotices(kept)...)
 	}
 	var finalLedger realize.Ledger
 	var finalLock []byte
@@ -939,7 +958,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	} else {
 		plan, runErr = engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
-	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
+	if runErr == nil && removal != nil && mode == realize.ModeApply {
 		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent

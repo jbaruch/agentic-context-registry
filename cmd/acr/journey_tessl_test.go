@@ -711,7 +711,7 @@ func TestCLITesslUpdateRequiresExactPin(t *testing.T) {
 func TestCLIUninstallMissingLockWithTesslSurvivor(t *testing.T) {
 	newTesslJourneyRegistry(t)
 	github := newInProcessJourneyGitHub(t)
-	pkg := newJourneyPackage(t, "example/alpha", "1.0.0")
+	pkg := journeySkillOnlyPackage(t, "example/alpha")
 	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
 	project := journeyConsumer(t, github, pkg, "codex")
 	project.run(0, "install", tesslFixturePin, "--non-interactive")
