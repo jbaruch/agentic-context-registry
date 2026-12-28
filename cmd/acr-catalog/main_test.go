@@ -170,11 +170,18 @@ func TestRunReportsOutputFailures(t *testing.T) {
 	t.Setenv(tokenVariable, "github_pat_fixture")
 	github := &publicGitHub{}
 	directory := t.TempDir()
-	prior := writePrior(t, directory, `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[]}`+"\n")
+	t.Chdir(directory)
+	prior := writePrior(t, ".", `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[]}`+"\n")
 	var stdout, stderr bytes.Buffer
-	if exit := run(context.Background(), []string{"-prior", prior, "-out", filepath.Join(directory, "absent", "catalog.json")}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 1 ||
-		!strings.Contains(stderr.String(), "absent/catalog.json") || strings.Contains(stderr.String(), ".catalog-") {
-		t.Fatalf("unwritable -out: exit = %d, stderr = %q", exit, &stderr)
+	out := filepath.Join("absent dir", "catalog.json")
+	for _, source := range [][]string{{"-prior", prior}, {"-bootstrap"}} {
+		stderr.Reset()
+		args := append(source, "-out", out)
+		want := "acr-catalog " + strings.Join(source, " ") + " -out '" + out + "'"
+		if exit := run(t.Context(), args, &fakeClock{now: fixtureNow}, &publicGitHub{}, &stdout, &stderr); exit != 1 ||
+			!strings.Contains(stderr.String(), want) || strings.Contains(stderr.String(), ".catalog-") {
+			t.Errorf("unwritable -out: exit = %d, stderr = %q", exit, &stderr)
+		}
 	}
 
 	stderr.Reset()

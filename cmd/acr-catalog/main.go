@@ -112,7 +112,11 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(stderr, "Cannot write catalog to %q. Directory %q does not exist. Nothing was written. Create it or choose an existing output directory and rerun.\n", *outPath, filepath.Dir(*outPath))
+			source := "-bootstrap"
+			if !*bootstrap {
+				source = "-prior " + cli.PathArgument(*priorPath)
+			}
+			fmt.Fprintf(stderr, "Cannot write catalog to %q. Directory %q does not exist. Nothing was written.\nCreate the directory, then run acr-catalog %s -out %s\n", *outPath, filepath.Dir(*outPath), source, cli.PathArgument(*outPath))
 		} else {
 			fmt.Fprintf(stderr, "Cannot write catalog to %q: %v. The output was not replaced. Check directory permissions and retry.\n", *outPath, diagnostic.PathCause(err))
 		}
