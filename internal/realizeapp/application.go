@@ -245,6 +245,13 @@ type resolvedRealization struct {
 // afterResolveError keeps the exit classification of a realization failure
 // and says what the dependency step already wrote. A dry run wrote nothing.
 func afterResolveError(ctx context.Context, err error, invocation cli.Invocation, changed bool) error {
+	status, retry := "Nothing was written.", invocation.Command
+	if changed && !invocation.DryRun {
+		status, retry = "agents.yaml and .agents/registry.lock were written. No native files changed.", cli.CommandRealize
+	}
+	if duplicate := duplicateConfigRefusal(ctx, err, retry, status); duplicate != nil {
+		return duplicate
+	}
 	failure := cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
 	if classified := (*cli.Error)(nil); errors.As(realizationError(ctx, err, invocation.Command), &classified) {
 		failure = *classified
@@ -391,10 +398,24 @@ func realizationNotices(notices []adapter.Notice) []cli.Notice {
 	return result
 }
 
+// duplicateConfigRefusal names the actual write boundary and the command
+// that can finish once the owner has reconciled their config.
+func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, status string) *cli.Error {
+	var conflict *preserve.ConflictError
+	if !errors.As(err, &conflict) || conflict.Code != preserve.CodeDuplicateConfigEntry {
+		return nil
+	}
+	return cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Cause: err, Actionable: true}.WithMessage(
+		"%s\n%s Reconcile the duplicate entries in %s, then run %s", err.Error(), status, conflict.Path, cli.RecoveryCommand(ctx, retry, nil))
+}
+
 func realizationError(ctx context.Context, err error, command cli.Command) error {
 	var usage *cli.Error
 	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
 		return usage
+	}
+	if duplicate := duplicateConfigRefusal(ctx, err, command, "Nothing was written."); duplicate != nil {
+		return duplicate
 	}
 	if local := dependency.LocalCLIError(err); local != nil {
 		return local

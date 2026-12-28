@@ -608,3 +608,35 @@ func TestPulledGrokSelectionUsesLocalHookReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	project.run(0, "install", plugin.source, "--lock-only", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	reverify2Put(t, project.root, ".agent/hooks.json", `{"hooks":{},"hooks":{}}`, 0644)
+	before := project.snapshot()
+	for _, command := range []string{"install", "realize"} {
+		out := project.run(4, command, "--non-interactive")
+		project.assertUnchanged(before, command)
+		if !strings.Contains(out.stderr, "Nothing was written.") || !strings.Contains(out.stderr, `key "hooks"`) || strings.Count(out.stderr, "acr "+command+" --non-interactive") != 1 {
+			t.Errorf("%s: %s", command, out.stderr)
+		}
+	}
+
+	// A Claude-only install can reach the compiler after publishing its lock.
+	claude := newJourneyProject(t, github)
+	claude.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	const duplicate = `{"hooks":{},"hooks":{}}`
+	reverify2Put(t, claude.root, ".claude/settings.json", duplicate, 0644)
+	partial := claude.run(4, "install", plugin.source, "--non-interactive")
+	if !strings.Contains(partial.stderr, "agents.yaml and .agents/registry.lock were written. No native files changed.") ||
+		strings.Contains(partial.stderr, "Nothing was written") || strings.Count(partial.stderr, "acr realize --non-interactive") != 1 {
+		t.Fatal(partial.stderr)
+	}
+	if len(loadJourneyState(t, claude).Lock.Dependencies) != 1 {
+		t.Fatal("install did not retain the published lock")
+	}
+	assertProjectFile(t, claude, ".claude/settings.json", duplicate, 0644)
+}
