@@ -161,12 +161,13 @@ type HookArtifact struct {
 
 // ValidationError is one actionable failure at a stable manifest field.
 type ValidationError struct {
-	Path    string // Original declared path for a missing file or directory.
-	cause   error
-	text    string
-	Code    ErrorCode
-	Field   string
-	Message string
+	MissingDirectory bool   `json:"-"` // The missing declaration requires a skill directory.
+	Path             string // Original declared path for a missing file or directory.
+	cause            error
+	text             string
+	Code             ErrorCode
+	Field            string
+	Message          string
 }
 
 func validationErrorf(code ErrorCode, field, format string, args ...any) ValidationError {
@@ -1048,6 +1049,7 @@ func validateFilesystemPathFS(packageFS fs.FS, relative, field string, wantDirec
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				issue := adviceIssue(CodePathNotFound, field, fmt.Sprintf("%s does not exist in the package", cli.DiagnosticToken(relative)))
+				issue.MissingDirectory = wantDirectory
 				issue.Path = relative
 				add(issue)
 			} else {

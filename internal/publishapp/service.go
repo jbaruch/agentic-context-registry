@@ -96,7 +96,14 @@ func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (
 	draft, err := service.releases.CreateRelease(ctx, repository, prepared.Identity.Tag, prepared.Identity.Commit)
 	if err != nil {
 		if dependency.IsGitHubStatus(err, http.StatusUnprocessableEntity) {
-			return Result{}, existingRelease(prepared, "")
+			release, found, lookupErr := service.releases.LookupRelease(ctx, repository, prepared.Identity.Tag)
+			if lookupErr != nil {
+				return Result{}, refusal(publish.CodeReleaseUpload, "GitHub rejected draft %s: %v. Nothing was published or uploaded. Could not verify the release: %v", prepared.Identity.Tag, err, lookupErr)
+			}
+			if found && !release.Draft {
+				return Result{}, existingRelease(prepared, release.HTMLURL)
+			}
+			return Result{}, refusal(publish.CodeReleaseUpload, "GitHub rejected draft %s: %v. Nothing was published or uploaded.", prepared.Identity.Tag, err)
 		}
 		return Result{}, refusal(publish.CodeReleaseUpload, "create draft release %s: %v", prepared.Identity.Tag, err)
 	}

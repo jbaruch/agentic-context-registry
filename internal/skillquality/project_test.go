@@ -292,9 +292,18 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 }
 
 func TestAuthorDiagnostics(t *testing.T) {
-	dir := t.TempDir()
+	root := t.TempDir()
+	caller := filepath.Join(root, "caller")
+	if err := os.Mkdir(caller, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	dir := "../lint"
 	writeFile(t, filepath.Join(dir, "demo", "SKILL.md"), "---\nname: demo\n# a\n# b\n# c\ndescription: ''\n---\n")
-	_, errout := runQuality(t, application{}, dir, 1, "lint")
+	_, errout := runQuality(t, application{}, dir, 1, "lint", "--root", ".", "--max-lines", "5")
+	if !strings.Contains(errout, "acr lint --project "+cli.PathArgument(dir)+" --root . --max-lines 5") {
+		t.Errorf("lint retry: %s", errout)
+	}
 	if !strings.Contains(errout, "line 6") || strings.Count(errout, "demo/SKILL.md") != 1 || !strings.Contains(errout, "when to use") {
 		t.Errorf("lint: %s", errout)
 	}
@@ -304,7 +313,12 @@ func TestAuthorDiagnostics(t *testing.T) {
 		t.Errorf("discovery: %s", out)
 	}
 	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), reviewSkill)
-	_, errout = runQuality(t, application{}, dir, 1, "review", "--runner", "claude")
+	var stdout, stderr bytes.Buffer
+	runner := cli.New(&stdout, &stderr, application{}, cli.Build{})
+	if runner.WithTerminalProgress(true).Run(t.Context(), []string{"review", "--runner", "claude", "--project", dir}) != 1 || strings.Contains(stderr.String(), "Reviewing") {
+		t.Errorf("missing runner progress: %s", &stderr)
+	}
+	errout = stderr.String()
 	if strings.Count(errout, "available on PATH") != 1 || !strings.Contains(errout, "0 of 2") || !strings.Contains(errout, "acr review --runner claude --project "+cli.PathArgument(dir)) {
 		t.Errorf("review: %s", errout)
 	}

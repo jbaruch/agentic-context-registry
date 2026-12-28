@@ -74,7 +74,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		message += "\n" + diagnostic.Escape(result.ReleaseURL)
 	}
 	if invocation.DryRun {
-		message = fmt.Sprintf("Release %s is publishable with %d assets.\nRerun without --dry-run to upload it.", result.Tag, len(result.Assets))
+		message = fmt.Sprintf("Release %s is publishable with %d assets. Nothing was uploaded.\nRerun without --dry-run to upload it.", result.Tag, len(result.Assets))
 	}
 	return cli.Result{Message: message, Value: result}, nil
 }

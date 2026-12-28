@@ -321,7 +321,7 @@ func TestPublishProjectPathSelection(t *testing.T) {
 					} else {
 						message := fmt.Sprintf("Published immutable release %s with 3 assets.\nhttps://github.com/%s/releases/tag/%s\n", want.tag, want.name, want.tag)
 						if dryRun {
-							message = fmt.Sprintf("Release %s is publishable with 3 assets.\nRerun without --dry-run to upload it.\n", want.tag)
+							message = fmt.Sprintf("Release %s is publishable with 3 assets. Nothing was uploaded.\nRerun without --dry-run to upload it.\n", want.tag)
 						}
 						if stdout.String() != message {
 							t.Fatalf("publication text = %q, want %q", stdout.String(), message)
@@ -606,6 +606,7 @@ func TestAuthorRefusals(t *testing.T) {
 		args  []string
 		parts []string
 	}{
+		{[]string{"validate", "agent-plugin.yaml", "--json"}, []string{`"code":"git_access_failed"`}},
 		{[]string{"validate", "agent-plugin.yaml"}, []string{"package directory", "acr validate ."}},
 		{[]string{"validate"}, []string{"line", "Fix", "acr validate ."}},
 	} {
@@ -614,6 +615,13 @@ func TestAuthorRefusals(t *testing.T) {
 			if !strings.Contains(got, part) || strings.Contains(got, "persistent failures") {
 				t.Errorf("%v: %s", tc.args, got)
 			}
+		}
+	}
+	write("schemaVersion: 1\nname: example/alpha\nversion: 1.0.0\nsource: {repository: https://github.com/example/alpha}\nartifacts:\n  skills:\n    - {id: deploy, path: skills/deploy}\n")
+	gotSkill := run("validate")
+	for _, detail := range []string{"artifacts.skills[0].path", "skills/deploy/SKILL.md", "remove", "Nothing was written."} {
+		if !strings.Contains(gotSkill, detail) {
+			t.Errorf("missing %q in %s", detail, gotSkill)
 		}
 	}
 	content := "schemaVersion: 1\nname: example/alpha\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/alpha\nartifacts:\n  rules:\n"

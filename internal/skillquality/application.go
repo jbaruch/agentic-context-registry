@@ -68,29 +68,36 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 		}
 		return lintSkill(invocation, scoped)
 	}
-	runner := app.runner
-	if runner == nil {
-		runner = claudeRunner{input: &invocation}
-	}
-	return reviewOne(ctx, invocation, runner, scoped, index, total)
+	return reviewOne(ctx, invocation, app.runner, scoped, index, total)
 }
 
-func reviewCommand(input cli.Invocation) string {
-	cmd := "acr review"
+func skillCommand(input cli.Invocation) string {
+	cmd := "acr " + string(input.Command)
 	if input.SkillPath != "" {
 		cmd += " " + cli.PathArgument(input.SkillPath)
 	}
-	cmd += " --runner claude"
+	if input.Command == cli.CommandReview {
+		cmd += " --runner claude"
+	}
 	if input.ProjectDirectory != "" && input.ProjectDirectory != "." {
 		cmd += " --project " + cli.PathArgument(input.ProjectDirectory)
+	}
+	if input.SkillPackageRoot != "" {
+		cmd += " --root " + cli.PathArgument(input.SkillPackageRoot)
+	}
+	if input.SkillMaxLines > 0 {
+		cmd += fmt.Sprintf(" --max-lines %d", input.SkillMaxLines)
+	}
+	if input.Output == cli.OutputJSON {
+		cmd += " --json"
 	}
 	return cmd
 }
 
 func listReviewRunners(input cli.Invocation) cli.Result {
-	selection := "No review ran. To review all project skills, run " + reviewCommand(input) + "."
+	selection := "No review ran. To review all project skills, run " + skillCommand(input)
 	if input.SkillPath != "" {
-		selection = "No review ran. To review only " + cli.DiagnosticToken(input.SkillPath) + ", run " + reviewCommand(input) + "."
+		selection = "No review ran. To review only " + cli.DiagnosticToken(input.SkillPath) + ", run " + skillCommand(input)
 	}
 	instructions := "Install Claude Code and make claude available on PATH. " + selection
 	runners := []string{}

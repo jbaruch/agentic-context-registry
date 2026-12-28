@@ -132,12 +132,24 @@ func TestFailedPublishUploadsNothingVisible(t *testing.T) {
 	}
 }
 
+func TestPublishReportsRejectedDraft(t *testing.T) {
+	prepared := fixturePrepared(t)
+	remote := &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true,
+		createErr: &dependency.GitHubAPIError{StatusCode: http.StatusUnprocessableEntity, Message: "invalid tag name"}}
+	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(t.Context(), ".", false)
+	assertPublishCode(t, err, publish.CodeReleaseUpload)
+	if !strings.Contains(err.Error(), "invalid tag name") || !strings.Contains(err.Error(), "Nothing was published or uploaded") || strings.Contains(err.Error(), "/releases/tag/") || remote.publishCalls != 0 || remote.uploadCalls != 0 {
+		t.Fatalf("rejected draft: %v", err)
+	}
+}
+
 func TestPublishRefusesLostCreateRace(t *testing.T) {
 	t.Parallel()
 
 	prepared := fixturePrepared(t)
 	remote := &fakeReleases{
 		tagCommit: prepared.Identity.Commit, tagExists: true,
+		existing:  dependency.Release{ID: 7, Tag: prepared.Identity.Tag},
 		createErr: &dependency.GitHubAPIError{StatusCode: http.StatusUnprocessableEntity, Message: "already exists"},
 	}
 	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
@@ -187,7 +199,7 @@ type fakeReleases struct {
 
 func (fake *fakeReleases) LookupRelease(context.Context, dependency.Repository, string) (dependency.Release, bool, error) {
 	fake.lookupCalls++
-	return fake.existing, fake.exists, nil
+	return fake.existing, fake.exists || (fake.createCalls > 0 && fake.existing.ID != 0), nil
 }
 
 func (fake *fakeReleases) DownloadReleaseAsset(context.Context, dependency.Repository, dependency.ReleaseAsset) ([]byte, error) {

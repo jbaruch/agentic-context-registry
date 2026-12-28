@@ -44,7 +44,7 @@ func validateAt(ctx context.Context, root, path, project string) (cli.Result, er
 	// Git is optional here: a directory outside a work tree is walked whole, and
 	// one inside it skips what Git ignores so validate lists what publish will read.
 	if info, statErr := os.Stat(root); statErr == nil && !info.IsDir() {
-		return cli.Result{}, cli.Error{Code: "operation_failed", ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Pass the package directory containing agent-plugin.yaml. Run %s.", validateCommand(filepath.Dir(path), project))
+		return cli.Result{}, cli.Error{Code: publish.CodeGitAccess, ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Pass the package directory containing agent-plugin.yaml. Nothing was written. Run %s", validateCommand(filepath.Dir(path), project))
 	}
 	list, err := publish.PackageListing(ctx, root)
 	var value manifest.Manifest
@@ -65,7 +65,7 @@ func validateAt(ctx context.Context, root, path, project string) (cli.Result, er
 		var decode *manifest.DecodeError
 		if errors.As(err, &decode) {
 			failure.Actionable = true
-			return cli.Result{}, failure.WithMessage("YAML error in %s: %s\nFix the manifest, then run %s.", filepath.Join(path, manifest.Filename), decode.Err, validateCommand(path, project))
+			return cli.Result{}, failure.WithMessage("YAML error in %s: %s\nNothing was written. Fix the manifest, then run %s", filepath.Join(path, manifest.Filename), decode.Err, validateCommand(path, project))
 		}
 		var invalid *manifest.ValidationErrors
 		if errors.As(err, &invalid) && len(invalid.Issues) > 0 {
@@ -91,10 +91,12 @@ func validationFailure(failure *cli.Error, issues []manifest.ValidationError, re
 	}
 	details := make([]issue, 0, len(issues))
 	var examples, other []string
+	var declaration manifest.ValidationError
 	missing, rules := 0, 0
 	for _, item := range issues {
 		details = append(details, issue{item.Code, item.Field, item.Path, item.Message})
 		if item.Code == manifest.CodePathNotFound && item.Path != "" {
+			declaration = item
 			missing++
 			if strings.HasPrefix(item.Field, "artifacts.rules[") {
 				rules++
@@ -109,15 +111,23 @@ func validationFailure(failure *cli.Error, issues []manifest.ValidationError, re
 	if missing == 0 {
 		return cli.Result{}, failure
 	}
-	summary := fmt.Sprintf("Missing package file or directory: %s.", examples[0])
-	if missing > 1 {
+	var summary, fix string
+	if missing == 1 {
+		summary = fmt.Sprintf("%s declares a missing path %s.", declaration.Field, examples[0])
+		repair := declaration.Path
+		if declaration.MissingDirectory {
+			repair = filepath.ToSlash(filepath.Join(repair, "SKILL.md"))
+		}
+		fix = fmt.Sprintf("Create %s or remove the entry from agent-plugin.yaml.", cli.DiagnosticToken(repair))
+	} else {
+		fix = "Restore the missing files or update their paths in agent-plugin.yaml."
 		summary = fmt.Sprintf("%d declared paths are missing, including %s.", missing, strings.Join(examples, " and "))
 		if len(other) == 0 && rules == missing {
 			summary = fmt.Sprintf("%d declared rule files are missing, including %s.", missing, strings.Join(examples, " and "))
 		}
 	}
 
-	fix := "Restore the missing files or update their paths in agent-plugin.yaml, then run " + retry + "."
+	fix += " Nothing was written. Run " + retry
 	failure.Actionable = true
 	lines := append(append([]string{summary}, other...), fix)
 	failure.Message = strings.Join(lines, " ")

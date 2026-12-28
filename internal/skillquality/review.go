@@ -120,10 +120,12 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 		return cli.Result{}, skillReadError(invocation.SkillPath, err)
 	}
 	if runner == nil {
-		runner, err = newClaudeRunner()
+		discovered, err := newClaudeRunner()
 		if err != nil {
 			return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
 		}
+		discovered.input = &invocation
+		runner = discovered
 	}
 	if invocation.Progress != nil {
 		display := invocation.SkillPath

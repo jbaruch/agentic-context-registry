@@ -101,14 +101,14 @@ func TestValidateEmptyMappingKeys(t *testing.T) {
 					t.Fatalf("written keys: stdout=%q stderr=%q", result.stdout, result.stderr)
 				}
 			} else {
-				message := fmt.Sprintf("YAML error in %s: %s; Fix the manifest, then run acr validate %s.", path, fixture.detail, root)
+				message := fmt.Sprintf("YAML error in %s: %s; Nothing was written. Fix the manifest, then run acr validate %s", path, fixture.detail, root)
 				json := project.runBinary(binary, 1, "validate", root, "--json")
 				wantJSON := fmt.Sprintf("{\"ok\":false,\"command\":\"validate\",\"error\":{\"code\":\"operation_failed\",\"message\":%q}}\n", message)
 				if json.stdout != "" || json.stderr != wantJSON {
 					t.Fatalf("JSON refusal: stdout=%q stderr=%q, want %q", json.stdout, json.stderr, wantJSON)
 				}
 				plain := project.runBinary(binary, 1, "validate", root)
-				wantText := fmt.Sprintf("acr validate: YAML error in %s: %s\nFix the manifest, then run acr validate %s.\n", path, fixture.detail, root)
+				wantText := fmt.Sprintf("acr validate: YAML error in %s: %s\nNothing was written. Fix the manifest, then run acr validate %s\n", path, fixture.detail, root)
 				if plain.stdout != "" || plain.stderr != wantText {
 					t.Fatalf("text refusal: stdout=%q stderr=%q, want %q", plain.stdout, plain.stderr, wantText)
 				}

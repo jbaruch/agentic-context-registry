@@ -36,13 +36,6 @@ func newClaudeRunner() (claudeRunner, error) {
 }
 
 func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, model string, err error) {
-	if r.executable == "" {
-		discovered, err := newClaudeRunner()
-		if err != nil {
-			return nil, "", err
-		}
-		r.executable = discovered.executable
-	}
 	parent := os.TempDir()
 	if r.input != nil {
 		parent, err = outsideReviewTemp(parent, *r.input)
