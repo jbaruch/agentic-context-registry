@@ -312,6 +312,7 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 		{".github/hooks/mixed.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path '.tessl/plugins\\example/orphan\\.tessl-plugin/plugin.json'"}]}}`},
 		{".github/hooks/nested.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"bash -lc 'cat \".tessl/plugins\\example/orphan/.tessl-plugin/plugin.json\"'"}]}}`},
 		{".github/hooks/profile.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"bash --noprofile -c 'cat ` + manifest + `'"}]}}`},
+		{".github/hooks/chain.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"printf ok && env -u DEBUG MODE=read bash -c 'cat ` + manifest + `'"}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/bin/bash","args":["-o","pipefail","-lc","cat ` + manifest + `"]}]}]}}`},
 		{".grok/hooks/options.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -c -o pipefail 'sh -c \"cat ` + manifest + `\"'"}]}]}}`},
 		{".github/hooks/comments.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Write-Output '#keep' # don't stop\nGet-Content -Path <# it's a list #> other.json,` + manifest + `"}]}}`},
@@ -338,6 +339,20 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFinalizeKeepsPrintedShellCommand(t *testing.T) {
+	const config = ".github/hooks/print.json"
+	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
+	const settings = `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"printf '%s\\n' bash --noprofile -c 'cat ` + manifest + `'"}]}}`
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, config, settings)
+	coexist(t, root)
+	report, err := finalize(t, root, false)
+	if err != nil || !report.Wrote || readProjectFile(t, root, config) != settings {
+		t.Fatalf("printed arguments must survive as data, wrote=%v err=%v", report.Wrote, err)
+	}
+	assertCleanFixtureAbsent(t, root, manifest)
 }
 
 func TestFinalizeRespectsManifestCaseOnProjectFilesystem(t *testing.T) {

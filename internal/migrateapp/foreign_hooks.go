@@ -129,15 +129,25 @@ func (host finalizationConfig) hookEvents(content []byte) (map[string]any, error
 	return events, nil
 }
 
-// hookOperands keeps quoted and escaped separators inside the same operand.
+// hookCommands keeps quoted and escaped separators inside the same operand.
 // A nil result means the command ended inside a string, comment or escape.
-func hookOperands(command string, powerShell bool) []string {
-	parts := []string{}
+func hookCommands(command string, powerShell bool) [][]string {
+	commands := [][]string{}
+	var words []string
 	var word strings.Builder
+	quoted := false
 	finish := func() {
-		if word.Len() != 0 {
-			parts = append(parts, word.String())
+		if word.Len() != 0 || quoted {
+			words = append(words, word.String())
 			word.Reset()
+			quoted = false
+		}
+	}
+	endCommand := func() {
+		finish()
+		if len(words) != 0 {
+			commands = append(commands, words)
+			words = nil
 		}
 	}
 	var quote byte
@@ -173,11 +183,12 @@ func hookOperands(command string, powerShell bool) []string {
 			word.WriteByte(c)
 		case c == '\'' || c == '"':
 			quote = c
+			quoted = true
 		case tokenStart && c == '#':
-			finish()
+			endCommand()
 			n := strings.IndexAny(command[i:], "\r\n")
 			if n < 0 {
-				return parts
+				return commands
 			}
 			i += n
 			continue
@@ -189,10 +200,9 @@ func hookOperands(command string, powerShell bool) []string {
 			}
 			i += n + 3
 			continue
-		case c == '=' && !strings.ContainsAny(word.String(), "/\\"):
-			// An unquoted assignment or option can introduce a path.
-			word.Reset()
-		case strings.IndexByte(" \t\r\n;|&<>()", c) >= 0 || powerShell && c == ',':
+		case strings.IndexByte("\r\n;|&()", c) >= 0:
+			endCommand()
+		case strings.IndexByte(" \t<>", c) >= 0 || powerShell && c == ',':
 			finish()
 		default:
 			word.WriteByte(c)
@@ -203,19 +213,19 @@ func hookOperands(command string, powerShell bool) []string {
 	if quote != 0 {
 		return nil
 	}
-	finish()
-	return parts
+	endCommand()
+	return commands
 }
 
 // A shell's -c argument is itself a command, even when passed as one
 // quoted string or as a single argv element.
 func hookInputs(command string, args any, powerShell bool) []string {
-	values := hookOperands(command, powerShell)
-	if values == nil {
+	commands := hookCommands(command, powerShell)
+	if commands == nil {
 		return nil
 	}
 	argv, ok := args.([]any)
-	if args != nil && !ok {
+	if args != nil && !ok || len(argv) > 0 && len(commands) != 1 {
 		return nil
 	}
 	for _, arg := range argv {
@@ -223,19 +233,17 @@ func hookInputs(command string, args any, powerShell bool) []string {
 		if !ok {
 			return nil
 		}
-		if option, operand, found := strings.Cut(value, "="); found && strings.HasPrefix(option, "-") {
-			value = operand
-		}
-		values = append(values, value)
+		commands[0] = append(commands[0], value)
 	}
-	operands := values
-	for i, value := range operands {
-		switch filepath.Base(value) {
-		case "sh", "bash", "zsh", "ksh", "dash":
-			script, ok := shellCommandOperand(operands[i+1:])
-			if !ok {
-				continue
+	values := []string{}
+	for _, words := range commands {
+		for _, value := range words {
+			if key, operand, found := strings.Cut(value, "="); found && !strings.ContainsAny(key, "/\\ \t") {
+				value = operand
 			}
+			values = append(values, value)
+		}
+		if script, ok := hookShellScript(words); ok {
 			nested := hookInputs(script, nil, false)
 			if nested == nil {
 				return nil
@@ -244,6 +252,44 @@ func hookInputs(command string, args any, powerShell bool) []string {
 		}
 	}
 	return values
+}
+
+// Only an executable shell can give its arguments command semantics.
+// Skip leading assignments and launchers, stopping at the first program.
+func hookShellScript(words []string) (string, bool) {
+	for len(words) > 0 {
+		word := words[0]
+		words = words[1:]
+		if name, _, ok := strings.Cut(word, "="); ok && !strings.ContainsAny(name, "/\\ \t") {
+			continue
+		}
+		switch launcher := filepath.Base(word); launcher {
+		case "!", "if", "then", "elif", "else", "while", "until", "do", "{":
+			continue
+		case "env", "exec", "command", "time", "sudo":
+			for len(words) > 0 && strings.HasPrefix(words[0], "-") {
+				option := words[0]
+				words = words[1:]
+				if option == "--" {
+					break
+				}
+				if launcher == "command" && (option == "-v" || option == "-V") {
+					return "", false
+				}
+				switch option {
+				case "-u", "--unset", "-C", "--chdir", "-g", "--user", "--group", "-a":
+					if len(words) > 0 {
+						words = words[1:]
+					}
+				}
+			}
+		case "sh", "bash", "zsh", "ksh", "dash":
+			return shellCommandOperand(words)
+		default:
+			return "", false
+		}
+	}
+	return "", false
 }
 
 // The first positional operand is command text only with -c. Shell
