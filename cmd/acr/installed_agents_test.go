@@ -240,7 +240,7 @@ func TestVerifiedGrokExplicitRefusal(t *testing.T) {
 			t.Errorf("after refusal %s: %v", path, err)
 		}
 	}
-	_, retry, ok := strings.Cut(stderr.String(), "\nacr install ")
+	_, retry, ok := strings.Cut(stderr.String(), "Retry with acr install ")
 	if !ok {
 		t.Fatalf("no retry in %q", stderr)
 	}
@@ -313,5 +313,53 @@ func TestVerifiedGrokSessionStartOffer(t *testing.T) {
 		if code := runner.Run(t.Context(), []string{"freshness", "run", "--project", root, "--policy", tc.policy}); code != 0 || !strings.Contains(stderr.String(), tc.want) {
 			t.Errorf("%s exit %d, want %q: %s", tc.policy, code, tc.want, stderr)
 		}
+	}
+}
+
+func TestFirstInstallChecksRenderedAntigravityRoot(t *testing.T) {
+	for _, explicit := range []bool{true, false} {
+		t.Run(fmt.Sprint(explicit), func(t *testing.T) {
+			runner, root, stderr := firstInstallCLI(t, false, "\n", "agy", "codex")
+			dir := filepath.Join(root, "local package")
+			f, err := os.OpenFile(filepath.Join(dir, "agent-plugin.yaml"), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.WriteString("  rules:\n    - id: guide\n      path: guide.md\n      activation:\n        mode: always\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err = f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(dir, "guide.md"), []byte(strings.Repeat("a", 12000)), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(strings.Repeat("b", 12000)), 0644); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"install", "file:" + dir, "--project", root, "--freshness", "none", "--non-interactive"}
+			if explicit {
+				args = append(args, "--agent", "all")
+			}
+			status := runner.Run(t.Context(), args)
+			if explicit {
+				if status != cli.ExitUsage || !strings.Contains(stderr.String(), "acr install") {
+					t.Fatalf("explicit selection: %d %s", status, stderr)
+				}
+				for _, name := range []string{"agents.yaml", ".agents/registry.lock", ".agents/.gitignore"} {
+					if _, err = os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+						t.Fatalf("unexpected %s: %v", name, err)
+					}
+				}
+			} else {
+				st, err := dependency.LoadProject(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if status != 0 || !slices.Equal(st.Agents, []string{"codex"}) || strings.Count(stderr.String(), "24,000") != 1 || strings.Contains(stderr.String(), "To add antigravity") {
+					t.Fatalf("automatic selection: %d %v %s", status, st.Agents, stderr)
+				}
+			}
+		})
 	}
 }

@@ -114,6 +114,7 @@ func (err *MaterializationError) Unwrap() error {
 
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
+	skillLayout     adapter.SkillLayout
 	PackageContents *cli.PackageContents `json:"-"`
 	Agents          []string             `json:"agents"`
 	Plan            realize.Plan         `json:"plan"`
@@ -761,30 +762,21 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return Result{}, err
 		}
-		// A pulled lock may no longer list a tree that can still win Cursor discovery.
-		owned := make(map[string]bool, len(committed.Targets))
-		for _, target := range committed.Targets {
-			owned[target.Path] = true
+		if err := refuseStaleSkills(ctx, root, committed, skillLayout, skills); err != nil {
+			return Result{}, err
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
-			if slices.Contains(projectAgents, "cursor") {
-				for _, tree := range skillLayout.UnownedCursorRoots(skills[name]) {
-					filename := path.Join(tree, name, "SKILL.md")
-					if owned[filename] {
-						continue
-					} // Already subject to normal scoped retirement.
-					if _, err := root.Stat(filename); errors.Is(err, os.ErrNotExist) {
-						continue
-					} else if err != nil {
-						return Result{}, err
-					}
-					return Result{}, diagnostic.WithAdvice(fmt.Errorf("Cursor can select %s outside the current ownership ledger", filename), "review and move that skill directory outside Cursor's discovery roots, then run acr realize")
-				}
-			}
 			actual := skillLayout.VisibleTrees(skills[name])
 			for _, conflict := range actual.DuplicateSkills() {
 				if !slices.Equal(conflict.Trees, skillLayout.Loaded(conflict.Agents[0])) {
-					return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s would retain extra copies of %s in %s. Run acr realize without --agent.", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "))
+					return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run acr realize without --agent.", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "))
+				}
+				if conflict.Agents[0] == "grok" {
+					setting := "GROK_CLAUDE_SKILLS_ENABLED"
+					if !slices.Contains(conflict.Trees, ".claude/skills") {
+						setting = "GROK_CURSOR_SKILLS_ENABLED"
+					}
+					return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("Grok loads duplicate skills from %s. No native files were written. Set %s=0 for Grok and ACR, then run acr realize.", strings.Join(conflict.Trees, " and "), setting)
 				}
 			}
 			for _, notice := range actual.Notices() {
@@ -988,10 +980,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
 	}
-	if sharingNotice.Code != "" && runErr == nil {
-		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
-	}
-	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
+	return Result{Agents: agentIDs, skillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {
@@ -1225,6 +1214,49 @@ func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize
 		}
 	}
 	return trees, nil
+}
+
+// After a lock or selection change, only an owned, untracked skill will
+// actually be retired. Report the other visible copies before applying.
+func refuseStaleSkills(ctx context.Context, root *os.Root, committed realize.Ledger, layout adapter.SkillLayout, skills map[string][]string) error {
+	owned := map[string]bool{}
+	for _, target := range committed.Targets {
+		owned[target.Path] = true
+	}
+	var extra, retiring []string
+	for name, written := range skills {
+		for _, agent := range []string{"cursor", "grok"} {
+			for _, tree := range layout.UnownedRoots(agent, written) {
+				filename := path.Join(tree, name, "SKILL.md")
+				if _, err := root.Stat(filename); errors.Is(err, os.ErrNotExist) {
+					continue
+				} else if err != nil {
+					return err
+				}
+				if owned[filename] {
+					retiring = append(retiring, filename)
+				} else {
+					extra = append(extra, filename)
+				}
+			}
+		}
+	}
+	if len(retiring) > 0 {
+		tracked, err := realize.RootTrackedPaths(ctx, root, retiring)
+		if err != nil {
+			return err
+		}
+		for _, filename := range retiring {
+			if tracked[filename] {
+				extra = append(extra, filename)
+			}
+		}
+	}
+	if len(extra) == 0 {
+		return nil
+	}
+	slices.Sort(extra)
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Move the listed skill directories outside the discovery roots, then run acr realize.", strings.Join(slices.Compact(extra), ", "))
 }
 
 // refuseCopiesOfRetained detects a subset that adds copies beside a retained
@@ -1566,6 +1598,68 @@ func realizationMessage(mode realize.Mode, result Result) string {
 		if changes == 0 {
 			return fmt.Sprintf("Realization is already current for %s.", selection)
 		}
-		return fmt.Sprintf("Applied %d realization change(s) for %s.", changes, selection)
+		return destinationSummary(result)
 	}
+}
+
+// destinationSummary groups the realized ledger by agent and artifact directory.
+// Skill readers can use a different agent's files without writing a second copy.
+func destinationSummary(result Result) string {
+	destinations := map[string][]string{}
+	var skillRoots []string
+	var rootRules bool
+	for _, target := range result.Plan.NextLedger.Targets {
+		if target.Path == adapter.AntigravityRuleFile {
+			rootRules = true
+		}
+		dir := path.Dir(target.Path)
+		if path.Base(target.Path) == "SKILL.md" {
+			root := path.Dir(dir)
+			if !slices.Contains(skillRoots, root) {
+				skillRoots = append(skillRoots, root)
+			}
+		}
+		parts := strings.Split(target.Path, "/")
+		if len(parts) > 2 && parts[1] == "skills" {
+			continue
+		}
+		dest := target.Path
+		if len(parts) > 2 {
+			dest = strings.Join(parts[:2], "/") + "/"
+		}
+		for _, entry := range target.Entries {
+			if !slices.Contains(destinations[entry.Adapter], dest) {
+				destinations[entry.Adapter] = append(destinations[entry.Adapter], dest)
+			}
+		}
+	}
+	lines := []string{"Applied realization. Native destinations:"}
+	for _, agent := range result.Agents {
+		paths := destinations[agent]
+		if rootRules && (agent == "cursor" || agent == "antigravity" || agent == "grok" || agent == "copilot") && !slices.Contains(paths, adapter.AntigravityRuleFile) {
+			paths = append(paths, adapter.AntigravityRuleFile)
+		}
+		for _, root := range result.skillLayout.SubsetTrees(agent, skillRoots) {
+			paths = append(paths, root+"/")
+		}
+		slices.Sort(paths)
+		value := strings.Join(paths, ", ")
+		if value == "" {
+			value = "no separate native files"
+		}
+		lines = append(lines, agent+": "+value)
+	}
+	if slices.Contains(skillRoots, realize.SharedSurfaceRoot) {
+		lines = append(lines, "shared skills: "+realize.SharedSurfaceRoot+"/")
+	}
+	removed := 0
+	for _, op := range result.Plan.Operations {
+		if op.Kind == realize.OperationRemove && op.AfterHash == "" {
+			removed++
+		}
+	}
+	if removed > 0 {
+		lines = append(lines, fmt.Sprintf("Obsolete native files removed: %d.", removed))
+	}
+	return strings.Join(lines, "\n")
 }

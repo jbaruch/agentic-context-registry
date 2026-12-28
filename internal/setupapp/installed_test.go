@@ -441,10 +441,10 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 			files:      map[string]string{"AGENTS.md": "Read @[guide](guide.md).\n", "guide.md": "Project guide.\n"},
 			wantNotice: fmt.Sprintf(noticeLead, "antigravity") + noticeAgyContent + noticeHeldEnd,
 		},
-		"inline include in a replaceable managed block allows antigravity": {
+		"inline include in the installed rule block withholds antigravity": {
 			stored: sharedSkillsProject, commands: []string{"agy"}, managedBody: "Read @[guide](guide.md).\n",
 			files:      map[string]string{"AGENTS.md": "Project notes.\n", "guide.md": "Project guide.\n"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "antigravity", "--agent antigravity --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead, "antigravity") + noticeAgyContent + noticeHeldEnd,
 		},
 		"cursor is offered beside a selected antigravity and codex": {
 			stored: strings.Replace(sharedSkillsProject, "  - codex\n", "  - antigravity\n  - codex\n", 1), commands: []string{"cursor-agent"},

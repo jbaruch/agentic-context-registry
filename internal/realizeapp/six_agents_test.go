@@ -750,3 +750,88 @@ func TestClaudeSubsetChecksSourceModeRuleRevision(t *testing.T) {
 		}
 	}
 }
+
+func TestCursorClaudeRuleImport(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"claude-code", "cursor"}, firstSource)
+	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Keep these project notes.\n"), 0644)
+	for range 2 {
+		realizeProject(t, app, root)
+		if countIn(t, root, []string{"AGENTS.md", "CLAUDE.md"}, "# Guidance from") != 1 || countIn(t, root, []string{"CLAUDE.md"}, "@AGENTS.md") != 1 || countIn(t, root, []string{"CLAUDE.md"}, "Keep these project notes.") != 1 {
+			t.Fatal("expected one rule body and a Claude import")
+		}
+	}
+}
+
+func TestGrokSharedSkillConflict(t *testing.T) {
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	root, pkg, state, value := realizationFixture(t)
+	policyPackage(t, pkg, &value)
+	state.Project.Agents, state.Project.SharedSkills = sixAgents, true
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value})}
+	before := hashProjectTree(t, root)
+	_, stderr, status := runCLI(t, app, "realize", "--project", root)
+	if status != cli.ExitUsage || !strings.Contains(stderr, ".agents/skills") || !strings.Contains(stderr, ".claude/skills") || strings.Count(strings.TrimSpace(stderr), "\n") != 0 || strings.Count(strings.TrimPrefix(stderr, "acr realize: "), "acr realize") != 1 || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("duplicate shared skills: %d %s", status, stderr)
+	}
+	if !strings.Contains(stderr, "GROK_CLAUDE_SKILLS_ENABLED=0") {
+		t.Fatalf("missing remedy for the shared layout: %s", stderr)
+	}
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "0")
+	for _, command := range []string{"realize", "check"} {
+		if _, stderr, status := runCLI(t, app, command, "--project", root); status != 0 {
+			t.Fatalf("%s after disabling the import: %d %s", command, status, stderr)
+		}
+	}
+}
+
+func TestGrokRetiresOwnedSkillsAndRefusesUnowned(t *testing.T) {
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	root, _, service := sharedSkillFixture(t, []string{"claude-code", "grok"}, false, firstSource)
+	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Agents = []string{"grok"}
+	if err = dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	const stale = ".claude/skills/acr__example__first__skill0/SKILL.md"
+	if _, err = service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	requireExists(t, root, false, stale)
+	writeFixture(t, filepath.Join(root, stale), []byte("previous revision\n"), 0644)
+	before := hashProjectTree(t, root)
+	for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeApply} {
+		if _, err = service.Run(t.Context(), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("%s accepted stale skill: %v", mode, err)
+		}
+	}
+}
+
+func TestRealizeReportsSkillDestinations(t *testing.T) {
+	root, pkg, state, value := realizationFixture(t)
+	policyPackage(t, pkg, &value)
+	state.Project.Agents = sixAgents
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value})}
+	out, err, status := runCLI(t, app, "realize", "--project", root)
+	if status != 0 {
+		t.Fatalf("destinations missing: %d %s %s", status, out, err)
+	}
+	for _, agent := range sixAgents {
+		_, rest, ok := strings.Cut(out, "\n"+agent+": ")
+		line, _, _ := strings.Cut(rest, "\n")
+		if !ok || !strings.Contains(line, "/skills/") || (agent == "antigravity" && (!strings.Contains(line, ".agent/skills/") || !strings.Contains(line, "AGENTS.md"))) {
+			t.Fatalf("%s destinations: %q", agent, line)
+		}
+	}
+}

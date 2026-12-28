@@ -49,7 +49,7 @@ func journeyInstallRealizes(t *testing.T) int {
 	// A first install selects its agents and realizes them in one command.
 	first := newJourneyProject(t, github)
 	text := first.run(0, "install", alpha.source, "--agent", "codex", "--freshness", "none", "--non-interactive")
-	if strings.Contains(text.stdout, realizeFollowUp) || !strings.Contains(text.stdout, "realization change(s) for codex") {
+	if strings.Contains(text.stdout, realizeFollowUp) || !strings.Contains(text.stdout, ".codex/skills/") {
 		t.Fatalf("first install = %q, want the applied realization and no follow-up", text.stdout)
 	}
 	first.run(0, "check")

@@ -148,7 +148,10 @@ The run pins the version, the agents (`--agent`), and the freshness policy (`--f
 ```text non-executable
 $ acr install jbaruch/ffa-acr-dogfood@v0.9.39 --agent claude-code --agent codex --agent cursor --freshness none --non-interactive
 Dependency state updated in agents.yaml and .agents/registry.lock.
-Applied … realization change(s) for claude-code, codex, cursor.
+Applied realization. Native destinations:
+claude-code: .claude/hooks/, .claude/settings.json, .claude/skills/, CLAUDE.md
+codex: .codex/config.toml, .codex/hooks/, .codex/skills/, AGENTS.md
+cursor: .claude/skills/, .codex/skills/, .cursor/hooks.json, .cursor/hooks/, AGENTS.md
 ```
 
 After, trimmed to one line per kind of file:
@@ -156,8 +159,8 @@ After, trimmed to one line per kind of file:
 ```text
 agents.yaml              your request: which agents, which packages
 .agents/registry.lock    what was installed: release tag, commit, content hash
-CLAUDE.md                your two lines, plus a block of rules ACR manages   (Claude Code reads this)
-AGENTS.md                the same rules in a block ACR manages               (Codex and Cursor read this)
+CLAUDE.md                your two lines and a managed @AGENTS.md import
+AGENTS.md                one managed rule block for Claude Code, Codex and Cursor
 .claude/skills/  .codex/skills/                                the package's skills (Cursor reuses these copies)
 .claude/hooks/   .codex/hooks/   .cursor/hooks/               the package's hooks
 .claude/settings.json  .codex/config.toml  .cursor/hooks.json   hook wiring, merged into any settings you already have

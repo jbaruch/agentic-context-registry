@@ -245,12 +245,15 @@ func TestLostLedgerPreservesProjectContent(t *testing.T) {
 		".agents/skills/acr__example__first__demo/SKILL.md",
 		".claude/skills/acr__example__first__demo/SKILL.md",
 		".codex/scripts/acr__example__first__run/run.sh",
-		"CLAUDE.md", "AGENTS.md", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json",
+		"AGENTS.md", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json",
 	} {
 		got := string(readProjectFile(t, project, name))
 		if strings.Contains(got, "older") || !strings.Contains(got, "newer") {
 			t.Fatalf("wrong release in %s", name)
 		}
+	}
+	if claude := string(readProjectFile(t, project, "CLAUDE.md")); strings.Count(claude, "@AGENTS.md") != 1 || strings.Contains(claude, "older") || strings.Contains(claude, "newer") {
+		t.Fatalf("Claude must import the current rule once: %s", claude)
 	}
 	if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
 		t.Fatal(err)

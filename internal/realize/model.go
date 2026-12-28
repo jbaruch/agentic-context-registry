@@ -237,46 +237,46 @@ type ConflictError struct {
 	Operations []Operation
 }
 
-func (err *ConflictError) Error() string {
-	paths := make([]string, 0, len(err.Operations))
-	for _, operation := range err.Operations {
-		paths = append(paths, operation.Path+": "+operation.Reason)
-	}
-	return "realization conflicts: " + strings.Join(paths, "; ")
-}
+const editedCursorAdvice = "Move the edited files outside .cursor/rules to keep them, or delete them, then run acr realize."
 
-// TextMessage puts each advised conflict's remedy on its own line.
-func (err *ConflictError) TextMessage() string {
-	lines := make([]string, 0, len(err.Operations))
-	modified := 0
+func (err *ConflictError) Error() string       { return err.message(false) }
+func (err *ConflictError) TextMessage() string { return err.message(true) }
+
+func (err *ConflictError) message(human bool) string {
+	var lines, edited []string
+	advised := false
 	for _, op := range err.Operations {
-		if strings.TrimSuffix(op.Reason, "; "+op.Advice) == editedGenerated {
-			modified++
+		if op.Advice == editedCursorAdvice {
+			edited = append(edited, diagnostic.Escape(op.Path))
+			continue
+		}
+		if !human {
+			lines = append(lines, op.Path+": "+op.Reason)
+			continue
+		}
+		cause := strings.TrimSuffix(op.Reason, "; "+op.Advice)
+		lines = append(lines, diagnostic.Escape(op.Path+": "+cause))
+		if op.Advice != "" {
+			advised = true
+			lines = append(lines, diagnostic.Escape(op.Advice))
 		}
 	}
-	if modified > 1 {
-		lines = append(lines, fmt.Sprintf("%d generated files have local edits.", modified))
-	}
-	var steps diagnostic.Steps
-	for _, operation := range err.Operations {
-		cause := strings.TrimSuffix(operation.Reason, "; "+operation.Advice)
-		if modified > 1 && cause == editedGenerated {
-			lines = append(lines, "  "+diagnostic.Escape(operation.Path))
-		} else {
-			lines = append(lines, diagnostic.Escape(operation.Path+": "+cause))
+	if len(edited) != 0 {
+		noun := "rules"
+		if len(edited) == 1 {
+			noun = "rule"
 		}
-		if operation.Advice != "" {
-			steps.Add(diagnostic.Escape(operation.Advice))
-		}
+		lines = append(lines, fmt.Sprintf("%d edited Cursor %s preserved: %s. No native files were written. %s", len(edited), noun, strings.Join(edited, ", "), editedCursorAdvice))
+		advised = true
 	}
-	if len(steps) == 0 {
+	if human && !advised {
 		return ""
 	}
-	message := strings.Join(append(lines, steps...), "\n")
-	if modified > 1 {
-		return message
+	separator := "; "
+	if human {
+		separator = "\n"
 	}
-	return "realization conflicts: " + message
+	return "realization conflicts: " + strings.Join(lines, separator)
 }
 
 // ChangesError is returned by check mode when a conflict-free plan is non-empty.

@@ -44,6 +44,7 @@ type SelectionConflict struct {
 	Kind   ConflictKind
 	Agents []string
 	Trees  []string
+	Detail string
 }
 
 // Equal reports whether both conflicts are the same refusal of the same agents.
@@ -83,10 +84,7 @@ func (selection Selection) HookImporters(agent string) []string {
 // on where the project's instruction files put package rules for agents. It
 // runs the host planning realization runs, so it reads the project and writes
 // nothing. An error is a project realization cannot plan at all.
-func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
-	SharedCompiler
-	MarkdownUnmanagedFragments(filename string, content []byte) ([][]byte, error)
-}, source []byte) ([]SelectionConflict, error) {
+func RuleHostConflicts(project Snapshot, agents []string, compiler SharedCompiler, source []byte, preview func() ([]byte, error)) ([]SelectionConflict, error) {
 	selection := Selection{Agents: agents}
 	planned := make(map[string]bool, len(agents))
 	for _, agent := range agents {
@@ -103,6 +101,20 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 	if !selection.has("antigravity") {
 		return nil, nil
 	}
+	if preview != nil {
+		content, err := preview()
+		if err != nil {
+			return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}, Detail: "cannot verify proposed AGENTS.md: " + err.Error()}}, nil
+		}
+		if VerifyAntigravityRuleContent(content) != nil {
+			reason := fmt.Sprintf("proposed AGENTS.md is %d bytes (Antigravity limit 24,000 bytes)", len(content))
+			if antigravityInlineInclude.Match(content) {
+				reason = "proposed AGENTS.md contains an inline include whose expanded size cannot be verified"
+			}
+			return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}, Detail: reason}}, nil
+		}
+		return nil, nil
+	}
 	if len(source) > 0 && VerifyAntigravityRuleContent(source) != nil {
 		return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}}, nil
 	}
@@ -113,21 +125,8 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 	if err != nil {
 		return nil, err
 	}
-	if VerifyAntigravityRuleContent(root.Content) == nil {
-		return nil, nil
-	}
-	// Package resolution can replace managed blocks. Check the bytes that
-	// must survive, keeping fragments separate when scanning for includes.
-	fragments, err := compiler.MarkdownUnmanagedFragments(AntigravityRuleFile, root.Content)
-	if err != nil {
-		return nil, err
-	}
-	size := 0
-	for _, fragment := range fragments {
-		size += len(fragment)
-		if size > AntigravityRuleFileLimit || VerifyAntigravityRuleContent(fragment) != nil {
-			return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}}, nil
-		}
+	if VerifyAntigravityRuleContent(root.Content) != nil {
+		return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}}, nil
 	}
 	return nil, nil
 }

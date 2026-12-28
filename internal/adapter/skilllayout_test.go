@@ -63,7 +63,7 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 				"copilot": ".agents/skills", "cursor": ".agents/skills", "grok": ".agents/skills",
 			},
 			conflicts: []string{"grok"},
-			notices:   []string{"Copilot lists one entry per skill name across .agents/skills and .claude/skills", "Cursor desktop lists one skill per ID across .agents/skills and .claude/skills", "Grok discovers skills in .agents/skills and .claude/skills"},
+			notices:   []string{"Copilot lists one entry per skill name across .agents/skills and .claude/skills", "Cursor desktop lists one skill per ID across .agents/skills and .claude/skills"},
 		},
 	}
 	for name, test := range tests {

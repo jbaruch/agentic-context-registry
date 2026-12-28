@@ -352,14 +352,14 @@ func journeyRealizeSuccess(t *testing.T) int {
 			alpha.body(t, "hooks/session-start.sh"), 0o755)
 		written++
 	}
-	// Rules reach each adapter in its own native shape.
-	for _, host := range []string{"AGENTS.md", "CLAUDE.md"} {
-		body := readProjectFile(t, project, host)
-		if !strings.Contains(body, "Verified facts only, revision 1.0.0.") {
-			t.Fatalf("%s does not carry the always-on rule: %s", host, body)
-		}
-		written++
+	rule := "Verified facts only, revision 1.0.0."
+	if body := readProjectFile(t, project, "AGENTS.md"); strings.Count(body, rule) != 1 {
+		t.Fatalf("AGENTS.md must carry the always-on rule once: %s", body)
 	}
+	if body := readProjectFile(t, project, "CLAUDE.md"); strings.Count(body, "@AGENTS.md") != 1 || strings.Contains(body, rule) {
+		t.Fatalf("CLAUDE.md must import the rule: %s", body)
+	}
+	written += 2
 	// Cursor loads the rules from root AGENTS.md, where the path rule names
 	// its glob.
 	if body := readProjectFile(t, project, "AGENTS.md"); !strings.Contains(body, "Apply only when a working path matches: docs/**") {

@@ -486,7 +486,7 @@ An agent is detected when the project tree shows evidence of it or when it is in
 
 The machine check only looks, and it cannot fail setup: a home directory that is unknown or unreadable is no evidence. A project that holds only Codex files on a machine that also has Claude Code therefore selects both.
 
-On a project with no `agents.yaml`, setup preselects compatible agents detected in the project or installed on the machine. First install checks the verified manifest for the default selection, a prompt answer, named agents and `--agent all`. A conflicting choice reopens the prompt with compatible defaults. Without a terminal, install exits 2 before writing either state file and prints a compatible command. Session-start advice uses manifests verified during that run. Standalone init and advice from a run that did not read the packages check the project as if packages may ship rules.
+On a project with no `agents.yaml`, setup preselects compatible agents detected in the project or installed on the machine. First install measures the proposed Antigravity rule file, including project instructions and managed blocks. It checks the verified package for the default selection, a prompt answer, named agents and `--agent all`. A conflicting choice reopens the prompt with compatible defaults. Without a terminal, install exits 2 before writing either state file and prints a compatible command. Session-start advice uses manifests verified during that run. Standalone init and advice from a run that did not read the packages check the project as if packages may ship rules.
 
 - `grok` is left out when the project's instruction files put package rules in a file Grok does not load exactly once, such as a Codex project whose rules land in `AGENTS.override.md`. If the project shows Grok and only the machine shows Codex, setup leaves out Codex instead.
 - `copilot` is left out when the project would expose two package rule hosts, or an unreadable rule host. The selection follows the same layout checks as realization. [Copilot adapter](adapters.md#copilot)
@@ -633,7 +633,8 @@ $ acr install ./my-plugin --agent codex --freshness none --non-interactive
 # fixture: local-source
 # exit: 0
 Dependency state updated in agents.yaml and .agents/registry.lock.
-Applied 3 realization change(s) for codex.
+Applied realization. Native destinations:
+codex: AGENTS.md
 Wrote .agents/.gitignore.
 ```
 

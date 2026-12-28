@@ -109,11 +109,11 @@ func TestCanaryFixturePreparesEveryAdapter(t *testing.T) {
 		}
 	}
 
-	// The always-on rule reaches each adapter's own rule host.
-	for _, host := range []string{"AGENTS.md", "CLAUDE.md"} {
-		if body := readProjectFile(t, project, host); !strings.Contains(body, canaryAlwaysSentinel) {
-			t.Errorf("%s does not carry %s: %s", host, canaryAlwaysSentinel, body)
-		}
+	if body := readProjectFile(t, project, "CLAUDE.md"); !strings.Contains(body, "\n@AGENTS.md\n") || strings.Contains(body, canaryAlwaysSentinel) || strings.Contains(body, canaryScopedSentinel) {
+		t.Errorf("expected a single Claude import: %s", body)
+	}
+	if body := readProjectFile(t, project, "AGENTS.md"); strings.Count(body, canaryAlwaysSentinel) != 1 {
+		t.Errorf("expected one always-on sentinel: %s", body)
 	}
 	// The operator's own bytes survive the block ACR spliced into AGENTS.md.
 	if body := readProjectFile(t, project, "AGENTS.md"); !strings.Contains(body, "Keep these bytes exactly.") {
@@ -125,10 +125,8 @@ func TestCanaryFixturePreparesEveryAdapter(t *testing.T) {
 	// no .mdc copy. The scoped sentinel is therefore expected in every session
 	// and an out-of-glob absence would test a feature no adapter implements
 	// here. If that ever changes, the observation table changes with it.
-	for _, host := range []string{"AGENTS.md", "CLAUDE.md"} {
-		if body := readProjectFile(t, project, host); !strings.Contains(body, canaryScopedSentinel) {
-			t.Errorf("%s does not carry the scoped rule as always-on text: %s", host, body)
-		}
+	if body := readProjectFile(t, project, "AGENTS.md"); strings.Count(body, canaryScopedSentinel) != 1 {
+		t.Errorf("expected one scoped sentinel: %s", body)
 	}
 	if body := readProjectFile(t, project, "AGENTS.md"); !strings.Contains(body, "Apply only when a working path matches: "+canaryScopedGlob) {
 		t.Errorf("AGENTS.md does not name the scoped rule's glob: %s", body)

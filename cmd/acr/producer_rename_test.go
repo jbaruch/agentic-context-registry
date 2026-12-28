@@ -176,14 +176,14 @@ func TestRenamedProducerPublishRoundtrip(t *testing.T) {
 				}
 
 			}
-			// Cursor loads the AGENTS.md rules and writes no .mdc.
-			for _, host := range []string{"CLAUDE.md", "AGENTS.md"} {
-				commands := referenceCommands(t, readProjectFile(t, consumer, host))
-				if len(commands) != 1 {
-					t.Fatalf("%s carries %d rule commands (%v), want one", host, len(commands), commands)
-				}
-				assertRenamedHelper(t, consumer.root, commands[0], "own:--rule\n")
+			if body := readProjectFile(t, consumer, "CLAUDE.md"); !strings.Contains(body, "\n@AGENTS.md\n") || len(referenceCommands(t, body)) != 0 {
+				t.Fatalf("CLAUDE.md must import the rule command: %s", body)
 			}
+			commands := referenceCommands(t, readProjectFile(t, consumer, "AGENTS.md"))
+			if len(commands) != 1 {
+				t.Fatalf("AGENTS.md carries %d rule commands (%v), want one", len(commands), commands)
+			}
+			assertRenamedHelper(t, consumer.root, commands[0], "own:--rule\n")
 		})
 	}
 }

@@ -466,6 +466,9 @@ func modifiedRemovalReason(previous Target, snapshot fileSnapshot) (cause, advic
 	if snapshot.hash == previous.OutputHash && uint32(snapshot.mode.Perm()) != previous.Mode {
 		return fmt.Sprintf("refusing to remove managed output with a changed mode: %q still matches its recorded %s %s, but its mode changed from %04o to %04o", previous.Path, label, recorded, previous.Mode, uint32(snapshot.mode.Perm())), "restore the recorded mode or delete the file yourself, and retry"
 	}
+	if strings.HasPrefix(previous.Path, ".cursor/rules/") && strings.HasSuffix(previous.Path, ".mdc") {
+		return "edited Cursor rule", editedCursorAdvice
+	}
 	return fmt.Sprintf("refusing to remove modified managed output: %s no longer matches its recorded %s %s", previous.Path, label, recorded), "review it, then restore the recorded content or delete the file yourself and retry"
 }
 

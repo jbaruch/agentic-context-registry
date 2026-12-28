@@ -357,9 +357,7 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 
 	// Model a dependency edit awaiting cleanup. Codex and Cursor read the
 	// shared skills only a full run refreshes, so their subsets are refused.
-	// With Cursor imports off, a Claude Code-only run must carry
-	// the omitted Codex, Cursor and coordinator ownership for the removed
-	// plugin.
+	// Claude imports the rule host Codex owns while Cursor reads both files.
 	pruned, _, err := dependency.PruneDependency(tracked, beta)
 	if err != nil {
 		t.Fatal(err)
@@ -376,6 +374,30 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 		project.assertUnchanged(before, "refused "+agent+" subset")
 	}
 	adaptertest.DisableCursorImports(t)
+	if refused := project.run(cli.ExitUsage, "realize", "--agent", "claude-code"); !strings.Contains(refused.stderr, "--agent codex") {
+		t.Fatalf("missing owner of imported rules: %s", refused.stderr)
+	}
+	project.assertUnchanged(before, "refused Claude subset")
+
+	// With independent Claude and Codex hosts the subset can run. Start with
+	// only Codex owning beta to prove that ownership survives the Claude run.
+	tracked.Project.Agents = []string{"codex"}
+	if err := dependency.WriteState(project.root, tracked); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "realize")
+	remaining = owners()
+	if len(remaining[beta]) == 0 {
+		t.Fatal("expected retained plugin ownership before the subset")
+	}
+	pruned, _, err = dependency.PruneDependency(loadJourneyState(t, project), beta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruned.Project.Agents = []string{"claude-code", "codex"}
+	if err := dependency.WriteState(project.root, pruned); err != nil {
+		t.Fatal(err)
+	}
 	project.run(0, "realize", "--agent", "claude-code")
 	carried := loadJourneyState(t, project)
 	if carried.Project.SchemaVersion != 8 || carried.Lock.SchemaVersion != 7 || carried.Lock.Realization["schemaVersion"] != 3 ||

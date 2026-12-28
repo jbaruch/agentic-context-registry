@@ -169,15 +169,21 @@ func (layout SkillLayout) SubsetTrees(agent string, written []string) []string {
 	return trees
 }
 
-// UnownedCursorRoots returns absent trees that can mask an ACR skill.
+// UnownedRoots returns absent discovery trees that can duplicate or mask an ACR skill.
 // Desktop merges enabled roots by relative path. The CLI picks the first
 // available root in its own precedence order regardless of desktop settings.
-func (layout SkillLayout) UnownedCursorRoots(written []string) []string {
+func (layout SkillLayout) UnownedRoots(agent string, written []string) []string {
+	if layout.readers[agent] == nil {
+		return nil
+	}
 	var roots []string
-	for _, tree := range layout.readers["cursor"] {
+	for _, tree := range layout.readers[agent] {
 		if !slices.Contains(written, tree) {
 			roots = append(roots, tree)
 		}
+	}
+	if agent != "cursor" {
+		return roots
 	}
 	for _, tree := range cursorCLISkillRoots {
 		if slices.Contains(written, tree) {
@@ -293,9 +299,6 @@ func (layout SkillLayout) Notices() []Notice {
 		if agent == "copilot" && len(loaded) > 1 {
 			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("Copilot lists one entry per skill name across %s.", strings.Join(loaded, " and "))})
 			continue
-		}
-		if len(loaded) > 1 {
-			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s discovers skills in %s. ACR omitted a separate %s copy.", name, strings.Join(loaded, " and "), OwnSkillTree(agent))})
 		}
 		if len(loaded) == 1 {
 			if setting := switchFor(agent, loaded[0]); setting != "" {

@@ -145,13 +145,18 @@ func TestReferenceMigrationJourneyExecutesTheIntendedHelper(t *testing.T) {
 	ffaRun(t, remote, root, 0, "realize")
 	ffaRun(t, remote, root, 0, "check")
 
+	claude, err := os.ReadFile(filepath.Join(root, "CLAUDE.md"))
+	if err != nil || !strings.Contains(string(claude), "\n@AGENTS.md\n") || len(referenceCommands(t, string(claude))) != 0 {
+		t.Fatalf("Claude rule import = %q, %v", claude, err)
+	}
+
 	for _, native := range []struct {
 		skills, ruleHost string
 		ruleCommands     int
 	}{
 		// Both packages contribute a rule, so a shared Markdown host carries
 		// two rule commands. Cursor desktop loads its native skills and AGENTS.md.
-		{skills: ".claude/skills", ruleHost: "CLAUDE.md", ruleCommands: 2},
+		{skills: ".claude/skills", ruleHost: "AGENTS.md", ruleCommands: 2},
 		{skills: ".codex/skills", ruleHost: "AGENTS.md", ruleCommands: 2},
 		{skills: ".cursor/skills", ruleHost: "AGENTS.md", ruleCommands: 2},
 	} {

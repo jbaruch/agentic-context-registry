@@ -270,6 +270,10 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 		}
 	}
 	failure.TextMessage = ""
+	followup := "fix the cause, then run 'acr realize'"
+	if failure.Actionable && strings.Contains(failure.Message, "acr realize") {
+		followup = ""
+	}
 	var concurrent *ConcurrentStateChangeError
 	switch {
 	case errors.As(err, &concurrent):
@@ -277,19 +281,14 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 	case invocation.DryRun:
 		failure.Message = "realization preview failed after resolving dependencies" + separator + "nothing was written: " + failure.Message
 	case changed:
-		boundary := "realization failed after %s and %s were written: "
-		if conflicts != nil {
-			boundary = "%s and %s were written. No native files changed." + separator
-		}
-		followup := "fix the cause, then run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
-		if conflicts != nil && conflicts.TextMessage() != "" {
-			followup = "Then run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
-		}
-		failure.Message = fmt.Sprintf(boundary+"%s"+separator+"%s",
-			dependency.ProjectFilename, dependency.LockFilename, failure.Message, followup)
+		failure.Message = fmt.Sprintf("realization failed after %s and %s were written: %s",
+			dependency.ProjectFilename, dependency.LockFilename, failure.Message)
 	default:
-		failure.Message = fmt.Sprintf("realization failed"+separator+"%s and %s were already current: %s"+separator+"fix the cause, then run %s",
-			dependency.ProjectFilename, dependency.LockFilename, failure.Message, cli.RecoveryCommand(ctx, cli.CommandRealize, nil))
+		failure.Message = fmt.Sprintf("realization failed"+separator+"%s and %s were already current: %s",
+			dependency.ProjectFilename, dependency.LockFilename, failure.Message)
+	}
+	if !invocation.DryRun && concurrent == nil && followup != "" {
+		failure.Message += separator + followup
 	}
 	failure.Actionable = true
 	return &failure
@@ -415,7 +414,7 @@ func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, s
 
 func realizationError(ctx context.Context, err error, command cli.Command) error {
 	var usage *cli.Error
-	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
+	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == "realization_failed") {
 		return usage
 	}
 	if duplicate := duplicateConfigRefusal(ctx, err, command, "Nothing was written."); duplicate != nil {
@@ -497,7 +496,7 @@ func realizationError(ctx context.Context, err error, command cli.Command) error
 	var fileConflict *realize.FileTransactionConflictError
 	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) || errors.As(err, &duplicate) || errors.As(err, &native) || errors.As(err, &mixed) || errors.As(err, &fileConflict) {
 		// A preservation refusal with its own remedy needs no generic recovery line.
-		actionable := preserveConflict != nil && diagnostic.AdviceText(err) != ""
+		actionable := (engineConflict != nil || preserveConflict != nil) && diagnostic.AdviceText(err) != ""
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err, Actionable: actionable}
 	}
 	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err, Actionable: gitActionable}

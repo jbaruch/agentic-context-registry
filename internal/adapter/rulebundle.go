@@ -377,7 +377,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		return nil, err
 	}
 	forward := false
-	needsSharedRoot := planned["antigravity"] || (planned["grok"] || planned["copilot"]) && slices.Contains(selectedRoots, "AGENTS.md")
+	needsSharedRoot := planned["cursor"] || planned["antigravity"] || (planned["grok"] || planned["copilot"]) && slices.Contains(selectedRoots, "AGENTS.md")
 	if candidates == nil && needsSharedRoot && planned["claude-code"] && slices.Contains(selectedRoots, "CLAUDE.md") && !graph.Reachable("CLAUDE.md", "AGENTS.md") {
 		claude, _, err := readRuleInstructionRoot(project, "CLAUDE.md")
 		missing := errors.Is(err, fs.ErrNotExist)
@@ -388,6 +388,11 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		// on a fresh checkout or maintain on the next realization.
 		marker := "<!-- acr:begin id=" + CanonicalMarkdownBlockID(claudeImportOwner, "claude-code") + " "
 		forward = missing && selected["claude-code"] || bytes.Contains(claude.Content, []byte(marker))
+		// Cursor reads both files. A managed import can coexist with the
+		// operator's notes, including when replacing an old package block.
+		if planned["cursor"] && selected["claude-code"] && !planned["grok"] && !planned["copilot"] {
+			forward = true
+		}
 		if forward {
 			graphCandidates := map[string][]byte{"CLAUDE.md": append(bytes.Clone(claude.Content), []byte("\n@AGENTS.md\n")...)}
 			graph, err = provider.DiscoverIncludeGraph(project, selectedRoots, graphCandidates)
@@ -406,6 +411,9 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	}
 	if planned["copilot"] && len(groups) > 1 {
 		return nil, visibleRuleHostErrorf("copilot", ConflictCopilotRuleHost, roots, "Copilot loads the instruction files %q, so package rules realized into each would show twice in Copilot. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove copilot from agents.yaml, then run acr realize --dry-run", selectedRoots)
+	}
+	if planned["cursor"] && planned["claude-code"] && slices.Contains(selectedRoots, "CLAUDE.md") && !graph.Reachable("CLAUDE.md", "AGENTS.md") {
+		return nil, visibleRuleHostErrorf("cursor", ConflictRootRuleHost, roots, "Cursor loads independent instruction hosts %q. Make the Claude instruction host import AGENTS.md and run acr realize. No native files were written", selectedRoots)
 	}
 	if candidates != nil {
 		// Source mode writes one host visible to both Grok and Copilot. Imports in
@@ -647,3 +655,25 @@ func packageRulesID(source string) string {
 // IsPackageRulesID reports whether a ledger artifact ID names a package's
 // rule block.
 func IsPackageRulesID(id string) bool { return strings.HasPrefix(id, packageRulesPrefix) }
+
+// ProposedRuleRoot renders the first install's root without touching the project.
+func (coordinator *Coordinator) ProposedRuleRoot(ctx context.Context, project Snapshot, pkg Package) ([]byte, error) {
+	bundles, err := coordinator.buildRuleBundles(ctx, project, []Package{pkg})
+	if err != nil {
+		return nil, err
+	}
+	var outputs []taggedOutput
+	for _, agent := range coordinator.adapters {
+		descriptor := agent.Descriptor()
+		for _, out := range bundles[descriptor.ID].outputs {
+			if out.Target == AntigravityRuleFile {
+				outputs = append(outputs, taggedOutput{descriptor: descriptor, output: out})
+			}
+		}
+	}
+	if len(outputs) == 0 {
+		return nil, nil
+	}
+	intent, _, err := compileMarkdown(ctx, project, coordinator.compiler, AntigravityRuleFile, outputs, nil)
+	return intent.Content, err
+}

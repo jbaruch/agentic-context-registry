@@ -1,16 +1,20 @@
 package realizeapp
 
 import (
+	"context"
 	"fmt"
 	"maps"
+	"os"
 	"path"
 	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/antigravity"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -163,3 +167,19 @@ func (*temporaryAntigravityError) TextMessage() string {
 }
 
 var errTemporaryAntigravity = &temporaryAntigravityError{}
+
+// FirstInstallRuleRoot compiles the project and package blocks for a candidate
+// selection before setup asks the operator or commits the selection.
+func FirstInstallRuleRoot(ctx context.Context, project adapter.Snapshot, agents []string, source []byte, pkg dependency.SetupPackage) ([]byte, error) {
+	layout := (adapter.Selection{Agents: agents}).SkillLayout(ctx)
+	adapters, _, err := selectAdapters(agents, layout)
+	if err != nil {
+		return nil, err
+	}
+	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), adapters...)
+	if err != nil {
+		return nil, err
+	}
+	coordinator.ProjectInstructions = source
+	return coordinator.ProposedRuleRoot(ctx, project, adapter.Package{Source: pkg.Source, Manifest: pkg.Manifest, Root: os.DirFS(pkg.Root)})
+}

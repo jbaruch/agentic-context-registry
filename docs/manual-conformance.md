@@ -70,7 +70,7 @@ Pass requires all of these, each observed and written down, none inferred:
   with the documented not-declared refusal and changes no file.
 - The lock records a **nonempty** commit, release ID, tag and
   `sha256:` content hash, and they match the release GitHub serves.
-- The first `acr install` reports a **nonzero** realization change count and
+- The first `acr install` reports the realized destinations for each agent and
   writes nonempty rules, skill companions and hooks; executable artifacts land
   at `0755` and the rest at `0644`. Both `acr realize` runs report zero changes.
 - `acr check` reports current, and repeated `install` and `realize` leave a
@@ -163,8 +163,8 @@ this ordering exists to prevent.
    - `<agent>/hooks/acr__acr__canary__session-start/session-start.sh` is `0755`.
    - the hook is registered in `.claude/settings.json`, `.codex/config.toml` and
      `.cursor/hooks.json`.
-   - `AGENTS.md` and `CLAUDE.md` carry the always-on sentinel, and the operator's
-     own bytes from step 2 are still there.
+   - `AGENTS.md` contains the always-on sentinel once and retains the operator's
+     bytes from step 2. `CLAUDE.md` imports it with `@AGENTS.md`.
    - `AGENTS.md` carries the scoped rule with `Apply only when a working path
      matches: docs/**`, and `.cursor/rules/` has no canary `.mdc`.
 6. **Observe, per agent.** Only now start each agent in the scratch consumer,
