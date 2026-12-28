@@ -317,9 +317,16 @@ func TestVerifiedGrokSessionStartOffer(t *testing.T) {
 }
 
 func TestFirstInstallChecksRenderedAntigravityRoot(t *testing.T) {
-	for _, explicit := range []bool{true, false} {
-		t.Run(fmt.Sprint(explicit), func(t *testing.T) {
-			runner, root, stderr := firstInstallCLI(t, false, "\n", "agy", "codex")
+	for _, tc := range []struct {
+		name               string
+		explicit, relative bool
+	}{
+		{"all", true, false},
+		{"all with relative project", true, true},
+		{"automatic", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner, root, stderr := firstInstallCLI(t, false, "\n", "agy", "claude", "codex", "copilot", "cursor-agent", "grok")
 			dir := filepath.Join(root, "local package")
 			f, err := os.OpenFile(filepath.Join(dir, "agent-plugin.yaml"), os.O_APPEND|os.O_WRONLY, 0)
 			if err != nil {
@@ -337,13 +344,18 @@ func TestFirstInstallChecksRenderedAntigravityRoot(t *testing.T) {
 			if err = os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(strings.Repeat("b", 12000)), 0644); err != nil {
 				t.Fatal(err)
 			}
-			args := []string{"install", "file:" + dir, "--project", root, "--freshness", "none", "--non-interactive"}
-			if explicit {
+			project := root
+			if tc.relative {
+				t.Chdir(filepath.Dir(root))
+				project = filepath.Base(root)
+			}
+			args := []string{"install", "file:" + dir, "--project", project, "--freshness", "none", "--non-interactive"}
+			if tc.explicit {
 				args = append(args, "--agent", "all")
 			}
 			status := runner.Run(t.Context(), args)
-			if explicit {
-				if status != cli.ExitUsage || !strings.Contains(stderr.String(), "acr install") {
+			if tc.explicit {
+				if status != cli.ExitUsage || !strings.Contains(stderr.String(), "24,000") {
 					t.Fatalf("explicit selection: %d %s", status, stderr)
 				}
 				for _, name := range []string{"agents.yaml", ".agents/registry.lock", ".agents/.gitignore"} {
@@ -356,7 +368,7 @@ func TestFirstInstallChecksRenderedAntigravityRoot(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if status != 0 || !slices.Equal(st.Agents, []string{"codex"}) || strings.Count(stderr.String(), "24,000") != 1 || strings.Contains(stderr.String(), "To add antigravity") {
+				if status != 0 || !slices.Equal(st.Agents, []string{"claude-code", "codex", "copilot", "cursor", "grok"}) || strings.Count(stderr.String(), "24,000") != 1 || strings.Contains(stderr.String(), "To add antigravity") {
 					t.Fatalf("automatic selection: %d %v %s", status, st.Agents, stderr)
 				}
 			}

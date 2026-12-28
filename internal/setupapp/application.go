@@ -3,7 +3,7 @@ package setupapp
 import (
 	"context"
 	"errors"
-	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -41,6 +41,12 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, r
 // Execute asks whatever the invocation needs, then delegates. Eligible
 // commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (result cli.Result, err error) {
+	if invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandInit {
+		invocation.ProjectDirectory, err = filepath.Abs(invocation.ProjectDirectory)
+		if err != nil {
+			return cli.Result{}, setupError(realize.WrapProjectAccessError("resolve project directory", err))
+		}
+	}
 	invocation, err = application.expandAllAgents(ctx, invocation)
 	if err != nil {
 		return cli.Result{}, setupError(err)
