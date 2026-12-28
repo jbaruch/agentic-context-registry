@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -104,5 +105,33 @@ func TestCapabilityHostPrompt(t *testing.T) {
 				t.Fatalf("selection: %+v\n%s", state.Project, result.stderr)
 			}
 		})
+	}
+}
+
+func TestInitExplainsOversizedAntigravityBeforeChoices(t *testing.T) {
+	github := newJourneyGitHub(t)
+	files := newJourneySmallPackage(t, "example/big", "1.0.0").files
+	files[1].body = strings.Repeat("r", 12000) + "\n"
+	plugin := newJourneyPackageFrom(t, "example/big", "1.0.0", files)
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	reverify2Put(t, project.root, "AGENTS.md", strings.Repeat("s", 12000)+"\n", 0644)
+	args := []string{"init", "--agent", "antigravity", "--agent", "cursor", "--freshness", "none"}
+	piped := project.run(4, append(args, "--non-interactive")...)
+	master, slave := openTerminalPair(t)
+	if _, err := master.WriteString("cursor\n"); err != nil {
+		t.Fatal(err)
+	}
+	terminal := project.runStdin(slave, 0, args...)
+	// Render the same root for Codex to measure the file Antigravity would read.
+	project.run(0, "realize", "--agent", "codex")
+	size := len(readProjectFile(t, project, "AGENTS.md"))
+	want := fmt.Sprintf("Antigravity would truncate AGENTS.md (%d bytes, limit 24000 bytes).", size)
+	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Keep Cursor:"}, {terminal.stderr, "1) cursor"}} {
+		before, _, found := strings.Cut(tc.output, tc.choice)
+		if !found || !strings.Contains(before, want) {
+			t.Errorf("missing size and limit before %s: %s", tc.choice, tc.output)
+		}
 	}
 }

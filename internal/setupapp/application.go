@@ -85,13 +85,16 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	return result, err
 }
 
-func (application *Application) chooseHost(ctx context.Context, kind realizeapp.Choice, options []realizeapp.SelectionOption) (string, error) {
+func (application *Application) chooseHost(ctx context.Context, kind realizeapp.Choice, options []realizeapp.SelectionOption, note string) (string, error) {
 	question := Question{ID: "delivery-agent", Prompt: "Which agent should deliver plugin scripts for Antigravity?", Kind: QuestionSingleChoice, Cancel: "cancel"}
 	if kind == realizeapp.RuleHost {
 		question.Prompt = "Which agent should write the root AGENTS.md that Antigravity reads?"
 	}
 	if kind == realizeapp.RuleConsumer {
 		question.Prompt = "Cursor would load rules twice alongside Antigravity. Which agent should ACR keep?"
+	}
+	if note != "" {
+		question.Prompt = note + "\n" + question.Prompt
 	}
 	for _, option := range options {
 		agent := option.Name

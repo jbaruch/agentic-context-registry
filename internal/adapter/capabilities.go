@@ -45,6 +45,7 @@ type UnsupportedError struct {
 	Guidance string
 
 	Skills             int
+	SelectionNote      string
 	Choices            []string
 	WouldEnableSharing bool
 }
@@ -134,6 +135,9 @@ func (err *UnsupportedError) TextMessage() string {
 	}
 	for _, step := range steps {
 		lines = append(lines, "  - "+diagnostic.Escape(step))
+	}
+	if err.SelectionNote != "" {
+		lines = append(lines, err.SelectionNote)
 	}
 	lines = append(lines, err.Choices...)
 	return strings.Join(lines, "\n")

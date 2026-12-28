@@ -45,7 +45,7 @@ type SelectionOption struct {
 	shared bool
 }
 
-type HostChoice func(context.Context, Choice, []SelectionOption) (string, error)
+type HostChoice func(context.Context, Choice, []SelectionOption, string) (string, error)
 
 func WithHostChoice(ctx context.Context, ask HostChoice) context.Context {
 	return context.WithValue(ctx, hostChoiceKey{}, ask)
@@ -69,7 +69,7 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			return realizationError(ctx, err, command)
 		}
 		if ask, _ := ctx.Value(hostChoiceKey{}).(HostChoice); ask != nil && len(options) > 0 {
-			name, err := ask(ctx, choice, options)
+			name, err := ask(ctx, choice, options, refused.SelectionNote)
 			if err != nil {
 				return err
 			}
@@ -105,7 +105,7 @@ func selectionOptions(ctx context.Context, root *os.Root, project dependency.Pro
 	var options []SelectionOption
 	var unrenderable error
 	for _, name := range names {
-		option, err := closestSelection(ctx, root, project, packages, choice, name, sharing, skills)
+		option, note, err := closestSelection(ctx, root, project, packages, choice, name, sharing, skills)
 		if err != nil {
 			var render *selectionRenderError
 			if !errors.As(err, &render) || ctx.Err() != nil {
@@ -115,6 +115,9 @@ func selectionOptions(ctx context.Context, root *os.Root, project dependency.Pro
 			continue
 		}
 		if option == nil {
+			if note != "" {
+				refused.SelectionNote = note
+			}
 			continue
 		}
 		if option.shared && skills && (!sharing || command == cli.CommandInstall) {
@@ -175,7 +178,7 @@ func recoveryChoices(agents []string, packages []adapter.Package, refused *adapt
 
 // Search by edit count. For equally close selections, retain existing agents
 // and prefer removing an adapter that reported a conflict.
-func closestSelection(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, choice Choice, name string, sharing, skills bool) (*SelectionOption, error) {
+func closestSelection(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, choice Choice, name string, sharing, skills bool) (*SelectionOption, string, error) {
 	agents := slices.Clone(project.Agents)
 	if choice == RuleConsumer {
 		agents = slices.DeleteFunc(agents, func(id string) bool { return id != name && (id == "cursor" || id == "antigravity") })
@@ -184,6 +187,7 @@ func closestSelection(ctx context.Context, root *os.Root, project dependency.Pro
 	}
 	queue := [][]string{agents}
 	seen := map[string]bool{}
+	var note string
 	for len(queue) > 0 {
 		ids := queue[0]
 		queue = queue[1:]
@@ -197,10 +201,13 @@ func closestSelection(ctx context.Context, root *os.Root, project dependency.Pro
 		project.SharedSkills = sharing || skills && slices.Contains(ids, "antigravity")
 		refused, err := selectionRefusal(ctx, root, project, packages, true)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if len(refused.Combinations) == 0 {
-			return &SelectionOption{Name: name, Agents: ids, shared: project.SharedSkills}, nil
+			return &SelectionOption{Name: name, Agents: ids, shared: project.SharedSkills}, "", nil
+		}
+		if refused.SelectionNote != "" && note == "" {
+			note = refused.SelectionNote
 		}
 		if choice == RuleConsumer && name == "antigravity" {
 			for _, host := range adapter.CompanionAgents(adapter.ArtifactRule) {
@@ -223,7 +230,7 @@ func closestSelection(ctx context.Context, root *os.Root, project dependency.Pro
 		}
 		queue = append(queue, other...)
 	}
-	return nil, nil
+	return nil, note, nil
 }
 
 // selectionRefusal validates a proposed selection without prompting or changing it.
@@ -286,6 +293,9 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		if err != nil {
 			return err
 		}
+		// This preflight can render the complete file, including the package
+		// rules. Report its final size even when the root alone is oversized.
+		conflicts = slices.DeleteFunc(conflicts, func(c adapter.SelectionConflict) bool { return c.Kind == adapter.ConflictAntigravityRuleContent })
 		if (adapter.Selection{Agents: ids, Rules: true}).Refuses(adapter.ConflictCursorRules) {
 			conflicts = append(conflicts, adapter.SelectionConflict{Kind: adapter.ConflictCursorRules, Agents: []string{"cursor"}})
 		}
@@ -319,6 +329,9 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		if slices.Contains(ids, "antigravity") {
 			for _, intent := range intents {
 				if rules && intent.Path == adapter.AntigravityRuleFile && adapter.VerifyAntigravityRuleContent(intent.Content) != nil {
+					if size := len(intent.Content); size > adapter.AntigravityRuleFileLimit {
+						refused.SelectionNote = fmt.Sprintf("Antigravity would truncate AGENTS.md (%d bytes, limit %d bytes).", size, adapter.AntigravityRuleFileLimit)
+					}
 					conflicts = append(conflicts, adapter.SelectionConflict{Kind: adapter.ConflictAntigravityRuleContent, Agents: []string{"antigravity"}})
 				}
 			}
