@@ -160,6 +160,7 @@ func TestSlowSessionCheckDeliversNextSession(t *testing.T) {
 	// closed the read end. The real worker then observes EPIPE on delivery.
 	shellEnv := filepath.Join(root, "deadline.sh")
 	const fakeDeadline = `read() {
+  local IFS=" "
   case " $* " in
     *" -t 2 "*) ;;
     *) echo "missing two-second deadline" >&2 ;;
