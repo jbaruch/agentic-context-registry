@@ -323,9 +323,20 @@ func TestFinalizeKeepsHookDocumentsAcrossAdapters(t *testing.T) {
 			}
 
 			assertHookInputKept(t, root, tc.path, manifest)
-			assertCleanFixtureAbsent(t, root, "tessl.json")
+			readProjectFile(t, root, "tessl.json")
 		})
 	}
+}
+
+func TestFinalizeDeletesManifestForUnrelatedHook(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat package.json"}]}]}}`)
+	if _, err := finalize(t, root, false); err != nil {
+		t.Fatal(err)
+	}
+	assertCleanFixtureAbsent(t, root, "tessl.json")
 }
 
 func TestFinalizeKeepsPossibleHookInputs(t *testing.T) {
@@ -335,6 +346,10 @@ func TestFinalizeKeepsPossibleHookInputs(t *testing.T) {
 		name, command string
 		expansion     bool
 	}{
+		{"glob", `cat tessl*.json`, true},
+		{"braces", `cat {tessl,package}.json`, true},
+		{"quoted extension", `cat tessl".json"`, false},
+		{"split stem", `cat Te's'\sL`, false},
 		{"substitution", `data="$(cat tessl.json)"`, true},
 		{"quoted comma", `cat "copy,foo=tessl.json"`, false},
 		{"computed path", `name=tessl; cat "$name.json"`, true},
@@ -449,10 +464,8 @@ func TestFinalizeKeepsUnownedScriptsAcrossAdapters(t *testing.T) {
 					t.Fatal("retained hook or script changed")
 				}
 			}
-			if tc.path == ".claude/settings.json" {
-				if _, err := os.Stat(filepath.Join(root, "tessl.json")); err != nil {
-					t.Fatal(err)
-				}
+			if tc.path != ".cursor/hooks.json" && tc.path != ".github/hooks/local.json" {
+				readProjectFile(t, root, "tessl.json")
 			} else {
 				assertCleanFixtureAbsent(t, root, "tessl.json")
 			}

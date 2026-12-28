@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -129,16 +128,23 @@ func (host finalizationConfig) hookEvents(content []byte) (map[string]any, error
 	return events, nil
 }
 
-var windowsExpansion = regexp.MustCompile(`%[^%]+%`)
+var hookQuoting = strings.NewReplacer("'", "", `"`, "", `\`, "")
 
-// Every path suffix includes the basename, regardless of the separator.
-// A possible expansion can hide even that name.
 func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, generated bool) {
-	command = strings.ToLower(command)
+	command = strings.ToLower(hookQuoting.Replace(command))
 	// Ledger-proven launchers expand their project root and exit status.
-	computed := !generated && (strings.ContainsAny(command, "$`") || windowsExpansion.MatchString(command))
+	computed := !generated && strings.ContainsAny(command, "$`%*?[{")
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
-		if edit.Operation != "delete" || !computed && !strings.Contains(command, strings.ToLower(path.Base(edit.Path))) {
+		if edit.Operation != "delete" {
+			return false
+		}
+		// Every path suffix contains the basename, regardless of separator.
+		name := strings.ToLower(path.Base(edit.Path))
+		stem := strings.TrimSuffix(name, path.Ext(name))
+		if stem == "" { // A dotfile without another extension is its own stem.
+			stem = name
+		}
+		if !computed && !strings.Contains(command, stem) {
 			return false
 		}
 		plan.Retained = append(plan.Retained, migrate.RetentionRecord{
