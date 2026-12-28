@@ -158,7 +158,7 @@ func (engine *Engine) ApplyClaimedVendorState(ctx context.Context, project *Proj
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+	if _, err := inspectTransactionDirectory(claim.project.Name(), claim.directory); err != nil {
 		return err
 	}
 	if err := cleanStagingTransactions(claim); err != nil {
@@ -299,7 +299,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 	if scoped {
 		// Recovery was authorized and completed before loading the inputs. Do
 		// not recover a journal that appeared afterward against this plan.
-		if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+		if _, err := inspectTransactionDirectory(claim.project.Name(), claim.directory); err != nil {
 			return Plan{}, err
 		}
 	} else if _, err := recoverPendingTransaction(ctx, claim); err != nil {

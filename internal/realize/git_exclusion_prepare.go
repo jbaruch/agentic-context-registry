@@ -90,7 +90,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 	if canonical && (fence.Retirement != "" || staged) {
 		return claim.fenceBusy(original, fmt.Sprintf("live journal %q contradicts retirement evidence at %q or in the fence", canonicalDir, retiredDir), "preserve the original records before retrying")
 	}
-	_, err = inspectTransactionDirectory(projectClaim.directory)
+	_, err = inspectTransactionDirectory(projectClaim.project.Name(), projectClaim.directory)
 	var pending *PendingTransactionError
 	if err != nil && !(canonical && errors.As(err, &pending) && pending.ID == fence.Journal) {
 		return err
@@ -158,7 +158,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 		if err := verifyOwner(); err != nil {
 			return err
 		}
-		if _, err := inspectTransactionDirectory(projectClaim.directory); err != nil {
+		if _, err := inspectTransactionDirectory(projectClaim.project.Name(), projectClaim.directory); err != nil {
 			return err
 		}
 		if staged {

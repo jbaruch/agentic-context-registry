@@ -101,6 +101,7 @@ type RecoveryConflictError struct {
 	Detail           string
 	cause            error
 	committedCleanup bool
+	project          string
 }
 
 func (err RecoveryConflictError) withDetail(format string, args ...any) *RecoveryConflictError {
@@ -125,7 +126,7 @@ func (err *RecoveryConflictError) message(human bool) string {
 		}
 	}
 	if err.committedCleanup {
-		return diagnostic.Messagef(human, "recovery_conflict: post-commit vendor cleanup at %q: ", journal) + detail + diagnostic.Messagef(human, "\npreserve the current files, journal and any matching fence. If you can verify and restore the exact committed evidence, run full realization in the owning project with a compatible CLI. Otherwise leave the state intact and escalate")
+		return diagnostic.Messagef(human, "recovery_conflict: post-commit vendor cleanup at %q: ", journal) + detail + diagnostic.Messagef(human, "\npreserve the current files, journal and any matching fence. If you can verify and restore the exact committed evidence, run '%s' with a compatible CLI. Otherwise leave the state intact and escalate", commandline.Project(err.project, nil, "realize"))
 	}
 	return "recovery_conflict: " + detail + diagnostic.Messagef(human, "\nuse %s as a reference and reconcile the affected targets to the journal before-state or a verifiable journal after-state, then retry", journal)
 }
@@ -343,7 +344,7 @@ func (project *ProjectClaim) FinishCommittedVendorCleanup(ctx context.Context, e
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	_, err = inspectTransactionDirectory(claim.directory)
+	_, err = inspectTransactionDirectory(claim.project.Name(), claim.directory)
 	var pending *PendingTransactionError
 	if !errors.As(err, &pending) || pending.Phase != PendingCommittedCleanup || pending.ID != expectedID {
 		return err
@@ -371,7 +372,7 @@ func (project *ProjectClaim) CleanTransactionStaging(ctx context.Context) (err e
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+	if _, err := inspectTransactionDirectory(claim.project.Name(), claim.directory); err != nil {
 		return err
 	}
 	return cleanStagingTransactions(claim)
@@ -926,10 +927,10 @@ func InspectRootTransactions(root *os.Root) ([]TransactionNote, error) {
 		return nil, WrapProjectAccessError("open "+transactionDirectory, err)
 	}
 	defer directory.Close()
-	return inspectTransactionDirectory(directory)
+	return inspectTransactionDirectory(root.Name(), directory)
 }
 
-func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) {
+func inspectTransactionDirectory(project string, directory *os.Root) ([]TransactionNote, error) {
 	entries, err := fs.ReadDir(directory.FS(), ".")
 	if err != nil {
 		return nil, WrapProjectAccessError("read "+transactionDirectory, err)
@@ -958,7 +959,7 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 		conflict := &RecoveryConflictError{Detail: "multiple pending journals exist: " + strings.Join(pending, ", ")}
 		for _, name := range pending {
 			if strings.HasPrefix(name, committedVendorPrefix) {
-				return nil, committedCleanupConflict(name, conflict)
+				return nil, committedCleanupConflict(project, name, conflict)
 			}
 		}
 		return nil, conflict
@@ -967,17 +968,17 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 		id, committed := strings.CutPrefix(pending[0], committedVendorPrefix)
 		journal, err := openTransactionJournal(directory, pending[0])
 		if err != nil {
-			return nil, guideJournalConflict(pending[0], err)
+			return nil, guideJournalConflict(project, pending[0], err)
 		}
 		defer journal.Close()
 		manifest, err := loadRootJournal(journal, id, pending[0])
 		if err != nil {
-			return nil, guideJournalConflict(pending[0], err)
+			return nil, guideJournalConflict(project, pending[0], err)
 		}
 		result := &PendingTransactionError{ID: pending[0], SchemaVersion: manifest.SchemaVersion, Phase: PendingRollback}
 		if committed {
 			if !manifest.supportsVendorCleanup() {
-				return nil, committedCleanupConflict(pending[0], errors.New("committed vendor cleanup requires schemaVersion 4, 5, 7, or 8"))
+				return nil, committedCleanupConflict(project, pending[0], errors.New("committed vendor cleanup requires schemaVersion 4, 5, 7, or 8"))
 			}
 			result.Phase = PendingCommittedCleanup
 			if fenceBasename(id) && !strings.HasPrefix(id, ".") {
@@ -996,7 +997,7 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 					}
 				}
 			}
-			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching fence, then run full realization in the owning project with a CLI that supports the recorded journal and fence to finish vendor cleanup"
+			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching fence, then run '" + commandline.Project(project, nil, "realize") + "' with a CLI that supports the recorded journal and fence to finish vendor cleanup"
 		}
 		return nil, result
 	}
@@ -1034,7 +1035,7 @@ func recoverPendingTransaction(ctx context.Context, claim *transactionClaim) (bo
 	if err := claim.verifyProject(); err != nil {
 		return false, err
 	}
-	_, err := inspectTransactionDirectory(claim.directory)
+	_, err := inspectTransactionDirectory(claim.project.Name(), claim.directory)
 	var pending *PendingTransactionError
 	if err == nil {
 		return false, nil
