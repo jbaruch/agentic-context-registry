@@ -664,3 +664,16 @@ func TestRealizeReportsRollbackBeforeStaleAgentOffer(t *testing.T) {
 		t.Fatalf("rolled-back setup file: %v", err)
 	}
 }
+
+func TestConvergedUpdateOmitsRealizationNotice(t *testing.T) {
+	root := t.TempDir()
+	writeFreshnessState(t, root, "outdated")
+	app := NewApplication(noRemote{})
+	if _, stderr, exit := runCLI(t, app, "realize", "--project", root); exit != 0 {
+		t.Fatal(stderr)
+	}
+	stdout, stderr, exit := runCLI(t, app, "update", "--project", root)
+	if exit != 0 || strings.Contains(stdout+stderr, "Realization is already current") {
+		t.Fatalf("exit %d: %s%s", exit, stdout, stderr)
+	}
+}

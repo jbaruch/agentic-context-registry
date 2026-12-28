@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
@@ -70,6 +71,7 @@ func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
 			callPath := filepath.Join(root, "call.txt")
 			command := exec.Command("bash", path, "--policy", string(test.policy))
 			command.Env = append(append(os.Environ(), "ACR_BIN="+fakeACR, "ACR_TEST_CALL="+callPath), test.env...)
@@ -139,6 +141,37 @@ func decodeSessionStartOutput(t *testing.T, raw []byte) sessionStartOutput {
 		t.Fatalf("decode wrapper output %q: %v", raw, err)
 	}
 	return output
+}
+
+func TestSlowSessionCheckDeliversNextSession(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, ".claude/hooks/owner/session-start.sh")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	body, err := embedded.ReadFile("session-start.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0755); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(root, "child")
+	if err := os.WriteFile(child, []byte("#!/bin/sh\nsleep 4\necho 'late update'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_BIN", child)
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	start := time.Now()
+	out, err := exec.Command("/bin/bash", path).CombinedOutput()
+	if elapsed := time.Since(start); err != nil || elapsed >= 3500*time.Millisecond || len(out) != 0 {
+		t.Fatalf("slow hook returned after %v with %q, %v", elapsed, out, err)
+	}
+	time.Sleep(3 * time.Second)
+	out, err = exec.Command("/bin/bash", path).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "late update") {
+		t.Fatalf("next session: %q, %v", out, err)
+	}
 }
 
 func TestFreshnessPackageNoneContributesNothing(t *testing.T) {

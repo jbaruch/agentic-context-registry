@@ -191,6 +191,10 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 			if readErr != nil || !usable || state.LastCheckedAt != runnerNow || state.LastOutcome != test.outcome {
 				t.Fatalf("state = %#v, usable = %t, error = %v", state, usable, readErr)
 			}
+			repeat, err := runner.Run(context.Background(), project, freshness.PolicyOutdated)
+			if err == nil || !repeat.Throttled || checker.calls != 1 {
+				t.Fatalf("execution failure bypassed timer: %+v, calls=%d, err=%v", repeat, checker.calls, err)
+			}
 		})
 	}
 }

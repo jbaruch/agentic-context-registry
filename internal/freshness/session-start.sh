@@ -1,39 +1,80 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/../../.." && pwd -P)"
-acr="${ACR_BIN:-acr}"
+# Bound the host's wait, including executable lookup and state access. The
+# worker owns only the pipe and can finish a transactional install after EOF.
+run_check() {
+  exec 2>/dev/null
+  if ! command -v python3 >/dev/null; then
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Freshness needs python3 on the agent PATH. Run acr freshness run directly to check this project."}}'
+    exit 0
+  fi
+  if ! python3 -I - "$0" "$@" <<'PY'
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
 
-emit_status() {
-  local message="$1"
-  local encoded="$message"
-  encoded="${encoded//\\/\\\\}"
-  encoded="${encoded//\"/\\\"}"
-  encoded="${encoded//$'\b'/\\b}"
-  encoded="${encoded//$'\f'/\\f}"
-  encoded="${encoded//$'\n'/\\n}"
-  encoded="${encoded//$'\r'/\\r}"
-  encoded="${encoded//$'\t'/\\t}"
+os.setsid()
+root = Path(sys.argv[1]).absolute().parents[3].resolve()
+acr = os.environ.get("ACR_BIN") or "acr"
+args = [acr, "freshness", "run", "--project", str(root), *sys.argv[2:]]
+cache = (Path.home() / "Library/Caches" if sys.platform == "darwin"
+         else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"))
+base = Path(os.environ.get("ACR_STATE_HOME") or cache / "acr")
+key = hashlib.sha256(os.fsencode(root) + b"\0" + b"\0".join(map(os.fsencode, sys.argv[2:]))).hexdigest()
+directory = base / "freshness" / "delivery-v1" / key
+original_mask = os.umask(0o077)
+directory.mkdir(parents=True, exist_ok=True)
+os.umask(original_mask)
+lock = os.open(directory, os.O_RDONLY)
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(0)
 
-  printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$encoded"
+pending = directory / "notice"
+try:
+    payload = pending.read_bytes()
+except FileNotFoundError:
+    try:
+        check = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+        message = check.stdout.decode(errors="replace").rstrip("\n")
+        if check.returncode and not message:
+            retry = " ".join(map(shlex.quote, args))
+            message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
+    except OSError as error:
+        message = f"Could not run {acr}: {error.strerror}. Please install acr or set ACR_BIN to its executable path."
+    if not message:
+        sys.exit(0)
+    payload = (json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+               "additionalContext": "Session-start status — freshness:\n" + message}}) + "\n").encode()
+
+try:
+    sys.stdout.buffer.write(payload)
+    sys.stdout.buffer.flush()
+except BrokenPipeError:
+    # The host's deadline expired. Publish the completed notice atomically.
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as staged:
+        staged.write(payload)
+    os.replace(staged.name, pending)
+    os._exit(0)
+
+if pending.exists():
+    pending.unlink()
+PY
+  then
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Freshness could not deliver its result. Check ACR_STATE_HOME permissions and run acr freshness run directly."}}'
+  fi
 }
 
-if ! command -v "$acr" >/dev/null 2>&1; then
-  emit_status "Session-start status — freshness: ACR could not find $acr; install acr or set ACR_BIN to its executable path."
-  exit 0
+if IFS= read -r -t 2 reply < <(run_check "$@"); then
+  printf '%s\n' "$reply"
 fi
-
-if output=$("$acr" freshness run --project "$root" "$@" </dev/null 2>&1); then
-  if [[ -n "$output" ]]; then
-    emit_status "Session-start status — freshness:"$'\n'"$output"
-  fi
-else
-  status=$?
-  if [[ -z "$output" ]]; then
-    printf -v retry '%q ' "$acr" freshness run --project "$root" "$@"
-    output="The update check exited $status without details. Retry with \`${retry% }\`."
-  fi
-  emit_status "Session-start status — freshness:"$'\n'"$output"
-fi
-
 exit 0

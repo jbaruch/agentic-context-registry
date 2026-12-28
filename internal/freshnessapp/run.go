@@ -76,7 +76,7 @@ type lockHandle interface {
 
 type acquireLock func(freshness.Store, string) (lockHandle, error)
 type readState func(freshness.Store, string) (freshness.State, bool, error)
-type writeState func(freshness.Store, string, time.Time, freshness.Policy, freshness.Outcome) error
+type writeState func(freshness.Store, string, time.Time, freshness.Policy, freshness.Outcome, bool) error
 
 // Runner serializes, throttles, executes, and records freshness attempts.
 type Runner struct {
@@ -103,9 +103,7 @@ func NewRunner(store freshness.Store, clock freshness.Clock, checker outdatedChe
 		store: store, clock: clock, outdated: outdatedExecutor{checker: checker},
 		acquire: func(store freshness.Store, root string) (lockHandle, error) { return store.TryLock(root) },
 		read:    func(store freshness.Store, root string) (freshness.State, bool, error) { return store.Read(root) },
-		write: func(store freshness.Store, root string, checkedAt time.Time, policy freshness.Policy, outcome freshness.Outcome) error {
-			return store.Write(root, checkedAt, policy, outcome)
-		},
+		write:   freshness.Store.WriteAttempt,
 	}
 }
 
@@ -114,7 +112,9 @@ var errSetupMissing = errors.New("setup has not run: agents.yaml is missing")
 func configuration(root string, requested freshness.Policy) (freshness.Policy, error) {
 	state, files, err := dependency.LoadStateFiles(root)
 	policy, _ := freshness.Resolve(state.Project.Freshness, string(requested), requested != "")
-	if err == nil && policy == freshness.PolicyInstall && !files[0].BeforeExists {
+	if err == nil && !files[0].BeforeExists && files[1].BeforeExists {
+		err = dependency.ErrMissingProjectWithLock
+	} else if err == nil && policy == freshness.PolicyInstall && !files[0].BeforeExists {
 		err = errSetupMissing
 	}
 	return policy, err
@@ -155,7 +155,9 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 		return stateFailure(result, err, root, policy)
 	}
 	now := runner.clock().UTC()
-	if usable && freshness.Throttled(prior, policy, now) {
+	// Version 1 did not distinguish configuration failures from execution failures.
+	retryFailed := configErr == nil && (prior.ConfigurationFailed || (prior.SchemaVersion == 1 && prior.LastOutcome == freshness.OutcomeFailed))
+	if usable && !retryFailed && freshness.Throttled(prior, policy, now) {
 		result.Throttled = true
 		result.LastOutcome = prior.LastOutcome
 		if configErr != nil {
@@ -211,7 +213,7 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 			result.Notices = append(result.Notices, classified.notice(root, policy))
 		}
 	}
-	if writeErr := runner.write(runner.store, root, now, policy, outcome); writeErr != nil {
+	if writeErr := runner.write(runner.store, root, now, policy, outcome, configErr != nil); writeErr != nil {
 		stateResult, stateErr := stateFailure(result, writeErr, root, policy)
 		return stateResult, stateErr
 	}
@@ -285,6 +287,9 @@ func projectRootNotice(root string) Notice {
 }
 
 func projectStateLoadNotice(root string, err error) Notice {
+	if errors.Is(err, dependency.ErrMissingProjectWithLock) {
+		return noticef(CodeUpdateFailed, "agents.yaml is missing. Keep .agents/registry.lock. Restore the tracked project file with `git -C %s restore -- agents.yaml`, or recover your untracked copy from backup.", adapter.SingleQuote(root))
+	}
 	if errors.Is(err, errSetupMissing) {
 		return Notice{Code: CodeUpdateFailed, Message: fmt.Sprintf("Project setup has not run. No project files changed. To set up this project, run `%s`.", cli.ProjectCommand(root, "acr", "init"))}
 	}
@@ -370,10 +375,7 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	case scheme == dependency.SchemeGitHub || scheme == dependency.SchemeSkillsSH || errors.As(failure.Err, &github):
 		registry = "GitHub"
 	}
-	executable := "acr"
-	if configured := os.Getenv("ACR_BIN"); configured != "" {
-		executable = configured
-	}
+	executable := acrExecutable()
 	message := fmt.Sprintf("Freshness could not reach %s. Check network access and retry now with `%s`.", registry, cli.ProjectCommand(root, append([]string{executable}, strings.Fields(command)...)...))
 	return Notice{Code: CodeOffline, Message: message}
 }
@@ -381,9 +383,17 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 // checkNow bypasses the freshness timer without applying an update.
 func checkNow(root string, policy freshness.Policy) string {
 	if policy == freshness.PolicyInstall {
-		return cli.ProjectCommand(root, "acr", "install", "--dry-run")
+		return cli.ProjectCommand(root, acrExecutable(), "install", "--dry-run")
 	}
-	return cli.ProjectCommand(root, "acr", "outdated")
+	return cli.ProjectCommand(root, acrExecutable(), "outdated")
+}
+
+func acrExecutable() string {
+	executable := os.Getenv("ACR_BIN")
+	if executable == "" {
+		executable = "acr"
+	}
+	return executable
 }
 
 func failureNotice(code, root string, policy freshness.Policy) Notice {

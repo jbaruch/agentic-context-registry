@@ -190,8 +190,8 @@ func TestInstallModeSurfacesRealizationNotices(t *testing.T) {
 	executor := installExecutor{
 		reconciler: &fakeReconciler{},
 		realizer: &fakeRealizer{result: realizeapp.Result{Notices: []adapter.Notice{{
-			Code: "shared_file_requires_commit", Message: "Commit AGENTS.md.",
-		}}}},
+			Code: adapter.CodeHookSkipped, Message: `Grok skipped github:jbaruch/agentic-context-registry hook "freshness-session-start" (session-start): no native hook.`,
+		}, {Code: "shared_file_requires_commit", Message: "Commit AGENTS.md."}}}},
 	}
 	project := t.TempDir()
 	writeFreshnessProjectState(t, project)

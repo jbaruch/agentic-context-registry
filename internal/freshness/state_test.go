@@ -21,7 +21,7 @@ func TestStateRoundTripAndUnknownVersionRewrite(t *testing.T) {
 	if err != nil || !usable {
 		t.Fatalf("Read() = %#v, %t, %v", state, usable, err)
 	}
-	if state.SchemaVersion != 1 || state.LastCheckedAt != fixedNow || state.LastPolicy != PolicyOutdated || state.LastOutcome != OutcomeOK {
+	if state.SchemaVersion != StateSchemaVersion || state.LastCheckedAt != fixedNow || state.LastPolicy != PolicyOutdated || state.LastOutcome != OutcomeOK {
 		t.Fatalf("state = %#v", state)
 	}
 	statePath, _, err := store.Paths(project)
@@ -32,10 +32,17 @@ func TestStateRoundTripAndUnknownVersionRewrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(content), `{"schemaVersion":1,"project":"sha256:`) || !strings.Contains(string(content), `"lastCheckedAt":"2026-09-01T12:00:00Z"`) {
+	if !strings.HasPrefix(string(content), `{"schemaVersion":2,"project":"sha256:`) || !strings.Contains(string(content), `"lastCheckedAt":"2026-09-01T12:00:00Z"`) {
 		t.Fatalf("state JSON = %s", content)
 	}
-	newer := strings.Replace(string(content), `"schemaVersion":1`, `"schemaVersion":99`, 1)
+	legacy := strings.Replace(string(content), `"schemaVersion":2`, `"schemaVersion":1`, 1)
+	if err := os.WriteFile(statePath, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if old, ok, err := store.Read(project); err != nil || !ok || !Throttled(old, PolicyOutdated, fixedNow.Add(time.Minute)) {
+		t.Fatalf("legacy timer: %+v, %t, %v", old, ok, err)
+	}
+	newer := strings.Replace(string(content), `"schemaVersion":2`, `"schemaVersion":99`, 1)
 	if err := os.WriteFile(statePath, []byte(newer), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +53,7 @@ func TestStateRoundTripAndUnknownVersionRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	rewritten, usable, err := store.Read(project)
-	if err != nil || !usable || rewritten.SchemaVersion != 1 || rewritten.LastPolicy != PolicyInstall {
+	if err != nil || !usable || rewritten.SchemaVersion != StateSchemaVersion || rewritten.LastPolicy != PolicyInstall {
 		t.Fatalf("rewritten = %#v, %t, %v", rewritten, usable, err)
 	}
 }

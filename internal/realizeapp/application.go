@@ -220,7 +220,9 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
-	result.Message += "\n" + message
+	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changeCount(realized.Plan) != 0 {
+		result.Message += "\n" + message
+	}
 	return result, nil
 }
 

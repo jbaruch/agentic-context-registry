@@ -3,7 +3,9 @@ package freshnessapp
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -126,5 +128,64 @@ func TestMalformedOutdatedRetryStillFails(t *testing.T) {
 		if exit != 1 || response.OK || response.Result.Throttled != repeat || (repeat && response.Result.LastOutcome != "failed") || !strings.Contains(stderr, "agents.yaml near line 2") {
 			t.Errorf("repeat=%t exit=%d: %s", repeat, exit, stdout)
 		}
+	}
+}
+
+func TestMissingProjectPreservesPopulatedLock(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := filepath.Join(t.TempDir(), "Owner's Project")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeHeldFreshnessProject(t, root, "install", strings.Repeat("a", 40))
+	original, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original.Project.Agents = []string{"codex"}
+	if err := dependency.WriteState(root, original); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "--", dependency.ProjectFilename}} {
+		if output, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git: %s, %v", output, err)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, dependency.ProjectFilename)); err != nil {
+		t.Fatal(err)
+	}
+	before := hashProjectTree(t, root)
+	_, message, exit := runFreshnessCLI(t, NewApplication(offlineGitHub{}), root, "install", false)
+	if exit != 1 || !strings.Contains(message, "agents.yaml is missing") || !strings.Contains(message, "git -C") || !strings.Contains(message, "restore -- agents.yaml") || strings.Contains(message, "delete") || hashProjectTree(t, root) != before {
+		t.Fatalf("exit %d: %s", exit, message)
+	}
+	_, rest, _ := strings.Cut(message, "`")
+	command, _, ok := strings.Cut(rest, "`")
+	if !ok {
+		t.Fatal(message)
+	}
+	if output, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
+		t.Fatalf("restore: %s, %v", output, err)
+	}
+	// Git may refresh its index metadata. Compare the recovered ACR state.
+	state, err := dependency.LoadState(root)
+	if err != nil || !reflect.DeepEqual(original, state) {
+		t.Fatalf("restored project: %+v, %v", state, err)
+	}
+}
+
+func TestRepairClearsLocalFailure(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	writeProjectFile(t, root, "agents.yaml", "agents: [}\n")
+	app := NewApplication(offlineGitHub{}, WithClock(func() time.Time { return runnerNow }))
+	if _, _, exit := runFreshnessCLI(t, app, root, "outdated", false); exit != 1 {
+		t.Fatal(exit)
+	}
+	writeFreshnessProjectState(t, root)
+	_, msg, exit := runFreshnessCLI(t, app, root, "outdated", false)
+	state, ok, err := freshness.ReadState(root)
+	if exit != 0 || msg != "" || err != nil || !ok || state.LastOutcome != freshness.OutcomeOK {
+		t.Fatalf("after repair exit=%d, state=%+v, err=%v, notice=%q", exit, state, err, msg)
 	}
 }
