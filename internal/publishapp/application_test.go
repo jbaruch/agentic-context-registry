@@ -635,6 +635,15 @@ func TestAuthorRefusals(t *testing.T) {
 
 	// An earlier, different failure still owns the top-level error.
 	write(strings.Replace(content, "id: guide-1\n", "id: INVALID\n", 1))
+	if got := run("validate"); !strings.Contains(got, "invalid_artifact_id") || !strings.Contains(got, "30") || !strings.Contains(got, "acr validate .") {
+		t.Errorf("mixed text: %.400s", got)
+	}
+
+	// A refused text invocation must not expose a package value to application callers.
+	result, err := newApplication(nil, nil).Execute(t.Context(), cli.Invocation{Command: cli.CommandValidate, ProjectDirectory: dir, Output: cli.OutputText})
+	if err == nil || result.Value != nil {
+		t.Errorf("text refusal returned %T, %v", result.Value, err)
+	}
 	var mixed struct {
 		Error  struct{ Code, Field string }
 		Result struct {

@@ -120,7 +120,7 @@ func validationFailure(failure *cli.Error, issues []manifest.ValidationError, re
 	fix := "Restore the missing files or update their paths in agent-plugin.yaml, then run " + retry + "."
 	failure.Actionable = true
 	lines := append(append([]string{summary}, other...), fix)
-	failure.Message = strings.Join(lines, "; ")
+	failure.Message = strings.Join(lines, " ")
 	failure.TextMessage = strings.Join(lines, "\n")
 	return cli.Result{Value: struct {
 		Issues []issue `json:"issues"`

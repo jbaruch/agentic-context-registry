@@ -45,7 +45,12 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(invocation.ProjectDirectory, target)
 		}
-		return validateAt(ctx, target, invocation.ValidationPath, invocation.ProjectDirectory)
+		result, err := validateAt(ctx, target, invocation.ValidationPath, invocation.ProjectDirectory)
+		// Text refusals carry only the diagnostic. The ordered issue list belongs to the JSON envelope.
+		if err != nil && invocation.Output != cli.OutputJSON {
+			return cli.Result{}, err
+		}
+		return result, err
 	}
 	if invocation.Command != cli.CommandPublish {
 		return application.fallback.Execute(ctx, invocation)
