@@ -95,24 +95,23 @@ func reverifyReadFile(t *testing.T, root, relative string) []byte {
 // take. Chained is what Tessl writes today (CLAUDE.md includes AGENTS.md), so
 // the two roots share one host and the block lands in AGENTS.md, which CLAUDE.md
 // still reaches through its preserved include. Sibling is the shape where each
-// agent root includes .tessl/RULES.md independently: after the fix excludes the
-// only common node, the roots no longer share a host and each receives its own
-// block instead of collapsing onto Tessl's file.
+// agent root includes .tessl/RULES.md independently. A managed @AGENTS.md
+// import gives Claude the ACR rules and leaves both Tessl imports intact.
 func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 	adaptertest.DisableCursorImports(t)
 	for _, test := range []struct {
-		name          string
-		claude        []byte
-		claudeHosting bool
+		name        string
+		claude      []byte
+		needsImport bool
 	}{
 		{
 			name:   "chained CLAUDE.md",
 			claude: []byte("# Claude notes\n\n@AGENTS.md\n"),
 		},
 		{
-			name:          "sibling CLAUDE.md",
-			claude:        []byte("# Claude notes\n\n@.tessl/RULES.md\n"),
-			claudeHosting: true,
+			name:        "sibling CLAUDE.md",
+			claude:      []byte("# Claude notes\n\n@.tessl/RULES.md\n"),
+			needsImport: true,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -154,19 +153,15 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 			}
 
 			claudeAfter := reverifyReadFile(t, project, "CLAUDE.md")
-			if test.claudeHosting {
+			if !bytes.HasPrefix(claudeAfter, claudeBefore) || bytes.Count(claudeAfter, []byte("@AGENTS.md")) != 1 || bytes.Contains(claudeAfter, []byte("# Always")) {
+				t.Fatalf("Claude must retain its instructions and import the ACR rules once: %s", claudeAfter)
+			}
+			if test.needsImport {
 				if !bytes.Contains(claudeAfter, []byte("acr:begin")) {
-					t.Errorf("CLAUDE.md is its own host but carries no ACR managed block:\n%s", claudeAfter)
+					t.Error("missing managed rule import in CLAUDE.md")
 				}
-			} else {
-				// The chained root reaches the block through AGENTS.md, so the
-				// contract is that the include survives untouched.
-				if !bytes.Equal(claudeAfter, claudeBefore) {
-					t.Errorf("CLAUDE.md changed\nbefore=%q\nafter=%q", claudeBefore, claudeAfter)
-				}
-				if !bytes.Contains(claudeAfter, []byte("@AGENTS.md")) {
-					t.Errorf("CLAUDE.md no longer reaches the ACR block host:\n%s", claudeAfter)
-				}
+			} else if !bytes.Equal(claudeAfter, claudeBefore) {
+				t.Errorf("existing Claude import changed: %q", claudeAfter)
 			}
 
 			// Cursor still loads root rules with desktop skill imports off.
@@ -186,25 +181,22 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 					t.Errorf("agent tree lost its ACR native %s", native)
 				}
 			}
-			if !test.claudeHosting {
-				converged, err := application.service.realizer.Run(context.Background(), project, nil, realize.ModeDryRun)
-				if err != nil {
-					t.Fatalf("realize dry-run on the migrated consumer: %v", err)
-				}
-				reverifyAssertNoTesslOwnedOperation(t, "converged realize", converged.Plan)
-				if converged.Plan.HasChanges() {
-					t.Errorf("realize on the migrated consumer is not converged: %#v", converged.Plan.Operations)
-				}
-				if _, err := application.service.realizer.Run(context.Background(), project, nil, realize.ModeCheck); err != nil {
-					t.Fatalf("realize check on the migrated consumer: %v", err)
-				}
-
-				if after := reverifyTesslOwnedSurface(t, project); !mapsEqual(tesslBefore, after) {
-					t.Fatalf("realize changed Tessl-owned bytes or modes\nbefore=%v\nafter=%v", tesslBefore, after)
-				}
-				hostileAssertNoACRSpanUnderTessl(t, project)
-
+			converged, err := application.service.realizer.Run(context.Background(), project, nil, realize.ModeDryRun)
+			if err != nil {
+				t.Fatalf("realize dry-run on the migrated consumer: %v", err)
 			}
+			reverifyAssertNoTesslOwnedOperation(t, "converged realize", converged.Plan)
+			if converged.Plan.HasChanges() {
+				t.Errorf("realize on the migrated consumer is not converged: %#v", converged.Plan.Operations)
+			}
+			if _, err := application.service.realizer.Run(context.Background(), project, nil, realize.ModeCheck); err != nil {
+				t.Fatalf("realize check on the migrated consumer: %v", err)
+			}
+
+			if after := reverifyTesslOwnedSurface(t, project); !mapsEqual(tesslBefore, after) {
+				t.Fatalf("realize changed Tessl-owned bytes or modes\nbefore=%v\nafter=%v", tesslBefore, after)
+			}
+			hostileAssertNoACRSpanUnderTessl(t, project)
 		})
 	}
 	t.Run("first realization without migration", reverifyAssertUnrealizedPlanAvoidsTessl)

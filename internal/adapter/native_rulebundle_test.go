@@ -12,6 +12,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -282,6 +283,23 @@ func TestRuleBundlesRejectIncludeCycleAndAgentsDuplicateWithTypedCodes(t *testin
 		_, err = coordinator.Realize(context.Background(), adapter.NewFSSnapshot(os.DirFS(projectRoot)), []adapter.Package{pkg}, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion})
 		assertTypedGraphCode(t, err, preserve.CodeDuplicateInclude)
 	})
+	for _, tc := range []struct{ name, agents, claude, code string }{
+		{"existing duplicate in Claude", "# Rules", "@notes.md\n@notes.md\n", preserve.CodeDuplicateInclude},
+		{"managed import would create cycle", "@CLAUDE.md\n", "# Notes", preserve.CodeIncludeCycle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			writeRuleBundleFile(t, project, "AGENTS.md", tc.agents)
+			writeRuleBundleFile(t, project, "CLAUDE.md", tc.claude)
+			writeRuleBundleFile(t, project, "notes.md", "# Notes")
+			coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), claudecode.New(), cursor.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = coordinator.Realize(t.Context(), adapter.NewFSSnapshot(os.DirFS(project)), []adapter.Package{pkg}, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion})
+			assertTypedGraphCode(t, err, tc.code)
+		})
+	}
 }
 
 type countingDirectorySnapshot struct {
