@@ -126,7 +126,7 @@ func (err *RecoveryConflictError) message(human bool) string {
 		}
 	}
 	if err.committedCleanup {
-		return diagnostic.Messagef(human, "recovery_conflict: post-commit vendor cleanup at %q: ", journal) + detail + diagnostic.Messagef(human, "\npreserve the current files, journal and any matching fence. If you can verify and restore the exact committed evidence, run '%s' with a compatible CLI. Otherwise leave the state intact and escalate", commandline.Project(err.project, nil, "realize"))
+		return diagnostic.Messagef(human, "recovery_conflict: post-commit vendor cleanup at %q: ", journal) + detail + diagnostic.Messagef(human, "\npreserve the current files, journal and any matching fence. If you can verify and restore the exact committed evidence, run '%s' with a compatible CLI. Otherwise leave the state intact and escalate", commandline.Project(filepath.Clean(err.project), nil, "realize"))
 	}
 	return "recovery_conflict: " + detail + diagnostic.Messagef(human, "\nuse %s as a reference and reconcile the affected targets to the journal before-state or a verifiable journal after-state, then retry", journal)
 }
@@ -997,7 +997,7 @@ func inspectTransactionDirectory(project string, directory *os.Root) ([]Transact
 					}
 				}
 			}
-			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching fence, then run '" + commandline.Project(project, nil, "realize") + "' with a CLI that supports the recorded journal and fence to finish vendor cleanup"
+			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching fence, then run '" + commandline.Project(filepath.Clean(project), nil, "realize") + "' with a CLI that supports the recorded journal and fence to finish vendor cleanup"
 		}
 		return nil, result
 	}
