@@ -12,7 +12,10 @@ type ConflictError struct {
 	Code    string
 	Path    string
 	Message string
+	cause   error
 }
+
+func (err *ConflictError) Unwrap() error { return err.cause }
 
 func (err *ConflictError) Error() string {
 	return fmt.Sprintf("%s: %s: %s", err.Code, err.Path, err.Message)

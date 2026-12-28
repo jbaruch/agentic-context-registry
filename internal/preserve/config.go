@@ -327,7 +327,7 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 				}
 				matched, err = adapter.MatchesHookSignature(entry, raw, value)
 				if err != nil {
-					return nil, conflict(CodeConfigConflict, target.Path, err.Error())
+					return nil, &ConflictError{Code: CodeConfigConflict, Path: target.Path, Message: err.Error(), cause: err}
 				}
 			}
 			if matched {

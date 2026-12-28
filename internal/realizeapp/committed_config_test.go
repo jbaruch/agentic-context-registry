@@ -145,7 +145,14 @@ func TestFreshCheckoutRealizesCommittedSharedConfig(t *testing.T) {
 			}
 			project, _, application := hookCheckout(t)
 			writeFixture(t, filepath.Join(project, refusal.file), content, 0o644)
-			stdout, stderr, code := runCLI(t, application, "realize", "--project", project)
+			args := []string{"realize", "--project", project}
+			if refusal.file == ".claude/settings.json" {
+				args = append(args, "--agent", "claude-code")
+			}
+			stdout, stderr, code := runCLI(t, application, args...)
+			if refusal.file == ".claude/settings.json" && !strings.Contains(stderr, "acr realize --agent claude-code --project "+project) {
+				t.Fatalf("malformed hook lost its scoped retry: %s", stderr)
+			}
 			if code != cli.ExitConflict || !strings.Contains(stderr, refusal.want) {
 				t.Fatalf("realize exit = %d, stdout = %q, stderr = %q; want %s", code, stdout, stderr, refusal.want)
 			}
