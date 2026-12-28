@@ -266,7 +266,7 @@ func hookShellScript(words []string) (string, bool) {
 		switch launcher := filepath.Base(word); launcher {
 		case "!", "if", "then", "elif", "else", "while", "until", "do", "{":
 			continue
-		case "env", "exec", "command", "time", "sudo":
+		case "env", "exec", "command", "time", "sudo", "timeout":
 			for len(words) > 0 && strings.HasPrefix(words[0], "-") {
 				option := words[0]
 				words = words[1:]
@@ -276,12 +276,23 @@ func hookShellScript(words []string) (string, bool) {
 				if launcher == "command" && (option == "-v" || option == "-V") {
 					return "", false
 				}
-				switch option {
-				case "-u", "--unset", "-C", "--chdir", "-g", "--user", "--group", "-a":
-					if len(words) > 0 {
-						words = words[1:]
-					}
+				if launcher == "timeout" && !strings.HasPrefix(option, "--") {
+					// Short flags can precede -s or -k in the same word.
+					option = "-" + strings.TrimLeft(option[1:], "fpv")
 				}
+				takesValue := false
+				switch option {
+				case "-s", "--signal", "-k", "--kill-after":
+					takesValue = launcher == "timeout"
+				case "-u", "--unset", "-C", "--chdir", "-g", "--user", "--group", "-a":
+					takesValue = true
+				}
+				if takesValue && len(words) > 0 {
+					words = words[1:]
+				}
+			}
+			if launcher == "timeout" && len(words) > 0 {
+				words = words[1:] // Duration precedes the executable.
 			}
 		case "sh", "bash", "zsh", "ksh", "dash":
 			return shellCommandOperand(words)
