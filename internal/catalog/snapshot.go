@@ -75,7 +75,7 @@ var (
 // ErrNonCanonical identifies valid snapshot data encoded differently from Encode.
 var ErrNonCanonical = errors.New("catalog is not in canonical form")
 
-// Decode reads a validated snapshot in the exact generated format.
+// Decode reads and validates one catalog document. Any failure means the
 // snapshot is unavailable; it is never repaired. Only the exact bytes Encode
 // writes are accepted, so a case-variant or duplicate key, an extra array
 // element, a null or missing field, trailing data or invalid UTF-8 is corrupt.

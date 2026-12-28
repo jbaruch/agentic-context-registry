@@ -12,7 +12,6 @@ import (
 	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/skillfrontmatter"
 	"github.com/yuin/goldmark/v2/ast"
 	"github.com/yuin/goldmark/v2/parser"
@@ -77,7 +76,11 @@ func lintSkill(invocation cli.Invocation, scoped *os.Root) (cli.Result, error) {
 	var message strings.Builder
 	failed := false
 	for _, issue := range out.Findings {
-		fmt.Fprintf(&message, "line %d [%s] %s: %s\n", issue.Line, issue.Level, issue.Code, diagnostic.Escape(issue.Detail))
+		detail := cli.DiagnosticToken(issue.Detail)
+		if issue.Code == "description" {
+			detail = issue.Detail
+		}
+		fmt.Fprintf(&message, "line %d [%s] %s: %s\n", issue.Line, issue.Level, issue.Code, detail)
 		failed = failed || issue.Level == "error"
 	}
 	result := cli.Result{Value: out, Message: strings.TrimSuffix(message.String(), "\n")}

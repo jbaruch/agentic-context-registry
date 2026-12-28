@@ -756,8 +756,8 @@ func TestRefreshSharesStarsWithSkippedSibling(t *testing.T) {
 	repo.stars = 25
 	options.Limits.KnownSources = 1
 	next, report := refresh(t, prior, options)
-	if len(next.Plugins) != 2 || report.Counts["unchanged"] != 1 || report.Counts["skipped"] != 1 {
-		t.Fatalf("sources = %v, counts = %v", sources(next), report.Counts)
+	if report.PriorChecked != 1 || len(next.Plugins) != 2 || report.Counts["unchanged"] != 1 || report.Counts["skipped"] != 1 {
+		t.Fatalf("checked %d, sources = %v, counts = %v", report.PriorChecked, sources(next), report.Counts)
 	}
 	for _, plugin := range next.Plugins {
 		if plugin.Stars != 25 {

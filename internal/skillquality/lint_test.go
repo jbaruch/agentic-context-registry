@@ -159,3 +159,13 @@ func TestLintJSONAndRefusals(t *testing.T) {
 		t.Fatalf("oversized input %d: %q / %q", exit, &stdout, &stderr)
 	}
 }
+
+func TestLintBoundsLinkTargetInText(t *testing.T) {
+	dir := t.TempDir()
+	target := strings.Repeat("a", 180) + ".md"
+	writeFile(t, filepath.Join(dir, "demo", "SKILL.md"), "---\nname: demo\ndescription: Test\n---\n[missing]("+target+")\n")
+	_, stderr := runQuality(t, application{}, dir, 1, "lint", "demo")
+	if strings.Contains(stderr, target) || !strings.Contains(stderr, "[truncated]") {
+		t.Fatalf("unbounded target: %s", stderr)
+	}
+}

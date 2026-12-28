@@ -68,7 +68,7 @@ func (systemClock) Sleep(ctx context.Context, duration time.Duration) error {
 // Report is the pass summary: aggregate counts and owner alerts only, never
 // names, paths, response bodies or raw errors.
 type Report struct {
-	// PriorChecked counts existing entries included in a GitHub repository check.
+	// PriorChecked counts prior entries checked against a readable GitHub tree.
 	PriorChecked int
 	Counts       map[string]int
 	// QuotaRunOut is when the core quota runs out at the current pace: a UTC
@@ -285,7 +285,6 @@ func (c *crawler) checkKnown(ctx context.Context) {
 			continue
 		}
 		repository, _ := dependency.ParseSource(key)
-		c.priorChecked += len(sources)
 		c.checkRepository(ctx, repository, sources, slots[key])
 	}
 }
@@ -662,6 +661,9 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 			if err == nil {
 				exists, err = tree.regularFile(file)
 			}
+		}
+		if _, known := c.prior[source]; known && err == nil {
+			c.priorChecked++
 		}
 		switch {
 		case exists:
