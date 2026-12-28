@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
-	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 // SHA-256 of git show v<VERSION>:internal/cli/SKILL.md for the receipt-less releases.
@@ -26,9 +25,7 @@ func matchesLegacyBundle(name, body, desired, hash string) bool {
 		return hash == "2271c73116cba3a410b344af37bd39ac9fbf0ee678a96a9a88da81700bb094c8"
 	}
 	version := skillVersion(body)
-	if body == cli.BundledSkill(version) {
-		return true
-	}
+	// A local version field cannot vouch for its own contents.
 	templateHash, ok := legacyTemplates[strings.TrimPrefix(version, "v")]
 	if !ok {
 		return false

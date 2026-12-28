@@ -37,8 +37,6 @@ type skillFile struct {
 type skillPlan struct {
 	agents             []string
 	conflictPath       string
-	recovery           string
-	recoveryConflict   string
 	editSummary        string
 	editedHash         string
 	approvedHash       string
@@ -46,7 +44,6 @@ type skillPlan struct {
 	invocation         cli.Invocation
 	files              []skillFile
 	existed            bool
-	complete           bool
 	hashes             skillHashes
 	// discard holds only known regular files with their verified hashes.
 	discard map[string]string
@@ -115,11 +112,30 @@ func readReceipt(root *os.Root) (skillHashes, string, error) {
 }
 
 func (p *skillPlan) changes() bool {
-	return p.conflictPath == "" && (len(p.writes) > 0 || len(p.discard) > 0)
+	return p.conflictPath == "" && slices.ContainsFunc(p.files, func(file skillFile) bool {
+		return file.Action != "keep"
+	})
 }
 
-func (p *skillPlan) removesTree() bool {
-	return slices.Contains(p.files, skillFile{Path: "./", Action: "remove", Owned: true})
+// User and project aliases share the same directory lock, released on exit.
+func (p *skillPlan) lockSkills(ctx context.Context, root *os.Root) (func() error, error) {
+	parent := filepath.Dir(p.path)
+	info, err := root.Lstat(parent)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, skillSymlink(filepath.Join(root.Name(), parent))
+	}
+	dir, err := root.OpenRoot(parent)
+	if err != nil {
+		return nil, err
+	}
+	claim, err := realize.ClaimRootProjectContext(ctx, dir)
+	if err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	return func() error { return errors.Join(claim.Close(), dir.Close()) }, nil
 }
 
 func (p *skillPlan) inspect(ctx context.Context, inv cli.Invocation, markdown, reference string) (err error) {
@@ -135,28 +151,22 @@ func (p *skillPlan) inspect(ctx context.Context, inv cli.Invocation, markdown, r
 		return diagnostic.WithAdvice(err, fmt.Sprintf("ensure %s points to an accessible directory", p.base))
 	}
 	if root == nil {
-		return p.planAt(nil, p.path, markdown, reference)
+		return p.planAt(nil, markdown, reference)
 	}
 	defer root.Close()
 	unlock, err := p.lockSkills(ctx, root)
 	if errors.Is(err, os.ErrNotExist) {
-		return p.planAt(nil, p.path, markdown, reference)
+		return p.planAt(nil, markdown, reference)
 	}
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, unlock()) }()
-	previous, err := p.previousSkills(root)
-	if err != nil {
-		return err
-	}
-	if len(previous) != 0 {
-		return p.recoverSkill(root, previous, markdown, reference)
-	}
-	return p.planAt(root, p.path, markdown, reference)
+	return p.planAt(root, markdown, reference)
 }
 
-func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) error {
+func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
+	path := p.path
 	p.status = "missing"
 	setup := p.invocation.Subcommand == "setup"
 	desired := []string{markdown, reference}
@@ -226,7 +236,6 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			entry := entries["SKILL.md"]
 			p.status = "foreign"
 			if entry.usable {
-				p.complete = strings.TrimSpace(entries["references/cli.md"].body) != ""
 				p.status = "outdated"
 				if entry.body == markdown && entries["references/cli.md"].body == reference {
 					p.status = "current"
@@ -532,7 +541,7 @@ func readSkillEntries(root *os.Root, dir string, entries map[string]installedSki
 }
 
 func (p *skillPlan) apply(ctx context.Context, markdown, reference string) (err error) {
-	if err = os.MkdirAll(p.base, 0755); err != nil {
+	if err = os.MkdirAll(p.base, 0o755); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(p.base)
@@ -540,7 +549,7 @@ func (p *skillPlan) apply(ctx context.Context, markdown, reference string) (err 
 		return err
 	}
 	defer root.Close()
-	if err = root.MkdirAll(filepath.Dir(p.path), 0755); err != nil {
+	if err = root.MkdirAll(filepath.Dir(p.path), 0o755); err != nil {
 		return err
 	}
 	unlock, err := p.lockSkills(ctx, root)
@@ -548,189 +557,115 @@ func (p *skillPlan) apply(ctx context.Context, markdown, reference string) (err 
 		return err
 	}
 	defer func() { err = errors.Join(err, unlock()) }()
-	// Another writer may have been interrupted since inspection or confirmation.
-	previous, err := p.previousSkills(root)
-	if err != nil {
-		return err
-	}
-	if len(previous) != 0 {
-		return diagnostic.WithAdvice(fmt.Errorf("interrupted skill operation at %s", filepath.Join(p.base, previous[0])), "retry to recover the previous skill")
-	}
-	return p.applyLocked(root, markdown, reference)
-}
-
-func (p *skillPlan) applyLocked(root *os.Root, markdown, reference string) (err error) {
-	stage := filepath.Join(filepath.Dir(p.path), skillStagePrefix+rand.Text()[:skillTokenLength])
-	if err = root.Mkdir(stage, 0700); err != nil {
-		return err
-	}
-	// Preserve the workspace if recovery needs a person to reconcile it.
-	cleanStage := true
-	defer func() {
-		if cleanStage {
-			if e := root.RemoveAll(stage); e != nil {
-				err = errors.Join(err, skillCleanupError("delete staged skill", filepath.Join(root.Name(), stage), e))
-			}
-		}
-	}()
-	if !p.existed {
-		payload := filepath.Join(stage, "new")
-		if err = root.MkdirAll(filepath.Join(payload, "references"), 0o755); err != nil {
-			return err
-		}
-		hashes := p.hashes
-		hashes[2] = directoryHash(root, payload)
-		hashes[3] = directoryHash(root, filepath.Join(payload, "references"))
-		for name, data := range p.writes {
-			file := filepath.Join(payload, name)
-			if name == skillReceipt {
-				data = hashes.encode()
-			}
-			if err = root.WriteFile(file, []byte(data), 0o644); err != nil {
-				return err
-			}
-		}
-		return root.Rename(payload, p.path)
-	}
-	previous := filepath.Join(stage, "previous")
-	if err = root.Rename(p.path, previous); err != nil {
-		return err
-	}
-	cleanStage = false
-	// The isolated tree can be checked again and changed before publication.
-	// Roll back each moved file before restoring the directory on failure.
-	var saved, added []string
-	madeReferences := false
-	savedReferences := false
-	published := false
-	defer func() {
-		if published {
-			return
-		}
-		var restoreErr error
-		for _, name := range added {
-			restoreErr = errors.Join(restoreErr, root.Remove(filepath.Join(previous, name)))
-		}
-		if savedReferences {
-			restoreErr = errors.Join(restoreErr, root.Rename(filepath.Join(stage, "references"), filepath.Join(previous, "references")))
-		}
-		for _, name := range saved {
-			restoreErr = errors.Join(restoreErr, root.Rename(filepath.Join(stage, filepath.Base(name)), filepath.Join(previous, name)))
-		}
-		if madeReferences {
-			restoreErr = errors.Join(restoreErr, root.Remove(filepath.Join(previous, "references")))
-		}
-		restoreErr = errors.Join(restoreErr, root.Rename(previous, p.path))
-		if restoreErr != nil {
-			err = errors.Join(err, fmt.Errorf("restore previous skill using %s: %w", filepath.Join(root.Name(), stage), restoreErr))
-			return
-		}
-		cleanStage = true
-	}()
-	check := skillPlan{invocation: p.invocation, approvedHash: p.approvedHash}
-	if err = check.planAt(root, previous, markdown, reference); err != nil {
+	// Confirmation runs without the lock. Reject a stale plan before any writes.
+	check := skillPlan{path: p.path, invocation: p.invocation, approvedHash: p.approvedHash}
+	if err = check.planAt(root, markdown, reference); err != nil {
 		return err
 	}
 	if check.status != p.status || !slices.Equal(check.files, p.files) || !maps.Equal(check.discard, p.discard) || check.hashes != p.hashes {
 		return diagnostic.WithAdvice(errors.New("skill changed during the operation"), "retry")
 	}
+	if p.invocation.Subcommand == "remove" {
+		return p.remove(root)
+	}
+	return p.install(root)
+}
 
-	removeTree := p.removesTree()
-	if !removeTree {
-		for name, hash := range p.discard {
-			moved := filepath.Join(stage, filepath.Base(name))
-			if err = root.Rename(filepath.Join(previous, name), moved); err != nil {
-				return err
-			}
-			saved = append(saved, name)
-			if err = verifySkillFile(root, moved, hash); err != nil {
-				return err
-			}
-		}
-		hashes := p.hashes
-		if slices.Contains(p.files, skillFile{Path: "references/", Action: "create"}) {
-			target := filepath.Join(previous, "references")
-			if err = root.Mkdir(target, 0755); err != nil {
-				return err
-			}
-			madeReferences = true
-			hashes[3] = directoryHash(root, target)
-		}
-		for name, data := range p.writes {
-			target := filepath.Join(previous, name)
-			if name == skillReceipt {
-				data = hashes.encode()
-			}
-			f, err := root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-			if err != nil {
-				return err
-			}
-			added = append(added, name)
-			_, writeErr := f.WriteString(data)
-			if err = errors.Join(writeErr, f.Close()); err != nil {
-				return err
-			}
-		}
-		if slices.Contains(p.files, skillFile{Path: "references/", Action: "remove", Owned: true}) {
-			retired := filepath.Join(stage, "references")
-			if err = root.Rename(filepath.Join(previous, "references"), retired); err != nil {
-				return err
-			}
-			savedReferences = true
-			entries, err := fs.ReadDir(root.FS(), retired)
-			if err != nil {
-				return err
-			}
-			if len(entries) != 0 || directoryHash(root, retired) != p.hashes[3] {
-				return diagnostic.WithAdvice(errors.New("references directory changed during removal"), "retry")
-			}
-		}
-		if err = root.Rename(previous, p.path); err != nil {
-			return err
-		}
-	} else {
-		// Once deletion starts, a partial tree must never be restored as a skill.
-		retired := filepath.Join(stage, "removed")
-		if err = root.Rename(previous, retired); err != nil {
-			return err
-		}
-		previous = retired
+// Keep the entry point usable until its reference is ready. The old receipt
+// stays authoritative until both files are in place.
+var skillWriteOrder = []string{"references/cli.md", "SKILL.md", skillReceipt}
+
+func (p *skillPlan) install(root *os.Root) (err error) {
+	stage := filepath.Join(filepath.Dir(p.path), ".acr-"+rand.Text())
+	if err = root.Mkdir(stage, 0o700); err != nil {
+		return err
 	}
-	published = true
-	for _, name := range saved {
-		if err = verifySkillFile(root, filepath.Join(stage, filepath.Base(name)), p.discard[name]); err != nil {
+	defer func() {
+		if e := root.RemoveAll(stage); e != nil {
+			err = errors.Join(err, skillCleanupError("delete staged skill", filepath.Join(root.Name(), stage), e))
+		}
+	}()
+	payload := filepath.Join(stage, "new")
+	if err = root.MkdirAll(filepath.Join(payload, "references"), 0o755); err != nil {
+		return err
+	}
+	hashes := p.hashes
+	if !p.existed {
+		hashes[2] = directoryHash(root, payload)
+		hashes[3] = directoryHash(root, filepath.Join(payload, "references"))
+	} else if slices.Contains(p.files, skillFile{Path: "references/", Action: "create"}) {
+		dir := filepath.Join(p.path, "references")
+		if err = root.Mkdir(dir, 0o755); err != nil {
+			return err
+		}
+		hashes[3] = directoryHash(root, dir)
+	}
+	for _, name := range skillWriteOrder {
+		data, write := p.writes[name]
+		if !write {
+			continue
+		}
+		if name == skillReceipt {
+			data = hashes.encode()
+		}
+		if err = root.WriteFile(filepath.Join(payload, name), []byte(data), 0o644); err != nil {
 			return err
 		}
 	}
-	if removeTree {
-		// Do not recursively delete the retired tree: a late arrival stays recoverable.
-		for name, hash := range p.discard {
-			target := filepath.Join(previous, name)
-			if err = verifySkillFile(root, target, hash); err != nil {
+	if !p.existed {
+		return root.Rename(payload, p.path)
+	}
+	// Only new bytes enter the stage. Never move the installed tree or
+	// unlink a file to make room for its replacement.
+	for _, name := range skillWriteOrder {
+		if _, write := p.writes[name]; !write {
+			continue
+		}
+		from, to := filepath.Join(payload, name), filepath.Join(p.path, name)
+		if hash, replace := p.discard[name]; replace {
+			if err = verifySkillFile(root, to, hash); err != nil {
 				return err
 			}
-			if err = root.Remove(target); err != nil {
-				return skillCleanupError("delete the removed skill", filepath.Join(root.Name(), previous), err)
-			}
+			err = root.Rename(from, to)
+		} else {
+			// A concurrent arrival must not be overwritten.
+			err = root.Link(from, to)
+		}
+		if err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func (p *skillPlan) remove(root *os.Root) error {
+	for _, name := range skillWriteOrder {
+		hash, remove := p.discard[name]
+		if !remove {
+			continue
+		}
+		target := filepath.Join(p.path, name)
+		if err := verifySkillFile(root, target, hash); err != nil {
+			return err
+		}
+		if err := root.Remove(target); err != nil {
+			return diagnostic.WithAdvice(err, "check directory permissions and retry removal")
+		}
+	}
+	// A late arrival makes the directory nonempty and prevents its removal.
 	for i := len(skillDirectories) - 1; i >= 0; i-- {
 		name := skillDirectories[i]
 		if !slices.Contains(p.files, skillFile{Path: name + "/", Action: "remove", Owned: true}) {
 			continue
 		}
-		dir := filepath.Join(previous, name)
-		if savedReferences {
-			dir = filepath.Join(stage, name)
-		}
+		dir := filepath.Join(p.path, name)
 		if directoryHash(root, dir) != p.hashes[i+2] {
-			return fmt.Errorf("directory changed during removal at %s", filepath.Join(root.Name(), dir))
+			return diagnostic.WithAdvice(fmt.Errorf("directory changed during removal at %s", filepath.Join(root.Name(), dir)), "retry removal")
 		}
-		if err = root.Remove(dir); err != nil {
-			return fmt.Errorf("inspect retained skill at %s: %w", filepath.Join(root.Name(), dir), err)
+		if err := root.Remove(dir); err != nil {
+			return diagnostic.WithAdvice(err, "check the retained directory and retry removal")
 		}
 	}
-	cleanStage = true
 	return nil
 }
 
@@ -748,5 +683,5 @@ func verifySkillFile(root *os.Root, name, hash string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("skill changed during the operation at %s", filepath.Join(root.Name(), name))
+	return diagnostic.WithAdvice(fmt.Errorf("skill changed during the operation at %s", filepath.Join(root.Name(), name)), "inspect the file and retry")
 }
