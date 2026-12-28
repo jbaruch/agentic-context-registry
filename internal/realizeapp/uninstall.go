@@ -176,6 +176,9 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 	if err := verifyUninstallHooks(root, state, invocation); err != nil {
 		return UninstallResult{}, err
 	}
+	if invocation.UninstallAgents != nil {
+		pruned.Project.Agents = invocation.UninstallAgents(before[0].BeforeContent, state.Project.Agents)
+	}
 	var result UninstallResult
 	if localSource && !dryRun {
 		err = dependency.ChangeLocalRemoval(projectDirectory, source, func() error {
@@ -267,7 +270,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		vendorRemoval = &plan
 	}
-	agents, shared, err := coveredAgents(state)
+	agents, shared, err := coveredAgents(pruned)
 	if err != nil {
 		return UninstallResult{}, err
 	}

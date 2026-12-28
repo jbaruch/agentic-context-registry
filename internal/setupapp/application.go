@@ -1,6 +1,7 @@
 package setupapp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -46,7 +47,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	var changed []cli.Notice
 	if firstPackage == nil {
 		// A first install just asked which agents to select, so the user chose.
-		accepted, changed, err = application.offerUnselected(ctx, invocation)
+		accepted, err = application.offerUnselected(ctx, &invocation, &changed)
 		if err != nil {
 			return cli.Result{}, setupError(err)
 		}
@@ -182,33 +183,30 @@ func (application *Application) asks(invocation cli.Invocation) bool {
 	return realizesProject(invocation.Command) && !invocation.DryRun && !invocation.LockOnly && !narrowed && application.interactive(invocation)
 }
 
-// offerUnselected asks to add installed agents the project does not select
-// and writes a yes before the command runs, changing only the agents field and
-// only if agents.yaml still holds the bytes read before asking. It returns the selection a
-// yes wrote, or, when another acr init changed agents.yaml meanwhile, the
-// notice that replaces the usual one. A pending journal that blocks the write
-// leaves the offer to the notice: realization owns that recovery.
-func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) (accepted []string, changed []cli.Notice, err error) {
-	if !application.asks(invocation) {
-		return nil, nil, nil
+// offerUnselected persists accepted additions before realization. Uninstall
+// commits the addition with its removal so an ownership refusal writes neither.
+func (application *Application) offerUnselected(ctx context.Context, invocation *cli.Invocation, changed *[]cli.Notice) ([]string, error) {
+	if !application.asks(*invocation) {
+		return nil, nil
 	}
 	configured, err := setup.Configured(invocation.ProjectDirectory)
 	if err != nil || !configured {
-		return nil, nil, nil
+		return nil, nil
 	}
 	stored, snapshot, err := setup.StoredSnapshot(invocation.ProjectDirectory)
 	if err != nil {
-		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix the reported problem, then run 'acr init' in the project directory."}}, nil
+		*changed = []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix the reported problem, then run 'acr init' in the project directory."}}
+		return nil, nil
 	}
 	if invocation.Command == cli.CommandUninstall && !snapshot.LockExists {
-		return nil, nil, nil
+		return nil, nil
 	}
 	offer, ok := application.unselectedFrom(ctx, invocation.ProjectDirectory, stored, nil)
 	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if realize.CheckSetupMutation(invocation.ProjectDirectory, false) != nil {
-		return nil, nil, nil
+		return nil, nil
 	}
 	answer, err := application.prompter.Ask(ctx, Question{
 		ID:     "unselected-agents",
@@ -221,27 +219,45 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		},
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
-		return nil, nil, nil
+		return nil, nil
 	}
 	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track, nil)
+	reportChange := func(selected setup.Selected) {
+		notices := application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, nil)
+		reason := dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + selectionText(selected.Stored) + "."
+		if len(selected.Conflicts) != 0 {
+			reason = "the yes was not written, because " + refusedSelection(selected.Conflicts, "", nil)
+		}
+		if len(notices) == 0 {
+			notices = []cli.Notice{{Code: "installed_agent_not_selected", Message: reason}}
+		} else {
+			notices[0].Message = reason + "\n" + notices[0].Message
+		}
+		*changed = notices
+	}
+	if invocation.Command == cli.CommandUninstall {
+		invocation.UninstallAgents = func(projectFile []byte, agents []string) []string {
+			selected := setup.Selected{Stored: agents}
+			if bytes.Equal(projectFile, snapshot.Content) {
+				selected.Conflicts = layout.Conflicts(offer.proposed)
+				if len(selected.Conflicts) == 0 {
+					return offer.proposed
+				}
+			}
+			reportChange(selected)
+			return agents
+		}
+		return nil, nil
+	}
 	selected, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, snapshot, offer.proposed, layout)
 	if err != nil || selected.Written {
-		return selected.Stored, nil, err
+		return selected.Stored, err
 	}
-	changed = application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, nil)
-	reason := dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + selectionText(selected.Stored) + "."
-	if len(selected.Conflicts) != 0 {
-		reason = "the yes was not written, because " + refusedSelection(selected.Conflicts, "", nil)
-	}
-	if len(changed) == 0 {
-		changed = []cli.Notice{{Code: "installed_agent_not_selected", Message: reason}}
-	} else {
-		changed[0].Message = reason + "\n" + changed[0].Message
-	}
-	return nil, changed, nil
+	reportChange(selected)
+	return nil, nil
 }
 
 // notRealizedNotice reports the live selection after a failed command. The

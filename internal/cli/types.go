@@ -109,6 +109,8 @@ type Invocation struct {
 
 	// ChooseInstallSetup selects agents after verifying the first package and before committing state.
 	ChooseInstallSetup func(PackageContents) (*InstallSetup, error) `json:"-"`
+	// UninstallAgents validates an accepted agent addition against the claimed project before-image.
+	UninstallAgents func(projectFile []byte, agents []string) []string `json:"-"`
 }
 
 // AllAgents is the --agent value that stands for every detected agent. It is
