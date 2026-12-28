@@ -5,11 +5,15 @@ set -euo pipefail
 # worker owns only the pipe and can finish a transactional install after EOF.
 run_check() {
   exec 2>/dev/null
-  if ! command -v python3 >/dev/null; then
+  local python=python3
+  if ! command -v "$python" >/dev/null; then
+    python=/usr/bin/python3
+  fi
+  if ! command -v "$python" >/dev/null; then
     printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness needs python3 on the agent PATH. Run acr freshness run directly to check this project."}}'
     exit 0
   fi
-  if ! python3 -I - "$0" "$@" <<'PY'
+  if ! "$python" -I - "$0" "$@" <<'PY'
 import fcntl
 import hashlib
 import json
