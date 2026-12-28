@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -128,6 +129,9 @@ func TestFailedPublishUploadsNothingVisible(t *testing.T) {
 			remote := test.remote
 			_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
 			assertPublishCode(t, err, test.code)
+			if !strings.Contains(err.Error(), "created draft #2") || !strings.Contains(err.Error(), fmt.Sprintf("Uploaded %q", prepared.Assets.Archive.Name)) {
+				t.Fatalf("missing completed writes: %v", err)
+			}
 			if remote.createCalls != 1 || remote.uploadCalls != test.upload || remote.publishCalls != 0 || !remote.draft {
 				t.Fatalf("failed publish state = create %d upload %d publish %d draft %t", remote.createCalls, remote.uploadCalls, remote.publishCalls, remote.draft)
 			}
@@ -140,7 +144,7 @@ type rejectedDraftTransport struct{}
 func (rejectedDraftTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{
 		StatusCode: 422, Status: "422 Unprocessable Content", Request: req,
-		Body: io.NopCloser(strings.NewReader(`{"message":"Validation Failed","errors":[{"field":"tag_name","code":"invalid"}]}`)),
+		Body: io.NopCloser(strings.NewReader(`{"message":"Validation Failed","errors":[{"field":"tag_name","code":"custom","message":"Tag names must start with release-."},{"field":"target_commitish","code":"invalid","message":"Use an approved commit."}]}`)),
 	}, nil
 }
 
@@ -166,11 +170,26 @@ func TestRejectedReplacementDraft(t *testing.T) {
 		if exit != 1 || stdout.Len() != 0 || remote.deleteCalls != 1 || remote.uploadCalls != 0 || remote.publishCalls != 0 || strings.Contains(got, "retry the command") {
 			t.Errorf("rejected replacement: exit %d %s", exit, got)
 		}
-		for _, detail := range []string{"tag_name", "invalid", prepared.Identity.Tag, "deleted", "Nothing was published or uploaded", "agent-plugin.yaml"} {
+		for _, detail := range []string{"Tag names must start with release-.", "target_commitish", prepared.Identity.Commit, "Use an approved commit.", "custom", "Validation Failed", "tag_name", "invalid", prepared.Identity.Tag, "deleted", "Nothing was published or uploaded", "agent-plugin.yaml"} {
 			if !strings.Contains(got, detail) {
 				t.Errorf("missing %q in %s", detail, got)
 			}
 		}
+	}
+}
+
+func TestUnavailableAfterDraftDeletion(t *testing.T) {
+	prepared := fixturePrepared(t)
+	remote := &fakeReleases{
+		existing: dependency.Release{ID: 1, Draft: true, Assets: []dependency.ReleaseAsset{{Name: publish.MetadataAssetName}}},
+		exists:   true, tagCommit: prepared.Identity.Commit, tagExists: true,
+		assetBytes: prepared.Assets.Metadata.Bytes,
+		createErr:  &dependency.GitHubAPIError{StatusCode: 503, Message: "503 Service Unavailable"},
+	}
+	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(t.Context(), ".", false)
+	assertPublishCode(t, err, publish.CodeReleaseUpload)
+	if !strings.Contains(err.Error(), "deleted the previous draft #1") || !strings.Contains(err.Error(), "503") {
+		t.Fatal(err)
 	}
 }
 

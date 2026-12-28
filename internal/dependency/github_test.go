@@ -717,7 +717,7 @@ func TestResolveLatestOtherUnprocessableKeepsGenericDiagnostic(t *testing.T) {
 			return
 		}
 		writer.WriteHeader(http.StatusUnprocessableEntity)
-		writeTestResponse(t, writer, `{"message":"Validation Failed"}`)
+		writeTestResponse(t, writer, `{"message":"Validation Failed","errors":[{"field":"target_commitish","code":"custom","message":"No commit found under this repository rule"}]}`)
 	}))
 	defer server.Close()
 	client := newGitHubClient(server.URL, server.Client())

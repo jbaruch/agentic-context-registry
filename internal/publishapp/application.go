@@ -46,7 +46,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(invocation.ProjectDirectory, target)
 		}
-		result, err := validateAt(ctx, target, invocation.ValidationPath, invocation.ProjectDirectory)
+		result, err := validateAt(ctx, target, invocation)
 		// Text refusals carry only the diagnostic. The ordered issue list belongs to the JSON envelope.
 		if err != nil && invocation.Output != cli.OutputJSON {
 			return cli.Result{}, err
@@ -63,10 +63,14 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(invocation.ProjectDirectory, target)
 	}
-	result, err := application.service.Publish(ctx, target, invocation.DryRun)
+	result, err := application.service.publish(ctx, target, invocation.DryRun, invocation.AuthorCommand())
 	if err != nil {
 		if publish.OutsideRepository(err) {
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: publish.CodeGitAccess, Cause: err, Actionable: true}.WithMessage("Publishing requires a tagged Git checkout. Nothing was uploaded.\nTo check this directory, run %s. To publish, run acr publish --dry-run in the clean checkout at the package version tag.", validateCommand(invocation.PublicationPath, invocation.ProjectDirectory))
+			validate := invocation
+			validate.Command = cli.CommandValidate
+			validate.ValidationPath = invocation.PublicationPath
+			invocation.DryRun = true
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: publish.CodeGitAccess, Cause: err, Actionable: true}.WithMessage("Publishing requires a tagged Git checkout. Nothing was uploaded.\nTo check this directory, run %s\nOnce this path contains a clean checkout at the package version tag, preview publication with %s", validate.AuthorCommand(), invocation.AuthorCommand())
 		}
 		return cli.Result{}, publicationError(err)
 	}

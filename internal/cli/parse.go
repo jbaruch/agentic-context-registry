@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"regexp"
@@ -271,21 +272,22 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	}
 
 	invocation := Invocation{
-		Command:           command,
-		ProjectDirectory:  flags.projectDirectory,
-		Output:            flags.output,
-		DryRun:            flags.dryRun,
-		LockOnly:          flags.lockOnly,
-		Track:             flags.track,
-		NonInteractive:    flags.nonInteractive,
-		IfMissing:         flags.ifMissing,
-		Agents:            flags.agents,
-		Freshness:         flags.freshness,
-		FreshnessExplicit: flags.freshnessExplicit,
-		MappingFile:       flags.mappingFile,
-		Mappings:          flags.mappings,
-		Finalize:          flags.finalize,
-		VendorUnmapped:    flags.vendorUnmapped,
+		Command:                command,
+		ProjectDirectory:       cmp.Or(flags.projectDirectory, "."),
+		explicitDefaultProject: flags.projectDirectory == ".",
+		Output:                 flags.output,
+		DryRun:                 flags.dryRun,
+		LockOnly:               flags.lockOnly,
+		Track:                  flags.track,
+		NonInteractive:         flags.nonInteractive,
+		IfMissing:              flags.ifMissing,
+		Agents:                 flags.agents,
+		Freshness:              flags.freshness,
+		FreshnessExplicit:      flags.freshnessExplicit,
+		MappingFile:            flags.mappingFile,
+		Mappings:               flags.mappings,
+		Finalize:               flags.finalize,
+		VendorUnmapped:         flags.vendorUnmapped,
 
 		AcceptReviewedChanges: flags.acceptReviewed,
 	}
@@ -365,7 +367,8 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	case CommandEval:
 		invocation.EvalSkill = flags.evalSkill
 		invocation.EvalRunner = flags.evalRunner
-		invocation.EvalRepeats = flags.evalRepeats
+		invocation.EvalRepeats = cmp.Or(flags.evalRepeats, 3)
+		invocation.explicitDefaultRepeats = flags.evalRepeats == 3
 		fallthrough
 	case CommandValidate:
 		invocation.ValidationPath = "."
@@ -520,13 +523,7 @@ func dispatchableCommands() []Command {
 }
 
 func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) {
-	flags := parsedFlags{
-		output:           OutputText,
-		projectDirectory: ".",
-	}
-	if spec.command == CommandEval {
-		flags.evalRepeats = 3
-	}
+	flags := parsedFlags{output: OutputText}
 	positionals := make([]string, 0, len(args))
 
 	for index := 0; index < len(args); index++ {

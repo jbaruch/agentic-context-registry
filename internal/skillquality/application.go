@@ -71,34 +71,13 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 	return reviewOne(ctx, invocation, app.runner, scoped, index, total)
 }
 
-func skillCommand(input cli.Invocation) string {
-	cmd := "acr " + string(input.Command)
-	if input.SkillPath != "" {
-		cmd += " " + cli.PathArgument(input.SkillPath)
-	}
-	if input.Command == cli.CommandReview {
-		cmd += " --runner claude"
-	}
-	if input.ProjectDirectory != "" && input.ProjectDirectory != "." {
-		cmd += " --project " + cli.PathArgument(input.ProjectDirectory)
-	}
-	if input.SkillPackageRoot != "" {
-		cmd += " --root " + cli.PathArgument(input.SkillPackageRoot)
-	}
-	if input.SkillMaxLines > 0 {
-		cmd += fmt.Sprintf(" --max-lines %d", input.SkillMaxLines)
-	}
-	if input.Output == cli.OutputJSON {
-		cmd += " --json"
-	}
-	return cmd
-}
-
 func listReviewRunners(input cli.Invocation) cli.Result {
-	selection := "No review ran. To review all project skills, run " + skillCommand(input)
+	input.SkillReviewRunner = "claude"
+	target := "all project skills"
 	if input.SkillPath != "" {
-		selection = "No review ran. To review only " + cli.DiagnosticToken(input.SkillPath) + ", run " + skillCommand(input)
+		target = "only " + cli.DiagnosticToken(input.SkillPath)
 	}
+	selection := fmt.Sprintf("No review ran. To review %s, run %s", target, input.AuthorCommand())
 	instructions := "Install Claude Code and make claude available on PATH. " + selection
 	runners := []string{}
 	message := instructions

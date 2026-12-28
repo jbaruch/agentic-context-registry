@@ -678,11 +678,8 @@ func (client *GitHubClient) newRequest(ctx context.Context, method, requestURL s
 func (client *GitHubClient) responseError(response *http.Response, repository Repository) error {
 	contents, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	var payload struct {
-		Message string `json:"message"`
-		Errors  []struct {
-			Field string `json:"field"`
-			Code  string `json:"code"`
-		} `json:"errors"`
+		Message string            `json:"message"`
+		Errors  []json.RawMessage `json:"errors"`
 	}
 	if readErr == nil {
 		_ = json.Unmarshal(contents, &payload)
@@ -695,6 +692,28 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 		message = response.Status
 	}
 	message = cli.DiagnosticToken(message)
+	var validation []GitHubFieldError
+	if response.StatusCode == http.StatusUnprocessableEntity {
+		var details []string
+		if payload.Message != "" {
+			details = append(details, diagnostic.Escape(payload.Message))
+		}
+		for _, entry := range payload.Errors {
+			var field GitHubFieldError
+			if err := json.Unmarshal(entry, &field); err != nil {
+				if err := json.Unmarshal(entry, &field.Message); err != nil {
+					continue
+				}
+			}
+			if detail := field.Describe(""); detail != "" {
+				validation = append(validation, field)
+				details = append(details, detail)
+			}
+		}
+		if len(details) > 0 {
+			message = strings.Join(details, "; ")
+		}
+	}
 	var advice string
 	switch response.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
@@ -729,10 +748,8 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 		message += "; " + advice
 	}
 	api := &GitHubAPIError{text: text, StatusCode: response.StatusCode, Message: message, RateLimited: gitHubRateLimited(response, payload.Message)}
-	if response.StatusCode == http.StatusUnprocessableEntity && len(payload.Errors) > 0 {
-		api.Field = payload.Errors[0].Field
-		api.Code = payload.Errors[0].Code
-	}
+	api.Summary = payload.Message
+	api.Validation = validation
 	return &RemoteError{StatusCode: response.StatusCode, Err: api}
 }
 

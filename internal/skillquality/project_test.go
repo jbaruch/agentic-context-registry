@@ -301,7 +301,7 @@ func TestAuthorDiagnostics(t *testing.T) {
 	dir := "../lint"
 	writeFile(t, filepath.Join(dir, "demo", "SKILL.md"), "---\nname: demo\n# a\n# b\n# c\ndescription: ''\n---\n")
 	_, errout := runQuality(t, application{}, dir, 1, "lint", "--root", ".", "--max-lines", "5")
-	if !strings.Contains(errout, "acr lint --project "+cli.PathArgument(dir)+" --root . --max-lines 5") {
+	if !strings.Contains(errout, "acr lint --project "+dir+" --root . --max-lines 5") {
 		t.Errorf("lint retry: %s", errout)
 	}
 	if !strings.Contains(errout, "line 6") || strings.Count(errout, "demo/SKILL.md") != 1 || !strings.Contains(errout, "when to use") {
@@ -309,7 +309,7 @@ func TestAuthorDiagnostics(t *testing.T) {
 	}
 	t.Setenv("PATH", t.TempDir())
 	out, _ := runQuality(t, application{}, dir, 0, "review", "demo")
-	if !strings.Contains(out, "acr review demo --runner claude --project "+cli.PathArgument(dir)) || !strings.Contains(out, "No review ran") {
+	if !strings.Contains(out, "acr review demo --runner claude --project "+dir) || !strings.Contains(out, "No review ran") {
 		t.Errorf("discovery: %s", out)
 	}
 	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), reviewSkill)
@@ -319,7 +319,7 @@ func TestAuthorDiagnostics(t *testing.T) {
 		t.Errorf("missing runner progress: %s", &stderr)
 	}
 	errout = stderr.String()
-	if strings.Count(errout, "available on PATH") != 1 || !strings.Contains(errout, "0 of 2") || !strings.Contains(errout, "acr review --runner claude --project "+cli.PathArgument(dir)) {
+	if strings.Count(errout, "available on PATH") != 1 || !strings.Contains(errout, "0 of 2") || !strings.Contains(errout, "acr review --runner claude --project "+dir) {
 		t.Errorf("review: %s", errout)
 	}
 	_, errout = runQuality(t, application{}, dir, 1, "review", "--runner", "claude", "--json")

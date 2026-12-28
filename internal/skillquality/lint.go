@@ -87,7 +87,7 @@ func lintSkill(invocation cli.Invocation, scoped *os.Root) (cli.Result, error) {
 	if failed {
 		message := "correct the reported skill lint errors"
 		if scoped == nil {
-			message += " and rerun " + skillCommand(invocation)
+			message += " and rerun " + string(invocation.AuthorCommand())
 		}
 		return result, refusal(cli.ExitOperational, "skill_lint_failed", message, nil)
 	}

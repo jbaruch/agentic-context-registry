@@ -22,30 +22,20 @@ type validationResult struct {
 	Files   []string `json:"files"`
 }
 
-func validateCommand(path, project string) string {
-	if path == "" {
-		path = "."
-	}
-	cmd := "acr validate " + cli.PathArgument(path)
-	if project != "" && project != "." && !filepath.IsAbs(path) {
-		cmd += " --project " + cli.PathArgument(project)
-	}
-	return cmd
-}
-
 // validatePackage checks a local package without credentials, remote calls or writes.
 func validatePackage(ctx context.Context, root string) (cli.Result, error) {
-	return validateAt(ctx, root, root, "")
+	return validateAt(ctx, root, cli.Invocation{Command: cli.CommandValidate, ValidationPath: root})
 }
 
-func validateAt(ctx context.Context, root, path, project string) (cli.Result, error) {
+func validateAt(ctx context.Context, root string, in cli.Invocation) (cli.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return cli.Result{}, err
 	}
 	// Git is optional here: a directory outside a work tree is walked whole, and
 	// one inside it skips what Git ignores so validate lists what publish will read.
 	if info, statErr := os.Stat(root); statErr == nil && !info.IsDir() {
-		return cli.Result{}, cli.Error{Code: publish.CodeGitAccess, ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Pass the package directory containing agent-plugin.yaml. Nothing was written. Run %s", validateCommand(filepath.Dir(path), project))
+		in.ValidationPath = filepath.Dir(in.ValidationPath)
+		return cli.Result{}, cli.Error{Code: publish.CodeGitAccess, ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Pass the package directory containing agent-plugin.yaml. Nothing was written. Run %s", in.AuthorCommand())
 	}
 	list, err := publish.PackageListing(ctx, root)
 	var value manifest.Manifest
@@ -66,14 +56,14 @@ func validateAt(ctx context.Context, root, path, project string) (cli.Result, er
 		var decode *manifest.DecodeError
 		if errors.As(err, &decode) {
 			failure.Actionable = true
-			return cli.Result{}, failure.WithMessage("YAML error in %s: %s\nNothing was written. Fix the manifest, then run %s", filepath.Join(root, manifest.Filename), decode.Err, validateCommand(path, project))
+			return cli.Result{}, failure.WithMessage("YAML error in %s: %s\nNothing was written. Fix the manifest, then run %s", filepath.Join(root, manifest.Filename), decode.Err, in.AuthorCommand())
 		}
 		var invalid *manifest.ValidationErrors
 		if errors.As(err, &invalid) && len(invalid.Issues) > 0 {
 			failure.TextMessage = "validate package: " + invalid.TextMessage()
 			failure.Code = string(invalid.Issues[0].Code)
 			failure.Field = invalid.Issues[0].Field
-			return validationFailure(failure, invalid, validateCommand(path, project))
+			return validationFailure(failure, invalid, string(in.AuthorCommand()))
 		}
 		return cli.Result{}, failure
 	}

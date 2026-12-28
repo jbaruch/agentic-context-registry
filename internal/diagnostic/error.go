@@ -204,7 +204,11 @@ func Messagef(human bool, format string, args ...any) string {
 func Textf(format string, args ...any) string {
 	operands := make([]any, len(args))
 	for i, arg := range args {
-		operands[i] = textOperand{arg}
+		if command, ok := arg.(CommandLine); ok {
+			operands[i] = command
+		} else {
+			operands[i] = textOperand{arg}
+		}
 	}
 	return fmt.Sprintf(format, operands...)
 }

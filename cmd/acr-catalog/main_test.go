@@ -173,14 +173,25 @@ func TestRunReportsOutputFailures(t *testing.T) {
 	t.Chdir(directory)
 	prior := writePrior(t, ".", `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[]}`+"\n")
 	var stdout, stderr bytes.Buffer
-	out := filepath.Join("absent dir", "catalog.json")
-	for _, source := range [][]string{{"-prior", prior}, {"-bootstrap"}} {
+	out := filepath.Join("absent dir\t", "author's\nlist.json")
+	noncanonical := "./prior's copy\n.json"
+	if err := os.WriteFile(noncanonical, []byte(`{"schema_version": 1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[]}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"-prior", prior, "-out", out},
+		{"-bootstrap", "-out", out},
+		{"-out", out, "-prior=" + noncanonical},
+	} {
 		stderr.Reset()
-		args := append(source, "-out", out)
-		want := "acr-catalog " + strings.Join(source, " ") + " -out '" + out + "'"
-		if exit := run(t.Context(), args, &fakeClock{now: fixtureNow}, &publicGitHub{}, &stdout, &stderr); exit != 1 ||
-			!strings.Contains(stderr.String(), want) || strings.Contains(stderr.String(), ".catalog-") {
-			t.Errorf("unwritable -out: exit = %d, stderr = %q", exit, &stderr)
+		exit := run(t.Context(), args, &fakeClock{now: fixtureNow}, &publicGitHub{}, &stdout, &stderr)
+		_, command, ok := strings.Cut(stderr.String(), "run acr-catalog ")
+		if exit != 1 || !ok || strings.Contains(stderr.String(), ".catalog-") {
+			t.Fatalf("exit=%d, stderr=%q", exit, &stderr)
+		}
+		parsed, err := exec.Command("sh", "-c", `printf '%s\0' `+command).Output()
+		if err != nil || string(parsed) != strings.Join(args, "\x00")+"\x00" {
+			t.Errorf("shell parsed %q, want %q: %v", parsed, args, err)
 		}
 	}
 

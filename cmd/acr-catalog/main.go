@@ -38,7 +38,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/catalog"
-	"github.com/jbaruch/agentic-context-registry/internal/cli"
+
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -74,13 +74,14 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 		flags.Usage()
 		return 2
 	}
+	retry := diagnostic.ShellCommand(append([]string{"acr-catalog"}, args...)...)
 	prior := catalog.Catalog{SchemaVersion: catalog.SchemaVersion, GeneratedAt: "1970-01-01T00:00:00Z", Plugins: []catalog.Plugin{}}
 	if !*bootstrap {
 		var err error
 		if prior, err = readPrior(*priorPath); err != nil {
 
 			if errors.Is(err, catalog.ErrNonCanonical) {
-				fmt.Fprintf(stderr, "%q is readable JSON, but the bytes differ from the generated format. Nothing was written to %q.\nRestore the generated catalog.json at %q and run acr-catalog -prior %s -out %s.\n", *priorPath, *outPath, *priorPath, cli.PathArgument(*priorPath), cli.PathArgument(*outPath))
+				fmt.Fprintf(stderr, "%q is readable JSON, but the bytes differ from the generated format. Nothing was written to %q.\nRestore the generated catalog.json at %q and run %s\n", *priorPath, *outPath, *priorPath, retry)
 			} else {
 				fmt.Fprintf(stderr, "Cannot use %q: %v. Nothing was written to %q.\nRestore the previous generated catalog.json or use -bootstrap to start an empty catalog.\n", *priorPath, diagnostic.PathCause(err), *outPath)
 			}
@@ -112,11 +113,7 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			source := "-bootstrap"
-			if !*bootstrap {
-				source = "-prior " + cli.PathArgument(*priorPath)
-			}
-			fmt.Fprintf(stderr, "Cannot write catalog to %q. Directory %q does not exist. Nothing was written.\nCreate the directory, then run acr-catalog %s -out %s\n", *outPath, filepath.Dir(*outPath), source, cli.PathArgument(*outPath))
+			fmt.Fprintf(stderr, "Cannot write catalog to %q. Directory %q does not exist. Nothing was written.\nChoose an existing output directory, or create this one and then run %s\n", *outPath, filepath.Dir(*outPath), retry)
 		} else {
 			fmt.Fprintf(stderr, "Cannot write catalog to %q: %v. The output was not replaced. Check directory permissions and retry.\n", *outPath, diagnostic.PathCause(err))
 		}

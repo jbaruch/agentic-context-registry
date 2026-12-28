@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
@@ -45,6 +47,11 @@ type Result struct {
 // Publish validates and gates a package, probes immutable remote state, and
 // uploads through a draft that becomes visible only after byte verification.
 func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (Result, error) {
+	in := cli.Invocation{Command: cli.CommandPublish, PublicationPath: root, DryRun: dryRun}
+	return service.publish(ctx, root, dryRun, in.AuthorCommand())
+}
+
+func (service *Service) publish(ctx context.Context, root string, dryRun bool, retry diagnostic.CommandLine) (_ Result, failure error) {
 	prepared, err := service.preparer.Prepare(ctx, root)
 	if err != nil {
 		return Result{}, err
@@ -87,21 +94,35 @@ func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (
 	if dryRun {
 		return result, nil
 	}
+	var changes []string
+	defer func() {
+		var refusal *publish.Error
+		if len(changes) > 0 && errors.As(failure, &refusal) {
+			state := strings.Join(changes, " ")
+			refusal.Message = state + " " + refusal.Message
+			refusal.TextMessage = state + "\n" + refusal.TextMessage
+		}
+	}()
 	if exists {
 		if err := service.releases.DeleteRelease(ctx, repository, existing.ID); err != nil {
 			return Result{}, refusal(publish.CodeReleaseUpload, "delete stale ACR draft release %s: %v", prepared.Identity.Tag, err)
 		}
+		changes = append(changes, fmt.Sprintf("ACR deleted the previous draft #%d.", existing.ID))
 	}
 	draft, err := service.releases.CreateRelease(ctx, repository, prepared.Identity.Tag, prepared.Identity.Commit)
 	if err != nil {
 		var api *dependency.GitHubAPIError
 		if errors.As(err, &api) && api.StatusCode == http.StatusUnprocessableEntity {
-			return Result{}, service.rejectedDraft(ctx, repository, prepared, existing, api)
+			return Result{}, service.rejectedDraft(ctx, repository, prepared, retry, api)
 		}
 		return Result{}, refusal(publish.CodeReleaseUpload, "create draft release %s: %v", prepared.Identity.Tag, err)
 	}
+	changes = append(changes, fmt.Sprintf("ACR created draft #%d.", draft.ID))
 	for _, asset := range []publish.Asset{prepared.Assets.Archive, prepared.Assets.Metadata, prepared.Assets.Checksums} {
-		_, remoteBytes, err := service.releases.UploadAsset(ctx, repository, draft.ID, asset.Name, asset.ContentType, asset.Bytes)
+		uploaded, remoteBytes, err := service.releases.UploadAsset(ctx, repository, draft.ID, asset.Name, asset.ContentType, asset.Bytes)
+		if uploaded.ID > 0 {
+			changes = append(changes, fmt.Sprintf("Uploaded %q.", asset.Name))
+		}
 		if err != nil {
 			return Result{}, refusal(publish.CodeReleaseUpload, "upload release asset %q: %v\nrelease %s remains a draft", asset.Name, err, prepared.Identity.Tag)
 		}
@@ -123,7 +144,7 @@ func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (
 	}
 	published, err := service.releases.PublishRelease(ctx, repository, draft.ID)
 	if err != nil {
-		return Result{}, refusal(publish.CodeReleaseUpload, "publish verified draft release %s: %v\nretry while it remains a draft", prepared.Identity.Tag, err)
+		return Result{}, refusal(publish.CodeReleaseUpload, "publish verified draft release %s: %v\ncheck the release on GitHub before retrying", prepared.Identity.Tag, err)
 	}
 	if published.ID != draft.ID || published.Draft || published.Prerelease {
 		return Result{}, refusal(publish.CodeReleaseUpload, "GitHub returned non-final metadata for release %s\ninspect the release before retrying", prepared.Identity.Tag)
@@ -171,39 +192,50 @@ func refusal(code, format string, args ...any) *publish.Error {
 	return &publish.Error{Code: code, Message: diagnostic.Messagef(false, format, args...), TextMessage: diagnostic.Textf(format, args...)}
 }
 
-func (service *Service) rejectedDraft(ctx context.Context, repository dependency.Repository, prepared publish.Prepared, previous dependency.Release, api *dependency.GitHubAPIError) *publish.Error {
+func (service *Service) rejectedDraft(ctx context.Context, repository dependency.Repository, prepared publish.Prepared, retry diagnostic.CommandLine, api *dependency.GitHubAPIError) *publish.Error {
 	tag := prepared.Identity.Tag
-	state := "Nothing was published or uploaded."
-	if previous.Draft {
-		state = fmt.Sprintf("ACR deleted the previous draft #%d. %s", previous.ID, state)
+	var details []string
+	if api.Summary != "" {
+		details = append(details, diagnostic.Escape(api.Summary))
 	}
-	reason := api.Message
-	action := "Check the repository's release requirements and the pushed tag on GitHub."
-	if api.Field != "" {
-		reason = diagnostic.Token(api.Field)
-		switch api.Field {
-		case "tag_name", "name":
-			reason = fmt.Sprintf("%s=%q", api.Field, tag)
-			if api.Code == "invalid" {
-				action = "Check GitHub's tag rules. For a new tag, update version in agent-plugin.yaml, commit the change and push the matching tag before running acr publish."
-			}
+	rejectedTag := false
+	for _, field := range api.Validation {
+		var value string
+		switch field.Field {
+		case "name", "tag_name":
+			value = tag
+			rejectedTag = rejectedTag || field.Code == "invalid" || field.Code == "custom"
 		case "target_commitish":
-			reason = fmt.Sprintf("target_commitish=%q", prepared.Identity.Commit)
+			value = prepared.Identity.Commit
 		}
-		if api.Code != "" {
-			reason += " (" + diagnostic.Token(api.Code) + ")"
-		}
+		details = append(details, field.Describe(value))
 	}
-	diagnosis := fmt.Sprintf("GitHub rejected draft %s (422): %s. %s", tag, reason, state)
+	if len(details) == 0 {
+		details = []string{diagnostic.Escape(api.Message)}
+	}
+	headline := fmt.Sprintf("GitHub rejected draft %s (422).", tag)
+	state := "Nothing was published or uploaded."
+	diagnosis := strings.Join(append([]string{headline}, details...), " ") + " " + state
+	action := "Check the repository's release requirements and the pushed tag on GitHub."
 	release, found, lookupErr := service.releases.LookupRelease(ctx, repository, tag)
-	if lookupErr != nil {
+	switch {
+	case lookupErr != nil:
 		action = fmt.Sprintf("Could not verify the release: %v. Check the repository's releases on GitHub.", lookupErr)
-	} else if found && !release.Draft {
+	case found && !release.Draft:
 		return existingRelease(prepared, release.HTMLURL, diagnosis)
-	} else if found {
+	case found && release.HTMLURL != "":
+		action = fmt.Sprintf("Inspect the draft at %s before making any changes.", release.HTMLURL)
+	case found:
 		action = "Inspect the draft now on GitHub before making any changes."
+	case rejectedTag:
+		action = "Check the repository's rules for the version tag from agent-plugin.yaml. If the required tag format conflicts with those rules, ask the repository owner to allow it."
 	}
 	failure := refusal(publish.CodeReleaseUpload, "%s\n%s", diagnosis, action)
+	failure.TextMessage = diagnostic.Escape(headline) + "\n" + strings.Join(details, "\n") + "\n" + state + " " + diagnostic.Escape(action)
+	if lookupErr == nil && !found && rejectedTag {
+		failure.Message += " Then run " + string(retry)
+		failure.TextMessage += "\nThen run " + string(retry)
+	}
 	failure.Cause = api
 	return failure
 }

@@ -10,17 +10,21 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/eval"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
+	"github.com/jbaruch/agentic-context-registry/internal/skillquality"
 )
 
 func TestPublishExistingReleaseUsesOperationalExit(t *testing.T) {
@@ -701,7 +705,89 @@ func TestAuthorRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := run("publish", "--dry-run"); !strings.Contains(got, "acr validate .") || !strings.Contains(got, "Nothing was uploaded") || strings.Contains(got, "fatal:") {
+	if got := run("publish", ".", "--project", ".", "--dry-run"); !strings.Contains(got, "acr validate . --project .") || !strings.Contains(got, "acr publish . --project . --dry-run") || !strings.Contains(got, "Nothing was uploaded") || strings.Contains(got, "fatal:") {
 		t.Errorf("outside Git: %s", got)
+	}
+}
+
+func TestAuthorRecoveryCommands(t *testing.T) {
+	example, err := filepath.Abs("../../examples/minimal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	project := "./author's project\t"
+	target := "../package's files\nnext\x1b"
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(project, target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{project, filepath.Join(project, target)} {
+		if err := os.WriteFile(filepath.Join(dir, "agent-plugin.yaml"), []byte("name: [\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	valid := target + "/valid"
+	if err := os.CopyFS(filepath.Join(project, valid), os.DirFS(example)); err != nil {
+		t.Fatal(err)
+	}
+	missing := target + "/missing"
+	if err := os.CopyFS(filepath.Join(project, missing), os.DirFS(example)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(project, missing, "rules/project-guidance.md")); err != nil {
+		t.Fatal(err)
+	}
+	prepared := fixturePrepared(t)
+	client := dependency.NewGitHubClient(
+		dependency.WithHTTPClient(&http.Client{Transport: rejectedDraftTransport{}}),
+		dependency.WithTokenProvider(func(context.Context) string { return "fixture" }),
+	)
+	_, rejection := client.CreateRelease(t.Context(), dependency.Repository{Owner: "example", Name: "all-agents"}, prepared.Identity.Tag, prepared.Identity.Commit)
+	remote := &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true, createErr: rejection}
+	preview := cli.ApplicationFunc(func(_ context.Context, in cli.Invocation) (cli.Result, error) { return eval.Execute(in) })
+	app := newApplication(NewService(fakePreparer{prepared: prepared}, remote), skillquality.NewApplication(preview))
+	for _, tc := range []struct{ args, want []string }{
+		{[]string{"validate", target, "--project", project}, nil},
+		{[]string{"validate", target + "/agent-plugin.yaml", "--project", project, "--json"}, []string{"validate", target, "--project", project, "--json"}},
+		{[]string{"validate", missing, "--project", project, "--json"}, nil},
+		{[]string{"eval", valid, "--project", project, "--repeats", "4"}, nil},
+		{[]string{"publish", target, "--project", project}, nil},
+		{[]string{"lint", "--project", project, "--root", target, "--max-lines", "11"}, nil},
+		{[]string{"review", "--runner", "claude", "--project", project}, nil},
+		{[]string{"eval", target, "--skill", "demo", "--runner", "claude", "--project", project, "--repeats", "3", "--json"}, []string{"eval", target, "--skill", "demo", "--runner", "claude-code", "--project", project, "--repeats", "3", "--json"}},
+	} {
+		t.Run(tc.args[0], func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := cli.New(&stdout, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), tc.args); code == 0 {
+				t.Fatalf("expected failure, got %s", stdout.String())
+			}
+			message := stderr.String()
+			if slices.Contains(tc.args, "--json") {
+				var env struct{ Error struct{ Message string } }
+				if err := json.Unmarshal(stderr.Bytes(), &env); err != nil {
+					t.Fatal(err)
+				}
+				message = env.Error.Message
+			}
+			_, cmd, found := strings.Cut(message, "acr "+tc.args[0]+" ")
+			if !found {
+				t.Fatalf("missing retry in %q", message)
+			}
+			args, err := exec.Command("sh", "-c", `printf '%s\0' `+strings.TrimSuffix(cmd, "\n")).Output()
+			if err != nil {
+				t.Fatalf("parse %q: %v", cmd, err)
+			}
+			want := tc.want
+			if want == nil {
+				want = tc.args
+			}
+			got := strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")
+			if !slices.Equal(got, want[1:]) {
+				t.Errorf("shell parsed %q, want %q", got, want[1:])
+			}
+		})
 	}
 }

@@ -58,7 +58,7 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 	if err != nil {
 		var decode *manifest.DecodeError
 		if errors.As(err, &decode) {
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "skill_discovery_failed", Cause: err, Actionable: true}.WithMessage("Cannot read skills from %s. YAML error: %s\nFix the manifest, then run %s", filepath.Join(invocation.ProjectDirectory, manifest.Filename), decode.Err, skillCommand(invocation))
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "skill_discovery_failed", Cause: err, Actionable: true}.WithMessage("Cannot read skills from %s. YAML error: %s\nFix the manifest, then run %s", filepath.Join(invocation.ProjectDirectory, manifest.Filename), decode.Err, invocation.AuthorCommand())
 		}
 		return cli.Result{}, discoveryError(err)
 	}
@@ -88,15 +88,15 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 	}{rows}}
 	if missingRunner > 0 && missingRunner == len(rows) {
 		result.Message = ""
-		return result, refusal(cli.ExitOperational, "skill_review_failed", fmt.Sprintf("Claude Code is unavailable. 0 of %d skills reviewed. Install Claude Code and make claude available on PATH, then run %s", len(rows), skillCommand(original)), nil)
+		return result, refusal(cli.ExitOperational, "skill_review_failed", fmt.Sprintf("Claude Code is unavailable. 0 of %d skills reviewed. Install Claude Code and make claude available on PATH, then run %s", len(rows), original.AuthorCommand()), nil)
 	}
 	if !failed {
 		return result, nil
 	}
 	if invocation.Command == cli.CommandLint {
-		return result, refusal(cli.ExitOperational, "skill_lint_failed", "correct the reported skill lint errors and rerun "+skillCommand(original), nil)
+		return result, refusal(cli.ExitOperational, "skill_lint_failed", "correct the reported skill lint errors and rerun "+string(original.AuthorCommand()), nil)
 	}
-	return result, refusal(cli.ExitOperational, "skill_review_failed", "address the reported skill review errors and rerun "+skillCommand(original), nil)
+	return result, refusal(cli.ExitOperational, "skill_review_failed", "address the reported skill review errors and rerun "+string(original.AuthorCommand()), nil)
 }
 
 func discoveryError(err error) error {
