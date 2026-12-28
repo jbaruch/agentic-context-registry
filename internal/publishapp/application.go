@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -82,7 +83,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 func publicationError(err error) error {
 	var refusal *publish.Error
 	if errors.As(err, &refusal) {
-		return &cli.Error{ExitCode: cli.ExitOperational, Actionable: refusal.Code == publish.CodeReleaseExists, Code: refusal.Code, Message: refusal.Message, TextMessage: refusal.TextMessage, Cause: err}
+		actionable := refusal.Code == publish.CodeReleaseExists || dependency.IsGitHubStatus(refusal, http.StatusUnprocessableEntity)
+		return &cli.Error{ExitCode: cli.ExitOperational, Actionable: actionable, Code: refusal.Code, Message: refusal.Message, TextMessage: refusal.TextMessage, Cause: err}
 	}
 	var validation *manifest.ValidationErrors
 	if errors.As(err, &validation) && len(validation.Issues) != 0 {

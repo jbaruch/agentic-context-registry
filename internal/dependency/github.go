@@ -679,6 +679,10 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 	contents, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	var payload struct {
 		Message string `json:"message"`
+		Errors  []struct {
+			Field string `json:"field"`
+			Code  string `json:"code"`
+		} `json:"errors"`
 	}
 	if readErr == nil {
 		_ = json.Unmarshal(contents, &payload)
@@ -724,10 +728,12 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 		text = diagnostic.Escape(message) + "\n" + advice
 		message += "; " + advice
 	}
-	return &RemoteError{
-		StatusCode: response.StatusCode,
-		Err:        &GitHubAPIError{text: text, StatusCode: response.StatusCode, Message: message, RateLimited: gitHubRateLimited(response, payload.Message)},
+	api := &GitHubAPIError{text: text, StatusCode: response.StatusCode, Message: message, RateLimited: gitHubRateLimited(response, payload.Message)}
+	if response.StatusCode == http.StatusUnprocessableEntity && len(payload.Errors) > 0 {
+		api.Field = payload.Errors[0].Field
+		api.Code = payload.Errors[0].Code
 	}
+	return &RemoteError{StatusCode: response.StatusCode, Err: api}
 }
 
 func gitHubRateLimited(response *http.Response, message string) bool {

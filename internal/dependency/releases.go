@@ -22,6 +22,8 @@ const ReleaseMetadataAssetName = "acr-package.json"
 // RateLimited records a 429, or a 403 carrying GitHub's rate-limit headers or
 // its documented secondary rate limit message.
 type GitHubAPIError struct {
+	Field       string
+	Code        string
 	text        string
 	StatusCode  int
 	Message     string

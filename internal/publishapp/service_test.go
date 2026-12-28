@@ -1,13 +1,16 @@
 package publishapp
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
@@ -132,6 +135,45 @@ func TestFailedPublishUploadsNothingVisible(t *testing.T) {
 	}
 }
 
+type rejectedDraftTransport struct{}
+
+func (rejectedDraftTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: 422, Status: "422 Unprocessable Content", Request: req,
+		Body: io.NopCloser(strings.NewReader(`{"message":"Validation Failed","errors":[{"field":"tag_name","code":"invalid"}]}`)),
+	}, nil
+}
+
+func TestRejectedReplacementDraft(t *testing.T) {
+	prepared := fixturePrepared(t)
+	client := dependency.NewGitHubClient(dependency.WithHTTPClient(&http.Client{Transport: rejectedDraftTransport{}}),
+		dependency.WithTokenProvider(func(context.Context) string { return "fixture" }))
+	_, rejected := client.CreateRelease(t.Context(), dependency.Repository{Owner: "example", Name: "all-agents"}, prepared.Identity.Tag, prepared.Identity.Commit)
+	for _, jsonMode := range []bool{false, true} {
+		remote := &fakeReleases{
+			existing: dependency.Release{ID: 1, Tag: prepared.Identity.Tag, Draft: true, Assets: []dependency.ReleaseAsset{{ID: 10, Name: publish.MetadataAssetName}}},
+			exists:   true, tagCommit: prepared.Identity.Commit, tagExists: true,
+			assetBytes: prepared.Assets.Metadata.Bytes, createErr: rejected,
+		}
+		args := []string{"publish"}
+		if jsonMode {
+			args = append(args, "--json")
+		}
+		var stdout, stderr bytes.Buffer
+		app := newApplication(NewService(fakePreparer{prepared: prepared}, remote), nil)
+		exit := cli.New(&stdout, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), args)
+		got := stderr.String()
+		if exit != 1 || stdout.Len() != 0 || remote.deleteCalls != 1 || remote.uploadCalls != 0 || remote.publishCalls != 0 || strings.Contains(got, "retry the command") {
+			t.Errorf("rejected replacement: exit %d %s", exit, got)
+		}
+		for _, detail := range []string{"tag_name", "invalid", prepared.Identity.Tag, "deleted", "Nothing was published or uploaded", "agent-plugin.yaml"} {
+			if !strings.Contains(got, detail) {
+				t.Errorf("missing %q in %s", detail, got)
+			}
+		}
+	}
+}
+
 func TestPublishReportsRejectedDraft(t *testing.T) {
 	prepared := fixturePrepared(t)
 	remote := &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true,
@@ -243,6 +285,8 @@ func (fake *fakeReleases) PublishRelease(_ context.Context, _ dependency.Reposit
 
 func (fake *fakeReleases) DeleteRelease(context.Context, dependency.Repository, int64) error {
 	fake.deleteCalls++
+	fake.exists = false
+	fake.existing = dependency.Release{}
 	return nil
 }
 
