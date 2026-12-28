@@ -567,3 +567,33 @@ func TestAutomaticSharingPreservesProjectYAML(t *testing.T) {
 		})
 	}
 }
+
+func TestPulledGrokSelectionUsesLocalHookReceipt(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneySmallPackage(t, "example/hooks", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	install := func(t *testing.T, grok bool) *journeyProject {
+		project := newJourneyProject(t, github)
+		if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("git init: %s: %v", out, err)
+		}
+		reverify2Put(t, project.root, "AGENTS.source.md", "Project instructions.\n", 0644)
+		args := []string{"install", plugin.source, "--agent", "claude-code", "--agent", "antigravity", "--freshness", "none", "--non-interactive"}
+		if grok {
+			args = append(args, "--agent", "grok")
+		}
+		project.run(0, args...)
+		return project
+	}
+	upstream := install(t, true)
+	for _, command := range []string{"install", "realize"} {
+		t.Run(command, func(t *testing.T) {
+			project := install(t, false)
+			for _, file := range []string{"agents.yaml", dependency.LockFilename} {
+				reverify2Put(t, project.root, file, readProjectFile(t, upstream, file), 0644)
+			}
+			project.run(0, command, "--non-interactive")
+			assertProjectFile(t, project, ".claude/settings.json", readProjectFile(t, upstream, ".claude/settings.json"), 0644)
+		})
+	}
+}

@@ -299,6 +299,10 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		if err != nil {
 			return err
 		}
+		evidence, err := readCheckoutEvidence(ctx, root, previous, realize.ModeDryRun)
+		if err != nil {
+			return err
+		}
 		if _, _, err := configureNativeHooks(ctx, root, adapters, ids, packages); err != nil {
 			return err
 		}
@@ -308,7 +312,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		}
 		coordinator.SeeAgents(ids, ids)
 		coordinator.ProjectInstructions = source
-		intents, err := coordinator.Realize(ctx, snapshot, withFreshness, previous, priorConfigOptions(previous))
+		intents, err := coordinator.Realize(ctx, snapshot, withFreshness, evidence.comparison, priorConfigOptions(previous))
 		if err != nil {
 			return &selectionRenderError{err}
 		}

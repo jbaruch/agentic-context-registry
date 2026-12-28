@@ -420,43 +420,18 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
-	var appliedBefore, ignoreBefore realize.StateFile
-	var appliedExists, ignoreExists bool
-	var receiptProblem string
-	if err := refuseTrackedApplied(ctx, root); err != nil {
+	evidence, err := readCheckoutEvidence(ctx, root, committed, mode)
+	if err != nil {
 		return Result{}, err
 	}
-	appliedBefore, appliedExists, err = realize.ReadRootStateFile(root, appliedPath)
-	if err != nil {
-		var oversized *realize.FileTooLargeError
-		if !errors.As(err, &oversized) {
-			return Result{}, err
-		}
-		if mode != realize.ModeCheck && mode != realize.ModeDryRun {
-			return Result{}, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry 'acr realize'"), "preserve .agents/registry.lock")
-		}
-		receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, err)
-	}
+	appliedBefore, applied, receiptProblem := evidence.file, evidence.eligible, evidence.problem
+	var ignoreBefore realize.StateFile
+	var ignoreExists bool
 	if !tracked {
 		ignoreBefore, ignoreExists, err = realize.ReadRootStateFile(root, appliedIgnorePath)
 		if err != nil {
 			return Result{}, err
 		}
-	}
-	applied := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
-	if appliedExists {
-		if decoded, decodeErr := realize.BoundAppliedReceipt(root, appliedBefore.Content); decodeErr == nil {
-			_, eligible, evidenceErr := realize.RootComparisonLedger(root, committed, decoded)
-			if evidenceErr == nil {
-				applied = eligible
-			} else {
-				receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, evidenceErr)
-			}
-		} else {
-			receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, decodeErr)
-		}
-	} else if receiptProblem == "" {
-		receiptProblem = appliedPath + " is missing last-applied evidence"
 	}
 	receiptAdvice := []string{
 		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run 'acr realize'",
@@ -908,7 +883,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	plan.Operations = operations
-	if mode == realize.ModeApply && runErr == nil && receiptProblem != "" && appliedExists {
+	if mode == realize.ModeApply && runErr == nil && receiptProblem != "" && appliedBefore.BeforeExists {
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "; "), TextMessage: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "\n")})
 	}
 	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && plan.HasChanges() {
