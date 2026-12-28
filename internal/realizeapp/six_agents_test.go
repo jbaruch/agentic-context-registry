@@ -835,3 +835,82 @@ func TestRealizeReportsSkillDestinations(t *testing.T) {
 		}
 	}
 }
+
+func TestGrokRenamedSkillAfterLockChange(t *testing.T) {
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "1")
+	root, loader, service := sharedSkillFixture(t, []string{"claude-code", "grok"}, false, firstSource)
+	pkg := loader.packages[firstSource]
+	const header = "---\nname: deployment-guide\ndescription: Deployment guide\n---\n"
+	source := filepath.Join(pkg.root, "skills/skill0/SKILL.md")
+	writeFixture(t, source, []byte(header+"Old revision.\n"), 0644)
+	app := &Application{service: service}
+	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	const old = ".claude/skills/acr__example__first__skill0/SKILL.md"
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Agents = []string{"grok"}
+	pkg.manifest.Artifacts.Skills[0].ID = "renamed"
+	writeFixture(t, source, []byte(header+"Current revision.\n"), 0644)
+
+	// A second checkout realizes the new lock while the first retains its old files.
+	other := t.TempDir()
+	if err := dependency.WriteState(other, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Run(t.Context(), other, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	pulled, err := dependency.LoadState(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dependency.WriteState(root, pulled); err != nil {
+		t.Fatal(err)
+	}
+	// The current output can already be present (for example after realization
+	// by an older CLI). The old descriptor alone must make check fail.
+	if err := os.CopyFS(filepath.Join(root, ".grok"), os.DirFS(filepath.Join(other, ".grok"))); err != nil {
+		t.Fatal(err)
+	}
+	before := hashProjectTree(t, root)
+	for _, command := range []string{"check", "realize"} {
+		_, stderr, status := runCLI(t, app, command, "--project", root)
+		if status != cli.ExitOperational || !strings.Contains(stderr, old) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("%s with a pulled lock: exit %d, %s", command, status, stderr)
+		}
+	}
+
+	// With ownership still in the lock, ordinary realization retires the complete old skill.
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	requireExists(t, root, false, old, filepath.Join(filepath.Dir(old), "run.sh"))
+	requireExists(t, root, true, ".grok/skills/acr__example__first__renamed/SKILL.md")
+	if _, stderr, status := runCLI(t, app, "check", "--project", root); status != 0 {
+		t.Fatalf("after retirement: exit %d, %s", status, stderr)
+	}
+	writeFixture(t, filepath.Join(root, "user-guide.md"), []byte("---\nname: Deployment_Guide\ndescription: User guide\n---\nUser revision.\n"), 0644)
+	for _, tree := range []string{".agents/skills", ".cursor/skills", ".grok/skills"} {
+		filename := filepath.Join(tree, "group", "user-copy", "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, filename)), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../../../../user-guide.md", filepath.Join(root, filename)); err != nil {
+			t.Fatal(err)
+		}
+		if _, stderr, status := runCLI(t, app, "check", "--project", root); status != cli.ExitOperational || !strings.Contains(stderr, "Extra discovered skills") || !strings.Contains(stderr, filename) {
+			t.Fatalf("duplicate in %s: exit %d, %s", tree, status, stderr)
+		}
+		if err := os.Remove(filepath.Join(root, filename)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

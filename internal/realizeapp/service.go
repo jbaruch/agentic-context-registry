@@ -762,7 +762,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return Result{}, err
 		}
-		if err := refuseStaleSkills(ctx, root, committed, skillLayout, skills); err != nil {
+		if err := refuseStaleSkills(ctx, root, scoped, skillLayout, skills, intents); err != nil {
 			return Result{}, err
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
@@ -1218,27 +1218,32 @@ func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize
 
 // After a lock or selection change, only an owned, untracked skill will
 // actually be retired. Report the other visible copies before applying.
-func refuseStaleSkills(ctx context.Context, root *os.Root, committed realize.Ledger, layout adapter.SkillLayout, skills map[string][]string) error {
+func refuseStaleSkills(ctx context.Context, root *os.Root, scoped realize.Ledger, layout adapter.SkillLayout, skills map[string][]string, intents []realize.Intent) error {
+	candidates, err := grokSkillCopies(root, layout.UnownedRoots("grok", nil), skills, intents)
+	if err != nil {
+		return err
+	}
+	for name, written := range skills {
+		for _, tree := range layout.UnownedRoots("cursor", written) {
+			filename := path.Join(tree, name, "SKILL.md")
+			if _, err := root.Stat(filename); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			candidates = append(candidates, filename)
+		}
+	}
 	owned := map[string]bool{}
-	for _, target := range committed.Targets {
-		owned[target.Path] = true
+	for _, target := range scoped.Targets {
+		owned[target.Path] = target.Ownership == realize.OwnershipGenerated
 	}
 	var extra, retiring []string
-	for name, written := range skills {
-		for _, agent := range []string{"cursor", "grok"} {
-			for _, tree := range layout.UnownedRoots(agent, written) {
-				filename := path.Join(tree, name, "SKILL.md")
-				if _, err := root.Stat(filename); errors.Is(err, os.ErrNotExist) {
-					continue
-				} else if err != nil {
-					return err
-				}
-				if owned[filename] {
-					retiring = append(retiring, filename)
-				} else {
-					extra = append(extra, filename)
-				}
-			}
+	for _, filename := range candidates {
+		if owned[filename] {
+			retiring = append(retiring, filename)
+		} else {
+			extra = append(extra, filename)
 		}
 	}
 	if len(retiring) > 0 {
