@@ -1006,7 +1006,7 @@ func interruptSkillSetup(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	dest := ".codex/skills/acr"
-	previous := ".codex/skills/.acr-interrupted/previous"
+	previous := ".codex/skills/.acr-ABCDEFGHIJKLMNOPQRSTUVWXYZ/previous"
 	writeTestFile(t, dest+"/SKILL.md", testSkill+"my edit")
 	writeTestFile(t, dest+"/notes.md", "my notes")
 	if err := os.Mkdir(filepath.Dir(previous), 0700); err != nil {
@@ -1022,6 +1022,13 @@ func TestSkillRecoversInterruptedSetup(t *testing.T) {
 	for _, command := range []string{"setup", "status", "remove"} {
 		t.Run(command, func(t *testing.T) {
 			dest, previous := interruptSkillSetup(t)
+			if command == "status" {
+				stage := ".codex/skills/.acr-skill-schema_version=1-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+				if err := os.Rename(filepath.Dir(previous), stage); err != nil {
+					t.Fatal(err)
+				}
+				previous = filepath.Join(stage, "previous")
+			}
 			result, err := runSkill(t, command, "codex")
 			if err != nil || len(result.Notices) != 1 || !strings.Contains(result.Notices[0].Message, previous) || !strings.Contains(result.Notices[0].Message, "Restored") {
 				t.Errorf("recovery: %+v, %v", result, err)
@@ -1087,7 +1094,7 @@ func TestSkillRecoveryOverFreshInstall(t *testing.T) {
 
 func TestSkillRecoveryKeepsAmbiguousCopies(t *testing.T) {
 	dest, previous := interruptSkillSetup(t)
-	second := ".codex/skills/.acr-second/previous/notes.md"
+	second := ".codex/skills/.acr-skill-schema_version=1-ABCDEFGHIJKLMNOPQRSTUVWXYZ/previous/notes.md"
 	writeTestFile(t, second, "second")
 	result, err := runSkill(t, "setup", "codex", "cursor")
 	if err == nil || result.ExitCode != cli.ExitConflict || !strings.Contains(skillItems(t, result)[0].Remedy, previous) {
@@ -1119,5 +1126,49 @@ func TestSkillRecoveryReportsRestoredConflict(t *testing.T) {
 	}
 	if _, err := os.Stat(saved); err != nil {
 		t.Errorf("lost staged file: %v", err)
+	}
+}
+
+func TestSkillRecoveryValidatesBeforeDisplacingInstall(t *testing.T) {
+	for _, scenario := range []string{"lookalike", "mid-move", "missing reference"} {
+		t.Run(scenario, func(t *testing.T) {
+			dest, previous := interruptSkillSetup(t)
+			if err := os.Rename(filepath.Dir(previous), "aside"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := runSkill(t, "setup", "codex"); err != nil {
+				t.Fatal(err)
+			}
+			stage := ".codex/skills/.acr-skill-schema_version=1-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+			if scenario == "lookalike" {
+				stage = ".codex/skills/.acr-backup"
+			}
+			if err := os.Rename("aside", stage); err != nil {
+				t.Fatal(err)
+			}
+			previous = filepath.Join(stage, "previous")
+			edit := filepath.Join(previous, "SKILL.md")
+			switch scenario {
+			case "mid-move":
+				saved := filepath.Join(stage, "SKILL.md")
+				if err := os.Rename(edit, saved); err != nil {
+					t.Fatal(err)
+				}
+				edit = saved
+			case "missing reference":
+				if err := os.Remove(filepath.Join(previous, "references", "cli.md")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result, err := runSkill(t, "status", "codex")
+			if err == nil || result.ExitCode != cli.ExitConflict || !strings.Contains(skillItems(t, result)[0].Remedy, previous) {
+				t.Errorf("unsafe candidate: %+v, %v", result, err)
+			}
+			for path, want := range map[string]string{dest + "/SKILL.md": cli.BundledSkill("1.0.0"), edit: testSkill + "my edit", previous + "/notes.md": "my notes"} {
+				if data, err := os.ReadFile(path); err != nil || string(data) != want {
+					t.Errorf("lost or changed %s: %v", path, err)
+				}
+			}
+		})
 	}
 }

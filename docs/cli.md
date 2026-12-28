@@ -326,7 +326,9 @@ User-scope commands follow a symlinked agent configuration directory, such as `~
 
 If a skill operation stops after moving the skill to `.acr-*/previous`, the next setup, status or remove restores it before continuing. **Status can write during recovery.** Recovery replaces only a complete, unmodified ACR install with verified file and directory ownership. If the destination is missing, recovery moves the previous directory back into place. A dry run previews recovery without moving files. Text and JSON report the source path in a `skill_recovery` notice.
 
-If both copies contain changes or there are multiple interrupted copies, ACR keeps them, exits 4 and prints the command to set one copy aside and check status. Other selected destinations still run.
+Before replacing a working install, ACR checks that the previous copy has a usable ACR entry point and a nonempty CLI reference. If this check fails, the destination contains personal files, the stage name is unrecognized or there are multiple interrupted copies, ACR keeps the copies, exits 4 and prints the command to set one copy aside and check status. Other selected destinations still run.
+
+`internal/setupapp` owns the skill transaction format. Setup and remove create `.acr-skill-schema_version=1-TOKEN` beside `acr`, where `TOKEN` is 26 uppercase Base32 characters. Under the skills directory lock, all three commands recognize this format and the legacy `.acr-TOKEN` format. The directory name records the transaction version and the child name records the phase. Only `previous/` is recoverable. `new/` is unpublished and `removed/` is committed for deletion. Recovery consumes a legacy stage by restoring it. The next write uses version 1. Files remaining beside `previous/` stay in the stage for inspection.
 
 Preview a project install for Codex:
 

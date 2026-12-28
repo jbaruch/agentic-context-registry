@@ -14,6 +14,21 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
+// The stage name carries the transaction schema. Legacy stages used only
+// the .acr- prefix and the same 26-character crypto/rand.Text token.
+const (
+	skillStagePrefix = ".acr-skill-schema_version=1-"
+	skillTokenLength = 26
+)
+
+func knownSkillStage(stage string) bool {
+	token, ok := strings.CutPrefix(filepath.Base(stage), skillStagePrefix)
+	if !ok {
+		token = strings.TrimPrefix(filepath.Base(stage), ".acr-")
+	}
+	return len(token) == skillTokenLength && strings.Trim(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == ""
+}
+
 // Lock the skills directory itself so user and project aliases serialize
 // recovery with live writers. The OS releases the lock on process death.
 func (p *skillPlan) lockSkills(ctx context.Context, root *os.Root) (func() error, error) {
@@ -66,20 +81,36 @@ func (p *skillPlan) previousSkills(root *os.Root) ([]string, error) {
 func (p *skillPlan) recoverSkill(root *os.Root, candidates []string, markdown, reference string) error {
 	previous := candidates[0]
 	source := filepath.Join(root.Name(), previous)
+	stage := filepath.Dir(previous)
+	block := func(reason string) error {
+		p.status, p.conflictPath = "blocked", source
+		p.recoveryConflict = reason
+		return nil
+	}
+	if len(candidates) > 1 {
+		return block(fmt.Sprintf("Kept all %d interrupted copies.", len(candidates)))
+	}
+	if !knownSkillStage(stage) {
+		return block("Kept an unrecognized recovery directory.")
+	}
+
 	// Only a complete, receipt-owned install with both original directories and
 	// no extra entries can be displaced. Reuse removal's checks under the lock.
 	fresh := skillPlan{path: p.path, invocation: cli.Invocation{Subcommand: "remove"}}
-	err := fresh.planAt(root, p.path, markdown, reference)
-	if len(candidates) > 1 || err != nil || fresh.existed && (!fresh.removesTree() || len(fresh.discard) != len(skillNames)+1) {
-		p.status, p.conflictPath = "blocked", source
-		p.recoveryConflict = "Kept both copies."
-		if len(candidates) > 1 {
-			p.recoveryConflict = fmt.Sprintf("Kept all %d interrupted copies.", len(candidates))
+	if err := fresh.planAt(root, p.path, markdown, reference); err != nil {
+		return block(fmt.Sprintf("Kept both copies. Cannot verify the installed skill (%v).", err))
+	}
+	if fresh.existed {
+		if !fresh.removesTree() || len(fresh.discard) != len(skillNames)+1 {
+			return block("Kept both copies.")
 		}
-		if err != nil {
-			p.recoveryConflict += fmt.Sprintf(" Cannot verify the installed skill (%v).", err)
+		candidate := skillPlan{invocation: cli.Invocation{Subcommand: "status"}}
+		if err := candidate.planAt(root, previous, markdown, reference); err != nil {
+			return block(fmt.Sprintf("Kept both copies. Cannot verify the previous skill (%v).", err))
 		}
-		return nil
+		if !candidate.complete {
+			return block("Kept both copies because the previous skill is incomplete.")
+		}
 	}
 	detail := "the skill"
 	if fresh.existed {
@@ -98,7 +129,6 @@ func (p *skillPlan) recoverSkill(root *os.Root, candidates []string, markdown, r
 		return diagnostic.WithAdvice(err, fmt.Sprintf("check permissions and retry to restore %s", source))
 	}
 	p.recovery = fmt.Sprintf("Restored %s from %s.", detail, source)
-	stage := filepath.Dir(previous)
 	entries, err := skillChildren(root, stage)
 	if err != nil {
 		return err

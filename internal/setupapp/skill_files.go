@@ -46,6 +46,7 @@ type skillPlan struct {
 	invocation         cli.Invocation
 	files              []skillFile
 	existed            bool
+	complete           bool
 	hashes             skillHashes
 	// discard holds only known regular files with their verified hashes.
 	discard map[string]string
@@ -225,6 +226,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 			entry := entries["SKILL.md"]
 			p.status = "foreign"
 			if entry.usable {
+				p.complete = strings.TrimSpace(entries["references/cli.md"].body) != ""
 				p.status = "outdated"
 				if entry.body == markdown && entries["references/cli.md"].body == reference {
 					p.status = "current"
@@ -558,7 +560,7 @@ func (p *skillPlan) apply(ctx context.Context, markdown, reference string) (err 
 }
 
 func (p *skillPlan) applyLocked(root *os.Root, markdown, reference string) (err error) {
-	stage := filepath.Join(filepath.Dir(p.path), ".acr-"+rand.Text())
+	stage := filepath.Join(filepath.Dir(p.path), skillStagePrefix+rand.Text()[:skillTokenLength])
 	if err = root.Mkdir(stage, 0700); err != nil {
 		return err
 	}
