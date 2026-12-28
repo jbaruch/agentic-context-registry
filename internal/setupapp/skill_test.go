@@ -2,6 +2,7 @@ package setupapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -67,7 +68,7 @@ func openSkillRoot(t *testing.T) *os.Root {
 	}
 	t.Cleanup(func() { root.Close() })
 	plan := plannedSkill(t, root, "setup", testSkill)
-	if err := plan.apply(testSkill, testReference); err != nil {
+	if err := plan.apply(t.Context(), testSkill, testReference); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -76,7 +77,7 @@ func openSkillRoot(t *testing.T) *os.Root {
 func plannedSkill(t *testing.T, root *os.Root, cmd, markdown string) *skillPlan {
 	t.Helper()
 	p := &skillPlan{base: root.Name(), path: "acr"}
-	if err := p.inspect(cli.Invocation{Subcommand: cmd, SkillForce: true}, markdown, testReference); err != nil {
+	if err := p.inspect(t.Context(), cli.Invocation{Subcommand: cmd, SkillForce: true}, markdown, testReference); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -347,7 +348,7 @@ func TestSkillRestoresConcurrentReplacement(t *testing.T) {
 			}
 			writeTestFile(t, filepath.Join(root.Name(), "acr", "SKILL.md"), "# Personal\n")
 
-			err := plan.apply(testSkill+"new", testReference)
+			err := plan.apply(t.Context(), testSkill+"new", testReference)
 			if err == nil {
 				t.Fatal("the replaced copy was accepted")
 			}
@@ -371,7 +372,7 @@ func TestSkillRemoveNeverLeavesPartialCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		matches, _ := filepath.Glob(filepath.Join(project, ".cursor", "skills", ".acr-*", "previous", "references"))
+		matches, _ := filepath.Glob(filepath.Join(project, ".cursor", "skills", ".acr-*", "removed", "references"))
 		for _, match := range matches {
 			os.Chmod(match, 0o755)
 		}
@@ -402,10 +403,10 @@ func TestSkillReplaceRestoresOriginalOnWriteFailure(t *testing.T) {
 		}
 	})
 	plan := skillPlan{base: root.Name(), path: "acr"}
-	if err := plan.inspect(cli.Invocation{Subcommand: "setup"}, testSkill+"new", testReference+"new"); err != nil {
+	if err := plan.inspect(t.Context(), cli.Invocation{Subcommand: "setup"}, testSkill+"new", testReference+"new"); err != nil {
 		t.Fatal(err)
 	}
-	err := plan.apply(testSkill+"new", testReference+"new")
+	err := plan.apply(t.Context(), testSkill+"new", testReference+"new")
 	if !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("replace: err=%v, want permission error", err)
 	}
@@ -423,11 +424,11 @@ func TestSkillPreviewUsesRecordedHashes(t *testing.T) {
 	if !slices.Equal(plan.files, want) {
 		t.Fatalf("upgrade preview = %+v", plan.files)
 	}
-	if err := plan.apply(testSkill+"updated", testReference); err != nil {
+	if err := plan.apply(t.Context(), testSkill+"updated", testReference); err != nil {
 		t.Fatal(err)
 	}
 	remove := plannedSkill(t, root, "remove", testSkill+"updated")
-	if err := remove.apply(testSkill+"updated", testReference); err != nil {
+	if err := remove.apply(t.Context(), testSkill+"updated", testReference); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := root.Stat("acr/SKILL.md"); !os.IsNotExist(err) {
@@ -549,7 +550,7 @@ func TestSkillRemovalChecksDirectoryIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	remove := plannedSkill(t, root, "remove", testSkill)
-	if err := remove.apply(testSkill, testReference); err != nil {
+	if err := remove.apply(t.Context(), testSkill, testReference); err != nil {
 		t.Fatal(err)
 	}
 	if after, err := root.Stat("acr/references"); err != nil || !os.SameFile(before, after) {
@@ -565,7 +566,7 @@ func TestSkillV1ReceiptOwnsOnlyFiles(t *testing.T) {
 	header := "ACR skill hashes schema_version=1\n" + digest(testSkill) + "\n" + digest(testReference) + "\n"
 	writeTestFile(t, filepath.Join(root.Name(), "acr", skillReceipt), header+digest(header)+"\n")
 	remove := plannedSkill(t, root, "remove", testSkill)
-	if err := remove.apply(testSkill, testReference); err != nil {
+	if err := remove.apply(t.Context(), testSkill, testReference); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"acr/SKILL.md", "acr/references/cli.md", "acr/" + skillReceipt} {
@@ -628,7 +629,7 @@ func TestSkillSetupMigratesCurrentV1Receipt(t *testing.T) {
 	if !slices.Contains(setup.files, skillFile{Path: skillReceipt, Action: "replace", Owned: true}) {
 		t.Fatalf("migration omitted receipt: %+v", setup.files)
 	}
-	if err := setup.apply(testSkill, testReference); err != nil {
+	if err := setup.apply(t.Context(), testSkill, testReference); err != nil {
 		t.Fatal(err)
 	}
 	v2 := "ACR skill hashes schema_version=2\n" + files + "-\n-\n"
@@ -902,12 +903,11 @@ func TestSkillRemoveKeepsVersionEditOnRetry(t *testing.T) {
 	}
 }
 
-func unreadableSkillNotes(t *testing.T) {
+func unreadableSkillNotes(t *testing.T, dir string) {
 	t.Helper()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("requires Unix directory permissions enforced for the test user")
 	}
-	dir := ".claude/skills/acr/private"
 	writeTestFile(t, filepath.Join(dir, "notes.md"), "personal")
 	if err := os.Chmod(dir, 0); err != nil {
 		t.Fatal(err)
@@ -924,7 +924,7 @@ func unreadableSkillNotes(t *testing.T) {
 
 func TestSkillKeepsUnreadablePersonalDirectory(t *testing.T) {
 	skillProject(t, t.TempDir())
-	unreadableSkillNotes(t)
+	unreadableSkillNotes(t, ".claude/skills/acr/private")
 	for _, command := range []string{"setup", "status", "remove"} {
 		result, err := runSkill(t, command, "claude-code", "cursor")
 		if err != nil || strings.Count(result.Message, "private/") != 1 || !strings.Contains(result.Message, "kept (unreadable) private/") || !strings.Contains(result.Message, "cursor:") {
@@ -950,7 +950,12 @@ func TestSkillLinkedReceiptSkipsOnlyAffectedDestination(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	unreadableSkillNotes(t)
+	unreadableSkillNotes(t, ".claude/skills/acr/references/private")
+	for _, name := range []string{"link", "references/link"} {
+		if err := os.Symlink("missing", filepath.Join(".claude/skills/acr", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, interactive := range []bool{false, true} {
 		for _, step := range []struct{ command, cursor string }{{"setup", "installed"}, {"status", "current"}, {"remove", "removed"}} {
 			var stderr strings.Builder
@@ -966,10 +971,21 @@ func TestSkillLinkedReceiptSkipsOnlyAffectedDestination(t *testing.T) {
 			output := stderr.String()
 			claude, _, _ := strings.Cut(output, "\n")
 			if exit != cli.ExitConflict || strings.Count(claude, skillReceipt) != 1 || !strings.Contains(claude, "symlink") ||
-				strings.Count(output, "private/") != 1 || !strings.Contains(claude, "kept (unreadable) private/") || !strings.Contains(output, "cursor: "+step.cursor) {
+				strings.Count(output, "private/") != 1 || !strings.Contains(claude, "kept (unreadable) references/private/") ||
+				!strings.Contains(claude, "kept (user files) link, references/link") || !strings.Contains(output, "cursor: "+step.cursor) {
 				t.Errorf("%s interactive=%t: exit %d, output %q", step.command, interactive, exit, output)
 			}
 		}
+	}
+	var stderr strings.Builder
+	app := cli.ApplicationFunc(func(ctx context.Context, inv cli.Invocation) (cli.Result, error) {
+		return RunSkill(ctx, inv, machineWith(), "1.0.0", nil)
+	})
+	exit := cli.New(io.Discard, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), []string{"skill", "status", "--project", "--agent", "claude-code", "--json"})
+	var response struct{ Result struct{ Agents []skillItem } }
+	want := []skillFile{{Path: "link", Action: "keep"}, {Path: "references/link", Action: "keep"}, {Path: "references/private/", Action: "keep", Unreadable: true}}
+	if err := json.Unmarshal([]byte(stderr.String()), &response); err != nil || exit != cli.ExitConflict || len(response.Result.Agents) != 1 || !slices.Equal(response.Result.Agents[0].Files, want) {
+		t.Fatalf("blocked inventory: exit=%d, stderr=%s, err=%v", exit, stderr.String(), err)
 	}
 	if got, err := os.Readlink(link); err != nil || got != target {
 		t.Fatalf("receipt link: %q, %v", got, err)
@@ -979,5 +995,129 @@ func TestSkillLinkedReceiptSkipsOnlyAffectedDestination(t *testing.T) {
 	}
 	if _, err := os.Stat(".cursor/skills/acr/SKILL.md"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("Cursor entry after remove: %v", err)
+	}
+}
+
+// Simulate SIGKILL after the directory rename, before setup writes the new files.
+func interruptSkillSetup(t *testing.T) (string, string) {
+	t.Helper()
+	skillProject(t, t.TempDir())
+	if _, err := runSkill(t, "setup", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	dest := ".codex/skills/acr"
+	previous := ".codex/skills/.acr-interrupted/previous"
+	writeTestFile(t, dest+"/SKILL.md", testSkill+"my edit")
+	writeTestFile(t, dest+"/notes.md", "my notes")
+	if err := os.Mkdir(filepath.Dir(previous), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dest, previous); err != nil {
+		t.Fatal(err)
+	}
+	return dest, previous
+}
+
+func TestSkillRecoversInterruptedSetup(t *testing.T) {
+	for _, command := range []string{"setup", "status", "remove"} {
+		t.Run(command, func(t *testing.T) {
+			dest, previous := interruptSkillSetup(t)
+			result, err := runSkill(t, command, "codex")
+			if err != nil || len(result.Notices) != 1 || !strings.Contains(result.Notices[0].Message, previous) || !strings.Contains(result.Notices[0].Message, "Restored") {
+				t.Errorf("recovery: %+v, %v", result, err)
+			}
+			for name, want := range map[string]string{"SKILL.md": testSkill + "my edit", "notes.md": "my notes"} {
+				if data, err := os.ReadFile(filepath.Join(dest, name)); err != nil || string(data) != want {
+					t.Errorf("%s: %q, %v", name, data, err)
+				}
+			}
+			if _, err := os.Stat(dest + "/references/cli.md"); (command == "remove" && !errors.Is(err, os.ErrNotExist)) || (command != "remove" && err != nil) {
+				t.Errorf("reference after %s: %v", command, err)
+			}
+			assertNoStaging(t, filepath.Dir(dest))
+		})
+	}
+}
+
+func TestSkillRecoveryOverFreshInstall(t *testing.T) {
+	for _, extra := range []bool{false, true} {
+		dest, previous := interruptSkillSetup(t)
+		// A previous ACR version installed a new copy without noticing the stage.
+		if err := os.Rename(filepath.Dir(previous), "aside"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runSkill(t, "setup", "codex"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename("aside", filepath.Dir(previous)); err != nil {
+			t.Fatal(err)
+		}
+		if extra {
+			writeTestFile(t, dest+"/new.md", "new notes")
+		}
+		inv := cli.Invocation{Subcommand: "setup", Agents: []string{"codex"}, SkillProject: true, SkillForce: true, DryRun: true}
+		preview, err := RunSkill(t.Context(), inv, machineWith(), "1.0.0", nil)
+		if !extra && (err != nil || len(preview.Notices) != 1 || !strings.Contains(preview.Notices[0].Message, "Would restore") || !strings.Contains(preview.Message, "notes.md")) {
+			t.Errorf("preview: %+v, %v", preview, err)
+		}
+		if _, err := os.Stat(previous + "/notes.md"); err != nil {
+			t.Fatal(err)
+		}
+		if body, err := os.ReadFile(dest + "/SKILL.md"); err != nil || string(body) != cli.BundledSkill("1.0.0") {
+			t.Fatal("preview changed fresh install")
+		}
+		result, err := runSkill(t, "status", "codex")
+		if extra {
+			item := skillItems(t, result)[0]
+			if result.ExitCode != cli.ExitConflict || err == nil || !strings.Contains(item.Remedy, previous) || !strings.Contains(item.Remedy, "mv ") || !strings.Contains(item.Remedy, "acr skill status --project --agent codex") {
+				t.Errorf("divergent copies: %+v, %v", result, err)
+			}
+			if data, err := os.ReadFile(dest + "/new.md"); err != nil || string(data) != "new notes" {
+				t.Errorf("live notes: %q, %v", data, err)
+			}
+			dest = previous
+		} else if err != nil || skillItems(t, result)[0].Status != "outdated" || len(result.Notices) != 1 {
+			t.Errorf("fresh install: %+v, %v", result, err)
+		}
+		if data, err := os.ReadFile(dest + "/notes.md"); err != nil || string(data) != "my notes" {
+			t.Errorf("previous notes: %q, %v", data, err)
+		}
+	}
+}
+
+func TestSkillRecoveryKeepsAmbiguousCopies(t *testing.T) {
+	dest, previous := interruptSkillSetup(t)
+	second := ".codex/skills/.acr-second/previous/notes.md"
+	writeTestFile(t, second, "second")
+	result, err := runSkill(t, "setup", "codex", "cursor")
+	if err == nil || result.ExitCode != cli.ExitConflict || !strings.Contains(skillItems(t, result)[0].Remedy, previous) {
+		t.Fatalf("ambiguous recovery: %+v, %v", result, err)
+	}
+	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("setup chose a copy: %v", err)
+	}
+	for name, want := range map[string]string{previous + "/notes.md": "my notes", second: "second", ".cursor/skills/acr/SKILL.md": cli.BundledSkill("1.0.0")} {
+		if data, err := os.ReadFile(name); err != nil || string(data) != want {
+			t.Errorf("wrong contents at %s: %v", name, err)
+		}
+	}
+}
+
+func TestSkillRecoveryReportsRestoredConflict(t *testing.T) {
+	dest, previous := interruptSkillSetup(t)
+	writeTestFile(t, previous+"/SKILL.md", "# Personal")
+	saved := filepath.Join(filepath.Dir(previous), skillReceipt)
+	if err := os.Rename(filepath.Join(previous, skillReceipt), saved); err != nil {
+		t.Fatal(err)
+	}
+	result, err := runSkill(t, "setup", "codex")
+	if err == nil || result.ExitCode != cli.ExitConflict || len(result.Notices) != 1 || strings.Contains(result.Message, "Nothing was written") {
+		t.Fatalf("restored conflict: %+v, %v", result, err)
+	}
+	if data, err := os.ReadFile(dest + "/SKILL.md"); err != nil || string(data) != "# Personal" {
+		t.Fatalf("personal skill: %q, %v", data, err)
+	}
+	if _, err := os.Stat(saved); err != nil {
+		t.Errorf("lost staged file: %v", err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/copilot"
@@ -106,6 +107,15 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	var message strings.Builder
 	markdown, reference := cli.BundledSkill(version), cli.SkillCLIReference()
 	var edits []*skillPlan
+	wrote := false
+	inspect := func(p *skillPlan) error {
+		err := p.inspect(ctx, invocation, markdown, reference)
+		if p.recovery != "" {
+			result.Notices = append(result.Notices, cli.Notice{Code: "skill_recovery", Message: p.recovery, TextMessage: diagnostic.Escape(p.recovery)})
+			wrote = !invocation.DryRun
+		}
+		return err
+	}
 	var inspectErr error
 	for _, agent := range agents {
 		directory, override := skillLocation(agent, invocation.SkillProject)
@@ -129,7 +139,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		p := plans[path]
 		if p == nil {
 			p = &skillPlan{base: root, path: filepath.Join(directory, "acr")}
-			inspectErr = p.inspect(invocation, markdown, reference)
+			inspectErr = inspect(p)
 			if invocation.Subcommand == "setup" && inspectErr == nil && p.editedHash != "" && (p.conflictPath == "" || p.conflictPath == "SKILL.md") {
 				edits = append(edits, p)
 			}
@@ -142,10 +152,17 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			break
 		}
 	}
+	cancelled := func(err error) (cli.Result, error) {
+		message := "Skill operation cancelled. Nothing was written."
+		if wrote {
+			message = "Skill operation cancelled after recovery. No further changes were made."
+		}
+		return result, cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Cause: err, Actionable: true}.WithMessage(message)
+	}
 	if len(edits) > 0 && !invocation.DryRun && invocation.Output != cli.OutputJSON && prompter != nil && prompter.Interactive() {
 		replace, err := prompter.confirmSkillEdits(ctx, edits)
 		if errors.Is(err, context.Canceled) {
-			return result, cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Cause: err, Actionable: true}.WithMessage("Skill setup cancelled. Nothing was written.")
+			return cancelled(err)
 		}
 		if err != nil {
 			return result, cli.NewActionableError(cli.Error{Message: err.Error(), Cause: err})
@@ -153,7 +170,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		if replace {
 			for _, p := range edits {
 				approved := &skillPlan{base: p.base, path: p.path, agents: p.agents, approvedHash: p.editedHash}
-				if err := approved.inspect(invocation, markdown, reference); err != nil {
+				if err := inspect(approved); err != nil {
 					return result, diagnostic.WithContext(fmt.Sprintf("inspect skill at %s", filepath.Join(p.base, p.path)), err)
 				}
 				plans[filepath.Join(p.base, p.path)] = approved
@@ -179,7 +196,10 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 				result.ExitCode = cli.ExitConflict
 				entry := filepath.Join(item.Path, p.conflictPath)
 				item.Remedy = fmt.Sprintf("Resolve the conflict at %s before retrying %s.", entry, command)
-				if p.status == "blocked" {
+				if p.recoveryConflict != "" {
+					move := adapter.ShellJoin("mv -i", []string{p.conflictPath, filepath.Join(filepath.Dir(p.conflictPath), "kept")})
+					item.Remedy = fmt.Sprintf("%s To set the interrupted copy aside, run %s && acr skill status%s --agent %s", p.recoveryConflict, move, scope, item.Agent)
+				} else if p.status == "blocked" {
 					item.Remedy = fmt.Sprintf("Replace the receipt symlink at %s with a regular file and retry.", entry)
 				} else if p.conflictPath == "SKILL.md" && p.editedHash != "" {
 					item.Remedy = fmt.Sprintf("Restore %s or run %s --replace-edited to replace it.", entry, command)
@@ -188,10 +208,9 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return result, cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Cause: err, Actionable: true}.WithMessage("Skill operation cancelled. Nothing was written.")
+		return cancelled(err)
 	}
 	preview := invocation.DryRun
-	wrote := false
 	var conflict *cli.Error
 	seen := make(map[string]bool)
 	var opErr error
@@ -205,7 +224,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		if item.Status == "failed" {
 			opErr = inspectErr
 		} else if !preview && p.changes() {
-			opErr = p.apply(markdown, reference)
+			opErr = p.apply(ctx, markdown, reference)
 			wrote = wrote || opErr == nil
 		}
 		if opErr != nil {

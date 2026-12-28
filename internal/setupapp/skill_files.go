@@ -2,6 +2,7 @@ package setupapp
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -36,6 +37,8 @@ type skillFile struct {
 type skillPlan struct {
 	agents             []string
 	conflictPath       string
+	recovery           string
+	recoveryConflict   string
 	editSummary        string
 	editedHash         string
 	approvedHash       string
@@ -114,7 +117,11 @@ func (p *skillPlan) changes() bool {
 	return p.conflictPath == "" && (len(p.writes) > 0 || len(p.discard) > 0)
 }
 
-func (p *skillPlan) inspect(inv cli.Invocation, markdown, reference string) error {
+func (p *skillPlan) removesTree() bool {
+	return slices.Contains(p.files, skillFile{Path: "./", Action: "remove", Owned: true})
+}
+
+func (p *skillPlan) inspect(ctx context.Context, inv cli.Invocation, markdown, reference string) (err error) {
 	p.invocation = inv
 	root, err := os.OpenRoot(p.base)
 	if errors.Is(err, os.ErrNotExist) {
@@ -126,8 +133,24 @@ func (p *skillPlan) inspect(inv cli.Invocation, markdown, reference string) erro
 	} else if err != nil {
 		return diagnostic.WithAdvice(err, fmt.Sprintf("ensure %s points to an accessible directory", p.base))
 	}
-	if root != nil {
-		defer root.Close()
+	if root == nil {
+		return p.planAt(nil, p.path, markdown, reference)
+	}
+	defer root.Close()
+	unlock, err := p.lockSkills(ctx, root)
+	if errors.Is(err, os.ErrNotExist) {
+		return p.planAt(nil, p.path, markdown, reference)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	previous, err := p.previousSkills(root)
+	if err != nil {
+		return err
+	}
+	if len(previous) != 0 {
+		return p.recoverSkill(root, previous, markdown, reference)
 	}
 	return p.planAt(root, p.path, markdown, reference)
 }
@@ -139,15 +162,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 	entries := map[string]installedSkillFile{}
 	var installed *os.Root
 	if root != nil {
-		parent := filepath.Dir(path)
-		info, err := root.Lstat(parent)
-		if err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return skillSymlink(filepath.Join(root.Name(), parent))
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		info, err = root.Lstat(path)
+		info, err := root.Lstat(path)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -200,7 +215,7 @@ func (p *skillPlan) planAt(root *os.Root, path, markdown, reference string) erro
 		if err != nil {
 			return err
 		}
-		if !setup && file.FileMode&os.ModeSymlink != 0 && file.kind != skillPersonalLink {
+		if !setup && file.FileMode&os.ModeSymlink != 0 && !personalSkillLink(name, file.FileMode) {
 			return skillSymlink(filepath.Join(installed.Name(), name))
 		}
 		entries[name] = file
@@ -394,7 +409,7 @@ func (p *skillPlan) reportPersonalEntries(entries map[string]installedSkillFile)
 	for name, file := range entries {
 		if file.unreadable {
 			p.files = append(p.files, skillFile{Path: name + "/", Action: "keep", Unreadable: true})
-		} else if file.kind == skillPersonalLink {
+		} else if personalSkillLink(name, file.FileMode) {
 			p.files = append(p.files, skillFile{Path: name, Action: "keep"})
 		}
 	}
@@ -408,7 +423,6 @@ const (
 	skillOwned
 	skillAdoptable
 	skillEdited
-	skillPersonalLink
 	skillEmpty
 )
 
@@ -421,18 +435,16 @@ type installedSkillFile struct {
 	body, hash  string
 }
 
+func personalSkillLink(name string, mode fs.FileMode) bool {
+	return mode&os.ModeSymlink != 0 && name != "references" && name != skillReceipt && !slices.Contains(skillNames, name)
+}
+
 // Classify from live bytes and receipt evidence before selecting a command's actions.
 // Only bundled regular files need to be read. Personal links remain opaque.
 func classifySkillFile(root *os.Root, name string, mode fs.FileMode, desired []string, hashes skillHashes, hasReceipt bool) (installedSkillFile, error) {
 	file := installedSkillFile{FileMode: mode}
 	i := slices.Index(skillNames, name)
-	if i < 0 {
-		if mode&os.ModeSymlink != 0 && name != "references" && name != skillReceipt {
-			file.kind = skillPersonalLink
-		}
-		return file, nil
-	}
-	if !mode.IsRegular() {
+	if i < 0 || !mode.IsRegular() {
 		return file, nil
 	}
 	data, err := root.ReadFile(name)
@@ -478,7 +490,7 @@ func skillChildren(root *os.Root, dir string) ([]fs.DirEntry, error) {
 
 func readSkillEntries(root *os.Root, dir string, entries map[string]installedSkillFile) error {
 	children, err := skillChildren(root, dir)
-	if errors.Is(err, os.ErrPermission) && dir != "." && dir != "references" {
+	if errors.Is(err, os.ErrPermission) && dir != "." && (dir != "references" || entries[skillReceipt].FileMode&os.ModeSymlink != 0) {
 		entries[dir] = installedSkillFile{FileMode: os.ModeDir, unreadable: true}
 		return nil
 	}
@@ -509,11 +521,7 @@ func readSkillEntries(root *os.Root, dir string, entries map[string]installedSki
 		}
 	}
 	// Inventory personal directories for the keep report even on a blocked install.
-	blocked := entries[skillReceipt].FileMode&os.ModeSymlink != 0
 	for _, name := range dirs {
-		if blocked && name == "references" {
-			continue
-		}
 		if err := readSkillEntries(root, name, entries); err != nil {
 			return err
 		}
@@ -521,7 +529,7 @@ func readSkillEntries(root *os.Root, dir string, entries map[string]installedSki
 	return nil
 }
 
-func (p *skillPlan) apply(markdown, reference string) (err error) {
+func (p *skillPlan) apply(ctx context.Context, markdown, reference string) (err error) {
 	if err = os.MkdirAll(p.base, 0755); err != nil {
 		return err
 	}
@@ -530,11 +538,27 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 		return err
 	}
 	defer root.Close()
-	parent := filepath.Dir(p.path)
-	if err = root.MkdirAll(parent, 0755); err != nil {
+	if err = root.MkdirAll(filepath.Dir(p.path), 0755); err != nil {
 		return err
 	}
-	stage := filepath.Join(parent, ".acr-"+rand.Text())
+	unlock, err := p.lockSkills(ctx, root)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	// Another writer may have been interrupted since inspection or confirmation.
+	previous, err := p.previousSkills(root)
+	if err != nil {
+		return err
+	}
+	if len(previous) != 0 {
+		return diagnostic.WithAdvice(fmt.Errorf("interrupted skill operation at %s", filepath.Join(p.base, previous[0])), "retry to recover the previous skill")
+	}
+	return p.applyLocked(root, markdown, reference)
+}
+
+func (p *skillPlan) applyLocked(root *os.Root, markdown, reference string) (err error) {
+	stage := filepath.Join(filepath.Dir(p.path), ".acr-"+rand.Text())
 	if err = root.Mkdir(stage, 0700); err != nil {
 		return err
 	}
@@ -609,7 +633,7 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 		return diagnostic.WithAdvice(errors.New("skill changed during the operation"), "retry")
 	}
 
-	removeTree := slices.Contains(p.files, skillFile{Path: "./", Action: "remove", Owned: true})
+	removeTree := p.removesTree()
 	if !removeTree {
 		for name, hash := range p.discard {
 			moved := filepath.Join(stage, filepath.Base(name))
@@ -662,6 +686,13 @@ func (p *skillPlan) apply(markdown, reference string) (err error) {
 		if err = root.Rename(previous, p.path); err != nil {
 			return err
 		}
+	} else {
+		// Once deletion starts, a partial tree must never be restored as a skill.
+		retired := filepath.Join(stage, "removed")
+		if err = root.Rename(previous, retired); err != nil {
+			return err
+		}
+		previous = retired
 	}
 	published = true
 	for _, name := range saved {
