@@ -417,7 +417,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			if err := graph.ValidateSelected(selectedRoots); err != nil {
 				return nil, err
 			}
-			graphCandidates := map[string][]byte{"CLAUDE.md": append(bytes.Clone(claude.Content), []byte("\n@AGENTS.md\n")...)}
+			graphCandidates := map[string][]byte{"CLAUDE.md": []byte("@AGENTS.md\n")}
 			graph, err = provider.DiscoverIncludeGraph(project, selectedRoots, graphCandidates)
 			if err != nil {
 				return nil, err
