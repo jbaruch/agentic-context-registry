@@ -87,6 +87,29 @@ func RenderHookGroup(agent, event, command string, args []string, content []byte
 	}
 }
 
+// ManagedHookGroups reports ledger matches in each event's array order.
+func ManagedHookGroups(format adapter.ConfigFormat, filename string, content []byte, managedHashes []string) (map[string][]bool, error) {
+	if len(managedHashes) == 0 {
+		return nil, nil
+	}
+	document, err := parseConfigDocument(format, filename, content, false)
+	if err != nil {
+		return nil, err
+	}
+	managed := make(map[string]struct{}, len(managedHashes))
+	for _, digest := range managedHashes {
+		managed[digest] = struct{}{}
+	}
+	groups := make(map[string][]bool)
+	for _, location := range document.locations() {
+		if location.kind == adapter.ConfigElement && len(location.container) == 2 && location.container[0] == "hooks" {
+			event := location.container[1]
+			groups[event] = append(groups[event], ownedByAny(format, location, managed))
+		}
+	}
+	return groups, nil
+}
+
 // FindForeignHookGroups passes complete source spans to the caller for
 // matching against the expected rendering for that event.
 func FindForeignHookGroups(format adapter.ConfigFormat, filename string, content []byte, matches func(event string, raw []byte) bool) ([]ForeignSelector, error) {

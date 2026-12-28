@@ -155,7 +155,7 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 			}
 		}
 		if host.agent != "" || host.readOnlyHooks {
-			if err := host.checkRetainedHooks(after, plan.Edits, projectDirectory); err != nil {
+			if err := host.checkRetainedHooks(after, &plan, managed[host.path]); err != nil {
 				return migrate.FinalizePlan{}, nil, err
 			}
 		}
@@ -226,8 +226,7 @@ func finalizationConfigs() []finalizationConfig {
 	}
 }
 
-// Retained hooks can veto finalization. Read-only hosts never supply
-// removal selectors.
+// Read-only hosts participate in hook checks but never supply removal selectors.
 func finalizationConfigHosts(snapshot adapter.DirectorySnapshot) ([]finalizationConfig, error) {
 	hosts := finalizationConfigs()
 	for _, path := range []string{".agent/hooks.json", ".agents/hooks.json", "_agent/hooks.json", "_agents/hooks.json"} {

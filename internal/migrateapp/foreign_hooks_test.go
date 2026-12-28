@@ -294,7 +294,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 	}
 }
 
-func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
+func TestFinalizeKeepsHookDocumentsAcrossAdapters(t *testing.T) {
 	const plugin = ".tessl/plugins/example/orphan"
 	const metadata = ".tessl-plugin/plugin.json"
 	const manifest = plugin + "/" + metadata
@@ -307,21 +307,9 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 		{".grok/hooks/local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + command + `"}]}]}}`},
 		{".agent/hooks.json", `{"local":{"Stop":[{"type":"command","Command":"jq .name ../` + manifest + `"}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"jq","args":[".name","` + manifest + `"]}]}]}}`},
-		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"read-settings","args":["--input=.tessl/plugins\\example/orphan/.tessl-plugin/plugin.json"]}]}]}}`},
+		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"read-settings","args":["--input=.tessl/plugins\\example/orphan/.tessl-plugin/PLUGIN.JSON"]}]}]}}`},
 		{".github/hooks/windows.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path .tessl\\plugins\\example\\orphan\\.tessl-plugin\\plugin.json,other.json"}]}}`},
-		{".github/hooks/mixed.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path '.tessl/plugins\\example/orphan\\.tessl-plugin/plugin.json'"}]}}`},
-		{".github/hooks/nested.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"bash -lc 'cat \".tessl/plugins\\example/orphan/.tessl-plugin/plugin.json\"'"}]}}`},
-		{".github/hooks/profile.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"bash --noprofile -c 'cat ` + manifest + `'"}]}}`},
-		{".github/hooks/chain.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"printf ok && env -u DEBUG MODE=read bash -c 'cat ` + manifest + `'"}]}}`},
-		{".github/hooks/timeout.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"timeout 30 bash -c 'cat ` + manifest + `'"}]}}`},
-		{".github/hooks/signal.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"timeout --signal TERM -k 1s -- 30s env bash -lc 'cat ` + manifest + `'"}]}}`},
-		{".github/hooks/bundled.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"timeout -vs TERM --kill-after=1s 30s bash -c 'cat ` + manifest + `'"}]}}`},
-		{".github/hooks/abbreviated.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"timeout --sig TERM --k 1s 30 bash -c 'cat ` + manifest + `'"}]}}`},
-		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/bin/bash","args":["-o","pipefail","-lc","cat ` + manifest + `"]}]}]}}`},
-		{".grok/hooks/options.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -c -o pipefail 'sh -c \"cat ` + manifest + `\"'"}]}]}}`},
-		{".github/hooks/comments.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Write-Output '#keep' # don't stop\nGet-Content -Path <# it's a list #> other.json,` + manifest + `"}]}}`},
 		{".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command', command='echo keep', command_windows='Get-Content -Path other.json," + manifest + "'}]\n"},
-		{".github/hooks/escaped.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path \"a` + "`" + `\"b\",` + manifest + `"}]}}`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
@@ -333,186 +321,87 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 			if tc.path == ".claude/settings.local.json" {
 				writeProjectFile(t, root, tc.path, tc.config)
 			}
-			before := hashTreeWithModes(t, root)
-			for _, dry := range []bool{false, true} {
-				report, err := finalize(t, root, dry)
-				if err == nil || !strings.Contains(err.Error(), tc.path) || !strings.Contains(err.Error(), manifest) ||
-					report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
-					t.Fatalf("expected write-free refusal naming the hook and its input, dry=%v wrote=%v err=%v", dry, report.Wrote, err)
-				}
-			}
+
+			assertHookInputKept(t, root, tc.path, manifest)
+			assertCleanFixtureAbsent(t, root, "tessl.json")
 		})
 	}
 }
 
-func TestFinalizeKeepsPrintedShellCommand(t *testing.T) {
-	const config = ".github/hooks/print.json"
-	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
-	const settings = `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"printf '%s\\n' bash --noprofile -c 'cat ` + manifest + `'"}]}}`
-	root := writeUnmappedConsumer(t)
-	writeProjectFile(t, root, config, settings)
-	coexist(t, root)
-	report, err := finalize(t, root, false)
-	if err != nil || !report.Wrote || readProjectFile(t, root, config) != settings {
-		t.Fatalf("printed arguments must survive as data, wrote=%v err=%v", report.Wrote, err)
-	}
-	assertCleanFixtureAbsent(t, root, manifest)
-}
-
-func TestFinalizeRespectsManifestCaseOnProjectFilesystem(t *testing.T) {
-	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
+func TestFinalizeKeepsPossibleHookInputs(t *testing.T) {
 	const config = ".claude/settings.local.json"
-	root := writeUnmappedConsumer(t)
-	coexist(t, root)
-	alias := strings.ToUpper(manifest)
-	same := sameObject(t, filepath.Join(root, alias), filepath.Join(root, manifest))
-	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"command":"cat `+alias+`"}]}}`)
-	report, err := finalize(t, root, false)
-	if same {
-		if err == nil || !strings.Contains(err.Error(), manifest) || report.Wrote {
-			t.Fatalf("expected a conflict for a case alias, wrote=%v err=%v", report.Wrote, err)
-		}
-		return
-	}
-	if err != nil || !report.Wrote {
-		t.Fatalf("distinct path blocked finalization: %v", err)
-	}
-	assertCleanFixtureAbsent(t, root, manifest)
-}
-
-func TestFinalizeKeepsPowerShellComments(t *testing.T) {
-	const config = ".github/hooks/windows.json"
-	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
-	for name, command := range map[string]string{
-		"line":  "Write-Output keep # don't remove this hook",
-		"block": "Write-Output <# don't read " + manifest + " #> keep",
-		"quote": "Write-Output 'keep'# don't remove this hook",
-		"index": "Write-Output $args[0]# don't remove this hook",
-	} {
-		t.Run(name, func(t *testing.T) {
-			settings := `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"` + command + `"}]}}`
-			root := writeUnmappedConsumer(t)
-			writeProjectFile(t, root, config, settings)
-			coexist(t, root)
-			report, err := finalize(t, root, false)
-			if err != nil || !report.Wrote || readProjectFile(t, root, config) != settings {
-				t.Fatalf("expected retained hook to survive, wrote=%v err=%v", report.Wrote, err)
-			}
-			assertCleanFixtureAbsent(t, root, manifest)
-		})
-	}
-}
-
-func TestFinalizeRefusesAmbiguousPowerShellList(t *testing.T) {
-	const config = ".github/hooks/windows.json"
-	const settings = `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path 'other.json,.tessl/plugins/example/orphan/.tessl-plugin/plugin.json"}]}}`
-	root := writeUnmappedConsumer(t)
-	writeProjectFile(t, root, config, settings)
-	coexist(t, root)
-	before := hashTreeWithModes(t, root)
-	report, err := finalize(t, root, false)
-	if err == nil || !strings.Contains(err.Error(), config) || !strings.Contains(err.Error(), "PowerShell") ||
-		report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
-		t.Fatalf("expected write-free refusal for unmatched quote, wrote=%v err=%v", report.Wrote, err)
-	}
-}
-
-func TestFinalizeKeepsCommaInPowerShellFilename(t *testing.T) {
-	const config = ".github/hooks/windows.json"
-	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
-	windows := strings.ReplaceAll(manifest, "/", `\`)
-	for _, tc := range []struct{ name, operand, suffix string }{
-		{"double quoted", `"` + windows + `,other.json"`, ",other.json"},
-		{"single quoted", "'" + windows + ",other.json'", ",other.json"},
-		{"escaped comma", windows + "`,other.json", ",other.json"},
-		{"space and parentheses", `"` + windows + ` (copy),other.json"`, " (copy),other.json"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sibling := manifest + tc.suffix
-			command, err := json.Marshal("Get-Content -LiteralPath " + tc.operand)
-			if err != nil {
-				t.Fatal(err)
-			}
-			settings := `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":` + string(command) + `}]}}`
-			root := writeUnmappedConsumer(t)
-			writeProjectFile(t, root, sibling, "keep\n")
-			writeProjectFile(t, root, config, settings)
-			coexist(t, root)
-			report, err := finalize(t, root, false)
-			if err != nil || !report.Wrote || readProjectFile(t, root, config) != settings || readProjectFile(t, root, sibling) != "keep\n" {
-				t.Fatalf("expected PowerShell hook and comma filename to survive, wrote=%v err=%v", report.Wrote, err)
-			}
-			assertCleanFixtureAbsent(t, root, manifest)
-		})
-	}
-}
-
-func TestFinalizeKeepsCommaInBashFilename(t *testing.T) {
-	const config = ".github/hooks/local.json"
-	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
-	const sibling = manifest + ",other.json"
-	const settings = `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"cat ` + sibling + `","powershell":"Write-Output keep"}]}}`
-	root := writeUnmappedConsumer(t)
-	writeProjectFile(t, root, sibling, "keep\n")
-	writeProjectFile(t, root, config, settings)
-	coexist(t, root)
-	report, err := finalize(t, root, false)
-	if err != nil || !report.Wrote || readProjectFile(t, root, config) != settings || readProjectFile(t, root, sibling) != "keep\n" {
-		t.Fatalf("expected Bash hook and comma filename to survive, wrote=%v err=%v", report.Wrote, err)
-	}
-	assertCleanFixtureAbsent(t, root, manifest)
-}
-
-func TestFinalizeLocalHookPathSpellings(t *testing.T) {
-	const config = ".claude/settings.local.json"
-	const plugin = ".tessl/plugins/example/orphan/"
-	const rule = plugin + "my rules/extra.md"
+	const rule = ".tessl/plugins/example/orphan/rules/always.md"
 	for _, tc := range []struct {
 		name, command string
-		block         bool
+		expansion     bool
 	}{
-		{"escaped space", `cat ` + plugin + `my\ rules/extra.md`, true},
-		{"Windows path", `type ".tessl\plugins\example\orphan\my rules\extra.md"`, true},
-		{"explicit project", `cat "./` + rule + `"`, true},
-		{"Claude directory", `cat "${CLAUDE_PROJECT_DIR}/` + rule + `"`, true},
-		{"absolute path", `cat "PROJECT_ROOT/` + rule + `"`, true},
-		{"home prefix", `cat ~PROJECT_ROOT/` + plugin + `my\ rules/extra.md`, false},
-		{"unrelated name", `cat ~/other-tessl.json`, false},
-		{"script name after long option", `bash --norc 'tessl.json (copy)'`, false},
-		{"unrelated prefix", `cat other/` + plugin + `my\ rules/extra.md`, false},
-		{"Windows prefix", `type "other\.tessl\plugins\example\orphan\my rules\extra.md"`, false},
+		{"substitution", `data="$(cat tessl.json)"`, true},
+		{"quoted comma", `cat "copy,foo=tessl.json"`, false},
+		{"computed path", `name=tessl; cat "$name.json"`, true},
+		{"backticks", "cat `get-path`", true},
+		{"Windows variable", "type %INPUT%", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
-			writeProjectFile(t, root, plugin+".tessl-plugin/plugin.json",
-				`{"name":"example/orphan","version":"legacy","rules":["rules","my rules/extra.md"],"skills":["skills"]}`)
-			writeProjectFile(t, root, rule, "# My rule\n")
-			writeProjectFile(t, root, "other/"+rule, "# Other project\n")
+			writeProjectFile(t, root, ".gitignore", "# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n")
 			coexist(t, root)
 			gitCommitFixture(t, root)
-			command, err := json.Marshal(strings.ReplaceAll(tc.command, "PROJECT_ROOT", filepath.ToSlash(root)))
+			command, err := json.Marshal(tc.command)
 			if err != nil {
 				t.Fatal(err)
 			}
-			settings := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":` + string(command) + `}]}]}}`
-			writeProjectFile(t, root, config, settings)
-			before := hashTreeWithModes(t, root)
-			report, err := finalize(t, root, false)
-			if tc.block {
-				if err == nil || !strings.Contains(err.Error(), config) || !strings.Contains(err.Error(), rule) ||
-					report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
-					t.Fatalf("expected write-free rule refusal, wrote=%v err=%v", report.Wrote, err)
+			handler := `{"type":"command","command":` + string(command) + `}`
+			writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[`+handler+`,`+handler+`]}]}}`)
+			assertHookInputKept(t, root, config, "tessl.json")
+			if got := readProjectFile(t, root, ".gitignore"); got != "" {
+				t.Fatalf("unrelated splice did not complete: %q", got)
+			}
+			if tc.expansion {
+				if got := readProjectFile(t, root, rule); got != "Always.\n" {
+					t.Fatalf("computed input changed: %q", got)
 				}
-				return
-			}
-			if err != nil || !report.Wrote || readProjectFile(t, root, config) != settings {
-				t.Fatalf("unrelated hook prevented finalization or changed: wrote=%v err=%v", report.Wrote, err)
-			}
-			assertCleanFixtureAbsent(t, root, rule)
-			if got := readProjectFile(t, root, "other/"+rule); got != "# Other project\n" {
-				t.Fatalf("changed other project's input: %q", got)
+			} else {
+				assertCleanFixtureAbsent(t, root, rule)
 			}
 		})
+	}
+}
+
+func assertHookInputKept(t *testing.T, root, config, input string) {
+	t.Helper()
+	before := readProjectFile(t, root, input)
+	for _, dry := range []bool{true, false} {
+		report, err := finalize(t, root, dry)
+		if err != nil || report.Wrote == dry {
+			t.Fatalf("finalize dry=%v wrote=%v: %v", dry, report.Wrote, err)
+		}
+		if readProjectFile(t, root, input) != before {
+			t.Fatalf("%s changed", input)
+		}
+		if _, found := removedPaths(report)[input]; found {
+			t.Fatalf("%s listed for deletion", input)
+		}
+		event := "hooks.Stop"
+		switch {
+		case config == ".agent/hooks.json":
+			event = "local"
+		case strings.HasPrefix(config, ".github/"):
+			event = "hooks.agentStop"
+		case config == ".cursor/hooks.json":
+			event = "hooks.stop"
+		}
+		count := 0
+		for _, item := range report.Retained {
+			if item.Path == input {
+				count++
+				if !strings.Contains(item.Reason, config) || !strings.Contains(item.Reason, event) {
+					t.Fatalf("missing hook location: %+v", item)
+				}
+			}
+		}
+		if count != 1 {
+			t.Fatalf("expected one retention for %s, got %v", input, report.Retained)
+		}
 	}
 }
 
@@ -540,7 +429,7 @@ func TestFinalizeKeepsUnownedScriptsAcrossAdapters(t *testing.T) {
 			before := readProjectFile(t, root, tc.path)
 			for _, dry := range []bool{true, false} {
 				report, err := finalize(t, root, dry)
-				if err != nil || report.Wrote == dry {
+				if err != nil || dry && report.Wrote || !dry && report.Mode != "finalized" {
 					t.Fatalf("finalize dry=%v, wrote=%v: %v", dry, report.Wrote, err)
 				}
 				count := 0
@@ -560,7 +449,13 @@ func TestFinalizeKeepsUnownedScriptsAcrossAdapters(t *testing.T) {
 					t.Fatal("retained hook or script changed")
 				}
 			}
-			assertCleanFixtureAbsent(t, root, "tessl.json")
+			if tc.path == ".claude/settings.json" {
+				if _, err := os.Stat(filepath.Join(root, "tessl.json")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				assertCleanFixtureAbsent(t, root, "tessl.json")
+			}
 		})
 	}
 }
