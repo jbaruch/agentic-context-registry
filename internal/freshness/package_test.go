@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
@@ -157,37 +156,44 @@ func TestSlowSessionCheckDeliversNextSession(t *testing.T) {
 	if err := os.WriteFile(path, body, 0755); err != nil {
 		t.Fatal(err)
 	}
-	child := filepath.Join(root, "child")
-	gatePath := filepath.Join(root, "release")
-	if output, err := exec.Command("mkfifo", gatePath).CombinedOutput(); err != nil {
-		t.Fatalf("mkfifo: %s, %v", output, err)
+	// Simulate the deadline immediately and hold the worker until its host has
+	// closed the read end. The real worker then observes EPIPE on delivery.
+	shellEnv := filepath.Join(root, "deadline.sh")
+	const fakeDeadline = `read() {
+  case " $* " in
+    *" -t 2 "*) ;;
+    *) echo "missing two-second deadline" >&2 ;;
+  esac
+  return 1
+}
+python3() {
+  builtin read -r release <&3
+  command python3 "$@"
+}
+`
+	if err := os.WriteFile(shellEnv, []byte(fakeDeadline), 0600); err != nil {
+		t.Fatal(err)
 	}
-	gate, err := os.OpenFile(gatePath, os.O_RDWR, 0)
+	t.Setenv("ACR_BIN", "/bin/echo")
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	gate, release, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer gate.Close()
-	if err := os.WriteFile(child, []byte("#!/bin/sh\nread -r ready < \"$ACR_TEST_GATE\" && echo 'late update'\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ACR_TEST_GATE", gatePath)
-	t.Setenv("ACR_BIN", child)
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-
-	// EOF on the inherited descriptor signals that the worker has finished delivery.
+	defer release.Close()
+	// EOF signals that the worker has finished publishing the deferred notice.
 	done, worker, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer done.Close()
 	hook := exec.Command("/bin/bash", path)
-	hook.ExtraFiles = []*os.File{worker}
-	// Release a broken synchronous wrapper so its output fails the assertion.
-	watchdog := time.AfterFunc(15*time.Second, func() { _, _ = gate.WriteString("release\n") })
-	defer watchdog.Stop()
+	hook.Env = append(os.Environ(), "BASH_ENV="+shellEnv)
+	hook.ExtraFiles = []*os.File{gate, worker}
 	out, err := hook.CombinedOutput()
 	worker.Close()
-	if _, writeErr := gate.WriteString("release\n"); writeErr != nil {
+	if _, writeErr := release.WriteString("release\n"); writeErr != nil {
 		t.Fatal(writeErr)
 	}
 	if err != nil || len(out) != 0 {
@@ -198,9 +204,10 @@ func TestSlowSessionCheckDeliversNextSession(t *testing.T) {
 	}
 	t.Setenv("ACR_BIN", "/bin/false")
 	out, err = exec.Command("/bin/bash", path).CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "late update") {
+	if err != nil || !strings.Contains(string(out), "freshness run --project") {
 		t.Fatalf("next session: %q, %v", out, err)
 	}
+
 }
 
 func TestFreshnessPackageNoneContributesNothing(t *testing.T) {
