@@ -413,7 +413,7 @@ func TestAntigravityRefusesUnreadableHookSibling(t *testing.T) {
 					_, err := app.service.Run(ctx, root, nil, mode)
 					prefix := adapter.CodeInvalidNativeEvent + ": " + malformed
 					if strings.Contains(tc.detail, `" and "`) {
-						prefix = adapter.CodeDuplicateConfigEntry + ": " + repeated + tc.detail + ", and Antigravity ignores letter case. Keep one spelling, then run acr realize --dry-run"
+						prefix = adapter.CodeDuplicateConfigEntry + ": " + repeated + tc.detail + ", and Antigravity ignores letter case. Keep one spelling."
 					}
 					var native *adapter.NativeValidationError
 					if !errors.As(err, &native) || !strings.HasPrefix(native.Error(), prefix) || !strings.Contains(native.Message, tc.detail) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {

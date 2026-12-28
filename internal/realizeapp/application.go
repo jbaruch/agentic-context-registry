@@ -403,14 +403,14 @@ func realizationNotices(notices []adapter.Notice) []cli.Notice {
 func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, status string) *cli.Error {
 	var conflict *preserve.ConflictError
 	var native *adapter.NativeValidationError
-	remedy := "Reconcile the duplicate entries"
+	remedy := "Then run"
 	if errors.As(err, &conflict) && conflict.Code == preserve.CodeDuplicateConfigEntry {
-		remedy += " in " + conflict.Path
+		remedy = "Reconcile the duplicate entries in " + conflict.Path + ", then run"
 	} else if !errors.As(err, &native) || native.Code != adapter.CodeDuplicateConfigEntry {
 		return nil
 	}
 	return cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Cause: err, Actionable: true}.WithMessage(
-		"%s\n%s %s, then run %s", err.Error(), status, remedy, cli.RecoveryCommand(ctx, retry, nil))
+		"%s\n%s %s %s", err.Error(), status, remedy, cli.RecoveryCommand(ctx, retry, nil))
 }
 
 func realizationError(ctx context.Context, err error, command cli.Command) error {
