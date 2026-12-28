@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -86,21 +87,17 @@ func TestMissingLockUninstall(t *testing.T) {
 }
 
 func TestUninstallRefusesUnresolvableLock(t *testing.T) {
-	for agent := range nativeSurfaces {
-		t.Run(agent, func(t *testing.T) {
-			project, _, _ := uninstallFixture(t, []string{agent}, firstSource)
-			if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
-				t.Fatal(err)
-			}
-			before := hashProjectTree(t, project)
-			app := NewApplication(noRemote{})
-			for _, args := range [][]string{{"uninstall", firstSource}, {"uninstall", firstSource, "--lock-only"}, {"uninstall", firstSource, "--dry-run"}} {
-				_, diag, code := runCLI(t, app, append(args, "--project", project)...)
-				if code != cli.ExitOperational || !strings.Contains(diag, "Nothing was written") || !strings.Contains(diag, "acr "+strings.Join(args, " ")+" --project") || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
-					t.Fatalf("%v: %d %s", args, code, diag)
-				}
-			}
-		})
+	project, _, _ := uninstallFixture(t, slices.Sorted(maps.Keys(nativeSurfaces)), firstSource)
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	before := hashProjectTree(t, project)
+	app := NewApplication(noRemote{})
+	for _, args := range [][]string{{"uninstall", firstSource}, {"uninstall", firstSource, "--lock-only"}, {"uninstall", firstSource, "--dry-run"}} {
+		_, diag, code := runCLI(t, app, append(args, "--project", project)...)
+		if code != cli.ExitOperational || !strings.Contains(diag, "Nothing was written") || !strings.Contains(diag, "acr "+strings.Join(args, " ")+" --project") || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+			t.Fatalf("%v: %d %s", args, code, diag)
+		}
 	}
 }
 

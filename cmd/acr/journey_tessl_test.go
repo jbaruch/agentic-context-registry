@@ -727,19 +727,15 @@ func TestCLIUninstallMissingLockWithTesslSurvivor(t *testing.T) {
 }
 
 func TestCLIUninstallWithMultipleMissingTesslPins(t *testing.T) {
-	for _, agent := range []string{"claude-code", "codex", "cursor", "antigravity", "grok", "copilot"} {
-		t.Run(agent, func(t *testing.T) {
-			project := newJourneyProject(t, nil)
-			reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 13\nagents: ["+agent+"]\ndependencies:\n  - source: github:example/alpha\n    requested: latest\n  - source: tessl:acme/demo\n    requested: 1.2.3\n  - source: tessl:acme/other\n    requested: 1.2.3\n", 0o644)
-			before := project.snapshot()
-			for _, args := range [][]string{{"uninstall", "github:example/alpha"}, {"uninstall", "github:example/alpha", "--lock-only"}} {
-				out := project.run(cli.ExitConflict, args...)
-				if !strings.Contains(out.output(), "Restore the reviewed .agents/registry.lock") || !strings.Contains(out.output(), "tessl:acme/demo@1.2.3") || !strings.Contains(out.output(), "tessl:acme/other@1.2.3") || !strings.Contains(out.output(), "acr "+strings.Join(args, " ")+" --project") {
-					t.Fatal(out.output())
-				}
-				project.assertUnchanged(before, strings.Join(args, " "))
-			}
-		})
+	project := newJourneyProject(t, nil)
+	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 13\nagents: [antigravity, claude-code, codex, copilot, cursor, grok]\ndependencies:\n  - source: github:example/alpha\n    requested: latest\n  - source: tessl:acme/demo\n    requested: 1.2.3\n  - source: tessl:acme/other\n    requested: 1.2.3\n", 0o644)
+	before := project.snapshot()
+	for _, args := range [][]string{{"uninstall", "github:example/alpha"}, {"uninstall", "github:example/alpha", "--lock-only"}} {
+		out := project.run(cli.ExitConflict, args...)
+		if !strings.Contains(out.output(), "Restore the reviewed .agents/registry.lock") || !strings.Contains(out.output(), "tessl:acme/demo@1.2.3") || !strings.Contains(out.output(), "tessl:acme/other@1.2.3") || !strings.Contains(out.output(), "acr "+strings.Join(args, " ")+" --project") {
+			t.Fatal(out.output())
+		}
+		project.assertUnchanged(before, strings.Join(args, " "))
 	}
 }
 
