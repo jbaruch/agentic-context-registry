@@ -72,9 +72,7 @@ func validateAt(ctx context.Context, root, path, project string) (cli.Result, er
 			failure.TextMessage = "validate package: " + invalid.TextMessage()
 			failure.Code = string(invalid.Issues[0].Code)
 			failure.Field = invalid.Issues[0].Field
-			if invalid.Issues[0].Code == manifest.CodePathNotFound && invalid.Issues[0].Path != "" {
-				return missingDeclarations(failure, invalid.Issues, validateCommand(path, project))
-			}
+			return validationFailure(failure, invalid.Issues, validateCommand(path, project))
 		}
 		return cli.Result{}, failure
 	}
@@ -84,7 +82,7 @@ func validateAt(ctx context.Context, root, path, project string) (cli.Result, er
 	return cli.Result{Message: fmt.Sprintf("Package %s@%s is valid with %d distribution files.", value.Name, value.Version, len(files)), Value: validationResult{true, value.Name, value.Version, files}}, nil
 }
 
-func missingDeclarations(failure *cli.Error, issues []manifest.ValidationError, retry string) (cli.Result, error) {
+func validationFailure(failure *cli.Error, issues []manifest.ValidationError, retry string) (cli.Result, error) {
 	type issue struct {
 		Code    manifest.ErrorCode `json:"code"`
 		Field   string             `json:"field"`
@@ -107,6 +105,9 @@ func missingDeclarations(failure *cli.Error, issues []manifest.ValidationError, 
 		} else {
 			other = append(other, item.TextMessage())
 		}
+	}
+	if missing == 0 {
+		return cli.Result{}, failure
 	}
 	summary := fmt.Sprintf("Missing package file or directory: %s.", examples[0])
 	if missing > 1 {

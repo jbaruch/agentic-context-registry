@@ -632,6 +632,26 @@ func TestAuthorRefusals(t *testing.T) {
 	if got := run("validate", "--json"); json.Unmarshal([]byte(got), &response) != nil || len(response.Result.Issues) != 30 || response.Result.Issues[29].Path != "rules/guide-30.md" || response.Result.Issues[29].Field != "artifacts.rules[29].path" {
 		t.Errorf("issues: %.300s", got)
 	}
+
+	// An earlier, different failure still owns the top-level error.
+	write(strings.Replace(content, "id: guide-1\n", "id: INVALID\n", 1))
+	var mixed struct {
+		Error  struct{ Code, Field string }
+		Result struct {
+			Issues []struct{ Code, Field, Path, Message string }
+		}
+	}
+	got := run("validate", "--json")
+	if err := json.Unmarshal([]byte(got), &mixed); err != nil {
+		t.Fatal(err)
+	}
+	if mixed.Error.Code != "invalid_artifact_id" || mixed.Error.Field != "artifacts.rules[0].id" || len(mixed.Result.Issues) != 31 {
+		t.Fatalf("mixed declarations: %.400s", got)
+	}
+	if first, last := mixed.Result.Issues[0], mixed.Result.Issues[30]; first.Field != mixed.Error.Field || first.Code != mixed.Error.Code || first.Message == "" || last.Path != "rules/guide-30.md" || last.Code != "path_not_found" {
+		t.Errorf("issues: first=%+v last=%+v", first, last)
+	}
+	write(content)
 	if err := os.Mkdir("rules", 0755); err != nil {
 		t.Fatal(err)
 	}

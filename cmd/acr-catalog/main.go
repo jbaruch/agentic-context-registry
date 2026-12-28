@@ -103,7 +103,7 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 		return 1
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "Cannot refresh %q: %v. Nothing was written to %q.\n", *priorPath, err, *outPath)
+		fmt.Fprintf(stderr, "Cannot refresh the catalog: %v. Nothing was written to %q.\n", err, *outPath)
 		return 1
 	}
 	contents, err := catalog.Encode(next)

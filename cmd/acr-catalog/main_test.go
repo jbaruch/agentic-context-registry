@@ -312,3 +312,19 @@ func TestFuturePriorExplainsClockBeforeCrawl(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, &stderr)
 	}
 }
+
+type offlineTransport struct{}
+
+func (offlineTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("offline")
+}
+
+func TestBootstrapRefreshFailureNamesOnlyDestination(t *testing.T) {
+	t.Setenv(tokenVariable, "github_pat_fixture")
+	output := filepath.Join(t.TempDir(), "next.json")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"-bootstrap", "-out", output}, &fakeClock{now: fixtureNow}, offlineTransport{}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), output) || !strings.Contains(stderr.String(), "rate limit") || strings.Contains(stderr.String(), "\"\"") {
+		t.Fatalf("exit=%d %s", code, &stderr)
+	}
+}
