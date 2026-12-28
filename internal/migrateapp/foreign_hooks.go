@@ -276,16 +276,17 @@ func hookShellScript(words []string) (string, bool) {
 				if launcher == "command" && (option == "-v" || option == "-V") {
 					return "", false
 				}
-				if launcher == "timeout" && !strings.HasPrefix(option, "--") {
-					// Short flags can precede -s or -k in the same word.
-					option = "-" + strings.TrimLeft(option[1:], "fpv")
-				}
-				takesValue := false
-				switch option {
-				case "-s", "--signal", "-k", "--kill-after":
-					takesValue = launcher == "timeout"
-				case "-u", "--unset", "-C", "--chdir", "-g", "--user", "--group", "-a":
-					takesValue = true
+				var takesValue bool
+				switch {
+				case launcher == "timeout" && strings.HasPrefix(option, "--"):
+					// Long options accept abbreviations. An attached =value
+					// already supplies the argument and cannot match a prefix.
+					takesValue = strings.HasPrefix("--signal", option) || strings.HasPrefix("--kill-after", option)
+				case launcher == "timeout":
+					flag := strings.TrimLeft(option[1:], "fpv")
+					takesValue = flag == "s" || flag == "k"
+				default:
+					takesValue = slices.Contains([]string{"-u", "--unset", "-C", "--chdir", "-g", "--user", "--group", "-a"}, option)
 				}
 				if takesValue && len(words) > 0 {
 					words = words[1:]
