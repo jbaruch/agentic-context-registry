@@ -47,7 +47,7 @@ func TestOutdatedTesslNoticeQuotesProjectPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "tessl:example/plugin is outdated: 1.0.0 -> 1.1.0; run `acr update tessl:example/plugin --project '/work/O'\"'\"'Brien Project'` to apply latest dependencies."
+	want := "tessl:example/plugin is outdated: 1.0.0 -> 1.1.0; run `acr update tessl:example/plugin --project '/work/O'\"'\"'Brien Project'` to update this plugin."
 	if len(result.Notices) != 1 || result.Notices[0] != (Notice{Code: CodeOutdated, Message: want, TextMessage: strings.Replace(want, "; run", "\nrun", 1)}) {
 		t.Fatalf("notices = %#v, want one %s notice with message %q", result.Notices, CodeOutdated, want)
 	}

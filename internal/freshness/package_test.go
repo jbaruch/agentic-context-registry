@@ -31,7 +31,11 @@ func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
 		{
 			name: "failing child", policy: PolicyInstall, hookDir: ".claude", wantCall: true,
 			fakeBody:    "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >\"$ACR_TEST_CALL\"\nprintf 'simulated \"freshness\" failure\\n' >&2\nexit 4\n",
-			wantContext: []string{"simulated \"freshness\" failure", "failed open"},
+			wantContext: []string{"simulated \"freshness\" failure"},
+		},
+		{
+			name: "child exited without a diagnostic", policy: PolicyInstall, hookDir: ".codex",
+			fakeBody: "#!/bin/sh\nexit 27\n", wantContext: []string{"exited 27", "freshness run --project", "--policy install"},
 		},
 		{
 			name: "successful status under cursor", policy: PolicyOutdated, hookDir: ".cursor",
@@ -102,6 +106,9 @@ func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
 			}
 			output := decodeSessionStartOutput(t, stdout.Bytes())
 			context := output.HookSpecificOutput.AdditionalContext
+			if strings.Contains(context, "to diagnose it") || strings.Contains(context, "failed open") {
+				t.Fatalf("duplicate wrapper advice: %s", context)
+			}
 			if !strings.HasPrefix(context, "Session-start status — ") {
 				t.Fatalf("wrapper additionalContext = %q", context)
 			}

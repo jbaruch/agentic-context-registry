@@ -453,6 +453,8 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 		return nil
 	}
 	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
+	addCommand := cli.RecoveryCommand(ctx, cli.CommandInit, proposed)
+	realizeCommand := cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 	if output != cli.OutputJSON {
 		lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
 		if len(missing) != 0 {
@@ -461,7 +463,7 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict, contents).label+".")
 				}
 			} else {
-				lines = append(lines, "To add "+strings.Join(missing, ", ")+", run in the project directory:", "acr init "+agentFlags(proposed), "acr realize")
+				lines = append(lines, "If you also want "+strings.Join(missing, ", ")+":", addCommand, realizeCommand)
 			}
 		}
 		for _, entry := range withheld {
@@ -486,14 +488,12 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	if remaining := offer.conflicts; len(missing) != 0 && len(remaining) != 0 {
 		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "", contents)
 	} else if len(missing) != 0 {
-		message += fmt.Sprintf(" To add %s, run 'acr init %s' and then 'acr realize' in the project directory.", strings.Join(missing, ", "), agentFlags(proposed))
+		message += fmt.Sprintf(" If you also want %s, run `%s`, then `%s`.", strings.Join(missing, ", "), addCommand, realizeCommand)
 	}
 	for _, reason := range reasons {
 		message += fmt.Sprintf(" Not offered: %s, because %s.", strings.Join(held[reason], ", "), reason)
 	}
-	if contents == nil && len(reasons) != 0 {
-		message += " To select one anyway, name the whole selection with 'acr init --agent' in the project directory."
-	}
+
 	return []cli.Notice{{Code: "installed_agent_not_selected", Message: message}}
 }
 

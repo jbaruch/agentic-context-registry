@@ -330,7 +330,7 @@ func TestAgentAllSurfacesAFailedProjectDetection(t *testing.T) {
 func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 	t.Parallel()
 
-	for _, command := range []string{"realize"} {
+	for _, command := range []string{"check"} {
 		command := command
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
@@ -353,7 +353,7 @@ func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 // The notice wording shared by the rows below.
 const (
 	noticeLead          = "installed_agent_not_selected: Unselected in agents.yaml:\n%s"
-	noticeAdd           = "\nTo add %s, run in the project directory:\nacr init %s\nacr realize"
+	noticeAdd           = "\nIf you also want %s:\nacr init %s --non-interactive --project PROJECT\nacr realize --project PROJECT"
 	noticeGrok          = "\n%s: would load duplicate package skills in Grok if a package ships skills."
 	noticeGrokRules     = "\n%s: does not load this project's package rule file exactly once."
 	noticeAgy           = "\nantigravity: needs sharedSkills and a root AGENTS.md from codex or claude-code."
@@ -444,7 +444,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 	}
 	for name, test := range tests {
 		test := test
-		for _, command := range []string{"realize"} {
+		for _, command := range []string{"check"} {
 			command := command
 			t.Run(name+"/"+command, func(t *testing.T) {
 				t.Parallel()
@@ -485,7 +485,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 					}
 					return
 				}
-				if stderr != test.wantNotice {
+				if stderr != strings.ReplaceAll(test.wantNotice, "PROJECT", "'"+root+"'") {
 					t.Fatalf("%s stderr = %q, want %q", command, stderr, test.wantNotice)
 				}
 			})
@@ -594,7 +594,7 @@ func TestInstalledAgentNoticeIsEchoedInJSON(t *testing.T) {
 	if exitCode != cli.ExitSuccess || !strings.Contains(stdout, `"notices":[{"code":"installed_agent_not_selected"`) {
 		t.Fatalf("check exit = %d, stdout = %q, want the notice in the envelope", exitCode, stdout)
 	}
-	if !strings.Contains(stdout, "run 'acr init --agent claude-code --agent codex'") {
+	if !strings.Contains(stdout, "acr init --agent claude-code --agent codex --json") {
 		t.Fatalf("stdout = %q, want the exact command in the JSON notice", stdout)
 	}
 }
@@ -640,7 +640,7 @@ func TestCommandsReportUnselectedAgentsOnce(t *testing.T) {
 		"resume owner/repo":    {1, false},
 		"install --lock-only":  {1, false},
 		"check":                {1, false},
-		"freshness run":        {1, false},
+		"freshness run":        {},
 		"outdated":             {1, false},
 		"verify":               {1, false},
 		"list":                 {},
@@ -805,15 +805,15 @@ func TestOfferIsNeverAskedUnderJSON(t *testing.T) {
 	}
 }
 
-// A prompter that cannot ask is never asked; the notice still reports.
+// A plain unattended realization must not prompt or advertise other agents.
 func TestOfferIsNeverAskedWithoutATerminal(t *testing.T) {
 	t.Parallel()
 
 	prompter := &recordingPrompter{}
 	_, stderr, _ := runSetupCLI(t, installedApplication(succeeding(), prompter, nil, "claude"), "realize", "--project", storedProject(t))
 
-	if len(prompter.asked) != 0 || !strings.Contains(stderr, "installed_agent_not_selected") {
-		t.Fatalf("asked %#v, stderr = %q, want no question and the notice", prompter.asked, stderr)
+	if len(prompter.asked) != 0 || stderr != "" {
+		t.Fatalf("asked %#v, stderr = %q, want silence", prompter.asked, stderr)
 	}
 }
 
@@ -1175,5 +1175,17 @@ func TestLocalFirstInstallUsesPromptedSnapshot(t *testing.T) {
 	_, stderr, exit = runSetupCLI(t, app, "realize", "--project", root, "--non-interactive", "--json")
 	if exit != cli.ExitOperational || !strings.Contains(stderr, cli.CodeLocalSourceChanged) {
 		t.Fatalf("next run must check the live source, exit %d: %s", exit, stderr)
+	}
+}
+
+func TestUnattendedMaintenanceLeavesOptionalAgentSelectionToStatus(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	for _, command := range []string{"update", "realize"} {
+		app := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
+		_, stderr, exit := runSetupCLI(t, app, command, "--project", root)
+		if exit != 0 || stderr != "" {
+			t.Errorf("%s exit %d: %s", command, exit, stderr)
+		}
 	}
 }

@@ -144,7 +144,7 @@ func recoveryLocalDeclarations(contents []byte) ([]Declaration, error) {
 func authorizeRecoveryDeclarations(project string, declarations []Declaration) error {
 	for _, declaration := range declarations {
 		if err := validateLocalPath(RequestedLocal, declaration.Path); err != nil {
-			return localError(cli.CodeLocalSourceUnauthorized, declaration, err)
+			return localError(project, cli.CodeLocalSourceUnauthorized, declaration, err)
 		}
 		if _, err := authorizeLocal(project, declaration); err != nil {
 			return err

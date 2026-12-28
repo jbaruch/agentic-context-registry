@@ -141,6 +141,15 @@ func TestInstallModeReportsMovedVersions(t *testing.T) {
 			text: "Restart affected agents to load freshness changes: claude-code\ngithub:example/alpha v1.0.0 -> v1.1.0"},
 		{name: "lock only", versions: []dependency.VersionChange{moved, unchanged}, plan: realize.Plan{LedgerChanged: true}, code: "freshness_updated",
 			text: "github:example/alpha v1.0.0 -> v1.1.0"},
+		{
+			name: "edited local files",
+			versions: []dependency.VersionChange{{
+				Source: moved.Source, From: "local ../alpha", To: "local ../alpha", Changed: true,
+				New: &dependency.LockedDependency{Kind: dependency.ResolutionLocal, Path: "../alpha"},
+			}},
+			plan: native, code: "restart_required",
+			text: "Restart affected agents to load freshness changes: claude-code\nUpdated github:example/alpha from ../alpha and refreshed .agents/registry.lock.",
+		},
 		{name: "nothing changed", versions: []dependency.VersionChange{unchanged}},
 	}
 	for _, test := range tests {
@@ -257,7 +266,7 @@ func TestSessionStartInstallModeRespectsHolds(t *testing.T) {
 	if !strings.Contains(result.Notices[0].Message, "acr resume github:owner/plugin") {
 		t.Fatalf("notice = %q, want the resume command", result.Notices[0].Message)
 	}
-	if text := result.Notices[0].TextMessage; !strings.HasSuffix(text, "\nReview it, then run 'acr resume github:owner/plugin' to resume latest.") || strings.Contains(text, "; ") {
+	if text := result.Notices[0].TextMessage; !strings.HasSuffix(text, "\nReview it, then run `acr resume github:owner/plugin` to resume latest.") || strings.Contains(text, "; ") {
 		t.Fatalf("notice text = %q, want the cause and resume advice on separate lines", text)
 	}
 }
