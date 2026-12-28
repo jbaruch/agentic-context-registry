@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -194,5 +195,22 @@ func TestSelectAgentsVoidsTheYesWhenAgentsYAMLWasDeleted(t *testing.T) {
 	}
 	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
 		t.Fatalf("agents.yaml was recreated: %v", statErr)
+	}
+}
+
+func TestSetupRefusesCommentChangeDuringCapabilityPrompt(t *testing.T) {
+	const original = "# Team policy\nschemaVersion: 6\nagents: [antigravity]\nsharedSkills: false\nfreshness: none\n"
+	root := projectWith(t, map[string]string{dependency.ProjectFilename: original})
+	const edited = original + "# Concurrent edit\n"
+	_, err := Initialize(t.Context(), root, Selection{Agents: []string{"antigravity"}, Freshness: "none"}, false, func(_ context.Context, dir *os.Root, state *dependency.State, _ []byte, _ []string) error {
+		state.Project.SharedSkills = true
+		return dir.WriteFile(dependency.ProjectFilename, []byte(edited), 0644)
+	})
+	if err == nil || !strings.Contains(err.Error(), "changed during setup preflight") {
+		t.Fatal(err)
+	}
+	actual, err := os.ReadFile(filepath.Join(root, dependency.ProjectFilename))
+	if err != nil || string(actual) != edited {
+		t.Fatalf("project after refusal: %s, %v", actual, err)
 	}
 }

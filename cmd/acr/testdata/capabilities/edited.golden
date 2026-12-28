@@ -1,0 +1,17 @@
+four edited skills
+$ acr install file:../ux-skills --non-interactive
+exit 4
+stdout
+stderr
+local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
+do not commit this local row.
+local_dependency: github:jbaruch/ux-skills is installed from local path "../ux-skills" (authorized on this machine). Local dependency state is user/machine-specific
+do not commit this local row.
+acr install: agents.yaml and .agents/registry.lock were written. No native files changed.
+4 generated files have local edits.
+  .agents/skills/acr__jbaruch__coding-policy__skill-01/SKILL.md
+  .agents/skills/acr__jbaruch__coding-policy__skill-02/SKILL.md
+  .agents/skills/acr__jbaruch__coding-policy__skill-03/SKILL.md
+  .agents/skills/acr__jbaruch__coding-policy__skill-04/SKILL.md
+save your edits elsewhere and restore the generated files
+Then run acr realize --non-interactive --project '<project>'

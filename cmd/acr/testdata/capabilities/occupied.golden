@@ -1,0 +1,6 @@
+occupied shared skill
+$ acr install file:../ux-skills --non-interactive
+exit 4
+stdout
+stderr
+acr install: ACR does not own .agents/skills/acr__jbaruch__ux-skills__skill-01/SKILL.md. Move it out of the shared skill tree and retry. Nothing was written.

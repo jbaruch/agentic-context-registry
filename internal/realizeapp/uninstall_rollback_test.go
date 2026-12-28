@@ -329,6 +329,7 @@ func TestUpdateRecoversBeforeComparingResolvedState(t *testing.T) {
 		recover       bool
 	}{
 		{name: "lock-only refuses before regular update recovers", agents: []string{"codex"}, flags: []string{"--lock-only"}, recover: true},
+		{name: "Antigravity update recovers before checking capabilities", agents: []string{"antigravity", "codex"}, flags: []string{"--lock-only"}, recover: true},
 		{name: "unselected update refuses"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -361,6 +362,7 @@ func interruptedUpdate(t *testing.T, agents []string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	state.Project.SharedSkills = false
 	state.Project.Dependencies[1].Requested = "v1.1.0"
 	state.Lock.Dependencies[1].Requested = "v1.1.0"
 	if err := dependency.WriteState(root, state); err != nil {

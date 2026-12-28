@@ -13,7 +13,6 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
-	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packagemode"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -260,10 +259,15 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 // InstallLocal authorizes the named canonical directory, then records the real
 // package version and inventory hash without inventing remote provenance.
 func (service *Service) InstallLocal(ctx context.Context, project, localPath string, dryRun bool, freshnessChoice ...string) (result ChangeResult, err error) {
-	return service.installLocal(ctx, project, localPath, dryRun, nil, freshnessChoice...)
+	invocation := cli.Invocation{}
+	if len(freshnessChoice) > 0 {
+		invocation.FreshnessExplicit = true
+		invocation.Freshness = cli.FreshnessPolicy(freshnessChoice[0])
+	}
+	return service.installLocal(ctx, project, localPath, dryRun, &invocation)
 }
 
-func (service *Service) installLocal(ctx context.Context, project, localPath string, dryRun bool, chooseSetup func(cli.PackageContents) (*cli.InstallSetup, error), freshnessChoice ...string) (result ChangeResult, err error) {
+func (service *Service) installLocal(ctx context.Context, project, localPath string, dryRun bool, invocation *cli.Invocation) (result ChangeResult, err error) {
 	if err := validateLocalPath(RequestedLocal, localPath); err != nil {
 		return result, err
 	}
@@ -278,41 +282,35 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	locked.Path = localPath
 	if snapshot, ok := ctx.Value(localInstallSnapshotKey{}).(*localInstallSnapshot); ok {
 		*snapshot = localInstallSnapshot{root: root, locked: locked, pkg: pkg, cleanup: cleanup}
-	} else if err := cleanup(); err != nil {
+		cleanup = func() error { return nil } // The outer command owns the snapshot.
+	}
+	if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 		return result, err
 	}
 	var setup *cli.InstallSetup
-	if chooseSetup != nil {
-		setup, err = chooseSetup(pkg.Manifest.Artifacts.LayoutContents())
+	if invocation.ChooseInstallSetup != nil {
+		setup, err = invocation.ChooseInstallSetup(pkg.Manifest.Artifacts.LayoutContents())
 		if err != nil {
 			return result, err
 		}
 	}
-	apply := func() error {
-		if !dryRun && setup == nil {
-			// Explicit PATH is consent to repair this project. Recover before
-			// reading before-images or considering an unchanged shortcut.
-			if err := realize.RecoverTransactions(ctx, project); err != nil {
-				return err
-			}
-		}
-		opened, err := openStateRoot(project)
-		if err != nil {
-			return err
-		}
-		defer opened.Close()
-		state, beforeFiles, err := LoadRootStateFiles(opened)
+	opened, err := openStateRoot(project)
+	if err != nil {
+		return result, err
+	}
+	defer opened.Close()
+	var beforeFiles []realize.StateFile
+	var state State
+	plan := func() error {
+		state, beforeFiles, err = LoadRootStateFiles(opened)
 		if err != nil {
 			return err
 		}
 		before := cloneState(state)
-		chosen := ""
-		if len(freshnessChoice) > 0 {
-			chosen = freshnessChoice[0]
+		if err := ApplyOfferedAgents(&state.Project, beforeFiles[0], invocation); err != nil {
+			return err
 		}
-		if policy, persist := freshness.Resolve(state.Project.Freshness, chosen, len(freshnessChoice) > 0); persist {
-			state.Project.Freshness = string(policy)
-		}
+		state.Project.applyInstallPolicy(invocation)
 		if setup != nil {
 			if beforeFiles[0].BeforeExists {
 				return stateChanged(ProjectFilename)
@@ -340,10 +338,41 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		// Only this explicit argument is authorized by this invocation. Other rows
 		// are retained, never adopted or refreshed as a side effect.
 		sortState(&state.Project, &state.Lock)
+		if err := service.checkInstall(ctx, opened, &state, beforeFiles[0].BeforeContent); err != nil {
+			return err
+		}
 		result = ChangeResult{Changed: !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies, proposed: &state}
-		if dryRun {
-			result.localPreview = &localPreview{source: locked.Source, path: localPath, root: root}
-			return nil
+		return nil
+	}
+	if dryRun {
+		if err := plan(); err != nil {
+			return result, err
+		}
+		result.localPreview = &localPreview{source: locked.Source, path: localPath, root: root}
+		return result, nil
+	}
+	// In a healthy checkout, check capabilities before staging local authorization.
+	// A pending journal can replace the state, so explicit repair must plan after recovery.
+	var pending *realize.PendingTransactionError
+	if _, inspectErr := realize.InspectRootTransactions(opened); inspectErr != nil {
+		if !errors.As(inspectErr, &pending) {
+			return result, inspectErr
+		}
+	} else {
+		if err := plan(); err != nil {
+			return result, err
+		}
+	}
+	apply := func() error {
+		if setup == nil {
+			if _, err := realize.RecoverRootTransactions(ctx, opened); err != nil {
+				return err
+			}
+		}
+		if result.proposed == nil {
+			if err := plan(); err != nil {
+				return err
+			}
 		}
 		if !result.Changed {
 			return checkClaimedState(ctx, opened, beforeFiles)
@@ -357,11 +386,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		}
 		return writeExpectedLocalState(ctx, opened, beforeFiles, state)
 	}
-	if dryRun {
-		err = apply()
-	} else {
-		err = changeLocalAuthorization(project, locked.Source, &localAuthorization{SchemaVersion: 1, Path: localPath, SourceRoot: root}, apply)
-	}
+	err = changeLocalAuthorization(project, locked.Source, &localAuthorization{SchemaVersion: 1, Path: localPath, SourceRoot: root}, apply)
 	return result, err
 }
 

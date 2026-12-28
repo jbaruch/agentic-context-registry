@@ -74,7 +74,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if readErr == nil && exists {
 			_, readErr = Rewrite(file.Content, invocation.Freshness == cli.FreshnessInstall && !invocation.Track)
 		}
-		return result, applyError(commandErr, readErr)
+		return result, withPolicyDiagnostic(commandErr, readErr)
 	}
 	policy := after.Project.Freshness
 	stored := before.Project.Freshness != policy || before.Project.TrackRealized != after.Project.TrackRealized
@@ -98,6 +98,13 @@ func applyError(commandErr, policyErr error) error {
 	policyErr = diagnostic.WithAdvice(fmt.Errorf(prefix+"%w", policyErr), fix)
 	if commandErr == nil {
 		return fmt.Errorf("the command completed, but %w", policyErr)
+	}
+	return withPolicyDiagnostic(commandErr, policyErr)
+}
+
+func withPolicyDiagnostic(commandErr, policyErr error) error {
+	if policyErr == nil {
+		return commandErr
 	}
 	joined := errors.Join(commandErr, policyErr)
 	var primary *cli.Error

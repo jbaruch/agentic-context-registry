@@ -87,7 +87,7 @@ func runComposedContext(parent context.Context, remote dependency.Remote, stdin 
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	host := setup.LocalHost()
-	app := skillquality.NewApplication(lockpolicy.NewApplication(setupapp.NewApplication(inner, prompter, host)))
+	app := skillquality.NewApplication(lockpolicy.NewApplication(setupapp.NewApplication(inner, prompter, host, remote)))
 	dispatch := cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 		if invocation.Command == cli.CommandEval {
 			return eval.Execute(invocation)
