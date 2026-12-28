@@ -284,7 +284,9 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 				t.Fatalf("manual retry exit %d, requests %d, stderr %q", status, calls.Load(), stderr)
 			}
 			stdout, _, status = runACR(t, binary, args, os.Environ())
-			if status != 1 || calls.Load() != 3 || journeyResult(t, stdout)["throttled"] != true || journeyResult(t, stdout)["lastOutcome"] != "offline" {
+			retryEnvelope := journeyEnvelope(t, stdout)
+			retryResult, ok := retryEnvelope["result"].(map[string]any)
+			if status != 1 || calls.Load() != 3 || retryEnvelope["ok"] != false || !ok || retryResult["throttled"] != true || retryResult["lastOutcome"] != "offline" {
 				t.Fatalf("automatic retry exit %d, requests %d, stdout %q", status, calls.Load(), stdout)
 			}
 			if after, usable, err := store.Read(project.root); err != nil || !usable || after != record {
