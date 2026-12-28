@@ -548,6 +548,14 @@ func verifyUninstallHooks(root *os.Root, state dependency.State, invocation cli.
 	return missingLockRefusal(invocation.Source, "No ownership record verifies the hook in "+paths)
 }
 
+func packageHookFile(target realize.Target) bool {
+	if target.Ownership != realize.OwnershipGenerated || len(target.Entries) != 1 {
+		return false
+	}
+	entry := target.Entries[0]
+	return strings.HasPrefix(target.Path, nativeSurfaces[entry.Adapter].root+"/hooks/") && adapter.NamespacedLedgerFile(target.Path, entry)
+}
+
 // uninstallBytecode inventories only artifact directories attributed by the
 // ledger. Declared bytecode assets retain ordinary managed-file semantics.
 func uninstallBytecode(snapshot adapter.DirectorySnapshot, ledger realize.Ledger, source string) (map[string]string, error) {

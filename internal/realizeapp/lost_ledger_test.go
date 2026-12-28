@@ -156,6 +156,7 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 		{"cursor", ".cursor", ".cursor/hooks.json"},
 		{"grok", ".grok", ".grok/hooks/acr.json"},
 		{"antigravity", ".agent", ".agent/hooks.json"},
+		{"copilot", ".github", ".github/hooks/acr.json"},
 	} {
 		for _, leaf := range []string{"session.sh", "renamed.sh"} {
 			t.Run(tc.agent+"/"+leaf, func(t *testing.T) {
@@ -195,6 +196,9 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 				config := string(readProjectFile(t, project, tc.config))
 				if strings.Contains(config, "old-argument") || !strings.Contains(config, "/"+leaf) || !strings.Contains(config, "new-argument") {
 					t.Fatalf("stale command in %s", tc.config)
+				}
+				if leaf == "renamed.sh" {
+					requireExists(t, project, false, tc.root+"/hooks/acr__example__first__session/session start.sh")
 				}
 				if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
 					t.Fatal(err)
@@ -291,6 +295,7 @@ func TestLostLedgerWindowsHook(t *testing.T) {
 		t.Fatal("expected one current pair of commands")
 	}
 	requireLedgerOwnership(t, project, config, realize.OwnershipGenerated)
+	requireExists(t, project, false, ".codex/hooks/acr__example__first__session/old.ps1")
 	if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
 		t.Fatal(err)
 	}

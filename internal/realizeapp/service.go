@@ -556,12 +556,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 		hooks := map[string]bool{}
-		for _, t := range committed.Targets {
-			if len(t.Entries) == 1 {
-				e := t.Entries[0]
-				if e.Source == removal.source && adapter.NamespacedLedgerFile(t.Path, e) && strings.HasPrefix(t.Path, nativeSurfaces[e.Adapter].root+"/hooks/") {
-					hooks[t.Path] = true
-				}
+		for _, target := range committed.Targets {
+			if packageHookFile(target) && removedEntry(target.Entries[0], removal.source, true) {
+				hooks[target.Path] = true
 			}
 		}
 		engine = engine.WithPackageRemoval(hooks, caches)
@@ -804,6 +801,26 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	enabledAgents := make(map[string]bool, len(agentIDs))
 	for _, agent := range agentIDs {
 		enabledAgents[agent] = true
+	}
+	// A lock-only rebuild followed by a package upgrade may rename a hook.
+	// Retire its bound old executable before replacing the checkout receipt.
+	if state.Lock.Realization == nil {
+		for _, target := range boundReceipt.Targets {
+			if byPath[target.Path] || !packageHookFile(target) {
+				continue
+			}
+			entry := target.Entries[0]
+			if desiredSources[entry.Source] && enabledAgents[entry.Adapter] {
+				committed.Targets = append(committed.Targets, target)
+			}
+		}
+		scoped = committed
+		if len(committed.Targets) > 0 {
+			_, applied, err = realize.RootComparisonLedger(root, committed, boundReceipt)
+			if err != nil {
+				return Result{}, err
+			}
+		}
 	}
 	var candidates []realize.Target
 	var paths []string
