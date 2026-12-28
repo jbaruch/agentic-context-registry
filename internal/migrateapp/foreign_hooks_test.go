@@ -311,6 +311,9 @@ func TestFinalizeRefusesRetainedHookReadingDocument(t *testing.T) {
 		{".github/hooks/windows.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path .tessl\\plugins\\example\\orphan\\.tessl-plugin\\plugin.json,other.json"}]}}`},
 		{".github/hooks/mixed.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path '.tessl/plugins\\example/orphan\\.tessl-plugin/plugin.json'"}]}}`},
 		{".github/hooks/nested.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"bash -lc 'cat \".tessl/plugins\\example/orphan/.tessl-plugin/plugin.json\"'"}]}}`},
+		{".github/hooks/profile.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"bash --noprofile -c 'cat ` + manifest + `'"}]}}`},
+		{".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/bin/bash","args":["-o","pipefail","-lc","cat ` + manifest + `"]}]}]}}`},
+		{".grok/hooks/options.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -c -o pipefail 'sh -c \"cat ` + manifest + `\"'"}]}]}}`},
 		{".github/hooks/comments.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Write-Output '#keep' # don't stop\nGet-Content -Path <# it's a list #> other.json,` + manifest + `"}]}}`},
 		{".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command', command='echo keep', command_windows='Get-Content -Path other.json," + manifest + "'}]\n"},
 		{".github/hooks/escaped.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"Get-Content -Path \"a` + "`" + `\"b\",` + manifest + `"}]}}`},
@@ -456,6 +459,7 @@ func TestFinalizeLocalHookPathSpellings(t *testing.T) {
 		{"absolute path", `cat "PROJECT_ROOT/` + rule + `"`, true},
 		{"home prefix", `cat ~PROJECT_ROOT/` + plugin + `my\ rules/extra.md`, false},
 		{"unrelated name", `cat ~/other-tessl.json`, false},
+		{"script name after long option", `bash --norc 'tessl.json (copy)'`, false},
 		{"unrelated prefix", `cat other/` + plugin + `my\ rules/extra.md`, false},
 		{"Windows prefix", `type "other\.tessl\plugins\example\orphan\my rules\extra.md"`, false},
 	} {

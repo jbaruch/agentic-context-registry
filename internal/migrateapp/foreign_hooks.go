@@ -228,13 +228,15 @@ func hookInputs(command string, args any, powerShell bool) []string {
 		}
 		values = append(values, value)
 	}
-	for i, flag := range values {
-		if i == 0 || i+1 >= len(values) || !strings.HasPrefix(flag, "-") || !strings.Contains(flag, "c") {
-			continue
-		}
-		switch filepath.Base(values[i-1]) {
+	operands := values
+	for i, value := range operands {
+		switch filepath.Base(value) {
 		case "sh", "bash", "zsh", "ksh", "dash":
-			nested := hookOperands(values[i+1], false)
+			script, ok := shellCommandOperand(operands[i+1:])
+			if !ok {
+				continue
+			}
+			nested := hookInputs(script, nil, false)
 			if nested == nil {
 				return nil
 			}
@@ -242,6 +244,34 @@ func hookInputs(command string, args any, powerShell bool) []string {
 		}
 	}
 	return values
+}
+
+// The first positional operand is command text only with -c. Shell
+// options and their arguments can appear on either side of that flag.
+func shellCommandOperand(args []string) (string, bool) {
+	inline := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			if i+1 < len(args) {
+				return args[i+1], inline
+			}
+			return "", false
+		case arg == "--rcfile" || arg == "--init-file":
+			i++
+		case strings.HasPrefix(arg, "--"):
+			continue
+		case len(arg) > 1 && (arg[0] == '-' || arg[0] == '+'):
+			inline = inline || strings.Contains(arg, "c")
+			if strings.ContainsAny(arg, "oO") {
+				i++
+			}
+		default:
+			return arg, inline
+		}
+	}
+	return "", false
 }
 
 // A different case spelling is a match only if this filesystem resolves both
