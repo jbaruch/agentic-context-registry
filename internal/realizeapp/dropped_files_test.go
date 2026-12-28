@@ -2,6 +2,7 @@ package realizeapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -107,8 +108,45 @@ func droppedLedgerPaths(t *testing.T, project string) map[string]bool {
 // records the skill files as realized artifacts, the new package version lacks
 // some, the files on disk still match their managedHash, and one realize run
 // removes every one of them and updates the ownership ledger.
+//
+// An emptied directory goes with them only if the receipt proves ACR created
+// it. Without that evidence, as on a filesystem that reports no creation time,
+// it stays.
 func TestRealizeRemovesManagedFilesAnUpgradeDropped(t *testing.T) {
+	t.Run("recorded directories", func(t *testing.T) { testRealizeRemovesDroppedFiles(t, false) })
+	t.Run("no directory evidence", func(t *testing.T) { testRealizeRemovesDroppedFiles(t, true) })
+}
+
+func receiptDirectories(t *testing.T, project string) map[string]bool {
+	t.Helper()
+	var receipt struct {
+		Directories []struct{ Path string }
+	}
+	if err := json.Unmarshal(readFile(t, filepath.Join(project, appliedPath)), &receipt); err != nil {
+		t.Fatal(err)
+	}
+	recorded := map[string]bool{}
+	for _, directory := range receipt.Directories {
+		recorded[directory.Path] = true
+	}
+	return recorded
+}
+
+func testRealizeRemovesDroppedFiles(t *testing.T, dropEvidence bool) {
 	project, service, upgrade := droppedFixture(t)
+	if dropEvidence {
+		if err := os.Remove(filepath.Join(project, appliedPath)); err != nil {
+			t.Fatal(err)
+		}
+		// A converged realization does not backfill creation evidence.
+		if _, err := service.Run(context.Background(), project, nil, realize.ModeApply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recorded := receiptDirectories(t, project)
+	if dropEvidence && len(recorded) != 0 {
+		t.Fatalf("fixture still has directory evidence: %v", recorded)
+	}
 	dropped := append(droppedPaths(),
 		".claude/skills/"+droppedSkillRoot+"/references/kept.md",
 		".codex/skills/"+droppedSkillRoot+"/references/kept.md",
@@ -158,7 +196,7 @@ func TestRealizeRemovesManagedFilesAnUpgradeDropped(t *testing.T) {
 	for _, agent := range []string{".claude", ".codex"} {
 		skill := agent + "/skills/" + droppedSkillRoot
 		requireExists(t, project, true, skill+"/SKILL.md")
-		requireExists(t, project, false, skill+"/references")
+		requireExists(t, project, !recorded[skill+"/references"], skill+"/references")
 		if !owned[skill+"/SKILL.md"] {
 			t.Errorf("ledger lost %s/SKILL.md", skill)
 		}
