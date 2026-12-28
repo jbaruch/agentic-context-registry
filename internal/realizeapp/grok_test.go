@@ -577,6 +577,15 @@ func TestReorderedFreshnessPolicyRecovery(t *testing.T) {
 // it refuses whatever the whole project refuses, before any write, and writes
 // only the hosts its own agents own.
 func TestGrokRuleHostsCoverAgentsOutsideTheSubset(t *testing.T) {
+	scopedRefusal := func(t *testing.T, plain, root string, agents []string) string {
+		t.Helper()
+		const retry = "acr realize --dry-run "
+		if !strings.Contains(plain, retry+"--project "+root) {
+			t.Fatalf("missing project retry in %s", plain)
+		}
+		flags := "--agent " + strings.Join(agents, " --agent ") + " "
+		return strings.Replace(plain, retry+"--project "+root, retry+flags+"--project "+root, 1)
+	}
 	refusals := []struct {
 		name    string
 		agents  []string
@@ -605,7 +614,7 @@ func TestGrokRuleHostsCoverAgentsOutsideTheSubset(t *testing.T) {
 						args = append(args, "--agent", agent)
 					}
 					stdout, stderr, exitCode := runCLI(t, application, args...)
-					if exitCode != plainExit || stderr != plainErr {
+					if exitCode != plainExit || stderr != scopedRefusal(t, plainErr, projectRoot, subset) {
 						t.Fatalf("%s %v exit = %d, stdout = %q, stderr = %q; plain exit = %d, stderr = %q", command, subset, exitCode, stdout, stderr, plainExit, plainErr)
 					}
 				}
@@ -632,7 +641,7 @@ func TestGrokRuleHostsCoverAgentsOutsideTheSubset(t *testing.T) {
 		for _, command := range []string{"realize", "check"} {
 			_, plainErr, plainExit := runCLI(t, application, command, "--project", projectRoot, "--json")
 			stdout, stderr, exitCode := runCLI(t, application, command, "--project", projectRoot, "--json", "--agent", "cursor")
-			if plainExit == cli.ExitSuccess || !strings.Contains(plainErr, "would show twice in Grok") || exitCode != plainExit || stderr != plainErr {
+			if plainExit == cli.ExitSuccess || !strings.Contains(plainErr, "would show twice in Grok") || exitCode != plainExit || stderr != scopedRefusal(t, plainErr, projectRoot, []string{"cursor"}) {
 				t.Fatalf("%s --agent cursor exit = %d, stdout = %q, stderr = %q; plain exit = %d, stderr = %q", command, exitCode, stdout, stderr, plainExit, plainErr)
 			}
 		}
