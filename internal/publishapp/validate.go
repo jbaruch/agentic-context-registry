@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -65,14 +66,14 @@ func validateAt(ctx context.Context, root, path, project string) (cli.Result, er
 		var decode *manifest.DecodeError
 		if errors.As(err, &decode) {
 			failure.Actionable = true
-			return cli.Result{}, failure.WithMessage("YAML error in %s: %s\nNothing was written. Fix the manifest, then run %s", filepath.Join(path, manifest.Filename), decode.Err, validateCommand(path, project))
+			return cli.Result{}, failure.WithMessage("YAML error in %s: %s\nNothing was written. Fix the manifest, then run %s", filepath.Join(root, manifest.Filename), decode.Err, validateCommand(path, project))
 		}
 		var invalid *manifest.ValidationErrors
 		if errors.As(err, &invalid) && len(invalid.Issues) > 0 {
 			failure.TextMessage = "validate package: " + invalid.TextMessage()
 			failure.Code = string(invalid.Issues[0].Code)
 			failure.Field = invalid.Issues[0].Field
-			return validationFailure(failure, invalid.Issues, validateCommand(path, project))
+			return validationFailure(failure, invalid, validateCommand(path, project))
 		}
 		return cli.Result{}, failure
 	}
@@ -82,7 +83,8 @@ func validateAt(ctx context.Context, root, path, project string) (cli.Result, er
 	return cli.Result{Message: fmt.Sprintf("Package %s@%s is valid with %d distribution files.", value.Name, value.Version, len(files)), Value: validationResult{true, value.Name, value.Version, files}}, nil
 }
 
-func validationFailure(failure *cli.Error, issues []manifest.ValidationError, retry string) (cli.Result, error) {
+func validationFailure(failure *cli.Error, invalid *manifest.ValidationErrors, retry string) (cli.Result, error) {
+	issues := invalid.Issues
 	type issue struct {
 		Code    manifest.ErrorCode `json:"code"`
 		Field   string             `json:"field"`
@@ -102,7 +104,7 @@ func validationFailure(failure *cli.Error, issues []manifest.ValidationError, re
 				rules++
 			}
 			if len(examples) < 2 {
-				examples = append(examples, cli.DiagnosticToken(item.Path))
+				examples = append(examples, strconv.Quote(item.Path))
 			}
 		} else {
 			other = append(other, item.TextMessage())
@@ -113,12 +115,15 @@ func validationFailure(failure *cli.Error, issues []manifest.ValidationError, re
 	}
 	var summary, fix string
 	if missing == 1 {
-		summary = fmt.Sprintf("%s declares a missing path %s.", declaration.Field, examples[0])
+		summary = fmt.Sprintf("%s declares a missing path.", declaration.Field)
 		repair := declaration.Path
 		if declaration.MissingDirectory {
 			repair = filepath.ToSlash(filepath.Join(repair, "SKILL.md"))
 		}
-		fix = fmt.Sprintf("Create %s or remove the entry from agent-plugin.yaml.", cli.DiagnosticToken(repair))
+		fix = fmt.Sprintf("Create %q or correct the path in agent-plugin.yaml.", repair)
+		if len(issues) == 1 && invalid.ArtifactCount > 1 {
+			fix = fmt.Sprintf("Create %q or remove the entry from agent-plugin.yaml.", repair)
+		}
 	} else {
 		fix = "Restore the missing files or update their paths in agent-plugin.yaml."
 		summary = fmt.Sprintf("%d declared paths are missing, including %s.", missing, strings.Join(examples, " and "))

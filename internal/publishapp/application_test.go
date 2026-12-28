@@ -617,12 +617,36 @@ func TestAuthorRefusals(t *testing.T) {
 			}
 		}
 	}
-	write("schemaVersion: 1\nname: example/alpha\nversion: 1.0.0\nsource: {repository: https://github.com/example/alpha}\nartifacts:\n  skills:\n    - {id: deploy, path: skills/deploy}\n")
+	if err := os.MkdirAll("project/pkg", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("project/pkg/agent-plugin.yaml", []byte("name: [\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("validate", "pkg", "--project", "project"); !strings.Contains(got, "project/pkg/agent-plugin.yaml") || !strings.Contains(got, "acr validate pkg --project project") {
+		t.Errorf("wrong manifest or retry: %s", got)
+	}
+	const skills = "schemaVersion: 1\nname: example/alpha\nversion: 1.0.0\nsource: {repository: https://github.com/example/alpha}\nartifacts:\n  skills:\n"
+	longPath := "skills/" + strings.Repeat("nested/", 18) + "deploy"
+	write(skills + "    - {id: deploy, path: " + longPath + "}\n")
 	gotSkill := run("validate")
-	for _, detail := range []string{"artifacts.skills[0].path", "skills/deploy/SKILL.md", "remove", "Nothing was written."} {
+	if strings.Contains(gotSkill, "remove") || strings.Contains(gotSkill, "[truncated]") {
+		t.Errorf("unusable repair: %s", gotSkill)
+	}
+	for _, detail := range []string{"artifacts.skills[0].path", longPath + "/SKILL.md", "Nothing was written."} {
 		if !strings.Contains(gotSkill, detail) {
 			t.Errorf("missing %q in %s", detail, gotSkill)
 		}
+	}
+	if err := os.Mkdir("check", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("check/SKILL.md", []byte("# Check\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	write(skills + "    - {id: check, path: check}\n    - {id: deploy, path: skills/deploy}\n")
+	if got := run("validate"); !strings.Contains(got, "remove") || !strings.Contains(got, "skills/deploy/SKILL.md") {
+		t.Errorf("missing alternative repair: %s", got)
 	}
 	content := "schemaVersion: 1\nname: example/alpha\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/alpha\nartifacts:\n  rules:\n"
 	for i := 1; i <= 30; i++ {

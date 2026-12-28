@@ -199,7 +199,8 @@ func (e ValidationError) Error() string {
 
 // ValidationErrors preserves validation failures in deterministic field order.
 type ValidationErrors struct {
-	Issues []ValidationError
+	ArtifactCount int `json:"-"` // Declared artifacts before any suggested repair.
+	Issues        []ValidationError
 }
 
 func (e *ValidationErrors) appendIssue(issue ValidationError) {
@@ -840,6 +841,7 @@ func validateArtifacts(
 	validateSkillTree func(relative, field string) error,
 ) {
 	artifactCount := validateArtifactPresence(value.Artifacts, add)
+	problems.ArtifactCount = artifactCount
 	seenIDs := make(map[string]string, artifactCount)
 	validateID := func(id, field, artifactPath string) {
 		if !artifactIDPattern.MatchString(id) {
