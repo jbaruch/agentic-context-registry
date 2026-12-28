@@ -453,8 +453,19 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 		return nil
 	}
 	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
-	addCommand := cli.RecoveryCommand(ctx, cli.CommandInit, proposed)
-	realizeCommand := cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
+	// Adding agents is a separate opt-in write, even if a preview revealed them.
+	root := cli.RecoveryProject(ctx, projectDirectory)
+	initArgs := []string{"acr", "init"}
+	for _, agent := range proposed {
+		initArgs = append(initArgs, "--agent", agent)
+	}
+	realizeArgs := []string{"acr", "realize"}
+	if output == cli.OutputJSON {
+		initArgs = append(initArgs, "--json")
+		realizeArgs = append(realizeArgs, "--json")
+	}
+	addCommand := cli.ProjectCommand(root, append(initArgs, "--non-interactive")...)
+	realizeCommand := cli.ProjectCommand(root, realizeArgs...)
 	if output != cli.OutputJSON {
 		lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
 		if len(missing) != 0 {
@@ -463,7 +474,7 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict, contents).label+".")
 				}
 			} else {
-				lines = append(lines, "If you also want "+strings.Join(missing, ", ")+":", addCommand, realizeCommand)
+				lines = append(lines, "To also save "+strings.Join(missing, ", ")+" in agents.yaml and write their files:", addCommand, realizeCommand)
 			}
 		}
 		for _, entry := range withheld {
@@ -488,7 +499,7 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	if remaining := offer.conflicts; len(missing) != 0 && len(remaining) != 0 {
 		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "", contents)
 	} else if len(missing) != 0 {
-		message += fmt.Sprintf(" If you also want %s, run `%s`, then `%s`.", strings.Join(missing, ", "), addCommand, realizeCommand)
+		message += fmt.Sprintf(" To also save %s in agents.yaml and write their files, run `%s`, then `%s`.", strings.Join(missing, ", "), addCommand, realizeCommand)
 	}
 	for _, reason := range reasons {
 		message += fmt.Sprintf(" Not offered: %s, because %s.", strings.Join(held[reason], ", "), reason)

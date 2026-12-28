@@ -353,7 +353,7 @@ func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 // The notice wording shared by the rows below.
 const (
 	noticeLead          = "installed_agent_not_selected: Unselected in agents.yaml:\n%s"
-	noticeAdd           = "\nIf you also want %s:\nacr init %s --non-interactive --project PROJECT\nacr realize --project PROJECT"
+	noticeAdd           = "\nTo also save %s in agents.yaml and write their files:\nacr init %s --non-interactive --project PROJECT\nacr realize --project PROJECT"
 	noticeGrok          = "\n%s: would load duplicate package skills in Grok if a package ships skills."
 	noticeGrokRules     = "\n%s: does not load this project's package rule file exactly once."
 	noticeAgy           = "\nantigravity: needs sharedSkills and a root AGENTS.md from codex or claude-code."
@@ -1187,5 +1187,19 @@ func TestUnattendedMaintenanceLeavesOptionalAgentSelectionToStatus(t *testing.T)
 		if exit != 0 || stderr != "" {
 			t.Errorf("%s exit %d: %s", command, exit, stderr)
 		}
+	}
+}
+
+func TestPreviewOffersCommandsThatSaveTheOptionalAgents(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	app := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
+	_, notice, exit := runSetupCLI(t, app, "realize", "--dry-run", "--project", root)
+	want := fmt.Sprintf("\nacr init --agent claude-code --agent codex --non-interactive --project '%s'\nacr realize --project '%s'\n", root, root)
+	if exit != cli.ExitSuccess || !strings.Contains(notice, want) || strings.Contains(notice, "--dry-run") {
+		t.Fatalf("preview exit %d: %s", exit, notice)
+	}
+	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
+		t.Fatalf("preview wrote selection %v", got)
 	}
 }
