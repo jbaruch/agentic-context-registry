@@ -503,7 +503,7 @@ func verifyUninstallHooks(root *os.Root, state dependency.State, invocation cli.
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
 	agents := slices.Sorted(maps.Keys(nativeSurfaces))
-	traces, err := nativeHookTraces(snapshot, agents, realize.ModeApply)
+	traces, err := nativeHookTraces(snapshot, agents, realize.ModeApply, ledger)
 	if err != nil {
 		return err
 	}

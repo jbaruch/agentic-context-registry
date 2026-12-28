@@ -40,12 +40,24 @@ var blockReference = regexp.MustCompile(`(?m)^<!-- acr:begin id=[a-f0-9]{64} sou
 
 type nativeTrace struct {
 	path, name, source string
+	hook               bool
+	missingExecutable  string
 	skillSupport       bool
 	runtimeCache       bool
 }
 
-func nativeHookTraces(snapshot adapter.Snapshot, agents []string, mode realize.Mode) ([]nativeTrace, error) {
+func nativeHookTraces(snapshot adapter.EntrySnapshot, agents []string, mode realize.Mode, ledger realize.Ledger) ([]nativeTrace, error) {
 	var traces []nativeTrace
+	// A registered hook can outlive its executable even when the config
+	// and package are still recorded.
+	configs := map[string][]realize.Entry{}
+	if mode == realize.ModeCheck {
+		for _, target := range ledger.Targets {
+			if hasStructuredEntry(target.Entries) {
+				configs[target.Path] = target.Entries
+			}
+		}
+	}
 	for _, agent := range agents {
 		surface, ok := nativeSurfaces[agent]
 		if !ok {
@@ -70,14 +82,29 @@ func nativeHookTraces(snapshot adapter.Snapshot, agents []string, mode realize.M
 			return nil, err
 		}
 		for _, name := range names {
-			traces = append(traces, nativeTrace{path: surface.config, name: name})
+			trace := nativeTrace{path: surface.config, name: name, hook: true}
+			for _, entry := range configs[surface.config] {
+				if entry.Adapter != agent || !traceMatchesEntry(trace, entry) {
+					continue
+				}
+				executable := surface.root + "/hooks/" + name + "/" + adapter.SourceBasename(entry.SourcePath)
+				exists, err := snapshot.EntryExists(executable)
+				if err != nil {
+					return nil, err
+				}
+				if !exists {
+					trace.missingExecutable = executable
+				}
+				break
+			}
+			traces = append(traces, trace)
 		}
 	}
 	return traces, nil
 }
 
-func nativeTraces(snapshot adapter.DirectorySnapshot, agents []string, shared bool, mode realize.Mode) ([]nativeTrace, error) {
-	traces, err := nativeHookTraces(snapshot, agents, mode)
+func nativeTraces(snapshot *adapter.RootSnapshot, agents []string, shared bool, mode realize.Mode, ledger realize.Ledger) ([]nativeTrace, error) {
+	traces, err := nativeHookTraces(snapshot, agents, mode, ledger)
 	if err != nil {
 		return nil, err
 	}

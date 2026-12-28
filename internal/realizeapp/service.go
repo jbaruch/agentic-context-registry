@@ -376,7 +376,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if len(state.Lock.Dependencies) == len(state.Project.Dependencies) {
 			uncovered = slices.DeleteFunc(uncovered, func(agent string) bool { return slices.Contains(state.Project.Agents, agent) })
 		}
-		traces, err := nativeHookTraces(adapter.SnapshotFromRoot(root), uncovered, realize.ModeCheck)
+		traces, err := nativeHookTraces(adapter.SnapshotFromRoot(root), uncovered, realize.ModeCheck, committed)
 		if err != nil {
 			return Result{}, err
 		}
@@ -467,10 +467,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	applied := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
-	var boundReceipt realize.Ledger
+	var checkoutReceipt, boundReceipt realize.Ledger
 	if appliedExists {
-		if decoded, decodeErr := realize.BoundAppliedReceipt(root, appliedBefore.Content); decodeErr == nil {
-			boundReceipt = decoded
+		if records, decoded, decodeErr := realize.AppliedReceiptEvidence(root, appliedBefore.Content); decodeErr == nil {
+			checkoutReceipt, boundReceipt = records, decoded
 			_, eligible, evidenceErr := realize.RootComparisonLedger(root, committed, decoded)
 			if evidenceErr == nil {
 				applied = eligible
@@ -678,6 +678,23 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		coordinator.SeeAgents(projectAgents, state.Project.Agents)
 		coordinator.ProjectInstructions = instructions
+		if state.Lock.Realization == nil {
+			for _, target := range checkoutReceipt.Targets {
+				config, ok, err := recoverRetiredHookConfig(snapshot, target, boundReceipt, packages, agentIDs)
+				if err != nil {
+					return Result{}, err
+				}
+				if ok {
+					committed.Targets = append(committed.Targets, config)
+				}
+			}
+			// A tracked config stays on disk even when its last hook retires.
+			// Splice the recovered entries so retaining that file deactivates them.
+			if err := spliceTrackedHookConfigs(ctx, root, &committed, nil); err != nil {
+				return Result{}, err
+			}
+			scoped = committed
+		}
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
 			return Result{}, comparisonErr
@@ -807,6 +824,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 			entry := target.Entries[0]
 			if desiredSources[entry.Source] && enabledAgents[entry.Adapter] {
+				if err := verifyRetiredHook(snapshot, intents, entry); err != nil {
+					return Result{}, err
+				}
 				committed.Targets = append(committed.Targets, target)
 			}
 		}
@@ -874,7 +894,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if removal == nil && (mode == realize.ModeCheck || mode == realize.ModeApply) {
 		var traces []nativeTrace
 		if mode == realize.ModeCheck {
-			traces, err = nativeTraces(snapshot, agentIDs, state.Project.SharedSkills && ownsShared, realize.ModeCheck)
+			traces, err = nativeTraces(snapshot, agentIDs, state.Project.SharedSkills && ownsShared, realize.ModeCheck, committed)
 		} else {
 			traces, err = nativeFileTraces(snapshot, nativeSkillDirs(agentIDs, state.Project.SharedSkills && ownsShared), realize.ModeCheck)
 		}

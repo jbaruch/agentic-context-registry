@@ -14,6 +14,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -66,7 +67,7 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
 	// Current selection and generated-only receipts can both omit an old surface.
-	traces, err := nativeTraces(snapshot, slices.Sorted(maps.Keys(nativeSurfaces)), true, realize.ModeApply)
+	traces, err := nativeTraces(snapshot, slices.Sorted(maps.Keys(nativeSurfaces)), true, realize.ModeApply, ledger)
 	if err != nil {
 		return ledger, missingLockRefusal(source, err.Error())
 	}
@@ -201,6 +202,95 @@ func translatorContent(agent string) []byte {
 	}
 }
 
+// A changed hook ID cannot match an old registration by its desired name.
+// Recover that config for the normal compiler only if the old executable can
+// also be retired. A missing executable already needs only the config edit.
+func recoverRetiredHookConfig(snapshot adapter.Snapshot, target realize.Target, receipt realize.Ledger, packages []adapter.Package, agents []string) (realize.Target, bool, error) {
+	agent := target.Entries[0].Adapter
+	if target.Path != nativeSurfaces[agent].config || !slices.Contains(agents, agent) {
+		return target, false, nil
+	}
+	retired := false
+	for _, entry := range target.Entries {
+		if adapter.IsHookVersionEntry(entry) {
+			continue
+		}
+		i := slices.IndexFunc(packages, func(pkg adapter.Package) bool { return pkg.Source == entry.Source })
+		if i < 0 || entry.ArtifactKind != realize.ArtifactStructuredEntry || entry.Adapter != agent {
+			return target, false, nil
+		}
+		if slices.ContainsFunc(packages[i].Manifest.Artifacts.Hooks, func(h manifest.HookArtifact) bool { return h.ID == entry.ArtifactID }) {
+			continue
+		}
+		retired = true
+		name, err := adapter.NativeArtifactName(entry.Source, entry.ArtifactID)
+		if err != nil {
+			return target, false, err
+		}
+		executable := nativeSurfaces[agent].root + "/hooks/" + name + "/" + adapter.SourceBasename(entry.SourcePath)
+		if !slices.ContainsFunc(receipt.Targets, func(t realize.Target) bool { return t.Path == executable && packageHookFile(t) }) {
+			_, err := snapshot.ReadFile(executable)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err == nil {
+				err = &realize.ConflictError{Operations: []realize.Operation{{Path: executable, Reason: "the old hook executable no longer matches the checkout receipt", Advice: "back up edits and restore the reviewed lock before retrying realization"}}}
+			}
+			return target, false, err
+		}
+	}
+	if !retired {
+		return target, false, nil
+	}
+	file, err := snapshot.ReadFile(target.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return target, false, nil
+	}
+	if err != nil {
+		return target, false, err
+	}
+	bound := slices.ContainsFunc(receipt.Targets, func(t realize.Target) bool { return t.Path == target.Path })
+	recovered, ok := recoverNativeTarget(target, nil, file, bound)
+	return recovered, ok, nil
+}
+
+// A shared config may have no usable receipt. Keep the executable if its old
+// namespace would still be registered after rendering.
+func verifyRetiredHook(snapshot adapter.Snapshot, intents []realize.Intent, entry realize.Entry) error {
+	config := nativeSurfaces[entry.Adapter].config
+	var content []byte
+	index := slices.IndexFunc(intents, func(intent realize.Intent) bool { return intent.Path == config })
+	if index >= 0 && intents[index].Action != realize.ActionPreserve {
+		intent := intents[index]
+		if slices.ContainsFunc(intent.Entries, func(e realize.Entry) bool { return e.Source == entry.Source && e.ArtifactID == entry.ArtifactID }) {
+			// The hook kept its ID and the renderer replaced its command.
+			return nil
+		}
+		content = intent.Content
+	} else {
+		file, err := snapshot.ReadFile(config)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		content = file.Content
+	}
+	names, _, err := inspectHooks(entry.Adapter, content)
+	if err != nil {
+		return err
+	}
+	name, err := adapter.NativeArtifactName(entry.Source, entry.ArtifactID)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(names, name) {
+		return &realize.ConflictError{Operations: []realize.Operation{{Path: config, Reason: "a retained registration still invokes " + name, Advice: "restore the reviewed lock or remove the stale registration, then retry realization"}}}
+	}
+	return nil
+}
+
 func unrecordedOutputs(traces []nativeTrace, declarations []dependency.Declaration, ledger, receipt realize.Ledger) (drift []realize.Operation, kept []string) {
 	known := map[string][]realize.Entry{}
 	for _, target := range ledger.Targets {
@@ -212,13 +302,21 @@ func unrecordedOutputs(traces []nativeTrace, declarations []dependency.Declarati
 	for _, target := range receipt.Targets {
 		recordedSupport[target.Path] = true
 	}
-	orphan := map[string]bool{}
+	orphan := map[string]string{}
 	builtinName, _ := adapter.NativeArtifactName(freshness.Source, freshness.ArtifactID)
 	for _, trace := range traces {
 		if (trace.skillSupport || trace.runtimeCache) && !recordedSupport[trace.path] {
 			continue
 		}
+		if trace.missingExecutable != "" {
+			orphan[trace.path] = "registered hook executable is missing: " + trace.missingExecutable
+			continue
+		}
 		if slices.ContainsFunc(known[trace.path], func(e realize.Entry) bool { return traceMatchesEntry(trace, e) }) {
+			continue
+		}
+		if trace.hook && trace.name != builtinName {
+			orphan[trace.path] = "hook registration without matching ownership: " + trace.name
 			continue
 		}
 		if trace.name == builtinName || trace.source == adapter.ProjectBlockSource && (trace.name == "project-instructions" || trace.name == "project-instructions-import") || slices.ContainsFunc(declarations, func(d dependency.Declaration) bool { return trace.from(d.Source) }) {
@@ -230,10 +328,10 @@ func unrecordedOutputs(traces []nativeTrace, declarations []dependency.Declarati
 			kept = append(kept, trace.path)
 			continue
 		}
-		orphan[trace.path] = true
+		orphan[trace.path] = "output from an undeclared package"
 	}
 	for _, name := range slices.Sorted(maps.Keys(orphan)) {
-		drift = append(drift, realize.Operation{Kind: realize.OperationRemove, Path: name, Reason: "output from an undeclared package"})
+		drift = append(drift, realize.Operation{Kind: realize.OperationRemove, Path: name, Reason: orphan[name]})
 	}
 	slices.Sort(kept)
 	return drift, kept
