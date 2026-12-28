@@ -64,6 +64,7 @@ var beforeApplyClaim = func() {}
 
 // Engine owns planning and transactional application.
 type Engine struct {
+	agents      []string
 	planner     *Planner
 	claimOps    *transactionClaimOps
 	checkInputs func() error
@@ -78,6 +79,12 @@ func NewEngine() *Engine {
 // the read-only inputs after planning and again before committing the journal.
 func (engine Engine) WithInputCheck(check func() error) *Engine {
 	engine.checkInputs = check
+	return &engine
+}
+
+// WithAgentSelection carries the requested subset into conflict recovery commands.
+func (engine Engine) WithAgentSelection(agents []string) *Engine {
+	engine.agents = agents
 	return &engine
 }
 
@@ -188,7 +195,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 		}
 		plan.TransactionNotes = append(notes, plan.TransactionNotes...)
 		if plan.HasConflicts() {
-			return plan, conflictError(plan)
+			return plan, conflictError(plan, root.Name(), engine.agents)
 		}
 		if stateFinalizer != nil {
 			if err := appendStateOperations(root, &plan, stateFinalizer, nil, false); err != nil {
@@ -226,7 +233,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 			return Plan{}, vendors, err
 		}
 		if plan.HasConflicts() {
-			return plan, vendors, conflictError(plan)
+			return plan, vendors, conflictError(plan, root.Name(), engine.agents)
 		}
 		if stateFinalizer != nil {
 			if err := appendStateOperations(root, &plan, stateFinalizer, claim, len(vendors.Cleanups) != 0); err != nil {
@@ -415,14 +422,14 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 	return nil
 }
 
-func conflictError(plan Plan) error {
+func conflictError(plan Plan, project string, agents []string) error {
 	var conflicts []Operation
 	for _, operation := range plan.Operations {
 		if operation.Kind == OperationConflict {
 			conflicts = append(conflicts, operation)
 		}
 	}
-	return &ConflictError{Operations: conflicts}
+	return &ConflictError{Operations: conflicts, project: project, agents: agents}
 }
 
 type operationWriter func(*os.Root, Operation) (bool, error)

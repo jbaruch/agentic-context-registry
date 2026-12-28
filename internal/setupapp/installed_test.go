@@ -93,13 +93,13 @@ func TestFirstSetupWithholdsConflictingAgentsAndNamesThem(t *testing.T) {
 		},
 		"grok where codex rules land in AGENTS.override.md": {
 			project: []string{"codex"}, commands: []string{"grok"}, files: map[string]string{"AGENTS.override.md": "Project notes.\n"}, wantAgents: []string{"codex"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok' in the project directory, which leaves out codex."},
+			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok --project PROJECT', which leaves out codex."},
 		},
 		"project codex and grok with codex also installed in an override layout": {
 			detectTree: true, commands: []string{"codex"},
 			files:      map[string]string{"AGENTS.override.md": "Project notes.\n", ".grok/config.toml": ""},
 			wantAgents: []string{"codex"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok' in the project directory, which leaves out codex."},
+			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok --project PROJECT', which leaves out codex."},
 		},
 		"refusing project antigravity keeps project grok and installed cursor": {
 			detectTree: true, commands: []string{"cursor-agent"},
@@ -143,6 +143,7 @@ func TestFirstSetupWithholdsConflictingAgentsAndNamesThem(t *testing.T) {
 				t.Fatalf("stderr = %q, want no notice", stderr)
 			}
 			for _, want := range test.wantNotice {
+				want = strings.ReplaceAll(want, "PROJECT", root)
 				if !strings.Contains(stderr, want) {
 					t.Fatalf("stderr = %q, want %q", stderr, want)
 				}
@@ -373,7 +374,7 @@ func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 // The notice wording shared by the rows below.
 const (
 	noticeLead          = "installed_agent_not_selected: Unselected in agents.yaml:\n%s"
-	noticeAdd           = "\nTo add %s, run in the project directory:\nacr init %s\nacr realize"
+	noticeAdd           = "\nTo add %s, run:\nacr init %s --project PROJECT\nacr realize --project PROJECT"
 	noticeGrokRules     = "\n%s: does not load this project's package rule file exactly once."
 	noticeAgyContent    = "\nantigravity: root AGENTS.md exceeds or cannot verify Antigravity's rule limit."
 	sharedSkillsProject = "schemaVersion: 6\nagents:\n  - codex\nsharedSkills: true\nfreshness: outdated\n"
@@ -381,7 +382,7 @@ const (
 )
 
 // Every installed agent the project omits is named. The ones one acr init can
-// add get the command, which never mentions --project, so it says where to run.
+// add get a command scoped to the project.
 func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 	t.Parallel()
 
@@ -510,7 +511,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 					}
 					return
 				}
-				if stderr != test.wantNotice {
+				if stderr != strings.ReplaceAll(test.wantNotice, "PROJECT", root) {
 					t.Fatalf("%s stderr = %q, want %q", command, stderr, test.wantNotice)
 				}
 			})
@@ -644,7 +645,7 @@ func TestInstalledAgentNoticeIsEchoedInJSON(t *testing.T) {
 	if exitCode != cli.ExitSuccess || !strings.Contains(stdout, `"notices":[{"code":"installed_agent_not_selected"`) {
 		t.Fatalf("check exit = %d, stdout = %q, want the notice in the envelope", exitCode, stdout)
 	}
-	if !strings.Contains(stdout, "run 'acr init --agent claude-code --agent codex'") {
+	if !strings.Contains(stdout, "run 'acr init --agent claude-code --agent codex --project "+root+"'") {
 		t.Fatalf("stdout = %q, want the exact command in the JSON notice", stdout)
 	}
 }
@@ -1083,7 +1084,7 @@ func TestMalformedLockAfterYesKeepsRealizeAdvice(t *testing.T) {
 	if exitCode != cli.ExitOperational || !strings.Contains(stderr, "fetch interrupted") {
 		t.Fatalf("exit = %d, stderr = %q, want the original command failure", exitCode, stderr)
 	}
-	if strings.Contains(stderr, cli.CodeSelectedAgentsChanged) || strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize'") {
+	if strings.Contains(stderr, cli.CodeSelectedAgentsChanged) || strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize --project "+root+"'") {
 		t.Fatalf("stderr = %q, want the accepted selection and realize advice despite the malformed lock", stderr)
 	}
 }
@@ -1104,7 +1105,7 @@ func TestFailedCommandAfterYesSaysToRealize(t *testing.T) {
 	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"claude-code", "codex"}) {
 		t.Fatalf("agents = %#v, want the yes kept", got)
 	}
-	if strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize'") {
+	if strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize --project "+root+"'") {
 		t.Fatalf("stderr = %q, want one notice naming the selection and acr realize", stderr)
 	}
 }

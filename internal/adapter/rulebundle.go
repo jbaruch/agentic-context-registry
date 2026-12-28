@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -77,7 +78,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 				addProjectBlock(result, id, "AGENTS.md", "project-instructions", source)
 			} else if len(selected) != 0 {
 				if _, _, err := readRuleInstructionRoot(project, "AGENTS.md"); errors.Is(err, fs.ErrNotExist) {
-					return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full acr realize or include its owner with --agent %s", id))
+					return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full %s or include its owner with --agent %s", commandline.Project(ProjectDirectory(project), nil, "realize"), id))
 				} else if err != nil {
 					return nil, err
 				}
@@ -157,7 +158,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 		// Compare the same candidate that the owning adapter would publish.
 		root, _, err := readRuleInstructionRoot(project, "AGENTS.md")
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full acr realize or include its owner with --agent %s", importedOwner))
+			return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full %s or include its owner with --agent %s", commandline.Project(ProjectDirectory(project), nil, "realize"), importedOwner))
 		}
 		if err != nil {
 			return nil, err
@@ -291,6 +292,23 @@ func visibleRuleHostErrorf(agent string, kind ConflictKind, roots []instructionR
 	return &visibleRuleHostError{kind: kind, message: fmt.Sprintf(format, arguments...), agents: agents}
 }
 
+// ProjectDirectory returns the checkout represented by the snapshot.
+func ProjectDirectory(project Snapshot) string {
+	if rooted, ok := project.(interface{ RootPath() string }); ok {
+		return rooted.RootPath()
+	}
+	return "."
+}
+
+// RealizeCommand retains the selection of the run that supplied the snapshot.
+func RealizeCommand(project Snapshot, args ...string) string {
+	var agents []string
+	if rooted, ok := project.(*RootSnapshot); ok {
+		agents = rooted.agents
+	}
+	return commandline.Project(ProjectDirectory(project), agents, "realize", args...)
+}
+
 // planRuleHosts decides where package rules land for the planned Markdown
 // adapters, from the project's instruction files and their imports. It is the
 // whole of the decision that does not depend on a package, so
@@ -412,13 +430,13 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 
 	groups := groupInstructionRoots(roots, graph)
 	if planned["grok"] && len(groups) > 1 {
-		return nil, visibleRuleHostErrorf("grok", ConflictGrokRuleHost, roots, "Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run acr realize --dry-run", selectedRoots)
+		return nil, visibleRuleHostErrorf("grok", ConflictGrokRuleHost, roots, "Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run %s", selectedRoots, RealizeCommand(project, "--dry-run"))
 	}
 	if planned["copilot"] && len(groups) > 1 {
-		return nil, visibleRuleHostErrorf("copilot", ConflictCopilotRuleHost, roots, "Copilot loads the instruction files %q, so package rules realized into each would show twice in Copilot. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove copilot from agents.yaml, then run acr realize --dry-run", selectedRoots)
+		return nil, visibleRuleHostErrorf("copilot", ConflictCopilotRuleHost, roots, "Copilot loads the instruction files %q, so package rules realized into each would show twice in Copilot. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove copilot from agents.yaml, then run %s", selectedRoots, RealizeCommand(project, "--dry-run"))
 	}
 	if planned["cursor"] && planned["claude-code"] && slices.Contains(selectedRoots, "CLAUDE.md") && !graph.Reachable("CLAUDE.md", "AGENTS.md") {
-		return nil, visibleRuleHostErrorf("cursor", ConflictRootRuleHost, roots, "Cursor loads independent instruction hosts %q. Make the Claude instruction host import AGENTS.md and run acr realize. No native files were written", selectedRoots)
+		return nil, visibleRuleHostErrorf("cursor", ConflictRootRuleHost, roots, "Cursor loads independent instruction hosts %q. Make the Claude instruction host import AGENTS.md and run %s. No native files were written", selectedRoots, RealizeCommand(project))
 	}
 	if candidates != nil {
 		// Source mode writes one host visible to both Grok and Copilot. Imports in
@@ -472,10 +490,10 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			// block stays in the root and the user's imports stay as written.
 			host = group[0].path
 		} else if planned["grok"] && !slices.Contains(grokFiles, host) && !slices.Contains(grokInstructionNames, host) {
-			return nil, visibleRuleHostErrorf("grok", ConflictGrokRuleHost, group, "Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
+			return nil, visibleRuleHostErrorf("grok", ConflictGrokRuleHost, group, "Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run %s", host, ownerAdapter, RealizeCommand(project, "--dry-run"))
 		}
 		if planned["copilot"] && !slices.Contains(copilotFiles, host) && !CopilotInstructionHost(host) {
-			return nil, visibleRuleHostErrorf("copilot", ConflictCopilotRuleHost, group, "Copilot does not load %q, where package rules for %s are planned. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove copilot from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
+			return nil, visibleRuleHostErrorf("copilot", ConflictCopilotRuleHost, group, "Copilot does not load %q, where package rules for %s are planned. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove copilot from agents.yaml, then run %s", host, ownerAdapter, RealizeCommand(project, "--dry-run"))
 		}
 		hosts = append(hosts, ruleHost{owner: ownerAdapter, path: host})
 	}

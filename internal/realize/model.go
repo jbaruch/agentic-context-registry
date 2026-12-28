@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"go.yaml.in/yaml/v4"
 
@@ -234,10 +235,12 @@ func (plan Plan) HasConflicts() bool {
 
 // ConflictError reports all paths that require human or adapter intervention.
 type ConflictError struct {
+	project    string
+	agents     []string
 	Operations []Operation
 }
 
-const editedCursorAdvice = "Move the edited files outside .cursor/rules to keep them, or delete them, then run acr realize."
+const editedCursorAdvice = "Move the edited files outside .cursor/rules to keep them, or delete them."
 
 func (err *ConflictError) Error() string       { return err.message(false) }
 func (err *ConflictError) TextMessage() string { return err.message(true) }
@@ -266,7 +269,7 @@ func (err *ConflictError) message(human bool) string {
 		if len(edited) == 1 {
 			noun = "rule"
 		}
-		lines = append(lines, fmt.Sprintf("%d edited Cursor %s preserved: %s. No native files were written. %s", len(edited), noun, strings.Join(edited, ", "), editedCursorAdvice))
+		lines = append(lines, fmt.Sprintf("%d edited Cursor %s preserved: %s. No native files were written. %s", len(edited), noun, strings.Join(edited, ", "), editedCursorAdvice+" Then run "+commandline.Project(err.project, err.agents, "realize")+"."))
 		advised = true
 	}
 	if human && !advised {
@@ -345,7 +348,7 @@ func DecodeLedger(value map[string]any) (Ledger, error) {
 	decoder.KnownFields(true)
 	var ledger Ledger
 	if err := decoder.Decode(&ledger); err != nil {
-		return Ledger{}, diagnostic.WithAdvice(fmt.Errorf("decode realization ledger: %w", err), "delete the invalid realization property and run 'acr realize'")
+		return Ledger{}, diagnostic.WithCommand(fmt.Errorf("decode realization ledger: %w", err), "delete the invalid realization property and repeat realization", "realize")
 	}
 	if err := ValidateLedger(ledger); err != nil {
 		return Ledger{}, err

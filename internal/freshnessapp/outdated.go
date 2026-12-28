@@ -5,8 +5,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
@@ -48,9 +48,9 @@ func (executor outdatedExecutor) execute(ctx context.Context, root string) (Resu
 		if current == "" {
 			current = "not locked"
 		}
-		command := adapter.ShellJoin("acr install", []string{"--project", root})
+		command := commandline.Project(root, nil, "install")
 		if scheme, _ := dependency.SourceScheme(item.Source); scheme == dependency.SchemeTessl {
-			command = adapter.ShellJoin("acr update", []string{item.Source, "--project", root})
+			command = commandline.Project(root, nil, "update", item.Source)
 		}
 		result.Notices = append(result.Notices, noticef(CodeOutdated, "%s is outdated: %s -> %s\nrun `%s` to apply latest dependencies.", item.Source, current, latest, command))
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -42,10 +43,10 @@ func ValidateInstallSource(invocation cli.Invocation) error {
 	if invocation.LocalPath != "" {
 		err = validateLocalPath(RequestedLocal, invocation.LocalPath)
 	} else {
-		err = validateInstallSource(invocation.Source, invocation.RequestedVersion)
+		err = validateInstallSource(invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion)
 	}
 	if err != nil {
-		return dependencyError(err)
+		return dependencyError(err, invocation.ProjectDirectory)
 	}
 	return nil
 }
@@ -85,7 +86,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			if errors.As(err, &commandErr) {
 				return cli.Result{}, commandErr
 			}
-			return cli.Result{}, dependencyError(err)
+			return cli.Result{}, dependencyError(err, invocation.ProjectDirectory)
 		}
 		notices := dependencyNotices(result, invocation.DryRun)
 		if preflight.sharingNotice.Code != "" {
@@ -105,7 +106,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandList:
 		statuses, err := application.service.List(invocation.ProjectDirectory)
 		if err != nil {
-			return cli.Result{}, dependencyError(err)
+			return cli.Result{}, dependencyError(err, invocation.ProjectDirectory)
 		}
 		var notices []cli.Notice
 		for _, status := range statuses {
@@ -113,35 +114,35 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: status.LocalAuthorization, TextMessage: status.localAuthorizationText})
 			}
 		}
-		return cli.Result{Message: listMessage(statuses), Value: map[string]any{"dependencies": statuses}, Notices: notices}, nil
+		return cli.Result{Message: listMessage(statuses, invocation.ProjectDirectory), Value: map[string]any{"dependencies": statuses}, Notices: notices}, nil
 	case cli.CommandOutdated:
 		report, err := application.service.OutdatedReport(ctx, invocation.ProjectDirectory)
 		if err != nil {
-			return cli.Result{}, dependencyError(err)
+			return cli.Result{}, dependencyError(err, invocation.ProjectDirectory)
 		}
-		return cli.Result{Message: outdatedMessage(report), Value: map[string]any{"outdated": report.Dependencies}}, nil
+		return cli.Result{Message: outdatedMessage(report, invocation.ProjectDirectory), Value: map[string]any{"outdated": report.Dependencies}}, nil
 	case cli.CommandUpdate:
 		result, err := application.service.Update(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
 		if err != nil {
-			return cli.Result{}, dependencyError(err)
+			return cli.Result{}, dependencyError(err, invocation.ProjectDirectory)
 		}
 		// Without a write or an apply, no later claim checks the journal.
 		if !invocation.DryRun && !result.Changed && (invocation.LockOnly || len(result.proposed.Project.Agents) == 0) {
 			root, err := openStateRoot(invocation.ProjectDirectory)
 			if err != nil {
-				return cli.Result{}, dependencyError(err)
+				return cli.Result{}, dependencyError(err, invocation.ProjectDirectory)
 			}
 			defer root.Close()
 			images, committed, err := realize.RootRecoveryBeforeImages(root, ProjectFilename, LockFilename)
 			if err != nil {
-				return cli.Result{}, dependencyError(err)
+				return cli.Result{}, dependencyError(err, invocation.ProjectDirectory)
 			}
 			if committed != nil {
-				return cli.Result{}, dependencyError(committed)
+				return cli.Result{}, dependencyError(committed, invocation.ProjectDirectory)
 			}
 			if len(images) != 0 {
 				return cli.Result{}, cli.NewActionableError(cli.Error{ExitCode: cli.ExitOperational, Code: cli.CodePendingTransaction,
-					Message: "A pending transaction may restore dependency state. Run 'acr realize' in the owning project before retrying update."})
+					Message: "A pending transaction may restore dependency state. Run '" + commandline.Project(invocation.ProjectDirectory, nil, "realize") + "' in the owning project before retrying update."})
 			}
 		}
 		notices := dependencyNotices(result, invocation.DryRun)
@@ -152,7 +153,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandResume:
 		result, err := application.service.Resume(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
 		if err != nil {
-			return cli.Result{}, dependencyError(err)
+			return cli.Result{}, dependencyError(err, invocation.ProjectDirectory)
 		}
 		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
 	default:
@@ -206,7 +207,7 @@ func downgradeChoice(choice cli.DowngradeChoice) (DowngradeChoice, error) {
 	}
 }
 
-func dependencyError(err error) error {
+func dependencyError(err error, projectDirectory string) error {
 	if local := LocalCLIError(err); local != nil {
 		return local
 	}
@@ -235,7 +236,7 @@ func dependencyError(err error) error {
 	if errors.As(err, &downgrade) {
 		return &cli.Error{ExitCode: cli.ExitUsage, Code: cli.CodeDowngradeChoiceRequired, Message: message, Cause: err}
 	}
-	if notDeclared := NotDeclaredCLIError(err); notDeclared != nil {
+	if notDeclared := NotDeclaredCLIError(err, projectDirectory); notDeclared != nil {
 		return notDeclared
 	}
 	// ParseSource refuses a source the caller typed on install, update, and
@@ -282,12 +283,12 @@ func StateTransactionCLIError(err error) *cli.Error {
 // NotDeclaredCLIError maps an undeclared SOURCE argument to the shared usage
 // refusal, or returns nil when err reports something else. uninstall, resume,
 // and update all refuse an undeclared source identically.
-func NotDeclaredCLIError(err error) *cli.Error {
+func NotDeclaredCLIError(err error, projectDirectory string) *cli.Error {
 	var notDeclared *NotDeclaredError
 	if !errors.As(err, &notDeclared) {
 		return nil
 	}
-	return &cli.Error{ExitCode: cli.ExitUsage, Code: cli.CodeDependencyNotDeclared, TextMessage: diagnostic.AdviceText(err), Message: diagnostic.Escape(err.Error()), Cause: err}
+	return cli.Error{ExitCode: cli.ExitUsage, Code: cli.CodeDependencyNotDeclared, Cause: err, Actionable: true}.WithMessage("dependency %s is not declared\nrun '%s' to see the declared dependencies", notDeclared.Source, commandline.Project(projectDirectory, nil, "list"))
 }
 
 // outdatedMessage counts the rows an ordinary reconcile would act on and lists
@@ -299,7 +300,7 @@ func NotDeclaredCLIError(err error) *cli.Error {
 // actually ran: an empty project and an all-pinned one both report zero
 // updates, and "all current" there reads as a success the command never
 // confirmed.
-func outdatedMessage(report OutdatedReport) string {
+func outdatedMessage(report OutdatedReport, projectDirectory string) string {
 	actionable := 0
 	var held, barriers, vendored, local, updates []string
 	for _, item := range report.Dependencies {
@@ -325,7 +326,7 @@ func outdatedMessage(report OutdatedReport) string {
 		case OutdatedLocal:
 			local = append(local, item.noticeText)
 		case OutdatedVendored:
-			vendored = append(vendored, fmt.Sprintf("%s (%s, %s)\nrun 'acr migrate tessl --map <ws>/<pkg>=github:owner/repo'", item.Source, item.CurrentTag, item.CurrentContentHash))
+			vendored = append(vendored, fmt.Sprintf("%s (%s, %s)\nrun '%s'", item.Source, item.CurrentTag, item.CurrentContentHash, commandline.Project(projectDirectory, nil, "migrate", "tessl", "--map", "<ws>/<pkg>=github:owner/repo")))
 		}
 	}
 	message := "All dependencies tracking 'latest' are current."
@@ -361,7 +362,9 @@ func outdatedMessage(report OutdatedReport) string {
 
 // RealizeFollowUp ends the message of a command that wrote dependency state
 // without realizing it.
-const RealizeFollowUp = ".\nRun 'acr realize' to materialize locked artifacts."
+func RealizeFollowUp(projectDirectory string) string {
+	return ".\nRun '" + commandline.Project(projectDirectory, nil, "realize") + "' to materialize locked artifacts."
+}
 
 func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	message := "Dependency state is already current"
@@ -372,7 +375,7 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 		}
 	}
 	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
-		message += RealizeFollowUp
+		message += RealizeFollowUp(invocation.ProjectDirectory)
 	} else {
 		message += "."
 	}
@@ -414,7 +417,7 @@ func (version VersionChange) String() string {
 	return fmt.Sprintf("%s %s -> %s", version.Source, from, version.To)
 }
 
-func listMessage(statuses []DependencyStatus) string {
+func listMessage(statuses []DependencyStatus, projectDirectory string) string {
 	if len(statuses) == 0 {
 		return "No dependencies declared."
 	}
@@ -430,7 +433,7 @@ func listMessage(statuses []DependencyStatus) string {
 			fmt.Fprintf(&builder, " [held %s, barrier %s]", hold.Pin, hold.Rejected)
 		}
 		if status.Locked == nil {
-			builder.WriteString(" (not locked)\nrun 'acr install'")
+			builder.WriteString(" (not locked)\nrun '" + commandline.Project(projectDirectory, nil, "install") + "'")
 			continue
 		}
 		builder.WriteString(" -> ")

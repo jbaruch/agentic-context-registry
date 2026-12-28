@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
@@ -384,7 +385,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	case CommandMigrate:
 		if len(flags.agents) > 0 {
 			if positionals[0] == "tessl" {
-				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent\nafter migration, select realization agents in agents.yaml or with acr init --agent NAME.")
+				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent\nafter migration, select realization agents in agents.yaml or with %s.", commandline.Project(flags.projectDirectory, []string{"NAME"}, "init"))
 			}
 			if len(flags.agents) == 1 && (flags.agents[0] == "codex" || flags.agents[0] == "claude") {
 				return Invocation{}, false, usageError("--agent is no longer supported by acr migrate tessl-plugin: ACR no longer runs agents. Rerun without --agent\nfiles that need manual migration are listed in the refusal.")
@@ -929,7 +930,7 @@ func helpFor(command Command) string {
 		builder.WriteString("  --dry-run           Plan without applying changes\n")
 	}
 	if spec.allowLockOnly {
-		builder.WriteString("  --lock-only         Skip native output changes. Run 'acr realize' later.\n")
+		builder.WriteString("  --lock-only         Update dependency state and defer native output changes.\n")
 		switch command {
 		case CommandInstall:
 			builder.WriteString("                      Local installs still authorize the source directory.\n")

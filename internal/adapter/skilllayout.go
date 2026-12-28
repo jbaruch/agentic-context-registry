@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -273,7 +274,7 @@ func switchFor(agent, tree string) string {
 
 // Notices explains where clients find a skill and when delivery depends on
 // a setting. A required pair of trees can still expose duplicates.
-func (layout SkillLayout) Notices() []Notice {
+func (layout SkillLayout) Notices(projectDirectory string) []Notice {
 	var notices []Notice
 	for _, agent := range slices.Sorted(maps.Keys(layout.loaded)) {
 		loaded, name := layout.loaded[agent], agentNames[agent]
@@ -286,7 +287,7 @@ func (layout SkillLayout) Notices() []Notice {
 				tree = realize.SharedSurfaceRoot
 			}
 			if !slices.Contains(loaded, tree) {
-				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Run acr realize without --agent to provide %s.", name, err, tree)})
+				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Run %s without --agent to provide %s.", name, err, commandline.Project(projectDirectory, nil, "realize"), tree)})
 				continue
 			}
 			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. Extra copies may be visible.", name, err, tree)})

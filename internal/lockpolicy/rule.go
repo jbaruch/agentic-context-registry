@@ -71,4 +71,4 @@ func Rewrite(content []byte, ignore bool) ([]byte, error) {
 	return append(result, content[end:]...), nil
 }
 
-var errMarkers = diagnostic.WithAdvice(errors.New(IgnorePath+" has ACR LOCK POLICY marker lines that do not form one block"), "remove the stray \""+blockBegin+"\" and \""+blockEnd+"\" lines and run 'acr init'")
+var errMarkers = diagnostic.WithAdvice(errors.New(IgnorePath+" has ACR LOCK POLICY marker lines that do not form one block"), "remove the stray \""+blockBegin+"\" and \""+blockEnd+"\" lines before retrying")

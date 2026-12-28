@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -25,7 +26,7 @@ const (
 	gitExclusionMetadata      = "Git exclusion metadata"
 )
 
-const movedGitRecoveryGuidance = "If Git metadata moved with the checkout, use 'acr check --project PATH' at the moved owner only to diagnose whether a journal is pending. Preserve any journal and fence. Return the same checkout and its Git metadata to the original location without overwriting a replacement, retry the interrupted mutating command there, and run 'acr check' afterward. If you cannot safely restore that location, preserve both trees and the records."
+var movedGitRecoveryGuidance = "If Git metadata moved with the checkout, use '" + commandline.Project("PATH", nil, "check") + "' at the moved owner only to diagnose whether a journal is pending. Preserve any journal and fence. Return the same checkout and its Git metadata to the original location without overwriting a replacement, retry the interrupted mutating command there, and check the restored project afterward. If you cannot safely restore that location, preserve both trees and the records."
 
 // The claim is stable across atomic replacements of exclude. Hold
 // its lock from the exclusion snapshot through commit or rollback. The

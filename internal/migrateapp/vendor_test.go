@@ -281,7 +281,7 @@ func TestSupersededVendorChangedBeforeRemovalOutput(t *testing.T) {
 	}
 	remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchive(t)}
 	app := &Application{service: newService(remote), fallback: cli.UnavailableApplication{}}
-	const remedy = `save your edits to ".agents/vendor/example/orphan" elsewhere, restore the exact vendor tree recorded in the lock, then rerun 'acr migrate tessl' with the same options`
+	remedy := `save your edits to ".agents/vendor/example/orphan" elsewhere, restore the exact vendor tree recorded in the lock, then rerun 'acr migrate tessl --project ` + root + `' with the same options`
 	message := fmt.Sprintf("refuse to remove modified %s: expected %s, found %s; %s", source, initial.Lock.Dependencies[0].ContentHash, found, remedy)
 	args := []string{"migrate", "tessl", "--project", root, "--non-interactive", "--map", "example/orphan=github:example/orphan@latest", "--json"}
 	stdout, stderr, exit := runCLI(t, app, args...)
@@ -699,7 +699,7 @@ func TestFinalizeScanErrorPreventsApply(t *testing.T) {
 		})
 		const diagnostic = `read tracked file "notes.md" for stale-reference report`
 		const blockerCode = "stale-reference-scan-failed"
-		const remedy = "resolve the reported read or stability problem, then retry 'acr migrate tessl --finalize --dry-run' with the same options"
+		remedy := "resolve the reported read or stability problem, then retry 'acr migrate tessl --finalize --dry-run --project " + root + "' with the same options"
 		_, scanErr := service.Migrate(ctx, root, Options{Finalize: true})
 		if !errors.Is(scanErr, fs.ErrPermission) || !strings.Contains(scanErr.Error(), diagnostic) {
 			t.Errorf("finalization error = %v, want original scan permission failure", scanErr)
@@ -1112,8 +1112,8 @@ func TestFinalizeRejectsConcurrentTesslDrift(t *testing.T) {
 func TestFinalizationConflictOutput(t *testing.T) {
 	const journal = ".agents/.acr-transactions/finalize-remedy"
 	const changed = "concurrent edit\n"
-	const preview = "review and reconcile the reported change, then preview with 'acr migrate tessl --finalize --dry-run' and your original options before retrying finalization"
-	const retry = `preserve your edits and resolve the reported recovery issue in the owning project, using any journal at "` + journal + `" as a reference only, then rerun 'acr migrate tessl --finalize' with the same options to retry recovery`
+	const preview = "review and reconcile the reported change, then preview with 'acr migrate tessl --finalize --dry-run --project %s' and your original options before retrying finalization"
+	const retry = `preserve your edits and resolve the reported recovery issue in the owning project, using any journal at "` + journal + `" as a reference only, then rerun 'acr migrate tessl --finalize --project %s' with the same options to retry recovery`
 	for _, test := range []struct {
 		name   string
 		path   string
@@ -1204,7 +1204,7 @@ exec "$ACR_TEST_FINALIZE_GIT" "$@"
 					if err := json.Unmarshal([]byte(stderr), &failure); err != nil {
 						t.Fatalf("decode CLI error: %v: %q", err, stderr)
 					}
-					if failure.Error.Code != cli.CodeFinalizationConflict || failure.Error.Remedy != test.remedy {
+					if failure.Error.Code != cli.CodeFinalizationConflict || failure.Error.Remedy != fmt.Sprintf(test.remedy, root) {
 						t.Fatalf("wrong finalization conflict guidance: %#v", failure.Error)
 					}
 					report := failure.Result
@@ -1218,7 +1218,7 @@ exec "$ACR_TEST_FINALIZE_GIT" "$@"
 					message, report, _ = strings.Cut(stderr, "\nTessl finalization ")
 
 					if !strings.HasPrefix(message, "acr migrate: ") ||
-						!strings.Contains(report, "\n    remedy: "+test.remedy+"\n") {
+						!strings.Contains(report, "\n    remedy: "+fmt.Sprintf(test.remedy, root)+"\n") {
 						t.Fatalf("wrong finalization conflict guidance: %s", stderr)
 					}
 				}
@@ -1529,7 +1529,7 @@ func TestVendorDestinationCollisionOutput(t *testing.T) {
 	writeFile(t, root, destination+"/rules/always.md", []byte("Different.\n"), 0o644)
 	before := hashTreeWithModes(t, root)
 	app := &Application{service: newService(vendorPanicRemote{}), fallback: cli.UnavailableApplication{}}
-	const remedy = "inspect the named vendor tree and move it aside to preserve its contents, then rerun 'acr migrate tessl' with the same options"
+	remedy := "inspect the named vendor tree and move it aside to preserve its contents, then rerun 'acr migrate tessl --project " + root + "' with the same options"
 	diagnostic := fmt.Sprintf("vendor destination %q already exists with different content", destination)
 	args := []string{"migrate", "tessl", "--vendor-unmapped", "--project", root, "--non-interactive"}
 	assertMigrationFailureOutput(t, app, args, cli.CodeVendorCollision, diagnostic+"; "+remedy, remedy, cli.ExitConflict)
@@ -1560,7 +1560,7 @@ func TestVendorErrorClassificationUsesTypedCauses(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := classifyVendorError(test.err)
+			got := classifyVendorError(".", test.err)
 			var migrationErr *Error
 			if test.code == "" {
 				if errors.As(got, &migrationErr) || !errors.Is(got, test.err) {
@@ -1594,7 +1594,7 @@ func TestVendorErrorClassificationUsesTypedCauses(t *testing.T) {
 	for _, code := range validationCodes {
 		t.Run(string(code), func(t *testing.T) {
 			cause := &manifest.ValidationErrors{Issues: []manifest.ValidationError{{Code: code, Field: "artifacts", Message: "fixture failure"}}}
-			got := classifyVendorError(cause)
+			got := classifyVendorError(".", cause)
 			var migrationErr *Error
 			if !errors.As(got, &migrationErr) || migrationErr.Code != string(code) || migrationErr.Remedy == "" || !errors.Is(got, cause) {
 				t.Fatalf("classification = %#v, want typed %s with remedy", got, code)

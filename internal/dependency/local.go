@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packagemode"
@@ -36,8 +37,12 @@ func LocalCLIError(err error) *cli.Error {
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: local.Code, Message: diagnostic.Escape(err.Error()), Cause: err}
 }
 
-func localError(code string, declaration Declaration, err error) error {
-	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), fmt.Sprintf("run 'acr install %s' to authorize and refresh, 'acr install %s' to use a release, or 'acr uninstall %s'", localInstallArgument(declaration.Path), declaration.Source, declaration.Source))}
+func localError(project, code string, declaration Declaration, err error) error {
+	remedy := "run '" + commandline.Project(project, nil, "install", localInstallArgument(declaration.Path)) + "' to authorize and refresh"
+	if declaration.Source != "" {
+		remedy += ", '" + commandline.Project(project, nil, "install", declaration.Source) + "' to use a release, or '" + commandline.Project(project, nil, "uninstall", declaration.Source) + "'"
+	}
+	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), remedy)}
 }
 
 func localInstallArgument(value string) string { return "file:" + value }
@@ -227,10 +232,10 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 	if preview, ok := ctx.Value(localPreviewKey{}).(*localPreview); ok && preview.source == locked.Source && preview.path == locked.Path {
 		canonical, err := localRoot(project, preview.path)
 		if err != nil {
-			return MaterializedPackage{}, nil, localError(cli.CodeLocalSourceUnavailable, declaration, err)
+			return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceUnavailable, declaration, err)
 		}
 		if canonical != preview.root {
-			return MaterializedPackage{}, nil, localError(cli.CodeLocalSourceUnauthorized, declaration, errors.New("the install path changed directories during preview"))
+			return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceUnauthorized, declaration, errors.New("the install path changed directories during preview"))
 		}
 		root = canonical
 	} else {
@@ -248,10 +253,10 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 	}
 	pkg, actual, cleanup, err := snapshotLocal(root)
 	if err != nil {
-		return MaterializedPackage{}, nil, localError(cli.CodeLocalSourceChanged, declaration, err)
+		return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceChanged, declaration, err)
 	}
 	if actual.Source != locked.Source || actual.PackageVersion != locked.PackageVersion || actual.ContentHash != locked.ContentHash {
-		return MaterializedPackage{}, nil, errors.Join(localError(cli.CodeLocalSourceChanged, declaration, errors.New("source content no longer matches the lock")), cleanup())
+		return MaterializedPackage{}, nil, errors.Join(localError(project, cli.CodeLocalSourceChanged, declaration, errors.New("source content no longer matches the lock")), cleanup())
 	}
 	return pkg, cleanup, nil
 }
@@ -273,7 +278,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	}
 	root, err := localRoot(project, localPath)
 	if err != nil {
-		return result, localError(cli.CodeLocalSourceUnavailable, Declaration{Path: localPath}, err)
+		return result, localError(project, cli.CodeLocalSourceUnavailable, Declaration{Path: localPath}, err)
 	}
 	pkg, locked, cleanup, err := snapshotLocal(root)
 	if err != nil {
@@ -321,7 +326,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		if index, found := findDeclaration(state.Project.Dependencies, locked.Source); found {
 			previous := state.Project.Dependencies[index]
 			if previous.Hold != nil {
-				return diagnostic.WithAdvice(fmt.Errorf("%s has a rollback hold", locked.Source), fmt.Sprintf("run 'acr resume %s' or install its pin with --pin first", locked.Source))
+				return diagnostic.WithAdvice(fmt.Errorf("%s has a rollback hold", locked.Source), fmt.Sprintf("run '%s' or install its pin with --pin first", commandline.Project(project, nil, "resume", locked.Source)))
 			}
 			declaration.Extra = previous.Extra
 			state.Project.Dependencies[index] = declaration

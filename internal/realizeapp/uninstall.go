@@ -11,6 +11,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -35,23 +36,24 @@ type UninstallResult struct {
 	unselected []string
 }
 
-var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original 'acr uninstall' command with the same arguments")
+var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original uninstall command with the same arguments")
 
 // RemainingPackagesError reports that re-rendering the packages surviving an
 // uninstall needs sources this run could not reach. Only the last dependency
 // can be uninstalled fully offline.
 type RemainingPackagesError struct {
-	Source    string
-	Remaining int
-	Err       error
+	projectDirectory string
+	Source           string
+	Remaining        int
+	Err              error
 }
 
 // Error names the sources the operator has to reach and the command to retry.
 func (err *RemainingPackagesError) Error() string       { return err.message(false) }
 func (err *RemainingPackagesError) TextMessage() string { return err.message(true) }
 func (err *RemainingPackagesError) message(human bool) string {
-	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nre-run 'acr uninstall %s' with access to those sources",
-		err.Remaining, err.Source, err.Err, err.Source)
+	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nre-run '%s' with access to those sources",
+		err.Remaining, err.Source, err.Err, commandline.Project(err.projectDirectory, nil, "uninstall", err.Source))
 }
 
 // Unwrap exposes the materialization failure.
@@ -259,7 +261,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {
-			return UninstallResult{}, &RemainingPackagesError{Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err}
+			return UninstallResult{}, &RemainingPackagesError{projectDirectory: root.Name(), Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err}
 		}
 		return UninstallResult{}, err
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -38,7 +39,7 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	response := cli.Result{Message: initMessage(ctx, result, invocation.DryRun), Value: result}
+	response := cli.Result{Message: initMessage(result, invocation.DryRun, invocation.ProjectDirectory), Value: result}
 	if result.InstructionNotice != "" {
 		response.Notices = []cli.Notice{{Code: "instruction_migration_skipped", Message: result.InstructionNotice}}
 	}
@@ -104,7 +105,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 				return nil, err
 			}
 			if answer.Cancelled {
-				return nil, cancelledSetup()
+				return nil, cancelledSetup(invocation.ProjectDirectory)
 			}
 			selected = answer.Values
 		}
@@ -134,7 +135,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 				continue
 			}
 			if !contains(selected, held.Agent) {
-				cli.ReportNotice(ctx, withheldNotice(held, agents, layout))
+				cli.ReportNotice(ctx, withheldNotice(held, agents, layout, invocation.ProjectDirectory))
 			}
 		}
 		return agents, err
@@ -149,7 +150,7 @@ func incompatibleInstall(invocation cli.Invocation, reason string, agents []stri
 	} else if invocation.RequestedVersion != "" && invocation.RequestedVersion != "latest" {
 		source += "@" + invocation.RequestedVersion
 	}
-	args := []string{source, "--project", invocation.ProjectDirectory}
+	args := []string{source}
 	if invocation.FreshnessExplicit {
 		args = append(args, "--freshness", string(invocation.Freshness))
 	}
@@ -172,10 +173,8 @@ func incompatibleInstall(invocation cli.Invocation, reason string, agents []stri
 		args = append(args, "--json")
 	}
 	args = append(args, "--non-interactive")
-	for _, agent := range agents {
-		args = append(args, "--agent", agent)
-	}
-	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s. Nothing was written. Retry with %s", reason, adapter.ShellJoin("acr install", args))
+
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s. Nothing was written. Retry with %s", reason, commandline.Project(invocation.ProjectDirectory, agents, "install", args...))
 }
 
 // detectAgents reports the agents the project tree shows evidence of and the
@@ -334,7 +333,7 @@ func explain(conflict adapter.SelectionConflict) explanation {
 // The command is printed only when that whole selection has no conflict left
 // in that layout. Otherwise the notice gives the remaining refusal instead of
 // a command realization would still refuse.
-func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout) cli.Notice {
+func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout, projectDirectory string) cli.Notice {
 	found := explain(held.Conflict)
 	message := fmt.Sprintf("%s was detected but left out of the default selection: %s.", held.Agent, found.reason)
 	if held.Conflict.Kind == adapter.ConflictAntigravityRuleContent {
@@ -342,9 +341,9 @@ func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout)
 	}
 	wanted, dropped := setup.Compatible([]string{held.Agent}, selected, layout)
 	if remaining := layout.Conflicts(wanted); len(remaining) != 0 {
-		return cli.Notice{Code: "detected_agent_not_selected", Message: message + " No 'acr init --agent' command is suggested, because " + refusedSelection(remaining, found.reason)}
+		return cli.Notice{Code: "detected_agent_not_selected", Message: message + " Setup cannot offer a compatible selection, because " + refusedSelection(remaining, found.reason)}
 	}
-	remedy := fmt.Sprintf(" To select it, run 'acr init %s' in the project directory", agentFlags(wanted))
+	remedy := fmt.Sprintf(" To select it, run '%s'", commandline.Project(projectDirectory, wanted, "init"))
 	if len(dropped) != 0 {
 		names := make([]string, len(dropped))
 		for index, other := range dropped {
@@ -445,7 +444,7 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict).label+".")
 				}
 			} else {
-				lines = append(lines, "To add "+strings.Join(missing, ", ")+", run in the project directory:", "acr init "+agentFlags(proposed), "acr realize")
+				lines = append(lines, "To add "+strings.Join(missing, ", ")+", run:", commandline.Project(projectDirectory, proposed, "init"), commandline.Project(projectDirectory, nil, "realize"))
 			}
 		}
 		for _, entry := range withheld {
@@ -462,21 +461,21 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 		}
 		held[reason] = append(held[reason], entry.Agent)
 	}
-	message := fmt.Sprintf("installed on this machine but not selected in %s: %s; 'acr realize' and 'acr check' cover only the selected agents unless --agent names others.",
+	message := fmt.Sprintf("installed on this machine but not selected in %s: %s; realization and checks cover only the selected agents unless --agent names others.",
 		dependency.ProjectFilename, strings.Join(omitted, ", "))
 	// The command is printed only when the whole selection it names has no
 	// conflict; one the stored selection or the project's instruction files
 	// already cause would make realization refuse the command's result too.
 	if remaining := offer.conflicts; len(missing) != 0 && len(remaining) != 0 {
-		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
+		message += fmt.Sprintf(" Setup cannot offer a compatible selection to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
 	} else if len(missing) != 0 {
-		message += fmt.Sprintf(" To add %s, run 'acr init %s' and then 'acr realize' in the project directory.", strings.Join(missing, ", "), agentFlags(proposed))
+		message += fmt.Sprintf(" To add %s, run '%s' and then '%s'.", strings.Join(missing, ", "), commandline.Project(projectDirectory, proposed, "init"), commandline.Project(projectDirectory, nil, "realize"))
 	}
 	for _, reason := range reasons {
 		message += fmt.Sprintf(" Not offered: %s, because %s.", strings.Join(held[reason], ", "), reason)
 	}
 	if contents == nil && len(reasons) != 0 {
-		message += " To select one anyway, name the whole selection with 'acr init --agent' in the project directory."
+		message += " To select one anyway, include every wanted agent when changing the project selection."
 	}
 	return []cli.Notice{{Code: "installed_agent_not_selected", Message: message}}
 }
@@ -498,7 +497,7 @@ func (application *Application) chooseFreshness(ctx context.Context, invocation 
 		return "", err
 	}
 	if answer.Cancelled || len(answer.Values) != 1 {
-		return "", cancelledSetup()
+		return "", cancelledSetup(invocation.ProjectDirectory)
 	}
 	return freshness.Policy(answer.Values[0]), nil
 }
@@ -564,9 +563,9 @@ func supportedAgents(values []string) ([]string, error) {
 // cancelledSetup refuses a setup question the operator declined or a stream
 // that ended before the answer arrived. Nothing is written, and the refusal
 // names the flags that answer the same questions without a terminal.
-func cancelledSetup() error {
-	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled"}.WithMessage("setup cancelled\nnothing was written to " + dependency.ProjectFilename +
-		"\nrerun 'acr init' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none")
+func cancelledSetup(projectDirectory string) error {
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled"}.WithMessage("setup cancelled\nnothing was written to "+dependency.ProjectFilename+
+		"\nrerun '%s' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none", commandline.Project(projectDirectory, nil, "init"))
 }
 
 // refuseEmptySelection rejects a selection of nothing in every mode: an
@@ -590,10 +589,11 @@ func setupError(err error) error {
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: "setup_failed", Message: err.Error(), Cause: err}
 }
 
-func initMessage(ctx context.Context, result setup.Result, dryRun bool) string {
+func initMessage(result setup.Result, dryRun bool, projectDirectory string) string {
 	if len(result.InstructionHosts) != 0 {
-		return instructionMigrationMessage(result, dryRun)
+		return instructionMigrationMessage(result, dryRun, projectDirectory)
 	}
+	install := commandline.Project(projectDirectory, nil, "install", "SOURCE")
 	selection := strings.Join(result.Agents, ", ")
 	followup := "To add a package, run " + cli.RecoveryCommand(ctx, cli.CommandInstall, nil) + " SOURCE"
 	if result.HasLockedPackages {
@@ -601,6 +601,7 @@ func initMessage(ctx context.Context, result setup.Result, dryRun bool) string {
 	}
 	if len(result.Agents) > 1 {
 		verb := "Selected agents"
+		followup := "Run '" + install + "' to add a package."
 		if dryRun && result.Changed {
 			verb = "Would select agents"
 			followup = "Rerun without --dry-run to write it."
@@ -617,22 +618,22 @@ func initMessage(ctx context.Context, result setup.Result, dryRun bool) string {
 		if dryRun && result.Changed {
 			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s.\nRerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)
 		}
-		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\n%s", dependency.ProjectFilename, selection, result.Freshness, followup)
+		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\nRun '%s' to add a package.", dependency.ProjectFilename, selection, result.Freshness, install)
 	}
 	switch {
 	case !result.Changed:
-		return fmt.Sprintf("%s already selects %s with freshness %s.\n%s",
-			dependency.ProjectFilename, selection, result.Freshness, followup)
+		return fmt.Sprintf("%s already selects %s with freshness %s.\nRun '%s' to add a package.",
+			dependency.ProjectFilename, selection, result.Freshness, install)
 	case dryRun:
 		return fmt.Sprintf("Would select %s with freshness %s in %s.\nRerun without --dry-run to write it.",
 			selection, result.Freshness, dependency.ProjectFilename)
 	default:
-		return fmt.Sprintf("Selected %s with freshness %s in %s.\n%s",
-			selection, result.Freshness, dependency.ProjectFilename, followup)
+		return fmt.Sprintf("Selected %s with freshness %s in %s.\nRun '%s' to add a package.",
+			selection, result.Freshness, dependency.ProjectFilename, install)
 	}
 }
 
-func instructionMigrationMessage(result setup.Result, dryRun bool) string {
+func instructionMigrationMessage(result setup.Result, dryRun bool, projectDirectory string) string {
 	action := "Copied project instructions into AGENTS.source.md."
 	if dryRun {
 		action = "Would copy project instructions into AGENTS.source.md.\nRerun without --dry-run before following these steps."
@@ -645,8 +646,8 @@ func instructionMigrationMessage(result setup.Result, dryRun bool) string {
 		lock = ""
 	}
 	return fmt.Sprintf("%s\nIn the project directory, review the source and hosts, then run:\n"+
-		"  git rm --cached -- %s\n  rm -f -- %s\n  acr install\n"+
+		"  git rm --cached -- %s\n  rm -f -- %s\n  %s\n"+
 		"If a root ignore rule hides these files, update and stage the ignore file.\nSee docs/preservation.md#migrate-project-instructions-to-a-tracked-source.\n"+
 		"%s  %s\nReview the staged changes, then run:\n  git commit",
-		action, hosts, hosts, lock, stage)
+		action, hosts, hosts, commandline.Project(projectDirectory, nil, "install"), lock, stage)
 }

@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -69,7 +70,7 @@ func generatedLedger(ledger realize.Ledger) realize.Ledger {
 	return generated
 }
 
-func refuseTrackedApplied(ctx context.Context, root *os.Root) error {
+func refuseTrackedApplied(ctx context.Context, root *os.Root, selected []string) error {
 	tracked, err := realize.TrackedPathAliases(ctx, root, appliedPath)
 	if err != nil {
 		return err
@@ -93,7 +94,7 @@ func refuseTrackedApplied(ctx context.Context, root *os.Root) error {
 		// A missing potential alias cannot establish that creating the reserved
 		// spelling is safe on this filesystem. Refuse without changing the index.
 		if normalized == appliedPath || alias || receiptErr != nil || err != nil {
-			return diagnostic.WithAdvice(fmt.Errorf("%s is tracked by Git", indexed), fmt.Sprintf("run 'git rm --cached -- %s' to keep last-applied evidence local, then retry 'acr realize'", indexed))
+			return diagnostic.WithAdvice(fmt.Errorf("%s is tracked by Git", indexed), fmt.Sprintf("run 'git rm --cached -- %s' to keep last-applied evidence local, then retry '%s'", indexed, commandline.Project(root.Name(), selected, "realize")))
 		}
 	}
 	return nil

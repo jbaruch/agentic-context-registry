@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"golang.org/x/mod/semver"
 
@@ -16,7 +17,7 @@ type HoldPolicy interface {
 	// Resolve returns the action for one latest candidate. Skip preserves the
 	// existing lock, Pin substitutes a held known-good lock, and Notice is
 	// surfaced verbatim by the caller, with NoticeText as its text form.
-	Resolve(context.Context, Declaration, *LockedDependency, Release) (HoldDecision, error)
+	Resolve(context.Context, string, Declaration, *LockedDependency, Release) (HoldDecision, error)
 }
 
 // HoldDecision controls one latest-candidate resolution.
@@ -29,7 +30,7 @@ type HoldDecision struct {
 
 type noHolds struct{}
 
-func (noHolds) Resolve(context.Context, Declaration, *LockedDependency, Release) (HoldDecision, error) {
+func (noHolds) Resolve(context.Context, string, Declaration, *LockedDependency, Release) (HoldDecision, error) {
 	return HoldDecision{}, nil
 }
 
@@ -47,19 +48,19 @@ func NewHoldPolicy(resolver *Resolver) HoldPolicy {
 // Resolve preserves the held known-good release for every candidate while the
 // barrier stands. A candidate strictly newer than the barrier adds a resume
 // suggestion and changes nothing else.
-func (policy projectHolds) Resolve(ctx context.Context, declaration Declaration, existing *LockedDependency, candidate Release) (HoldDecision, error) {
+func (policy projectHolds) Resolve(ctx context.Context, project string, declaration Declaration, existing *LockedDependency, candidate Release) (HoldDecision, error) {
 	hold := declaration.Hold
 	if hold == nil {
 		return HoldDecision{}, nil
 	}
-	return policy.resolve(ctx, declaration, existing, candidate.Tag, beyondBarrier(candidate, existing, hold))
+	return policy.resolve(ctx, project, declaration, existing, candidate.Tag, beyondBarrier(candidate, existing, hold))
 }
 
-func (policy projectHolds) resolve(ctx context.Context, declaration Declaration, existing *LockedDependency, reference string, newer bool) (HoldDecision, error) {
+func (policy projectHolds) resolve(ctx context.Context, project string, declaration Declaration, existing *LockedDependency, reference string, newer bool) (HoldDecision, error) {
 	hold := declaration.Hold
 	decision := HoldDecision{}
 	if newer {
-		decision.Notice, decision.NoticeText = resumeSuggestion(declaration.Source, hold, reference)
+		decision.Notice, decision.NoticeText = resumeSuggestion(project, declaration.Source, hold, reference)
 	}
 	if existing != nil && lockMatchesReference(*existing, hold.Pin) {
 		repaired, needsRewrite := repairHeldLock(declaration, *existing)
@@ -70,7 +71,7 @@ func (policy projectHolds) resolve(ctx context.Context, declaration Declaration,
 		decision.Pin = &repaired
 		return decision, nil
 	}
-	pinned, err := policy.resolveHeldPin(ctx, declaration, existing, hold)
+	pinned, err := policy.resolveHeldPin(ctx, project, declaration, existing, hold)
 	if err != nil {
 		return HoldDecision{}, err
 	}
@@ -108,11 +109,11 @@ func lockMatchesReference(locked LockedDependency, reference string) bool {
 // resolveHeldPin resolves the known-good reference through the ordinary
 // resolver, then restores the declaration's latest policy and the barrier
 // record the lock must carry.
-func (policy projectHolds) resolveHeldPin(ctx context.Context, declaration Declaration, existing *LockedDependency, hold *Hold) (*LockedDependency, error) {
+func (policy projectHolds) resolveHeldPin(ctx context.Context, project string, declaration Declaration, existing *LockedDependency, hold *Hold) (*LockedDependency, error) {
 	pinnedDeclaration := Declaration{Source: declaration.Source, Requested: hold.Pin}
 	locked, err := policy.resolver.Resolve(ctx, pinnedDeclaration)
 	if err != nil {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("resolve held %s for %s: %w", hold.Pin, declaration.Source, err), fmt.Sprintf("run 'acr resume %s' if the held release is gone", declaration.Source))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("resolve held %s for %s: %w", hold.Pin, declaration.Source, err), fmt.Sprintf("run '%s' if the held release is gone", commandline.Project(project, nil, "resume", declaration.Source)))
 	}
 	locked.Requested = declaration.Requested
 	locked.Hold = policy.barrierRecord(ctx, declaration.Source, existing, hold)
@@ -214,9 +215,9 @@ func semverForm(tag string) string {
 
 // resumeSuggestion returns the notice and its text form, which puts the
 // advice on its own line.
-func resumeSuggestion(source string, hold *Hold, candidateTag string) (message, text string) {
+func resumeSuggestion(project, source string, hold *Hold, candidateTag string) (message, text string) {
 	held := fmt.Sprintf("%s is held at %s after %s was rejected", source, hold.Pin, cli.DiagnosticToken(hold.Rejected))
 	newer := cli.DiagnosticToken(candidateTag) + " is newer than the barrier."
-	advice := fmt.Sprintf("Review it, then run 'acr resume %s' to resume latest.", source)
+	advice := fmt.Sprintf("Review it, then run '%s' to resume latest.", commandline.Project(project, nil, "resume", source))
 	return held + "; " + newer + " " + advice, held + "\n" + newer + "\n" + advice
 }

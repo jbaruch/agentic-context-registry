@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io"
 	"os"
@@ -300,11 +301,11 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 				claim.hasJournal = true
 				return nil
 			}
-			return claim.fenceBusy(original, pendingOwner+". In that project, run 'acr realize'")
+			return claim.fenceBusy(original, pendingOwner+". In that project, run '"+commandline.Project(".", nil, "realize")+"'")
 		case fence.draftRetirement && !staged:
 			return claim.fenceBusy(original, draftRetirementDetail, draftRetirementAdvice)
 		case fence.Retirement != "" || staged:
-			return claim.fenceBusy(original, "run 'acr prepare-exclusion' in the verified owning project before removing its worktree with Git")
+			return claim.fenceBusy(original, "run '"+commandline.Project(".", nil, "prepare-exclusion")+"' in the verified owning project before removing its worktree with Git")
 		case reconcile:
 			return claim.fenceBusy(original, "the owning project is still live", "retry the interrupted mutating command only in the verified owning project")
 		default:
@@ -352,7 +353,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		if _, err := claim.verifyFenceBefore(fence, false); err != nil {
 			return busy(err)
 		}
-		return claim.fenceBusy(original, "the owner was prepared and its Git registration is absent", fmt.Sprintf("run 'acr reconcile-exclusion %s' from this surviving worktree", original.hash))
+		return claim.fenceBusy(original, "the owner was prepared and its Git registration is absent", fmt.Sprintf("run '%s' from this surviving worktree", commandline.Project(selected.Name(), nil, "reconcile-exclusion", original.hash)))
 	}
 	before, err := claim.verifyFenceBefore(fence, true)
 	if err != nil {

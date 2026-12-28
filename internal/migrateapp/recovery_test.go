@@ -27,16 +27,16 @@ func TestCoverageRecoveryPreservesTheInstallation(t *testing.T) {
 		code, remedy string
 	}{
 		{name: "uncovered agent", inventory: migrate.Report{Agents: []migrate.AgentCoverage{{ID: "gemini"}}}, code: "uncovered-agent",
-			remedy: "if you no longer use this package, remove its Tessl-generated native output outside the Tessl installation, then rerun acr migrate tessl --finalize; otherwise keep Tessl installed and do not finalize"},
+			remedy: "if you no longer use this package, remove its Tessl-generated native output outside the Tessl installation, then rerun acr migrate tessl --finalize --project .; otherwise keep Tessl installed and do not finalize"},
 		{name: "unsupported artifact", inventory: migrate.Report{Packages: []migrate.PackageReport{{Artifacts: []migrate.ArtifactReport{{ID: "check", Kind: "hook", Classification: "unsupported"}}}}}, code: "unsupported-artifact",
-			remedy: "keep Tessl installed and do not finalize; to finalize, remove this unsupported artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize"},
+			remedy: "keep Tessl installed and do not finalize; to finalize, remove this unsupported artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize --project ."},
 		{name: "lossy artifact", inventory: migrate.Report{Packages: []migrate.PackageReport{{Artifacts: []migrate.ArtifactReport{{ID: "check", Kind: "rule", Lossy: []string{"description"}}}}}}, code: "lossy-artifact",
-			remedy: "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize"},
+			remedy: "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize --project ."},
 		{name: "ambiguous artifact", inventory: migrate.Report{Packages: []migrate.PackageReport{{Artifacts: []migrate.ArtifactReport{{ID: "check", Kind: "rule", Classification: "ambiguous"}}}}}, code: "ambiguous-artifact",
-			remedy: "resolve the reported ambiguity in the source package or its native output, reinstall or regenerate through Tessl as needed, then rerun acr migrate tessl --finalize"},
+			remedy: "resolve the reported ambiguity in the source package or its native output, reinstall or regenerate through Tessl as needed, then rerun acr migrate tessl --finalize --project ."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			blockers := coverageBlockers(test.inventory, nil, migrate.AcceptedSet{}, migrate.AcceptedSet{})
+			blockers := coverageBlockers(".", test.inventory, nil, migrate.AcceptedSet{}, migrate.AcceptedSet{})
 			if len(blockers) != 1 || blockers[0].Code != test.code || blockers[0].Remedy != test.remedy {
 				t.Fatalf("blockers=%+v want %s remedy=%q", blockers, test.code, test.remedy)
 			}
@@ -49,16 +49,16 @@ func TestCoverageRecoveryPreservesTheInstallation(t *testing.T) {
 
 func TestNativeEntryRecoveryNamesTheEntry(t *testing.T) {
 	const path = ".agents/skills/review"
-	const remedy = "remove this native entry or repoint it to a retained skill tree outside the Tessl installation, then rerun acr migrate tessl --finalize"
-	_, _, blockers, err := sharedSurfacePlan(nil, migrate.Report{SharedSkills: []migrate.SharedSkillEntry{{Path: path, Disposition: migrate.SharedSkillBlocked}}}, realize.Ledger{})
+	const remedy = "remove this native entry or repoint it to a retained skill tree outside the Tessl installation, then rerun acr migrate tessl --finalize --project ."
+	_, _, blockers, err := sharedSurfacePlan(".", nil, migrate.Report{SharedSkills: []migrate.SharedSkillEntry{{Path: path, Disposition: migrate.SharedSkillBlocked}}}, realize.Ledger{})
 	if err != nil || len(blockers) != 1 || blockers[0].Remedy != remedy {
 		t.Fatalf("blockers=%+v err=%v", blockers, err)
 	}
 	entry := retainedDependency{path: path, kind: "skill", target: ".tessl/plugins/example/alpha/skills/review"}
-	if blocker := danglingBlocker(entry, "the installed tree"); blocker.Remedy != remedy {
+	if blocker := danglingBlocker(".", entry, "the installed tree"); blocker.Remedy != remedy {
 		t.Fatalf("dangling recovery=%+v", blocker)
 	}
-	if blocker := unprovenBlocker(entry, "inspection failed"); blocker.Remedy != "repoint this native entry at an inspectable retained tree outside the Tessl installation without unowned links, or remove that entry, then rerun acr migrate tessl --finalize" {
+	if blocker := unprovenBlocker(".", entry, "inspection failed"); blocker.Remedy != "repoint this native entry at an inspectable retained tree outside the Tessl installation without unowned links, or remove that entry, then rerun acr migrate tessl --finalize --project ." {
 		t.Fatalf("unproven recovery=%+v", blocker)
 	}
 }
@@ -76,7 +76,7 @@ func TestTesslDirectoryDepthRecovery(t *testing.T) {
 	}
 	defer project.Close()
 	_, err = prunedTesslDirectories(project, nil)
-	want := fmt.Sprintf("%s nests deeper than 64 directories; shorten the directory structure in the source package and reinstall or update it through Tessl, or remove the affected package through Tessl; then rerun acr migrate tessl --finalize", `"`+directory[:128]+`...[truncated]"`)
+	want := fmt.Sprintf("%s nests deeper than 64 directories; shorten the directory structure in the source package and reinstall or update it through Tessl, or remove the affected package through Tessl; then rerun acr migrate tessl --finalize --project "+root, `"`+directory[:128]+`...[truncated]"`)
 	if err == nil || err.Error() != want {
 		t.Fatalf("depth recovery=%v want=%q", err, want)
 	}
@@ -108,7 +108,7 @@ func TestRecoveryDiagnosticTokens(t *testing.T) {
 				&tesslplugin.DeclaredPathError{Kind: "skill", Path: input.value},
 				validation,
 			} {
-				err := classifyVendorError(cause)
+				err := classifyVendorError(".", cause)
 				var diagnostic *Error
 				if !errors.As(err, &diagnostic) || !errors.Is(err, cause) || len(diagnostic.Message) > 1024 || strings.ContainsAny(diagnostic.Message, "\n\x1b\u202e") {
 					t.Fatal("vendor diagnostic was not bounded/escaped or lost its cause")
@@ -138,11 +138,11 @@ func TestRecoveryDiagnosticTokens(t *testing.T) {
 				if withMapping {
 					mappings = []migrate.Mapping{{From: input.value, Source: source, Requested: "latest"}}
 				}
-				err := declarationConflict(existing, desired, mappings)
+				err := declarationConflict(".", existing, desired, mappings)
 				if !errors.As(err, &diagnostic) || !strings.Contains(diagnostic.Message, "requested "+migrate.DiagnosticToken(input.value)) || len(diagnostic.Message) > 2048 || strings.ContainsAny(diagnostic.Message, "\n\x1b\u202e") {
 					t.Fatal("declaration conflict diagnostic was not bounded/escaped")
 				}
-				if withMapping && diagnostic.Remedy != "to keep the existing request, rerun acr migrate tessl with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value; keep the other original migration options" {
+				if withMapping && diagnostic.Remedy != "to keep the existing request, repeat the original migration with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value; keep the other original migration options" {
 					t.Fatal("mapping override must refer to original values")
 				}
 			}
@@ -164,10 +164,10 @@ func TestLongAcceptedOperandsUseReferenceRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	repositoryPath := "/repos/example/" + strings.Repeat("repository", 30)
-	const selection = "select an available release tag, then rerun acr migrate tessl with a --map value for this Tessl package using the same original FROM and SOURCE values and that tag"
-	const keepRequest = "to keep the existing request, rerun acr migrate tessl with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value; keep the other original migration options"
-	const adoptMapping = "to adopt the mapping, edit the conflicting agents.yaml dependency: set requested to the original requested value selected by the Tessl mapping and remove its hold; remove only that source's dependency entry from .agents/registry.lock, then rerun 'acr migrate tessl' with the same options"
-	const uninstall = "if removing this dependency is intended, run acr uninstall using the complete source value from the conflicting agents.yaml dependency, then retry the migration with the same options"
+	const selection = "select an available release tag, then repeat the original migration with a --map value for this Tessl package using the same original FROM and SOURCE values and that tag"
+	const keepRequest = "to keep the existing request, repeat the original migration with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value; keep the other original migration options"
+	const adoptMapping = "to adopt the mapping, edit the conflicting agents.yaml dependency: set requested to the original requested value selected by the Tessl mapping and remove its hold; remove only that source's dependency entry from .agents/registry.lock, then repeat the original migration with the same options"
+	const uninstall = "if removing this dependency is intended, preview 'acr uninstall SOURCE --dry-run --project .', replacing SOURCE with the complete source value from the conflicting agents.yaml dependency. After review, remove --dry-run to uninstall, then retry the migration with the same options"
 	transport := &releaselessGitHub{statuses: map[string]int{repositoryPath + "/releases/tags/" + tag: 404, repositoryPath + "/releases/latest": 200}, bodies: map[string]string{repositoryPath + "/releases/latest": alphaStable}}
 	app := productionMigrateApplication(t, transport)
 	resolver := dependency.NewResolver(app.service.github)
@@ -212,7 +212,7 @@ func TestLongAcceptedOperandsUseReferenceRecovery(t *testing.T) {
 		{"uninstall", nil, nil, uninstall},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := declarationConflict(existing, test.desired, test.mappings)
+			err := declarationConflict(".", existing, test.desired, test.mappings)
 			if !errors.As(err, &diagnostic) || diagnostic.Remedy != test.want || strings.Contains(diagnostic.Remedy, "...[truncated]") || strings.Contains(diagnostic.Remedy, tag) || len(diagnostic.Message) > 1400 {
 				t.Fatal("declaration remedy must reference original operands with bounded display evidence")
 			}
@@ -258,7 +258,7 @@ func TestDownloadedLongPackageNameKeepsIdentityGuidance(t *testing.T) {
 	}
 	err := classifyResolutionError("github:example/alpha", cause)
 	var diagnostic *Error
-	want := `"github:example/alpha" is not an ACR package: ` + wantCause + `; complete producer stage 0: run 'acr migrate tessl-plugin' in the producer repository, publish a stable release with 'acr publish', then re-run 'acr migrate tessl'`
+	want := `"github:example/alpha" is not an ACR package: ` + wantCause + `; In the producer repository, run 'acr migrate tessl-plugin --project .' and publish a stable release with 'acr publish --project .'. Then repeat the original consumer migration with its project and mapping options.`
 	if !errors.As(err, &diagnostic) || !errors.Is(err, cause) || diagnostic.Message != want {
 		t.Fatal("identity explanation or source-package recovery was cut off")
 	}

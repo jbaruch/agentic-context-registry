@@ -140,10 +140,10 @@ var antigravityInlineInclude = regexp.MustCompile(`@\[[^\]]*\]\([^)]+\)`)
 func VerifyAntigravityRuleContent(content []byte) error {
 	if match := antigravityInlineInclude.FindIndex(content); match != nil {
 		line := bytes.Count(content[:match[0]], []byte{'\n'}) + 1
-		return fmt.Errorf("AGENTS.md:%d: ACR cannot verify Antigravity's %d-byte rule limit after expanding @[label](path). Replace the inline include with an ordinary Markdown link or move it to a separate native rule file, then run acr realize --dry-run. If the include comes from a package rule, update that package first", line, AntigravityRuleFileLimit)
+		return fmt.Errorf("AGENTS.md:%d: ACR cannot verify Antigravity's %d-byte rule limit after expanding @[label](path). Replace the inline include with an ordinary Markdown link or move it to a separate native rule file. If the include comes from a package rule, update that package first", line, antigravityRuleFileLimit)
 	}
-	if size := len(content); size > AntigravityRuleFileLimit {
-		return fmt.Errorf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules, then run acr realize --dry-run", size, AntigravityRuleFileLimit)
+	if size := len(content); size > antigravityRuleFileLimit {
+		return fmt.Errorf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules", size, antigravityRuleFileLimit)
 	}
 	return nil
 }

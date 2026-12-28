@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -47,13 +48,13 @@ func verify(projectDirectory string) (cli.Result, error) {
 		state.Lock.Realization == nil || state.Lock.RealizationHash == "" {
 		const cause = "no complete tracked realization was recorded"
 		const checkout = "use a checkout containing agents.yaml, .agents/registry.lock and the realized files"
-		const trackCommand = "or run 'acr realize --track'"
-		failure := verifyError(nil, cause+"\n"+checkout+", "+trackCommand)
+		trackCommand := "or run '" + commandline.Project(projectDirectory, nil, "realize", "--track") + "'"
+		failure := verifyError(nil, cause+"\n"+checkout+", %s", trackCommand)
 		failure.TextMessage = cause + "\n" + checkout + "\n" + trackCommand
 		return cli.Result{}, failure
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
-		return cli.Result{}, verifyError(nil, "not every declared dependency is locked\nrestore the reviewed state or run 'acr install' and then 'acr realize'")
+		return cli.Result{}, verifyError(nil, "not every declared dependency is locked\nrestore the reviewed state or run '%s' and then '%s'", commandline.Project(projectDirectory, nil, "install"), commandline.Project(projectDirectory, nil, "realize"))
 	}
 	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
@@ -64,10 +65,10 @@ func verify(projectDirectory string) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if recorded != state.Lock.RealizationHash {
-		return cli.Result{}, verifyError(nil, "tracked realization evidence is stale or invalid for the current project settings, locked dependencies or inventory\nrestore the reviewed state or run a full 'acr realize'")
+		return cli.Result{}, verifyError(nil, "tracked realization evidence is stale or invalid for the current project settings, locked dependencies or inventory\nrestore the reviewed state or run a full '%s'", commandline.Project(projectDirectory, nil, "realize"))
 	}
 	if err := realize.VerifyLedgerFiles(projectDirectory, ledger); err != nil {
-		return cli.Result{}, verifyError(err, "%v\nrestore the reviewed file or run a full 'acr realize' after reviewing local edits", err)
+		return cli.Result{}, verifyError(err, "%v\nrestore the reviewed file or run a full '%s' after reviewing local edits", err, commandline.Project(projectDirectory, nil, "realize"))
 	}
 	paths := make([]string, 0, len(ledger.Targets))
 	for _, target := range ledger.Targets {

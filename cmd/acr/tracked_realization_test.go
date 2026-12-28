@@ -165,7 +165,7 @@ func journeyTrackedVerifyRefusals(t *testing.T) int {
 	}
 	refuse("no complete tracked realization")
 	preview := project.run(cli.ExitChanges, "verify")
-	if !strings.Contains(preview.stderr, "the realized files\nor run 'acr realize --track'\n") {
+	if !strings.Contains(preview.stderr, "the realized files\nor run 'acr realize --track --project "+project.root+"'\n") {
 		t.Fatalf("verify recovery options = %q", preview.stderr)
 	}
 	writeProjectText(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\ntrack_realized: true\n")
@@ -319,7 +319,7 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 			}
 			message, _ = failure["message"].(string)
 		}
-		for _, fragment := range []string{owner, gitExcludePath, "'acr realize' without --track", "with tracking disabled"} {
+		for _, fragment := range []string{owner, gitExcludePath, "'acr realize --project " + owner + "' without --track", "with tracking disabled"} {
 			if !strings.Contains(message, fragment) {
 				t.Fatalf("init recovery guidance omitted %q: %s", fragment, result.stderr)
 			}
@@ -449,7 +449,7 @@ func TestInitRefusesPendingStateRecovery(t *testing.T) {
 						}
 						message, _ = failure["message"].(string)
 					}
-					for _, fragment := range []string{test.target, project.root, "'acr realize' without --track"} {
+					for _, fragment := range []string{test.target, project.root, "'acr realize --project " + project.root + "' without --track"} {
 						if !strings.Contains(message, fragment) {
 							t.Fatalf("init recovery guidance omitted %q: %s", fragment, message)
 						}

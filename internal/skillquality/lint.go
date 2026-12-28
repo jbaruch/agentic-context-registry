@@ -81,7 +81,7 @@ func lintSkill(invocation cli.Invocation, scoped *os.Root) (cli.Result, error) {
 	}
 	result := cli.Result{Value: out, Message: strings.TrimSuffix(message.String(), "\n")}
 	if failed {
-		return result, refusal(cli.ExitOperational, "skill_lint_failed", "correct the reported skill lint errors and rerun acr lint", nil)
+		return result, refusal(cli.ExitOperational, "skill_lint_failed", "correct the reported skill lint errors and repeat the original lint command", nil)
 	}
 	return result, nil
 }

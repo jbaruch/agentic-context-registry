@@ -24,6 +24,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/grok"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -422,17 +423,27 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, err
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
-		return Result{}, diagnostic.WithAdvice(fmt.Errorf("not every declared dependency is locked"), "run 'acr install' before realization")
+		return Result{}, diagnostic.WithAdvice(fmt.Errorf("not every declared dependency is locked"), "run '"+commandline.Project(projectDirectory, nil, "install")+"' before realization")
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
-	evidence, err := readCheckoutEvidence(ctx, root, committed, mode)
-	if err != nil {
+	var appliedBefore, ignoreBefore realize.StateFile
+	var appliedExists, ignoreExists bool
+	var receiptProblem string
+	if err := refuseTrackedApplied(ctx, root, selected); err != nil {
 		return Result{}, err
 	}
-	appliedBefore, applied, receiptProblem := evidence.file, evidence.eligible, evidence.problem
-	var ignoreBefore realize.StateFile
-	var ignoreExists bool
+	appliedBefore, appliedExists, err = realize.ReadRootStateFile(root, appliedPath)
+	if err != nil {
+		var oversized *realize.FileTooLargeError
+		if !errors.As(err, &oversized) {
+			return Result{}, err
+		}
+		if mode != realize.ModeCheck && mode != realize.ModeDryRun {
+			return Result{}, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry '"+commandline.Project(projectDirectory, selected, "realize")+"'"), "preserve .agents/registry.lock")
+		}
+		receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, err)
+	}
 	if !tracked {
 		ignoreBefore, ignoreExists, err = realize.ReadRootStateFile(root, appliedIgnorePath)
 		if err != nil {
@@ -457,7 +468,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		receiptProblem = appliedPath + " is missing last-applied evidence"
 	}
 	receiptAdvice := []string{
-		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run 'acr realize'",
+		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run '" + commandline.Project(projectDirectory, selected, "realize") + "'",
 		"preserve shared files and .agents/registry.lock (see docs/troubleshooting.md)",
 	}
 	defer func() {
@@ -521,27 +532,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if incompatible != nil && (removal == nil || runtime.GOOS == "windows") {
 		return Result{}, incompatible
 	}
-	var sharingNotice cli.Notice
-	if invocation != nil && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandUpdate) && len(selected) == 0 && slices.Contains(agentIDs, "antigravity") {
-		before := state.Project.SharedSkills
-		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, invocation.Command); err != nil {
-			return Result{}, err
-		}
-		if state.Project.SharedSkills && !before {
-			sharingNotice, err = dependency.SharedSkillsNotice(expectedFiles[0].BeforeContent, mode != realize.ModeApply)
-			if err != nil {
-				return Result{}, err
-			}
-		}
-		projectAgents = slices.Concat(state.Project.Agents, retainedAgents)
-		visible = adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
-		adapters, agentIDs, err = selectAdapters(state.Project.Agents, state.Project.SharedSkills, visible)
-		if err != nil {
-			return Result{}, err
-		}
-	}
-	snapshot := adapter.SnapshotFromRoot(root)
-	engine := service.engine
+	snapshot := adapter.SnapshotFromRoot(root, selected...)
+	engine := service.engine.WithAgentSelection(selected)
 	var instructions []byte
 	if !tracked {
 		instructions, err = loadProjectInstructions(ctx, root, agentIDs)
@@ -744,9 +736,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		case len(activeCompanions) > 0:
 			recovery = fmt.Sprintf(" ACR registers this hook for %s in this realization.", strings.Join(activeCompanions, ", "))
 		case slices.ContainsFunc(state.Project.Agents, deliversHooks):
-			recovery = " Run acr realize without --agent to register this hook for the compatible agents already in agents.yaml."
+			recovery = " Run " + commandline.Project(projectDirectory, nil, "realize") + " without --agent to register this hook for the compatible agents already in agents.yaml."
 		default:
-			recovery = " Add claude-code, codex, or cursor to agents.yaml and run acr realize to register this hook for that agent."
+			recovery = " Add claude-code, codex, or cursor to agents.yaml and run " + commandline.Project(projectDirectory, nil, "realize") + " to register this hook for that agent."
 		}
 		for i := range notices {
 			if notices[i].Code == adapter.CodeHookSkipped && strings.HasPrefix(notices[i].Message, "Antigravity skipped") {
@@ -767,24 +759,24 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return Result{}, err
 		}
-		if err := refuseStaleSkills(ctx, root, scoped, skillLayout, skills, intents); err != nil {
+		if err := refuseStaleSkills(ctx, root, selected, scoped, skillLayout, skills, intents); err != nil {
 			return Result{}, err
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
 			actual := skillLayout.VisibleTrees(skills[name])
 			for _, conflict := range actual.DuplicateSkills() {
 				if !slices.Equal(conflict.Trees, skillLayout.Loaded(conflict.Agents[0])) {
-					return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run acr realize without --agent.", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "))
+					return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run %s without --agent.", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "), commandline.Project(projectDirectory, nil, "realize"))
 				}
 				if conflict.Agents[0] == "grok" {
 					setting := "GROK_CLAUDE_SKILLS_ENABLED"
 					if !slices.Contains(conflict.Trees, ".claude/skills") {
 						setting = "GROK_CURSOR_SKILLS_ENABLED"
 					}
-					return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("Grok loads duplicate skills from %s. No native files were written. Set %s=0 for Grok and ACR, then run acr realize.", strings.Join(conflict.Trees, " and "), setting)
+					return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("Grok loads duplicate skills from %s. No native files were written. Set %s=0 for Grok and ACR, then run %s.", strings.Join(conflict.Trees, " and "), setting, commandline.Project(projectDirectory, selected, "realize"))
 				}
 			}
-			for _, notice := range actual.Notices() {
+			for _, notice := range actual.Notices(projectDirectory) {
 				if !slices.Contains(notices, notice) {
 					notices = append(notices, notice)
 				}
@@ -793,10 +785,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	if incompatible == nil && selectedAntigravity && skillLayout.Tree("antigravity") == realize.SharedSurfaceRoot && !(state.Project.SharedSkills && ownsShared) &&
 		slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
-		return Result{}, fmt.Errorf("Antigravity loads package skills from %s, which this --agent selection leaves as it is. Run acr realize without --agent to use every agent in agents.yaml", realize.SharedSurfaceRoot)
+		return Result{}, fmt.Errorf("Antigravity loads package skills from %s, which this --agent selection leaves as it is. Run %s without --agent to use every agent in agents.yaml", realize.SharedSurfaceRoot, commandline.Project(projectDirectory, nil, "realize"))
 	}
 	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
-		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity); err != nil {
+		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity, projectDirectory, selected); err != nil {
 			return Result{}, err
 		}
 	}
@@ -899,7 +891,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				expectedFiles == nil && !reflect.DeepEqual(expected, live) {
 				return nil, &ConcurrentStateChangeError{}
 			}
-			if err := refuseTrackedApplied(ctx, root); err != nil {
+			if err := refuseTrackedApplied(ctx, root, selected); err != nil {
 				return nil, err
 			}
 		}
@@ -978,7 +970,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "; "), TextMessage: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "\n")})
 	}
 	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && plan.HasChanges() {
-		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or 'acr verify --json') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
+		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or '" + commandline.Project(projectDirectory, nil, "verify", "--json") + "') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
 	}
 	for _, note := range plan.TransactionNotes {
 		if note.Message != "" {
@@ -1223,7 +1215,7 @@ func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize
 
 // After a lock or selection change, only an owned, untracked skill will
 // actually be retired. Report the other visible copies before applying.
-func refuseStaleSkills(ctx context.Context, root *os.Root, scoped realize.Ledger, layout adapter.SkillLayout, skills map[string][]string, intents []realize.Intent) error {
+func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, layout adapter.SkillLayout, skills map[string][]string, intents []realize.Intent) error {
 	candidates, err := grokSkillCopies(root, layout.UnownedRoots("grok", nil), skills, intents)
 	if err != nil {
 		return err
@@ -1266,7 +1258,7 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, scoped realize.Ledger
 		return nil
 	}
 	slices.Sort(extra)
-	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Move the listed skill directories outside the discovery roots, then run acr realize.", strings.Join(slices.Compact(extra), ", "))
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Move the listed skill directories outside the discovery roots, then run:\n%s", strings.Join(slices.Compact(extra), ", "), commandline.Project(root.Name(), selected, "realize"))
 }
 
 // refuseCopiesOfRetained detects a subset that adds copies beside a retained

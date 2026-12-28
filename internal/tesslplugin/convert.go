@@ -43,7 +43,7 @@ func Convert(opts Options) (report Report, err error) {
 			return report, &InputError{
 				Code:   "package_directory_not_found",
 				Field:  opts.PackageRoot,
-				Remedy: "pass the path to an existing Tessl package directory and rerun acr migrate tessl-plugin",
+				Remedy: "pass the path to an existing Tessl package directory and repeat the original producer migration with the same arguments",
 				cause:  cause,
 			}
 		}

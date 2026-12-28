@@ -16,6 +16,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -61,14 +62,14 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 	for _, record := range inventory.Unsupported {
 		plan.Retained = append(plan.Retained, migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
 	}
-	sharedEdits, sharedRetained, sharedBlockers, err := sharedSurfacePlan(snapshot, inventory, ledger)
+	sharedEdits, sharedRetained, sharedBlockers, err := sharedSurfacePlan(projectDirectory, snapshot, inventory, ledger)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
 	}
 	plan.Edits = append(plan.Edits, sharedEdits...)
 	plan.Retained = append(plan.Retained, sharedRetained...)
 	blockers = append(blockers, sharedBlockers...)
-	canonicalMCP, mcpRetained, mcpBlockers := mcpRetirementDecisions(inventory)
+	canonicalMCP, mcpRetained, mcpBlockers := mcpRetirementDecisions(projectDirectory, inventory)
 	plan.Retained = append(plan.Retained, mcpRetained...)
 	blockers = append(blockers, mcpBlockers...)
 	for _, host := range finalizationConfigHosts() {
@@ -126,12 +127,12 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 			}
 			switch {
 			case !owned:
-				blockers = append(blockers, mcpOwnershipBlocker(entry, reason))
+				blockers = append(blockers, mcpOwnershipBlocker(projectDirectory, entry, reason))
 				plan.Retained = append(plan.Retained, migrate.RetentionRecord{
 					Path: host.path, Kind: "structured-entry", ID: entry.Container + "." + entry.Key, Reason: reason,
 				})
 			case !addressable:
-				blockers = append(blockers, mcpLayoutBlocker(entry))
+				blockers = append(blockers, mcpLayoutBlocker(projectDirectory, entry))
 				plan.Retained = append(plan.Retained, migrate.RetentionRecord{
 					Path: host.path, Kind: "structured-entry", ID: entry.Container + "." + entry.Key, Reason: "unsupported-representation",
 				})
@@ -440,7 +441,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 	// Build the registry.lock edit from the same exclusion snapshot that
 	// the transaction will apply, while holding the shared Git claim.
 	next := *state
-	const retryFinalization = "review and reconcile the reported change, then preview with 'acr migrate tessl --finalize --dry-run' and your original options before retrying finalization"
+	retryFinalization := "review and reconcile the reported change, then preview with '" + commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize", "--dry-run") + "' and your original options before retrying finalization"
 	err = realize.ApplyFileTransactionWithGitExclusion(ctx, projectDirectory, ledger, func(ledger realize.Ledger) ([]realize.FileTransactionEdit, error) {
 		project, err := realize.OpenProjectRoot(projectDirectory)
 		if err != nil {
@@ -493,7 +494,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 			remedy := retryFinalization
 			var incomplete *realize.IncompleteRecoveryError
 			if errors.As(err, &incomplete) {
-				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then rerun 'acr migrate tessl --finalize' with the same options to retry recovery", migrate.DiagnosticToken(incomplete.JournalDir))
+				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then rerun '%s' with the same options to retry recovery", migrate.DiagnosticToken(incomplete.JournalDir), commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize"))
 			}
 			return nil, recoveryError(cli.CodeFinalizationConflict, err.Error(), remedy, err)
 		}

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -33,7 +34,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	case cli.CommandReview:
 		switch invocation.SkillReviewRunner {
 		case "":
-			return listReviewRunners(), nil
+			return listReviewRunners(invocation), nil
 		case "claude":
 		default:
 			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nuse --runner claude")
@@ -75,8 +76,12 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 	return reviewOne(ctx, invocation, runner, scoped)
 }
 
-func listReviewRunners() cli.Result {
-	const selection = "Select a runner explicitly with acr review --runner claude (add PATH to review one skill)."
+func listReviewRunners(invocation cli.Invocation) cli.Result {
+	args := []string{"--runner", "claude"}
+	if invocation.SkillPath != "" {
+		args = append(args, invocation.SkillPath)
+	}
+	selection := "Select a runner explicitly with " + commandline.Project(invocation.ProjectDirectory, nil, "review", args...) + "."
 	instructions := "No supported runners detected. Install Claude Code on an absolute PATH entry. " + selection
 	runners := []string{}
 	message := instructions

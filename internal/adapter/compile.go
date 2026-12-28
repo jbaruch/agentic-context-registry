@@ -341,7 +341,7 @@ func compileGeneratedFile(project Snapshot, previous realize.Ledger, target stri
 		adoptable := recoverGenerated || (!owned && bytes.Equal(observed.Content, file.Content))
 		if !adoptable && (!owned || ledgerTarget.Ownership != realize.OwnershipGenerated) {
 			return realize.Intent{}, malformedOutput(target, "a whole-file generated-file output can never replace shared or unproven content",
-				"render it through a markdown-include or config-merge output instead. If ACR generated this file before the checkout lost its ledger, review it, delete it, and run 'acr realize'")
+				"render it through a markdown-include or config-merge output instead. If ACR generated this file before the checkout lost its ledger, review it, delete it, and run '"+RealizeCommand(project)+"'")
 		}
 	}
 

@@ -568,7 +568,7 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 	}
 	checkDisjointRefusal := func(t *testing.T, project *journeyProject, message string) {
 		t.Helper()
-		for _, part := range []string{transactionDir + "/native-pending", project.root, "wrote no project state", "'acr realize' without --track", "retry the same install"} {
+		for _, part := range []string{transactionDir + "/native-pending", project.root, "wrote no project state", "'acr realize --project " + project.root + "' without --track", "retry the same install"} {
 			if !strings.Contains(message, part) {
 				t.Fatalf("disjoint refusal missing %q: %s", part, message)
 			}

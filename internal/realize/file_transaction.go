@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -164,8 +165,8 @@ func commitSelectedInstall(ctx context.Context, project *os.Root, requestsTracki
 		if err != nil {
 			return fmt.Errorf("locate the owning project before writing setup state: %w", err)
 		}
-		pending.detail = fmt.Sprintf("pending_transaction: journal %s occupies the transaction slot. This install wrote no project state. Run 'acr realize' without --track in the owning project %q, then retry the same install",
-			diagnostic.Token(path.Join(transactionDirectory, pending.ID)), owner)
+		pending.detail = fmt.Sprintf("pending_transaction: journal %s occupies the transaction slot. This install wrote no project state. Run '%s' without --track in the owning project %q, then retry the same install",
+			diagnostic.Token(path.Join(transactionDirectory, pending.ID)), commandline.Project(owner, nil, "realize"), owner)
 		return pending
 	}
 	// The canonical journal's own directory is synced by publication. Persist

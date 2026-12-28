@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 )
 
 type opaqueError struct {
@@ -126,6 +128,48 @@ func WithAdvice(cause error, remedy string) error {
 		text = Escape(cause.Error())
 	}
 	return &displayError{fmt.Errorf("%w; %s", cause, remedy), text + "\n" + Escape(remedy)}
+}
+
+// WithCommand attaches a project-wide recovery command to a diagnostic from
+// a validator that has no project directory. The CLI supplies the actual root.
+func WithCommand(cause error, remedy, command string, args ...string) error {
+	return &projectCommandError{cause: WithAdvice(cause, remedy), command: command, args: args}
+}
+
+// WithRealizeRetry repeats realization for the invocation's selected agents.
+func WithRealizeRetry(cause error, remedy string) error {
+	return &projectCommandError{cause: WithAdvice(cause, remedy), command: "realize", useSelection: true}
+}
+
+type projectCommandError struct {
+	useSelection bool
+	cause        error
+	command      string
+	args         []string
+}
+
+func (e *projectCommandError) Error() string       { return e.cause.Error() }
+func (e *projectCommandError) Unwrap() error       { return e.cause }
+func (e *projectCommandError) TextMessage() string { return AdviceText(e.cause) }
+
+// ProjectCommand returns the unrendered recovery command, if any.
+func ProjectCommand(err error, project string, agents []string) string {
+	var e *projectCommandError
+	if !errors.As(err, &e) || e.command == "" {
+		return ""
+	}
+	if !e.useSelection {
+		agents = nil
+	}
+	return commandline.Project(project, agents, e.command, e.args...)
+}
+
+// BindProject supplies the checkout for a validation error returned by a project API.
+func BindProject(err error, project string) error {
+	if command := ProjectCommand(err, project, nil); command != "" {
+		return &projectCommandError{cause: WithAdvice(err, command)}
+	}
+	return err
 }
 
 // WithContext adds operation context to both forms of the diagnostic.

@@ -194,7 +194,7 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 					return Plan{}, err
 				}
 				if !exact {
-					plan.addAdvisedConflict(targetPath, OwnershipUnmanaged, "existing path has different spelling", "move the conflicting file before running 'acr realize'")
+					plan.addAdvisedConflict(targetPath, OwnershipUnmanaged, "existing path has different spelling", "move the conflicting file before retrying realization")
 					continue
 				}
 			}

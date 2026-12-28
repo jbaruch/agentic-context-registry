@@ -571,6 +571,7 @@ func TestAntigravitySkippedHookRecovery(t *testing.T) {
 				t.Skip("Grok native hook projection is scoped to Linux and macOS")
 			}
 			root, loader, app := uninstallFixtureWithHooks(t, tc.agents, firstSource)
+			tc.want = strings.ReplaceAll(tc.want, "acr realize", "acr realize --project "+root)
 			pkg := loader.packages[firstSource]
 			hookPath := pkg.manifest.Artifacts.Hooks[0].Path
 			pkg.manifest.Artifacts.Rules = nil
@@ -667,7 +668,7 @@ func TestAntigravityMultipleCompanionRecovery(t *testing.T) {
 						continue
 					}
 					skipped++
-					if !strings.Contains(notice.Message, "Run acr realize without --agent to register this hook") {
+					if !strings.Contains(notice.Message, "Run acr realize --project "+root+" without --agent to register this hook") {
 						t.Fatalf("unusable recovery in %s: %s", mode, notice.Message)
 					}
 				}

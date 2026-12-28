@@ -956,6 +956,40 @@ func TestGrokCollidingDeclaredSkillNames(t *testing.T) {
 	}
 }
 
+func TestRefusalCommandsCarryProject(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		agents  []string
+	}{
+		{"verify", nil}, {"check", []string{"grok"}},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			root, app := grokSkillFixture(t, []string{"grok"}, false)
+			writeFixture(t, filepath.Join(root, ".grok/skills/old/SKILL.md"), []byte("---\nname: guide\n---\n"), 0644)
+			args := []string{tc.command, "--project", root}
+			for _, agent := range tc.agents {
+				args = append(args, "--agent", agent)
+			}
+			_, stderr, status := runCLI(t, app, args...)
+			body := strings.TrimPrefix(stderr, "acr "+tc.command+": ")
+			suggestions := regexp.MustCompile(`\bacr [a-z-]+`).FindAllStringIndex(body, -1)
+			if status == 0 || len(suggestions) == 0 {
+				t.Fatalf("expected refusal and retry: %d %s", status, stderr)
+			}
+			for i, suggestion := range suggestions {
+				end := len(body)
+				if i+1 < len(suggestions) {
+					end = suggestions[i+1][0]
+				}
+				command, _, _ := strings.Cut(body[suggestion[0]:end], "\n")
+				if !strings.Contains(command, "--project "+root) || len(tc.agents) > 0 && !strings.Contains(command, "--agent grok") {
+					t.Fatalf("retry lost target: %s", command)
+				}
+			}
+		})
+	}
+}
+
 func TestGrokRetiresEquivalentDeclaredSkill(t *testing.T) {
 	root, loader, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource, secondSource)
 	for _, tc := range []struct{ source, dir, name string }{

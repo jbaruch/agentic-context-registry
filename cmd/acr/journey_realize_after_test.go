@@ -26,7 +26,9 @@ func realizeAfterJourneys() []journeyCase {
 	}
 }
 
-const realizeFollowUp = "Run 'acr realize' to materialize locked artifacts"
+func realizeFollowUp(project *journeyProject) string {
+	return "Run 'acr realize --project " + project.root + "' to materialize locked artifacts"
+}
 
 func journeyInstallRealizes(t *testing.T) int {
 	github := newJourneyGitHub(t)
@@ -49,7 +51,7 @@ func journeyInstallRealizes(t *testing.T) int {
 	// A first install selects its agents and realizes them in one command.
 	first := newJourneyProject(t, github)
 	text := first.run(0, "install", alpha.source, "--agent", "codex", "--freshness", "none", "--non-interactive")
-	if strings.Contains(text.stdout, realizeFollowUp) || !strings.Contains(text.stdout, ".codex/skills/") {
+	if strings.Contains(text.stdout, realizeFollowUp(first)) || !strings.Contains(text.stdout, ".codex/skills/") {
 		t.Fatalf("first install = %q, want the applied realization and no follow-up", text.stdout)
 	}
 	first.run(0, "check")
@@ -58,7 +60,7 @@ func journeyInstallRealizes(t *testing.T) int {
 	lockOnly := newJourneyProject(t, github)
 	lockOnly.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
 	stopped := lockOnly.run(0, "install", alpha.source, "--non-interactive", "--lock-only")
-	if !strings.Contains(stopped.stdout, realizeFollowUp) {
+	if !strings.Contains(stopped.stdout, realizeFollowUp(lockOnly)) {
 		t.Fatalf("install --lock-only = %q, want the realize follow-up", stopped.stdout)
 	}
 	if len(loadJourneyState(t, lockOnly).Lock.Dependencies) != 1 {
@@ -68,7 +70,7 @@ func journeyInstallRealizes(t *testing.T) int {
 	lockOnly.run(3, "check")
 	// A repeat changes nothing, and realization is still owed.
 	repeated := lockOnly.run(0, "install", alpha.source, "--non-interactive", "--lock-only")
-	if !strings.Contains(repeated.stdout, "already current") || !strings.Contains(repeated.stdout, realizeFollowUp) {
+	if !strings.Contains(repeated.stdout, "already current") || !strings.Contains(repeated.stdout, realizeFollowUp(lockOnly)) {
 		t.Fatalf("unchanged install --lock-only = %q, want the realize follow-up", repeated.stdout)
 	}
 	lockOnly.run(0, "install", alpha.source, "--if-missing", "--lock-only")
@@ -91,7 +93,7 @@ func journeyInstallRealizes(t *testing.T) int {
 	unselected := newJourneyProject(t, github)
 	reverify2Put(t, unselected.root, "agents.yaml", "schemaVersion: 1\nfreshness: none\n", 0o644)
 	bare := unselected.run(0, "install", alpha.source, "--non-interactive")
-	if !strings.Contains(bare.stdout, "nothing was realized") || strings.Contains(bare.stdout, realizeFollowUp) {
+	if !strings.Contains(bare.stdout, "nothing was realized") || strings.Contains(bare.stdout, realizeFollowUp(unselected)) {
 		t.Fatalf("install without agents = %q, want the no-agents explanation", bare.stdout)
 	}
 	return 6
@@ -265,7 +267,7 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	refused := project.run(4, "install", pin, "--non-interactive", "--json")
 	failure := journeyError(t, refused.stderr)
 	message, _ := failure["message"].(string)
-	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run acr realize --non-interactive --json --project ") {
+	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run 'acr realize --project "+project.root+"'") {
 		t.Fatalf("install over an occupied target = %q, want the realization conflict naming the written state and plain realize", refused.stderr)
 	}
 	if journeyEnvelope(t, refused.stderr)["result"].(map[string]any)["changed"] != true {
@@ -313,7 +315,7 @@ func journeyUpdateRealizes(t *testing.T) int {
 
 	github.SeedRelease(v2.fullName, v2.tag, v2.commit, v2.archive)
 	stopped := project.run(0, "update", "--lock-only")
-	if !strings.Contains(stopped.stdout, realizeFollowUp) {
+	if !strings.Contains(stopped.stdout, realizeFollowUp(project)) {
 		t.Fatalf("update --lock-only = %q, want the realize follow-up", stopped.stdout)
 	}
 	if lockedCommits(t, project)[v2.source] != v2.commit {
@@ -356,7 +358,7 @@ func journeyUninstallLockOnly(t *testing.T) int {
 	project.assertUnchanged(settled, "acr uninstall --lock-only --dry-run")
 
 	stopped := project.run(0, "uninstall", alpha.source, "--lock-only")
-	if !strings.Contains(stopped.stdout, realizeFollowUp) {
+	if !strings.Contains(stopped.stdout, realizeFollowUp(project)) {
 		t.Fatalf("uninstall --lock-only = %q, want the realize follow-up", stopped.stdout)
 	}
 	state := loadJourneyState(t, project)
@@ -382,7 +384,7 @@ func journeyUninstallLockOnly(t *testing.T) int {
 	}
 	reverify2Put(t, emptied.root, "agents.yaml", cleared, 0o644)
 	stranded := emptied.run(0, "uninstall", alpha.source, "--lock-only")
-	const followUp = "Run 'acr realize --agent codex'"
+	followUp := "Run 'acr realize --agent codex --project " + emptied.root + "'"
 	if !strings.Contains(stranded.stdout, followUp) {
 		t.Fatalf("uninstall --lock-only without selected agents = %q, want %q", stranded.stdout, followUp)
 	}

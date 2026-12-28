@@ -30,7 +30,7 @@ func validateHold(hold *Hold, requested string, scheme Scheme) error {
 		return nil
 	}
 	if requested != "latest" {
-		return diagnostic.WithAdvice(fmt.Errorf("hold is only valid on a latest declaration, not %q", requested), fmt.Sprintf("run 'acr install SOURCE@%s --pin' for a permanent pin", requested))
+		return diagnostic.WithCommand(fmt.Errorf("hold is only valid on a latest declaration, not %q", requested), "install a permanent pin for this source", "install", "SOURCE@"+requested, "--pin")
 	}
 	if scheme == SchemeNPM && (!isNPMVersion(hold.Pin) || !isNPMVersion(hold.Rejected) || !tagStrictlyNewer(hold.Rejected, hold.Pin)) {
 		return fmt.Errorf("npm hold.pin and hold.rejected must be exact stable versions and hold.pin must precede hold.rejected")
@@ -47,7 +47,7 @@ func validateHold(hold *Hold, requested string, scheme Scheme) error {
 	if isCommitRequest(hold.Rejected) {
 		// This fires while the state loads, so the recovery has to be an edit the
 		// operator makes before any command can run.
-		return diagnostic.WithAdvice(fmt.Errorf("hold.rejected must be a release tag, not a commit SHA"), fmt.Sprintf("edit %s so hold.rejected names the tag of the rejected release, then rerun 'acr install'", ProjectFilename))
+		return diagnostic.WithCommand(fmt.Errorf("hold.rejected must be a release tag, not a commit SHA"), fmt.Sprintf("edit %s so hold.rejected names the tag of the rejected release, then repeat installation", ProjectFilename), "install")
 	}
 	if hold.Pin == hold.Rejected {
 		return diagnostic.WithAdvice(fmt.Errorf("hold.pin and hold.rejected are both %q", hold.Pin), "a rollback must pin a different reference than the one it rejected")
@@ -71,7 +71,7 @@ func validateHeldReference(field, value string) error {
 func validateLockHold(source string, hold *Hold, lockHold *LockHold) error {
 	if hold == nil {
 		if lockHold != nil {
-			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q records rejected release %q that %s does not declare", source, lockHold.RejectedTag, ProjectFilename), fmt.Sprintf("restore the hold in %s, or delete the lock entry and run 'acr install' to accept that release", ProjectFilename))
+			return diagnostic.WithCommand(fmt.Errorf("locked dependency %q records rejected release %q that %s does not declare", source, lockHold.RejectedTag, ProjectFilename), fmt.Sprintf("restore the hold in %s, or delete the lock entry and repeat installation to accept that release", ProjectFilename), "install")
 		}
 		return nil
 	}
@@ -81,10 +81,10 @@ func validateLockHold(source string, hold *Hold, lockHold *LockHold) error {
 	// Every command that could repair these loads the same state first, so the
 	// recovery has to be an edit the operator makes before running one.
 	if lockHold.RejectedTag != hold.Rejected {
-		return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q records rejected release %q but %s rejects %q", source, lockHold.RejectedTag, ProjectFilename, hold.Rejected), fmt.Sprintf("delete this dependency's entry from %s and rerun 'acr install' to rebuild it from the declared barrier, or edit %s so hold.rejected names %q", LockFilename, ProjectFilename, lockHold.RejectedTag))
+		return diagnostic.WithCommand(fmt.Errorf("locked dependency %q records rejected release %q but %s rejects %q", source, lockHold.RejectedTag, ProjectFilename, hold.Rejected), fmt.Sprintf("delete this dependency's entry from %s and repeat installation to rebuild it from the declared barrier, or edit %s so hold.rejected names %q", LockFilename, ProjectFilename, lockHold.RejectedTag), "install")
 	}
 	if lockHold.RejectedCommit != "" && !fullCommitPattern.MatchString(lockHold.RejectedCommit) {
-		return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q has an invalid rejectedCommit", source), fmt.Sprintf("delete the rejectedCommit line from its hold in %s, or replace it with the full 40-character commit, then rerun 'acr install'", LockFilename))
+		return diagnostic.WithCommand(fmt.Errorf("locked dependency %q has an invalid rejectedCommit", source), fmt.Sprintf("delete the rejectedCommit line from its hold in %s, or replace it with the full 40-character commit, then repeat installation", LockFilename), "install")
 	}
 	return nil
 }

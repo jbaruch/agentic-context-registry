@@ -84,7 +84,7 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 			if !slices.Equal(conflicted, test.conflicts) {
 				t.Fatalf("conflicted agents = %v, want %v", conflicted, test.conflicts)
 			}
-			notices := layout.Notices()
+			notices := layout.Notices(".")
 			if len(notices) != len(test.notices) {
 				t.Fatalf("notices = %+v, want %d", notices, len(test.notices))
 			}
@@ -112,7 +112,7 @@ func TestSkillLayoutServesEverySelection(t *testing.T) {
 		}
 		for _, shared := range []bool{false, true} {
 			layout := Selection{Agents: selected, SharedSkills: shared}.SkillLayout(t.Context())
-			notices := layout.Notices()
+			notices := layout.Notices(".")
 			for _, agent := range selected {
 				loaded := layout.loaded[agent]
 				if len(loaded) == 0 {
@@ -180,7 +180,7 @@ func TestGrokSkillSourcesAndSharedLayout(t *testing.T) {
 	requireConflict := func() {
 		t.Helper()
 		layout := selection.SkillLayout(t.Context())
-		if !layout.Writes("grok") || !slices.ContainsFunc(layout.Notices(), func(n Notice) bool {
+		if !layout.Writes("grok") || !slices.ContainsFunc(layout.Notices("."), func(n Notice) bool {
 			return n.Code == CodeSkillLayout && strings.Contains(n.Message, "GROK_CLAUDE_SKILLS_ENABLED") && strings.Contains(n.Message, "requirements.toml")
 		}) {
 			t.Fatalf("Grok needs a native tree and a notice for conflicting requirements: %+v", layout)
@@ -211,7 +211,7 @@ func TestGrokSkillSourcesAndSharedLayout(t *testing.T) {
 	}
 	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "broken")
 	layout := selection.SkillLayout(t.Context())
-	if layout.Tree("grok") != ".agents/skills" || !slices.ContainsFunc(layout.Notices(), func(n Notice) bool {
+	if layout.Tree("grok") != ".agents/skills" || !slices.ContainsFunc(layout.Notices("."), func(n Notice) bool {
 		return n.Code == CodeSkillLayout && strings.Contains(n.Message, "invalid GROK_CURSOR_SKILLS_ENABLED")
 	}) {
 		t.Fatalf("uncertain shared layout: %+v", layout)
@@ -255,10 +255,10 @@ func TestCompatibilityUsesAvailableProjectTrees(t *testing.T) {
 			if layout.Tree("cursor") != tc.cursor || layout.Tree("grok") != ".grok/skills" {
 				t.Fatalf("Cursor reads %s, Grok reads %s", layout.Tree("cursor"), layout.Tree("grok"))
 			}
-			if !slices.ContainsFunc(layout.Notices(), func(n Notice) bool {
+			if !slices.ContainsFunc(layout.Notices("."), func(n Notice) bool {
 				return strings.Contains(n.Message, tc.notice)
 			}) {
-				t.Fatalf("missing CLI discovery notice: %v", layout.Notices())
+				t.Fatalf("missing CLI discovery notice: %v", layout.Notices("."))
 			}
 		})
 	}

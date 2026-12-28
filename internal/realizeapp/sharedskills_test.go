@@ -889,7 +889,7 @@ func TestUninstallLockOnlySharedSkill(t *testing.T) {
 				t.Fatal(err)
 			}
 			stdout, stderr, exit := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", root)
-			if exit != 0 || !strings.Contains(stdout, "Run 'acr realize'") {
+			if exit != 0 || !strings.Contains(stdout, "Run 'acr realize --project "+root+"'") {
 				t.Fatalf("uninstall exit %d: %s %s", exit, stdout, stderr)
 			}
 			const skill = ".agents/skills/acr__example__first__skill0/SKILL.md"

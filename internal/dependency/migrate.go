@@ -87,7 +87,7 @@ func checkSchemaVersion(filename string, version, maximum int) error {
 		return diagnostic.WithAdvice(fmt.Errorf("unsupported %s schemaVersion %d", filename, version), "upgrade acr to a version that supports it")
 	}
 	if version < MinimumSchemaVersion {
-		return diagnostic.WithAdvice(fmt.Errorf("unsupported %s schemaVersion %d", filename, version), "run 'acr install' with a supported project file")
+		return diagnostic.WithCommand(fmt.Errorf("unsupported %s schemaVersion %d", filename, version), "install with a supported project file", "install")
 	}
 	return nil
 }

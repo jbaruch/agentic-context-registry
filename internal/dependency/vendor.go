@@ -51,7 +51,7 @@ func materializeVendor(projectDirectory string, locked LockedDependency) (Materi
 		return MaterializedPackage{}, nil, fmt.Errorf("vendor_escape: %s must be a regular directory", relativeRoot)
 	}
 	if err := verifyLockedVendorTree(root, locked); err != nil {
-		return MaterializedPackage{}, nil, err
+		return MaterializedPackage{}, nil, diagnostic.BindProject(err, projectDirectory)
 	}
 	value, err := tesslplugin.SynthesizeVendorManifest(os.DirFS(root), identity.FullName(), locked.PackageVersion)
 	if err != nil {
@@ -69,7 +69,7 @@ func verifyLockedVendorTree(root string, locked LockedDependency) error {
 		return fmt.Errorf("verify vendored package %s: %w", locked.Source, err)
 	}
 	if contentHash != locked.ContentHash {
-		return diagnostic.WithAdvice(fmt.Errorf("content hash mismatch for %s: expected %s, found %s", locked.Source, locked.ContentHash, contentHash), "restore the vendored tree from version control or rerun 'acr migrate tessl --vendor-unmapped'")
+		return diagnostic.WithCommand(fmt.Errorf("content hash mismatch for %s: expected %s, found %s", locked.Source, locked.ContentHash, contentHash), "restore the vendored tree from version control or repeat vendor migration", "migrate", "tessl", "--vendor-unmapped")
 	}
 	return nil
 }

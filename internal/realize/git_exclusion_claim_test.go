@@ -235,7 +235,7 @@ func TestPrimaryGitExclusionRecoveryRequiresOriginalLocation(t *testing.T) {
 				for _, want := range []string{
 					"acr check --project PATH", "only to diagnose", "Preserve any journal and fence",
 					"Return the same checkout and its Git metadata to the original location without overwriting a replacement",
-					"retry the interrupted mutating command there", "run 'acr check' afterward",
+					"retry the interrupted mutating command there", "check the restored project afterward",
 					"preserve both trees and the records",
 				} {
 					if err == nil || !strings.Contains(err.Error(), want) {

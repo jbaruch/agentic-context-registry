@@ -59,7 +59,7 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 	}
 	fragments := markdownUnmanagedFragments(content, blocks)
 	if projectBlock != nil && (nonEmptyFragments(fragments) || target.Observed != nil && target.Previous != nil && target.Previous.Ownership == realize.OwnershipShared) {
-		return adapter.SharedCompilation{}, conflict(CodeOwnershipConflict, target.Path, "move project edits into AGENTS.source.md, remove the reviewed working copy and run acr realize")
+		return adapter.SharedCompilation{}, conflict(CodeOwnershipConflict, target.Path, "move project edits into AGENTS.source.md, remove the reviewed working copy and repeat realization")
 	}
 	ownership, promoted, err := classifyTarget(target, fragments)
 	if err != nil {

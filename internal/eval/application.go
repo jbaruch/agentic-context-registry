@@ -38,7 +38,7 @@ func Execute(input cli.Invocation) (cli.Result, error) {
 	defer root.Close()
 	scenarios, err := discover(root, pkg, input.EvalSkill)
 	if err != nil {
-		return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "invalid_evals", Cause: err, Actionable: true}.WithMessage("check package evals: %v\nfix the suite and retry acr eval", err)
+		return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "invalid_evals", Cause: err, Actionable: true}.WithMessage("check package evals: %v\nfix the suite and repeat the original eval command", err)
 	}
 	return plan(pkg, input, scenarios), nil
 }

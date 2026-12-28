@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -42,14 +42,10 @@ func HookToolMatcher(adapterID, tool string) string {
 }
 
 // ShellQuote quotes one argument for a POSIX shell command string.
-func ShellQuote(value string) string {
-	return diagnostic.ShellQuote(value)
-}
+func ShellQuote(value string) string { return commandline.ShellQuote(value) }
 
 // SingleQuote renders a literal shell word, including in command position.
-func SingleQuote(value string) string {
-	return diagnostic.SingleQuote(value)
-}
+func SingleQuote(value string) string { return commandline.SingleQuote(value) }
 
 // ShellJoin appends arguments to command using POSIX shell quoting.
 func ShellJoin(command string, args []string) string {

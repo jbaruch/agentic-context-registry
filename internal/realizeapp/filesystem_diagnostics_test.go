@@ -431,7 +431,7 @@ func TestProjectRenamedAfterInstructionSnapshotOpens(t *testing.T) {
 	}
 	for _, command := range []cli.Command{cli.CommandCheck, cli.CommandRealize} {
 		var result *cli.Error
-		if !errors.As(realizationError(t.Context(), err, command), &result) || result.ExitCode != cli.ExitOperational || result.Code != "realization_failed" {
+		if !errors.As(realizationError(err, cli.Invocation{Command: command, ProjectDirectory: "."}), &result) || result.ExitCode != cli.ExitOperational || result.Code != "realization_failed" {
 			t.Fatalf("%s: want operational realization_failed, got %v", command, result)
 		}
 		if !strings.Contains(result.Message, `in project "."`) || !strings.Contains(result.Message, "restore the missing path or verify --project") ||

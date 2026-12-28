@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"go.yaml.in/yaml/v4"
 )
@@ -124,7 +125,7 @@ func (err *RecoveryConflictError) message(human bool) string {
 		}
 	}
 	if err.committedCleanup {
-		return diagnostic.Messagef(human, "recovery_conflict: post-commit vendor cleanup at %q: ", journal) + detail + diagnostic.Messagef(human, "\npreserve the current files, journal and any matching fence. If you can verify and restore the exact committed evidence, run 'acr realize' in the owning project with a compatible CLI. Otherwise leave the state intact and escalate")
+		return diagnostic.Messagef(human, "recovery_conflict: post-commit vendor cleanup at %q: ", journal) + detail + diagnostic.Messagef(human, "\npreserve the current files, journal and any matching fence. If you can verify and restore the exact committed evidence, run full realization in the owning project with a compatible CLI. Otherwise leave the state intact and escalate")
 	}
 	return "recovery_conflict: " + detail + diagnostic.Messagef(human, "\nuse %s as a reference and reconcile the affected targets to the journal before-state or a verifiable journal after-state, then retry", journal)
 }
@@ -604,7 +605,7 @@ func setupMutationPending(project *os.Root, requestsTracking, writesIgnore bool)
 	if err != nil {
 		return nil, fmt.Errorf("locate the owning project before writing setup state: %w", err)
 	}
-	return nil, (RecoveryConflictError{ID: pending.ID}).withDetail("a pending transaction may restore %s and blocks this setup write\nrun 'acr realize' without --track in the owning project %q%s before retrying setup", target, owner, policy)
+	return nil, (RecoveryConflictError{ID: pending.ID}).withDetail("a pending transaction may restore %s and blocks this setup write\nrun '%s' without --track in the owning project %q%s before retrying setup", target, commandline.Project(owner, nil, "realize"), owner, policy)
 }
 
 const transactionClaimAttempts = 8
@@ -995,7 +996,7 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 					}
 				}
 			}
-			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching fence, then run 'acr realize' in the owning project with a CLI that supports the recorded journal and fence to finish vendor cleanup"
+			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching fence, then run full realization in the owning project with a CLI that supports the recorded journal and fence to finish vendor cleanup"
 		}
 		return nil, result
 	}
