@@ -1087,3 +1087,61 @@ func TestSkillIncompleteReceiptAndRemoval(t *testing.T) {
 		t.Errorf("remove: %s, %v", remove.Message, err)
 	}
 }
+
+func TestSkillStatusKeepsBothEditsWithoutReceipt(t *testing.T) {
+	skillProject(t, t.TempDir())
+	dir := ".cursor/skills/acr"
+	writeTestFile(t, filepath.Join(dir, "SKILL.md"), cli.BundledSkill("1.0.0")+"\nMy edits\n")
+	writeTestFile(t, filepath.Join(dir, "references/cli.md"), cli.SkillCLIReference()+"\nMy notes\n")
+
+	result, err := runSkill(t, "status", "cursor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := skillItems(t, result)[0]
+	if item.Status != "unchanged" || item.NextCommand != "" || strings.Contains(result.Message, "acr skill setup") {
+		t.Errorf("status recommends a no-op: %+v, %s", item, result.Message)
+	}
+	for _, name := range []string{"SKILL.md", "references/cli.md"} {
+		if !slices.Contains(item.Files, skillFile{Path: name, Action: "keep"}) || strings.Count(result.Message, name) != 1 {
+			t.Errorf("missing kept edit %s: %+v, %s", name, item.Files, result.Message)
+		}
+	}
+}
+
+func TestSkillReportsKeptStagesOnce(t *testing.T) {
+	host := machineWith()
+	host.Home = t.TempDir()
+	t.Setenv("CODEX_HOME", "")
+	parent := filepath.Join(host.Home, ".agents", "skills")
+	stages := []string{".acr-ABCDEFGHIJKLMNOPQRSTUVWXYZ", ".acr-skill-schema_version=1-ABCDEFGHIJKLMNOPQRSTUVWXYZ", ".acr-skill-stage-v1-ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+	for _, stage := range stages {
+		writeTestFile(t, filepath.Join(parent, stage, "previous", "notes.md"), "personal")
+	}
+	writeTestFile(t, filepath.Join(parent, ".acr-backup", "notes.md"), "unrelated")
+	for _, command := range []string{"setup", "status", "remove"} {
+		inv := cli.Invocation{Subcommand: command, Agents: []string{"codex", "copilot"}}
+		result, err := RunSkill(t.Context(), inv, host, "1.0.0", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Notices) != len(stages) {
+			t.Errorf("%s notices: %+v", command, result.Notices)
+		}
+		for _, stage := range stages {
+			path := filepath.Join(parent, stage)
+			count := 0
+			for _, notice := range result.Notices {
+				if notice.Code == "skill_stage_kept" {
+					count += strings.Count(notice.Message, path)
+				}
+			}
+			if count != 1 {
+				t.Errorf("%s reported %s %d times", command, path, count)
+			}
+			if data, err := os.ReadFile(filepath.Join(path, "previous", "notes.md")); err != nil || string(data) != "personal" {
+				t.Fatalf("%s lost staged edit: %q, %v", command, data, err)
+			}
+		}
+	}
+}

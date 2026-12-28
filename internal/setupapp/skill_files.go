@@ -44,6 +44,7 @@ type skillPlan struct {
 	base, path, status string
 	invocation         cli.Invocation
 	files              []skillFile
+	keptStages         []string
 	existed            bool
 	hashes             skillHashes
 	// discard holds only known regular files with their verified hashes.
@@ -169,7 +170,7 @@ func (p *skillPlan) inspect(ctx context.Context, inv cli.Invocation, markdown, r
 func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 	path := p.path
 	if root != nil {
-		if err := cleanSkillStages(root, filepath.Dir(path)); err != nil {
+		if err := p.cleanSkillStages(root, filepath.Dir(path)); err != nil {
 			return err
 		}
 	}
@@ -241,8 +242,13 @@ func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 		if installed != nil {
 			entry, hasEntry := entries["SKILL.md"]
 			p.status = "foreign"
-			ref := entries["references/cli.md"]
+			ref, hasRef := entries["references/cli.md"]
 			switch {
+			case !hasReceipt && entry.editedEntry && hasRef && ref.IsRegular() && ref.kind == skillForeign:
+				p.status = "unchanged"
+				for _, name := range skillNames {
+					p.files = append(p.files, skillFile{Path: name, Action: "keep"})
+				}
 			case !hasReceipt && (entry.usable || !hasEntry && ref.kind == skillAdoptable):
 				p.status = "incomplete"
 			case entry.usable && entry.body == markdown && ref.body == reference && entry.kind == skillOwned && ref.kind == skillOwned:
@@ -602,17 +608,26 @@ const skillStagePrefix = ".acr-skill-stage-v1-"
 
 var skillStageName = regexp.MustCompile(`^\.acr-skill-stage-v1-([A-Z2-7]{26,})$`)
 
-func cleanSkillStages(root *os.Root, parent string) error {
+var legacySkillStageName = regexp.MustCompile(`^\.acr-(skill-schema_version=1-)?[A-Z2-7]{26,}$`)
+
+func (p *skillPlan) cleanSkillStages(root *os.Root, parent string) error {
 	entries, err := skillChildren(root, parent)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		match := skillStageName.FindStringSubmatch(entry.Name())
-		if !entry.IsDir() || match == nil {
+		if !entry.IsDir() {
 			continue
 		}
 		stage := filepath.Join(parent, entry.Name())
+		if legacySkillStageName.MatchString(entry.Name()) {
+			p.keptStages = append(p.keptStages, filepath.Join(root.Name(), stage))
+			continue
+		}
+		match := skillStageName.FindStringSubmatch(entry.Name())
+		if match == nil {
+			continue
+		}
 		children, err := skillChildren(root, stage)
 		if err != nil {
 			return err
@@ -620,6 +635,7 @@ func cleanSkillStages(root *os.Root, parent string) error {
 		if len(children) > 0 {
 			payload := "new-" + match[1]
 			if len(children) != 1 || !children[0].IsDir() || children[0].Name() != payload {
+				p.keptStages = append(p.keptStages, filepath.Join(root.Name(), stage))
 				continue
 			}
 			if err := root.RemoveAll(filepath.Join(stage, payload)); err != nil {

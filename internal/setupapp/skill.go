@@ -131,6 +131,12 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		if p == nil {
 			p = &skillPlan{base: root, path: filepath.Join(directory, "acr")}
 			inspectErr = p.inspect(ctx, invocation, markdown, reference)
+			for _, stage := range p.keptStages {
+				result.Notices = append(result.Notices, cli.Notice{
+					Code:    "skill_stage_kept",
+					Message: fmt.Sprintf("Kept skill staging directory %s. Check it for personal files before deleting it.", stage),
+				})
+			}
 			if invocation.Subcommand == "setup" && inspectErr == nil && p.editedHash != "" && (p.conflictPath == "" || p.conflictPath == "SKILL.md") {
 				edits = append(edits, p)
 			}

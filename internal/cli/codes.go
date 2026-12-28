@@ -187,6 +187,7 @@ var NoticeCodes = []string{
 	"gitignored_state",
 	"installed_agent_not_selected",
 	"skill_path_unknown",
+	"skill_stage_kept",
 	"instruction_migration_skipped",
 	"lock_policy_conflict",
 	"lossy",

@@ -326,7 +326,7 @@ User-scope commands follow a symlinked agent configuration directory, such as `~
 
 Setup stages new files beside the skill. It publishes a new installation in one rename. For an existing skill it updates the reference first, then the entry point and finally the receipt. Remove deletes verified files in the same order and removes only empty directories it owns. Personal files stay at their original paths throughout. Setup, status and remove, including dry runs, clean up abandoned staging copies for the selected skill under its directory lock.
 
-If interrupted, retry with the same CLI version. Setup lists files it will adopt and refreshes their receipt when they match the running bundle byte for byte. Other mismatches stay in place as possible edits. Remove never updates a stale receipt to claim a file. Setup stages independent copies under `.acr-skill-stage-v1-<nonce>/new-<nonce>/` and publishes them by rename. Older staging layouts are left alone because they may contain personal files.
+If interrupted, retry with the same CLI version. Setup lists files it will adopt and refreshes their receipt when they match the running bundle byte for byte. Other mismatches stay in place as possible edits. When both files are edited and the receipt is missing, status lists both as kept and reports `unchanged`. Remove never updates a stale receipt to claim a file. Setup stages independent copies under `.acr-skill-stage-v1-<nonce>/new-<nonce>/` and publishes them by rename. Setup, status and remove report each retained staging directory once with `skill_stage_kept` so you can recover personal files.
 
 Preview a project install for Codex:
 
