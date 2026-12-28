@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -167,6 +168,11 @@ func (p *skillPlan) inspect(ctx context.Context, inv cli.Invocation, markdown, r
 
 func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 	path := p.path
+	if root != nil {
+		if err := cleanSkillStages(root, filepath.Dir(path)); err != nil {
+			return err
+		}
+	}
 	p.status = "missing"
 	setup := p.invocation.Subcommand == "setup"
 	desired := []string{markdown, reference}
@@ -233,13 +239,18 @@ func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 	}
 	if p.invocation.Subcommand == "status" {
 		if installed != nil {
-			entry := entries["SKILL.md"]
+			entry, hasEntry := entries["SKILL.md"]
 			p.status = "foreign"
-			if entry.usable {
+			ref := entries["references/cli.md"]
+			switch {
+			case !hasReceipt && (entry.usable || !hasEntry && ref.kind == skillAdoptable):
+				p.status = "incomplete"
+			case entry.usable && entry.body == markdown && ref.body == reference && entry.kind == skillOwned && ref.kind == skillOwned:
+				p.status = "current"
+			case record != "" && entry.usable && entry.body == markdown && ref.body == reference:
+				p.status = "incomplete"
+			case entry.usable:
 				p.status = "outdated"
-				if entry.body == markdown && entries["references/cli.md"].body == reference {
-					p.status = "current"
-				}
 			}
 		}
 		p.reportPersonalEntries(entries)
@@ -277,7 +288,10 @@ func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 		case setup && file.IsRegular() && file.body == desired[i]:
 			// A kill can leave the published file ahead of the receipt.
 			// Only setup can reconcile an exact match with the running bundle.
-			if record != "" {
+			if record != "" || file.kind == skillAdoptable {
+				if file.kind != skillOwned {
+					actions[name] = skillFile{Path: name, Action: "adopt"}
+				}
 				hashes[i] = file.hash
 			} else if !owned {
 				actions[name] = skillFile{Path: name, Action: "keep"}
@@ -414,6 +428,9 @@ func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 		}
 	} else if p.changes() {
 		p.status = "removed"
+		if actions["SKILL.md"].Action == "keep" {
+			p.status = "partially removed"
+		}
 	} else if p.existed {
 		p.status = "foreign"
 	}
@@ -579,8 +596,46 @@ func (p *skillPlan) apply(ctx context.Context, markdown, reference string) (err 
 // stays authoritative until both files are in place.
 var skillWriteOrder = []string{"references/cli.md", "SKILL.md", skillReceipt}
 
+// The two matching names distinguish this writer's payload from personal
+// directories and from older stages that could contain a previous install.
+const skillStagePrefix = ".acr-skill-stage-v1-"
+
+var skillStageName = regexp.MustCompile(`^\.acr-skill-stage-v1-([A-Z2-7]{26,})$`)
+
+func cleanSkillStages(root *os.Root, parent string) error {
+	entries, err := skillChildren(root, parent)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		match := skillStageName.FindStringSubmatch(entry.Name())
+		if !entry.IsDir() || match == nil {
+			continue
+		}
+		stage := filepath.Join(parent, entry.Name())
+		children, err := skillChildren(root, stage)
+		if err != nil {
+			return err
+		}
+		if len(children) > 0 {
+			payload := "new-" + match[1]
+			if len(children) != 1 || !children[0].IsDir() || children[0].Name() != payload {
+				continue
+			}
+			if err := root.RemoveAll(filepath.Join(stage, payload)); err != nil {
+				return skillCleanupError("delete staged skill", filepath.Join(root.Name(), stage), err)
+			}
+		}
+		if err := root.Remove(stage); err != nil {
+			return skillCleanupError("delete staged skill", filepath.Join(root.Name(), stage), err)
+		}
+	}
+	return nil
+}
+
 func (p *skillPlan) install(root *os.Root) (err error) {
-	stage := filepath.Join(filepath.Dir(p.path), ".acr-"+rand.Text())
+	nonce := rand.Text()
+	stage := filepath.Join(filepath.Dir(p.path), skillStagePrefix+nonce)
 	if err = root.Mkdir(stage, 0o700); err != nil {
 		return err
 	}
@@ -589,7 +644,7 @@ func (p *skillPlan) install(root *os.Root) (err error) {
 			err = errors.Join(err, skillCleanupError("delete staged skill", filepath.Join(root.Name(), stage), e))
 		}
 	}()
-	payload := filepath.Join(stage, "new")
+	payload := filepath.Join(stage, "new-"+nonce)
 	if err = root.MkdirAll(filepath.Join(payload, "references"), 0o755); err != nil {
 		return err
 	}
@@ -633,11 +688,29 @@ func (p *skillPlan) install(root *os.Root) (err error) {
 			err = root.Rename(from, to)
 		} else {
 			// A concurrent arrival must not be overwritten.
-			err = root.Link(from, to)
+			err = publishSkillFile(root, from, to)
 		}
 		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// Move the complete staged copy into an absent slot in one operation.
+func publishSkillFile(root *os.Root, from, to string) error {
+	src, err := root.Open(filepath.Dir(from))
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := root.Open(filepath.Dir(to))
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	if err := renameSkillExclusive(int(src.Fd()), filepath.Base(from), int(dst.Fd()), filepath.Base(to)); err != nil {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
 	}
 	return nil
 }

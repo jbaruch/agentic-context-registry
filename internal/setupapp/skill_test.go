@@ -1052,3 +1052,38 @@ func TestSkillLinkedReceiptSkipsOnlyAffectedDestination(t *testing.T) {
 		t.Errorf("Cursor entry after remove: %v", err)
 	}
 }
+
+func TestSkillPreviewNamesAdoptedEdit(t *testing.T) {
+	skillProject(t, t.TempDir())
+	if _, err := runSkill(t, "setup", "cursor"); err != nil {
+		t.Fatal(err)
+	}
+	entry := ".cursor/skills/acr/SKILL.md"
+	writeTestFile(t, entry, cli.BundledSkill("2"))
+	inv := cli.Invocation{Subcommand: "setup", Agents: []string{"cursor"}, SkillProject: true, SkillForce: true, DryRun: true}
+	for _, verb := range []string{"Would adopt", "adopted"} {
+		result, err := RunSkill(t.Context(), inv, machineWith(), "2", nil)
+		if err != nil || !strings.Contains(result.Message, verb+" SKILL.md") || !slices.Contains(skillItems(t, result)[0].Files, skillFile{Path: "SKILL.md", Action: "adopt"}) {
+			t.Fatalf("%s: %s, %v", verb, result.Message, err)
+		}
+		inv.DryRun = false
+	}
+}
+
+func TestSkillIncompleteReceiptAndRemoval(t *testing.T) {
+	skillProject(t, t.TempDir())
+	dir := ".cursor/skills/acr"
+	entry := filepath.Join(dir, "SKILL.md")
+	writeTestFile(t, entry, cli.BundledSkill("1.0.0"))
+	writeTestFile(t, filepath.Join(dir, "references/cli.md"), cli.SkillCLIReference())
+	status, err := runSkill(t, "status", "cursor")
+	command := "acr skill setup --project --agent cursor"
+	if err != nil || skillItems(t, status)[0].Status != "incomplete" || skillItems(t, status)[0].NextCommand != command || strings.Count(status.Message, command) != 1 {
+		t.Errorf("status: %s, %v", status.Message, err)
+	}
+	writeTestFile(t, entry, cli.BundledSkill("personal"))
+	remove, err := runSkill(t, "remove", "cursor")
+	if err != nil || skillItems(t, remove)[0].Status != "partially removed" || !strings.Contains(remove.Message, "removed references/cli.md") || !strings.Contains(remove.Message, "kept (user files) SKILL.md") {
+		t.Errorf("remove: %s, %v", remove.Message, err)
+	}
+}

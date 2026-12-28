@@ -171,13 +171,15 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		}
 		p := plans[item.Path]
 		item.Status, item.Files = p.status, p.files
-		if p.conflictPath != "" || p.editedHash != "" {
+		if p.conflictPath != "" || p.editedHash != "" || p.status == "incomplete" {
 			scope := ""
 			if invocation.SkillProject {
 				scope = " --project"
 			}
 			command := fmt.Sprintf("acr skill setup%s --agent %s", scope, item.Agent)
-			if p.conflictPath == "" {
+			if p.status == "incomplete" {
+				item.NextCommand = command
+			} else if p.conflictPath == "" {
 				item.NextCommand = command + " --replace-edited"
 			} else {
 				result.ExitCode = cli.ExitConflict
@@ -292,6 +294,8 @@ func (item skillItem) summary(agents string, preview bool) string {
 			label = "Would install"
 		case "updated":
 			label = "Would update"
+		case "partially removed":
+			label = "Would partially remove"
 		case "removed":
 			label = "Would remove"
 		}
@@ -301,7 +305,7 @@ func (item skillItem) summary(agents string, preview bool) string {
 	}
 	message.WriteString(diagnostic.Textf("%s: %s (%s)", agents, label, item.Path))
 	if item.Status != "failed" {
-		for _, action := range []string{"create", "write", "replace", "remove", "keep", "keep receipt", "keep directory", "keep unreadable"} {
+		for _, action := range []string{"create", "write", "adopt", "replace", "remove", "keep", "keep receipt", "keep directory", "keep unreadable"} {
 			var names []string
 			for _, file := range item.Files {
 				kind := file.Action
@@ -317,7 +321,7 @@ func (item skillItem) summary(agents string, preview bool) string {
 				}
 			}
 			if len(names) > 0 {
-				verb := map[string]string{"create": "created", "keep directory": "kept directories", "keep receipt": "kept receipt", "keep unreadable": "kept (unreadable)", "write": "wrote", "replace": "replaced", "remove": "removed", "keep": "kept (user files)"}[action]
+				verb := map[string]string{"create": "created", "keep directory": "kept directories", "keep receipt": "kept receipt", "keep unreadable": "kept (unreadable)", "write": "wrote", "adopt": "adopted", "replace": "replaced", "remove": "removed", "keep": "kept (user files)"}[action]
 				if preview && !strings.HasPrefix(action, "keep") {
 					verb = "Would " + action
 				}
@@ -333,7 +337,11 @@ func (item skillItem) summary(agents string, preview bool) string {
 		message.WriteString(diagnostic.Textf(" — %s", item.Remedy))
 	}
 	if item.NextCommand != "" {
-		message.WriteString(" — To replace your edits, run " + item.NextCommand)
+		if item.Status == "incomplete" {
+			message.WriteString(" — To finish setup, run " + item.NextCommand)
+		} else {
+			message.WriteString(" — To replace your edits, run " + item.NextCommand)
+		}
 	}
 	message.WriteByte('\n')
 	return message.String()
