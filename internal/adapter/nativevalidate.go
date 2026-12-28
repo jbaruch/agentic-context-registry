@@ -95,7 +95,8 @@ func ValidateFileProjection(request ValidateRequest, skillPrefix string) error {
 			if entry.Mode&fs.ModeSymlink != 0 || !entry.Mode.IsRegular() && !entry.Mode.IsDir() {
 				return NativeError(CodeInvalidSkillTree, "skill tree %q contains symlink or special entry %q", root, entry.Path)
 			}
-			if caches[entry.Path] {
+			_, projectedSource := expected[strings.TrimSuffix(entry.Path, "c")]
+			if caches[entry.Path] || strings.HasSuffix(entry.Path, ".pyc") && projectedSource {
 				continue
 			}
 			if entry.Mode.IsDir() {

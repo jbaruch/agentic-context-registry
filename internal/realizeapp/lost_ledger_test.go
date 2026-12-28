@@ -504,6 +504,11 @@ func TestLostLedgerRefusesUnmatchedHandler(t *testing.T) {
 			if tc.agent == "cursor" {
 				want = "ambiguous hook invocation"
 			}
+			// Without ownership evidence the command text alone is ambiguous.
+			receipt := readProjectFile(t, project, appliedPath)
+			if err := os.Remove(filepath.Join(project, appliedPath)); err != nil {
+				t.Fatal(err)
+			}
 			before := readProjectFile(t, project, tc.config)
 			_, stderr, code := runCLI(t, app, "realize", "--project", project)
 			if code != cli.ExitConflict || !strings.Contains(stderr, want) || !strings.Contains(stderr, "remove the stale entry") || !strings.Contains(stderr, "acr realize") {
@@ -512,6 +517,10 @@ func TestLostLedgerRefusesUnmatchedHandler(t *testing.T) {
 			if !bytes.Equal(before, readProjectFile(t, project, tc.config)) {
 				t.Fatal("changed config despite unmatched handler")
 			}
+			// Restoring the exact receipt identifies both the old handler and file.
+			writeFixture(t, filepath.Join(project, appliedPath), receipt, 0644)
+			requireRealizedAndCurrent(t, app, project)
+			requireExists(t, project, false, nativeSurfaces[tc.agent].root+"/hooks/acr__example__first__session/"+tc.old)
 		})
 	}
 }

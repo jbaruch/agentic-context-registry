@@ -109,7 +109,7 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 			}
 		}
 	}
-	candidate, rawByIdentity, err := document.apply(request.Desired, previous)
+	candidate, rawByIdentity, err := applyConfigEntries(request, document, previous)
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
@@ -210,6 +210,21 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 		}}
 	}
 	return compilation, nil
+}
+
+func applyConfigEntries(request adapter.ConfigCompileRequest, document configDocument, previous map[string]*configLocation) ([]byte, map[string][]byte, error) {
+	// An event array emptied by a move has no surviving owner. Keeping it
+	// makes the next run classify our own empty array as project content.
+	if request.Format == adapter.ConfigJSON && len(request.Target.Retained) == 0 && len(request.Desired) != 0 &&
+		request.Target.Previous != nil && request.Target.Previous.Ownership == realize.OwnershipGenerated &&
+		request.Target.Observed != nil && request.Target.Observed.Hash == request.Target.Previous.OutputHash {
+		for _, loc := range previous {
+			if loc.kind == adapter.ConfigElement && !slices.ContainsFunc(request.Desired, func(e adapter.ConfigEntry) bool { return sameContainer(e.Container, loc.container) }) && completeHookConfig(document, nil, previous) {
+				return renderNewJSON(request.Desired)
+			}
+		}
+	}
+	return document.apply(request.Desired, previous)
 }
 
 func verifyRetainedConfig(request adapter.ConfigCompileRequest, candidate []byte, retained map[string]*configLocation) error {
@@ -614,13 +629,26 @@ func RecoverHookOwnership(target realize.Target, observed adapter.ObservedFile, 
 	if observed.Hash == target.OutputHash && completeHookConfig(document, nil, previous) {
 		return realize.OwnershipGenerated, nil
 	}
+	// A receipt for a generated config proves its handlers, but promotion to
+	// shared also requires evidence for the project content the edit added.
+	if target.Ownership == realize.OwnershipGenerated && observed.Hash != target.OutputHash &&
+		!nonEmptyFragments(document.unmanagedFragments(nil, false)) {
+		return "", conflict(CodeConfigConflict, target.Path, "edited config has no verifiable project content")
+	}
 	return realize.OwnershipShared, nil
+}
+
+// NativeHookReference identifies a namespace in a native handler and whether
+// the handler matches one of the supplied ownership hashes.
+type NativeHookReference struct {
+	Name     string
+	Recorded bool
 }
 
 // InspectNativeHooks lists referenced ACR namespaces and reports whether any native
 // handlers remain. Mentions in comments and unrelated project settings do
 // not represent active hooks.
-func InspectNativeHooks(path string, content []byte, format adapter.ConfigFormat, hooksRoot string) ([]string, bool, error) {
+func InspectNativeHooks(path string, content []byte, format adapter.ConfigFormat, hooksRoot string, entries []realize.Entry) ([]NativeHookReference, bool, error) {
 	if len(content) == 0 {
 		return nil, false, nil
 	}
@@ -628,7 +656,7 @@ func InspectNativeHooks(path string, content []byte, format adapter.ConfigFormat
 	if err != nil {
 		return nil, false, err
 	}
-	var names []string
+	var refs []NativeHookReference
 	var hasHooks bool
 	for _, loc := range doc.locations() {
 		// Antigravity groups event arrays under a hook name instead of "hooks".
@@ -636,6 +664,17 @@ func InspectNativeHooks(path string, content []byte, format adapter.ConfigFormat
 			continue
 		}
 		hasHooks = true
+		owner := loc
+		if len(entries) != 0 && hooksRoot == ".agent/hooks" {
+			// Antigravity owns a top-level named hook, including all its handlers.
+			for _, field := range doc.locations() {
+				if len(field.container) == 0 && field.key == loc.container[0] {
+					owner = field
+					break
+				}
+			}
+		}
+		recorded := slices.ContainsFunc(entries, func(e realize.Entry) bool { return ownedEntryMatches(format, owner, e.ManagedHash) })
 		raw := loc.raw
 		if format == adapter.ConfigJSON && bytes.ContainsRune(raw, '\\') {
 			var value any
@@ -649,12 +688,14 @@ func InspectNativeHooks(path string, content []byte, format adapter.ConfigFormat
 		}
 		for _, m := range nativeHookPath.FindAllSubmatch(raw, -1) {
 			if string(m[1]) == hooksRoot {
-				names = append(names, string(m[2]))
+				ref := NativeHookReference{Name: string(m[2]), Recorded: recorded}
+				if !slices.Contains(refs, ref) {
+					refs = append(refs, ref)
+				}
 			}
 		}
 	}
-	slices.Sort(names)
-	return slices.Compact(names), hasHooks, nil
+	return refs, hasHooks, nil
 }
 
 var nativeHookPath = regexp.MustCompile(`(\.[a-z]+/hooks)/(acr__[A-Za-z0-9@._-]+)/`)

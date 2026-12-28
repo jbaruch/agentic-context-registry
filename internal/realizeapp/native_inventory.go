@@ -41,6 +41,7 @@ var blockReference = regexp.MustCompile(`(?m)^<!-- acr:begin id=[a-f0-9]{64} sou
 type nativeTrace struct {
 	path, name, source string
 	hook               bool
+	unrecordedHook     bool
 	missingExecutable  string
 	skillSupport       bool
 	runtimeCache       bool
@@ -77,12 +78,13 @@ func nativeHookTraces(snapshot adapter.EntrySnapshot, agents []string, mode real
 		if !bytes.Contains(file.Content, []byte("acr__")) && !bytes.ContainsRune(file.Content, '\\') {
 			continue
 		}
-		names, _, err := inspectHooks(agent, file.Content)
+		refs, _, err := inspectHooks(agent, file.Content, configs[surface.config]...)
 		if err != nil {
 			return nil, err
 		}
-		for _, name := range names {
-			trace := nativeTrace{path: surface.config, name: name, hook: true}
+		for _, ref := range refs {
+			name := ref.Name
+			trace := nativeTrace{path: surface.config, name: name, hook: true, unrecordedHook: mode == realize.ModeCheck && !ref.Recorded}
 			for _, entry := range configs[surface.config] {
 				if entry.Adapter != agent || !traceMatchesEntry(trace, entry) {
 					continue
@@ -261,7 +263,7 @@ func discoverNativeHosts(snapshot adapter.Snapshot, roots []string) ([]string, e
 	return slices.Sorted(maps.Keys(names)), nil
 }
 
-func inspectHooks(agent string, content []byte) ([]string, bool, error) {
+func inspectHooks(agent string, content []byte, entries ...realize.Entry) ([]preserve.NativeHookReference, bool, error) {
 	surface := nativeSurfaces[agent]
-	return preserve.InspectNativeHooks(surface.config, content, surface.format, surface.root+"/hooks")
+	return preserve.InspectNativeHooks(surface.config, content, surface.format, surface.root+"/hooks", entries)
 }

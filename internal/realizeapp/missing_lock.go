@@ -14,7 +14,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
-	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -23,53 +22,58 @@ func missingLockRefusal(source, reason string) error {
 	return cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: fmt.Sprintf("Removal stopped. %s. Nothing was written.\nBack up any edits and restore the reviewed %s before retrying 'acr uninstall %s' with the same options.", reason, dependency.LockFilename, source)})
 }
 
-func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.State, source string) (realize.Ledger, error) {
+func loadUninstallOwnership(ctx context.Context, root *os.Root, state *dependency.State, source string) error {
 	var ledger realize.Ledger
 	ledger.SchemaVersion = realize.CurrentLedgerSchemaVersion
 	if err := refuseTrackedApplied(ctx, root); err != nil {
-		return ledger, err
+		return err
 	}
 	receipt, exists, err := realize.ReadRootStateFile(root, appliedPath)
 	if err != nil {
-		return ledger, missingLockRefusal(source, err.Error())
+		return missingLockRefusal(source, err.Error())
 	}
 	boundPaths := map[string]bool{}
 	if exists {
 		var bound realize.Ledger
 		ledger, bound, err = realize.AppliedReceiptEvidence(root, receipt.Content)
 		if err != nil {
-			return ledger, missingLockRefusal(source, appliedPath+" cannot verify ownership: "+err.Error())
+			return missingLockRefusal(source, appliedPath+" cannot verify ownership: "+err.Error())
 		}
 		for _, target := range bound.Targets {
 			boundPaths[target.Path] = true
 		}
 	}
 
-	indexed, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil {
-		return ledger, err
-	}
-	records := map[string]realize.Target{}
+	records := make(map[string]realize.Target)
 	for _, target := range ledger.Targets {
 		records[target.Path] = target
 	}
-	for _, target := range indexed.Targets {
-		// Keep a newer checkout receipt when its exact file still exists.
-		// Git supplies the other records, including shared targets.
-		if !boundPaths[target.Path] {
-			records[target.Path] = target
-		}
-		boundPaths[target.Path] = true
+	tracked, err := realize.RootTrackedPaths(ctx, root, []string{dependency.LockFilename})
+	if err != nil {
+		return err
 	}
-	ledger.Targets = nil
-	for _, name := range slices.Sorted(maps.Keys(records)) {
-		ledger.Targets = append(ledger.Targets, records[name])
+	if tracked[dependency.LockFilename] {
+		indexed, err := dependency.RecoverIndexedLock(ctx, root, state.Project)
+		if err != nil {
+			return missingLockRefusal(source, "The indexed lock does not match agents.yaml: "+err.Error())
+		}
+		prior, err := realize.DecodeLedger(indexed.Lock.Realization)
+		if err != nil {
+			return err
+		}
+		for _, target := range prior.Targets {
+			// Prefer a newer, still-bound receipt. Only the lock records shared files.
+			if !boundPaths[target.Path] {
+				records[target.Path] = target
+				boundPaths[target.Path] = true
+			}
+		}
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
 	// Current selection and generated-only receipts can both omit an old surface.
-	traces, err := nativeTraces(snapshot, slices.Sorted(maps.Keys(nativeSurfaces)), true, realize.ModeApply, ledger)
+	traces, err := nativeTraces(snapshot, slices.Sorted(maps.Keys(nativeSurfaces)), true, realize.ModeApply, realize.Ledger{})
 	if err != nil {
-		return ledger, missingLockRefusal(source, err.Error())
+		return missingLockRefusal(source, err.Error())
 	}
 	byPath := make(map[string][]nativeTrace)
 	for _, trace := range traces {
@@ -77,7 +81,8 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 	}
 	verified := make(map[string]realize.Target)
 	unproven := map[string]bool{}
-	for _, target := range ledger.Targets {
+	for _, name := range slices.Sorted(maps.Keys(records)) {
+		target := records[name]
 		// Uninstall cannot adopt receipt claims for a different dependency.
 		if slices.ContainsFunc(target.Entries, func(e realize.Entry) bool {
 			return !builtinUninstallEntry(e, true) && !slices.ContainsFunc(state.Project.Dependencies, func(d dependency.Declaration) bool { return d.Source == e.Source })
@@ -89,7 +94,7 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 			continue
 		}
 		if err != nil {
-			return ledger, missingLockRefusal(source, err.Error())
+			return missingLockRefusal(source, err.Error())
 		}
 		recovered, ok := recoverNativeTarget(target, byPath[target.Path], file, boundPaths[target.Path])
 		if ok {
@@ -111,14 +116,17 @@ func recoverRemovalLedger(ctx context.Context, root *os.Root, state dependency.S
 		}
 	}
 	if len(unproven) > 0 {
-		return ledger, missingLockRefusal(source, "The missing lock leaves no matching ownership hash for "+pathSummary(slices.Sorted(maps.Keys(unproven))))
+		return missingLockRefusal(source, "The missing lock leaves no matching ownership hash for "+pathSummary(slices.Sorted(maps.Keys(unproven))))
+	}
+	if len(verified) == 0 {
+		return nil
 	}
 	ledger.Targets = nil
 	for _, name := range slices.Sorted(maps.Keys(verified)) {
 		ledger.Targets = append(ledger.Targets, verified[name])
 	}
 	ledger.SchemaVersion = ledger.RequiredSchemaVersion()
-	return ledger, nil
+	return state.Lock.RecoverRealization(ledger)
 }
 
 func traceMatchesEntry(trace nativeTrace, entry realize.Entry) bool {
@@ -202,72 +210,55 @@ func translatorContent(agent string) []byte {
 	}
 }
 
-// A changed hook ID cannot match an old registration by its desired name.
-// Recover that config for the normal compiler only if the old executable can
-// also be retired. A missing executable already needs only the config edit.
-func recoverRetiredHookConfig(snapshot adapter.Snapshot, target realize.Target, receipt realize.Ledger, packages []adapter.Package, agents []string) (realize.Target, bool, error) {
-	agent := target.Entries[0].Adapter
-	if target.Path != nativeSurfaces[agent].config || !slices.Contains(agents, agent) {
-		return target, false, nil
-	}
-	retired := false
-	for _, entry := range target.Entries {
-		if adapter.IsHookVersionEntry(entry) {
+// A lock-only install restores versions. Give the ordinary planner the previous
+// hook files and registrations that still identify this checkout's output.
+func checkoutHookLedger(snapshot adapter.Snapshot, receipt, bound realize.Ledger, packages []adapter.Package, agents []string) (realize.Ledger, error) {
+	ledger := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
+	for _, target := range receipt.Targets {
+		e := target.Entries[0]
+		surface := nativeSurfaces[e.Adapter]
+		executable := packageHookFile(target)
+		if !slices.Contains(agents, e.Adapter) || (!executable && target.Path != surface.config && !builtinUninstallEntry(e, false)) {
 			continue
 		}
-		i := slices.IndexFunc(packages, func(pkg adapter.Package) bool { return pkg.Source == entry.Source })
-		if i < 0 || entry.ArtifactKind != realize.ArtifactStructuredEntry || entry.Adapter != agent {
-			return target, false, nil
-		}
-		if slices.ContainsFunc(packages[i].Manifest.Artifacts.Hooks, func(h manifest.HookArtifact) bool { return h.ID == entry.ArtifactID }) {
+		if slices.ContainsFunc(target.Entries, func(e realize.Entry) bool {
+			return !builtinUninstallEntry(e, false) && !slices.ContainsFunc(packages, func(p adapter.Package) bool { return p.Source == e.Source })
+		}) {
 			continue
 		}
-		retired = true
-		name, err := adapter.NativeArtifactName(entry.Source, entry.ArtifactID)
+		file, err := snapshot.ReadFile(target.Path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
-			return target, false, err
+			return ledger, err
 		}
-		executable := nativeSurfaces[agent].root + "/hooks/" + name + "/" + adapter.SourceBasename(entry.SourcePath)
-		if !slices.ContainsFunc(receipt.Targets, func(t realize.Target) bool { return t.Path == executable && packageHookFile(t) }) {
-			_, err := snapshot.ReadFile(executable)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err == nil {
-				err = &realize.ConflictError{Operations: []realize.Operation{{Path: executable, Reason: "the old hook executable no longer matches the checkout receipt", Advice: "back up edits and restore the reviewed lock before retrying realization"}}}
-			}
-			return target, false, err
+		exact := slices.ContainsFunc(bound.Targets, func(t realize.Target) bool { return t.Path == target.Path })
+		if verified, ok := recoverNativeTarget(target, nil, file, exact); ok {
+			ledger.Targets = append(ledger.Targets, verified)
+		} else if executable {
+			return ledger, &realize.ConflictError{Operations: []realize.Operation{{Path: target.Path, Reason: "the hook executable no longer matches the checkout receipt", Advice: "back up edits and restore the reviewed lock before retrying realization"}}}
 		}
 	}
-	if !retired {
-		return target, false, nil
-	}
-	file, err := snapshot.ReadFile(target.Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return target, false, nil
-	}
-	if err != nil {
-		return target, false, err
-	}
-	bound := slices.ContainsFunc(receipt.Targets, func(t realize.Target) bool { return t.Path == target.Path })
-	recovered, ok := recoverNativeTarget(target, nil, file, bound)
-	return recovered, ok, nil
+	ledger.SchemaVersion = ledger.RequiredSchemaVersion()
+	return ledger, nil
 }
 
 // A shared config may have no usable receipt. Keep the executable if its old
 // namespace would still be registered after rendering.
-func verifyRetiredHook(snapshot adapter.Snapshot, intents []realize.Intent, entry realize.Entry) error {
+func verifyRetiredHook(snapshot adapter.Snapshot, intents []realize.Intent, entry realize.Entry, previous realize.Ledger) error {
 	config := nativeSurfaces[entry.Adapter].config
 	var content []byte
+	var entries []realize.Entry
 	index := slices.IndexFunc(intents, func(intent realize.Intent) bool { return intent.Path == config })
 	if index >= 0 && intents[index].Action != realize.ActionPreserve {
 		intent := intents[index]
-		if slices.ContainsFunc(intent.Entries, func(e realize.Entry) bool { return e.Source == entry.Source && e.ArtifactID == entry.ArtifactID }) {
-			// The hook kept its ID and the renderer replaced its command.
+		entries, content = intent.Entries, intent.Content
+	} else {
+		// The ordinary planner deletes a verified, omitted generated config.
+		if index < 0 && slices.ContainsFunc(previous.Targets, func(t realize.Target) bool { return t.Path == config && t.Ownership == realize.OwnershipGenerated }) {
 			return nil
 		}
-		content = intent.Content
-	} else {
 		file, err := snapshot.ReadFile(config)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -277,7 +268,7 @@ func verifyRetiredHook(snapshot adapter.Snapshot, intents []realize.Intent, entr
 		}
 		content = file.Content
 	}
-	names, _, err := inspectHooks(entry.Adapter, content)
+	refs, _, err := inspectHooks(entry.Adapter, content, entries...)
 	if err != nil {
 		return err
 	}
@@ -285,7 +276,7 @@ func verifyRetiredHook(snapshot adapter.Snapshot, intents []realize.Intent, entr
 	if err != nil {
 		return err
 	}
-	if slices.Contains(names, name) {
+	if slices.ContainsFunc(refs, func(r preserve.NativeHookReference) bool { return !r.Recorded && r.Name == name }) {
 		return &realize.ConflictError{Operations: []realize.Operation{{Path: config, Reason: "a retained registration still invokes " + name, Advice: "restore the reviewed lock or remove the stale registration, then retry realization"}}}
 	}
 	return nil
@@ -312,7 +303,7 @@ func unrecordedOutputs(traces []nativeTrace, declarations []dependency.Declarati
 			orphan[trace.path] = "registered hook executable is missing: " + trace.missingExecutable
 			continue
 		}
-		if slices.ContainsFunc(known[trace.path], func(e realize.Entry) bool { return traceMatchesEntry(trace, e) }) {
+		if !trace.unrecordedHook && slices.ContainsFunc(known[trace.path], func(e realize.Entry) bool { return traceMatchesEntry(trace, e) }) {
 			continue
 		}
 		if trace.hook && trace.name != builtinName {
@@ -342,31 +333,4 @@ func strandedSkillNotices(kept []string) []adapter.Notice {
 		return nil
 	}
 	return []adapter.Notice{{Code: "unverified_skill", Message: "Kept " + strings.Join(kept, ", ") + ". No ownership record verifies these skills. Move them outside the native skills directory to disable them."}}
-}
-
-func recoverUninstallState(ctx context.Context, root *os.Root, state dependency.State, source string, missingLock bool) (dependency.State, error) {
-	tracked, err := realize.RootTrackedPaths(ctx, root, []string{dependency.LockFilename})
-	if err != nil {
-		return state, err
-	}
-	evidence := state
-	if tracked[dependency.LockFilename] {
-		indexed, err := dependency.RecoverIndexedLock(ctx, root, state.Project)
-		if err != nil {
-			return state, missingLockRefusal(source, "The indexed lock does not match agents.yaml: "+err.Error())
-		}
-		evidence = indexed
-		if missingLock {
-			state = indexed
-		}
-	}
-	ledger, err := recoverRemovalLedger(ctx, root, evidence, source)
-	if err != nil {
-		return state, err
-	}
-	if !missingLock && len(ledger.Targets) == 0 {
-		return state, nil
-	}
-	err = state.Lock.RecoverRealization(ledger)
-	return state, err
 }

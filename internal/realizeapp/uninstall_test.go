@@ -100,7 +100,18 @@ func newUninstallFixture(t *testing.T, agents []string, hooks bool, sources ...s
 	if err := dependency.WriteState(projectRoot, state); err != nil {
 		t.Fatal(err)
 	}
-	return projectRoot, loader, &Application{service: NewService(loader), fallback: cli.UnavailableApplication{}}
+	service := NewService(loader)
+	service.rebuildLock = func(_ context.Context, _ string, observed dependency.State) (dependency.State, error) {
+		for _, d := range observed.Project.Dependencies {
+			for _, row := range state.Lock.Dependencies {
+				if row.Source == d.Source {
+					observed.Lock.Dependencies = append(observed.Lock.Dependencies, row)
+				}
+			}
+		}
+		return observed, nil
+	}
+	return projectRoot, loader, &Application{service: service, fallback: cli.UnavailableApplication{}}
 }
 
 func realizeProject(t *testing.T, application *Application, projectRoot string) {

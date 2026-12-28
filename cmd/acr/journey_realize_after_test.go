@@ -391,8 +391,7 @@ func journeyUninstallLockOnly(t *testing.T) int {
 	if agents := loadJourneyState(t, emptied).Project.Agents; len(agents) != 0 {
 		t.Fatalf("agents after the follow-up = %v, want the empty selection kept", agents)
 	}
-	// With no indexed lock, the receipt can retain outputs but cannot supply
-	// versions for the remaining declaration. Exercise the printed follow-up.
+	// Missing-lock removal resolves the survivor before the deferred realization.
 	beta := newJourneyPackage(t, "example/beta", "1.0.0")
 	github.SeedRelease(beta.fullName, beta.tag, beta.commit, beta.archive)
 	recovering := journeyConsumer(t, github, alpha, "codex")
@@ -401,11 +400,11 @@ func journeyUninstallLockOnly(t *testing.T) int {
 		t.Fatal(err)
 	}
 	stopped = recovering.run(0, "uninstall", alpha.source, "--lock-only")
-	if !strings.Contains(stopped.stdout, "Run 'acr install'") {
+	if !strings.Contains(stopped.stdout, "Run 'acr realize'") {
 		t.Fatalf("uninstall with unlocked survivor: %q", stopped.stdout)
 	}
 	assertProjectFile(t, recovering, guide, alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
-	recovering.run(0, "install", "--non-interactive")
+	recovering.run(0, "realize")
 	assertProjectAbsent(t, recovering, guide)
 	recovering.run(0, "check")
 	return 4

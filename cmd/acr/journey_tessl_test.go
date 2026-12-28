@@ -718,25 +718,28 @@ func TestCLIUninstallMissingLockWithTesslSurvivor(t *testing.T) {
 	if err := os.Remove(project.path(dependency.LockFilename)); err != nil {
 		t.Fatal(err)
 	}
-	stopped := project.run(0, "uninstall", pkg.source, "--lock-only")
-	if !strings.Contains(stopped.stdout, "Run 'acr install "+tesslFixturePin+"'") {
-		t.Fatalf("follow-up: %s", stopped.stdout)
+	before := project.snapshot()
+	stopped := project.run(cli.ExitConflict, "uninstall", pkg.source, "--lock-only")
+	if !strings.Contains(stopped.output(), tesslFixturePin) || !strings.Contains(stopped.output(), "Nothing was written") {
+		t.Fatal(stopped.output())
 	}
-	project.run(0, "install", tesslFixturePin, "--non-interactive")
-	assertProjectAbsent(t, project, nativeSkillDirectory(".codex", pkg.fullName, "advocate")+"/SKILL.md")
-	project.run(0, "check")
+	project.assertUnchanged(before, "unresolvable Tessl survivor")
 }
 
 func TestCLIUninstallWithMultipleMissingTesslPins(t *testing.T) {
-	project := newJourneyProject(t, nil)
-	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\ndependencies:\n  - source: github:example/alpha\n    requested: latest\n  - source: tessl:acme/demo\n    requested: 1.2.3\n  - source: tessl:acme/other\n    requested: 1.2.3\n", 0o644)
-	before := project.snapshot()
-	for _, args := range [][]string{{"uninstall", "github:example/alpha"}, {"uninstall", "github:example/alpha", "--lock-only"}} {
-		out := project.run(cli.ExitConflict, args...)
-		if !strings.Contains(out.output(), "Restore the reviewed .agents/registry.lock") || !strings.Contains(out.output(), "tessl:acme/demo@1.2.3") || !strings.Contains(out.output(), "tessl:acme/other@1.2.3") || !strings.Contains(out.output(), "acr "+strings.Join(args, " ")+" --project") {
-			t.Fatal(out.output())
-		}
-		project.assertUnchanged(before, strings.Join(args, " "))
+	for _, agent := range []string{"claude-code", "codex", "cursor", "antigravity", "grok", "copilot"} {
+		t.Run(agent, func(t *testing.T) {
+			project := newJourneyProject(t, nil)
+			reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 13\nagents: ["+agent+"]\ndependencies:\n  - source: github:example/alpha\n    requested: latest\n  - source: tessl:acme/demo\n    requested: 1.2.3\n  - source: tessl:acme/other\n    requested: 1.2.3\n", 0o644)
+			before := project.snapshot()
+			for _, args := range [][]string{{"uninstall", "github:example/alpha"}, {"uninstall", "github:example/alpha", "--lock-only"}} {
+				out := project.run(cli.ExitConflict, args...)
+				if !strings.Contains(out.output(), "Restore the reviewed .agents/registry.lock") || !strings.Contains(out.output(), "tessl:acme/demo@1.2.3") || !strings.Contains(out.output(), "tessl:acme/other@1.2.3") || !strings.Contains(out.output(), "acr "+strings.Join(args, " ")+" --project") {
+					t.Fatal(out.output())
+				}
+				project.assertUnchanged(before, strings.Join(args, " "))
+			}
+		})
 	}
 }
 

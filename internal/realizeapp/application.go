@@ -306,12 +306,7 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 		if len(result.unselected) != 0 {
 			next += " --agent " + strings.Join(result.unselected, " --agent ")
 		}
-		if result.restoreCommand != "" {
-			if len(result.unselected) == 0 {
-				return message + "\nRun '" + result.restoreCommand + "' to restore the remaining package versions and remove its native outputs."
-			}
-			return message + "\nRun '" + result.restoreCommand + " --lock-only' to restore the remaining package versions, then '" + next + "' to remove its native outputs."
-		}
+
 		return message + "\nRun '" + next + "' to remove its native outputs."
 	}
 	if dryRun {

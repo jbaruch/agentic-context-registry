@@ -48,6 +48,7 @@ type projectPackageLoader interface {
 
 // Service realizes immutable dependency locks through selected native adapters.
 type Service struct {
+	rebuildLock  func(context.Context, string, dependency.State) (dependency.State, error)
 	loader       packageLoader
 	engine       *realize.Engine
 	writeState   stateWriter
@@ -58,10 +59,14 @@ type Service struct {
 
 // NewService constructs the production realization service.
 func NewService(loader packageLoader) *Service {
-	return &Service{
+	service := &Service{
 		loader: loader, engine: realize.NewEngine(),
 		writeState: dependency.WriteRootStateFrom, marshalState: dependency.MarshalState,
 	}
+	if resolver, ok := loader.(*dependency.Resolver); ok {
+		service.rebuildLock = dependency.NewService(resolver).RebuildInstallLock
+	}
+	return service
 }
 
 // NewPublicationLayoutService rehearses apply and check in a disposable
@@ -136,7 +141,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
 	ctx = dependency.WithPackageCache(ctx, root, publishCache)
-	admitted, err := service.admitWindows(ctx, root, "")
+	admitted, err := service.admitWindows(ctx, root)
 	var pending *realize.PendingTransactionError
 	needsAdmission := runtime.GOOS == "windows" && mode == realize.ModeApply && errors.As(err, &pending)
 	if err != nil && !needsAdmission {
@@ -167,7 +172,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 				needsAdmission = true
 			}
 			if needsAdmission {
-				admitted, err = service.admitWindows(ctx, root, "")
+				admitted, err = service.admitWindows(ctx, root)
 				if err != nil {
 					return Result{RolledBack: rolledBack}, err
 				}
@@ -219,9 +224,8 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 }
 
 // admitWindows checks exact state and packages before claiming a clean
-// checkout, or under the claim after recovery. For uninstall, check only
-// packages that will still be rendered.
-func (service *Service) admitWindows(ctx context.Context, root *os.Root, removal string) ([]realize.StateFile, error) {
+// checkout, or under the claim after recovery.
+func (service *Service) admitWindows(ctx context.Context, root *os.Root) ([]realize.StateFile, error) {
 	if runtime.GOOS != "windows" {
 		return nil, nil
 	}
@@ -235,17 +239,15 @@ func (service *Service) admitWindows(ctx context.Context, root *os.Root, removal
 	if err := dependency.CheckWindowsProjectState(state); err != nil {
 		return nil, err
 	}
-	if removal != "" {
-		state, _, err = dependency.PruneDependency(state, removal)
-		if err != nil {
-			return nil, err
-		}
-	}
+	return before, service.checkWindowsPackages(ctx, state)
+}
+
+func (service *Service) checkWindowsPackages(ctx context.Context, state dependency.State) error {
 	resolver, ok := service.loader.(*dependency.Resolver)
 	if !ok {
-		return nil, errors.New("Windows project admission requires the GitHub package resolver")
+		return errors.New("Windows project admission requires the GitHub package resolver")
 	}
-	return before, resolver.CheckWindowsPackages(ctx, state)
+	return resolver.CheckWindowsPackages(ctx, state)
 }
 
 func (service *Service) recoverForApply(ctx context.Context, project *realize.ProjectClaim, before []realize.StateFile, proposed []dependency.LockedDependency) (bool, error) {
@@ -406,9 +408,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
-	if err := spliceTrackedHookConfigs(ctx, root, &scoped, state.Project.Dependencies); err != nil {
-		return Result{}, err
-	}
 	// Grok reads what configured agents write and what an omitted agent keeps.
 	retainedAgents, retainedShared := retainedOutputs(carried)
 	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
@@ -438,7 +437,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		[]string{"claude-code", "codex", "grok"}, []string{"claude-code"}); err != nil {
 		return Result{}, err
 	}
-	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) && (removal == nil || !removal.unlockedSurvivors) {
+	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
 		return Result{}, diagnostic.WithAdvice(fmt.Errorf("not every declared dependency is locked"), "run 'acr install' before realization")
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
@@ -572,8 +571,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if removal != nil && removal.vendor != nil && mode == realize.ModeApply {
 		planVendors = func() (realize.VendorTreeChanges, error) { return removal.vendor.JournalCleanup(root) }
 	}
-	selectiveRemoval := incompatible != nil || removal != nil && removal.unlockedSurvivors
-	if selectiveRemoval {
+	if incompatible != nil {
 		sourceMode := len(instructions) != 0
 		scoped, carried, appliedCarried = scopeUninstallRecovery(scoped, carried, applied, appliedCarried, removal.source, sourceMode)
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
@@ -581,15 +579,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, comparisonErr
 		}
 		intents, notices, err = planUninstallRecovery(ctx, snapshot, comparison, removal.source, sourceMode)
-		if incompatible != nil {
-			notices = append(notices, adapter.Notice{
-				Code:    "uninstall_retained_incompatible",
-				Message: fmt.Sprintf("uninstall skipped rendering surviving packages and retained their existing ownership: %v", incompatible),
-			})
-		} else {
-			message := fmt.Sprintf("The remaining packages have no locked versions. Run '%s' to restore them.", removal.restoreCommand)
-			notices = append(notices, adapter.Notice{Code: "unlocked_dependencies", Message: message})
-		}
+		notices = append(notices, adapter.Notice{
+			Code:    "uninstall_retained_incompatible",
+			Message: fmt.Sprintf("uninstall skipped rendering surviving packages and retained their existing ownership: %v", incompatible),
+		})
 	} else {
 		// The generated freshness hook is added after this check: it only
 		// reports stale packages and guards nothing.
@@ -679,21 +672,15 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		coordinator.SeeAgents(projectAgents, state.Project.Agents)
 		coordinator.ProjectInstructions = instructions
 		if state.Lock.Realization == nil {
-			for _, target := range checkoutReceipt.Targets {
-				config, ok, err := recoverRetiredHookConfig(snapshot, target, boundReceipt, packages, agentIDs)
-				if err != nil {
-					return Result{}, err
-				}
-				if ok {
-					committed.Targets = append(committed.Targets, config)
-				}
-			}
-			// A tracked config stays on disk even when its last hook retires.
-			// Splice the recovered entries so retaining that file deactivates them.
-			if err := spliceTrackedHookConfigs(ctx, root, &committed, nil); err != nil {
+			committed, err = checkoutHookLedger(snapshot, checkoutReceipt, boundReceipt, packages, agentIDs)
+			if err != nil {
 				return Result{}, err
 			}
 			scoped = committed
+			_, applied, err = realize.RootComparisonLedger(root, committed, boundReceipt)
+			if err != nil {
+				return Result{}, err
+			}
 		}
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
@@ -726,6 +713,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				}
 			}
 		}
+		return Result{}, err
+	}
+	intents, err = spliceTrackedHookConfigs(ctx, root, &scoped, intents)
+	if err != nil {
 		return Result{}, err
 	}
 	if removal != nil {
@@ -787,7 +778,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 	}
-	if !selectiveRemoval && state.Project.SharedSkills && ownsShared {
+	if incompatible == nil && state.Project.SharedSkills && ownsShared {
 		shared, err := adapter.SharedSkillIntents(packages)
 		if err != nil {
 			return Result{}, err
@@ -795,7 +786,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		intents = append(intents, shared...)
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
-	if !selectiveRemoval && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
+	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
 		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity); err != nil {
 			return Result{}, err
 		}
@@ -815,35 +806,17 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	for _, agent := range agentIDs {
 		enabledAgents[agent] = true
 	}
-	// A lock-only rebuild followed by a package upgrade may rename a hook.
-	// Retire its bound old executable before replacing the checkout receipt.
-	if state.Lock.Realization == nil {
-		for _, target := range boundReceipt.Targets {
-			if byPath[target.Path] || !packageHookFile(target) {
-				continue
-			}
-			entry := target.Entries[0]
-			if desiredSources[entry.Source] && enabledAgents[entry.Adapter] {
-				if err := verifyRetiredHook(snapshot, intents, entry); err != nil {
-					return Result{}, err
-				}
-				committed.Targets = append(committed.Targets, target)
-			}
-		}
-		scoped = committed
-		if len(committed.Targets) > 0 {
-			_, applied, err = realize.RootComparisonLedger(root, committed, boundReceipt)
-			if err != nil {
-				return Result{}, err
-			}
-		}
-	}
 	var candidates []realize.Target
 	var paths []string
 	for _, target := range scoped.Targets {
 		if byPath[target.Path] || target.Ownership != realize.OwnershipGenerated ||
 			len(target.Entries) != 1 || target.Entries[0].ArtifactKind != realize.ArtifactFile {
 			continue
+		}
+		if packageHookFile(target) {
+			if err := verifyRetiredHook(snapshot, intents, target.Entries[0], scoped); err != nil {
+				return Result{}, err
+			}
 		}
 		entry := target.Entries[0]
 		if strings.HasPrefix(target.Path, ".claude/scripts/") ||
@@ -942,7 +915,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		nextState := state
 		completeTracked := tracked && len(selected) == 0
-		if completeTracked || !reflect.DeepEqual(committed, merged) {
+		if completeTracked || state.Lock.Realization == nil && len(merged.Targets) != 0 || !reflect.DeepEqual(committed, merged) {
 			encoded, err := realize.EncodeLedger(merged)
 			if err != nil {
 				return nil, err

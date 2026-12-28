@@ -285,6 +285,33 @@ func TestWindowsNativeCodexProjectRefusals(t *testing.T) {
 			assertWindowsProjectUnclaimed(t, root)
 		})
 	}
+	t.Run("missing uninstall lock", func(t *testing.T) {
+		for _, tt := range []struct {
+			survivor, detail string
+			exit             int
+		}{
+			{"github:example/missing", "Nothing was written", cli.ExitOperational},
+			{hooks, "Unix-only", cli.ExitConflict},
+		} {
+			root := windowsProjectCheckout(t, "codex")
+			state := dependency.State{Project: dependency.Project{
+				SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex"}, Freshness: "none",
+				Dependencies: []dependency.Declaration{{Source: source, Requested: "v1.0.0"}, {Source: tt.survivor, Requested: "v1.0.0"}},
+			}, Lock: dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion}}
+			data, _, err := dependency.MarshalState(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			windowsProjectWrite(t, filepath.Join(root, dependency.ProjectFilename), string(data))
+			before := snapshotProjectTree(t, root)
+			stderr := runWindowsProject(t, root, remote, tt.exit, "uninstall", source, "--lock-only")
+			if !strings.Contains(stderr, tt.detail) {
+				t.Fatalf("missing-lock refusal: %s", stderr)
+			}
+			assertTreeUnchanged(t, before, root, "missing-lock refusal")
+			assertWindowsProjectUnclaimed(t, root)
+		}
+	})
 	t.Run("oversized Windows launcher", func(t *testing.T) {
 		root := windowsProjectCheckout(t, "codex")
 		const requested = "v1.0.0"

@@ -71,6 +71,21 @@ func vendorUninstallFixture(t *testing.T) (string, *Application) {
 	return project, application
 }
 
+func TestVendorUninstallResolutionFailurePreservesStaging(t *testing.T) {
+	project, application := vendorUninstallFixture(t)
+	for _, name := range []string{dependency.LockFilename, ".agents/vendor/example/orphan/.tessl-plugin/plugin.json"} {
+		if err := os.Remove(filepath.Join(project, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFixture(t, filepath.Join(project, ".agents/.acr-transactions/.staging-old/file"), []byte("staged"), 0o644)
+	before := hashProjectTree(t, project)
+	_, stderr, exit := runCLI(t, application, "uninstall", vendorUninstallSource, "--project", project)
+	if exit != cli.ExitOperational || !strings.Contains(stderr, "Nothing was written") || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+		t.Fatalf("failed lock rebuild changed the checkout or gave the wrong refusal: %d %s", exit, stderr)
+	}
+}
+
 func TestVendorUninstallRemovesHandEditedOwnedTreeLast(t *testing.T) {
 	const relative = ".agents/vendor/example/orphan"
 	for _, tc := range []struct {

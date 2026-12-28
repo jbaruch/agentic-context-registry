@@ -360,20 +360,7 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 		return ChangeResult{}, err
 	}
 	before := cloneState(state)
-	if runtime.GOOS != "windows" {
-		state.Project.applyInstallPolicy(invocation)
-	}
-	refresh := make(map[string]bool)
-	for _, declaration := range state.Project.Dependencies {
-		if declaration.Requested == "latest" || declaration.Requested == RequestedLocal {
-			refresh[declaration.Source] = true
-		} else if strings.HasPrefix(declaration.Source, "tessl:") {
-			if pin := lockFor(state, declaration.Source); pin == nil || pin.Requested != declaration.Requested {
-				return ChangeResult{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested}
-			}
-		}
-	}
-	state, outcome, err := service.resolveState(ctx, root, state, refresh, selection)
+	state, outcome, err := service.resolveInstallState(ctx, root, state, invocation, selection)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -408,6 +395,30 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 		result.Versions = versionChanges(before, state, "")
 	}
 	return result, nil
+}
+
+// RebuildInstallLock resolves the observed declarations with the same policy as
+// a plain lock-only install. The caller owns the transaction that publishes it.
+func (service *Service) RebuildInstallLock(ctx context.Context, root string, state State) (State, error) {
+	state, _, err := service.resolveInstallState(ctx, root, state, &cli.Invocation{}, resolveSelection{})
+	return state, err
+}
+
+func (service *Service) resolveInstallState(ctx context.Context, root string, state State, invocation *cli.Invocation, selection resolveSelection) (State, resolveOutcome, error) {
+	if runtime.GOOS != "windows" {
+		state.Project.applyInstallPolicy(invocation)
+	}
+	refresh := make(map[string]bool)
+	for _, declaration := range state.Project.Dependencies {
+		if declaration.Requested == "latest" || declaration.Requested == RequestedLocal {
+			refresh[declaration.Source] = true
+		} else if strings.HasPrefix(declaration.Source, "tessl:") {
+			if pin := lockFor(state, declaration.Source); pin == nil || pin.Requested != declaration.Requested {
+				return State{}, resolveOutcome{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested}
+			}
+		}
+	}
+	return service.resolveState(ctx, root, state, refresh, selection)
 }
 
 // Update refreshes one or all latest declarations without changing pins.
