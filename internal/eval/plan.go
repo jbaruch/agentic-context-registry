@@ -57,12 +57,16 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 	}
 	var out strings.Builder
 	var notices []cli.Notice
-	fmt.Fprintf(&out, "Preview %s %s: %s × %d repeats × 4 = %d invocations\nUp to %d minutes of agent time, excluding setup and cleanup.\nAgent use would draw on your own login.\n", pkg.Name, pkg.Version, count(len(scenarios), "scenario", "scenarios"), p.Repeats, p.Invocations, p.MaxAgentMinutes)
+
+	fmt.Fprintf(&out, "Preview only. No agents or hooks ran.\n%s %s: %s × %d repeats × 4 = %d invocations, up to %d minutes of agent time.\n", pkg.Name, pkg.Version, count(len(scenarios), "scenario", "scenarios"), p.Repeats, p.Invocations, p.MaxAgentMinutes)
 	if input.EvalRunner != "" {
 		p.Agent = &input.EvalRunner
-		fmt.Fprintf(&out, "Runner: %s\n", input.EvalRunner)
-	}
-	if len(p.Runners) == 0 {
+		if slices.Contains(p.Runners, input.EvalRunner) {
+			fmt.Fprintf(&out, "Selected runner: %s (available).\n", input.EvalRunner)
+		} else {
+			fmt.Fprintf(&out, "Selected runner %s is unavailable on this machine.\n", input.EvalRunner)
+		}
+	} else if len(p.Runners) == 0 {
 		out.WriteString("No supported runners detected.\n")
 	} else {
 		fmt.Fprintf(&out, "Detected runners: %s\n", strings.Join(p.Runners, ", "))
@@ -77,9 +81,9 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 	notice := func(code, message string) {
 		notices = append(notices, cli.Notice{Code: code, Message: message})
 	}
-	notice("eval_preview", "Solver edits may be restricted or read-only. Eligible new answer files, including files written by hooks, go to the judge model. Keep secrets out of these files.")
+	notice("eval_preview", "Solvers may be read-only. The judge model sees new answer files, including hook output. Keep secrets out.")
 	if input.EvalRunner != "" {
-		notice("eval_activation_unverified", "Activation unverified. Preview does not probe the agent version.")
+		notice("eval_activation_unverified", "Activation unverified: preview skips version checks.")
 	}
 	if input.EvalRunner != "" && input.EvalRunner != "claude-code" {
 		notice("eval_preview", "User settings and instructions may affect both solves.")
@@ -94,7 +98,7 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 		notice("eval_preview", "Only the selected skill and package hooks are included. Hooks that depend on other artifacts may fail.")
 	}
 	if len(pkg.Artifacts.Hooks) > 0 {
-		notice("eval_preview", "Trust package hooks before execution. Hooks can run host code with your credentials, approve tools and incur additional costs. A detached hook process can outlive the run.")
+		notice("eval_preview", "Hooks can run host code with your credentials, approve tools and incur extra costs. Detached processes may keep running.")
 		for _, h := range pkg.Artifacts.Hooks {
 			p.Hooks = append(p.Hooks, hook{ID: h.ID, Event: h.Event})
 			fmt.Fprintf(&out, "Hook %s (%s)\n", h.ID, h.Event)
@@ -107,6 +111,16 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 				}
 			}
 		}
+	}
+	if input.Output != cli.OutputJSON {
+		out.WriteString("\nBefore running agents\nRuns can cost money on your own login. ")
+		for i, n := range notices {
+			if i > 0 {
+				out.WriteByte(' ')
+			}
+			out.WriteString(n.Message)
+		}
+		notices = nil
 	}
 	return cli.Result{Message: strings.TrimSpace(out.String()), Value: p, Notices: notices}
 }

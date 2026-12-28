@@ -32,7 +32,7 @@ func TestPublishExistingReleaseUsesOperationalExit(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(context.Background(), []string{"publish", "--json"})
-	if exitCode != cli.ExitOperational || stdout.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte(`"code":"release_already_exists"`)) {
+	if exitCode != cli.ExitOperational || stdout.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte(`"code":"release_already_exists"`)) || !strings.Contains(stderr.String(), "Nothing was uploaded") || !strings.Contains(stderr.String(), "/releases/tag/"+prepared.Identity.Tag) || strings.Contains(stderr.String(), "persistent failures") {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
 	}
 }
@@ -319,7 +319,7 @@ func TestPublishProjectPathSelection(t *testing.T) {
 							t.Fatalf("publication release ID: %#v", got)
 						}
 					} else {
-						message := fmt.Sprintf("Published immutable release %s with 3 assets.\n", want.tag)
+						message := fmt.Sprintf("Published immutable release %s with 3 assets.\nhttps://github.com/%s/releases/tag/%s\n", want.tag, want.name, want.tag)
 						if dryRun {
 							message = fmt.Sprintf("Release %s is publishable with 3 assets.\nRerun without --dry-run to upload it.\n", want.tag)
 						}
@@ -582,5 +582,65 @@ func assertPublicationInventory(t *testing.T, before, after map[string]publicati
 		if !exists || a.info.Mode() != b.info.Mode() || a.body != b.body || !os.SameFile(a.info, b.info) {
 			t.Errorf("publication changed path, bytes, mode, link or inode: %s", name)
 		}
+	}
+}
+
+func TestAuthorRefusals(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	run := func(args ...string) string {
+		t.Helper()
+		var out, diag bytes.Buffer
+		if code := cli.New(&out, &diag, newApplication(NewService(publish.NewBuilder("test"), nil), nil), cli.Build{Version: "test"}).Run(t.Context(), args); code != 1 || out.Len() != 0 {
+			t.Fatalf("%v: %d %s %s", args, code, &out, &diag)
+		}
+		return diag.String()
+	}
+	write := func(data string) {
+		if err := os.WriteFile("agent-plugin.yaml", []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("name: [\nfoo: [\n")
+	for _, tc := range []struct {
+		args  []string
+		parts []string
+	}{
+		{[]string{"validate", "agent-plugin.yaml"}, []string{"package directory", "acr validate ."}},
+		{[]string{"validate"}, []string{"line", "Fix", "acr validate ."}},
+	} {
+		got := run(tc.args...)
+		for _, part := range tc.parts {
+			if !strings.Contains(got, part) || strings.Contains(got, "persistent failures") {
+				t.Errorf("%v: %s", tc.args, got)
+			}
+		}
+	}
+	content := "schemaVersion: 1\nname: example/alpha\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/alpha\nartifacts:\n  rules:\n"
+	for i := 1; i <= 30; i++ {
+		content += fmt.Sprintf("    - id: guide-%d\n      path: rules/guide-%d.md\n      activation:\n        mode: always\n", i, i)
+	}
+	write(content)
+	if got := run("validate"); !strings.Contains(got, "30") || !strings.Contains(got, "guide-2.md") || strings.Contains(got, "guide-30.md") || !strings.Contains(got, "acr validate .") {
+		t.Errorf("missing files: %s", got)
+	}
+	var response struct {
+		Result struct {
+			Issues []struct{ Field, Path string }
+		}
+	}
+	if got := run("validate", "--json"); json.Unmarshal([]byte(got), &response) != nil || len(response.Result.Issues) != 30 || response.Result.Issues[29].Path != "rules/guide-30.md" || response.Result.Issues[29].Field != "artifacts.rules[29].path" {
+		t.Errorf("issues: %.300s", got)
+	}
+	if err := os.Mkdir("rules", 0755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 30; i++ {
+		if err := os.WriteFile(fmt.Sprintf("rules/guide-%d.md", i), []byte("Guide\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := run("publish", "--dry-run"); !strings.Contains(got, "acr validate .") || !strings.Contains(got, "Nothing was uploaded") || strings.Contains(got, "fatal:") {
+		t.Errorf("outside Git: %s", got)
 	}
 }

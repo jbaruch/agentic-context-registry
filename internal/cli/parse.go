@@ -162,7 +162,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandValidate: {
 		command:          CommandValidate,
-		usage:            "acr validate [PATH]",
+		usage:            "acr validate [PACKAGE_DIR]",
 		summary:          "Validate an authored package and its distribution files",
 		maximumArguments: 1,
 	},
@@ -198,7 +198,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandPublish: {
 		command:          CommandPublish,
 		usage:            "acr publish [PATH] [--dry-run]",
-		summary:          "Validate and publish an immutable package release",
+		summary:          "Publish an immutable release from a clean Git checkout tagged for the package version",
 		maximumArguments: 1,
 		allowDryRun:      true,
 	},
@@ -920,7 +920,11 @@ func helpFor(command Command) string {
 		builder.WriteString("  --runner claude      Use the native Claude Code CLI (omit to list detected runners without running them)\n")
 	}
 	if spec.allowDryRun {
-		builder.WriteString("  --dry-run           Plan without applying changes\n")
+		if command == CommandPublish {
+			builder.WriteString("  --dry-run           Build the package and check the tag and release on GitHub. Nothing is uploaded.\n")
+		} else {
+			builder.WriteString("  --dry-run           Plan without applying changes\n")
+		}
 	}
 	if spec.allowLockOnly {
 		builder.WriteString("  --lock-only         Skip native output changes. Run 'acr realize' later.\n")

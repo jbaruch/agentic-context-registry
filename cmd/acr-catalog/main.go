@@ -19,7 +19,7 @@
 // newline-delimited key=value lines: partial=true or partial=false, then one
 // count=integer line per count in key order, then core.run_out= and code_search.run_out= with their UTC
 // run-out time, none if quota lasts, or unavailable if usage is unconfirmed, then one
-// alert=text line per owner alert. Diagnostics go to stderr. Failures exit 1
+// alert=text line per owner alert. The local write summary and diagnostics go to stderr. Failures exit 1
 // and usage errors exit 2.
 package main
 
@@ -38,6 +38,8 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/catalog"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 // tokenVariable names the only credential source.
@@ -53,6 +55,10 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: acr-catalog (-prior FILE | -bootstrap) -out FILE")
 		fmt.Fprintln(stderr, "Set ACR_CATALOG_TOKEN to a dedicated read-only crawler token.")
+		fmt.Fprintln(stderr, "Example: acr-catalog -prior catalog.json -out next.json")
+		fmt.Fprintln(stderr, "Recheck prior entries against GitHub, discover plugins and expire stale entries. Write a local file to -out.")
+		fmt.Fprintln(stderr, "partial=true means some work was incomplete in this or an earlier pass.")
+		fmt.Fprintln(stderr, "published counts entries in the local file. skipped counts candidates passed over for verification.")
 		flags.PrintDefaults()
 	}
 	priorPath := flags.String("prior", "", "validated catalog.json from the previous pass")
@@ -65,14 +71,20 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 		return 2
 	}
 	if *outPath == "" || flags.NArg() != 0 || (*priorPath == "") == !*bootstrap {
-		fmt.Fprintln(stderr, "usage: acr-catalog (-prior FILE | -bootstrap) -out FILE")
+		flags.Usage()
 		return 2
 	}
 	prior := catalog.Catalog{SchemaVersion: catalog.SchemaVersion, GeneratedAt: "1970-01-01T00:00:00Z", Plugins: []catalog.Plugin{}}
 	if !*bootstrap {
 		var err error
 		if prior, err = readPrior(*priorPath); err != nil {
-			fmt.Fprintf(stderr, "error: prior catalog unavailable: %v\nRepair or restore it, or run an explicit -bootstrap, then retry.\n", err)
+
+			if errors.Is(err, catalog.ErrNonCanonical) {
+				fmt.Fprintf(stderr, "%q is readable JSON, but the bytes differ from the generated format. Nothing was written to %q.\nRestore the generated catalog.json at %q and run acr-catalog -prior %s -out %s.\n", *priorPath, *outPath, *priorPath, cli.PathArgument(*priorPath), cli.PathArgument(*outPath))
+			} else {
+				fmt.Fprintf(stderr, "Cannot use %q: %v. Nothing was written to %q.\nRestore the previous generated catalog.json or use -bootstrap to start an empty catalog.\n", *priorPath, diagnostic.PathCause(err), *outPath)
+			}
+
 			return 1
 		}
 	}
@@ -82,12 +94,16 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 		Clock:     clock,
 		Limits:    catalog.DefaultLimits(),
 	})
+	if errors.Is(err, catalog.ErrFuturePrior) {
+		fmt.Fprintf(stderr, "Nothing was written to %q. Check your clock and generated_at in %q, then rerun.\n", *outPath, *priorPath)
+		return 1
+	}
 	if errors.Is(err, catalog.ErrCredentials) {
-		fmt.Fprintf(stderr, "error: %v\nSet %s to a read-only token for a dedicated GitHub App installation or a fine-grained token for a crawler-only account. In Actions, expose github.token as GITHUB_TOKEN for comparison when using an installation token.\n", err, tokenVariable)
+		fmt.Fprintf(stderr, "error: %v. Nothing was written.\nSet %s to a read-only token for a dedicated GitHub App installation or a fine-grained token for a crawler-only account. In Actions, expose github.token as GITHUB_TOKEN for comparison when using an installation token.\n", err, tokenVariable)
 		return 1
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "error: refresh catalog: %v\nNothing was written and the live snapshot stays published.\n", err)
+		fmt.Fprintf(stderr, "Cannot refresh %q: %v. Nothing was written to %q.\n", *priorPath, err, *outPath)
 		return 1
 	}
 	contents, err := catalog.Encode(next)
@@ -95,13 +111,22 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 		err = writeAtomic(*outPath, contents)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "error: write catalog: %v\nMake sure the -out directory exists and is writable, then retry.\n", err)
+		if errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(stderr, "Cannot write catalog to %q. Directory %q does not exist. Nothing was written. Create it or choose an existing output directory and rerun.\n", *outPath, filepath.Dir(*outPath))
+		} else {
+			fmt.Fprintf(stderr, "Cannot write catalog to %q: %v. The output was not replaced. Check directory permissions and retry.\n", *outPath, diagnostic.PathCause(err))
+		}
 		return 1
 	}
 	if _, err := stdout.Write(formatReport(next.Partial, report)); err != nil {
-		fmt.Fprintf(stderr, "error: write report: %v\nThe catalog was written; rerun the pass to see its report.\n", err)
+		fmt.Fprintf(stderr, "Cannot write report: %v. The catalog was written to %q. Check stdout before rerunning.\n", err, *outPath)
 		return 1
 	}
+	noun := "entries"
+	if len(next.Plugins) == 1 {
+		noun = "entry"
+	}
+	fmt.Fprintf(stderr, "Wrote %d %s to %q. Checked %d of %d prior entries against GitHub. Expired entries: %d.\n", len(next.Plugins), noun, *outPath, report.PriorChecked, len(prior.Plugins), report.Counts["expired"])
 	return 0
 }
 

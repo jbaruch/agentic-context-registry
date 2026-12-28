@@ -33,7 +33,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	case cli.CommandReview:
 		switch invocation.SkillReviewRunner {
 		case "":
-			return listReviewRunners(), nil
+			return listReviewRunners(invocation), nil
 		case "claude":
 		default:
 			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nuse --runner claude")
@@ -45,14 +45,14 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	if invocation.SkillPath == "" {
 		return app.executeProject(ctx, invocation)
 	}
-	result, err := app.executeSkill(ctx, invocation, nil)
+	result, err := app.executeSkill(ctx, invocation, nil, 1, 1)
 	if result.Value != nil {
 		result.Message = renderSkillRows([]skillRow{newSkillRow(invocation.SkillPath, result, err)})
 	}
 	return result, err
 }
 
-func (app application) executeSkill(ctx context.Context, invocation cli.Invocation, project *os.Root) (cli.Result, error) {
+func (app application) executeSkill(ctx context.Context, invocation cli.Invocation, project *os.Root, index, total int) (cli.Result, error) {
 	var scoped *os.Root
 	if project != nil {
 		var err error
@@ -72,12 +72,27 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 	if runner == nil {
 		runner = claudeRunner{input: &invocation}
 	}
-	return reviewOne(ctx, invocation, runner, scoped)
+	return reviewOne(ctx, invocation, runner, scoped, index, total)
 }
 
-func listReviewRunners() cli.Result {
-	const selection = "Select a runner explicitly with acr review --runner claude (add PATH to review one skill)."
-	instructions := "No supported runners detected. Install Claude Code on an absolute PATH entry. " + selection
+func reviewCommand(input cli.Invocation) string {
+	cmd := "acr review"
+	if input.SkillPath != "" {
+		cmd += " " + cli.PathArgument(input.SkillPath)
+	}
+	cmd += " --runner claude"
+	if input.ProjectDirectory != "" && input.ProjectDirectory != "." {
+		cmd += " --project " + cli.PathArgument(input.ProjectDirectory)
+	}
+	return cmd
+}
+
+func listReviewRunners(input cli.Invocation) cli.Result {
+	selection := "No review ran. To review all project skills, run " + reviewCommand(input) + "."
+	if input.SkillPath != "" {
+		selection = "No review ran. To review only " + cli.DiagnosticToken(input.SkillPath) + ", run " + reviewCommand(input) + "."
+	}
+	instructions := "Install Claude Code and make claude available on PATH. " + selection
 	runners := []string{}
 	message := instructions
 	if _, err := newClaudeRunner(); err == nil {

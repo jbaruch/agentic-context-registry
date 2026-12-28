@@ -44,12 +44,12 @@ Ignore code `+"`[example](missing.md)`"+`, [reference][ref].
 `)
 	t.Run("skill only", func(t *testing.T) {
 		want := []finding{
-			{"info", "extension_field", "openai-extra", 1},
-			{"info", "extension_field", "script", 1},
+			{"info", "extension_field", "openai-extra", 5},
+			{"info", "extension_field", "script", 4},
 			{"not_checked", "outside_scope_reference", "../package.md", 7},
 			{"error", "missing_reference", "missing.md", 8},
 			{"error", "missing_reference", "100%.md", 15},
-			{"not_checked", "outside_scope_script", "../check.sh", 1},
+			{"not_checked", "outside_scope_script", "../check.sh", 4},
 		}
 		result, err := executeLint(cli.Invocation{ProjectDirectory: project, SkillPath: "demo"})
 		if err == nil || !reflect.DeepEqual(result.Value.(lintResult).Findings, want) {

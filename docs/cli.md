@@ -19,7 +19,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr resume SOURCE [--dry-run]` | Clear a rollback hold and resume `latest` | Available |
 | `acr uninstall SOURCE [--lock-only] [--dry-run] [--non-interactive]` | Remove a dependency and its owned artifacts | Available |
 | `acr check [--agent NAME]` | Report native-layout drift without applying changes | Available |
-| `acr validate [PATH]` | Validate the authored manifest and complete distribution file inventory locally | Available |
+| `acr validate [PACKAGE_DIR]` | Validate the authored manifest and complete distribution file inventory locally | Available |
 | `acr skill show [reference]` | Print the bundled skill or its complete CLI reference | Available |
 | `acr skill setup [--agent NAME]... [--project] [--dry-run] [--force] [--json]` | Install or update the bundled skill | Available |
 | `acr skill status [--agent NAME]... [--project] [--json]` | Inspect installed copies of the bundled skill | Available |
@@ -308,7 +308,9 @@ Rollback semantics and the `agents.yaml` shape are documented in [dependency dec
 
 ## Validation
 
-`acr validate [PATH]` checks the authored manifest, artifact paths, skill support files and distribution inventory without credentials, network calls or writes. It needs no Git: with no repository around `PATH`, a bare repository, or no `git` executable it lists the whole directory. When `PATH` is inside a Git work tree it runs the read-only `git --no-replace-objects rev-parse --is-inside-work-tree` and `git --no-replace-objects --literal-pathspecs ls-files -z --cached --others --exclude-standard -- <declaration>`, and any other Git failure is reported as `git_access_failed`. Interrupting validation or publication cancels that Git command, signals only helpers that remain in its process group, and returns the cancellation instead of `git_access_failed`, including when the cancellation arrives after Git has exited while a helper still holds the pipes. A command that has already exited successfully still returns the output it wrote when the caller has not canceled; that wait stays inside the drain bound. The exception is a Git warning that it could not read a directory, ignore file or tracked file, such as `warning: could not open directory '<path>/': Permission denied` or `<path>: Permission denied`: the listing is incomplete, so the command reports `git_access_failed` with that line and read-access advice instead of its output. Other stderr text does not change the result. This way files Git ignores, such as `__pycache__/*.pyc`, are left out of the inventory the way `acr publish` leaves them out; see [Published files](package-manifest.md#published-files). An omitted `PATH` uses the current directory unless `--project` selects a different directory. See [Validation path resolution](#validation-path-resolution). JSON reports `valid`, `name`, `version` and the sorted `files`; invalid input exits `1`. Validation does not supply a review score or perform publication.
+`acr validate [PACKAGE_DIR]` checks the authored manifest, artifact paths, skill support files and distribution inventory without credentials, network calls or writes. It needs no Git: with no repository around `PACKAGE_DIR`, a bare repository, or no `git` executable it lists the whole directory. When `PACKAGE_DIR` is inside a Git work tree it runs the read-only `git --no-replace-objects rev-parse --is-inside-work-tree` and `git --no-replace-objects --literal-pathspecs ls-files -z --cached --others --exclude-standard -- <declaration>`, and any other Git failure is reported as `git_access_failed`. Interrupting validation or publication cancels that Git command, signals only helpers that remain in its process group, and returns the cancellation instead of `git_access_failed`, including when the cancellation arrives after Git has exited while a helper still holds the pipes. A command that has already exited successfully still returns the output it wrote when the caller has not canceled; that wait stays inside the drain bound. The exception is a Git warning that it could not read a directory, ignore file or tracked file, such as `warning: could not open directory '<path>/': Permission denied` or `<path>: Permission denied`: the listing is incomplete, so the command reports `git_access_failed` with that line and read-access advice instead of its output. Other stderr text does not change the result. This way files Git ignores, such as `__pycache__/*.pyc`, are left out of the inventory the way `acr publish` leaves them out; see [Published files](package-manifest.md#published-files). An omitted `PACKAGE_DIR` uses the current directory unless `--project` selects a different directory. See [Validation path resolution](#validation-path-resolution). JSON reports `valid`, `name`, `version` and the sorted `files`; invalid input exits `1`. Validation does not supply a review score or perform publication.
+
+Pass the directory containing `agent-plugin.yaml`. For missing declarations, the terminal shows examples and `--json` returns each code, manifest field, path and message in `result.issues` on stderr.
 
 ### Validation path resolution
 
@@ -376,7 +378,9 @@ symlinks out of the boundary. A missing in-scope target is an error. The
 `level`, `code`, `detail`, and `line`. Any lint error or unreadable skill
 exits 1. Informational and unchecked findings alone exit 0.
 
-Both commands show a table by default and print failed runs on stderr.
+Lint lists each file once when there are findings. A field's line points into
+the skill frontmatter. Missing fields point to the opening delimiter. Clean
+lint runs and scored reviews show a table. Failed runs print to stderr.
 With `--json`, project runs return a
 `skills` array with each skill's `path`, its `result` when available, and an
 `error` when it fails. A failed skill does not discard the other results.
@@ -389,6 +393,8 @@ Code, check authentication, or select a runner for you.
 
 Install Claude Code with support for `--restricted` and sign in through the
 installed CLI. ACR uses that existing login and does not require an API key.
+Discovery keeps the supplied skill path in the suggested command.
+Explicit reviews show progress on interactive stderr in text mode.
 Run `acr review --runner claude` to review all project skills or
 `acr review demo/SKILL.md --runner claude --json` for one skill.
 
@@ -423,7 +429,9 @@ one declared skill's scenarios after validating the entire suite. Its comparison
 includes that skill and package hooks against an empty baseline. Hooks depending
 on other artifacts may fail. Select `--runner` by adapter ID, one of
 `claude-code`, `codex`, `cursor`, `antigravity`, `grok` and `copilot`.
-Preview works even if the selected executable is absent.
+Preview reports whether the selected executable is available. It works with
+an absent runner. Human output groups execution risks below the plan.
+JSON preserves individual notices.
 
 Each repeat plans a solve and a judge both without and with the package.
 Three scenarios at the default three repeats give 36 invocations and up to
@@ -442,6 +450,8 @@ Keep secrets out of those files.
 `acr publish [PATH]` validates `agent-plugin.yaml`, requires a clean Git worktree with exactly one version-matching tag at `HEAD`, selects files from the resolved tagged commit's tree and builds release assets from blob object IDs, realizes the resulting archive through every supported adapter, and verifies the remote tag before creating a GitHub Release. Omitted `PATH` or `.` selects `--project` (the current directory by default); a relative `PATH` resolves under that project. A relative `--project` resolves from the current directory. After the project access check, an absolute `PATH` selects the package independently of the project. Dry-run and publication use the same selection. Declarations must match Git's selected path bytes exactly; local validation may succeed through filesystem aliases while publication refuses a mismatch. Committed manifest bytes stay unchanged. The shared Git runner disables replacement objects for validation and publication, including identity, tree selection and blob reads.
 
 `--dry-run` executes validation, archive construction, adapter realization, and the remote immutability probes without creating, deleting, or uploading a release. `--json` returns the planned tag, commit, content hash, and three asset names in the normal success envelope.
+
+After publishing, follow the printed GitHub release link to check the assets. If a tag already has a release, verify that release before choosing another version.
 
 Publisher refusals use exit code `1`. Stable error codes include:
 

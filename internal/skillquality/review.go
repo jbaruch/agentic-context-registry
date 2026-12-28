@@ -95,7 +95,7 @@ var (
 	modelName          = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
 )
 
-func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root) (cli.Result, error) {
+func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root, index, skillCount int) (cli.Result, error) {
 	if root == nil {
 		path, err := skillFile(invocation.ProjectDirectory, invocation.SkillPath)
 		if err != nil {
@@ -123,6 +123,15 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 		runner, err = newClaudeRunner()
 		if err != nil {
 			return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
+		}
+	}
+	if invocation.Progress != nil {
+		display := invocation.SkillPath
+		if !strings.HasSuffix(display, "SKILL.md") {
+			display = filepath.Join(display, "SKILL.md")
+		}
+		if err := invocation.Progress(fmt.Sprintf("Reviewing %d of %d: %s with Claude Code…", index, skillCount, cli.DiagnosticToken(display))); err != nil {
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "progress_failed", Cause: err, Actionable: true}.WithMessage("Cannot show review progress: %v\nCheck stderr and rerun the review.", err)
 		}
 	}
 	response, model, err := runner.run(ctx, prompt)

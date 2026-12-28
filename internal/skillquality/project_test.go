@@ -83,9 +83,9 @@ artifacts:
 		t.Fatalf("unexpected lint result: %s", stderr)
 	}
 	stdout, stderr = runQuality(t, application{}, project, 1, "lint")
-	if stdout != "" || !strings.Contains(stderr, "SKILL") || !strings.Contains(stderr, "STATUS") ||
+	if stdout != "" || strings.Count(stderr, "custom/zeta/SKILL.md") != 1 || !strings.Contains(stderr, "findings") ||
 		!strings.Contains(stderr, "skill_read_failed") || !strings.Contains(stderr, "missing_reference") {
-		t.Fatalf("missing lint table or findings: %q / %q", stdout, stderr)
+		t.Fatalf("missing lint summary or findings: %q / %q", stdout, stderr)
 	}
 }
 
@@ -288,5 +288,35 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	}
 	if _, err := os.Stat(codex + ".invoked"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unsupported executable was invoked or its marker could not be checked: %v", err)
+	}
+}
+
+func TestAuthorDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "demo", "SKILL.md"), "---\nname: demo\n# a\n# b\n# c\ndescription: ''\n---\n")
+	_, errout := runQuality(t, application{}, dir, 1, "lint")
+	if !strings.Contains(errout, "line 6") || strings.Count(errout, "demo/SKILL.md") != 1 || !strings.Contains(errout, "when to use") {
+		t.Errorf("lint: %s", errout)
+	}
+	t.Setenv("PATH", t.TempDir())
+	out, _ := runQuality(t, application{}, dir, 0, "review", "demo")
+	if !strings.Contains(out, "acr review demo --runner claude --project "+cli.PathArgument(dir)) || !strings.Contains(out, "No review ran") {
+		t.Errorf("discovery: %s", out)
+	}
+	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), reviewSkill)
+	_, errout = runQuality(t, application{}, dir, 1, "review", "--runner", "claude")
+	if strings.Count(errout, "available on PATH") != 1 || !strings.Contains(errout, "0 of 2") || !strings.Contains(errout, "acr review --runner claude --project "+cli.PathArgument(dir)) {
+		t.Errorf("review: %s", errout)
+	}
+	_, errout = runQuality(t, application{}, dir, 1, "review", "--runner", "claude", "--json")
+	if strings.Count(errout, "review_runner_unavailable") != 2 {
+		t.Errorf("lost rows: %s", errout)
+	}
+	writeFile(t, filepath.Join(dir, "agent-plugin.yaml"), "name: [\nfoo: [\n")
+	for _, args := range [][]string{{"lint"}, {"lint", "--json"}} {
+		_, errout = runQuality(t, application{}, dir, 1, args...)
+		if !strings.Contains(errout, "line") || !strings.Contains(errout, "expected") || strings.Contains(errout, "truncated") || !strings.Contains(errout, "acr lint --project") {
+			t.Errorf("manifest: %s", errout)
+		}
 	}
 }

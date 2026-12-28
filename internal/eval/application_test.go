@@ -159,12 +159,12 @@ func TestEvalRunnerSelection(t *testing.T) {
 	dir := checkout(t, "a")
 	t.Setenv("PATH", t.TempDir())
 	code, out, errout := invoke(t, dir, "--runner", "claude")
-	if code != cli.ExitUsage || !strings.Contains(errout, "claude-code") {
+	if code != cli.ExitUsage || !strings.Contains(errout, "--runner claude-code") {
 		t.Fatalf("review alias: %d %s %s", code, out, errout)
 	}
 	code, out, errout = invoke(t, dir, "--runner", "codex")
 	out += errout
-	if code != 0 || !strings.Contains(out, "Runner: codex") || !strings.Contains(out, "No supported runners detected") || !strings.Contains(out, "default model") || strings.Contains(out, "skips hook") {
+	if code != 0 || !strings.Contains(out, "codex is unavailable") || !strings.Contains(out, "No agents or hooks ran") || strings.Contains(out, "eval_preview:") || strings.Contains(out, "No supported runners detected") || !strings.Contains(out, "default model") || strings.Contains(errout, "eval_preview:") || strings.Contains(out, "skips hook") {
 		t.Fatalf("offline selection: %d %s %s", code, out, errout)
 	}
 }
@@ -223,5 +223,13 @@ func TestMissingSuiteDirectory(t *testing.T) {
 	code, _, stderr := invoke(t, dir)
 	if code != 1 || !strings.Contains(stderr, "add at least one scenario under evals") || strings.Contains(stderr, "no such file") {
 		t.Fatalf("%d %s", code, stderr)
+	}
+}
+
+func TestUnknownSkillSuggestsScenarioSelection(t *testing.T) {
+	dir := checkout(t, "skills/search/a")
+	code, _, msg := invoke(t, dir, "--skill", "serach")
+	if code != 1 || !strings.Contains(msg, "Unknown skill") || !strings.Contains(msg, dir+" --skill search") || strings.Contains(msg, "fix the suite") {
+		t.Fatal(msg)
 	}
 }

@@ -56,20 +56,33 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 	defer root.Close()
 	paths, err := projectSkills(root)
 	if err != nil {
+		var decode *manifest.DecodeError
+		if errors.As(err, &decode) {
+			cmd := "acr " + string(invocation.Command) + " --project " + cli.PathArgument(invocation.ProjectDirectory)
+			if invocation.Command == cli.CommandReview {
+				cmd = reviewCommand(invocation)
+			}
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "skill_discovery_failed", Cause: err, Actionable: true}.WithMessage("Cannot read skills from %s. YAML error: %s\nFix the manifest, then run %s.", filepath.Join(invocation.ProjectDirectory, manifest.Filename), decode.Err, cmd)
+		}
 		return cli.Result{}, discoveryError(err)
 	}
 
+	original := invocation
 	invocation.ProjectDirectory = dir
 	rows := make([]skillRow, 0, len(paths))
 	failed := false
-	for _, skill := range paths {
+	missingRunner := 0
+	for i, skill := range paths {
 		invocation.SkillPath = skill
 		var result cli.Result
 		var err error
 		if ctx.Err() != nil {
 			err = cli.Error{ExitCode: cli.ExitOperational, Code: "skill_operation_cancelled", Cause: ctx.Err(), Actionable: true}.WithMessage("not processed after interruption\nrerun to process this skill")
 		} else {
-			result, err = app.executeSkill(ctx, invocation, root)
+			result, err = app.executeSkill(ctx, invocation, root, i+1, len(paths))
+		}
+		if errors.Is(err, missingClaude) {
+			missingRunner++
 		}
 		rows = append(rows, newSkillRow(skill, result, err))
 		failed = failed || err != nil
@@ -77,6 +90,10 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 	result := cli.Result{Message: renderSkillRows(rows), Value: struct {
 		Skills []skillRow `json:"skills"`
 	}{rows}}
+	if missingRunner > 0 && missingRunner == len(rows) {
+		result.Message = ""
+		return result, refusal(cli.ExitOperational, "skill_review_failed", fmt.Sprintf("Claude Code is unavailable. 0 of %d skills reviewed. Install Claude Code and make claude available on PATH, then run %s.", len(rows), reviewCommand(original)), nil)
+	}
 	if !failed {
 		return result, nil
 	}
@@ -135,6 +152,26 @@ func skipSkillDirectory(name string) bool {
 }
 
 func renderSkillRows(rows []skillRow) string {
+	var findings int
+	for _, row := range rows {
+		if lint, ok := row.Result.(lintResult); ok {
+			findings += len(lint.Findings)
+		}
+	}
+	if findings > 0 {
+		var lines strings.Builder
+		fmt.Fprintf(&lines, "Total findings: %d. Skills checked: %d.\n", findings, len(rows))
+		for _, row := range rows {
+			if row.details != "" {
+				fmt.Fprintf(&lines, "%s\n%s\n", cli.DiagnosticToken(row.Path), row.details)
+			} else if row.Error != nil {
+				fmt.Fprintf(&lines, "%s: %s\n", row.Error.Code, row.Error.Message)
+			} else {
+				fmt.Fprintf(&lines, "%s: ok\n", cli.DiagnosticToken(row.Path))
+			}
+		}
+		return strings.TrimSpace(lines.String())
+	}
 	if len(rows) == 0 {
 		return "No project skills found."
 	}

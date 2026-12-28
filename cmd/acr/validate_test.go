@@ -101,15 +101,14 @@ func TestValidateEmptyMappingKeys(t *testing.T) {
 					t.Fatalf("written keys: stdout=%q stderr=%q", result.stdout, result.stderr)
 				}
 			} else {
-				message := fmt.Sprintf("validate package: decode %s: %s; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists", path, fixture.detail)
+				message := fmt.Sprintf("YAML error in %s: %s; Fix the manifest, then run acr validate %s.", path, fixture.detail, root)
 				json := project.runBinary(binary, 1, "validate", root, "--json")
 				wantJSON := fmt.Sprintf("{\"ok\":false,\"command\":\"validate\",\"error\":{\"code\":\"operation_failed\",\"message\":%q}}\n", message)
 				if json.stdout != "" || json.stderr != wantJSON {
 					t.Fatalf("JSON refusal: stdout=%q stderr=%q, want %q", json.stdout, json.stderr, wantJSON)
 				}
 				plain := project.runBinary(binary, 1, "validate", root)
-				wantText := fmt.Sprintf("acr validate: validate package: decode %s: %s\n", path, fixture.detail) +
-					"retry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
+				wantText := fmt.Sprintf("acr validate: YAML error in %s: %s\nFix the manifest, then run acr validate %s.\n", path, fixture.detail, root)
 				if plain.stdout != "" || plain.stderr != wantText {
 					t.Fatalf("text refusal: stdout=%q stderr=%q, want %q", plain.stdout, plain.stderr, wantText)
 				}

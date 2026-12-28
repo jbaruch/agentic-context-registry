@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/skillfrontmatter"
 	"github.com/yuin/goldmark/v2/ast"
 	"github.com/yuin/goldmark/v2/parser"
@@ -76,7 +77,7 @@ func lintSkill(invocation cli.Invocation, scoped *os.Root) (cli.Result, error) {
 	var message strings.Builder
 	failed := false
 	for _, issue := range out.Findings {
-		fmt.Fprintf(&message, "line %d [%s] %s: %s\n", issue.Line, issue.Level, issue.Code, cli.DiagnosticToken(issue.Detail))
+		fmt.Fprintf(&message, "line %d [%s] %s: %s\n", issue.Line, issue.Level, issue.Code, diagnostic.Escape(issue.Detail))
 		failed = failed || issue.Level == "error"
 	}
 	result := cli.Result{Value: out, Message: strings.TrimSuffix(message.String(), "\n")}
@@ -149,9 +150,9 @@ func lint(data []byte, root *os.Root, folder, name string, maxLines int) lintRes
 	if field, ok := fields["script"]; ok {
 		value, isString := skillfrontmatter.String(field)
 		if !isString || strings.TrimSpace(value) == "" || !relativePath(value) {
-			add("error", "script", "expected a relative script path", 1)
+			add("error", "script", "expected a relative script path", field.Line+1)
 		} else {
-			checkPath(root, folder, value, "script", 1, add)
+			checkPath(root, folder, value, "script", field.Line+1, add)
 		}
 	}
 	return result

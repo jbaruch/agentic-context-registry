@@ -67,6 +67,8 @@ const (
 // Invocation is the parsed, shell-independent command contract passed to the
 // application layer.
 type Invocation struct {
+	// Progress streams human status to an interactive terminal before a long operation.
+	Progress              func(string) error
 	Command               Command
 	Subcommand            string
 	ProjectDirectory      string

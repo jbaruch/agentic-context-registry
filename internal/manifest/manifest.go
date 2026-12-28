@@ -161,6 +161,7 @@ type HookArtifact struct {
 
 // ValidationError is one actionable failure at a stable manifest field.
 type ValidationError struct {
+	Path    string // Original declared path for a missing file or directory.
 	cause   error
 	text    string
 	Code    ErrorCode
@@ -318,21 +319,30 @@ func LoadSkillPaths(root *os.Root) ([]string, error) {
 	return paths, nil
 }
 
+// DecodeError separates the parser diagnostic from the checkout path.
+type DecodeError struct {
+	Path string
+	Err  error
+}
+
+func (e *DecodeError) Error() string { return fmt.Sprintf("decode %s: %v", e.Path, e.Err) }
+func (e *DecodeError) Unwrap() error { return e.Err }
+
 func decodeManifest(contents []byte, root string) (Manifest, error) {
 	manifestPath := filepath.Join(root, Filename)
 	var tree yaml.Node
 	if err := yaml.Unmarshal(contents, &tree); err != nil {
-		return Manifest{}, fmt.Errorf("decode %s: %w", manifestPath, diagnostic.OpaqueYAMLError(err))
+		return Manifest{}, &DecodeError{manifestPath, diagnostic.OpaqueYAMLError(err)}
 	}
 	if err := diagnostic.CheckYAMLMappingKeys(contents, &tree); err != nil {
-		return Manifest{}, fmt.Errorf("decode %s: %w", manifestPath, diagnostic.LegacyYAMLSyntaxError(err))
+		return Manifest{}, &DecodeError{manifestPath, diagnostic.LegacyYAMLSyntaxError(err)}
 	}
 
 	var header struct {
 		SchemaVersion *int `yaml:"schemaVersion"`
 	}
 	if err := yaml.Unmarshal(contents, &header); err != nil {
-		return Manifest{}, fmt.Errorf("decode %s: %w", manifestPath, diagnostic.OpaqueYAMLError(err))
+		return Manifest{}, &DecodeError{manifestPath, diagnostic.OpaqueYAMLError(err)}
 	}
 	if header.SchemaVersion == nil {
 		return Manifest{}, &ValidationErrors{Issues: []ValidationError{{
@@ -361,7 +371,7 @@ func decodeManifest(contents []byte, root string) (Manifest, error) {
 
 	var result Manifest
 	if err := decoder.Decode(&result); err != nil {
-		return Manifest{}, fmt.Errorf("decode %s: %w", manifestPath, diagnostic.OpaqueYAMLError(err))
+		return Manifest{}, &DecodeError{manifestPath, diagnostic.OpaqueYAMLError(err)}
 	}
 
 	var trailing any
@@ -1037,7 +1047,9 @@ func validateFilesystemPathFS(packageFS fs.FS, relative, field string, wantDirec
 		info, err := fs.Lstat(packageFS, current)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				add(adviceIssue(CodePathNotFound, field, fmt.Sprintf("%s does not exist in the package", cli.DiagnosticToken(relative))))
+				issue := adviceIssue(CodePathNotFound, field, fmt.Sprintf("%s does not exist in the package", cli.DiagnosticToken(relative)))
+				issue.Path = relative
+				add(issue)
 			} else {
 				issue := adviceIssue(CodeInvalidArtifactType, field, fmt.Sprintf("inspect %s: %q", cli.DiagnosticToken(relative), diagnostic.PathCause(err).Error()))
 				issue.cause = err

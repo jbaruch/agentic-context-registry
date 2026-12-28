@@ -60,7 +60,7 @@ func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (
 	staleDraft := false
 	if exists {
 		if !existing.Draft {
-			return Result{}, refusal(publish.CodeReleaseExists, "release %s already exists and was not overwritten\nbump version in agent-plugin.yaml and tag the new commit", prepared.Identity.Tag)
+			return Result{}, existingRelease(prepared, existing.HTMLURL)
 		}
 		metadataAsset, reason := draftMetadataAsset(existing.Assets, result.Assets)
 		if reason != "" {
@@ -96,7 +96,7 @@ func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (
 	draft, err := service.releases.CreateRelease(ctx, repository, prepared.Identity.Tag, prepared.Identity.Commit)
 	if err != nil {
 		if dependency.IsGitHubStatus(err, http.StatusUnprocessableEntity) {
-			return Result{}, refusal(publish.CodeReleaseExists, "release %s already exists and was not overwritten\nbump version in agent-plugin.yaml and tag the new commit", prepared.Identity.Tag)
+			return Result{}, existingRelease(prepared, "")
 		}
 		return Result{}, refusal(publish.CodeReleaseUpload, "create draft release %s: %v", prepared.Identity.Tag, err)
 	}
@@ -169,4 +169,11 @@ func draftMetadataAsset(assets []dependency.ReleaseAsset, allowed []string) (dep
 
 func refusal(code, format string, args ...any) *publish.Error {
 	return &publish.Error{Code: code, Message: diagnostic.Messagef(false, format, args...), TextMessage: diagnostic.Textf(format, args...)}
+}
+
+func existingRelease(prepared publish.Prepared, link string) error {
+	if link == "" {
+		link = prepared.Manifest.Source.Repository + "/releases/tag/" + prepared.Identity.Tag
+	}
+	return refusal(publish.CodeReleaseExists, "Release %s already exists. Nothing was uploaded.\nVerify it at %s. To publish different content, choose a new version in agent-plugin.yaml and tag the new commit.", prepared.Identity.Tag, link)
 }

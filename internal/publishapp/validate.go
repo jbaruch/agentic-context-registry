@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -18,14 +21,31 @@ type validationResult struct {
 	Files   []string `json:"files"`
 }
 
-// Validate the authored tree without credentials, remote calls or writes. Git is
-// consulted read-only, and only to leave ignored files out of the listing.
+func validateCommand(path, project string) string {
+	if path == "" {
+		path = "."
+	}
+	cmd := "acr validate " + cli.PathArgument(path)
+	if project != "" && project != "." && !filepath.IsAbs(path) {
+		cmd += " --project " + cli.PathArgument(project)
+	}
+	return cmd
+}
+
+// validatePackage checks a local package without credentials, remote calls or writes.
 func validatePackage(ctx context.Context, root string) (cli.Result, error) {
+	return validateAt(ctx, root, root, "")
+}
+
+func validateAt(ctx context.Context, root, path, project string) (cli.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return cli.Result{}, err
 	}
 	// Git is optional here: a directory outside a work tree is walked whole, and
 	// one inside it skips what Git ignores so validate lists what publish will read.
+	if info, statErr := os.Stat(root); statErr == nil && !info.IsDir() {
+		return cli.Result{}, cli.Error{Code: "operation_failed", ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Pass the package directory containing agent-plugin.yaml. Run %s.", validateCommand(filepath.Dir(path), project))
+	}
 	list, err := publish.PackageListing(ctx, root)
 	var value manifest.Manifest
 	var files []string
@@ -42,11 +62,19 @@ func validatePackage(ctx context.Context, root string) (cli.Result, error) {
 				failure.TextMessage = "validate package: " + gitFailure.TextMessage
 			}
 		}
+		var decode *manifest.DecodeError
+		if errors.As(err, &decode) {
+			failure.Actionable = true
+			return cli.Result{}, failure.WithMessage("YAML error in %s: %s\nFix the manifest, then run %s.", filepath.Join(path, manifest.Filename), decode.Err, validateCommand(path, project))
+		}
 		var invalid *manifest.ValidationErrors
 		if errors.As(err, &invalid) && len(invalid.Issues) > 0 {
 			failure.TextMessage = "validate package: " + invalid.TextMessage()
 			failure.Code = string(invalid.Issues[0].Code)
 			failure.Field = invalid.Issues[0].Field
+			if invalid.Issues[0].Code == manifest.CodePathNotFound && invalid.Issues[0].Path != "" {
+				return missingDeclarations(failure, invalid.Issues, validateCommand(path, project))
+			}
 		}
 		return cli.Result{}, failure
 	}
@@ -54,4 +82,46 @@ func validatePackage(ctx context.Context, root string) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	return cli.Result{Message: fmt.Sprintf("Package %s@%s is valid with %d distribution files.", value.Name, value.Version, len(files)), Value: validationResult{true, value.Name, value.Version, files}}, nil
+}
+
+func missingDeclarations(failure *cli.Error, issues []manifest.ValidationError, retry string) (cli.Result, error) {
+	type issue struct {
+		Code    manifest.ErrorCode `json:"code"`
+		Field   string             `json:"field"`
+		Path    string             `json:"path,omitempty"`
+		Message string             `json:"message"`
+	}
+	details := make([]issue, 0, len(issues))
+	var examples, other []string
+	missing, rules := 0, 0
+	for _, item := range issues {
+		details = append(details, issue{item.Code, item.Field, item.Path, item.Message})
+		if item.Code == manifest.CodePathNotFound && item.Path != "" {
+			missing++
+			if strings.HasPrefix(item.Field, "artifacts.rules[") {
+				rules++
+			}
+			if len(examples) < 2 {
+				examples = append(examples, cli.DiagnosticToken(item.Path))
+			}
+		} else {
+			other = append(other, item.TextMessage())
+		}
+	}
+	summary := fmt.Sprintf("Missing package file or directory: %s.", examples[0])
+	if missing > 1 {
+		summary = fmt.Sprintf("%d declared paths are missing, including %s.", missing, strings.Join(examples, " and "))
+		if len(other) == 0 && rules == missing {
+			summary = fmt.Sprintf("%d declared rule files are missing, including %s.", missing, strings.Join(examples, " and "))
+		}
+	}
+
+	fix := "Restore the missing files or update their paths in agent-plugin.yaml, then run " + retry + "."
+	failure.Actionable = true
+	lines := append(append([]string{summary}, other...), fix)
+	failure.Message = strings.Join(lines, "; ")
+	failure.TextMessage = strings.Join(lines, "\n")
+	return cli.Result{Value: struct {
+		Issues []issue `json:"issues"`
+	}{details}}, failure
 }

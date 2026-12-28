@@ -9,6 +9,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshnessapp"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
@@ -44,7 +45,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(invocation.ProjectDirectory, target)
 		}
-		return validatePackage(ctx, target)
+		return validateAt(ctx, target, invocation.ValidationPath, invocation.ProjectDirectory)
 	}
 	if invocation.Command != cli.CommandPublish {
 		return application.fallback.Execute(ctx, invocation)
@@ -58,9 +59,15 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	}
 	result, err := application.service.Publish(ctx, target, invocation.DryRun)
 	if err != nil {
+		if publish.OutsideRepository(err) {
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: publish.CodeGitAccess, Cause: err, Actionable: true}.WithMessage("Publishing requires a tagged Git checkout. Nothing was uploaded.\nTo check this directory, run %s. To publish, run acr publish --dry-run in the clean checkout at the package version tag.", validateCommand(invocation.PublicationPath, invocation.ProjectDirectory))
+		}
 		return cli.Result{}, publicationError(err)
 	}
 	message := fmt.Sprintf("Published immutable release %s with %d assets.", result.Tag, len(result.Assets))
+	if !invocation.DryRun && result.ReleaseURL != "" {
+		message += "\n" + diagnostic.Escape(result.ReleaseURL)
+	}
 	if invocation.DryRun {
 		message = fmt.Sprintf("Release %s is publishable with %d assets.\nRerun without --dry-run to upload it.", result.Tag, len(result.Assets))
 	}
@@ -70,7 +77,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 func publicationError(err error) error {
 	var refusal *publish.Error
 	if errors.As(err, &refusal) {
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: refusal.Code, Message: refusal.Message, TextMessage: refusal.TextMessage, Cause: err}
+		return &cli.Error{ExitCode: cli.ExitOperational, Actionable: refusal.Code == publish.CodeReleaseExists, Code: refusal.Code, Message: refusal.Message, TextMessage: refusal.TextMessage, Cause: err}
 	}
 	var validation *manifest.ValidationErrors
 	if errors.As(err, &validation) && len(validation.Issues) != 0 {
