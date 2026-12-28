@@ -600,6 +600,9 @@ func PackageSkillReferences(pkg Package, nativeSkillsRoot string) (SkillReferenc
 		if err != nil {
 			return SkillReferences{}, err
 		}
+		if alias := pkg.GrokSkillAliases[skill.ID]; nativeSkillsRoot == GrokSkillsRoot && alias != "" {
+			name = alias
+		}
 		references.Rebases = append(references.Rebases, SkillRebase{SourceRoot: skill.Path, NativeRoot: path.Join(nativeSkillsRoot, name)})
 	}
 	sort.SliceStable(references.Rebases, func(left, right int) bool {

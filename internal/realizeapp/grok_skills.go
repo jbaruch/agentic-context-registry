@@ -2,9 +2,11 @@ package realizeapp
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -13,8 +15,95 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
+
+type grokSkill struct {
+	pkg       *adapter.Package
+	artifact  manifest.SkillArtifact
+	directory string
+}
+
+// Coalesce equivalent skills on Grok's own surface before rebasing package
+// references. Required native IDs on another agent's surface remain distinct.
+func shareGrokSkills(packages []adapter.Package) error {
+	groups := map[string][]grokSkill{}
+	for i := range packages {
+		pkg := &packages[i]
+		for _, skill := range pkg.Manifest.Artifacts.Skills {
+			dir, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
+			if err != nil {
+				return err
+			}
+			descriptor, err := adapter.ReadPackageFile(*pkg, path.Join(skill.Path, "SKILL.md"))
+			if err != nil {
+				return err
+			}
+			name, err := grokSkillName(path.Join(adapter.GrokSkillsRoot, dir, "SKILL.md"), descriptor.Content)
+			if err != nil {
+				return err
+			}
+			groups[name] = append(groups[name], grokSkill{pkg, skill, dir})
+		}
+	}
+	for _, group := range groups {
+		if len(group) < 2 {
+			continue
+		}
+		slices.SortFunc(group, func(a, b grokSkill) int { return cmp.Compare(a.directory, b.directory) })
+		for _, skill := range group[1:] {
+			if skill.pkg.GrokSkillAliases == nil {
+				skill.pkg.GrokSkillAliases = map[string]string{}
+			}
+			skill.pkg.GrokSkillAliases[skill.artifact.ID] = group[0].directory
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		group := groups[name]
+		if len(group) < 2 {
+			continue
+		}
+		first, err := group[0].files()
+		if err != nil {
+			return err
+		}
+		for _, skill := range group[1:] {
+			other, err := skill.files()
+			if err != nil {
+				return err
+			}
+			if !slices.EqualFunc(first, other, func(a, b adapter.PackageFile) bool {
+				return a.Path == b.Path && a.Mode == b.Mode && bytes.Equal(a.Content, b.Content)
+			}) {
+				return cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Grok loads both %s and %s as %q, but their contents differ. Give the declared skills distinct names in their SKILL.md frontmatter.", group[0].directory, skill.directory, name)
+			}
+		}
+	}
+	return nil
+}
+
+func (s grokSkill) files() ([]adapter.PackageFile, error) {
+	refs, err := adapter.PackageSkillReferences(*s.pkg, adapter.GrokSkillsRoot)
+	if err != nil {
+		return nil, err
+	}
+	files, err := adapter.ReadPackageTree(*s.pkg, s.artifact.Path)
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range files {
+		files[i].Content = adapter.RebasePackageFileReferences(f, refs)
+		files[i].Path = strings.TrimPrefix(f.Path, s.artifact.Path+"/")
+		if f.Mode.Perm()&0111 != 0 {
+			files[i].Mode = 0755
+		} else {
+			files[i].Mode = 0644
+		}
+	}
+	return files, nil
+}
 
 // Grok reads the descriptor's name even when an upgrade changes the native
 // directory. Inspect every enabled project tree, including the destination.
@@ -29,9 +118,10 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 			planned[intent.Path] = intent.Content
 		}
 	}
-	names := map[string]bool{}
+	names := map[string]string{}
 	expected := map[string]bool{}
-	for directory, trees := range skills {
+	for _, directory := range slices.Sorted(maps.Keys(skills)) {
+		trees := skills[directory]
 		for _, tree := range trees {
 			if !slices.ContainsFunc(roots, func(root string) bool { return tree == root || strings.HasPrefix(tree, root+"/") }) {
 				continue
@@ -50,32 +140,17 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 				return nil, err
 			}
 			expected[filename] = true
-			names[name] = true
+			if prior := names[name]; prior != "" && path.Base(path.Dir(prior)) != directory {
+				return nil, fmt.Errorf("Grok loads both %s and %s as %q; give the declared skills distinct names in their SKILL.md frontmatter", prior, filename, name)
+			}
+			names[name] = filename
 		}
 	}
 	var copies []string
 	for _, tree := range roots {
-		err := fs.WalkDir(root.FS(), tree, func(filename string, entry fs.DirEntry, err error) error {
-			if filename == tree && errors.Is(err, fs.ErrNotExist) {
+		err := walkGrokSkills(root, tree, tree, map[string]bool{}, func(filename, source string) error {
+			if expected[filename] {
 				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() || entry.Name() != "SKILL.md" || expected[filename] {
-				return nil
-			}
-			source := filename
-			if entry.Type()&fs.ModeSymlink != 0 {
-				// Grok follows descriptor links. Read the confined regular
-				// target, but report the directory Grok discovered.
-				source, err = skillLinkTarget(root, filename)
-				if errors.Is(err, fs.ErrNotExist) {
-					return nil
-				}
-				if err != nil {
-					return err
-				}
 			}
 			file, err := project.ReadFile(source)
 			if err != nil {
@@ -87,7 +162,7 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 			if err != nil {
 				return err
 			}
-			if sameID || names[name] {
+			if sameID || names[name] != "" {
 				copies = append(copies, filename)
 			}
 			return nil
@@ -97,6 +172,56 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 		}
 	}
 	return copies, nil
+}
+
+// Follow linked directories under the project while retaining the discovery
+// path in reports. An ancestor link ends that branch, while two distinct
+// aliases of the same directory remain two discovery paths.
+func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]bool, visit func(string, string) error) error {
+	info, err := root.Lstat(source)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		source, err = skillLinkTarget(root, source)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		info, err = root.Stat(source)
+		if err != nil {
+			return err
+		}
+	}
+	if !info.IsDir() {
+		if path.Base(visible) == "SKILL.md" {
+			return visit(visible, source)
+		}
+		return nil
+	}
+	if ancestors[source] {
+		return nil
+	}
+	ancestors[source] = true
+	defer delete(ancestors, source)
+	entries, err := fs.ReadDir(root.FS(), source)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 && entry.Name() != "SKILL.md" {
+			continue
+		}
+		if err := walkGrokSkills(root, path.Join(visible, entry.Name()), path.Join(source, entry.Name()), ancestors, visit); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var grokSkillSeparators = regexp.MustCompile(`[^a-z0-9]+`)
@@ -109,7 +234,7 @@ func grokSkillName(filename string, content []byte) (string, error) {
 	if bytes.Equal(bytes.TrimSuffix(first, []byte("\r")), []byte("---")) {
 		fields, _, err := adapter.ParseFrontmatter(content, filename)
 		if err != nil {
-			return "", fmt.Errorf("cannot verify Grok skill name: %w; correct the YAML frontmatter and retry", err)
+			return "", cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Cause: err, Actionable: true}.WithMessage("cannot verify Grok skill name: %v; correct the YAML frontmatter and retry", err)
 		}
 		name, _ := fields["name"].(string)
 		if normalized := normalize(name); normalized != "" && len(normalized) <= 64 {

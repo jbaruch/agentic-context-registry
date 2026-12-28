@@ -650,6 +650,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if hookPackage, present := freshness.HookPackage(policy); present {
 			packages = append(packages, hookPackage)
 		}
+		if slices.Contains(agentIDs, "grok") && skillLayout.Tree("grok") == adapter.GrokSkillsRoot {
+			if err := shareGrokSkills(packages); err != nil {
+				return Result{}, err
+			}
+		}
 		coordinator, coordinatorErr := adapter.NewCoordinator(preserve.NewCompiler(), adapters...)
 		if coordinatorErr != nil {
 			return Result{}, coordinatorErr

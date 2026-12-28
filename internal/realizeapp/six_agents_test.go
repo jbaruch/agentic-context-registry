@@ -917,8 +917,79 @@ func TestGrokReportsMalformedDiscoveredDescriptor(t *testing.T) {
 	before := hashProjectTree(t, root)
 	for _, command := range []string{"check", "realize"} {
 		_, stderr, status := runCLI(t, app, command, "--project", root)
-		if status != cli.ExitConflict || !strings.Contains(stderr, filename) || !strings.Contains(stderr, "correct the YAML frontmatter") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		if status != cli.ExitConflict || !strings.Contains(stderr, filename) || !strings.Contains(stderr, "correct the YAML frontmatter") || strings.Count(stderr, "retry") != 1 || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 			t.Fatalf("%s accepted an unverifiable name or changed files: exit %d, %s", command, status, stderr)
 		}
+	}
+}
+
+func TestGrokLinkedSkillDirectory(t *testing.T) {
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	root, app := grokSkillFixture(t, []string{"grok"}, false)
+	realizeProject(t, app, root)
+	writeFixture(t, filepath.Join(root, "archive/old/SKILL.md"), []byte("---\nname: guide\n---\nOld revision.\n"), 0644)
+	tree := filepath.Join(root, ".claude/skills")
+	if err := os.MkdirAll(tree, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../archive", filepath.Join(tree, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"check", "realize"} {
+		_, stderr, status := runCLI(t, app, command, "--project", root)
+		if status != cli.ExitOperational || !strings.Contains(stderr, ".claude/skills/linked/old/SKILL.md") {
+			t.Fatalf("%s linked duplicate: exit %d: %s", command, status, stderr)
+		}
+	}
+}
+
+func TestGrokCollidingDeclaredSkillNames(t *testing.T) {
+	root, loader, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource, secondSource)
+	for i, source := range []string{firstSource, secondSource} {
+		writeFixture(t, filepath.Join(loader.packages[source].root, "skills", []string{"skill0", "skill1"}[i], "SKILL.md"), []byte("---\nname: deployment-guide\n---\n"), 0644)
+	}
+	for _, command := range []string{"realize", "check"} {
+		_, stderr, status := runCLI(t, &Application{service: service}, command, "--project", root)
+		if status == 0 || !strings.Contains(stderr, "deployment-guide") || !strings.Contains(stderr, "first__skill0") || !strings.Contains(stderr, "second__skill1") {
+			t.Fatalf("%s declared collision: exit %d: %s", command, status, stderr)
+		}
+	}
+}
+
+func TestGrokRetiresEquivalentDeclaredSkill(t *testing.T) {
+	root, loader, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource, secondSource)
+	for _, tc := range []struct{ source, dir, name string }{
+		{firstSource, "skill0", "deploy"}, {secondSource, "skill1", "old-deploy"},
+	} {
+		dir := filepath.Join(loader.packages[tc.source].root, "skills", tc.dir)
+		writeFixture(t, filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+tc.name+"\n---\n"), 0644)
+		writeFixture(t, filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\necho deploy\n"), 0755)
+		writeFixture(t, filepath.Join(dir, "references/notes.md"), []byte("Deployment notes.\n"), 0644)
+	}
+	second := loader.packages[secondSource]
+	second.manifest.Artifacts.Rules = []manifest.RuleArtifact{{ID: "guide", Path: "rules/guide.md", Activation: manifest.RuleActivation{Mode: "always"}}}
+	loader.packages[secondSource] = second
+	writeFixture(t, filepath.Join(second.root, "rules/guide.md"), []byte("Read [the guide](skills/skill1/SKILL.md).\n"), 0644)
+	app := &Application{service: service}
+	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	const old = ".grok/skills/acr__example__second__skill1"
+	const kept = ".grok/skills/acr__example__first__skill0"
+	requireExists(t, root, true, old+"/SKILL.md")
+	writeFixture(t, filepath.Join(second.root, "skills/skill1/SKILL.md"), []byte("---\nname: deploy\n---\n"), 0644)
+	if _, stderr, code := runCLI(t, app, "check", "--project", root); code != cli.ExitChanges || !strings.Contains(stderr, old) {
+		t.Fatalf("check missed retirement: %d %s", code, stderr)
+	}
+	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	requireExists(t, root, false, old+"/SKILL.md", old+"/run.sh")
+	requireExists(t, root, true, kept+"/SKILL.md", kept+"/run.sh")
+	if countIn(t, root, []string{"AGENTS.md"}, kept+"/SKILL.md") != 1 {
+		t.Fatal("the second package's rule lost its skill reference")
+	}
+	if _, stderr, code := runCLI(t, app, "check", "--project", root); code != 0 {
+		t.Fatalf("check after retirement: %d %s", code, stderr)
 	}
 }

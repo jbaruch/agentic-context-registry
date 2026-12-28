@@ -14,7 +14,7 @@ const (
 	adapterID      = "grok"
 	adapterVersion = "1.2.0"
 	// SkillsRoot is Grok's own skill tree.
-	SkillsRoot = ".grok/skills"
+	SkillsRoot = adapter.GrokSkillsRoot
 	// configPath is the project marker grok inspect reported as a config layer.
 	configPath = ".grok/config.toml"
 )
