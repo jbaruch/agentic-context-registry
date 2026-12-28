@@ -80,6 +80,7 @@ type PendingTransactionError struct {
 	SchemaVersion     int
 	Phase             PendingTransactionPhase
 	detail            string
+	project           string
 	committedLockHash string
 }
 
@@ -981,6 +982,7 @@ func inspectTransactionDirectory(project string, directory *os.Root) ([]Transact
 				return nil, committedCleanupConflict(project, pending[0], errors.New("committed vendor cleanup requires schemaVersion 4, 5, 7, or 8"))
 			}
 			result.Phase = PendingCommittedCleanup
+			result.project = project
 			if fenceBasename(id) && !strings.HasPrefix(id, ".") {
 				if manifest.RetainedLock != nil {
 					result.committedLockHash = manifest.RetainedLock.Hash
