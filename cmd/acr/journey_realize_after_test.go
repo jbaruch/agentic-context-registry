@@ -615,13 +615,19 @@ func TestDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
 	project := newJourneyProject(t, github)
 	project.run(0, "install", plugin.source, "--lock-only", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
-	reverify2Put(t, project.root, ".agent/hooks.json", `{"hooks":{},"hooks":{}}`, 0644)
-	before := project.snapshot()
-	for _, command := range []string{"install", "realize"} {
-		out := project.run(4, command, "--non-interactive")
-		project.assertUnchanged(before, command)
-		if !strings.Contains(out.stderr, "Nothing was written.") || !strings.Contains(out.stderr, `key "hooks"`) || strings.Count(out.stderr, "acr "+command+" --non-interactive") != 1 {
-			t.Errorf("%s: %s", command, out.stderr)
+	for _, tc := range []struct{ config, detail string }{
+		{`{"hooks":{},"hooks":{}}`, `key "hooks"`},
+		{`{"other":{"enabled":true,"Enabled":false}}`, `"Enabled" and "enabled"`},
+	} {
+		reverify2Put(t, project.root, ".agent/hooks.json", tc.config, 0644)
+		before := project.snapshot()
+		for _, command := range []string{"install", "realize"} {
+			out := project.run(4, command, "--non-interactive")
+			project.assertUnchanged(before, command)
+			if !strings.Contains(out.stderr, "Nothing was written.") || !strings.Contains(out.stderr, tc.detail) ||
+				strings.Count(out.stderr, "run acr ") != 1 || !strings.Contains(out.stderr, "run acr "+command+" --non-interactive") {
+				t.Errorf("%s with %s: %s", command, tc.config, out.stderr)
+			}
 		}
 	}
 
