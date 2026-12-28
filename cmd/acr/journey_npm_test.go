@@ -262,7 +262,13 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			// through both the immediate manual retry and the automatic retry.
 			store := freshness.Store{BaseDirectory: t.TempDir()}
 			t.Setenv("ACR_STATE_HOME", store.BaseDirectory)
-			stdout, stderr, status = runACR(t, "/bin/bash", []string{hook, "--policy", tc.policy}, os.Environ())
+			// Keep a duplicate capture descriptor until the worker exits. This
+			// lets the test start the next session after any late notice is ready.
+			hookArgs := []string{"-c", `exec 3>&1; exec /bin/bash "$@"`, "bash", hook, "--policy", tc.policy}
+			stdout, stderr, status = runACR(t, "/bin/bash", hookArgs, os.Environ())
+			if status == 0 && stdout == "" && stderr == "" && calls.Load() == 2 {
+				stdout, stderr, status = runACR(t, "/bin/bash", hookArgs, os.Environ())
+			}
 			var payload struct {
 				HookSpecificOutput struct{ HookEventName, AdditionalContext string }
 			}
