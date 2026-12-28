@@ -1112,16 +1112,16 @@ func TestSkillRecoveryKeepsAmbiguousCopies(t *testing.T) {
 
 func TestSkillRecoveryReportsRestoredConflict(t *testing.T) {
 	dest, previous := interruptSkillSetup(t)
-	writeTestFile(t, previous+"/SKILL.md", "# Personal")
+	writeTestFile(t, ".cursor/skills/acr/SKILL.md", "# Personal")
 	saved := filepath.Join(filepath.Dir(previous), skillReceipt)
 	if err := os.Rename(filepath.Join(previous, skillReceipt), saved); err != nil {
 		t.Fatal(err)
 	}
-	result, err := runSkill(t, "setup", "codex")
+	result, err := runSkill(t, "setup", "codex", "cursor")
 	if err == nil || result.ExitCode != cli.ExitConflict || len(result.Notices) != 1 || strings.Contains(result.Message, "Nothing was written") {
 		t.Fatalf("restored conflict: %+v, %v", result, err)
 	}
-	if data, err := os.ReadFile(dest + "/SKILL.md"); err != nil || string(data) != "# Personal" {
+	if data, err := os.ReadFile(dest + "/SKILL.md"); err != nil || string(data) != testSkill+"my edit" {
 		t.Fatalf("personal skill: %q, %v", data, err)
 	}
 	if _, err := os.Stat(saved); err != nil {
@@ -1170,5 +1170,27 @@ func TestSkillRecoveryValidatesBeforeDisplacingInstall(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSkillRecoveryRefusesSplitStageWithoutInstall(t *testing.T) {
+	dest, previous := interruptSkillSetup(t)
+	saved := filepath.Join(filepath.Dir(previous), "SKILL.md")
+	if err := os.Rename(filepath.Join(previous, "SKILL.md"), saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"status", "setup", "remove"} {
+		result, err := runSkill(t, command, "codex")
+		if err == nil || result.ExitCode != cli.ExitConflict || !strings.Contains(skillItems(t, result)[0].Remedy, previous) {
+			t.Fatalf("%s accepted split skill: %+v, %v", command, result, err)
+		}
+		if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s published a partial copy: %v", command, err)
+		}
+		for name, want := range map[string]string{saved: testSkill + "my edit", previous + "/notes.md": "my notes"} {
+			if data, err := os.ReadFile(name); err != nil || string(data) != want {
+				t.Errorf("%s lost or changed %s: %v", command, name, err)
+			}
+		}
 	}
 }

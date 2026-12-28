@@ -100,17 +100,17 @@ func (p *skillPlan) recoverSkill(root *os.Root, candidates []string, markdown, r
 	if err := fresh.planAt(root, p.path, markdown, reference); err != nil {
 		return block(fmt.Sprintf("Kept both copies. Cannot verify the installed skill (%v).", err))
 	}
-	if fresh.existed {
-		if !fresh.removesTree() || len(fresh.discard) != len(skillNames)+1 {
-			return block("Kept both copies.")
-		}
-		candidate := skillPlan{invocation: cli.Invocation{Subcommand: "status"}}
-		if err := candidate.planAt(root, previous, markdown, reference); err != nil {
-			return block(fmt.Sprintf("Kept both copies. Cannot verify the previous skill (%v).", err))
-		}
-		if !candidate.complete {
-			return block("Kept both copies because the previous skill is incomplete.")
-		}
+	if fresh.existed && (!fresh.removesTree() || len(fresh.discard) != len(skillNames)+1) {
+		return block("Kept both copies.")
+	}
+	// The live path is normally absent during a mid-update interruption.
+	// A bundled file may already have moved from previous to its parent.
+	candidate := skillPlan{invocation: cli.Invocation{Subcommand: "status"}}
+	if err := candidate.planAt(root, previous, markdown, reference); err != nil {
+		return block(fmt.Sprintf("Kept all files. Cannot verify the previous skill (%v).", err))
+	}
+	if !candidate.complete {
+		return block("Kept all files because the previous skill is incomplete. Check its parent directory for missing files.")
 	}
 	detail := "the skill"
 	if fresh.existed {
