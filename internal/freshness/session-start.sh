@@ -6,7 +6,7 @@ set -euo pipefail
 run_check() {
   exec 2>/dev/null
   if ! command -v python3 >/dev/null; then
-    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Freshness needs python3 on the agent PATH. Run acr freshness run directly to check this project."}}'
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness needs python3 on the agent PATH. Run acr freshness run directly to check this project."}}'
     exit 0
   fi
   if ! python3 -I - "$0" "$@" <<'PY'
@@ -40,8 +40,15 @@ except BlockingIOError:
 
 pending = directory / "notice"
 try:
-    payload = pending.read_bytes()
-except FileNotFoundError:
+    record = json.loads(pending.read_bytes())
+except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
+    record = None
+
+if (isinstance(record, dict) and record.get("schema_version") == 1
+        and isinstance(record.get("message"), str) and record["message"]):
+    message = record["message"]
+else:
+    pending.unlink(missing_ok=True)
     try:
         check = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT)
@@ -53,7 +60,8 @@ except FileNotFoundError:
         message = f"Could not run {acr}: {error.strerror}. Please install acr or set ACR_BIN to its executable path."
     if not message:
         sys.exit(0)
-    payload = (json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+
+payload = (json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                "additionalContext": "Session-start status — freshness:\n" + message}}) + "\n").encode()
 
 try:
@@ -62,7 +70,7 @@ try:
 except BrokenPipeError:
     # The host's deadline expired. Publish the completed notice atomically.
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as staged:
-        staged.write(payload)
+        staged.write(json.dumps({"schema_version": 1, "message": message}).encode())
     os.replace(staged.name, pending)
     os._exit(0)
 
@@ -70,7 +78,7 @@ if pending.exists():
     pending.unlink()
 PY
   then
-    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Freshness could not deliver its result. Check ACR_STATE_HOME permissions and run acr freshness run directly."}}'
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not deliver its result. Check ACR_STATE_HOME permissions and run acr freshness run directly."}}'
   fi
 }
 

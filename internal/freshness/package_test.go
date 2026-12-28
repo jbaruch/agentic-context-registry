@@ -3,6 +3,7 @@ package freshness
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -157,17 +158,45 @@ func TestSlowSessionCheckDeliversNextSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := filepath.Join(root, "child")
-	if err := os.WriteFile(child, []byte("#!/bin/sh\nsleep 4\necho 'late update'\n"), 0755); err != nil {
+	gatePath := filepath.Join(root, "release")
+	if output, err := exec.Command("mkfifo", gatePath).CombinedOutput(); err != nil {
+		t.Fatalf("mkfifo: %s, %v", output, err)
+	}
+	gate, err := os.OpenFile(gatePath, os.O_RDWR, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer gate.Close()
+	if err := os.WriteFile(child, []byte("#!/bin/sh\nread -r ready < \"$ACR_TEST_GATE\" && echo 'late update'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_TEST_GATE", gatePath)
 	t.Setenv("ACR_BIN", child)
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	start := time.Now()
-	out, err := exec.Command("/bin/bash", path).CombinedOutput()
-	if elapsed := time.Since(start); err != nil || elapsed >= 3500*time.Millisecond || len(out) != 0 {
-		t.Fatalf("slow hook returned after %v with %q, %v", elapsed, out, err)
+
+	// EOF on the inherited descriptor signals that the worker has finished delivery.
+	done, worker, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
 	}
-	time.Sleep(3 * time.Second)
+	defer done.Close()
+	hook := exec.Command("/bin/bash", path)
+	hook.ExtraFiles = []*os.File{worker}
+	// Release a broken synchronous wrapper so its output fails the assertion.
+	watchdog := time.AfterFunc(15*time.Second, func() { _, _ = gate.WriteString("release\n") })
+	defer watchdog.Stop()
+	out, err := hook.CombinedOutput()
+	worker.Close()
+	if _, writeErr := gate.WriteString("release\n"); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if err != nil || len(out) != 0 {
+		t.Fatalf("opening session: %q, %v", out, err)
+	}
+	if _, err := io.Copy(io.Discard, done); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_BIN", "/bin/false")
 	out, err = exec.Command("/bin/bash", path).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "late update") {
 		t.Fatalf("next session: %q, %v", out, err)
