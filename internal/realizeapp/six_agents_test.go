@@ -548,12 +548,7 @@ func TestCursorUsesRootRulesAcrossSubsets(t *testing.T) {
 func TestCursorClaudeGrokShareOneRuleHost(t *testing.T) {
 	root, _, app := uninstallFixture(t, []string{"claude-code", "cursor", "grok"}, firstSource)
 	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Claude notes\n"), 0644)
-	before := hashProjectTree(t, root)
-	if _, err := app.service.Run(t.Context(), root, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "@AGENTS.md") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-		t.Fatalf("independent roots need an actionable refusal before writes: %v", err)
-	}
-	writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes\n"), 0644)
-	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Claude notes\n@AGENTS.md\n"), 0644)
+
 	if _, err := app.service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}

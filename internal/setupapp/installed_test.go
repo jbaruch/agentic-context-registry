@@ -69,6 +69,11 @@ func TestFirstSetupWithholdsConflictingAgentsAndNamesThem(t *testing.T) {
 		wantAgents []string
 		wantNotice []string
 	}{
+		"all readers share the import setup adds beside owner notes": {
+			files:      map[string]string{"CLAUDE.md": "Owner instructions.\n"},
+			commands:   []string{"claude", "codex", "cursor-agent", "grok", "copilot", "agy"},
+			wantAgents: []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"},
+		},
 		"grok beside claude-code and cursor": {
 			files:    map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project rules.\n"},
 			commands: []string{"claude", "cursor-agent", "grok"}, wantAgents: []string{"claude-code", "cursor", "grok"},

@@ -42,7 +42,7 @@ An include naming an instruction host this run writes resolves even when that fi
 
 Grok emits these hook artifacts in Linux and macOS Git checkouts only when at least one supported package hook is realized. See [Grok](#grok) for runtime requirements and the scope of native verification.
 
-On a fresh install with Claude, Codex and either Grok or Copilot, ACR creates a managed `@AGENTS.md` import in `CLAUDE.md`. All three read the same package block. Existing user-authored instruction hosts keep their configured layout.
+On a fresh install with Claude, Codex and either Grok or Copilot, ACR creates a managed `@AGENTS.md` import in `CLAUDE.md`. All three read the same package block. When Cursor shares the root with Claude, ACR also adds this import beside existing notes in `CLAUDE.md`.
 
 Claude and Codex rule bundles reuse the preservation compiler's include graph. If `CLAUDE.md` imports `AGENTS.md`, both selections contribute one package block to the shared `AGENTS.md` host; rule bodies are not duplicated. Path-activated rules include their declared globs in the block. Cursor always reads package rules from root `AGENTS.md`. With Claude Code and Cursor selected, ACR can add a managed `@AGENTS.md` import to `CLAUDE.md`. If both roots already import Tessl’s rules, ACR preserves those imports and Claude loads the shared file once. Path rules carry the manifest globs in the block. A full realization retires previously generated Cursor rule files using their ledger ownership. After pulling a lock with a renamed rule ID, ACR verifies the former filename, local receipt and package projection before retiring the old file. An edited, tracked or unverified legacy file requires review. [Cursor rules](https://docs.grok.com/build/agents-window/rules)
 

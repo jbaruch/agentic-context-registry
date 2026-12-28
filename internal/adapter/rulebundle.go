@@ -390,7 +390,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		forward = missing && selected["claude-code"] || bytes.Contains(claude.Content, []byte(marker))
 		// Cursor reads both files. A managed import can coexist with the
 		// operator's notes, including when replacing an old package block.
-		if planned["cursor"] && selected["claude-code"] && !planned["grok"] && !planned["copilot"] {
+		if planned["cursor"] && selected["claude-code"] {
 			forward = true
 		}
 		if forward {
@@ -399,7 +399,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			if err := graph.ValidateSelected(selectedRoots); err != nil {
 				return nil, err
 			}
-			graphCandidates := map[string][]byte{"CLAUDE.md": []byte("@AGENTS.md\n")}
+			graphCandidates := map[string][]byte{"CLAUDE.md": append(bytes.Clone(claude.Content), []byte("\n@AGENTS.md\n")...)}
 			graph, err = provider.DiscoverIncludeGraph(project, selectedRoots, graphCandidates)
 			if err != nil {
 				return nil, err
