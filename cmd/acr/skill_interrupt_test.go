@@ -217,8 +217,6 @@ func interruptSkill(t *testing.T, binary, operation string, terminal *os.File, s
 		if status := run("status"); !strings.Contains(status, "outdated") {
 			t.Fatalf("step %d hid the edit: %s", step, status)
 		}
-		run("setup")
-		check()
 	}
 	if operation == "upgrade" {
 		entry := readProjectText(t, dir, "SKILL.md")
@@ -226,8 +224,15 @@ func interruptSkill(t *testing.T, binary, operation string, terminal *os.File, s
 			t.Fatalf("step %d exposed a partial entry point", step)
 		}
 	}
+	if !removing {
+		run("setup")
+		check()
+	}
 	run("remove")
 	run("remove")
 	check()
+	if _, err := os.Stat(filepath.Join(dir, ref)); !os.IsNotExist(err) {
+		t.Fatalf("step %d left the reference after retry and removal: %v", step, err)
+	}
 	return killed
 }

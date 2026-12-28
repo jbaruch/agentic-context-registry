@@ -439,6 +439,45 @@ func TestSkillPreviewUsesRecordedHashes(t *testing.T) {
 	}
 }
 
+func TestSkillRetryAfterPublishingBeforeReceipt(t *testing.T) {
+	for _, interrupted := range []string{"after reference", "after both files"} {
+		t.Run(interrupted, func(t *testing.T) {
+			root := openSkillRoot(t)
+			// Simulate a kill while the receipt still describes the old bundle.
+			writeTestFile(t, filepath.Join(root.Name(), "acr/references/cli.md"), testReference+"v2")
+			if interrupted == "after both files" {
+				writeTestFile(t, filepath.Join(root.Name(), "acr/SKILL.md"), testSkill+"v2")
+			}
+			run := func(command, version string) {
+				t.Helper()
+				markdown, reference := testSkill+version, testReference+version
+				plan := skillPlan{base: root.Name(), path: "acr"}
+				if err := plan.inspect(t.Context(), cli.Invocation{Subcommand: command}, markdown, reference); err != nil {
+					t.Fatal(err)
+				}
+				if plan.changes() {
+					if err := plan.apply(t.Context(), markdown, reference); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			run("setup", "v2")
+			run("setup", "v3")
+			for name, want := range map[string]string{"acr/SKILL.md": testSkill + "v3", "acr/references/cli.md": testReference + "v3"} {
+				if got, err := root.ReadFile(name); err != nil || string(got) != want {
+					t.Errorf("upgrade left %s at %q: %v", name, got, err)
+				}
+			}
+			run("remove", "v3")
+			for _, name := range []string{"acr/SKILL.md", "acr/references/cli.md"} {
+				if _, err := root.Stat(name); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s after removal: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
 func TestSkillConflictAllowsOtherAgent(t *testing.T) {
 	project := t.TempDir()
 	skillProject(t, project)

@@ -326,7 +326,7 @@ User-scope commands follow a symlinked agent configuration directory, such as `~
 
 Setup stages new files beside the skill. It publishes a new installation in one rename. For an existing skill it updates the reference first, then the entry point and finally the receipt. Remove deletes verified files in the same order and removes only empty directories it owns. Personal files stay at their original paths throughout. Status and dry runs are read-only.
 
-If interrupted, retry the command. Files already published can remain in place. When a file differs from its recorded hash, ACR keeps it as a possible edit, even if the interruption happened just before the receipt update. An abandoned `.acr-*/new/` directory contains only staged output and is never used for recovery.
+If interrupted, retry with the same CLI version. Setup refreshes a stale receipt for files that match the running bundle byte for byte. Other mismatches stay in place as possible edits. Remove never updates a stale receipt to claim a file. An abandoned `.acr-*/new/` directory contains only staged output and is never used for recovery.
 
 Preview a project install for Codex:
 

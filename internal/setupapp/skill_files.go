@@ -275,7 +275,11 @@ func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 		owned := file.kind == skillOwned || file.kind == skillAdoptable
 		switch {
 		case setup && file.IsRegular() && file.body == desired[i]:
-			if !owned {
+			// A kill can leave the published file ahead of the receipt.
+			// Only setup can reconcile an exact match with the running bundle.
+			if record != "" {
+				hashes[i] = file.hash
+			} else if !owned {
 				actions[name] = skillFile{Path: name, Action: "keep"}
 			}
 		case !owned:
