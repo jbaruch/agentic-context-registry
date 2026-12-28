@@ -914,3 +914,16 @@ func TestGrokRenamedSkillAfterLockChange(t *testing.T) {
 		}
 	}
 }
+
+func TestGrokReportsMalformedDiscoveredDescriptor(t *testing.T) {
+	root, app := grokSkillFixture(t, []string{"grok"}, false)
+	const filename = ".grok/skills/legacy/SKILL.md"
+	writeFixture(t, filepath.Join(root, filename), []byte("---\nname: [guide\n---\nOld revision.\n"), 0644)
+	before := hashProjectTree(t, root)
+	for _, command := range []string{"check", "realize"} {
+		_, stderr, status := runCLI(t, app, command, "--project", root)
+		if status != cli.ExitConflict || !strings.Contains(stderr, filename) || !strings.Contains(stderr, "correct the YAML frontmatter") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("%s accepted an unverifiable name or changed files: exit %d, %s", command, status, stderr)
+		}
+	}
+}

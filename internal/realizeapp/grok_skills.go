@@ -1,6 +1,7 @@
 package realizeapp
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -44,8 +45,12 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 				}
 				content = file.Content
 			}
+			name, err := grokSkillName(filename, content)
+			if err != nil {
+				return nil, err
+			}
 			expected[filename] = true
-			names[grokSkillName(filename, content)] = true
+			names[name] = true
 		}
 	}
 	var copies []string
@@ -78,7 +83,11 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 			}
 			dir := path.Dir(filename)
 			sameID := path.Dir(dir) == tree && skills[path.Base(dir)] != nil
-			if sameID || names[grokSkillName(filename, file.Content)] {
+			name, err := grokSkillName(filename, file.Content)
+			if err != nil {
+				return err
+			}
+			if sameID || names[name] {
 				copies = append(copies, filename)
 			}
 			return nil
@@ -92,16 +101,22 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 
 var grokSkillSeparators = regexp.MustCompile(`[^a-z0-9]+`)
 
-func grokSkillName(filename string, content []byte) string {
-	fields, _, _ := adapter.ParseFrontmatter(content, filename)
-	name, _ := fields["name"].(string)
+func grokSkillName(filename string, content []byte) (string, error) {
 	normalize := func(value string) string {
 		return strings.Trim(grokSkillSeparators.ReplaceAllString(strings.ToLower(value), "-"), "-")
 	}
-	if normalized := normalize(name); normalized != "" && len(normalized) <= 64 {
-		return normalized
+	first, _, _ := bytes.Cut(content, []byte("\n"))
+	if bytes.Equal(bytes.TrimSuffix(first, []byte("\r")), []byte("---")) {
+		fields, _, err := adapter.ParseFrontmatter(content, filename)
+		if err != nil {
+			return "", fmt.Errorf("cannot verify Grok skill name: %w; correct the YAML frontmatter and retry", err)
+		}
+		name, _ := fields["name"].(string)
+		if normalized := normalize(name); normalized != "" && len(normalized) <= 64 {
+			return normalized, nil
+		}
 	}
-	return normalize(path.Base(path.Dir(filename)))
+	return normalize(path.Base(path.Dir(filename))), nil
 }
 
 func skillLinkTarget(root *os.Root, filename string) (string, error) {
