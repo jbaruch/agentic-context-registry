@@ -3,11 +3,14 @@
 package realizeapp
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -112,4 +115,81 @@ func TestUninstallPrunesDirectoriesDroppedBySurvivingPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNativeDirectory(t, filepath.Join(project, ".claude/skills/acr__example__second__review"), false)
+}
+
+// TestRealizePrunesDroppedDirectoriesForEveryAdapter drops one artifact kind
+// at a time, so the other kind shows that only unneeded directories go.
+func TestRealizePrunesDroppedDirectoriesForEveryAdapter(t *testing.T) {
+	for _, test := range []struct {
+		agent, skills, hooks string
+		shared               bool
+	}{
+		{agent: "claude-code", skills: ".claude/skills", hooks: ".claude/hooks"},
+		{agent: "codex", skills: ".codex/skills", hooks: ".codex/hooks"},
+		{agent: "cursor", skills: ".cursor/skills", hooks: ".cursor/hooks"},
+		{agent: "antigravity", skills: realize.SharedSurfaceRoot, hooks: ".agent/hooks", shared: true},
+		{agent: "grok", skills: ".grok/skills", hooks: ".grok/hooks"},
+		{agent: "copilot", skills: ".github/skills", hooks: ".github/hooks"},
+	} {
+		for _, dropped := range []string{"skill", "hook"} {
+			t.Run(test.agent+"/"+dropped, func(t *testing.T) {
+				project, loader, service := sharedSkillFixture(t, []string{test.agent}, test.shared, firstSource)
+				initRepository(t, project)
+				pkg := loader.packages[firstSource]
+				writeFixture(t, filepath.Join(pkg.root, "skills/skill0/SKILL.md"), []byte("---\nname: skill0\ndescription: Help with testing\n---\n# Skill\n"), 0o644)
+				writeFixture(t, filepath.Join(pkg.root, "hooks/gate.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+				pkg.manifest.Artifacts.Hooks = []manifest.HookArtifact{{ID: "gate", Event: manifest.HookPreToolUse, Path: "hooks/gate.sh"}}
+				loader.packages[firstSource] = pkg
+				run := func() {
+					t.Helper()
+					if _, err := service.Run(t.Context(), project, nil, realize.ModeApply); err != nil {
+						t.Fatal(err)
+					}
+				}
+				run()
+				skill := filepath.Join(project, test.skills, "acr__example__first__skill0")
+				hook := filepath.Join(project, test.hooks, "acr__example__first__gate")
+				assertNativeDirectory(t, filepath.Join(skill, "references"), true)
+				assertNativeDirectory(t, hook, true)
+
+				if dropped == "skill" {
+					pkg.manifest.Artifacts.Skills = nil
+				} else {
+					pkg.manifest.Artifacts.Hooks = nil
+				}
+				loader.packages[firstSource] = pkg
+				run()
+				assertNativeDirectory(t, skill, dropped != "skill")
+				assertNativeDirectory(t, hook, dropped != "hook")
+				surfaces := []string{test.skills, test.hooks}
+				for _, empty := range emptyDirectories(t, project) {
+					if !slices.Contains(surfaces, empty) {
+						t.Errorf("realization left empty directory %s", empty)
+					}
+				}
+			})
+		}
+	}
+}
+
+func emptyDirectories(t *testing.T, project string) []string {
+	t.Helper()
+	var empty []string
+	if err := filepath.WalkDir(project, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		if entry.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		entries, err := os.ReadDir(name)
+		if err == nil && len(entries) == 0 {
+			relative, _ := filepath.Rel(project, name)
+			empty = append(empty, filepath.ToSlash(relative))
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return empty
 }

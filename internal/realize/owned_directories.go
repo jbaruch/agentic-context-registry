@@ -36,10 +36,12 @@ func eligibleDirectory(name string) bool {
 	// Keep the native container and shared surface roots themselves. These
 	// surfaces are also used by other installers and the agents' own tools.
 	for _, surface := range []string{
-		SharedSurfaceRoot, ".grok/skills", ".agent/hooks",
+		SharedSurfaceRoot, ".agent/hooks",
 		".claude/skills", ".claude/scripts", ".claude/hooks",
 		".codex/skills", ".codex/scripts", ".codex/hooks",
 		".cursor/skills", ".cursor/scripts", ".cursor/hooks",
+		".grok/skills", ".grok/hooks",
+		".github/skills", ".github/hooks",
 	} {
 		if strings.HasPrefix(name, surface+"/") {
 			return true
