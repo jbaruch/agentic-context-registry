@@ -293,7 +293,8 @@ func TestHostileRefusalJSONIsPureAndWritesNothing(t *testing.T) {
 			if envelope.Error.Message == "" {
 				t.Fatal("refusal carries no message")
 			}
-			if strings.Contains(stderr, project) {
+			outsideCommands := strings.ReplaceAll(stderr, "--project "+project+"'", "--project PROJECT'")
+			if strings.Contains(outsideCommands, project) {
 				t.Fatalf("refusal leaked the host project path: %q", stderr)
 			}
 

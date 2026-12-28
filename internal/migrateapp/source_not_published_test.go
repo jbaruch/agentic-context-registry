@@ -87,7 +87,7 @@ const (
 func TestMigrateClassifiesAReleaselessMappedSource(t *testing.T) {
 	const retry = "; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
 	const selection = `select an available release tag, then repeat the original migration with a --map value for this Tessl package using the same original FROM and SOURCE values and that tag`
-	const authentication = "verify the repository source; if it is private, authenticate with gh auth login, then retry acr migrate tessl with the same options"
+	const authentication = "verify the repository source; if it is private, authenticate with gh auth login, then repeat the original migration with the same options"
 	const publication = "In the producer repository, run 'acr migrate tessl-plugin --project .' and publish a stable release with 'acr publish --project .'. Then repeat the original consumer migration with its project and mapping options."
 	const unpublished = "github:example/alpha has no published stable release: the repository is readable with the credentials in use, but GitHub reports no non-draft, non-prerelease release"
 	const denied = "GitHub access denied: \"fixture\"; run 'gh auth login' or configure Git HTTPS credentials and retry"
@@ -114,7 +114,7 @@ func TestMigrateClassifiesAReleaselessMappedSource(t *testing.T) {
 			wantRequests: []string{alphaPlainTag, alphaVTag, alphaLatest}},
 		{name: "pinned missing or private", version: "1.0.0", mapping: "",
 			statuses: map[string]int{alphaPlainTag: 404, alphaVTag: 404, alphaLatest: 404, alphaRepo: 404},
-			wantCode: cli.CodeTesslVersionUnavailable, wantMessage: "neither \"1.0.0\" nor \"v1.0.0\" is a release tag for \"github:example/alpha\"; verify the repository source; if it is private, authenticate with gh auth login, then retry acr migrate tessl with the same options", wantRemedy: authentication,
+			wantCode: cli.CodeTesslVersionUnavailable, wantMessage: "neither \"1.0.0\" nor \"v1.0.0\" is a release tag for \"github:example/alpha\"; verify the repository source; if it is private, authenticate with gh auth login, then repeat the original migration with the same options", wantRemedy: authentication,
 			wantRequests: []string{alphaPlainTag, alphaVTag, alphaLatest, alphaRepo}},
 		{name: "latest unpublished", version: "latest", mapping: "",
 			statuses: map[string]int{alphaLatest: 404, alphaRepo: 200}, bodies: map[string]string{alphaRepo: alphaReadable},
@@ -122,7 +122,7 @@ func TestMigrateClassifiesAReleaselessMappedSource(t *testing.T) {
 			wantRequests: []string{alphaLatest, alphaRepo}},
 		{name: "latest missing or private", version: "latest", mapping: "",
 			statuses: map[string]int{alphaLatest: 404, alphaRepo: 404},
-			wantCode: "migrate_failed", wantMessage: "resolve requested \"latest\" for \"github:example/alpha\": resolve latest release for \"github:example/alpha\": requested GitHub resource was not found or is inaccessible; verify the source or run 'gh auth login' for private repositories; verify the repository source; if it is private, authenticate with gh auth login, then retry acr migrate tessl with the same options", wantRemedy: authentication,
+			wantCode: "migrate_failed", wantMessage: "resolve requested \"latest\" for \"github:example/alpha\": resolve latest release for \"github:example/alpha\": requested GitHub resource was not found or is inaccessible; verify the source or run 'gh auth login' for private repositories; verify the repository source; if it is private, authenticate with gh auth login, then repeat the original migration with the same options", wantRemedy: authentication,
 			wantRequests: []string{alphaLatest, alphaRepo}},
 		{name: "explicit unpublished", version: "1.0.0", mapping: "example/alpha=github:example/alpha@" + longTag,
 			statuses: map[string]int{longTagPath: 404, alphaLatest: 404, alphaRepo: 200}, bodies: map[string]string{alphaRepo: alphaReadable},

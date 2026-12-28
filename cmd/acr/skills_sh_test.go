@@ -434,7 +434,7 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 					return
 				}
 				output := run(4, "freshness", "run", "--policy", "install", "--json")
-				command := "acr realize --dry-run --project " + adapter.SingleQuote(root)
+				command := "acr realize --dry-run --project " + adapter.ShellQuote(root)
 				for _, want := range []string{"freshness_conflict", `\"` + tc.path + `\"`, command} {
 					if !strings.Contains(output, want) {
 						t.Fatalf("freshness omitted %q: %s", want, output)
