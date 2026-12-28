@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -87,7 +86,7 @@ func TestMissingLockUninstall(t *testing.T) {
 }
 
 func TestUninstallRefusesUnresolvableLock(t *testing.T) {
-	project, _, _ := uninstallFixture(t, slices.Sorted(maps.Keys(nativeSurfaces)), firstSource)
+	project, _, _ := uninstallFixture(t, []string{"cursor"}, firstSource)
 	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
 		t.Fatal(err)
 	}
