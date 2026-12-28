@@ -3,6 +3,8 @@
 package realizeapp
 
 import (
+	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -192,4 +194,41 @@ func emptyDirectories(t *testing.T, project string) []string {
 		t.Fatal(err)
 	}
 	return empty
+}
+
+type failingCleanupLoader struct {
+	*multiPackageLoader
+	err error
+}
+
+func (loader failingCleanupLoader) MaterializeLocked(ctx context.Context, locked dependency.LockedDependency) (dependency.MaterializedPackage, func() error, error) {
+	materialized, _, err := loader.multiPackageLoader.MaterializeLocked(ctx, locked)
+	return materialized, func() error { return loader.err }, err
+}
+
+func TestFailedPackageCleanupDoesNotPruneDirectories(t *testing.T) {
+	for _, command := range []string{"realize", "uninstall"} {
+		t.Run(command, func(t *testing.T) {
+			project, loader, app := uninstallFixture(t, []string{"claude-code"}, firstSource, secondSource)
+			addDirectoryTestSkill(t, loader, firstSource)
+			realizeProject(t, app, project)
+			dropDirectoryTestSkill(loader, firstSource)
+			injected := errors.New("injected package cleanup failure")
+			app.service.loader = failingCleanupLoader{loader, injected}
+			var err error
+			if command == "realize" {
+				_, err = app.service.Run(t.Context(), project, nil, realize.ModeApply)
+			} else {
+				_, err = app.service.Uninstall(t.Context(), project, firstSource, false)
+			}
+			if !errors.Is(err, injected) {
+				t.Fatalf("%s = %v, want the injected failure", command, err)
+			}
+			references := filepath.Join(project, ".claude/skills/acr__example__first__review/references")
+			if _, err := os.Lstat(filepath.Join(references, "guide.md")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the change was not committed before the failure: %v", err)
+			}
+			assertNativeDirectory(t, references, true)
+		})
+	}
 }

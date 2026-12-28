@@ -477,6 +477,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 
+	// Deferred before the package cleanups so it runs after them: a cleanup
+	// failure fails the command, and a failed command must not prune.
+	var directories realize.DirectoryCleanup
+	defer func() {
+		if err == nil {
+			result.Notices = append(result.Notices, directoryNotices(directories.Prune(project))...)
+		}
+	}()
 	packages := make([]adapter.Package, 0, len(state.Lock.Dependencies))
 	var cleanups []func() error
 	defer func() {
@@ -853,7 +861,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			// Uninstall prunes after it updates the local source grant.
 			removal.cleanup = cleanup
 		} else {
-			notices = append(notices, directoryNotices(cleanup.Prune(project))...)
+			directories = cleanup
 		}
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
