@@ -189,7 +189,7 @@ $ acr uninstall jbaruch/ffa-acr-dogfood
 
 Under `.github`, agent realization manages only the Copilot paths listed above. The `<name>` directories use ACR’s namespaced artifact names. ACR writes it only with `copilot` selected and can remove its owned output when uninstalling a package or reconciling a changed selection. ACR leaves `.gemini`, `.vscode`, and `.openhands` untouched during consumer realization.
 
-Some tools read skills from a shared `.agents/skills/` folder rather than an agent-specific one. Set `sharedSkills: true` in `agents.yaml` and ACR also copies every package skill there, as `.agents/skills/acr__OWNER__REPO__<skill>`. Only skills are copied. Rules and hooks stay out, because a generic reader has no way to run hooks or scope rules. `acr migrate tessl` turns this on when the Tessl project already used that folder. `acr init` never does.
+Some tools read skills from a shared `.agents/skills/` folder rather than an agent-specific one. Set `sharedSkills: true` in `agents.yaml` and ACR also copies every package skill there, as `.agents/skills/acr__OWNER__REPO__<skill>`. Only skills are copied. Rules and hooks stay out, because a generic reader has no way to run hooks or scope rules. `acr migrate tessl` turns this on when the Tessl project already used that folder. `acr init` enables it when Antigravity needs skills from locked packages.
 
 ## Read more
 

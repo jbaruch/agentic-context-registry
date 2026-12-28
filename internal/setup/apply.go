@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -20,18 +21,20 @@ type Selection struct {
 	Freshness string
 	Track     bool
 	// SharedSkills is the stored shared skill layout. Stored reports it and
-	// Apply never writes it.
+	// Apply preserves it.
 	SharedSkills bool
 }
 
 // Result reports what the project declares after Apply.
 type Result struct {
-	Changed           bool     `json:"changed"`
-	Agents            []string `json:"agents"`
-	Freshness         string   `json:"freshness"`
-	TrackRealized     bool     `json:"track_realized,omitempty"`
-	InstructionHosts  []string `json:"instructionHosts,omitempty"`
-	InstructionNotice string   `json:"-"`
+	Changed           bool       `json:"changed"`
+	Agents            []string   `json:"agents"`
+	Freshness         string     `json:"freshness"`
+	TrackRealized     bool       `json:"track_realized,omitempty"`
+	InstructionHosts  []string   `json:"instructionHosts,omitempty"`
+	HasLockedPackages bool       `json:"-"`
+	SharingNotice     cli.Notice `json:"-"`
+	InstructionNotice string     `json:"-"`
 }
 
 // Configured reports whether the project already has an agents.yaml. Absence,
@@ -64,39 +67,75 @@ func Stored(root string) (Selection, error) {
 // owners add — is preserved. Re-applying the same selection reports no change
 // and writes nothing, and a dry run never writes.
 func Apply(ctx context.Context, root string, selection Selection, dryRun bool) (Result, error) {
-	return apply(ctx, root, selection, dryRun, false)
+	return apply(ctx, root, selection, dryRun, false, nil)
 }
 
 // Initialize also migrates tracked project instructions on explicit init.
-func Initialize(ctx context.Context, root string, selection Selection, dryRun bool) (Result, error) {
-	return apply(ctx, root, selection, dryRun, true)
+func Initialize(ctx context.Context, root string, selection Selection, dryRun bool, checks ...CapabilityCheck) (Result, error) {
+	var check CapabilityCheck
+	if len(checks) > 0 {
+		check = checks[0]
+	}
+	return apply(ctx, root, selection, dryRun, true, check)
 }
 
-func apply(ctx context.Context, root string, selection Selection, dryRun, migrateInstructions bool) (result Result, err error) {
-	readRoot, err := os.OpenRoot(root)
+type CapabilityCheck func(context.Context, *os.Root, *dependency.State, []byte, []string) error
+
+func apply(ctx context.Context, root string, selection Selection, dryRun, migrateInstructions bool, check CapabilityCheck) (result Result, err error) {
+	readRoot, err := realize.OpenProjectRoot(root)
 	if err != nil {
-		return Result{}, realize.WrapProjectAccessError("open project directory to load dependency state", err)
+		return Result{}, err
 	}
 	defer readRoot.Close()
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
+	var sharingNotice cli.Notice
+	var checked []realize.StateFile
+	var checkedMigration instructionMigration
+	var before []realize.StateFile
 	plan := func(root *os.Root) (dependency.State, Result, instructionMigration, error) {
-		state, _, err := dependency.LoadRootStateFiles(root)
+		state, files, err := dependency.LoadRootStateFiles(root)
 		if err != nil {
 			return dependency.State{}, Result{}, instructionMigration{}, err
 		}
+		before = files
 		project := state.Project
-		result := Result{
-			Changed:       !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
-			Agents:        agents,
-			Freshness:     selection.Freshness,
-			TrackRealized: selection.Track || project.TrackRealized,
-		}
 		var migration instructionMigration
-		if migrateInstructions && !result.TrackRealized {
+		if migrateInstructions && !(selection.Track || project.TrackRealized) {
 			migration, err = planInstructionMigration(ctx, root, state)
-			result.InstructionHosts = migration.hosts
-			result.InstructionNotice = migration.notice
+			if err != nil {
+				return dependency.State{}, Result{}, instructionMigration{}, err
+			}
+		}
+		if check != nil {
+			if checked == nil {
+				checked, checkedMigration = files, migration
+				state.Project.Agents = agents
+				state.Project.Freshness = selection.Freshness
+				state.Project.TrackRealized = project.TrackRealized || selection.Track
+				if err := check(ctx, root, &state, migration.prose, migration.hosts); err != nil {
+					return dependency.State{}, Result{}, instructionMigration{}, err
+				}
+				if state.Project.SharedSkills && !project.SharedSkills {
+					sharingNotice, err = dependency.SharedSkillsNotice(files[0].BeforeContent, dryRun)
+					if err != nil {
+						return dependency.State{}, Result{}, instructionMigration{}, err
+					}
+				}
+				agents = state.Project.Agents
+			} else if !reflect.DeepEqual(checked, files) || !reflect.DeepEqual(checkedMigration, migration) {
+				return dependency.State{}, Result{}, instructionMigration{}, errors.New("project state changed during setup preflight. Retry acr init")
+			}
+		}
+		result := Result{
+			InstructionHosts:  migration.hosts,
+			InstructionNotice: migration.notice,
+			SharingNotice:     sharingNotice,
+			HasLockedPackages: len(state.Lock.Dependencies) > 0,
+			Changed:           sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
+			Agents:            agents,
+			Freshness:         selection.Freshness,
+			TrackRealized:     selection.Track || project.TrackRealized,
 		}
 		return state, result, migration, err
 	}
@@ -132,11 +171,15 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 		return result, nil
 	}
 	state.Project.Agents = agents
+	if sharingNotice.Code != "" {
+		state.Project.SharedSkills = true
+		state.Project.SchemaVersion = max(state.Project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
+	}
 	state.Project.Freshness = selection.Freshness
 	if selection.Track {
 		state.Project.EnableTrackedRealization()
 	}
-	if err := dependency.WriteRootState(project, state); err != nil {
+	if err := dependency.WriteSetupState(project, before, state); err != nil {
 		return Result{}, err
 	}
 	return result, nil
@@ -189,7 +232,7 @@ func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []
 		return Selected{}, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	state, _, err := dependency.LoadRootStateFiles(project)
+	state, before, err := dependency.LoadRootStateFiles(project)
 	if err != nil {
 		return Selected{}, err
 	}
@@ -205,7 +248,7 @@ func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []
 		return Selected{Stored: state.Project.Agents, Conflicts: conflicts}, nil
 	}
 	state.Project.Agents = append([]string(nil), agents...)
-	if err := dependency.WriteRootState(project, state); err != nil {
+	if err := dependency.WriteSetupState(project, before, state); err != nil {
 		return Selected{}, err
 	}
 	return Selected{Stored: state.Project.Agents, Written: true}, nil

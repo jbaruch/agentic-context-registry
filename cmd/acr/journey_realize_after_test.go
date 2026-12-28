@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -264,7 +265,7 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	refused := project.run(4, "install", pin, "--non-interactive", "--json")
 	failure := journeyError(t, refused.stderr)
 	message, _ := failure["message"].(string)
-	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run 'acr realize'") {
+	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run acr realize --non-interactive --json --project ") {
 		t.Fatalf("install over an occupied target = %q, want the realization conflict naming the written state and plain realize", refused.stderr)
 	}
 	if journeyEnvelope(t, refused.stderr)["result"].(map[string]any)["changed"] != true {
@@ -408,4 +409,256 @@ func journeyUninstallLockOnly(t *testing.T) int {
 	assertProjectAbsent(t, recovering, guide)
 	recovering.run(0, "check")
 	return 4
+}
+
+func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	project := newJourneyProject(t, github)
+	empty := project.snapshot()
+	project.run(4, "install", alpha.source, "--agent", "antigravity", "--freshness", "none", "--non-interactive")
+	project.assertUnchanged(empty, "a capability refusal on first install")
+	source := t.TempDir()
+	if err := dependency.ExtractPackageArchive(alpha.archive, source); err != nil {
+		t.Fatal(err)
+	}
+	auth := snapshotProjectTree(t, project.stateHome)
+	project.run(4, "install", source, "--agent", "antigravity", "--freshness", "none", "--non-interactive")
+	project.assertUnchanged(empty, "a refused first local install")
+	assertTreeUnchanged(t, auth, project.stateHome, "refused local authorization")
+	reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 6\nagents: [antigravity]\nfreshness: none\n", 0o644)
+	reverify2Put(t, project.root, ".agents/registry.lock", "schemaVersion: 2\n", 0o644)
+	before := project.snapshot()
+	refused := project.run(4, "install", alpha.source, "--non-interactive")
+	project.assertUnchanged(before, "unsupported package")
+	if !strings.Contains(refused.stderr, "Nothing was written.") || !strings.Contains(refused.stderr, "acr init --agent antigravity --agent codex") {
+		t.Fatalf("install: %s", refused.stderr)
+	}
+	failed := project.run(4, "install", alpha.source, "--json")
+	details := journeyError(t, failed.stderr)
+	combos, ok := details["combinations"].([]any)
+	if !ok || details["code"] != "unsupported_adapter_capability" || len(combos) != 2 || combos[0].(map[string]any)["source"] != alpha.source {
+		t.Fatalf("capability JSON: %s", failed.stderr)
+	}
+	project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
+	installed := project.run(0, "install", alpha.source, "--non-interactive")
+	if !loadJourneyState(t, project).Project.SharedSkills || strings.Count(installed.stderr, "Enabled shared skills") != 1 {
+		t.Fatalf("auto-fix: %s", installed.stderr)
+	}
+}
+
+func TestInitWithFullCapabilityAgentsWorksOffline(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	project.run(0, "install", plugin.source, "--agent", "codex", "--lock-only", "--non-interactive")
+	project.github = nil
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	out := project.run(0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	if !strings.Contains(out.stdout, "acr realize --non-interactive --project '"+project.root+"'") {
+		t.Fatal(out.stdout)
+	}
+	if got := loadJourneyState(t, project).Project.Agents; !reflect.DeepEqual(got, []string{"cursor"}) {
+		t.Fatalf("offline selection: %v", got)
+	}
+}
+
+func TestInstallRefusesOccupiedSharedSkillBeforeWriting(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	for _, layout := range []string{"new project", "sharing already enabled"} {
+		t.Run(layout, func(t *testing.T) {
+			project := newJourneyProject(t, github)
+			if layout == "sharing already enabled" {
+				reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 6\nagents: [antigravity, codex]\nsharedSkills: true\nfreshness: none\n", 0644)
+			}
+			const skill = ".agents/skills/acr__example__alpha__advocate/SKILL.md"
+			reverify2Put(t, project.root, skill, "User-owned copy\n", 0644)
+			before := project.snapshot()
+			result := project.run(4, "install", plugin.source, "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			project.assertUnchanged(before, "first install with an occupied shared skill")
+			if !strings.Contains(result.stderr, "ACR does not own "+skill) {
+				t.Fatal(result.stderr)
+			}
+		})
+	}
+}
+
+func TestSharedSkillPreflightChecksOnlyPackageFiles(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	const dir = ".agents/skills/acr__example__alpha__advocate/"
+	const note = dir + "notes.md"
+	const guide = dir + "references/guide.md"
+	reverify2Put(t, project.root, note, "My notes\n", 0644)
+	reverify2Put(t, project.root, guide, "My guide\n", 0644)
+	before := project.snapshot()
+	args := []string{"install", plugin.source, "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive"}
+	out := project.run(4, args...)
+	project.assertUnchanged(before, "occupied support file")
+	if !strings.Contains(out.stderr, "ACR does not own "+guide) {
+		t.Fatal(out.stderr)
+	}
+	if err := os.Remove(project.path(guide)); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, args...)
+	assertProjectFile(t, project, note, "My notes\n", 0644)
+}
+
+func pasteRecovery(t *testing.T, dir, line string) string {
+	t.Helper()
+	command := exec.Command("sh", "-c", line)
+	command.Dir = dir
+	var stdout, stderr strings.Builder
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("%s: %v\n%s%s", line, err, stdout.String(), stderr.String())
+	}
+	return stdout.String()
+}
+
+func TestInitRecoveryCommandsLoadLockedPlugins(t *testing.T) {
+	for _, keep := range []string{"Cursor", "Antigravity"} {
+		t.Run(keep, func(t *testing.T) {
+			github := newJourneyGitHub(t)
+			plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+			github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+			project := newJourneyProject(t, github)
+			project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			before := project.snapshot()
+			out := project.run(4, "init", "--agent", "antigravity", "--agent", "cursor", "--agent", "claude-code", "--non-interactive")
+			project.assertUnchanged(before, "init conflict")
+			_, remedy, ok := strings.Cut(out.stderr, "Keep "+keep+": ")
+			if !ok || !strings.Contains(out.stderr, "1 skill") || strings.Contains(out.stderr, "retry your original") {
+				t.Fatal(out.stderr)
+			}
+			command, _, _ := strings.Cut(remedy, "\n")
+			dir := t.TempDir()
+			t.Setenv(journeySubprocessEndpoint, github.Endpoint())
+			t.Setenv("ACR_TEST_BINARY", os.Args[0])
+			const fixtureCLI = `acr() { "$ACR_TEST_BINARY" -- "$@"; }; `
+			fixed := pasteRecovery(t, dir, fixtureCLI+command)
+			_, next, ok := strings.Cut(fixed, "To load the locked plugins, run ")
+			if !ok {
+				t.Fatal(fixed)
+			}
+			command, _, _ = strings.Cut(next, "\n")
+			pasteRecovery(t, dir, fixtureCLI+command)
+		})
+	}
+}
+
+func TestAutomaticSharingPreservesProjectYAML(t *testing.T) {
+	for _, command := range []string{"install", "init", "realize", "update"} {
+		t.Run(command, func(t *testing.T) {
+			github := newJourneyGitHub(t)
+			plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+			github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+			project := newJourneyProject(t, github)
+			project.run(0, "install", plugin.source, "--lock-only", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			const settings = "# Team routing\r\nschemaVersion: 6\r\nfreshness: none\r\nagents: [codex, antigravity]\r\nsharedSkills: false # Keep private\r\ndependencies:\r\n  - source: github:example/alpha\r\n    requested: latest\r\n"
+			reverify2Put(t, project.root, "agents.yaml", settings, 0644)
+			if command == "update" {
+				before := project.snapshot()
+				preview := project.run(0, command, "--dry-run", "--non-interactive")
+				project.assertUnchanged(before, "update preview")
+				if strings.Count(preview.stderr, "Would change sharedSkills from false to true") != 1 {
+					t.Fatal(preview.stderr)
+				}
+			}
+			changed := project.run(0, command, "--non-interactive")
+			if command == "update" && strings.Count(changed.stdout+changed.stderr, "acr realize") > 1 {
+				t.Fatalf("duplicate follow-up: %s%s", changed.stdout, changed.stderr)
+			}
+			if strings.Count(changed.stderr, "Changed sharedSkills from false to true in agents.yaml so Antigravity can load plugin skills.") != 1 {
+				t.Fatal(changed.stderr)
+			}
+			assertProjectFile(t, project, "agents.yaml", strings.Replace(settings, "sharedSkills: false", "sharedSkills: true", 1), 0644)
+			missing := strings.Replace(settings, "sharedSkills: false # Keep private\r\n", "", 1)
+			reverify2Put(t, project.root, "agents.yaml", missing, 0644)
+			enabled := project.run(0, command, "--non-interactive")
+			if strings.Count(enabled.stderr, "Enabled shared skills") != 1 {
+				t.Fatal(enabled.stderr)
+			}
+			after, err := os.ReadFile(project.path("agents.yaml"))
+			if err != nil || strings.Count(string(after), "sharedSkills: true\r\n") != 1 || strings.Replace(string(after), "sharedSkills: true\r\n", "", 1) != missing {
+				t.Fatalf("automatic sharing changed unrelated bytes: %q, %v", after, err)
+			}
+		})
+	}
+}
+
+func TestPulledGrokSelectionUsesLocalHookReceipt(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneySmallPackage(t, "example/hooks", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	install := func(t *testing.T, grok bool) *journeyProject {
+		project := newJourneyProject(t, github)
+		if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("git init: %s: %v", out, err)
+		}
+		reverify2Put(t, project.root, "AGENTS.source.md", "Project instructions.\n", 0644)
+		args := []string{"install", plugin.source, "--agent", "claude-code", "--agent", "antigravity", "--freshness", "none", "--non-interactive"}
+		if grok {
+			args = append(args, "--agent", "grok")
+		}
+		project.run(0, args...)
+		return project
+	}
+	upstream := install(t, true)
+	for _, command := range []string{"install", "realize"} {
+		t.Run(command, func(t *testing.T) {
+			project := install(t, false)
+			for _, file := range []string{"agents.yaml", dependency.LockFilename} {
+				reverify2Put(t, project.root, file, readProjectFile(t, upstream, file), 0644)
+			}
+			project.run(0, command, "--non-interactive")
+			assertProjectFile(t, project, ".claude/settings.json", readProjectFile(t, upstream, ".claude/settings.json"), 0644)
+		})
+	}
+}
+
+func TestDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	project.run(0, "install", plugin.source, "--lock-only", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	for _, tc := range []struct{ config, detail string }{
+		{`{"hooks":{},"hooks":{}}`, `key "hooks"`},
+		{`{"other":{"enabled":true,"Enabled":false}}`, `"Enabled" and "enabled"`},
+	} {
+		reverify2Put(t, project.root, ".agent/hooks.json", tc.config, 0644)
+		before := project.snapshot()
+		for _, command := range []string{"install", "realize"} {
+			out := project.run(4, command, "--non-interactive")
+			project.assertUnchanged(before, command)
+			if !strings.Contains(out.stderr, "Nothing was written.") || !strings.Contains(out.stderr, tc.detail) ||
+				strings.Count(out.stderr, "run acr ") != 1 || !strings.Contains(out.stderr, "run acr "+command+" --non-interactive") {
+				t.Errorf("%s with %s: %s", command, tc.config, out.stderr)
+			}
+		}
+	}
+
+	// A Claude-only install can reach the compiler after publishing its lock.
+	claude := newJourneyProject(t, github)
+	claude.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	const duplicate = `{"hooks":{},"hooks":{}}`
+	reverify2Put(t, claude.root, ".claude/settings.json", duplicate, 0644)
+	partial := claude.run(4, "install", plugin.source, "--non-interactive")
+	if !strings.Contains(partial.stderr, "agents.yaml and .agents/registry.lock were written. No native files changed.") ||
+		strings.Contains(partial.stderr, "Nothing was written") || strings.Count(partial.stderr, "acr realize --non-interactive") != 1 {
+		t.Fatal(partial.stderr)
+	}
+	if len(loadJourneyState(t, claude).Lock.Dependencies) != 1 {
+		t.Fatal("install did not retain the published lock")
+	}
+	assertProjectFile(t, claude, ".claude/settings.json", duplicate, 0644)
 }

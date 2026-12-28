@@ -218,6 +218,9 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	}
 	before := cloneState(state)
 	if runtime.GOOS != "windows" {
+		if err := ApplyOfferedAgents(&state.Project, beforeFiles[0], invocation); err != nil {
+			return ChangeResult{}, err
+		}
 		state.Project.applyInstallPolicy(invocation)
 	}
 	declaration := Declaration{Source: source, Requested: requested}
@@ -261,6 +264,9 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 			return ChangeResult{}, err
 		}
 		state.Project.applyInstallSetup(selectedSetup)
+	}
+	if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
+		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
 	if err := service.resolver.CheckWindowsPackages(ctx, state); err != nil {
@@ -360,8 +366,16 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 		return ChangeResult{}, err
 	}
 	before := cloneState(state)
+	if runtime.GOOS != "windows" {
+		if err := ApplyOfferedAgents(&state.Project, beforeFiles[0], invocation); err != nil {
+			return ChangeResult{}, err
+		}
+	}
 	state, outcome, err := service.resolveInstallState(ctx, root, state, invocation, selection)
 	if err != nil {
+		return ChangeResult{}, err
+	}
+	if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
@@ -465,6 +479,11 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
+	if changed {
+		if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
+			return ChangeResult{}, err
+		}
+	}
 	if changed && !dryRun {
 		if _, err := WriteRootStateFrom(ctx, project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
@@ -793,11 +812,11 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				locks = append(locks, *existing)
 				continue
 			}
-			_, locked, cleanup, err := snapshotLocal(sourceRoot)
+			pkg, locked, cleanup, err := snapshotLocal(sourceRoot)
 			if err != nil {
 				return State{}, resolveOutcome{}, err
 			}
-			if err := cleanup(); err != nil {
+			if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 				return State{}, resolveOutcome{}, err
 			}
 			if locked.Source != declaration.Source {

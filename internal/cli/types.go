@@ -111,6 +111,9 @@ type Invocation struct {
 	ChooseInstallSetup func(PackageContents) (*InstallSetup, error) `json:"-"`
 	// UninstallAgents validates an accepted agent addition against the claimed project before-image.
 	UninstallAgents func(projectFile []byte, agents []string) []string `json:"-"`
+	// OfferedAgents is an accepted setup offer pending the capability preflight.
+	OfferedAgents  []string
+	OfferedAgainst []byte
 }
 
 // AllAgents is the --agent value that stands for every detected agent. It is
@@ -183,15 +186,16 @@ const (
 
 // Error carries a machine-readable code and stable process exit code.
 type Error struct {
-	ExitCode    int
-	Code        string
-	Message     string
-	Field       string
-	Cause       error
-	Remedy      string
-	TextMessage string
-	hint        string
-	recovery    bool
+	Combinations any // Per-artifact details for capability refusals.
+	ExitCode     int
+	Code         string
+	Message      string
+	Field        string
+	Cause        error
+	Remedy       string
+	TextMessage  string
+	hint         string
+	recovery     bool
 	// Actionable preserves a deterministic refusal's own recovery guidance.
 	Actionable bool
 }

@@ -228,14 +228,15 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 	size := 0
 	for _, fragment := range fragments {
 		size += len(fragment)
-		if size > antigravityRuleFileLimit || VerifyAntigravityRuleContent(fragment) != nil {
+		if size > AntigravityRuleFileLimit || VerifyAntigravityRuleContent(fragment) != nil {
 			return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}}, nil
 		}
 	}
 	return nil, nil
 }
 
-const antigravityRuleFileLimit = 24_000
+// AntigravityRuleFileLimit is the native byte limit for root instructions.
+const AntigravityRuleFileLimit = 24_000
 
 var antigravityInlineInclude = regexp.MustCompile(`@\[[^\]]*\]\([^)]+\)`)
 
@@ -243,10 +244,10 @@ var antigravityInlineInclude = regexp.MustCompile(`@\[[^\]]*\]\([^)]+\)`)
 func VerifyAntigravityRuleContent(content []byte) error {
 	if match := antigravityInlineInclude.FindIndex(content); match != nil {
 		line := bytes.Count(content[:match[0]], []byte{'\n'}) + 1
-		return fmt.Errorf("AGENTS.md:%d: ACR cannot verify Antigravity's %d-byte rule limit after expanding @[label](path). Replace the inline include with an ordinary Markdown link or move it to a separate native rule file, then run acr realize --dry-run. If the include comes from a package rule, update that package first", line, antigravityRuleFileLimit)
+		return fmt.Errorf("AGENTS.md:%d: ACR cannot verify Antigravity's %d-byte rule limit after expanding @[label](path). Replace the inline include with an ordinary Markdown link or move it to a separate native rule file, then run acr realize --dry-run. If the include comes from a package rule, update that package first", line, AntigravityRuleFileLimit)
 	}
-	if size := len(content); size > antigravityRuleFileLimit {
-		return fmt.Errorf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules, then run acr realize --dry-run", size, antigravityRuleFileLimit)
+	if size := len(content); size > AntigravityRuleFileLimit {
+		return fmt.Errorf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules, then run acr realize --dry-run", size, AntigravityRuleFileLimit)
 	}
 	return nil
 }

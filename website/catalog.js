@@ -8,7 +8,7 @@ const staleAfterMs = 48 * 3_600_000
 /**
  * @typedef {{
  *   schema_version: 1, source: string, commit: string, version: string, tag: string,
- *   checked_at: string, stars?: number, description?: string, os?: string[],
+ *   checked_at: string, stars: number, description?: string, os?: string[],
  *   skills: string[], rules: string[], scripts: string[], hooks: [string, string][],
  * }} Plugin
  * @typedef {{ schema_version: 1, generated_at: string, partial: boolean, plugins: Plugin[] }} Catalog
@@ -39,7 +39,7 @@ export function parseCatalog(text) {
   }
   if (!isObject(data) || data.schema_version !== 1 || !Array.isArray(data.plugins)) return null
   if (!data.plugins.every(row => isObject(row) && row.schema_version === 1 &&
-    (row.stars === undefined || (typeof row.stars === 'number' && Number.isSafeInteger(row.stars) && row.stars >= 0)))) return null
+    typeof row.stars === 'number' && Number.isSafeInteger(row.stars) && row.stars >= 0)) return null
   return /** @type {Catalog} */ (data)
 }
 
@@ -167,7 +167,7 @@ export function results(entries, view) {
   const terms = (pin ? pin[1] : query).split(/\s+/).map(term => term.replace(/^github:/, '')).filter(Boolean)
   const minimum = Number(view.stars)
   const matches = entries.filter(({ plugin, owner, os, ids, text, name }) =>
-    (!minimum || (plugin.stars ?? 0) >= minimum) &&
+    (!minimum || plugin.stars >= minimum) &&
     (!view.owner || owner === view.owner) &&
     (!view.type || ids[view.type].length) &&
     (!view.hooks || (view.hooks === 'has') === Boolean(ids.hooks.length)) &&
@@ -175,7 +175,7 @@ export function results(entries, view) {
     (!pin || (name === pin[1] && plugin.commit === pin[2])) &&
     terms.every(term => text.includes(term)))
   matches.sort((a, b) => {
-    if (view.sort === 'stars' && a.plugin.stars !== b.plugin.stars) return (b.plugin.stars ?? -1) - (a.plugin.stars ?? -1)
+    if (view.sort === 'stars' && a.plugin.stars !== b.plugin.stars) return b.plugin.stars - a.plugin.stars
     if (view.sort === 'checked' && a.checked !== b.checked) return b.checked - a.checked
     if (view.sort === 'artifacts' && a.count !== b.count) return b.count - a.count
     return a.name < b.name ? -1 : a.name > b.name ? 1 : 0

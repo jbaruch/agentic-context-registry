@@ -129,12 +129,9 @@ function Row({ entry, terms }) {
   return <li className="plugin">
     <div className="identity">
       <h3>{highlight(name, terms)}</h3><code>{String(plugin.version)}</code>
-      <span className="stars" role="img" aria-label={plugin.stars === undefined
-        ? 'GitHub stars unknown' : stars.format(plugin.stars) + (plugin.stars === 1 ? ' GitHub star' : ' GitHub stars')}>
-        ★ {plugin.stars === undefined ? '—' : <>
-          <span className="full">{stars.format(plugin.stars)}</span>
-          <span className="compact">{compactStars.format(plugin.stars)}</span>
-        </>}
+      <span className="stars" role="img" aria-label={stars.format(plugin.stars) + (plugin.stars === 1 ? ' GitHub star' : ' GitHub stars')}>
+        ★ <span className="full">{stars.format(plugin.stars)}</span>
+        <span className="compact">{compactStars.format(plugin.stars)}</span>
       </span>
     </div>
     {Boolean(plugin.description) && <p className="description">{highlight(String(plugin.description), terms)}</p>}

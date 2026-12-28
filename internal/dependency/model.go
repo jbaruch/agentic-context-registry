@@ -67,8 +67,7 @@ const (
 )
 
 // Project describes user-requested dependency policy. SharedSkills opts the
-// project into the coordinator-owned .agents/skills surface; migration sets it
-// when a Tessl consumer already had one, and acr init never does. Extra
+// project into the coordinator-owned .agents/skills surface. Extra
 // top-level fields are preserved so other project configuration owners can
 // extend agents.yaml.
 type Project struct {
@@ -487,9 +486,13 @@ func writeStateWith(root string, state State, writer stateFileWriter) (err error
 	return writeClaimedState(project.Root(), state, writer)
 }
 
-// WriteRootState writes setup state under the caller's project and journal claims.
-func WriteRootState(project *os.Root, state State) error {
-	return writeClaimedState(project, state, writeStateFile)
+// WriteSetupState commits the exact pair used to approve a setup change under the setup claim.
+func WriteSetupState(project *os.Root, before []realize.StateFile, state State) error {
+	files, err := prepareStateWrites(before, state)
+	if err != nil {
+		return err
+	}
+	return writeRootStateWith(project, files[0].Content, files[1].Content, before, writeStateFile)
 }
 
 func writeClaimedState(project *os.Root, state State, writer stateFileWriter) error {

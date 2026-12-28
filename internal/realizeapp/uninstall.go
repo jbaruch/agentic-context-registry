@@ -351,7 +351,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		mode = realize.ModeDryRun
 	}
 	removal.vendor = vendorRemoval
-	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, project, nil, removal)
+	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, project, nil, removal, nil)
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {

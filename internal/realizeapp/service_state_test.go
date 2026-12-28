@@ -97,7 +97,7 @@ func TestAutomaticRealizationRefusesReplacedLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := hashProjectTree(t, root)
-	_, err = service.run(context.Background(), root, nil, realize.ModeApply, false, true, &resolved)
+	_, err = service.run(context.Background(), root, nil, realize.ModeApply, false, true, &resolved, nil)
 	var changed *ConcurrentStateChangeError
 	if !errors.As(err, &changed) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 		t.Fatalf("wanted refusal without writes after lock replacement, got %v", err)

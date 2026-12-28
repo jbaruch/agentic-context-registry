@@ -33,6 +33,7 @@ type fakeRepository struct {
 	missingPath bool
 	missingTree bool
 	id          int64
+	stars       any
 	fullName    string // what GitHub reports, which differs after a move
 	private     bool
 	visibility  string
@@ -101,7 +102,7 @@ func hit(fullName string, id int64, filePath string, private bool) searchHit {
 // each given selector slug.
 func (github *fakeGitHub) repository(fullName string, id int64, slugs ...string) *fakeRepository {
 	repository := &fakeRepository{
-		id: id, fullName: fullName, visibility: "public", files: map[string]string{},
+		id: id, stars: 0, fullName: fullName, visibility: "public", files: map[string]string{},
 		links: map[string]string{}, submodules: map[string]bool{},
 		tagRefs: map[string]string{}, bareRefs: map[string]string{}, archives: map[string][]byte{},
 		assets: map[int64][]byte{}, status: map[string]int{},
@@ -286,7 +287,11 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 	}
 	switch {
 	case rest == "":
-		return jsonResponse(map[string]any{"id": repository.id, "full_name": repository.fullName, "private": repository.private, "visibility": repository.visibility})
+		info := map[string]any{"id": repository.id, "full_name": repository.fullName, "private": repository.private, "visibility": repository.visibility}
+		if repository.stars != nil {
+			info["stargazers_count"] = repository.stars
+		}
+		return jsonResponse(info)
 	case strings.HasPrefix(rest, "contents/"):
 		name := strings.TrimPrefix(rest, "contents/")
 		body, ok := repository.files[name]

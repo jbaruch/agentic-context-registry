@@ -33,13 +33,16 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	result, err := setup.Initialize(ctx, invocation.ProjectDirectory, selection, invocation.DryRun)
+	result, err := setup.Initialize(ctx, invocation.ProjectDirectory, selection, invocation.DryRun, application.check)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	response := cli.Result{Message: initMessage(result, invocation.DryRun), Value: result}
+	response := cli.Result{Message: initMessage(ctx, result, invocation.DryRun), Value: result}
 	if result.InstructionNotice != "" {
 		response.Notices = []cli.Notice{{Code: "instruction_migration_skipped", Message: result.InstructionNotice}}
+	}
+	if result.SharingNotice.Code != "" {
+		response.Notices = append(response.Notices, result.SharingNotice)
 	}
 	return response, nil
 }
@@ -102,7 +105,15 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 		}
 		agents, err := supportedAgents(selected)
 		if layout.Contents != nil && err == nil {
-			if conflicts := layout.Conflicts(agents); len(conflicts) > 0 {
+			conflicts := layout.Conflicts(agents)
+			if !invocation.LockOnly && contains(agents, "antigravity") {
+				// The capability preflight can offer a verified host or consumer choice.
+				conflicts = slices.DeleteFunc(conflicts, func(c adapter.SelectionConflict) bool {
+					return c.Kind == adapter.ConflictAntigravityRules || c.Kind == adapter.ConflictCursorRules ||
+						c.Kind == adapter.ConflictPackageScripts && slices.Contains(c.Agents, "antigravity")
+				})
+			}
+			if len(conflicts) > 0 {
 				reason := explain(conflicts[0], layout.Contents).reason
 				if len(preselected) == 0 {
 					preselected, withheld = setup.Compatible(nil, agents, layout)
@@ -214,7 +225,11 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 			return invocation, err
 		}
 		layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track, nil)
-		if conflicts := layout.Conflicts(detected); len(conflicts) != 0 {
+		if contains(detected, "antigravity") {
+			layout.SharedSkills = true
+		}
+		conflicts := slices.DeleteFunc(layout.Conflicts(detected), func(c adapter.SelectionConflict) bool { return c.Kind == adapter.ConflictAntigravityRules })
+		if len(conflicts) != 0 {
 			example := ""
 			if compatible, _ := setup.Compatible(project, installed, layout); len(compatible) != 0 && len(layout.Conflicts(compatible)) == 0 {
 				example = ", for example " + agentFlags(compatible)
@@ -278,9 +293,6 @@ func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) 
 	switch conflict.Kind {
 	case adapter.ConflictAntigravitySkills, adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
 		if contents != nil {
-			if conflict.Kind == adapter.ConflictAntigravitySkills {
-				return explanation{reason: "Antigravity needs sharedSkills: true to load this package's skills", label: "needs sharedSkills for package skills", fix: ", then add 'sharedSkills: true' to " + dependency.ProjectFilename}
-			}
 			return explanation{reason: "Antigravity needs package rules in a root AGENTS.md from Codex or Claude Code", label: "needs a root AGENTS.md for package rules"}
 		}
 		found := explanation{
@@ -290,7 +302,7 @@ func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) 
 			fix:   " once codex or claude-code realizes package rules into root AGENTS.md",
 		}
 		if conflict.Kind == adapter.ConflictAntigravitySkills {
-			found.fix = ", then add 'sharedSkills: true' to " + dependency.ProjectFilename
+			found.fix = " (ACR enables shared skills when a plugin needs them)"
 		}
 		return found
 	case adapter.ConflictAntigravityRuleContent:
@@ -594,14 +606,17 @@ func setupError(err error) error {
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: "setup_failed", Message: err.Error(), Cause: err}
 }
 
-func initMessage(result setup.Result, dryRun bool) string {
+func initMessage(ctx context.Context, result setup.Result, dryRun bool) string {
 	if len(result.InstructionHosts) != 0 {
 		return instructionMigrationMessage(result, dryRun)
 	}
 	selection := strings.Join(result.Agents, ", ")
+	followup := "To add a package, run " + cli.RecoveryCommand(ctx, cli.CommandInstall, nil) + " SOURCE"
+	if result.HasLockedPackages {
+		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
+	}
 	if len(result.Agents) > 1 {
 		verb := "Selected agents"
-		followup := "Run 'acr install SOURCE' to add a package."
 		if dryRun && result.Changed {
 			verb = "Would select agents"
 			followup = "Rerun without --dry-run to write it."
@@ -618,18 +633,18 @@ func initMessage(result setup.Result, dryRun bool) string {
 		if dryRun && result.Changed {
 			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s.\nRerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)
 		}
-		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\nRun 'acr install SOURCE' to add a package.", dependency.ProjectFilename, selection, result.Freshness)
+		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\n%s", dependency.ProjectFilename, selection, result.Freshness, followup)
 	}
 	switch {
 	case !result.Changed:
-		return fmt.Sprintf("%s already selects %s with freshness %s.\nRun 'acr install SOURCE' to add a package.",
-			dependency.ProjectFilename, selection, result.Freshness)
+		return fmt.Sprintf("%s already selects %s with freshness %s.\n%s",
+			dependency.ProjectFilename, selection, result.Freshness, followup)
 	case dryRun:
 		return fmt.Sprintf("Would select %s with freshness %s in %s.\nRerun without --dry-run to write it.",
 			selection, result.Freshness, dependency.ProjectFilename)
 	default:
-		return fmt.Sprintf("Selected %s with freshness %s in %s.\nRun 'acr install SOURCE' to add a package.",
-			selection, result.Freshness, dependency.ProjectFilename)
+		return fmt.Sprintf("Selected %s with freshness %s in %s.\n%s",
+			selection, result.Freshness, dependency.ProjectFilename, followup)
 	}
 }
 

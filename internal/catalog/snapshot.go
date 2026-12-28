@@ -30,6 +30,8 @@ const (
 	maxDescriptionRunes = 512
 	// maxRepositoryName is GitHub's repository name limit.
 	maxRepositoryName = 100
+	// The website reads stars as a JavaScript number.
+	maxStars = 1<<53 - 1
 )
 
 // Catalog is the catalog.json document. See catalog-json.md.
@@ -45,6 +47,7 @@ type Plugin struct {
 	SchemaVersion int         `json:"schema_version"`
 	Source        string      `json:"source"`
 	RepositoryID  string      `json:"repository_id"`
+	Stars         int64       `json:"stars"`
 	Version       string      `json:"version"`
 	Tag           string      `json:"tag"`
 	Commit        string      `json:"commit"`
@@ -146,6 +149,9 @@ func (plugin Plugin) validate(generated time.Time) error {
 	}
 	if !repositoryIDPattern.MatchString(plugin.RepositoryID) {
 		return errors.New("repository_id must be a positive decimal string")
+	}
+	if plugin.Stars < 0 || plugin.Stars > maxStars {
+		return errors.New("stars must be a non-negative safe integer")
 	}
 	if !packageref.TesslVersion.MatchString(plugin.Version) || semver.Prerelease("v"+plugin.Version) != "" {
 		return errors.New("version must be stable SemVer")

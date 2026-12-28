@@ -30,7 +30,7 @@ func (clock *fakeClock) Sleep(_ context.Context, duration time.Duration) error {
 	return nil
 }
 
-const fresh = `{"schema_version":1,"source":"github:owner/fresh","repository_id":"42","version":"1.0.0","tag":"v1.0.0","commit":"` +
+const fresh = `{"schema_version":1,"source":"github:owner/fresh","repository_id":"42","stars":0,"version":"1.0.0","tag":"v1.0.0","commit":"` +
 	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + `","checked_at":"2025-12-23T03:17:00Z","skills":[],"rules":[],"scripts":[],"hooks":[]}`
 
 // publicGitHub answers a full quota that resets an hour after fixtureNow,
@@ -58,7 +58,7 @@ func (github *publicGitHub) RoundTrip(request *http.Request) (*http.Response, er
 		header = http.Header{"X-Ratelimit-Resource": {"code_search"}, "X-Ratelimit-Remaining": {"9"}, "X-Ratelimit-Used": {"1"}, "X-Ratelimit-Reset": {strconv.FormatInt(fixtureNow.Add(30*time.Second).Unix(), 10)}}
 		body = `{"total_count":0,"incomplete_results":false,"items":[]}`
 	case len(parts) == 2:
-		body = `{"id":42,"full_name":"` + parts[0] + "/" + parts[1] + `","private":false,"visibility":"public"}`
+		body = `{"id":42,"full_name":"` + parts[0] + "/" + parts[1] + `","private":false,"visibility":"public","stargazers_count":17}`
 	default:
 		body = `{"truncated":false,"tree":[{"path":"agent-plugin.yaml","mode":"100644","type":"blob"}]}`
 	}
@@ -95,7 +95,7 @@ func TestRunRechecksThePriorCatalog(t *testing.T) {
 	}
 	defer file.Close()
 	value, err := catalog.Decode(file)
-	if err != nil || value.GeneratedAt != "2025-12-24T03:17:00Z" || len(value.Plugins) != 1 || value.Plugins[0].Source != "github:owner/fresh" {
+	if err != nil || value.GeneratedAt != "2025-12-24T03:17:00Z" || len(value.Plugins) != 1 || value.Plugins[0].Source != "github:owner/fresh" || value.Plugins[0].Stars != 17 {
 		t.Fatalf("catalog = %#v, %v", value, err)
 	}
 	for _, line := range []string{"partial=false\n", "confirmed=2\n", "unchanged=1\n", "removed.no_release=1\n", "published=1\n", "requests.core=7\n", "requests.rate_limit=2\n", "core.affordable=400\n", "core.used=1\n", "core.run_out=none\n", "code_search.run_out=unavailable\n"} {

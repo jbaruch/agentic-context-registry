@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -15,6 +16,60 @@ import (
 
 const appliedPath = ".agents/.acr-applied.json"
 const appliedIgnorePath = ".agents/.gitignore"
+
+// checkoutEvidence keeps the local before-image and the comparison it supports.
+// An unusable receipt leaves the committed lock as the comparison baseline.
+type checkoutEvidence struct {
+	records, bound realize.Ledger
+	file           realize.StateFile
+	comparison     realize.Ledger
+	eligible       realize.Ledger
+	problem        string
+}
+
+func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.Ledger, mode realize.Mode) (checkoutEvidence, error) {
+	evidence := checkoutEvidence{comparison: committed, eligible: realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}}
+	if err := refuseTrackedApplied(ctx, root); err != nil {
+		return evidence, err
+	}
+	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
+	evidence.file = file
+	if err != nil {
+		var oversized *realize.FileTooLargeError
+		if !errors.As(err, &oversized) {
+			return evidence, err
+		}
+		if mode != realize.ModeCheck && mode != realize.ModeDryRun {
+			return evidence, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry 'acr realize'"), "preserve .agents/registry.lock")
+		}
+	} else if !exists {
+		evidence.problem = appliedPath + " is missing last-applied evidence"
+		return evidence, nil
+	} else {
+		evidence.records, evidence.bound, err = realize.AppliedReceiptEvidence(root, file.Content)
+		if err == nil {
+			var comparison, eligible realize.Ledger
+			comparison, eligible, err = realize.RootComparisonLedger(root, committed, evidence.bound)
+			if err == nil {
+				evidence.comparison, evidence.eligible = comparison, eligible
+				return evidence, nil
+			}
+		}
+	}
+	evidence.problem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, err)
+	return evidence, nil
+}
+
+// Capability checks and realization compare against the same verified hooks
+// when lock-only resolution has restored versions without a native ledger.
+func (evidence *checkoutEvidence) recoverHooks(root *os.Root, snapshot adapter.Snapshot, packages []adapter.Package, agents []string) (realize.Ledger, error) {
+	previous, err := checkoutHookLedger(snapshot, evidence.records, evidence.bound, packages, agents)
+	if err != nil {
+		return realize.Ledger{}, err
+	}
+	evidence.comparison, evidence.eligible, err = realize.RootComparisonLedger(root, previous, evidence.bound)
+	return previous, err
+}
 
 func generatedLedger(ledger realize.Ledger) realize.Ledger {
 	generated := realize.Ledger{SchemaVersion: ledger.SchemaVersion}
