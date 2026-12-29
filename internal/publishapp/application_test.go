@@ -591,6 +591,7 @@ func assertPublicationInventory(t *testing.T, before, after map[string]publicati
 
 func TestAuthorRefusals(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
 	t.Chdir(dir)
 	run := func(args ...string) string {
 		t.Helper()

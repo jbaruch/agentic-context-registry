@@ -231,9 +231,9 @@ func TestMissingSuiteDirectory(t *testing.T) {
 }
 
 func TestUnknownSkillSuggestsScenarioSelection(t *testing.T) {
-	dir := checkout(t, "skills/search/a")
-	code, _, msg := invoke(t, dir, "--skill", "serach")
-	if code != 1 || !strings.Contains(msg, "Unknown skill") || !strings.Contains(msg, dir+" --skill search") || strings.Contains(msg, "fix the suite") {
+	t.Chdir(checkout(t, "skills/search/a"))
+	code, _, msg := invoke(t, ".", "--skill", "serach")
+	if code != 1 || !strings.Contains(msg, "Unknown skill") || !strings.Contains(msg, "acr eval . --skill search") || strings.Contains(msg, "fix the suite") {
 		t.Fatal(msg)
 	}
 }
