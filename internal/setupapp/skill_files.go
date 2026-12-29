@@ -45,6 +45,7 @@ type skillPlan struct {
 	invocation         cli.Invocation
 	files              []skillFile
 	keptStages         []string
+	setupRecommended   bool
 	existed            bool
 	hashes             skillHashes
 	// discard holds only known regular files with their verified hashes.
@@ -142,6 +143,12 @@ func (p *skillPlan) lockSkills(ctx context.Context, root *os.Root) (func() error
 
 func (p *skillPlan) inspect(ctx context.Context, inv cli.Invocation, markdown, reference string) (err error) {
 	p.invocation = inv
+	return p.withSkillParent(ctx, func(root *os.Root) error {
+		return p.planAt(root, markdown, reference)
+	})
+}
+
+func (p *skillPlan) withSkillParent(ctx context.Context, visit func(*os.Root) error) (err error) {
 	root, err := os.OpenRoot(p.base)
 	if errors.Is(err, os.ErrNotExist) {
 		if info, e := os.Lstat(p.base); e == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -153,24 +160,24 @@ func (p *skillPlan) inspect(ctx context.Context, inv cli.Invocation, markdown, r
 		return diagnostic.WithAdvice(err, fmt.Sprintf("ensure %s points to an accessible directory", p.base))
 	}
 	if root == nil {
-		return p.planAt(nil, markdown, reference)
+		return visit(nil)
 	}
 	defer root.Close()
 	unlock, err := p.lockSkills(ctx, root)
 	if errors.Is(err, os.ErrNotExist) {
-		return p.planAt(nil, markdown, reference)
+		return visit(nil)
 	}
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, unlock()) }()
-	return p.planAt(root, markdown, reference)
+	return visit(root)
 }
 
 func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 	path := p.path
 	if root != nil {
-		if err := p.cleanSkillStages(root, filepath.Dir(path)); err != nil {
+		if err := p.scanSkillStages(root, true); err != nil {
 			return err
 		}
 	}
@@ -191,9 +198,7 @@ func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 			}
 			if !info.IsDir() {
 				p.status = "foreign"
-				if p.invocation.Subcommand != "status" {
-					p.files = []skillFile{{Path: ".", Action: "keep"}}
-				}
+				p.files = []skillFile{{Path: ".", Action: "keep"}}
 				if setup {
 					p.conflictPath = "."
 				}
@@ -239,29 +244,38 @@ func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 		entries[name] = file
 	}
 	if p.invocation.Subcommand == "status" {
-		if installed != nil {
-			entry, hasEntry := entries["SKILL.md"]
-			p.status = "foreign"
-			ref, hasRef := entries["references/cli.md"]
-			switch {
-			case !hasReceipt && entry.editedEntry && hasRef && ref.IsRegular() && ref.kind == skillForeign:
-				p.status = "unchanged"
-				for _, name := range skillNames {
-					p.files = append(p.files, skillFile{Path: name, Action: "keep"})
-				}
-			case !hasReceipt && (entry.usable || !hasEntry && ref.kind == skillAdoptable):
-				p.status = "incomplete"
-			case entry.usable && entry.body == markdown && ref.body == reference && entry.kind == skillOwned && ref.kind == skillOwned:
-				p.status = "current"
-			case record != "" && entry.usable && entry.body == markdown && ref.body == reference:
-				p.status = "incomplete"
-			case entry.usable:
-				p.status = "outdated"
+		if installed == nil {
+			return nil
+		}
+		proposed := skillPlan{existed: true}
+		proposed.planFiles(installed, entries, desired, hashes, record, true)
+		for _, file := range proposed.files {
+			if file.Action == "keep" {
+				p.files = append(p.files, file)
 			}
 		}
-		p.reportPersonalEntries(entries)
+		entry, ref := entries["SKILL.md"], entries["references/cli.md"]
+		switch {
+		case !entry.usable && ref.kind != skillAdoptable && record == "":
+			p.status = "foreign"
+		case record != "" && entry.usable && (entry.body != markdown || ref.body != reference):
+			p.status = "outdated"
+			p.setupRecommended = proposed.changes()
+		case proposed.changes():
+			p.status = "incomplete"
+			p.setupRecommended = true
+		case entry.kind == skillOwned && ref.kind == skillOwned:
+			p.status = "current"
+		default:
+			p.status = "unchanged"
+		}
 		return nil
 	}
+	p.planFiles(installed, entries, desired, hashes, record, setup)
+	return nil
+}
+
+func (p *skillPlan) planFiles(installed *os.Root, entries map[string]installedSkillFile, desired []string, hashes skillHashes, record string, setup bool) {
 	p.writes = map[string]string{}
 	p.discard = map[string]string{}
 	actions := map[string]skillFile{}
@@ -422,7 +436,7 @@ func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 	sort.Slice(p.files, func(i, j int) bool { return p.files[i].Path < p.files[j].Path })
 	if p.conflictPath != "" {
 		p.status = "foreign"
-		return nil
+		return
 	}
 	if setup {
 		p.status = "unchanged"
@@ -440,7 +454,6 @@ func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 	} else if p.existed {
 		p.status = "foreign"
 	}
-	return nil
 }
 
 func (p *skillPlan) reportPersonalEntries(entries map[string]installedSkillFile) {
@@ -610,7 +623,11 @@ var skillStageName = regexp.MustCompile(`^\.acr-skill-stage-v1-([A-Z2-7]{26,})$`
 
 var legacySkillStageName = regexp.MustCompile(`^\.acr-(skill-schema_version=1-)?[A-Z2-7]{26,}$`)
 
-func (p *skillPlan) cleanSkillStages(root *os.Root, parent string) error {
+func (p *skillPlan) scanSkillStages(root *os.Root, clean bool) error {
+	if root == nil {
+		return nil
+	}
+	parent := filepath.Dir(p.path)
 	entries, err := skillChildren(root, parent)
 	if err != nil {
 		return err
@@ -638,9 +655,15 @@ func (p *skillPlan) cleanSkillStages(root *os.Root, parent string) error {
 				p.keptStages = append(p.keptStages, filepath.Join(root.Name(), stage))
 				continue
 			}
+			if !clean {
+				continue
+			}
 			if err := root.RemoveAll(filepath.Join(stage, payload)); err != nil {
 				return skillCleanupError("delete staged skill", filepath.Join(root.Name(), stage), err)
 			}
+		}
+		if !clean {
+			continue
 		}
 		if err := root.Remove(stage); err != nil {
 			return skillCleanupError("delete staged skill", filepath.Join(root.Name(), stage), err)

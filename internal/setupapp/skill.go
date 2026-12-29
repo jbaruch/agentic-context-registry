@@ -107,6 +107,19 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	markdown, reference := cli.BundledSkill(version), cli.SkillCLIReference()
 	var edits []*skillPlan
 	wrote := false
+	reportedStages := map[string]bool{}
+	reportStages := func(stages []string) {
+		for _, stage := range stages {
+			if reportedStages[stage] {
+				continue
+			}
+			reportedStages[stage] = true
+			result.Notices = append(result.Notices, cli.Notice{
+				Code:    "skill_stage_kept",
+				Message: fmt.Sprintf("Kept skill staging directory %s. Check it for personal files before deleting it.", stage),
+			})
+		}
+	}
 	var inspectErr error
 	for _, agent := range agents {
 		directory, override := skillLocation(agent, invocation.SkillProject)
@@ -131,12 +144,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		if p == nil {
 			p = &skillPlan{base: root, path: filepath.Join(directory, "acr")}
 			inspectErr = p.inspect(ctx, invocation, markdown, reference)
-			for _, stage := range p.keptStages {
-				result.Notices = append(result.Notices, cli.Notice{
-					Code:    "skill_stage_kept",
-					Message: fmt.Sprintf("Kept skill staging directory %s. Check it for personal files before deleting it.", stage),
-				})
-			}
+			reportStages(p.keptStages)
 			if invocation.Subcommand == "setup" && inspectErr == nil && p.editedHash != "" && (p.conflictPath == "" || p.conflictPath == "SKILL.md") {
 				edits = append(edits, p)
 			}
@@ -177,13 +185,13 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		}
 		p := plans[item.Path]
 		item.Status, item.Files = p.status, p.files
-		if p.conflictPath != "" || p.editedHash != "" || p.status == "incomplete" {
+		if p.conflictPath != "" || p.editedHash != "" || p.setupRecommended {
 			scope := ""
 			if invocation.SkillProject {
 				scope = " --project"
 			}
 			command := fmt.Sprintf("acr skill setup%s --agent %s", scope, item.Agent)
-			if p.status == "incomplete" {
+			if p.setupRecommended {
 				item.NextCommand = command
 			} else if p.conflictPath == "" {
 				item.NextCommand = command + " --replace-edited"
@@ -218,6 +226,20 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		} else if !preview && p.changes() {
 			opErr = p.apply(ctx, markdown, reference)
 			wrote = wrote || opErr == nil
+		}
+		if invocation.Subcommand == "setup" && !preview && item.Status != "failed" {
+			p.keptStages = nil
+			stageErr := p.withSkillParent(ctx, func(root *os.Root) error {
+				return p.scanSkillStages(root, false)
+			})
+			reportStages(p.keptStages)
+			if stageErr != nil {
+				parent := filepath.Dir(item.Path)
+				result.Notices = append(result.Notices, cli.Notice{
+					Code:    "skill_stage_scan_failed",
+					Message: fmt.Sprintf("Could not check %s for retained staging directories: %v. Inspect that directory for personal files.", parent, stageErr),
+				})
+			}
 		}
 		if opErr != nil {
 			item.Status = "failed"
@@ -343,7 +365,7 @@ func (item skillItem) summary(agents string, preview bool) string {
 		message.WriteString(diagnostic.Textf(" — %s", item.Remedy))
 	}
 	if item.NextCommand != "" {
-		if item.Status == "incomplete" {
+		if item.Status == "incomplete" || item.Status == "outdated" {
 			message.WriteString(" — To finish setup, run " + item.NextCommand)
 		} else {
 			message.WriteString(" — To replace your edits, run " + item.NextCommand)

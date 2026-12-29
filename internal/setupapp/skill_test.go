@@ -1145,3 +1145,106 @@ func TestSkillReportsKeptStagesOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillStatusCommandChangesState(t *testing.T) {
+	bundle := cli.BundledSkill("1.0.0")
+	ref := cli.SkillCLIReference()
+	for _, tc := range []struct {
+		name, entry, reference string
+		receipt                string
+		command                bool
+	}{
+		{"missing receipt", bundle, ref, "", true},
+		{"missing entry", "", ref, "", true},
+		{"edited entry missing reference", bundle + "personal", "absent", "", true},
+		{"outdated owned reference", bundle, "older reference", skillHashes{digest(bundle), digest("older reference"), "-", "-"}.encode(), true},
+		{"edited entry empty reference", bundle + "personal", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			skillProject(t, t.TempDir())
+			dir := ".cursor/skills/acr"
+			if tc.entry != "" {
+				writeTestFile(t, filepath.Join(dir, "SKILL.md"), tc.entry)
+			}
+			if tc.reference != "absent" {
+				writeTestFile(t, filepath.Join(dir, "references/cli.md"), tc.reference)
+			}
+			receipt := filepath.Join(dir, skillReceipt)
+			if tc.receipt != "" {
+				writeTestFile(t, receipt, tc.receipt)
+			}
+			status, err := runSkill(t, "status", "cursor")
+			if err != nil {
+				t.Fatal(err)
+			}
+			command := skillItems(t, status)[0].NextCommand
+			if command == "" && strings.Contains(status.Message, "acr skill setup") {
+				t.Fatalf("unexpected printed command: %s", status.Message)
+			}
+			if command != "" {
+				if !strings.Contains(status.Message, command) {
+					t.Fatalf("command missing from status: %s", status.Message)
+				}
+				var stderr strings.Builder
+				app := cli.ApplicationFunc(func(ctx context.Context, inv cli.Invocation) (cli.Result, error) {
+					return RunSkill(ctx, inv, machineWith(), "1.0.0", nil)
+				})
+				if exit := cli.New(io.Discard, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), strings.Fields(command)[1:]); exit != 0 {
+					t.Fatalf("%s exited %d: %s", command, exit, stderr.String())
+				}
+				if data, err := os.ReadFile(receipt); err != nil || string(data) == tc.receipt {
+					t.Fatalf("%s did not update the receipt: %v", command, err)
+				}
+				after, err := runSkill(t, "status", "cursor")
+				if err != nil || skillItems(t, after)[0].NextCommand == command {
+					t.Fatalf("repeated %s: %s, %v", command, after.Message, err)
+				}
+			}
+			if tc.command != (command != "") {
+				t.Fatalf("unexpected recommendation: %s", status.Message)
+			}
+			if !tc.command && !strings.Contains(status.Message, "kept (user files) SKILL.md, references/cli.md") {
+				t.Fatalf("missing kept files: %s", status.Message)
+			}
+		})
+	}
+}
+
+func TestSkillReportsStageCreatedDuringConfirmation(t *testing.T) {
+	skillProject(t, t.TempDir())
+	parent := ".cursor/skills"
+	writeTestFile(t, filepath.Join(parent, "acr/SKILL.md"), cli.BundledSkill("1")+"personal")
+	stage := filepath.Join(parent, ".acr-ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	synctest.Test(t, func(t *testing.T) {
+		input, answer := io.Pipe()
+		defer input.Close()
+		defer answer.Close()
+		var output strings.Builder
+		prompt := NewTerminalPrompter(input, &output, true)
+		done := make(chan error, 1)
+		go func() {
+			result, err := RunSkill(t.Context(), cli.Invocation{Subcommand: "setup", SkillProject: true, Agents: []string{"cursor"}}, machineWith(), "1", prompt)
+			for _, notice := range result.Notices {
+				output.WriteString(notice.Message)
+			}
+			done <- err
+		}()
+		synctest.Wait()
+		if !strings.Contains(output.String(), "[y/N]") {
+			t.Fatalf("missing confirmation: %s", output.String())
+		}
+		writeTestFile(t, filepath.Join(stage, "previous/notes.md"), "owner")
+		if _, err := io.WriteString(answer, "y\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(output.String(), stage) != 1 {
+			t.Fatalf("missing or repeated stage: %s", output.String())
+		}
+		if data, err := os.ReadFile(filepath.Join(stage, "previous/notes.md")); err != nil || string(data) != "owner" {
+			t.Fatalf("lost stage: %v", err)
+		}
+	})
+}
