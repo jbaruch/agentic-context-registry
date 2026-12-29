@@ -3,12 +3,15 @@ package realizeapp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"slices"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -25,7 +28,8 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 	if err != nil {
 		var planConflict *realize.ConflictError
 		var contentConflict *preserve.ConflictError
-		if errors.As(err, &planConflict) || errors.As(err, &contentConflict) {
+		var incompatible *manifest.CompatibilityError
+		if errors.As(err, &planConflict) || errors.As(err, &contentConflict) || errors.As(err, &incompatible) {
 			return nil, diagnostic.WithAdvice(err, restoreUninstallLock)
 		}
 		return nil, err
@@ -35,15 +39,26 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 	if err != nil {
 		return nil, err
 	}
+	planned := make(map[string]realize.Target, len(preview.Plan.NextLedger.Targets))
+	for _, target := range preview.Plan.NextLedger.Targets {
+		planned[target.Path] = target
+	}
 	for _, prior := range evidence.bound.Targets {
-		if slices.ContainsFunc(prior.Entries, func(e realize.Entry) bool { return removedEntry(e, removal.source, false) }) &&
-			!slices.ContainsFunc(preview.Plan.NextLedger.Targets, func(t realize.Target) bool { return t.Path == prior.Path }) {
-			return nil, missingLockConflict(prior.Path, "the resolved package no longer declares this installed output")
+		for _, entry := range prior.Entries {
+			if removedEntry(entry, removal.source, false) && !slices.ContainsFunc(planned[prior.Path].Entries, func(e realize.Entry) bool {
+				return e.Source == entry.Source && e.ArtifactID == entry.ArtifactID && e.ArtifactKind == entry.ArtifactKind && e.SourcePath == entry.SourcePath && e.Adapter == entry.Adapter
+			}) {
+				return nil, missingLockConflict(prior.Path, "the resolved package no longer declares this installed artifact")
+			}
 		}
 	}
 	ledger := evidence.comparison
 	ledger.Targets = nil
 	formats := priorConfigOptions(preview.Plan.NextLedger)
+	tracked, err := realize.RootTrackedPaths(ctx, root, slices.Collect(maps.Keys(formats)))
+	if err != nil {
+		return nil, err
+	}
 	var kept []adapter.Notice
 	for _, target := range evidence.comparison.Targets {
 		file, err := snapshot.ReadFile(target.Path)
@@ -53,7 +68,7 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 		if err != nil {
 			return nil, err
 		}
-		if file.Hash != target.OutputHash || uint32(file.Mode.Perm()) != target.Mode {
+		if file.Hash != target.OutputHash || uint32(file.Mode.Perm()) != target.Mode || tracked[target.Path] && hasStructuredEntry(target.Entries) {
 			if slices.ContainsFunc(target.Entries, func(e realize.Entry) bool {
 				return e.ArtifactKind == realize.ArtifactManagedBlock && removedEntry(e, removal.source, false)
 			}) {
@@ -73,9 +88,14 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 					return nil, err
 				}
 				for _, entry := range target.Entries {
-					if removedEntry(entry, removal.source, false) && !slices.Contains(matches, entry) {
+					if slices.Contains(matches, entry) {
+						continue
+					}
+					if removedEntry(entry, removal.source, false) {
 						return nil, missingLockConflict(target.Path, "cannot verify the departing package’s hook registration")
 					}
+					kept = append(kept, adapter.Notice{Code: "uninstall_unverified_hook", Path: target.Path,
+						Message: fmt.Sprintf("Could not verify %s hook %s. Review its existing registration before running acr realize.", entry.Source, entry.ArtifactID)})
 				}
 				if len(matches) > 0 {
 					target.Entries = matches
@@ -108,7 +128,7 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 
 func missingLockConflict(path, reason string) error {
 	return &realize.ConflictError{Operations: []realize.Operation{{
-		Kind: realize.OperationConflict, Path: path, Reason: reason,
+		Kind: realize.OperationConflict, Path: path, Reason: reason + "; " + restoreUninstallLock,
 		Advice: restoreUninstallLock,
 	}}}
 }

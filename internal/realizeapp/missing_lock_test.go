@@ -165,24 +165,38 @@ func TestMissingLockKeepsEditedSurvivor(t *testing.T) {
 }
 
 func TestMissingLockPrunesOnlyVerifiedCursorHooks(t *testing.T) {
-	project, _, app := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource, secondSource)
-	initRepository(t, project)
-	realizeProject(t, app, project)
-	const config = ".cursor/hooks.json"
-	before := readProjectFile(t, project, config)
-	const survivor = "acr__example__second__session"
-	edited := bytes.ReplaceAll(before, []byte(survivor), []byte("my-custom-hook"))
-	if bytes.Equal(edited, before) {
-		t.Fatalf("missing survivor hook in %s", before)
-	}
-	writeFixture(t, filepath.Join(project, config), edited, 0644)
-	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
-		t.Fatal(err)
-	}
-	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
-	got := readProjectFile(t, project, config)
-	if code != cli.ExitSuccess || bytes.Contains(got, []byte("acr__example__first__session")) || bytes.Contains(got, []byte(survivor)) || !bytes.Contains(got, []byte("my-custom-hook")) {
-		t.Fatalf("uninstall %d: %s%s; surviving hooks = %s", code, out, diag, got)
+	for _, change := range []string{"customized", "new release"} {
+		t.Run(change, func(t *testing.T) {
+			project, loader, app := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource, secondSource)
+			initRepository(t, project)
+			realizeProject(t, app, project)
+			const config = ".cursor/hooks.json"
+			before := readProjectFile(t, project, config)
+			const survivor = "acr__example__second__session"
+			if change == "customized" {
+				edited := bytes.ReplaceAll(before, []byte(survivor), []byte("my-custom-hook"))
+				if bytes.Equal(edited, before) {
+					t.Fatal("missing survivor")
+				}
+				writeFixture(t, filepath.Join(project, config), edited, 0644)
+			} else {
+				loader.packages[secondSource].manifest.Artifacts.Hooks[0].Event = manifest.HookStop
+			}
+			if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+				t.Fatal(err)
+			}
+			out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+			got := readProjectFile(t, project, config)
+			if code != cli.ExitSuccess || !strings.Contains(out+diag, "uninstall_unverified_hook") || !strings.Contains(out+diag, secondSource) || bytes.Contains(got, []byte("acr__example__first__session")) {
+				t.Fatalf("uninstall %d: %s%s; surviving hooks = %s", code, out, diag, got)
+			}
+			if change == "customized" && (bytes.Contains(got, []byte(survivor)) || !bytes.Contains(got, []byte("my-custom-hook"))) {
+				t.Fatalf("custom hook changed: %s", got)
+			}
+			if change == "new release" && (!bytes.Contains(got, []byte(survivor)) || bytes.Contains(got, []byte(`"stop":`))) {
+				t.Fatalf("survivor registration moved: %s", got)
+			}
+		})
 	}
 }
 
@@ -286,6 +300,48 @@ func TestMissingLockSharedSkillConflict(t *testing.T) {
 	tree := hashProjectTree(t, project)
 	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
 	if code != cli.ExitConflict || !strings.Contains(diag, ".agents/skills/") || !strings.Contains(diag, "Restore the reviewed") || !reflect.DeepEqual(tree, hashProjectTree(t, project)) {
+		t.Fatalf("%d: %s%s", code, out, diag)
+	}
+}
+
+func TestMissingLockTrackedHookConfig(t *testing.T) {
+	project, _, app := uninstallFixtureWithHooks(t, []string{"claude-code"}, firstSource)
+	initRepository(t, project)
+	state := loadStateForRecovery(t, project)
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	realizeProject(t, app, project)
+	const config = ".claude/settings.json"
+	gitFixtureCommand(t, project, "add", "-f", "--", config)
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+	if code != cli.ExitSuccess || bytes.Contains(readProjectFile(t, project, config), []byte("acr__example__first")) {
+		t.Fatalf("%d: %s%s", code, out, diag)
+	}
+}
+
+func TestMissingLockDroppedEntryAtRetainedPath(t *testing.T) {
+	project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code"}, firstSource)
+	initRepository(t, project)
+	pkg := loader.packages[firstSource]
+	hook := pkg.manifest.Artifacts.Hooks[0]
+	hook.ID = "other"
+	pkg.manifest.Artifacts.Hooks = append(pkg.manifest.Artifacts.Hooks, hook)
+	loader.packages[firstSource] = pkg
+	realizeProject(t, app, project)
+	writeFixture(t, filepath.Join(project, ".claude/hooks/acr__example__first__other/session.sh"), []byte("edited\n"), 0755)
+	pkg.manifest.Artifacts.Hooks = pkg.manifest.Artifacts.Hooks[:1]
+	loader.packages[firstSource] = pkg
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	tree := hashProjectTree(t, project)
+	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project, "--json")
+	if code != cli.ExitConflict || !strings.Contains(out+diag, ".claude/settings.json") || !strings.Contains(out+diag, "Restore the reviewed") || !reflect.DeepEqual(tree, hashProjectTree(t, project)) {
 		t.Fatalf("%d: %s%s", code, out, diag)
 	}
 }
