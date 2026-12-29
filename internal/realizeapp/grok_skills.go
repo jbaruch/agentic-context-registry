@@ -205,6 +205,11 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 			dir := path.Dir(filename)
 			sameID := path.Dir(dir) == tree && skills[path.Base(dir)] != nil
 			name, err := grokSkillName(filename, content)
+			if err != nil && grokUnquotedDescription.Match(content) {
+				// Grok reads the declared name even when an unquoted
+				// description contains a colon followed by a space.
+				name, err = grokSkillName(filename, grokUnquotedDescription.ReplaceAll(content, []byte(`description: ""`)))
+			}
 			if err != nil {
 				return err
 			}
@@ -321,6 +326,7 @@ func (walk *grokSkillWalk) directory(visible, source string, ancestors map[strin
 	return nil
 }
 
+var grokUnquotedDescription = regexp.MustCompile(`(?m)^description:[ \t]+[^\r\n]+:[ \t][^\r\n]*`)
 var grokSkillSeparators = regexp.MustCompile(`[^a-z0-9]+`)
 
 func grokSkillName(filename string, content []byte) (string, error) {

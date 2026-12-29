@@ -1392,6 +1392,18 @@ func TestGrokRenamedSkillAfterLockChange(t *testing.T) {
 	}
 }
 
+func TestGrokReadsNameBesideUnquotedDescription(t *testing.T) {
+	root, app := grokSkillFixture(t, []string{"grok"}, false)
+	const file = ".grok/skills/notes/SKILL.md"
+	for _, name := range []string{"unrelated", "guide"} {
+		writeFixture(t, filepath.Join(root, file), []byte("---\nname: "+name+"\ndescription: Use when: reviewing\n---\n"), 0644)
+		_, stderr, code := runCLI(t, app, "realize", "--project", root)
+		if name == "unrelated" && code != cli.ExitSuccess || name == "guide" && (code == cli.ExitSuccess || !strings.Contains(stderr, file)) {
+			t.Fatalf("discovered name %q: %d %s", name, code, stderr)
+		}
+	}
+}
+
 func TestGrokReportsMalformedDiscoveredDescriptor(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"grok"}, false)
 	const filename = ".grok/skills/legacy/SKILL.md"
