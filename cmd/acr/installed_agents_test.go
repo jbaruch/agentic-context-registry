@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/dependencytest"
@@ -127,7 +128,7 @@ func TestGrokFirstInstallDefaults(t *testing.T) {
 						prompt := setupapp.NewTerminalPrompter(strings.NewReader(answer), &stderr, true)
 						app := setupapp.NewApplication(realizeapp.NewApplication(remote), prompt, setup.LocalHost())
 						runner := cli.New(io.Discard, &stderr, app, cli.Build{Version: "test"})
-						code := runner.Run(t.Context(), []string{"install", source, "--project", root, "--freshness", "none"})
+						code := runner.Run(adapter.WithGrokSystemFiles(t.Context(), t.TempDir()), []string{"install", source, "--project", root, "--freshness", "none"})
 						return code, stderr.String()
 					}
 					if skills && mask == 7 {
