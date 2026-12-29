@@ -683,7 +683,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return err
 	}
 	if incompatible == nil {
-		legacy, err = migratedCursorRules(ctx, root, packages, committed, evidence.bound, intents, slices.Contains(projectAgents, "cursor") || slices.Contains(projectAgents, "grok"))
+		legacy, err = migratedCursorRules(ctx, root, packages, committed, evidence.bound, intents, projectAgents)
 		if err := collectConflicts(err); err != nil {
 			return Result{}, err
 		}
@@ -845,7 +845,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			if !state.Project.SharedSkills || !ownsShared {
 				continue
 			}
-		} else if !enabledAgents[entry.Adapter] {
+		} else if !enabledAgents[entry.Adapter] && !(slices.Contains(projectAgents, "grok") && strings.HasPrefix(target.Path, ".cursor/rules/")) {
 			continue
 		}
 		if _, err := snapshot.ReadFile(target.Path); errors.Is(err, os.ErrNotExist) {

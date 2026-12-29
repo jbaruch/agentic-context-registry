@@ -40,7 +40,7 @@ func (e *RetainedRuleError) Error() string {
 	if len(e.UnrecordedBlocks) != 0 {
 		return fmt.Sprintf("Package blocks absent from the ledger: %s. Restore the previous realization ledger or back up the listed files and remove only the reviewed spans with these IDs, then run a full realization", strings.Join(e.UnrecordedBlocks, ", "))
 	}
-	return fmt.Sprintf("this selection keeps instructions in %s owned by %s; add --agent %s or run without --agent", e.Path, e.Adapter, e.Adapter)
+	return fmt.Sprintf("this selection keeps package rules in %s owned by %s; add --agent %s or run without --agent", e.Path, e.Adapter, e.Adapter)
 }
 
 // buildRuleBundles plans package rule blocks for the selected adapters.
@@ -59,7 +59,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 		selected[candidate.Descriptor().ID] = true
 	}
 	planned := selected
-	if len(source) != 0 || slices.ContainsFunc([]string{"antigravity", "cursor", "grok", "copilot"}, func(id string) bool {
+	if len(source) != 0 || selected["antigravity"] || selected["claude-code"] && slices.Contains(visible, "antigravity") || slices.ContainsFunc([]string{"cursor", "grok", "copilot"}, func(id string) bool {
 		return selected[id] || slices.Contains(visible, id)
 	}) {
 		planned = maps.Clone(selected)
@@ -72,7 +72,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 	var importedOwner string
 	if len(source) != 0 {
 		candidates := sourceCandidates(source, planned)
-		if _, err := planRuleHosts(project, planned, coordinator.compiler, candidates, selected); err != nil {
+		if _, err := planRuleHosts(project, planned, coordinator.compiler, candidates, selected, configured); err != nil {
 			return nil, err
 		}
 		for _, id := range []string{"codex", "claude-code", "grok", "copilot", "cursor", "antigravity"} {
@@ -109,7 +109,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 			return nil, nil
 		}
 		var err error
-		hosts, err = planRuleHosts(project, planned, coordinator.compiler, nil, selected)
+		hosts, err = planRuleHosts(project, planned, coordinator.compiler, nil, selected, configured)
 		if err != nil {
 			return nil, err
 		}
@@ -216,14 +216,6 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 }
 
 func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, compiler SharedCompiler, packages []Package, readsNested bool) error {
-	candidates := []string{"CLAUDE.md"}
-	if readsNested {
-		candidates = append(candidates, ".claude/CLAUDE.md")
-	}
-	roots, err := existingInstructionRoots(project, candidates, "CLAUDE.md")
-	if err != nil {
-		return err
-	}
 	active := map[string]bool{}
 	for _, pkg := range packages {
 		if len(pkg.Manifest.Artifacts.Rules) != 0 {
@@ -231,17 +223,27 @@ func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, compiler
 		}
 	}
 	refusal := &RetainedRuleError{Adapter: "claude-code"}
-	for _, host := range roots {
-		if host == "AGENTS.md" {
+	seen := map[string]bool{}
+	for _, candidate := range []string{"CLAUDE.md", ".claude/CLAUDE.md"} {
+		triggersConflict := candidate == "CLAUDE.md" || readsNested
+		if !triggersConflict && refusal.Path == "" {
 			continue
 		}
-		file, _, err := readRuleInstructionRoot(project, host)
+		file, alias, err := readRuleInstructionRoot(project, candidate)
+		if err == nil && alias != "" {
+			file, _, err = readRuleInstructionRoot(project, alias)
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
+		host := file.Path
+		if host == "AGENTS.md" || seen[host] {
+			continue
+		}
+		seen[host] = true
 		if !bytes.Contains(file.Content, []byte("<!-- acr:begin ")) {
 			continue
 		}
@@ -265,10 +267,10 @@ func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, compiler
 			}
 		}
 		for _, id := range ids {
-			if active[id] {
+			if active[id] && triggersConflict {
 				refusal.Path = host
 			}
-			if !recorded[id] {
+			if !recorded[id] && (triggersConflict || !active[id]) {
 				refusal.UnrecordedBlocks = append(refusal.UnrecordedBlocks, host+" "+id)
 			}
 		}
@@ -391,7 +393,7 @@ func RealizeCommand(project Snapshot, args ...string) string {
 // adapters, from the project's instruction files and their imports. It is the
 // whole of the decision that does not depend on a package, so
 // RuleHostConflicts answers from it before any package is resolved.
-func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCompiler, candidates map[string][]byte, selected map[string]bool) ([]ruleHost, error) {
+func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCompiler, candidates map[string][]byte, selected map[string]bool, configured []string) ([]ruleHost, error) {
 	var roots []instructionRoot
 	if planned["claude-code"] {
 		claudeRoots, err := existingInstructionRoots(project, []string{".claude/CLAUDE.md", "CLAUDE.md"}, "CLAUDE.md")
@@ -486,7 +488,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		forward = missing && selected["claude-code"] || bytes.Contains(claude.Content, []byte(marker))
 		// Cursor reads both files. A managed import can coexist with the
 		// operator's notes, including when replacing an old package block.
-		if planned["cursor"] {
+		if planned["cursor"] && (selected["claude-code"] || slices.Contains(configured, "cursor")) {
 			forward = true
 		}
 		if forward {
@@ -555,7 +557,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		ownerAdapter := instructionHostOwner(group, host, graph)
 		// A Claude subset can supply its imported host. buildRuleBundles
 		// refuses to replace a block owned by an omitted adapter.
-		if !selected[ownerAdapter] {
+		if !selected[ownerAdapter] && !forward {
 			for _, root := range group {
 				if root.adapterID == "claude-code" && selected[root.adapterID] && graph.Reachable(root.path, host) {
 					ownerAdapter = root.adapterID
@@ -680,6 +682,11 @@ func CopilotInstructionHosts(project Snapshot) ([]string, error) {
 }
 
 var grokInstructionNames = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"}
+
+// GrokInstructionHosts returns the existing project instruction files read by Grok.
+func GrokInstructionHosts(project Snapshot) ([]string, error) {
+	return instructionFiles(project, grokInstructionNames)
+}
 
 // instructionFiles resolves the existing instruction paths through aliases.
 func instructionFiles(project Snapshot, names []string) ([]string, error) {

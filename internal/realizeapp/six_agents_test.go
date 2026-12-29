@@ -901,6 +901,8 @@ func TestSubsetReportsEveryOrphanClaudeBlock(t *testing.T) {
 	const host = "CLAUDE.md"
 	const notes = "Personal notes.\n"
 	writeFixture(t, filepath.Join(root, host), []byte(notes), 0644)
+	const nested = ".claude/CLAUDE.md"
+	writeFixture(t, filepath.Join(root, nested), []byte(notes), 0644)
 	realizeProject(t, app, root)
 	original := string(readProjectFile(t, root, host))
 	ids := regexp.MustCompile(`<!-- acr:begin id=([0-9a-f]+) `).FindAllStringSubmatch(original, -1)
@@ -911,7 +913,7 @@ func TestSubsetReportsEveryOrphanClaudeBlock(t *testing.T) {
 	state.Lock.Realization, state.Lock.RealizationHash = nil, ""
 	state.Project.Dependencies = state.Project.Dependencies[:1]
 	state.Lock.Dependencies = state.Lock.Dependencies[:1]
-	state.Project.Agents = []string{"claude-code", "codex", "cursor", "grok"}
+	state.Project.Agents = []string{"claude-code", "codex", "cursor"}
 	if err := dependency.WriteState(root, state); err != nil {
 		t.Fatal(err)
 	}
@@ -921,6 +923,17 @@ func TestSubsetReportsEveryOrphanClaudeBlock(t *testing.T) {
 			t.Fatalf("missing reviewed span %s in refusal: %v", match[1], err)
 		}
 	}
+	nestedBody := string(readProjectFile(t, root, nested))
+	spans := regexp.MustCompile(`(?ms)^<!-- acr:begin id=([0-9a-f]+) source=([^ ]+) [^\n]+\n.*?^<!-- acr:end id=[0-9a-f]+ -->\n?`)
+	for _, span := range spans.FindAllStringSubmatch(nestedBody, -1) {
+		if span[2] == secondSource {
+			if !strings.Contains(err.Error(), nested+" "+span[1]) {
+				t.Fatalf("missing retired nested rule: %v", err)
+			}
+			nestedBody = strings.Replace(nestedBody, span[0], "", 1)
+		}
+	}
+	writeFixture(t, filepath.Join(root, nested), []byte(nestedBody), 0644)
 	writeFixture(t, filepath.Join(root, "reviewed-backup.md"), []byte(original), 0644)
 	writeFixture(t, filepath.Join(root, host), []byte(notes), 0644)
 	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
@@ -988,6 +1001,29 @@ func TestNestedSkillDoesNotClaimTopLevelDirectoryID(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUnknownGrokSettingsKeepNestedDescriptorIdentity(t *testing.T) {
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "")
+	root, loader, service := sharedSkillFixture(t, []string{"grok", "claude-code"}, false, firstSource)
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/assets/template/SKILL.md"), []byte("---\nname: sample\ndescription: Nested example.\n---\n"), 0644)
+	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
+		if _, err := service.Run(isolatedSkillContext(t), root, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestGrokOnlyRecognizesLegacyCursorRuleBesideClaudeHost(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"grok"}, firstSource)
+	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Personal notes.\n"), 0644)
+	const rule = ".cursor/rules/acr__example__first__guidance.mdc"
+	writeFixture(t, filepath.Join(root, rule), []byte("Previous package rule.\n"), 0644)
+	before := hashProjectTree(t, root)
+	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err == nil ||
+		!strings.Contains(err.Error(), rule) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("Grok-only rule conflict: %v", err)
 	}
 }
 

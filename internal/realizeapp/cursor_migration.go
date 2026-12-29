@@ -21,13 +21,23 @@ import (
 // A pulled root bundle can replace the committed Cursor targets before this
 // checkout retires its files. Inspect the namespace even when a rule ID changed.
 // Require both the exact former projection and the original file generation.
-func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, intents []realize.Intent, readsCursorRules bool) (realize.Ledger, error) {
+func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, intents []realize.Intent, projectAgents []string) (realize.Ledger, error) {
 	retire := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
+	grokActive := slices.Contains(projectAgents, "grok")
+	readsCursorRules := grokActive || slices.Contains(projectAgents, "cursor")
+	hosts := []string{"AGENTS.md"}
+	if grokActive {
+		grokHosts, err := adapter.GrokInstructionHosts(adapter.SnapshotFromRoot(root))
+		if err != nil {
+			return retire, err
+		}
+		hosts = append(hosts, grokHosts...)
+	}
 	rootRules := map[string]bool{}
 	owned := map[string]bool{}
 	for _, target := range committed.Targets {
 		owned[target.Path] = true
-		if target.Path == "AGENTS.md" {
+		if slices.Contains(hosts, target.Path) {
 			for _, entry := range target.Entries {
 				if entry.ArtifactKind == realize.ArtifactManagedBlock && adapter.IsPackageRulesID(entry.ArtifactID) {
 					rootRules[entry.Source] = true
@@ -36,7 +46,7 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 		}
 	}
 	for _, intent := range intents {
-		if intent.Path == "AGENTS.md" && intent.Action == realize.ActionEnsure {
+		if slices.Contains(hosts, intent.Path) && intent.Action == realize.ActionEnsure {
 			for _, entry := range intent.Entries {
 				if entry.ArtifactKind == realize.ArtifactManagedBlock && adapter.IsPackageRulesID(entry.ArtifactID) {
 					rootRules[entry.Source] = true
@@ -173,7 +183,7 @@ func checkLegacyIndex(ctx context.Context, root *os.Root, targets []realize.Targ
 func unverifiedCursorRule(filename string) realize.Operation {
 	return realize.Operation{
 		Kind: realize.OperationConflict, Path: filename,
-		Reason: "cannot verify the former Cursor projection for the package rule now in AGENTS.md",
+		Reason: "cannot verify the former Cursor projection for the package rule in its replacement instruction host",
 		Advice: "a package update can change the expected content; review the listed legacy rules, move them outside .cursor/rules, and retry",
 	}
 }

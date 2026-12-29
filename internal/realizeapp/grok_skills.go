@@ -142,7 +142,8 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 			planned[intent.Path] = intent.Content
 		}
 	}
-	names := map[string]string{}
+	type descriptor struct{ directory, filename string }
+	names := map[string]descriptor{}
 	expected := map[string]bool{}
 	for _, directory := range slices.Sorted(maps.Keys(skills)) {
 		trees := skills[directory]
@@ -164,10 +165,10 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 				return nil, err
 			}
 			expected[filename] = true
-			if prior := names[name]; prior != "" && path.Base(path.Dir(prior)) != directory {
-				return nil, fmt.Errorf("Grok loads both %s and %s as %q; give the declared skills distinct names in their SKILL.md frontmatter", prior, filename, name)
+			if prior := names[name]; prior.filename != "" && prior.directory != directory {
+				return nil, fmt.Errorf("Grok loads both %s and %s as %q; give the declared skills distinct names in their SKILL.md frontmatter", prior.filename, filename, name)
 			}
-			names[name] = filename
+			names[name] = descriptor{directory, filename}
 		}
 	}
 	copies := map[string]bool{}
@@ -207,7 +208,7 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 			if err != nil {
 				return err
 			}
-			if sameID || names[name] != "" {
+			if sameID || names[name].filename != "" {
 				copies[filename] = true
 			}
 			return nil
