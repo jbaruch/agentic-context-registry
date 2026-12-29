@@ -170,7 +170,7 @@ func TestRejectedReplacementDraft(t *testing.T) {
 		if exit != 1 || stdout.Len() != 0 || remote.deleteCalls != 1 || remote.uploadCalls != 0 || remote.publishCalls != 0 || strings.Contains(got, "retry the command") {
 			t.Errorf("rejected replacement: exit %d %s", exit, got)
 		}
-		for _, detail := range []string{"Tag names must start with release-.", "target_commitish", prepared.Identity.Commit, "Use an approved commit.", "custom", "Validation Failed", "tag_name", "invalid", prepared.Identity.Tag, "deleted", "Nothing was published or uploaded", "agent-plugin.yaml"} {
+		for _, detail := range []string{"Tag names must start with release-.", "target_commitish", prepared.Identity.Commit, "Use an approved commit.", "custom", "Validation Failed", "repository owner", "push its matching tag", "tag_name", "invalid", prepared.Identity.Tag, "deleted", "Nothing was published or uploaded", "agent-plugin.yaml"} {
 			if !strings.Contains(got, detail) {
 				t.Errorf("missing %q in %s", detail, got)
 			}
@@ -206,7 +206,11 @@ func TestPublishReportsRejectedDraft(t *testing.T) {
 
 func TestLargeTagRejectionKeepsRecovery(t *testing.T) {
 	p := fixturePrepared(t)
-	api := &dependency.GitHubAPIError{StatusCode: 422, Summary: "Validation Failed", Validation: []dependency.GitHubFieldError{{Field: "tag_name", Code: "custom", Message: strings.Repeat("x", 65536)}}}
+	long := strings.Repeat("x", 65536)
+	api := &dependency.GitHubAPIError{StatusCode: 422, Summary: long, Validation: []dependency.GitHubFieldError{
+		{Field: "target_commitish", Code: "invalid", Message: long},
+		{Field: "tag_name", Code: "custom", Message: "This tag cannot be reused."},
+	}}
 	remote := &fakeReleases{tagCommit: p.Identity.Commit, tagExists: true, createErr: api}
 	_, err := NewService(fakePreparer{prepared: p}, remote).Publish(t.Context(), ".", false)
 	var failure *publish.Error
@@ -214,10 +218,10 @@ func TestLargeTagRejectionKeepsRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, message := range []string{failure.Message, failure.TextMessage} {
-		if len(message) >= len(api.Validation[0].Message) {
+		if len(message) >= len(long) {
 			t.Fatal("unbounded remote detail")
 		}
-		for _, part := range []string{"tag_name", "[truncated]", "Nothing was published or uploaded", "choose a new version", "After resolving the rejection, run acr publish ."} {
+		for _, part := range []string{"tag_name", "This tag cannot be reused.", "[truncated]", "Nothing was published or uploaded", "choose a new version", "After resolving the rejection, run acr publish ."} {
 			if !strings.Contains(message, part) {
 				t.Errorf("missing %q", part)
 			}

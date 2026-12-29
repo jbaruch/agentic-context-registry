@@ -211,22 +211,27 @@ func refusal(code, format string, args ...any) *publish.Error {
 
 func (service *Service) rejectedDraft(ctx context.Context, repository dependency.Repository, prepared publish.Prepared, retry diagnostic.CommandLine, api *dependency.GitHubAPIError) *publish.Error {
 	tag := prepared.Identity.Tag
-	var details []string
+	var tagErrors, details []string
 	if api.Summary != "" {
 		details = append(details, diagnostic.Escape(api.Summary))
 	}
-	rejectedTag := false
 	for _, field := range api.Validation {
 		var value string
 		switch field.Field {
-		case "name", "tag_name":
+		case "tag_name":
+			if field.Code == "invalid" || field.Code == "custom" {
+				tagErrors = append(tagErrors, field.Describe(tag))
+				continue
+			}
 			value = tag
-			rejectedTag = rejectedTag || field.Code == "invalid" || field.Code == "custom"
+		case "name":
+			value = tag
 		case "target_commitish":
 			value = prepared.Identity.Commit
 		}
 		details = append(details, field.Describe(value))
 	}
+	details = append(tagErrors, details...)
 	if len(details) == 0 {
 		details = []string{diagnostic.Escape(api.Message)}
 	}
@@ -245,12 +250,12 @@ func (service *Service) rejectedDraft(ctx context.Context, repository dependency
 		action = fmt.Sprintf("Inspect the draft at %s before making any changes.", release.HTMLURL)
 	case found:
 		action = "Inspect the draft now on GitHub before making any changes."
-	case rejectedTag:
-		action = "Check GitHub's tag error above. If this tag cannot be used, choose a new version in agent-plugin.yaml and tag its commit."
+	case len(tagErrors) > 0:
+		action = "If repository rules reject ACR’s version-tag format, ask the repository owner to allow the manifest version with or without a leading v. If only this tag is unavailable, choose a new version in agent-plugin.yaml, commit it and push its matching tag."
 	}
 	failure := refusal(publish.CodeReleaseUpload, "%s\n%s", diagnosis, action)
 	failure.TextMessage = diagnostic.Escape(headline) + "\n" + remoteDetail + "\n" + state + " " + diagnostic.Escape(action)
-	if lookupErr == nil && !found && rejectedTag {
+	if lookupErr == nil && !found && len(tagErrors) > 0 {
 		failure.Message += " After resolving the rejection, run " + string(retry)
 		failure.TextMessage += "\nAfter resolving the rejection, run " + string(retry)
 	}
