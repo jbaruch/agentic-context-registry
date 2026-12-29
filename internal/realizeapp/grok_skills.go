@@ -148,7 +148,23 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 	}
 	copies := map[string]bool{}
 	for _, tree := range roots {
-		err := walkGrokSkills(root, tree, tree, map[string]bool{}, planned, func(filename, source string) error {
+		sourceTree := tree
+		parent := path.Dir(tree)
+		info, err := root.Lstat(parent)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if info != nil && info.Mode()&fs.ModeSymlink != 0 {
+			parent, err = skillLinkTarget(root, parent, planned)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			sourceTree = path.Join(parent, path.Base(tree))
+		}
+		err = walkGrokSkills(root, tree, sourceTree, map[string]bool{}, planned, func(filename, source string) error {
 			if expected[filename] {
 				return nil
 			}
@@ -182,14 +198,16 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 // path in reports. An ancestor link ends that branch, while two distinct
 // aliases of the same directory remain two discovery paths.
 func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]bool, planned map[string][]byte, visit func(string, string) error) error {
+	aliasedRoot := visible != source && len(ancestors) == 0
 	info, err := root.Lstat(source)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+		if !aliasedRoot {
+			return nil
+		}
+	} else if err != nil {
 		return err
 	}
-	linked := info.Mode()&fs.ModeSymlink != 0
+	linked := info != nil && info.Mode()&fs.ModeSymlink != 0
 	if linked {
 		source, err = skillLinkTarget(root, source, planned)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -198,6 +216,8 @@ func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]
 		if err != nil {
 			return err
 		}
+	}
+	if linked || aliasedRoot {
 		if ancestors[source] {
 			return nil
 		}
@@ -280,19 +300,25 @@ func skillLinkTarget(root *os.Root, filename string, planned map[string][]byte) 
 	if err != nil {
 		return "", err
 	}
+	created := map[string]bool{}
+	for filename := range planned {
+		file := filepath.Join(project, filename)
+		created[file] = false
+		for p := filepath.Dir(file); p != project; p = filepath.Dir(p) {
+			created[p] = true
+		}
+	}
 	link := filepath.Join(project, filename)
 	target, err := filepath.EvalSymlinks(link)
-	if errors.Is(err, fs.ErrNotExist) && len(planned) > 0 {
-		created := map[string]bool{}
-		for filename := range planned {
-			file := filepath.Join(project, filename)
-			created[file] = false
-			for p := filepath.Dir(file); p != project; p = filepath.Dir(p) {
-				created[p] = true
-			}
-		}
-		target, err = plannedSkillLink(link, created, map[string]bool{})
+	if errors.Is(err, fs.ErrNotExist) && len(created) > 0 {
+		// Bound all expansions for this lookup, including repeated completed links.
+		remaining := 40
+		target, err = plannedSkillLink(link, created, &remaining)
 	}
+	if err != nil {
+		return "", err
+	}
+	target, err = plannedSkillSpelling(target, created)
 	if err != nil {
 		return "", err
 	}
@@ -305,12 +331,11 @@ func skillLinkTarget(root *os.Root, filename string, planned map[string][]byte) 
 
 // Resolve a dangling link against files and directories in the plan. Each missing
 // component must actually be created, including one traversed before "..".
-func plannedSkillLink(link string, created, visiting map[string]bool) (string, error) {
-	if visiting[link] {
-		return "", fmt.Errorf("cycle resolving Grok skill link %s", link)
+func plannedSkillLink(link string, created map[string]bool, remaining *int) (string, error) {
+	if *remaining == 0 {
+		return "", fmt.Errorf("too many symbolic links resolving Grok skill path %s; shorten the link chain and retry", link)
 	}
-	visiting[link] = true
-	defer delete(visiting, link)
+	*remaining--
 
 	target, err := os.Readlink(link)
 	if err != nil {
@@ -336,7 +361,12 @@ func plannedSkillLink(link string, created, visiting map[string]bool) (string, e
 		base = filepath.Join(base, part)
 		info, err := os.Lstat(base)
 		if errors.Is(err, fs.ErrNotExist) {
-			if directory, ok := created[base]; ok && (directory || i == len(parts)-1) {
+			spelling, spellingErr := plannedSkillSpelling(base, created)
+			if spellingErr != nil {
+				return "", spellingErr
+			}
+			if directory, ok := created[spelling]; ok && (directory || i == len(parts)-1) {
+				base = spelling
 				continue
 			}
 		}
@@ -344,11 +374,42 @@ func plannedSkillLink(link string, created, visiting map[string]bool) (string, e
 			return "", err
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			base, err = plannedSkillLink(base, created, visiting)
+			base, err = plannedSkillLink(base, created, remaining)
 			if err != nil {
 				return "", err
 			}
 		}
 	}
 	return base, nil
+}
+
+// Match a planned name using the destination directory's filesystem semantics.
+func plannedSkillSpelling(name string, created map[string]bool) (string, error) {
+	if _, exact := created[name]; exact {
+		return name, nil
+	}
+	for candidate := range created {
+		if !strings.EqualFold(candidate, name) {
+			continue
+		}
+		dir := filepath.Dir(candidate)
+		for {
+			_, err := os.Stat(dir)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(dir) == dir {
+				return "", err
+			}
+			dir = filepath.Dir(dir)
+		}
+		folds, err := skillDirectoryFoldsCase(dir)
+		if err != nil {
+			return "", err
+		}
+		if folds {
+			return candidate, nil
+		}
+	}
+	return name, nil
 }

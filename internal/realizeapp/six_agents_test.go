@@ -1080,3 +1080,62 @@ func TestGrokLinkedEmptySkillDestination(t *testing.T) {
 		})
 	}
 }
+
+func TestGrokPlannedCaseAliasUsesDestinationVolume(t *testing.T) {
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	root, app := grokSkillFixture(t, []string{"grok"}, false)
+	dir := filepath.Join(root, ".claude/skills")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../.grok/Skills", filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(root, ".CLAUDE"))
+	switch {
+	case err == nil:
+		_, stderr, code := runCLI(t, app, "realize", "--project", root)
+		if code != cli.ExitOperational || !strings.Contains(stderr, ".claude/skills/linked/acr__example__all-agents__guide/SKILL.md") {
+			t.Fatalf("case alias on this volume: exit %d: %s", code, stderr)
+		}
+	case os.IsNotExist(err):
+		realizeProject(t, app, root)
+		if _, stderr, code := runCLI(t, app, "check", "--project", root); code != 0 {
+			t.Fatalf("distinct names on this volume: exit %d: %s", code, stderr)
+		}
+	default:
+		t.Fatal(err)
+	}
+}
+
+func TestGrokPlannedRootWithLinkedParent(t *testing.T) {
+	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "1")
+	root, app := grokSkillFixture(t, []string{"grok"}, false)
+	if err := os.Mkdir(filepath.Join(root, ".grok"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".grok", filepath.Join(root, ".cursor")); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runCLI(t, app, "realize", "--project", root)
+	if code != cli.ExitOperational || !strings.Contains(stderr, ".cursor/skills/acr__example__all-agents__guide/SKILL.md") {
+		t.Fatalf("linked parent: exit %d: %s", code, stderr)
+	}
+	requireExists(t, root, false, ".grok/skills")
+}
+
+func TestGrokPlannedLinkBudgetIncludesCompletedLookups(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "alias")
+	if err := os.Symlink("future", link); err != nil {
+		t.Fatal(err)
+	}
+	created := map[string]bool{filepath.Join(dir, "future"): true}
+	remaining := 1
+	if _, err := plannedSkillLink(link, created, &remaining); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plannedSkillLink(link, created, &remaining); err == nil || !strings.Contains(err.Error(), "shorten the link chain") {
+		t.Fatalf("exhausted expansion budget: %v", err)
+	}
+}
