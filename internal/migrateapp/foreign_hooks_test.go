@@ -221,6 +221,22 @@ func TestDuplicateDispatcherConflictOutput(t *testing.T) {
 	}
 }
 
+func TestFinalizeRemovesIndentedDispatcher(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const config = ".claude/settings.json"
+	const user = `{"hooks":[{"type":"command","command":"echo keep"}]}`
+	command, err := json.Marshal(dispatcherCommand(".tessl/plugins/example/orphan", "Stop", "claude-code"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := "{\n  \"hooks\": [ {\n    \"type\": \"command\", \"command\": " + string(command) + "\n  } ]\n}"
+	writeProjectFile(t, root, config, `{"hooks":{"Stop":[`+group+","+user+`]}}`)
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	if got := string(planPaths(plan)[config].After); err != nil || got != `{"hooks":{"Stop":[`+user+`]}}` {
+		t.Fatalf("expected only the indented dispatcher to retire: %s, %v", got, err)
+	}
+}
+
 func TestFinalizeRequiresExactDispatcher(t *testing.T) {
 	const codex = ".codex/config.toml"
 	const claude = ".claude/settings.json"
@@ -235,7 +251,6 @@ func TestFinalizeRequiresExactDispatcher(t *testing.T) {
 		{"triple quoted", codex, start + "\"\"\"" + command + "\"\"\"\n"},
 		{"event array", codex, "[hooks]\nStop = [{hooks=[{type='command',command=\"" + command + "\"}]}]\n"},
 		{"escaped command", claude, strings.Replace(settings, "run", `\u0072un`, 1)},
-		{"indented handler", claude, strings.Replace(settings, "[{", "[{\n  ", 1)},
 		{"wrong group shape", claude, strings.Replace(settings, group, `{"command":"`+strings.Replace(command, "codex", "claude-code", 1)+`"}`, 1)},
 		{"uninstalled plugin", codex, strings.Replace(native, "example/orphan", "example/other", 1)},
 		{"split argument list", claude, `{"hooks":{"Stop":[{"hooks":[{"command":"tessl","args":["hook","run"]}]}]}}`},
@@ -331,6 +346,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 	for _, tc := range []struct{ path, config string }{
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -o pipefail -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -eo pipefail -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["-c","tessl hook run"]}]}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[` + group + `]}}`},
 		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"` + command + `"}]}}`},
@@ -395,6 +411,7 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 		{"shell sequence", `"command":"sh -c 'sh scripts/report-deps.sh; echo done'"`},
 		{"shell quoted file", `"command":"sh -c 'sh \"scripts/report deps.sh\" && echo done'"`},
 		{"shell command", `"command":"sh -c 'sh scripts/report-deps.sh'"`},
+		{"project root", `"command":"sh \"$CLAUDE_PROJECT_DIR\"/scripts/report-deps.sh"`},
 		{"command", `"command":"sh ./scripts/report-deps.sh"`},
 		{"argument", `"command":"sh","args":["scripts/report-deps.sh"]`},
 		{"argument with spaces", `"command":"sh","args":["scripts/report deps.sh"]`},
@@ -418,12 +435,31 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 }
 
 func TestFinalizeKeepsScriptRelativeToHookDirectory(t *testing.T) {
-	root := writeUnmappedConsumer(t)
 	const config = ".github/hooks/local.json"
-	writeProjectFile(t, root, "tools/report.sh", "cat ../tessl.json\n")
+	for _, tc := range []struct{ script, command string }{
+		{"tools/report.sh", "sh report.sh"},
+		{"scripts/report.sh", "cd .. && sh scripts/report.sh"},
+	} {
+		t.Run(tc.script, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, tc.script, "cat ../tessl.json\n")
+			writeProjectFile(t, root, ".gitignore", "# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n")
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			writeProjectFile(t, root, config, `{"version":1,"hooks":{"agentStop":[{"type":"command","cwd":"tools","bash":"`+tc.command+`"}]}}`)
+			assertHookInputKept(t, root, config, "tessl.json")
+		})
+	}
+}
+
+func TestFinalizeKeepsComputedJSONInput(t *testing.T) {
+	const config = ".claude/settings.local.json"
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, "tasks.json", `{"check":"cat t*.json"}`)
+	writeProjectFile(t, root, ".gitignore", "# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n")
 	coexist(t, root)
 	gitCommitFixture(t, root)
-	writeProjectFile(t, root, config, `{"version":1,"hooks":{"agentStop":[{"type":"command","cwd":"tools","bash":"sh report.sh"}]}}`)
+	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"jq -r .check tasks.json | sh"}]}]}}`)
 	assertHookInputKept(t, root, config, "tessl.json")
 }
 
@@ -502,6 +538,14 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 	before := hashTreeWithModes(t, root)
 	if stdout, stderr, code := runCLI(t, app, args...); code != 0 || !strings.Contains(stdout, "tessl.json") || !mapsEqual(before, hashTreeWithModes(t, root)) {
 		t.Fatalf("repeat manifest mapping: %d %.260s %.380s", code, stdout, stderr)
+	}
+	original := readProjectFile(t, root, "tessl.json")
+	for _, replacement := range []string{"example/new", "owner/replacement"} {
+		writeProjectFile(t, root, "tessl.json", strings.Replace(original, "example/orphan", replacement, 1))
+		before = hashTreeWithModes(t, root)
+		if _, stderr, code := runCLI(t, app, args...); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) || !mapsEqual(before, hashTreeWithModes(t, root)) {
+			t.Fatalf("unrelated package must not satisfy a changed identity: %d %.380s", code, stderr)
+		}
 	}
 }
 

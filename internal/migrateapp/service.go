@@ -554,6 +554,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			migrate.SortMigrationReport(&report)
 			return report, nil
 		}
+		for _, item := range report.Retained {
+			if item.Path == "tessl.json" && item.Kind == "manifest" {
+				recordManifestAliases(&desired.Lock, mappings)
+				break
+			}
+		}
 		applied, err := applyFinalization(ctx, projectDirectory, beforeFiles, &desired, finalizePlan, options.args)
 		if err != nil {
 			// Do not present planned removals or re-anchors as completed

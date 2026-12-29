@@ -43,6 +43,29 @@ func emptyMigrationReport(options Options) migrate.MigrationReport {
 	}
 }
 
+// A retained manifest names the original package, but a repository alias
+// exists only in the plugin manifest that finalization retires.
+const retainedTesslIdentity = "x-acr-tessl-identity"
+
+func recordManifestAliases(lock *dependency.Lockfile, mappings []migrate.Mapping) {
+	for _, mapping := range mappings {
+		if mapping.Origin != migrate.MappingOriginManifest || !strings.HasPrefix(mapping.Source, "github:") ||
+			mapping.Source == "github:"+mapping.From {
+			continue
+		}
+		for i := range lock.Dependencies {
+			row := &lock.Dependencies[i]
+			if row.Source == mapping.Source {
+				if row.Extra == nil {
+					row.Extra = make(map[string]any)
+				}
+				row.Extra[retainedTesslIdentity] = mapping.From
+				break
+			}
+		}
+	}
+}
+
 // Without an installation, require both realized replacements for the
 // declared packages and a surviving hook that still protects the manifest.
 func completedFinalization(root *os.Root, options Options) (migrate.MigrationReport, error) {
@@ -65,13 +88,19 @@ func completedFinalization(root *os.Root, options Options) (migrate.MigrationRep
 		}
 	}
 	sources := make(map[string]migrate.Mapping)
+	aliases := make(map[string]string)
+	for _, lock := range state.Lock.Dependencies {
+		if id, ok := lock.Extra[retainedTesslIdentity].(string); ok && id != "" && strings.HasPrefix(lock.Source, "github:") {
+			aliases[lock.Source] = id
+			sources[id] = migrate.Mapping{From: id, Source: lock.Source}
+		}
+	}
 	for _, tier := range [][]migrate.Mapping{options.FileMappings, options.CLIMappings} {
 		for _, mapping := range tier {
 			sources[mapping.From] = mapping
 		}
 	}
 	policy, _ := freshness.Resolve(state.Project.Freshness, string(freshness.PolicyInstall), options.InstallLatest)
-	var unresolved []string
 	for id, version := range versions {
 		if mapping, mapped := sources[id]; mapped {
 			mapping.Explicit = mapping.Requested != ""
@@ -83,39 +112,9 @@ func completedFinalization(root *os.Root, options Options) (migrate.MigrationRep
 			delete(realized, mapping.Source)
 			continue
 		}
-		switch {
-		case realized["vendor:"+id]:
-			delete(realized, "vendor:"+id)
-		case realized["tessl:"+id]:
-			delete(realized, "tessl:"+id)
-		case realized["github:"+id]:
-			delete(realized, "github:"+id)
-		default:
-			unresolved = append(unresolved, id)
-		}
-	}
-	// A removed plugin manifest could have named a different repository.
-	// Require an unambiguous, distinct declared and locked replacement.
-	for _, id := range unresolved {
-		mapping := migrate.Mapping{From: id, TesslVersion: versions[id]}
-		mapping.Requested = mapping.EffectiveRequest(versions[id], policy == freshness.PolicyInstall)
-		var source string
-		for candidate := range realized {
-			if !strings.HasPrefix(candidate, "github:") {
-				continue
-			}
-			mapping.Source = candidate
-			if _, matches := matchingLock(state, mapping); matches {
-				if source != "" {
-					return migrate.MigrationReport{}, nil
-				}
-				source = candidate
-			}
-		}
-		if source == "" {
+		if !realized["vendor:"+id] && !realized["tessl:"+id] && (!realized["github:"+id] || aliases["github:"+id] != "") {
 			return migrate.MigrationReport{}, nil
 		}
-		delete(realized, source)
 	}
 	plan, blockers, err := options.args.planFinalization(root.Name(), migrate.Report{}, ledger, migrate.AcceptedSet{})
 	if err != nil || len(plan.Edits) != 0 || len(blockers) != 0 {

@@ -1,9 +1,11 @@
 package migrateapp
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"path"
@@ -25,7 +27,7 @@ func dispatcherCommand(root, event, agent string) string {
 	return fmt.Sprintf("tessl hook run --plugin-path=%q --event=%q --agent=%s --schema-version=1", root, event, agent)
 }
 
-// This check can only veto a plan. Removal still requires the exact group bytes.
+// This check can only veto a plan. Removal requires a matching rendered group.
 func isDispatcher(command string, args any) bool {
 	words := hookWords.FindAllString(command, -1)
 	if len(words) == 0 {
@@ -47,8 +49,8 @@ func isDispatcher(command string, args any) bool {
 			if (!strings.HasPrefix(flag, "-") && !strings.HasPrefix(flag, "+")) || flag == "--" {
 				break
 			}
-			switch flag {
-			case "-o", "+o", "-O", "+O", "--rcfile", "--init-file":
+			if flag == "--rcfile" || flag == "--init-file" ||
+				(!strings.HasPrefix(flag, "--") && (strings.HasSuffix(flag, "o") || strings.HasSuffix(flag, "O"))) {
 				i++
 				continue
 			}
@@ -121,6 +123,13 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 		}
 	}
 	return preserve.FindForeignHookGroups(host.format, host.path, content, func(event string, raw []byte) bool {
+		if host.format == adapter.ConfigJSON {
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, raw); err != nil {
+				return false
+			}
+			raw = compact.Bytes()
+		}
 		return expected[group{event, string(raw)}]
 	})
 }
@@ -165,10 +174,12 @@ func (host finalizationConfig) hookEvents(content []byte) (map[string]any, error
 	return events, nil
 }
 
+var hookRoot = strings.NewReplacer("${CLAUDE_PROJECT_DIR}/", "", "$CLAUDE_PROJECT_DIR/", "")
+
 var hookQuoting = strings.NewReplacer("'", "", `"`, "", `\`, "")
 
 func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, generated bool) {
-	command = strings.ToLower(hookQuoting.Replace(command))
+	command = strings.ToLower(hookRoot.Replace(hookQuoting.Replace(command)))
 	// Ledger-proven launchers expand their project root and exit status.
 	computed := !generated && strings.ContainsAny(command, "$`%*?[{")
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
@@ -232,10 +243,19 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			}
 		}
 		name := hookQuoting.Replace(word)
+		if name == "cd" || name == "pushd" || name == "popd" {
+			retainHookInputs(plan, "*", reason+" (hook changes directory)", false)
+			return nil
+		}
+		base := cwd
+		if relative := hookRoot.Replace(name); relative != name {
+			name = relative
+			base = "."
+		}
 		if path.IsAbs(name) {
 			continue
 		}
-		name = path.Join(cwd, name)
+		name = path.Join(base, name)
 		if !fs.ValidPath(name) || name == "." {
 			continue
 		}
@@ -261,9 +281,27 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		if err != nil {
 			return fmt.Errorf("inspect %s for %s: %w", migrate.DiagnosticToken(name), reason, err)
 		}
-		// Structural JSON braces are not shell expansion.
-		metadata := path.Ext(name) == ".json" && json.Valid(file.Content)
-		retainHookInputs(plan, string(file.Content), reason+" through "+migrate.DiagnosticToken(name), generated || metadata)
+		through := reason + " through " + migrate.DiagnosticToken(name)
+		if path.Ext(name) != ".json" || !json.Valid(file.Content) {
+			retainHookInputs(plan, string(file.Content), through, generated)
+			continue
+		}
+		// Check decoded keys and values, including shell expansions inside
+		// scripts. Object and array delimiters are just JSON structure.
+		decoder := json.NewDecoder(bytes.NewReader(file.Content))
+		decoder.UseNumber()
+		for {
+			token, err := decoder.Token()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("inspect JSON input %s: %w", migrate.DiagnosticToken(name), err)
+			}
+			if literal, ok := token.(string); ok {
+				retainHookInputs(plan, literal, through, generated)
+			}
+		}
 	}
 	return nil
 }
