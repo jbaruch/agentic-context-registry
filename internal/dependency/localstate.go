@@ -52,6 +52,10 @@ func prepareStateWrites(before []realize.StateFile, state State) ([]realize.Stat
 	if err != nil {
 		return nil, err
 	}
+	projectData, err = PreserveSelectionEdit(before[0].BeforeContent, projectData)
+	if err != nil {
+		return nil, err
+	}
 	files := append([]realize.StateFile(nil), before...)
 	files[0].Content, files[0].Mode = projectData, realize.NativeDataMode(0o644)
 	files[1].Content, files[1].Mode = lockData, realize.NativeDataMode(0o644)

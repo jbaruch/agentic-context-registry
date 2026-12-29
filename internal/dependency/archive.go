@@ -29,10 +29,14 @@ const (
 	maxArchiveEntries = 10000
 )
 
+// ErrPackageStorage identifies local staging failures independent of package validity.
+var ErrPackageStorage = errors.New("package staging unavailable")
+
 type verifiedPackage struct {
 	Version          string
 	ContentHash      string
 	ManifestFilename string
+	Manifest         manifest.Manifest
 }
 
 func verifyPackageArchive(ctx context.Context, contents []byte, repository Repository, plugin string, locked LockedDependency, warnings io.Writer) (verifiedPackage, error) {
@@ -45,18 +49,23 @@ func verifyPackageArchive(ctx context.Context, contents []byte, repository Repos
 	if err != nil {
 		return verifiedPackage{}, err
 	}
-	if err := cleanup(); err != nil {
+	if err := releaseVerified(ctx, locked.Source, hash, pkg, cleanup); err != nil {
 		return verifiedPackage{}, err
 	}
-	return verifiedPackage{Version: pkg.Manifest.Version, ContentHash: hash, ManifestFilename: pkg.manifestFilename}, nil
+	return verifiedPackage{Version: pkg.Manifest.Version, ContentHash: hash, ManifestFilename: pkg.manifestFilename, Manifest: pkg.Manifest}, nil
 }
 
 func materializePackageArchive(ctx context.Context, contents []byte, repository Repository, plugin, diagnosticSource, purpose string, locked LockedDependency, warnings io.Writer) (_ MaterializedPackage, _ string, _ func() error, err error) {
 	root, err := os.MkdirTemp("", "acr-package-*")
 	if err != nil {
-		return MaterializedPackage{}, "", nil, diagnostic.WithAdvice(fmt.Errorf("create package %s directory: %w", purpose, diagnostic.OpaqueError(err)), "verify temporary storage is writable and retry")
+		return MaterializedPackage{}, "", nil, diagnostic.WithAdvice(fmt.Errorf("%w: create package %s directory: %w", ErrPackageStorage, purpose, diagnostic.OpaqueError(err)), "verify temporary storage is writable and retry")
 	}
-	remove := func() error { return diagnostic.OpaqueError(os.RemoveAll(root)) }
+	remove := func() error {
+		if err := os.RemoveAll(root); err != nil {
+			return fmt.Errorf("%w: %w", ErrPackageStorage, diagnostic.OpaqueError(err))
+		}
+		return nil
+	}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, remove())
@@ -343,13 +352,19 @@ func extractRegularFile(target, relative string, header *tar.Header, tarReader *
 	chmodErr := file.Chmod(packagemode.Normalize(os.FileMode(header.Mode)))
 	closeErr := file.Close()
 	if copyErr != nil {
+		// The tar is read from memory. A filesystem error during the copy
+		// therefore comes from writing the staging file.
+		var pathErr *os.PathError
+		if errors.As(copyErr, &pathErr) {
+			return diagnostic.WithAdvice(fmt.Errorf("extract package file %s: %w: %w", cli.DiagnosticToken(relative), ErrPackageStorage, diagnostic.PathCause(copyErr)), "verify temporary storage is writable and retry")
+		}
 		return diagnostic.WithAdvice(fmt.Errorf("extract package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(copyErr)), "retry the download")
 	}
 	if chmodErr != nil {
-		return diagnostic.WithAdvice(fmt.Errorf("set package file mode %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(chmodErr)), "verify temporary storage and retry")
+		return diagnostic.WithAdvice(fmt.Errorf("set package file mode %s: %w: %w", cli.DiagnosticToken(relative), ErrPackageStorage, diagnostic.PathCause(chmodErr)), "verify temporary storage and retry")
 	}
 	if closeErr != nil {
-		return diagnostic.WithAdvice(fmt.Errorf("close package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(closeErr)), "verify temporary storage and retry")
+		return diagnostic.WithAdvice(fmt.Errorf("close package file %s: %w: %w", cli.DiagnosticToken(relative), ErrPackageStorage, diagnostic.PathCause(closeErr)), "verify temporary storage and retry")
 	}
 	return nil
 }

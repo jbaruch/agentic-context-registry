@@ -218,6 +218,7 @@ var commandSpecs = map[Command]commandSpec{
 }
 
 type parsedFlags struct {
+	options           [][]string
 	output            OutputFormat
 	projectDirectory  string
 	dryRun            bool
@@ -250,11 +251,14 @@ type parsedFlags struct {
 	evalRepeats       int
 }
 
-func parseInvocation(command Command, args []string) (Invocation, bool, error) {
+func parseInvocation(command Command, args []string, capture ...*commandLine) (Invocation, bool, error) {
 	spec := commandSpecs[command]
 	flags, positionals, err := parseFlags(spec, args)
 	if err != nil {
 		return Invocation{}, false, err
+	}
+	if len(capture) != 0 {
+		*capture[0] = commandLine{command: command, project: flags.projectDirectory, options: flags.options, operands: positionals}
 	}
 	if flags.help {
 		return Invocation{}, true, nil
@@ -532,6 +536,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 	positionals := make([]string, 0, len(args))
 
 	for index := 0; index < len(args); index++ {
+		start := index
 		argument := args[index]
 		if argument == "--" {
 			positionals = append(positionals, args[index+1:]...)
@@ -819,6 +824,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			}
 			return parsedFlags{}, nil, usageError("unknown flag %q for %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
 		}
+		flags.options = append(flags.options, args[start:index+1])
 	}
 
 	return flags, positionals, nil

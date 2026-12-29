@@ -2,7 +2,7 @@ package adapter
 
 import (
 	"errors"
-	"strings"
+	"fmt"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -38,35 +38,35 @@ func TestUnsupportedCombinationsReportsEveryMiss(t *testing.T) {
 	}
 }
 
-func TestUnsupportedErrorMessageNamesEveryCombination(t *testing.T) {
-	t.Parallel()
-
-	err := &UnsupportedError{Combinations: []UnsupportedCombination{
-		{AdapterID: "fixture", Source: "github:owner/pkg", ArtifactID: "hook-a", Kind: ArtifactHook, Event: manifest.HookStop},
-		{AdapterID: "fixture", Source: "github:owner/pkg", ArtifactID: "rule-a", Kind: ArtifactRule},
-	}}
-	message := err.Error()
-	if !strings.Contains(message, CodeUnsupportedAdapterCapability) || !strings.Contains(message, "hook-a") || !strings.Contains(message, "rule-a") {
-		t.Fatalf("UnsupportedError.Error() = %q", message)
+func TestCapabilitySummary(t *testing.T) {
+	var many []UnsupportedCombination
+	for i := 0; i < 42; i++ {
+		kind, source := ArtifactRule, "github:jbaruch/coding-policy"
+		if i >= 35 {
+			kind, source = ArtifactSkill, "github:jbaruch/software-factory"
+		}
+		many = append(many, UnsupportedCombination{AdapterID: "antigravity", Kind: kind, Source: source, ArtifactID: fmt.Sprintf("artifact-%d", i)})
 	}
-}
-
-func TestUnsupportedErrorPutsGuidanceOnItsOwnLine(t *testing.T) {
-	t.Parallel()
-
-	err := &UnsupportedError{Combinations: []UnsupportedCombination{
-		{AdapterID: "antigravity", Source: "github:owner/pkg", ArtifactID: "rule-a", Kind: ArtifactRule},
-		{AdapterID: "antigravity", Source: "github:owner/pkg", ArtifactID: "script-a", Kind: ArtifactScript},
-	}}
-	const rule = CodeUnsupportedAdapterCapability + `: adapter "antigravity" cannot realize rule "rule-a" from github:owner/pkg`
-	const script = CodeUnsupportedAdapterCapability + `: adapter "antigravity" cannot realize script "script-a" from github:owner/pkg`
-	const ruleFix = "select Codex with a root AGENTS.md host, or configure Claude to share that host"
-	const scriptFix = "also select Claude Code, Codex or Cursor to deliver scripts"
-	if got, want := err.Error(), "unsupported adapter capabilities: "+rule+"; "+ruleFix+"; "+script+"; "+scriptFix; got != want {
-		t.Fatalf("Error() = %q, want %q", got, want)
-	}
-	if got, want := err.TextMessage(), "unsupported adapter capabilities: "+rule+"\n"+ruleFix+"\n"+script+"\n"+scriptFix; got != want {
-		t.Fatalf("TextMessage() = %q, want %q", got, want)
+	hook := UnsupportedCombination{AdapterID: "cursor", Kind: ArtifactHook, Source: "github:owner/plugin", ArtifactID: "guard", Event: manifest.HookStop}
+	for _, tc := range []struct {
+		name         string
+		combinations []UnsupportedCombination
+		want         string
+	}{
+		{"owner report", many, `antigravity cannot load 35 rules, 7 skills from jbaruch/coding-policy, jbaruch/software-factory.
+  - Select a compatible companion agent for Antigravity.
+  - Run acr realize without --agent to configure shared skills.`},
+		{"hook event", []UnsupportedCombination{hook}, `cursor cannot load 1 hook (stop) from owner/plugin.
+  - Remove the unsupported selection or artifact.`},
+		{"two adapters", []UnsupportedCombination{hook, {AdapterID: "codex", Kind: ArtifactRule, Source: "github:owner/other"}}, `codex cannot load 1 rule from owner/other.
+cursor cannot load 1 hook (stop) from owner/plugin.
+  - Remove the unsupported selection or artifact.`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := (&UnsupportedError{Combinations: tc.combinations}).TextMessage(); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

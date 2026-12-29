@@ -82,7 +82,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if err == nil && loadErr != nil && policy == freshness.PolicyNone {
 		result.Notices = append(result.Notices, projectStateLoadNotice(invocation.ProjectDirectory))
 	}
-	cliResult := cli.Result{Value: result, Notices: freshnessNotices(result.Notices)}
+	cliResult := cli.Result{PackageContents: result.contents, Value: result, Notices: freshnessNotices(result.Notices)}
 	if err == nil {
 		return cliResult, nil
 	}

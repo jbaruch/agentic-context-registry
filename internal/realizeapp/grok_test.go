@@ -1,10 +1,13 @@
 package realizeapp
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -51,47 +54,72 @@ func TestGrokRealizeWritesRulesAndSkipsHooks(t *testing.T) {
 	}
 }
 
-// Grok runs the hooks in .claude/settings.json and .cursor/hooks.json from the
-// git root and lets the call proceed when one cannot start, so a package guard
-// realized for Claude Code or Cursor beside Grok is refused before any write.
-func TestGrokRefusesPackageHooksClaudeOrCursorWouldLoad(t *testing.T) {
+// Grok runs the hooks in .claude/settings.json and .cursor/hooks.json beside
+// its own binding, so a package guard realized for Claude Code or Cursor
+// beside Grok stands down when Grok runs it. Only a selected Grok that writes
+// its binding, in a POSIX Git checkout, stands the copies down. A subset that
+// leaves Grok out writes no prefix, and once Grok keeps hook entries such a
+// subset is refused, since the kept binding may not match what it rewrites.
+func TestGrokCompanionHooksStandDown(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		configured []string
 		args       []string
+		git, prior bool
+		target     string
+		standDown  bool
+		refused    string
 	}{
-		{name: "claude-code", configured: []string{"claude-code", "grok"}},
-		{name: "cursor", configured: []string{"cursor", "grok"}},
-		{name: "claude-code subset", configured: []string{"claude-code", "grok"}, args: []string{"--agent", "claude-code"}},
-		{name: "cursor subset", configured: []string{"cursor", "grok"}, args: []string{"--agent", "cursor"}},
+		{name: "claude-code", configured: []string{"claude-code", "grok"}, git: true, target: ".claude/settings.json", standDown: true},
+		{name: "cursor", configured: []string{"cursor", "grok"}, git: true, target: ".cursor/hooks.json", standDown: true},
+		{name: "claude-code outside Git", configured: []string{"claude-code", "grok"}, target: ".claude/settings.json"},
+		{name: "fresh claude-code subset", configured: []string{"claude-code", "grok"}, args: []string{"--agent", "claude-code"}, git: true, target: ".claude/settings.json"},
+		{name: "fresh cursor subset", configured: []string{"cursor", "grok"}, args: []string{"--agent", "cursor"}, git: true, target: ".cursor/hooks.json"},
+		{name: "claude-code subset keeping Grok hooks", configured: []string{"claude-code", "grok"}, args: []string{"--agent", "claude-code"}, git: true, prior: true, target: ".claude/settings.json", refused: "--agent claude-code also needs grok"},
+		{name: "cursor subset keeping Grok hooks", configured: []string{"cursor", "grok"}, args: []string{"--agent", "cursor"}, git: true, prior: true, target: ".cursor/hooks.json", refused: "--agent cursor also needs grok"},
+		{name: "claude-code subset keeping Cursor hooks", configured: []string{"claude-code", "cursor"}, args: []string{"--agent", "claude-code"}, git: true, prior: true, target: ".claude/settings.json", refused: "--agent claude-code also needs cursor"},
+		{name: "subset naming the kept host", configured: []string{"claude-code", "grok"}, args: []string{"--agent", "claude-code", "--agent", "grok"}, git: true, prior: true, target: ".claude/settings.json", standDown: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			if test.git && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+				t.Skip("Grok native hook projection is scoped to Linux and macOS")
+			}
 			projectRoot, packageRoot, state, value := realizationFixture(t)
 			writeFixture(t, filepath.Join(packageRoot, "hooks", "deny.sh"), []byte("#!/bin/sh\nexit 2\n"), 0o755)
 			value.Artifacts.Hooks = []manifest.HookArtifact{{ID: "deny", Path: "hooks/deny.sh", Event: manifest.HookPreToolUse}}
-			state.Project.Agents = test.configured
+			state.Project.Agents, state.Project.Freshness = test.configured, "none"
 			if err := dependency.WriteState(projectRoot, state); err != nil {
 				t.Fatal(err)
 			}
 			application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-			before := hashProjectTree(t, projectRoot)
-			for _, command := range []string{"realize", "check"} {
-				args := append([]string{command, "--project", projectRoot, "--json"}, test.args...)
-				stdout, stderr, exitCode := runCLI(t, application, args...)
-				var reply struct {
-					Error struct{ Code, Message string }
-				}
-				if err := json.Unmarshal([]byte(stderr), &reply); err != nil || stdout != "" {
-					t.Fatalf("%s stdout = %q, stderr = %q (%v)", command, stdout, stderr, err)
-				}
-				if exitCode != cli.ExitConflict || reply.Error.Code != "unsupported_adapter_capability" ||
-					!strings.Contains(reply.Error.Message, `cannot realize hook "deny" event "pre-tool-use"`) ||
-					!strings.Contains(reply.Error.Message, "Remove grok from agents.yaml") {
-					t.Fatalf("%s exit = %d, error = %#v", command, exitCode, reply.Error)
+			if test.git {
+				initRepository(t, projectRoot)
+			}
+			if test.prior {
+				realizeProject(t, application, projectRoot)
+				if err := os.Remove(filepath.Join(projectRoot, test.target)); err != nil {
+					t.Fatal(err)
 				}
 			}
-			if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(after, before) {
-				t.Fatalf("refused realization changed the project:\nbefore %v\nafter %v", before, after)
+			if test.refused != "" {
+				before := hashProjectTree(t, projectRoot)
+				stdout, stderr, exitCode := runCLI(t, application, append([]string{"realize", "--project", projectRoot}, test.args...)...)
+				if exitCode != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, test.refused) {
+					t.Fatalf("realize exit = %d, stdout = %q, stderr = %q, want %q", exitCode, stdout, stderr, test.refused)
+				}
+				if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(after, before) {
+					t.Fatal("refused subset changed the project")
+				}
+				return
+			}
+			for _, command := range []string{"realize", "check"} {
+				args := append([]string{command, "--project", projectRoot}, test.args...)
+				if stdout, stderr, exitCode := runCLI(t, application, args...); exitCode != cli.ExitSuccess {
+					t.Fatalf("%s exit = %d, stdout = %q, stderr = %q", command, exitCode, stdout, stderr)
+				}
+			}
+			if config := readProjectFile(t, projectRoot, test.target); bytes.Contains(config, []byte("GROK_HOOK_EVENT")) != test.standDown {
+				t.Fatalf("%s stands down under Grok = %t, want %t: %s", test.target, !test.standDown, test.standDown, config)
 			}
 		})
 	}
@@ -358,6 +386,85 @@ func TestGrokRulesInAHostGrokLoads(t *testing.T) {
 // outputs and the subset's own would both be loaded by Grok, the subset is
 // refused before any write; selecting both agents reconciles them.
 func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
+	t.Run("cursor with a changed retained Claude binding", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows realization supports only Codex")
+		}
+		root, packageRoot, state, value := realizationFixture(t)
+		initRepository(t, root)
+		value.Artifacts.Rules = nil
+		state.Project.Agents = []string{"claude-code", "cursor", "grok"}
+		if err := dependency.WriteState(root, state); err != nil {
+			t.Fatal(err)
+		}
+		application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+		realizeGrokSubset(t, application, root)
+		const settings = ".claude/settings.json"
+		config := readProjectFile(t, root, settings)
+		checkCursor := func(wantGuard bool) {
+			t.Helper()
+			realizeGrokSubset(t, application, root, "--agent", "cursor")
+			const path = ".cursor/hooks.json"
+			current := readProjectFile(t, root, path)
+			if freshnessHookCount(t, path, current) != 1 || bytes.Contains(current, []byte("GROK_HOOK_EVENT")) != wantGuard {
+				t.Fatalf("want one Cursor freshness binding with Grok guard %t, got %s", wantGuard, current)
+			}
+		}
+		var reordered map[string]any
+		if err := json.Unmarshal(config, &reordered); err != nil {
+			t.Fatal(err)
+		}
+		reordered["env"] = map[string]any{}
+		sorted, err := json.Marshal(reordered)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited := bytes.Replace(sorted, []byte(`"type":"command"`), []byte(`"type":"command","timeout":30`), 1)
+		writeFixture(t, filepath.Join(root, settings), edited, 0o644)
+		checkRefusal := func(path string) {
+			t.Helper()
+			before := hashProjectTree(t, root)
+			_, stderr, code := runCLI(t, application, "realize", "--project", root, "--agent", "cursor")
+			if code == cli.ExitSuccess || !strings.Contains(stderr, path) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+				t.Fatalf("changed retained input %s: exit %d, stderr %q", path, code, stderr)
+			}
+		}
+		checkRefusal(settings)
+		writeFixture(t, filepath.Join(root, settings), []byte(`{"hooks":{}}`), 0o644)
+		checkCursor(false)
+		writeFixture(t, filepath.Join(root, settings), sorted, 0o644)
+		marshal := application.service.marshalState
+		application.service.marshalState = func(state dependency.State) ([]byte, []byte, error) {
+			writeFixture(t, filepath.Join(root, settings), []byte(`{"hooks":{}}`), 0o644)
+			return marshal(state)
+		}
+		before := readProjectFile(t, root, ".cursor/hooks.json")
+		_, stderr, code := runCLI(t, application, "realize", "--project", root, "--agent", "cursor")
+		if code == cli.ExitSuccess || !strings.Contains(stderr, "retained claude-code freshness binding changed") {
+			t.Fatalf("concurrent edit: exit %d, stderr %q", code, stderr)
+		}
+		if !bytes.Equal(before, readProjectFile(t, root, ".cursor/hooks.json")) {
+			t.Fatal("concurrent edit installed a stale Cursor guard")
+		}
+		application.service.marshalState = marshal
+		checkCursor(false)
+		writeFixture(t, filepath.Join(root, settings), sorted, 0o644)
+		checkCursor(true)
+		const script = ".claude/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"
+		if err := os.Rename(filepath.Join(root, script), filepath.Join(root, filepath.Dir(script), "moved.sh")); err != nil {
+			t.Fatal(err)
+		}
+		moved := bytes.ReplaceAll(sorted, []byte(script), []byte(filepath.Dir(script)+"/moved.sh"))
+		writeFixture(t, filepath.Join(root, settings), moved, 0o644)
+		setFreshnessPolicy(t, root, "outdated")
+		checkRefusal(settings)
+		writeFixture(t, filepath.Join(root, settings), sorted, 0o644)
+		checkCursor(false)
+
+		writeFixture(t, filepath.Join(root, script), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+		writeFixture(t, filepath.Join(root, settings), []byte(`{"hooks":{}}`), 0o644)
+		checkRefusal(script)
+	})
 	t.Run("retained grok output beside claude-code", func(t *testing.T) {
 		projectRoot, application := grokSkillFixture(t, []string{"grok"}, false)
 		realizeGrokSubset(t, application, projectRoot)
@@ -415,6 +522,74 @@ func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
 		realizeGrokSubset(t, application, projectRoot, "--agent", "codex", "--agent", "grok")
 		assertGrokSeesOneCopy(t, projectRoot, ".agents/skills", "AGENTS.md")
 	})
+}
+
+func setFreshnessPolicy(t *testing.T, root, policy string) {
+	t.Helper()
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Freshness = policy
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReorderedFreshnessPolicyRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows realization supports only Codex")
+	}
+	for _, tc := range []struct {
+		retained, selected, path string
+		original, reordered      string
+	}{
+		{"claude-code", "cursor", ".claude/settings.json", `"type":"command","command":%s`, `"command":%s,"type":"command"`},
+		{"cursor", "claude-code", ".cursor/hooks.json", `"command":%s,"timeout":600`, `"timeout":600,"command":%s`},
+	} {
+		t.Run(tc.retained, func(t *testing.T) {
+			root := t.TempDir()
+			state := dependency.State{
+				Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"claude-code", "cursor", "grok"}, Freshness: "install"},
+				Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+			}
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			app := &Application{service: NewService(noPackageLoader{}), fallback: cli.UnavailableApplication{}}
+			realizeGrokSubset(t, app, root)
+			setFreshnessPolicy(t, root, "outdated")
+			config := readProjectFile(t, root, tc.path)
+			commands := freshnessCommands(t, tc.path, config)
+			if len(commands) != 1 {
+				t.Fatalf("expected one freshness handler in %s, got %d", tc.path, len(commands))
+			}
+			command, err := json.Marshal(commands[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := []byte(fmt.Sprintf(tc.original, command))
+			reordered := []byte(fmt.Sprintf(tc.reordered, command))
+			if !bytes.Contains(config, original) {
+				t.Fatalf("missing original handler in %s", tc.path)
+			}
+			edited := bytes.Replace(config, original, reordered, 1)
+			writeFixture(t, filepath.Join(root, tc.path), edited, 0o644)
+			tree := hashProjectTree(t, root)
+			_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", tc.selected)
+			if code != cli.ExitUsage || !strings.Contains(stderr, "field order") || !strings.Contains(stderr, "delete") || !reflect.DeepEqual(tree, hashProjectTree(t, root)) {
+				t.Fatalf("reordered %s policy change: exit %d, stderr %q", tc.path, code, stderr)
+			}
+			if tc.retained == "claude-code" {
+				writeFixture(t, filepath.Join(root, tc.path), config, 0o644)
+				realizeGrokSubset(t, app, root, "--agent", tc.selected, "--agent", tc.retained)
+			} else {
+				withoutHandler := bytes.Replace(edited, []byte("{"+string(reordered)+"}"), nil, 1)
+				writeFixture(t, filepath.Join(root, tc.path), withoutHandler, 0o644)
+				realizeGrokSubset(t, app, root, "--agent", tc.selected)
+			}
+		})
+	}
 }
 
 // Grok loads the instruction files of every configured or retained agent, so

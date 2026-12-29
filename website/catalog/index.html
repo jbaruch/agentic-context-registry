@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080c19">
+  <title>Plugin catalog · ACR</title>
+  <meta name="robots" content="noindex">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body class="catalog-page">
+  <a class="skip" href="#catalog">Skip to main</a>
+  <div class="sky">
+    <header class="wrap">
+      <a class="brand" href="../" aria-label="ACR home">
+        <svg width="38" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <path d="M2 26 20 16 38 26 20 36Z" fill="#877cff"/>
+          <path d="M2 19 20 9 38 19 20 29Z" fill="#7ea5ff"/>
+          <path d="M2 12 20 2 38 12 20 22Z" fill="#81f3d9"/>
+        </svg>acr
+      </a>
+      <nav>
+        <a aria-current="page" href="./">Catalog</a>
+        <a href="../#trust">Trust</a>
+        <a href="https://github.com/jbaruch/agentic-context-registry/tree/main/docs">Docs</a>
+      </nav>
+    </header>
+  </div>
+  <main class="wrap" id="catalog" tabindex="-1">
+    <div class="eyebrow">Plugin catalog</div>
+    <h1>Find a plugin</h1>
+    <p class="lead">Browse the latest stable release found for each public GitHub plugin. Inspect a release, then copy its install command. ACR downloads it from GitHub.</p>
+    <p class="hook-note"><b>Listings have no security review.</b> Hooks and scripts can run code on your machine. Inspect the source before installing.</p>
+    <div id="catalog-app">
+      <p class="state">Search needs scripts. If you know the repository, use <code>acr install owner/repo</code> from its README. To pin a revision, run <code>acr install 'github:owner/repo@COMMIT'</code>. Replace COMMIT with the full SHA you inspected. You can also <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md#selecting-a-github-plugin">select a plugin in a repository</a>.</p>
+    </div>
+    <p class="note">The catalog is a daily snapshot of releases only. Commit-only projects, tag-only repos, prereleases and older versions are not listed. Authors can <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md#the-plugin-catalog">read about the catalog</a>. Check <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md">adapter limits</a> before you install.</p>
+    <p class="note">“No hooks” means the manifest declares no hooks. Scripts can still run code.</p>
+  </main>
+  <script type="module" src="../Catalog.jsx"></script>
+</body>
+</html>

@@ -34,3 +34,22 @@ func TestSharedSkillsRequiresItsOwnSchemaVersion(t *testing.T) {
 		t.Fatalf("agents.yaml lost the declaration:\n%s", projectData)
 	}
 }
+
+func TestSharingEditPreservesOriginalYAML(t *testing.T) {
+	for _, tc := range []struct{ name, original, expected string }{
+		{"flow", "{schemaVersion: 6, agents: [codex, antigravity]} # footer\r\n", "{sharedSkills: true, schemaVersion: 6, agents: [codex, antigravity]} # footer\r\n"},
+		{"remove quoted host", "schemaVersion: 6\nagents: [antigravity, 'cursor', codex] # keep host order\n", "sharedSkills: true\nschemaVersion: 6\nagents: [antigravity,  codex] # keep host order\n"},
+		{"comments and order", "# team\r\nagents: [codex, antigravity] # hosts\r\nschemaVersion: 6\r\nsharedSkills: FALSE  # disabled\r\n", "# team\r\nagents: [codex, antigravity] # hosts\r\nschemaVersion: 6\r\nsharedSkills: true  # disabled\r\n"},
+		{"host and schema", "# project\nschemaVersion: 2 # old\nagents:\n  - 'codex' # selected\nsharedSkills: false # setting\n", "# project\nschemaVersion: 6 # old\nagents:\n  - antigravity\n  - 'codex' # selected\nsharedSkills: true # setting\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := tc.expected
+
+			candidate := []byte("schemaVersion: 6\nagents: [antigravity, codex]\nsharedSkills: true\n")
+			got, err := PreserveSelectionEdit([]byte(tc.original), candidate)
+			if err != nil || string(got) != want {
+				t.Fatalf("project edit = %q, %v; want %q", got, err, want)
+			}
+		})
+	}
+}
