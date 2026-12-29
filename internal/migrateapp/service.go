@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -392,6 +393,20 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err := dependency.NewService(service.resolver).ResolveMissingTessl(ctx, &desired); err != nil {
 		return migrate.MigrationReport{}, err
 	}
+	previous, retry := existing.Lock.Extra[retainedTesslProof].(string)
+	if retry && !options.Finalize {
+		// A new coexistence inventory supersedes the previous cleanup only
+		// when the installed consumer has a different manifest.
+		manifest, readErr := adapter.SnapshotFromRoot(root).ReadFile("tessl.json")
+		if readErr != nil {
+			return migrate.MigrationReport{}, readErr
+		}
+		hash, _, _ := strings.Cut(previous, " ")
+		if migrate.HashFinalizationContent(manifest.Content) != hash {
+			desired.Lock.Extra = maps.Clone(desired.Lock.Extra)
+			delete(desired.Lock.Extra, retainedTesslProof)
+		}
+	}
 	desired.Project.Agents = selectedAgents(inventory)
 	if len(desired.Project.Agents) == 0 {
 		// Migration selects from Tessl's native evidence, not agents.yaml or
@@ -485,7 +500,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		// their gates only exist once the plan has been built against the
 		// ledger. Planning is read-only and runs before the readiness
 		// decision for exactly that reason.
-		plan, planBlockers, err := options.args.planFinalization(root.Name(), inventory, ledger, accepted)
+		plan, planBlockers, err := options.args.planFinalization(root.Name(), inventory, ledger, accepted, previous)
 		if err != nil {
 			var conflict *preserve.ConflictError
 			if errors.As(err, &conflict) && conflict.Code == preserve.CodeConfigConflict {
@@ -500,14 +515,6 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 				Code: blockerPlanFailed, Detail: "finalization could not build a removal plan for this project",
 				Remedy: "resolve the reported failure, then re-run " + options.args.command(retryMigration),
 			}, err)
-		}
-		previous, retry := existing.Lock.Extra[retainedTesslProof].(string)
-		if retry && !checkRetainedFiles(&plan, previous) {
-			planBlockers = append(planBlockers, migrate.Blocker{
-				Code: blockerAmbiguousPath, Path: "tessl.json",
-				Detail: "the manifest changed since finalization",
-				Remedy: "review the changed manifest and restore the retained version before retrying",
-			})
 		}
 		finalizePlan = plan
 		report.Blockers = append(append([]migrate.Blocker{}, options.args.coverageBlockers(inventory, report.EffectiveDiffs, accepted, reviewable)...), planBlockers...)

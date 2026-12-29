@@ -59,7 +59,7 @@ func isDispatcher(command string, args any) bool {
 				if !strings.HasPrefix(flag, "-") || flag == "-" || wrapper == "command" && flag != "-p" {
 					break
 				}
-				if wrapper == "exec" && !strings.HasPrefix(flag, "--") && strings.HasSuffix(flag, "a") {
+				if wrapper == "exec" && strings.TrimLeft(strings.TrimPrefix(flag, "-"), "cl") == "a" {
 					if len(words) < 3 {
 						return false
 					}
@@ -281,16 +281,17 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 // A native link is itself an input when a hook globs a file below it.
 func nativeInputPattern(command, filename, cwd string) bool {
 	original := cwd
-	directory := false
+	directory, options := false, false
 	for _, word := range hookWords.FindAllString(command, -1) {
-		if directory && strings.HasPrefix(word, "-") && word != "-" {
+		if options && strings.HasPrefix(word, "-") && word != "-" {
+			options = word != "--"
 			continue
 		}
-		if word == "cd" || word == "pushd" {
-			directory = true
+		if !directory && (word == "cd" || word == "pushd") {
+			directory, options = true, true
 			continue
 		}
-		if word == "popd" {
+		if !directory && word == "popd" {
 			cwd = original
 			continue
 		}
@@ -304,7 +305,7 @@ func nativeInputPattern(command, filename, cwd string) bool {
 		}
 		if directory {
 			cwd = next
-			directory = false
+			directory, options = false, false
 		}
 	}
 	return false

@@ -203,12 +203,9 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 			return migrate.MigrationReport{}, nil
 		}
 	}
-	plan, blockers, err := options.args.planFinalization(root.Name(), inventory, ledger, migrate.AcceptedSet{})
+	plan, blockers, err := options.args.planFinalization(root.Name(), inventory, ledger, migrate.AcceptedSet{}, proof)
 	if err != nil {
 		return migrate.MigrationReport{}, err
-	}
-	if !checkRetainedFiles(&plan, proof) {
-		return migrate.MigrationReport{}, nil
 	}
 	pending := len(plan.Edits) != 0
 	for _, edit := range plan.Edits {
@@ -283,7 +280,7 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 	return report, nil
 }
 
-func (args migrationArgs) planFinalization(projectDirectory string, inventory migrate.Report, ledger realize.Ledger, accepted migrate.AcceptedSet) (plan migrate.FinalizePlan, blockers []migrate.Blocker, err error) {
+func (args migrationArgs) planFinalization(projectDirectory string, inventory migrate.Report, ledger realize.Ledger, accepted migrate.AcceptedSet, proof string) (plan migrate.FinalizePlan, blockers []migrate.Blocker, err error) {
 	snapshot, err := adapter.NewRootSnapshot(projectDirectory)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
@@ -449,6 +446,13 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 				break
 			}
 		}
+	}
+	if proof != "" && !checkRetainedFiles(&plan, proof) {
+		blockers = append(blockers, migrate.Blocker{
+			Code: blockerAmbiguousPath, Path: "tessl.json",
+			Detail: "the manifest changed since finalization",
+			Remedy: "review the changed manifest and rerun " + args.command(applyCoexistence) + " with the updated installation",
+		})
 	}
 	// The dangling check runs against the finished plan: a retained link is
 	// only safe once every removal it could depend on is known.

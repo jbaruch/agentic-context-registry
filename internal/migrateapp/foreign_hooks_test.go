@@ -98,7 +98,7 @@ func TestFinalizeRefusesUnprovenHookGroups(t *testing.T) {
 func TestFinalizeRefusesExtraDispatcherArguments(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	writeProjectFile(t, root, ".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"tessl hook run","args":["keep"]}]}]}}`)
-	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{}, "")
 	if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || len(plan.Edits) != 0 {
 		t.Fatalf("expected a hooks.Stop conflict without edits, got %d edits, err=%v", len(plan.Edits), err)
 	}
@@ -114,7 +114,7 @@ func TestFinalizeSelectsOnlyRenderedHookCommands(t *testing.T) {
 	const script = `{"hooks":[{"type":"command","command":"bash","args":["${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/alpha/hooks/session-start.sh"]}]}`
 	root := seedConsumer(t)
 	writeProjectFile(t, root, path, `{`+other+`,"hooks":{"SessionStart":[`+keep+`,`+dispatcher+`,`+script+`]}}`)
-	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestFinalizeSplicesNativeDispatchers(t *testing.T) {
 	const flat = `{"command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"stop\" --agent=cursor --schema-version=1"}`
 	writeProjectFile(t, root, codex, prefix+group)
 	writeProjectFile(t, root, cursor, `{"version":1,"hooks":{"stop":[`+flat+`,{"command":"keep"}]}}`)
-	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestFinalizeRemovesIndentedDispatcher(t *testing.T) {
 	}
 	group := "{\n  \"hooks\": [ {\n    \"type\": \"command\", \"command\": " + string(command) + "\n  } ]\n}"
 	writeProjectFile(t, root, config, `{"hooks":{"Stop":[`+group+","+user+`]}}`)
-	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{}, "")
 	if got := string(planPaths(plan)[config].After); err != nil || got != `{"hooks":{"Stop":[`+user+`]}}` {
 		t.Fatalf("expected only the indented dispatcher to retire: %s, %v", got, err)
 	}
@@ -288,13 +288,13 @@ func TestFinalizeMatchesDeclaredScriptArguments(t *testing.T) {
 			writeProjectFile(t, root, manifest, `{"name":"example/alpha","hooks":{"SessionStart":[{"hooks":[{"type":"command",`+tc.declaration+`}]}]}}`)
 			content := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command",` + tc.handler + `}]}]}}`
 			writeProjectFile(t, root, settings, content)
-			plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+			plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{}, "")
 			edits := planPaths(plan)
 			if err != nil || string(edits[settings].After) != `{"hooks":{"SessionStart":[]}}` || edits[script].Operation != "" {
 				t.Fatalf("remove only the exact invocation and retain the script: %v", err)
 			}
 			writeProjectFile(t, root, settings, strings.Replace(content, "session-end", "user-argument", 1))
-			plan, _, err = migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+			plan, _, err = migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{}, "")
 			edits = planPaths(plan)
 			if err != nil || edits[settings].Operation != "" || edits[script].Operation != "" {
 				t.Fatalf("changed argument must keep both invocation and script: %v", err)
@@ -311,7 +311,7 @@ func TestFinalizeMatchesDeclaredHookMatcher(t *testing.T) {
 	rendered := strings.Replace(group, "${TESSL_PLUGIN_DIR}", "${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/alpha", 1)
 	other := strings.Replace(rendered, "Bash", "Write", 1)
 	writeProjectFile(t, root, settings, `{"hooks":{"PreToolUse":[`+rendered+","+other+`]}}`)
-	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{}, "")
 	if got := string(planPaths(plan)[settings].After); err != nil || got != `{"hooks":{"PreToolUse":[`+other+`]}}` {
 		t.Fatalf("expected only the declared Bash group to retire: %s, %v", got, err)
 	}
@@ -353,6 +353,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"command tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"exec -a tessl tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"exec -aapp-alpha tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -u DEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -uDEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -S 'tessl hook run' --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
@@ -702,9 +703,12 @@ func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
+			if err := os.Mkdir(filepath.Join(root, "-tools"), 0755); err != nil {
+				t.Fatal(err)
+			}
 			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+input+`"}]}]}}`)
 			coexist(t, root)
 			gitCommitFixture(t, root)
@@ -850,11 +854,11 @@ func TestRetryRejectsManifestReplacedBeforePlanning(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	proof := migrate.HashFinalizationContent([]byte(readProjectFile(t, root, "tessl.json")))
 	writeProjectFile(t, root, "tessl.json", readProjectFile(t, root, "tessl.json")+"\n")
-	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	_, blockers, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{}, proof)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if checkRetainedFiles(&plan, proof) {
+	if !slices.ContainsFunc(blockers, func(b migrate.Blocker) bool { return b.Path == "tessl.json" && b.Code == blockerAmbiguousPath }) {
 		t.Fatal("a replacement after verification must invalidate cleanup")
 	}
 }
@@ -920,14 +924,14 @@ func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 }
 
 func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
-	for _, origin := range []string{"manifest", "cli", "pinned", "mapping file", "lock only"} {
+	for _, origin := range []string{"manifest", "cli", "pinned", "mapping file", "lock only", "reinstalled"} {
 		t.Run(origin, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
 			plugin := strings.Replace(readProjectFile(t, root, manifest), `"name":`, `"repository":"https://github.com/owner/replacement","name":`, 1)
 			writeProjectFile(t, root, manifest, plugin)
 			command := "cat tessl.json"
-			if origin == "lock only" {
+			if origin == "lock only" || origin == "reinstalled" {
 				command = "cat $INPUT .claude/skills/tessl__review/SKILL.md"
 			}
 			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+command+`"}]}]}}`)
@@ -953,6 +957,22 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 			}
 			if applied := decodeAcceptanceEnvelope(t, stdout).Result; !applied.Wrote {
 				t.Fatal("first apply must report the alias lock write")
+			} else if origin == "reinstalled" {
+				writeProjectFile(t, root, "tessl.json", strings.Replace(readProjectFile(t, root, "tessl.json"), "legacy", "updated", 1))
+				writeProjectFile(t, root, manifest, strings.Replace(plugin, "legacy", "updated", 1))
+				writeProjectFile(t, root, ".tessl/RULES.md", "# Updated rules\n")
+				if err := os.Remove(filepath.Join(root, ".claude/settings.local.json")); err != nil {
+					t.Fatal(err)
+				}
+				if _, stderr, code := runCLI(t, app, args[:len(args)-2]...); code != 0 {
+					t.Fatalf("coexistence after reinstall: %d %.380s", code, stderr)
+				}
+				gitCommitFixture(t, root)
+				if _, stderr, code := runCLI(t, app, args...); code != 0 {
+					t.Fatalf("updated installation: %d %.380s", code, stderr)
+				}
+				assertCleanFixtureAbsent(t, root, "tessl.json", ".tessl/RULES.md")
+				return
 			} else if origin == "lock only" {
 				if len(applied.Removed) != 0 || len(applied.Reanchored) != 0 {
 					t.Fatalf("expected only a lock write, removed=%v reanchored=%v", applied.Removed, applied.Reanchored)
@@ -976,14 +996,22 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 				const index = ".tessl/RULES.md"
 				const notes = "# Personal notes\n"
 				writeProjectFile(t, root, index, notes)
+				writeProjectFile(t, root, ".agents/skills/audit/SKILL.md", "# Audit\n")
+				const notesLink = ".agents/skills/audit/notes.md"
+				if err := os.Symlink("../../../"+index, filepath.Join(root, notesLink)); err != nil {
+					t.Fatal(err)
+				}
 				for _, hookPresent := range []bool{true, false} {
 					if !hookPresent {
 						if err := os.Remove(filepath.Join(root, ".claude/settings.local.json")); err != nil {
 							t.Fatal(err)
 						}
 					}
+					if _, stderr, code := runCLI(t, app, append(args, "--dry-run")...); code != 0 || readProjectFile(t, root, notesLink) != notes {
+						t.Fatalf("preview with hook=%t must preserve the linked index: %d %.380s", hookPresent, code, stderr)
+					}
 					stdout, stderr, code = runCLI(t, app, args...)
-					if code != 0 || readProjectFile(t, root, index) != notes || hookPresent && decodeAcceptanceEnvelope(t, stdout).Result.Wrote {
+					if code != 0 || readProjectFile(t, root, notesLink) != notes || hookPresent && decodeAcceptanceEnvelope(t, stdout).Result.Wrote {
 						t.Fatalf("retry with hook=%t must preserve the new index: %d %.380s", hookPresent, code, stderr)
 					}
 				}
@@ -1330,7 +1358,7 @@ func TestFinalizeScriptRequiresOwnedPluginCopy(t *testing.T) {
 	if err := realize.ValidateLedger(ledger); err != nil {
 		t.Fatal(err)
 	}
-	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), ledger, migrate.AcceptedSet{})
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), ledger, migrate.AcceptedSet{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

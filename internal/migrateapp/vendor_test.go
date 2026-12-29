@@ -899,7 +899,7 @@ func TestStructuredFinalizeEditHashesWholeBeforeImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, inventory, ledger, migrate.AcceptedSet{})
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, inventory, ledger, migrate.AcceptedSet{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
