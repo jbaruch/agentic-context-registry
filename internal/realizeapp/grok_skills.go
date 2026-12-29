@@ -28,7 +28,7 @@ type grokSkill struct {
 
 // Coalesce equivalent skills on Grok's own surface before rebasing package
 // references. Required native IDs on another agent's surface remain distinct.
-func shareGrokSkills(packages []adapter.Package) error {
+func planGrokSkills(packages []adapter.Package, layout adapter.SkillLayout) error {
 	groups := map[string][]grokSkill{}
 	for i := range packages {
 		pkg := &packages[i]
@@ -48,11 +48,15 @@ func shareGrokSkills(packages []adapter.Package) error {
 			groups[name] = append(groups[name], grokSkill{pkg, skill, dir})
 		}
 	}
-	for _, group := range groups {
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		group := groups[name]
 		if len(group) < 2 {
 			continue
 		}
 		slices.SortFunc(group, func(a, b grokSkill) int { return cmp.Compare(a.directory, b.directory) })
+		if !layout.Writes("grok") {
+			return cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Grok loads both %s and %s as %q from %s. Select packages with distinct skill names or rename one of the declared skills.", group[0].directory, group[1].directory, name, layout.Tree("grok"))
+		}
 		for _, skill := range group[1:] {
 			if skill.pkg.GrokSkillAliases == nil {
 				skill.pkg.GrokSkillAliases = map[string]string{}

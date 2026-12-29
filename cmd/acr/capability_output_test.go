@@ -428,6 +428,30 @@ func TestGrokRuleHostRefusal(t *testing.T) {
 	}
 }
 
+func TestInstallChecksGrokSkillNamesBeforeWriting(t *testing.T) {
+	parent := t.TempDir()
+	for _, name := range []string{"first", "second"} {
+		capabilityPackage(t, parent, name, 0, 0, 1)
+		reverify2Put(t, filepath.Join(parent, name), "skills/skill-01/SKILL.md", "---\nname: review\ndescription: Review a change.\n---\n"+name+"\n", 0644)
+	}
+	for _, agent := range []string{"grok", "claude-code"} {
+		t.Run(agent, func(t *testing.T) {
+			p := newJourneyProject(t, nil)
+			args := []string{"install", filepath.Join(parent, "first"), "--agent", "grok", "--freshness", "none", "--non-interactive"}
+			if agent == "claude-code" {
+				args = append(args, "--agent", agent)
+			}
+			p.run(0, args...)
+			before := p.snapshot()
+			out := p.run(1, "install", filepath.Join(parent, "second"), "--non-interactive")
+			if !strings.Contains(out.stderr, "review") || !strings.Contains(out.stderr, "first__skill-01") || !strings.Contains(out.stderr, "second__skill-01") {
+				t.Fatal(out.stderr)
+			}
+			p.assertUnchanged(before, "Grok skill name collision")
+		})
+	}
+}
+
 func TestInstallAdjustsExplicitSharingForGrok(t *testing.T) {
 	parent := t.TempDir()
 	capabilityPackage(t, parent, "shared", 0, 0, 1)

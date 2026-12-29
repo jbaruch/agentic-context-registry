@@ -71,6 +71,7 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			for _, option := range options {
 				if option.Name == name {
 					project.Agents, project.SharedSkills = option.Agents, option.shared
+					layout = (adapter.Selection{Agents: option.Agents, SharedSkills: option.shared}).SkillLayout(ctx)
 					refused = nil
 					break
 				}
@@ -83,6 +84,11 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			refused.WouldEnableSharing = !originalSharing && choice == RuleConsumer && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
 			refused.Choices = selectionCommands(ctx, choice, options)
 			return capabilityError(ctx, refused, command, true)
+		}
+	}
+	if skills > 0 && slices.Contains(project.Agents, "grok") {
+		if err := planGrokSkills(slices.Clone(packages), layout); err != nil {
+			return err
 		}
 	}
 	if project.SharedSkills {
