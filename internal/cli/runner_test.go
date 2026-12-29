@@ -941,13 +941,13 @@ func TestProjectAccessDiagnostic(t *testing.T) {
 	}
 }
 
-func TestSessionMaintenanceShowsEachAction(t *testing.T) {
+func TestSessionMaintenanceOmitsDevelopmentBuild(t *testing.T) {
 	t.Setenv("SESSION_START_MODE", "native")
 	first := Notice{Code: "shared_file_requires_commit", Message: "commit AGENTS.md"}
 	second := Notice{Code: first.Code, Message: "commit .codex/config.toml"}
 	app := ApplicationFunc(func(ctx context.Context, _ Invocation) (Result, error) {
-		ReportNotice(ctx, first)
-		return Result{Notices: []Notice{first, second}}, nil
+		ReportNotice(ctx, second)
+		return Result{Notices: []Notice{first}}, nil
 	})
 	var stdout, stderr bytes.Buffer
 	runner := New(&stdout, &stderr, app, Build{Version: "dev"})

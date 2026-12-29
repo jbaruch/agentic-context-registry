@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/buildinfo"
@@ -97,22 +96,13 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	ctx = context.WithValue(ctx, commandLineKey{}, original)
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
-	if r.build.IsDevelopment() && command != CommandFreshness {
+	if r.build.IsDevelopment() && command != CommandFreshness && !invocation.SessionMaintenance() {
 		result.Notices = append(result.Notices, Notice{
 			Code:    developmentBuildCode,
 			Message: fmt.Sprintf("Running development build %s.", r.build.Version),
 		})
 	}
 	jsonOutput := invocation.Output == OutputJSON
-	if invocation.SessionMaintenance() {
-		var actionable []Notice
-		for _, notice := range result.Notices {
-			if notice.Code != developmentBuildCode && !slices.Contains(actionable, notice) {
-				actionable = append(actionable, notice)
-			}
-		}
-		result.Notices = actionable
-	}
 	if !jsonOutput && r.renderNotices(result.Notices, true) != ExitSuccess {
 		return ExitOperational
 	}

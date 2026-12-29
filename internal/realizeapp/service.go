@@ -883,6 +883,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	plan.Operations = operations
+	if mode == realize.ModeApply && !plan.HasChanges() {
+		notices = slices.DeleteFunc(notices, func(notice adapter.Notice) bool {
+			return notice.Code == adapter.CodeHookSkipped
+		})
+	}
 	if mode == realize.ModeApply && runErr == nil && receiptProblem != "" && appliedBefore.BeforeExists {
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "; "), TextMessage: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "\n")})
 	}
