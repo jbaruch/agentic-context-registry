@@ -146,24 +146,28 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 			names[name] = filename
 		}
 	}
-	var copies []string
+	copies := map[string]bool{}
 	for _, tree := range roots {
-		err := walkGrokSkills(root, tree, tree, map[string]bool{}, func(filename, source string) error {
+		err := walkGrokSkills(root, tree, tree, map[string]bool{}, planned, func(filename, source string) error {
 			if expected[filename] {
 				return nil
 			}
-			file, err := project.ReadFile(source)
-			if err != nil {
-				return err
+			content, ok := planned[source]
+			if !ok {
+				file, err := project.ReadFile(source)
+				if err != nil {
+					return err
+				}
+				content = file.Content
 			}
 			dir := path.Dir(filename)
 			sameID := path.Dir(dir) == tree && skills[path.Base(dir)] != nil
-			name, err := grokSkillName(filename, file.Content)
+			name, err := grokSkillName(filename, content)
 			if err != nil {
 				return err
 			}
 			if sameID || names[name] != "" {
-				copies = append(copies, filename)
+				copies[filename] = true
 			}
 			return nil
 		})
@@ -171,13 +175,13 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 			return nil, err
 		}
 	}
-	return copies, nil
+	return slices.Sorted(maps.Keys(copies)), nil
 }
 
 // Follow linked directories under the project while retaining the discovery
 // path in reports. An ancestor link ends that branch, while two distinct
 // aliases of the same directory remain two discovery paths.
-func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]bool, visit func(string, string) error) error {
+func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]bool, planned map[string][]byte, visit func(string, string) error) error {
 	info, err := root.Lstat(source)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -185,7 +189,8 @@ func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]
 	if err != nil {
 		return err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
+	linked := info.Mode()&fs.ModeSymlink != 0
+	if linked {
 		source, err = skillLinkTarget(root, source)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -207,6 +212,17 @@ func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]
 	if ancestors[source] {
 		return nil
 	}
+	// A link exposes the contents of its destination after this plan applies,
+	// including descriptors whose directories have yet to be created.
+	if linked {
+		for filename := range planned {
+			if rel, ok := strings.CutPrefix(filename, source+"/"); ok {
+				if err := visit(path.Join(visible, rel), filename); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	ancestors[source] = true
 	defer delete(ancestors, source)
 	entries, err := fs.ReadDir(root.FS(), source)
@@ -217,7 +233,7 @@ func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]
 		if !entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 && entry.Name() != "SKILL.md" {
 			continue
 		}
-		if err := walkGrokSkills(root, path.Join(visible, entry.Name()), path.Join(source, entry.Name()), ancestors, visit); err != nil {
+		if err := walkGrokSkills(root, path.Join(visible, entry.Name()), path.Join(source, entry.Name()), ancestors, planned, visit); err != nil {
 			return err
 		}
 	}

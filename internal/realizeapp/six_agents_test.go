@@ -3,6 +3,7 @@
 package realizeapp
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -1025,5 +1026,27 @@ func TestGrokRetiresEquivalentDeclaredSkill(t *testing.T) {
 	}
 	if _, stderr, code := runCLI(t, app, "check", "--project", root); code != 0 {
 		t.Fatalf("check after retirement: %d %s", code, stderr)
+	}
+}
+
+func TestGrokLinkedEmptySkillDestination(t *testing.T) {
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	root, app := grokSkillFixture(t, []string{"grok"}, false)
+	for _, dir := range []string{".grok/skills", ".claude/skills"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("../../.grok/skills", filepath.Join(root, ".claude/skills/linked")); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, filepath.Join(root, dependency.LockFilename))
+	_, stderr, status := runCLI(t, app, "realize", "--project", root)
+	if status != cli.ExitOperational || !strings.Contains(stderr, ".claude/skills/linked/acr__example__all-agents__guide/SKILL.md") {
+		t.Fatalf("linked destination: exit %d: %s", status, stderr)
+	}
+	requireExists(t, root, false, ".grok/skills/acr__example__all-agents__guide/SKILL.md")
+	if !bytes.Equal(before, readFile(t, filepath.Join(root, dependency.LockFilename))) {
+		t.Fatal("wrote to the project before refusing the linked destination")
 	}
 }
