@@ -381,6 +381,8 @@ func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, 
 		remedy := "replace the link with a regular file"
 		if filename == claudeInstructionAlias {
 			remedy = "point project-root CLAUDE.md to a regular file inside the project"
+		} else if filename == "AGENTS.md" {
+			remedy = "preserve the target's instructions and replace the link with a regular file"
 		} else if linkedParent {
 			cause = fmt.Errorf("parent %q must be a directory inside the project or a symlink to one: %w", link, cause)
 			remedy = "point .claude to a directory inside the project with a regular CLAUDE.md"

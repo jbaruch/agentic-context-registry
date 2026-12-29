@@ -462,10 +462,6 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	// would resolve it to its own instruction file.
 	if planned["cursor"] || planned["antigravity"] {
 		if _, _, err := readRuleInstructionRoot(project, "AGENTS.md"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			var link *NonRegularFileError
-			if errors.As(err, &link) && link.Target != "" {
-				return nil, diagnostic.WithAdvice(err, "preserve the target's instructions and replace the AGENTS.md link with a regular file")
-			}
 			return nil, err
 		}
 	}
