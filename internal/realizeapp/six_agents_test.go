@@ -230,7 +230,7 @@ func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
 	if got := string(readProjectFile(t, root, "AGENTS.md")); !strings.Contains(got, "see .codex/skills/acr__example__all-agents__release/SKILL.md") {
 		t.Errorf("root rule block links: %s", got)
 	}
-	if result, err := application.service.Run(t.Context(), root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
+	if result, err := application.service.Run(isolatedSkillContext(t), root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
 		t.Fatalf("repeat check: %v", err)
 	}
 }
@@ -378,7 +378,7 @@ func TestRealizeSkillsAfterCompatibilityChange(t *testing.T) {
 			native := "." + agent + "/skills/acr__example__all-agents__release"
 			requireLayout := func(nativeExists bool, problem string) {
 				t.Helper()
-				result, err := service.Run(t.Context(), root, nil, realize.ModeApply)
+				result, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -451,7 +451,7 @@ func TestSubsetCannotMixSkillRevisions(t *testing.T) {
 	// Seed the two trees from a valid realization, then add Cursor as
 	// could happen after pulling a new project selection.
 	root, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex"}, false, firstSource)
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	state, err := dependency.LoadState(root)
@@ -469,7 +469,7 @@ func TestSubsetCannotMixSkillRevisions(t *testing.T) {
 	for _, subset := range [][]string{{"claude-code"}, {"claude-code", "cursor"}} {
 		t.Run(strings.Join(subset, "+"), func(t *testing.T) {
 			for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeApply} {
-				_, err := service.Run(t.Context(), root, subset, mode)
+				_, err := service.Run(isolatedSkillContext(t), root, subset, mode)
 				if err == nil || !strings.Contains(err.Error(), ".codex/skills") {
 					t.Fatalf("mixed revisions accepted or wrong remedy: %v", err)
 				}
@@ -483,13 +483,13 @@ func TestSubsetCannotMixSkillRevisions(t *testing.T) {
 		profile := t.TempDir()
 		t.Setenv("CURSOR_USER_DATA_DIR", profile)
 		writeFixture(t, filepath.Join(profile, "User/globalStorage/state.vscdb"), []byte("invalid"), 0600)
-		if _, err := service.Run(t.Context(), root, []string{"claude-code"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), ".codex/skills") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		if _, err := service.Run(isolatedSkillContext(t), root, []string{"claude-code"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), ".codex/skills") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 			t.Fatalf("unresolved Cursor imports permit a mixed revision: %v", err)
 		}
 	})
 	adaptertest.DisableCursorImports(t)
 	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "false")
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -497,7 +497,7 @@ func TestSubsetCannotMixSkillRevisions(t *testing.T) {
 func TestFreshSubsetReportsOnlyAvailableTrees(t *testing.T) {
 	root, _, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, false, firstSource)
 	for _, subset := range [][]string{{"claude-code"}, {"claude-code", "cursor"}} {
-		result, err := service.Run(t.Context(), root, subset, realize.ModeApply)
+		result, err := service.Run(isolatedSkillContext(t), root, subset, realize.ModeApply)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -533,7 +533,7 @@ func TestCursorUsesRootRulesAcrossSubsets(t *testing.T) {
 	}
 	writeApplied(t, root, ledger)
 	before := hashProjectTree(t, root)
-	if _, err := app.service.Run(t.Context(), root, []string{"codex"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "--agent cursor") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+	if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "--agent cursor") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 		t.Fatalf("legacy rule survived beside new root: %v", err)
 	}
 	realizeProject(t, app, root)
@@ -541,7 +541,7 @@ func TestCursorUsesRootRulesAcrossSubsets(t *testing.T) {
 	if countIn(t, root, []string{"AGENTS.md"}, "# Guidance from") != 1 || countIn(t, root, []string{".cursor/rules"}, "# Guidance from") != 0 {
 		t.Fatal("Cursor must read exactly one rule from AGENTS.md")
 	}
-	if _, err := app.service.Run(t.Context(), root, []string{"codex"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "cursor") {
+	if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "cursor") {
 		t.Fatalf("expected retained Cursor owner refusal: %v", err)
 	}
 }
@@ -550,7 +550,7 @@ func TestCursorClaudeGrokShareOneRuleHost(t *testing.T) {
 	root, _, app := uninstallFixture(t, []string{"claude-code", "cursor", "grok"}, firstSource)
 	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Claude notes\n"), 0644)
 
-	if _, err := app.service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	if countIn(t, root, []string{"AGENTS.md", "CLAUDE.md", ".cursor/rules"}, "# Guidance from") != 1 {
@@ -561,16 +561,16 @@ func TestCursorClaudeGrokShareOneRuleHost(t *testing.T) {
 func TestCursorSubsetRefreshesCLIWithDesktopImportsOff(t *testing.T) {
 	adaptertest.DisableCursorImports(t)
 	root, loader, service := sharedSkillFixture(t, []string{"codex", "cursor"}, false, firstSource)
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	const updated = "Updated package skill\n"
 	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte(updated), 0644)
 	before := hashProjectTree(t, root)
-	if _, err := service.Run(t.Context(), root, []string{"cursor"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "--agent codex") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+	if _, err := service.Run(isolatedSkillContext(t), root, []string{"cursor"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "--agent codex") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 		t.Fatalf("Cursor CLI still selects the retained Codex copy: %v", err)
 	}
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	for _, client := range []string{".cursor", ".codex"} {
@@ -583,20 +583,20 @@ func TestCursorSubsetRefreshesCLIWithDesktopImportsOff(t *testing.T) {
 func TestCursorCoalescesDesktopImports(t *testing.T) {
 	t.Setenv("CURSOR_USER_DATA_DIR", t.TempDir())
 	root, _, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, false, firstSource)
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".cursor/skills")); !os.IsNotExist(err) {
 		t.Fatalf("redundant Cursor skill tree: %v", err)
 	}
-	if result, err := service.Run(t.Context(), root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
+	if result, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
 		t.Fatalf("repeat check: %v, %v", result.Plan, err)
 	}
 	const stale = ".cursor/skills/acr__example__first__skill0/SKILL.md"
 	writeFixture(t, filepath.Join(root, stale), []byte("user-owned skill"), 0644)
 	before := hashProjectTree(t, root)
 	for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeApply} {
-		if _, err := service.Run(t.Context(), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		if _, err := service.Run(isolatedSkillContext(t), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 			t.Fatalf("%s accepted a stale desktop skill or changed files: %v", mode, err)
 		}
 	}
@@ -610,7 +610,7 @@ func TestClaudeSubsetWritesImportedRootRules(t *testing.T) {
 			writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Project notes\n"), 0644)
 			check := func(body string) {
 				t.Helper()
-				if _, err := app.service.Run(t.Context(), root, []string{"claude-code"}, realize.ModeApply); err != nil {
+				if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"claude-code"}, realize.ModeApply); err != nil {
 					t.Fatal(err)
 				}
 				if countIn(t, root, []string{"AGENTS.md"}, body) != 1 {
@@ -669,16 +669,16 @@ func TestPulledRootRuleRetiresBoundLegacyCursorFile(t *testing.T) {
 						})
 					}
 					before := hashProjectTree(t, root)
-					if _, err := app.service.Run(t.Context(), root, []string{"codex"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), legacy) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+					if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), legacy) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 						t.Fatalf("expected to preserve the %s Cursor rule: %v", changed, err)
 					}
 				})
 			}
-			if _, err := app.service.Run(t.Context(), root, []string{"codex"}, realize.ModeApply); err != nil {
+			if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply); err != nil {
 				t.Fatal(err)
 			}
 			requireExists(t, root, false, legacy)
-			if _, err := app.service.Run(t.Context(), root, nil, realize.ModeCheck); err != nil {
+			if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeCheck); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -688,7 +688,7 @@ func TestPulledRootRuleRetiresBoundLegacyCursorFile(t *testing.T) {
 func TestPulledCursorLockCannotHideStaleCLISkill(t *testing.T) {
 	adaptertest.DisableCursorImports(t)
 	root, _, service := sharedSkillFixture(t, []string{"codex", "cursor"}, false, firstSource)
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 
@@ -696,7 +696,7 @@ func TestPulledCursorLockCannotHideStaleCLISkill(t *testing.T) {
 	peer, loader, updated := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
 	const revision = "Updated skill instructions.\n"
 	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte(revision), 0644)
-	if _, err := updated.Run(t.Context(), peer, nil, realize.ModeApply); err != nil {
+	if _, err := updated.Run(isolatedSkillContext(t), peer, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range []string{dependency.ProjectFilename, dependency.LockFilename} {
@@ -706,14 +706,14 @@ func TestPulledCursorLockCannotHideStaleCLISkill(t *testing.T) {
 	const stale = ".codex/skills/acr__example__first__skill0/SKILL.md"
 	before := hashProjectTree(t, root)
 	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
-		if _, err := updated.Run(t.Context(), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		if _, err := updated.Run(isolatedSkillContext(t), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 			t.Fatalf("%s accepted stale CLI winner or changed files: %v", mode, err)
 		}
 	}
 	if err := os.Rename(filepath.Join(root, filepath.Dir(stale)), filepath.Join(root, "reviewed-old-skill")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := updated.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := updated.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	if got := string(readProjectFile(t, root, ".cursor/skills/acr__example__first__skill0/SKILL.md")); got != revision {
@@ -726,7 +726,7 @@ func TestCursorUnknownImportsUsesOneSharedSkill(t *testing.T) {
 	t.Setenv("CURSOR_USER_DATA_DIR", profile)
 	writeFixture(t, filepath.Join(profile, "User/globalStorage/state.vscdb"), []byte("invalid"), 0600)
 	root, _, service := sharedSkillFixture(t, []string{"cursor"}, true, firstSource)
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	requireExists(t, root, true, ".agents/skills/acr__example__first__skill0/SKILL.md")
@@ -741,7 +741,7 @@ func TestClaudeSubsetChecksSourceModeRuleRevision(t *testing.T) {
 	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "rules/guidance.md"), []byte("Updated guidance.\n"), 0644)
 	before := hashProjectTree(t, root)
 	for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeApply} {
-		if _, err := app.service.Run(t.Context(), root, []string{"claude-code"}, mode); err == nil || !strings.Contains(err.Error(), "codex") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"claude-code"}, mode); err == nil || !strings.Contains(err.Error(), "codex") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 			t.Fatalf("%s accepted stale imported rules or changed files: %v", mode, err)
 		}
 	}
@@ -786,7 +786,7 @@ func TestGrokSharedSkillConflict(t *testing.T) {
 func TestGrokRetiresOwnedSkillsAndRefusesUnowned(t *testing.T) {
 	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
 	root, _, service := sharedSkillFixture(t, []string{"claude-code", "grok"}, false, firstSource)
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	state, err := dependency.LoadState(root)
@@ -798,14 +798,14 @@ func TestGrokRetiresOwnedSkillsAndRefusesUnowned(t *testing.T) {
 		t.Fatal(err)
 	}
 	const stale = ".claude/skills/acr__example__first__skill0/SKILL.md"
-	if _, err = service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err = service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	requireExists(t, root, false, stale)
 	writeFixture(t, filepath.Join(root, stale), []byte("previous revision\n"), 0644)
 	before := hashProjectTree(t, root)
 	for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeApply} {
-		if _, err = service.Run(t.Context(), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		if _, err = service.Run(isolatedSkillContext(t), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 			t.Fatalf("%s accepted stale skill: %v", mode, err)
 		}
 	}
@@ -841,7 +841,7 @@ func TestGrokRenamedSkillAfterLockChange(t *testing.T) {
 	source := filepath.Join(pkg.root, "skills/skill0/SKILL.md")
 	writeFixture(t, source, []byte(header+"Old revision.\n"), 0644)
 	app := &Application{service: service}
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	const old = ".claude/skills/acr__example__first__skill0/SKILL.md"
@@ -858,7 +858,7 @@ func TestGrokRenamedSkillAfterLockChange(t *testing.T) {
 	if err := dependency.WriteState(other, state); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Run(t.Context(), other, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), other, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	pulled, err := dependency.LoadState(other)
@@ -885,7 +885,7 @@ func TestGrokRenamedSkillAfterLockChange(t *testing.T) {
 	if err := dependency.WriteState(root, state); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	requireExists(t, root, false, old, filepath.Join(filepath.Dir(old), "run.sh"))
@@ -1006,7 +1006,7 @@ func TestGrokRetiresEquivalentDeclaredSkill(t *testing.T) {
 	loader.packages[secondSource] = second
 	writeFixture(t, filepath.Join(second.root, "rules/guide.md"), []byte("Read [the guide](skills/skill1/SKILL.md).\n"), 0644)
 	app := &Application{service: service}
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	const old = ".grok/skills/acr__example__second__skill1"
@@ -1016,7 +1016,7 @@ func TestGrokRetiresEquivalentDeclaredSkill(t *testing.T) {
 	if _, stderr, code := runCLI(t, app, "check", "--project", root); code != cli.ExitChanges || !strings.Contains(stderr, old) {
 		t.Fatalf("check missed retirement: %d %s", code, stderr)
 	}
-	if _, err := service.Run(t.Context(), root, nil, realize.ModeApply); err != nil {
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	requireExists(t, root, false, old+"/SKILL.md", old+"/run.sh")
@@ -1125,7 +1125,10 @@ func TestGrokPlannedRootWithLinkedParent(t *testing.T) {
 }
 
 func TestGrokPlannedLinkBudgetIncludesCompletedLookups(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	link := filepath.Join(dir, "alias")
 	if err := os.Symlink("future", link); err != nil {
 		t.Fatal(err)

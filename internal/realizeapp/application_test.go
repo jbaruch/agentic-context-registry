@@ -630,11 +630,16 @@ func realizationFixture(t *testing.T) (string, string, dependency.State, manifes
 	return projectRoot, packageRoot, state, value
 }
 
+func isolatedSkillContext(t *testing.T) context.Context {
+	t.Helper()
+	return adapter.WithGrokSystemFiles(t.Context(), t.TempDir())
+}
+
 func runCLI(t *testing.T, application cli.Application, args ...string) (string, string, int) {
 	t.Helper()
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	ctx := adapter.WithGrokSystemFiles(t.Context(), t.TempDir())
+	ctx := isolatedSkillContext(t)
 	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(ctx, args)
 	return stdout.String(), stderr.String(), exitCode
 }

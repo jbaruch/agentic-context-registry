@@ -26,7 +26,7 @@ import (
 // realization and the predicate disagree, so a refusal added to realization
 // without the predicate cannot go unnoticed.
 func TestSelectionPredicateMatchesRealization(t *testing.T) {
-	ctx := adapter.WithGrokSystemFiles(t.Context(), t.TempDir())
+	ctx := isolatedSkillContext(t)
 	agents := []string{"antigravity", "claude-code", "codex", "cursor", "grok", "copilot"}
 	layouts := map[string]map[string]string{
 		"no instruction files": {},
