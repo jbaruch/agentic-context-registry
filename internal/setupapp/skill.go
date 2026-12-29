@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
@@ -125,6 +126,13 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		root, err := filepath.Abs(root)
 		if err != nil {
 			return result, err
+		}
+		if !invocation.SkillProject {
+			// Agent configuration roots may be aliases. Inspection handles missing
+			// or inaccessible roots and checks links below the configuration root.
+			if resolved, err := filepath.EvalSymlinks(root); err == nil {
+				root = resolved
+			}
 		}
 		path := filepath.Join(root, directory, "acr")
 		if plans[path] == nil {
@@ -272,6 +280,13 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 
 // Inspect the directories after the operation and after any confirmation or error.
 func reportSkillStages(ctx context.Context, plans map[string]*skillPlan, result *cli.Result) {
+	if ctx.Err() != nil {
+		// A cancelled command can still inventory retained files. Bound the lock
+		// wait so a competing writer cannot keep the interrupted CLI running.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+	}
 	scanned := map[string]bool{}
 	for _, path := range slices.Sorted(maps.Keys(plans)) {
 		p := plans[path]

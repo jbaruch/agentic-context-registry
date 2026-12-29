@@ -915,11 +915,13 @@ func TestSkillInterruptAtConfirmation(t *testing.T) {
 		if !strings.Contains(output.String(), "[y/N]") {
 			t.Fatalf("no confirmation: %s", output.String())
 		}
+		stage := filepath.Join(filepath.Dir(dir), ".acr-ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+		writeTestFile(t, filepath.Join(stage, "notes"), "personal")
 		interrupt()
 		synctest.Wait()
 		select {
 		case code := <-done:
-			if code != cli.ExitUsage || !strings.Contains(output.String(), "Nothing was written") {
+			if code != cli.ExitUsage || !strings.Contains(output.String(), "Nothing was written") || strings.Count(output.String(), stage) != 1 {
 				t.Errorf("interrupt exit %d: %s", code, output.String())
 			}
 		default:
@@ -1130,7 +1132,7 @@ func TestSkillReportsKeptStagesOnce(t *testing.T) {
 	}
 	t.Setenv("CODEX_HOME", alias)
 	for _, command := range []string{"setup", "status", "remove"} {
-		inv := cli.Invocation{Subcommand: command, DryRun: true, Agents: []string{"codex", "copilot"}}
+		inv := cli.Invocation{Subcommand: command, Agents: []string{"codex", "copilot"}}
 		result, err := RunSkill(t.Context(), inv, host, "1.0.0", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -1314,6 +1316,23 @@ func TestSkillReportsFailedStageScan(t *testing.T) {
 			return n.Code == "skill_stage_scan_failed" && strings.Contains(n.Message, ".cursor/skills")
 		}) {
 			t.Fatalf("%s missing scan failure: %+v, %v", cmd, result.Notices, err)
+		}
+	}
+}
+
+func TestSkillPreviewPreservesStagedPayload(t *testing.T) {
+	skillProject(t, t.TempDir())
+	stage := ".cursor/skills/.acr-skill-stage-v1-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	file := filepath.Join(stage, "new-ABCDEFGHIJKLMNOPQRSTUVWXYZ/SKILL.md")
+	writeTestFile(t, file, "staged")
+	for _, cmd := range []string{"setup", "remove"} {
+		inv := cli.Invocation{Subcommand: cmd, SkillProject: true, DryRun: true, Agents: []string{"cursor"}}
+		result, err := RunSkill(t.Context(), inv, machineWith(), "1", nil)
+		if err != nil || len(result.Notices) != 1 || result.Notices[0].Code != "skill_stage_kept" || !strings.Contains(result.Notices[0].Message, stage) {
+			t.Fatalf("%s preview: %+v, %v", cmd, result.Notices, err)
+		}
+		if data, err := os.ReadFile(file); err != nil || string(data) != "staged" {
+			t.Fatalf("%s preview changed payload: %q, %v", cmd, data, err)
 		}
 	}
 }

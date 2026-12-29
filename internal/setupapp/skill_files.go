@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -175,7 +176,7 @@ func (p *skillPlan) withSkillParent(ctx context.Context, visit func(*os.Root) er
 
 func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 	path := p.path
-	if root != nil {
+	if root != nil && !p.invocation.DryRun {
 		if err := p.cleanSkillStages(root); err != nil {
 			return err
 		}
@@ -737,7 +738,11 @@ func publishSkillFile(root *os.Root, from, to string) error {
 	}
 	defer dst.Close()
 	if err := renameSkillExclusive(int(src.Fd()), filepath.Base(from), int(dst.Fd()), filepath.Base(to)); err != nil {
-		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+		cause := &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+		if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS) {
+			return diagnostic.WithAdvice(cause, "select a skill directory on a filesystem that supports exclusive rename")
+		}
+		return cause
 	}
 	return nil
 }
