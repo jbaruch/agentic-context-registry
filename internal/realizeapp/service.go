@@ -672,9 +672,18 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, err
 	}
 	var legacy realize.Ledger
+	var migrationConflicts realize.ConflictError
+	collectConflicts := func(err error) error {
+		var conflict *realize.ConflictError
+		if errors.As(err, &conflict) {
+			migrationConflicts.Operations = append(migrationConflicts.Operations, conflict.Operations...)
+			return nil
+		}
+		return err
+	}
 	if incompatible == nil {
 		legacy, err = migratedCursorRules(ctx, root, packages, committed, evidence.bound, intents)
-		if err != nil {
+		if err := collectConflicts(err); err != nil {
 			return Result{}, err
 		}
 	}
@@ -684,11 +693,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				continue
 			}
 			skills, err := migratedSkillFiles(ctx, root, packages, committed, evidence.bound, agent, skillLayout.Tree(agent))
-			if err != nil {
+			if err := collectConflicts(err); err != nil {
 				return Result{}, err
 			}
 			legacy.Targets = append(legacy.Targets, skills...)
 		}
+	}
+	if len(migrationConflicts.Operations) != 0 {
+		return Result{}, &migrationConflicts
 	}
 	if len(legacy.Targets) != 0 {
 		scoped, err = realize.MergeLedgers(scoped, legacy)

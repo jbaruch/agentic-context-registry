@@ -59,6 +59,7 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 	for _, target := range bound.Targets {
 		bindings[target.Path] = target
 	}
+	var conflicts realize.ConflictError
 	for _, pkg := range packages {
 		if !rootRules[pkg.Source] {
 			continue
@@ -88,10 +89,12 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 				continue
 			}
 			if !boundFile || !file.Type().IsRegular() {
-				return retire, unverifiedCursorRule(filename)
+				conflicts.Operations = append(conflicts.Operations, unverifiedCursorRule(filename))
+				continue
 			}
 			if target.Ownership != realize.OwnershipGenerated || target.Mode != 0644 || len(target.Entries) != 1 {
-				return retire, unverifiedCursorRule(filename)
+				conflicts.Operations = append(conflicts.Operations, unverifiedCursorRule(filename))
+				continue
 			}
 			entry := target.Entries[0]
 			oldName, err := adapter.NativeArtifactFilename(pkg.Source, entry.ArtifactID, ".mdc")
@@ -99,27 +102,34 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 				return retire, err
 			}
 			if entry.Adapter != "cursor" || entry.ArtifactKind != realize.ArtifactFile || entry.Source != pkg.Source || name != oldName {
-				return retire, unverifiedCursorRule(filename)
+				conflicts.Operations = append(conflicts.Operations, unverifiedCursorRule(filename))
+				continue
 			}
 			if !current {
 				idx := slices.IndexFunc(pkg.Manifest.Artifacts.Rules, func(r manifest.RuleArtifact) bool { return r.Path == entry.SourcePath })
 				if idx < 0 {
-					return retire, unverifiedCursorRule(filename)
+					conflicts.Operations = append(conflicts.Operations, unverifiedCursorRule(filename))
+					continue
 				}
 				rule = pkg.Manifest.Artifacts.Rules[idx]
 			}
 			if entry.SourcePath != rule.Path {
-				return retire, unverifiedCursorRule(filename)
+				conflicts.Operations = append(conflicts.Operations, unverifiedCursorRule(filename))
+				continue
 			}
 			matches, err := matchesLegacyCursorRule(pkg, rule, target.OutputHash)
 			if err != nil {
 				return retire, err
 			}
 			if !matches {
-				return retire, unverifiedCursorRule(filename)
+				conflicts.Operations = append(conflicts.Operations, unverifiedCursorRule(filename))
+				continue
 			}
 			retire.Targets = append(retire.Targets, target)
 		}
+	}
+	if len(conflicts.Operations) != 0 {
+		return retire, &conflicts
 	}
 	return retire, checkLegacyIndex(ctx, root, retire.Targets)
 }
@@ -148,12 +158,12 @@ func checkLegacyIndex(ctx context.Context, root *os.Root, targets []realize.Targ
 	return nil
 }
 
-func unverifiedCursorRule(filename string) error {
-	return &realize.ConflictError{Operations: []realize.Operation{{
+func unverifiedCursorRule(filename string) realize.Operation {
+	return realize.Operation{
 		Kind: realize.OperationConflict, Path: filename,
 		Reason: "cannot verify the former Cursor projection for the package rule now in AGENTS.md",
-		Advice: "review the legacy rule, move it outside .cursor/rules, and retry",
-	}}}
+		Advice: "a package update can change the expected content; review the listed legacy rules, move them outside .cursor/rules, and retry",
+	}
 }
 
 func matchesLegacyCursorRule(pkg adapter.Package, rule manifest.RuleArtifact, hash string) (bool, error) {
@@ -220,6 +230,7 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 		return nil, err
 	}
 	var retired []realize.Target
+	var conflicts realize.ConflictError
 	for _, file := range files {
 		target, bound := bindings[file.Target]
 		if locked[file.Target].Path != "" {
@@ -241,7 +252,7 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 			} else if err != nil {
 				return nil, err
 			}
-			if agent == "cursor" {
+			if agent == "cursor" || agent == "copilot" {
 				alias, err := sameSkillPath(root, file.Target, replacement.Path)
 				if err != nil {
 					return nil, err
@@ -250,12 +261,16 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 					continue
 				}
 			}
-			return nil, &realize.ConflictError{Operations: []realize.Operation{{
+			conflicts.Operations = append(conflicts.Operations, realize.Operation{
 				Kind: realize.OperationConflict, Path: file.Target, Reason: "cannot verify the former " + agent + " skill file",
-				Advice: "review the legacy skill, move it outside " + nativeRoot + ", and retry",
-			}}}
+				Advice: "a package update can change the expected content; review the listed legacy files, move them outside " + nativeRoot + ", and retry",
+			})
+			continue
 		}
 		retired = append(retired, target)
+	}
+	if len(conflicts.Operations) != 0 {
+		return nil, &conflicts
 	}
 	if err := checkLegacyIndex(ctx, root, retired); err != nil {
 		return nil, err

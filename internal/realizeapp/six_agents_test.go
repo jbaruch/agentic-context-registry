@@ -751,6 +751,34 @@ func TestPulledLockRetiresBoundSkillTree(t *testing.T) {
 	}
 }
 
+func TestPulledLockReportsChangedLegacySkillFilesTogether(t *testing.T) {
+	root, _, old := sharedSkillFixture(t, []string{"codex"}, false, firstSource)
+	if _, err := old.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	peer, loader, current := sharedSkillFixture(t, []string{"codex"}, true, firstSource)
+	files := []string{"SKILL.md", "references/notes.md"}
+	for _, name := range files {
+		writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0", name), []byte("New revision.\n"), 0644)
+	}
+	if _, err := current.Run(isolatedSkillContext(t), peer, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{dependency.ProjectFilename, dependency.LockFilename} {
+		writeFixture(t, filepath.Join(root, file), readProjectFile(t, peer, file), 0644)
+	}
+	before := hashProjectTree(t, root)
+	_, err := current.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
+	if err == nil || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("expected migration to preserve all former files: %v", err)
+	}
+	for _, name := range files {
+		if !strings.Contains(err.Error(), ".codex/skills/acr__example__first__skill0/"+name) {
+			t.Fatalf("missing migration conflict for %s: %v", name, err)
+		}
+	}
+}
+
 func TestGrokAllowsExternalSupportFileLink(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"grok"}, false)
 	dir := filepath.Join(root, ".grok/skills/manual")
@@ -815,6 +843,25 @@ func TestCursorLinkedSharedTreeFollowsNativeSkill(t *testing.T) {
 	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeApply, realize.ModeCheck} {
 		result, err := service.Run(isolatedSkillContext(t), root, nil, mode)
 		if err != nil || mode == realize.ModeCheck && result.Plan.HasChanges() {
+			t.Fatalf("%s: %v, plan %+v", mode, err, result.Plan)
+		}
+	}
+}
+
+func TestCopilotLinkedNativeTreeFollowsClaudeSkill(t *testing.T) {
+	root, _, service := sharedSkillFixture(t, []string{"copilot", "claude-code"}, false, firstSource)
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".github"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../.claude/skills", filepath.Join(root, ".github/skills")); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
+		result, err := service.Run(isolatedSkillContext(t), root, nil, mode)
+		if err != nil || result.Plan.HasChanges() {
 			t.Fatalf("%s: %v, plan %+v", mode, err, result.Plan)
 		}
 	}
