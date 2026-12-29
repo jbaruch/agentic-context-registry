@@ -415,25 +415,6 @@ func CopilotInstructionHost(path string) bool {
 	return slices.Contains(copilotInstructionNames, path)
 }
 
-// NativeInstructionHosts lists the live roots that the selected agents read.
-func NativeInstructionHosts(project Snapshot, agents []string) ([]string, error) {
-	var names []string
-	if slices.Contains(agents, "copilot") {
-		names = append(names, copilotInstructionNames...)
-	}
-	if slices.Contains(agents, "grok") {
-		names = append(names, grokInstructionNames...)
-	}
-	if slices.Contains(agents, "codex") {
-		names = append(names, "AGENTS.override.md", "AGENTS.md")
-	}
-	if slices.Contains(agents, "claude-code") {
-		names = append(names, ".claude/CLAUDE.md", "CLAUDE.md", "AGENTS.md")
-	}
-	slices.Sort(names)
-	return instructionFiles(project, slices.Compact(names))
-}
-
 // CopilotInstructionHosts lists the instruction files Copilot loads in this
 // project, resolving CLAUDE.md aliases to the files they point at.
 func CopilotInstructionHosts(project Snapshot) ([]string, error) {

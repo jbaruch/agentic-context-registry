@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -96,20 +95,7 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 		retained[key] = location
 		delete(previous, key)
 	}
-	// Once only user hooks remain, their schema version belongs to them.
-	// Release the field in place so the byte-range editor preserves its spelling.
-	if len(request.Desired) == 0 && request.Target.Previous != nil && slices.ContainsFunc(document.locations(), func(loc *configLocation) bool {
-		return !loc.managed && loc.kind == adapter.ConfigElement && len(loc.container) == 2 && loc.container[0] == "hooks"
-	}) {
-		for _, entry := range request.Target.Previous.Entries {
-			key := configOwnerKey(entry.Source, entry.ArtifactID, entry.Adapter)
-			if loc := previous[key]; loc != nil && adapter.IsHookVersionEntry(entry) {
-				loc.managed = false
-				delete(previous, key)
-			}
-		}
-	}
-	candidate, rawByIdentity, err := applyConfigEntries(request, document, previous)
+	candidate, rawByIdentity, err := document.apply(request.Desired, previous)
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
@@ -210,21 +196,6 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 		}}
 	}
 	return compilation, nil
-}
-
-func applyConfigEntries(request adapter.ConfigCompileRequest, document configDocument, previous map[string]*configLocation) ([]byte, map[string][]byte, error) {
-	// An event array emptied by a move has no surviving owner. Keeping it
-	// makes the next run classify our own empty array as project content.
-	if request.Format == adapter.ConfigJSON && len(request.Target.Retained) == 0 && len(request.Desired) != 0 &&
-		request.Target.Previous != nil && request.Target.Previous.Ownership == realize.OwnershipGenerated &&
-		request.Target.Observed != nil && request.Target.Observed.Hash == request.Target.Previous.OutputHash {
-		for _, loc := range previous {
-			if loc.kind == adapter.ConfigElement && !slices.ContainsFunc(request.Desired, func(e adapter.ConfigEntry) bool { return sameContainer(e.Container, loc.container) }) && completeHookConfig(document, nil, previous) {
-				return renderNewJSON(request.Desired)
-			}
-		}
-	}
-	return document.apply(request.Desired, previous)
 }
 
 func verifyRetainedConfig(request adapter.ConfigCompileRequest, candidate []byte, retained map[string]*configLocation) error {
@@ -373,6 +344,30 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 		}
 	}
 	return previous, nil
+}
+
+// MatchingConfigEntries returns planned entries identifiable by a unique
+// matching value in the live document, using the ordinary ownership hashes.
+func MatchingConfigEntries(format adapter.ConfigFormat, file adapter.ObservedFile, planned []realize.Entry) ([]realize.Entry, error) {
+	document, err := parseConfigDocument(format, file.Path, file.Content, false)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	for _, location := range document.locations() {
+		hashes := entryHashes(format, location)
+		slices.Sort(hashes)
+		for _, hash := range slices.Compact(hashes) {
+			counts[hash]++
+		}
+	}
+	var matches []realize.Entry
+	for _, entry := range planned {
+		if counts[entry.ManagedHash] == 1 {
+			matches = append(matches, entry)
+		}
+	}
+	return matches, nil
 }
 
 // entryHashes returns every managed hash that identifies a current entry: its
@@ -595,107 +590,3 @@ func completeHookConfig(document configDocument, desired []adapter.ConfigEntry, 
 	}
 	return false
 }
-
-// RecoverHookOwnership checks a missing lock's candidate entries against the
-// live native handlers. A whole config is recoverable only when the entries
-// account for the entire document. Otherwise the normal shared compiler must
-// preserve everything outside those handlers.
-func RecoverHookOwnership(target realize.Target, observed adapter.ObservedFile, format adapter.ConfigFormat, hooksRoot string) (realize.Ownership, error) {
-	document, err := parseConfigDocument(format, target.Path, observed.Content, false)
-	if err != nil {
-		return "", err
-	}
-	previous, err := bindConfigOwnership(adapter.SharedTarget{Path: target.Path, Previous: &target}, format, document, nil)
-	if err != nil {
-		return "", err
-	}
-	for _, e := range target.Entries {
-		location := previous[configOwnerKey(e.Source, e.ArtifactID, e.Adapter)]
-		name, err := adapter.NativeArtifactName(e.Source, e.ArtifactID)
-		if err != nil {
-			return "", err
-		}
-		if location.kind == adapter.ConfigElement && len(location.container) == 2 && location.container[0] == "hooks" && bytes.Contains(location.raw, []byte(hooksRoot+"/"+name+"/")) {
-			continue
-		}
-		if e.Adapter == "antigravity" && location.kind == adapter.ConfigField && len(location.container) == 0 && location.key == name && bytes.Contains(location.raw, []byte(hooksRoot+"/"+name+"/")) {
-			continue
-		}
-		if adapter.IsHookVersionEntry(e) && len(location.container) == 0 && location.key == "version" && string(location.raw) == "1" {
-			continue
-		}
-		return "", conflict(CodeConfigConflict, target.Path, "recorded entry does not identify its native hook")
-	}
-	if observed.Hash == target.OutputHash && completeHookConfig(document, nil, previous) {
-		return realize.OwnershipGenerated, nil
-	}
-	// A receipt for a generated config proves its handlers, but promotion to
-	// shared also requires evidence for the project content the edit added.
-	if target.Ownership == realize.OwnershipGenerated && observed.Hash != target.OutputHash &&
-		!nonEmptyFragments(document.unmanagedFragments(nil, false)) {
-		return "", conflict(CodeConfigConflict, target.Path, "edited config has no verifiable project content")
-	}
-	return realize.OwnershipShared, nil
-}
-
-// NativeHookReference identifies a namespace in a native handler and whether
-// the handler matches one of the supplied ownership hashes.
-type NativeHookReference struct {
-	Name     string
-	Recorded bool
-}
-
-// InspectNativeHooks lists referenced ACR namespaces and reports whether any native
-// handlers remain. Mentions in comments and unrelated project settings do
-// not represent active hooks.
-func InspectNativeHooks(path string, content []byte, format adapter.ConfigFormat, hooksRoot string, entries []realize.Entry) ([]NativeHookReference, bool, error) {
-	if len(content) == 0 {
-		return nil, false, nil
-	}
-	doc, err := parseConfigDocument(format, path, content, false)
-	if err != nil {
-		return nil, false, err
-	}
-	var refs []NativeHookReference
-	var hasHooks bool
-	for _, loc := range doc.locations() {
-		// Antigravity groups event arrays under a hook name instead of "hooks".
-		if loc.kind != adapter.ConfigElement || len(loc.container) != 2 || (loc.container[0] != "hooks" && hooksRoot != ".agent/hooks") {
-			continue
-		}
-		hasHooks = true
-		owner := loc
-		if len(entries) != 0 && hooksRoot == ".agent/hooks" {
-			// Antigravity owns a top-level named hook, including all its handlers.
-			for _, field := range doc.locations() {
-				if len(field.container) == 0 && field.key == loc.container[0] {
-					owner = field
-					break
-				}
-			}
-		}
-		recorded := slices.ContainsFunc(entries, func(e realize.Entry) bool { return ownedEntryMatches(format, owner, e.ManagedHash) })
-		raw := loc.raw
-		if format == adapter.ConfigJSON && bytes.ContainsRune(raw, '\\') {
-			var value any
-			if err := json.Unmarshal(raw, &value); err != nil {
-				return nil, false, err
-			}
-			raw, err = json.Marshal(value)
-			if err != nil {
-				return nil, false, err
-			}
-		}
-		for _, m := range nativeHookPath.FindAllSubmatch(raw, -1) {
-			if string(m[1]) == hooksRoot {
-				ref := NativeHookReference{Name: string(m[2]), Recorded: recorded}
-				if !slices.Contains(refs, ref) {
-					refs = append(refs, ref)
-				}
-			}
-		}
-	}
-	return refs, hasHooks, nil
-}
-
-var nativeHookPath = regexp.MustCompile(`(\.[a-z]+/hooks)/(acr__[A-Za-z0-9@._-]+)/`)

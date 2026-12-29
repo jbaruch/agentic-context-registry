@@ -17,8 +17,7 @@ import (
 
 // Planner produces a deterministic, precondition-bound realization plan.
 type Planner struct {
-	git              gitInspector
-	uninstalledHooks map[string]bool
+	git gitInspector
 }
 
 // NewPlanner constructs the production planner.
@@ -402,7 +401,7 @@ func (planner *Planner) planRemoval(plan *Plan, previous Target, intent Intent, 
 		plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 		return
 	}
-	if tracked && unmodified && !planner.uninstalledHooks[previous.Path] {
+	if tracked && unmodified {
 		retained := snapshot.content
 		reason := "drop ownership while retaining a tracked target"
 		if intent.Action == ActionRemove {

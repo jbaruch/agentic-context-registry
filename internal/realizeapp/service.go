@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"reflect"
 	"runtime"
@@ -374,28 +373,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if err != nil {
 		return Result{}, err
 	}
-	// The old selection may have left registrations on any surface. Report
-	// them even when ordinary planning cannot start without a lock or agent.
-	if mode == realize.ModeCheck && len(selected) == 0 {
-		uncovered := slices.Sorted(maps.Keys(nativeSurfaces))
-		if len(state.Lock.Dependencies) == len(state.Project.Dependencies) {
-			uncovered = slices.DeleteFunc(uncovered, func(agent string) bool { return slices.Contains(state.Project.Agents, agent) })
-		}
-		traces, err := nativeHookTraces(adapter.SnapshotFromRoot(root), uncovered, realize.ModeCheck, committed)
-		if err != nil {
-			return Result{}, err
-		}
-		drift, _ := unrecordedOutputs(traces, nil, committed, realize.Ledger{})
-		if len(drift) > 0 {
-			skills, err := nativeFileTraces(adapter.SnapshotFromRoot(root), nativeSkillDirs(slices.Sorted(maps.Keys(nativeSurfaces)), true), mode)
-			if err != nil {
-				return Result{}, err
-			}
-			_, kept := unrecordedOutputs(skills, state.Project.Dependencies, committed, realize.Ledger{})
-			plan := realize.Plan{Operations: drift}
-			return Result{Plan: plan, Notices: strandedSkillNotices(kept)}, &realize.ChangesError{Plan: plan}
-		}
-	}
 	// An explicit --agent list is a non-persisting subset override, so the
 	// agents it omits keep their outputs and their ledger entries. An empty
 	// list means the persisted selection, which is the project's whole desired
@@ -544,15 +521,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
 	engine := service.engine
-	if removal != nil {
-		hooks := map[string]bool{}
-		for _, target := range committed.Targets {
-			if packageHookFile(target) && removedEntry(target.Entries[0], removal.source, true) {
-				hooks[target.Path] = true
-			}
-		}
-		engine = engine.WithPackageRemoval(hooks)
-	}
 	var instructions []byte
 	if !tracked {
 		instructions, err = loadProjectInstructions(ctx, root, agentIDs)
@@ -639,14 +607,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		coordinator.SeeAgents(projectAgents, state.Project.Agents)
 		coordinator.ProjectInstructions = instructions
-		if state.Lock.Realization == nil {
-			committed, err = evidence.recoverHooks(root, snapshot, packages, agentIDs)
-			if err != nil {
-				return Result{}, err
-			}
-			scoped = committed
-			applied = evidence.eligible
-		}
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
 			return Result{}, comparisonErr
@@ -688,15 +648,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 		return Result{}, err
-	}
-	intents, err = spliceTrackedHookConfigs(ctx, root, &scoped, intents)
-	if err != nil {
-		return Result{}, err
-	}
-	if removal != nil {
-		if err := removal.verifyHookRemoval(agentIDs, intents); err != nil {
-			return Result{}, err
-		}
 	}
 	if len(instructions) > 0 {
 		for _, ledger := range []realize.Ledger{committed, applied} {
@@ -765,6 +716,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
+	if removal != nil && len(removal.edited) > 0 {
+		replacements := make(map[string]bool, len(removal.edited))
+		for _, intent := range removal.edited {
+			replacements[intent.Path] = true
+		}
+		intents = slices.DeleteFunc(intents, func(intent realize.Intent) bool { return replacements[intent.Path] })
+		intents = append(intents, removal.edited...)
+	}
 	// An upgrade on a still-enabled surface must retain ownership
 	// of an omitted tracked whole file. Standalone scripts, uninstall and surface
 	// retirement use the planner's ordinary tracked-file ownership release.
@@ -786,11 +745,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if byPath[target.Path] || target.Ownership != realize.OwnershipGenerated ||
 			len(target.Entries) != 1 || target.Entries[0].ArtifactKind != realize.ArtifactFile {
 			continue
-		}
-		if packageHookFile(target) {
-			if err := verifyRetiredHook(snapshot, intents, target.Entries[0], scoped); err != nil {
-				return Result{}, err
-			}
 		}
 		entry := target.Entries[0]
 		if strings.HasPrefix(target.Path, ".claude/scripts/") ||
@@ -837,21 +791,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, &realize.ConflictError{Operations: conflicts}
 		}
 	}
-	var orphanDrift []realize.Operation
-	if removal == nil && (mode == realize.ModeCheck || mode == realize.ModeApply) {
-		var traces []nativeTrace
-		if mode == realize.ModeCheck {
-			traces, err = nativeTraces(snapshot, agentIDs, state.Project.SharedSkills && ownsShared, realize.ModeCheck, committed)
-		} else {
-			traces, err = nativeFileTraces(snapshot, nativeSkillDirs(agentIDs, state.Project.SharedSkills && ownsShared), realize.ModeCheck)
-		}
-		if err != nil {
-			return Result{}, err
-		}
-		var kept []string
-		orphanDrift, kept = unrecordedOutputs(traces, state.Project.Dependencies, committed, evidence.bound)
-		notices = append(notices, strandedSkillNotices(kept)...)
-	}
 	var finalLedger realize.Ledger
 	var finalLock []byte
 	finalize := func(next realize.Ledger) ([]realize.StateFile, error) {
@@ -889,7 +828,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		nextState := state
 		completeTracked := tracked && len(selected) == 0
-		if completeTracked || state.Lock.Realization == nil && len(merged.Targets) != 0 || !reflect.DeepEqual(committed, merged) {
+		if completeTracked || !reflect.DeepEqual(committed, merged) {
 			encoded, err := realize.EncodeLedger(merged)
 			if err != nil {
 				return nil, err
@@ -942,7 +881,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	} else {
 		plan, runErr = engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
-	if runErr == nil && removal != nil && mode == realize.ModeApply {
+	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
 		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
@@ -964,11 +903,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if note.Message != "" {
 			notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
-	}
-	var pendingChanges *realize.ChangesError
-	if mode == realize.ModeCheck && len(orphanDrift) > 0 && (runErr == nil || errors.As(runErr, &pendingChanges)) {
-		plan.Operations = append(plan.Operations, orphanDrift...)
-		runErr = &realize.ChangesError{Plan: plan}
 	}
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
@@ -1382,9 +1316,13 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 }
 
 func priorConfigOptions(previous realize.Ledger) map[string]adapter.TargetOptions {
-	formats := make(map[string]adapter.ConfigFormat, len(nativeSurfaces))
-	for _, surface := range nativeSurfaces {
-		formats[surface.config] = surface.format
+	formats := map[string]adapter.ConfigFormat{
+		".claude/settings.json": adapter.ConfigJSON,
+		".codex/config.toml":    adapter.ConfigTOML,
+		".cursor/hooks.json":    adapter.ConfigJSON,
+		".agent/hooks.json":     adapter.ConfigJSON,
+		grok.HooksConfig:        adapter.ConfigJSON,
+		copilot.HooksConfig:     adapter.ConfigJSON,
 	}
 	options := make(map[string]adapter.TargetOptions)
 	for _, target := range previous.Targets {

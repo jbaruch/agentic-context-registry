@@ -396,8 +396,6 @@ func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error
 	return loadRootStateFiles(projectRoot, true)
 }
 
-const maxStateFileBytes = 8 << 20
-
 func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realize.StateFile, error) {
 	project := Project{SchemaVersion: BaselineSchemaVersion}
 	lock := Lockfile{SchemaVersion: BaselineSchemaVersion}
@@ -561,11 +559,11 @@ func readRegularFile(root *os.Root, filename string) ([]byte, os.FileMode, error
 	if currentInfo.Mode()&os.ModeSymlink != 0 || !currentInfo.Mode().IsRegular() || !os.SameFile(openedInfo, currentInfo) {
 		return nil, 0, diagnostic.WithAdvice(fmt.Errorf("%s changed while being opened", filename), "retry with a stable regular file")
 	}
-	contents, err := io.ReadAll(io.LimitReader(file, maxStateFileBytes+1))
+	contents, err := io.ReadAll(io.LimitReader(file, (8<<20)+1))
 	if err != nil {
 		return nil, 0, fmt.Errorf("read file: %w", err)
 	}
-	if len(contents) > maxStateFileBytes {
+	if len(contents) > 8<<20 {
 		return nil, 0, diagnostic.WithAdvice(fmt.Errorf("state file exceeds 8 MiB"), "remove unexpected content and retry")
 	}
 	return contents, info.Mode().Perm(), nil

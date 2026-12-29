@@ -103,8 +103,8 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 			})
 		}
 	}
-	if planHasOwner(request.Plan, adapter.CursorHookVersionOwner) {
-		entries = append(entries, adapter.ConfigEntry{Owner: adapter.CursorHookVersionOwner, Kind: adapter.ConfigField, Key: "version", EncodedValue: []byte("1")})
+	if planHasOwner(request.Plan, versionOwner) {
+		entries = append(entries, adapter.ConfigEntry{Owner: versionOwner, Kind: adapter.ConfigField, Key: "version", EncodedValue: []byte("1")})
 	}
 	if len(entries) != 0 {
 		outputs = append(outputs, adapter.GeneratedOutput(".cursor/hooks/"+adapter.HookTranslatorBasename, 0o755, adapter.HookTranslatorOwner, adapter.HookTranslator()))

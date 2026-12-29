@@ -180,28 +180,23 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 // BoundAppliedReceipt provides comparison evidence only. An unavailable or changed binding
 // leaves the committed ledger's comparison in force for that target.
 func BoundAppliedReceipt(root *os.Root, data []byte) (Ledger, error) {
-	_, bound, err := AppliedReceiptEvidence(root, data)
-	return bound, err
-}
-
-// AppliedReceiptEvidence identifies the receipt's checkout and the subset
-// whose file incarnations still match. Neither list authenticates a path as
-// a native artifact or grants deletion authority.
-func AppliedReceiptEvidence(root *os.Root, data []byte) (Ledger, Ledger, error) {
 	ledger, err := DecodeAppliedReceipt(data)
 	if err != nil {
-		return Ledger{}, Ledger{}, err
+		return Ledger{}, err
 	}
+	// Validate the entire receipt's canonical destinations before discarding
+	// stale bindings; invalid aliases must never be salvaged as partial evidence.
 	if _, _, err := RootComparisonLedger(root, Ledger{SchemaVersion: ledger.SchemaVersion}, ledger); err != nil {
-		return Ledger{}, Ledger{}, err
+		return Ledger{}, err
 	}
 	var receipt AppliedReceipt
 	if err := json.Unmarshal(data, &receipt); err != nil {
-		return Ledger{}, Ledger{}, err
+		return Ledger{}, err
 	}
+	checkout, ok := appliedCheckout(root)
 	eligible := Ledger{SchemaVersion: ledger.SchemaVersion}
-	if checkout, ok := appliedCheckout(root); !ok || checkout != receipt.Checkout {
-		return eligible, eligible, nil
+	if !ok || checkout != receipt.Checkout {
+		return eligible, nil
 	}
 	bindings := make(map[string]appliedFile, len(receipt.Files))
 	for _, file := range receipt.Files {
@@ -213,7 +208,7 @@ func AppliedReceiptEvidence(root *os.Root, data []byte) (Ledger, Ledger, error) 
 			eligible.Targets = append(eligible.Targets, target)
 		}
 	}
-	return ledger, eligible, nil
+	return eligible, nil
 }
 
 func appliedCheckout(root *os.Root) (checkoutIdentity, bool) {

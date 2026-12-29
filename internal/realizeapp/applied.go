@@ -8,7 +8,6 @@ import (
 	"path"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -20,11 +19,10 @@ const appliedIgnorePath = ".agents/.gitignore"
 // checkoutEvidence keeps the local before-image and the comparison it supports.
 // An unusable receipt leaves the committed lock as the comparison baseline.
 type checkoutEvidence struct {
-	records, bound realize.Ledger
-	file           realize.StateFile
-	comparison     realize.Ledger
-	eligible       realize.Ledger
-	problem        string
+	file       realize.StateFile
+	comparison realize.Ledger
+	eligible   realize.Ledger
+	problem    string
 }
 
 func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.Ledger, mode realize.Mode) (checkoutEvidence, error) {
@@ -46,10 +44,11 @@ func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.
 		evidence.problem = appliedPath + " is missing last-applied evidence"
 		return evidence, nil
 	} else {
-		evidence.records, evidence.bound, err = realize.AppliedReceiptEvidence(root, file.Content)
+		var decoded realize.Ledger
+		decoded, err = realize.BoundAppliedReceipt(root, file.Content)
 		if err == nil {
 			var comparison, eligible realize.Ledger
-			comparison, eligible, err = realize.RootComparisonLedger(root, committed, evidence.bound)
+			comparison, eligible, err = realize.RootComparisonLedger(root, committed, decoded)
 			if err == nil {
 				evidence.comparison, evidence.eligible = comparison, eligible
 				return evidence, nil
@@ -58,17 +57,6 @@ func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.
 	}
 	evidence.problem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, err)
 	return evidence, nil
-}
-
-// Capability checks and realization compare against the same verified hooks
-// when lock-only resolution has restored versions without a native ledger.
-func (evidence *checkoutEvidence) recoverHooks(root *os.Root, snapshot adapter.Snapshot, packages []adapter.Package, agents []string) (realize.Ledger, error) {
-	previous, err := checkoutHookLedger(snapshot, evidence.records, evidence.bound, packages, agents)
-	if err != nil {
-		return realize.Ledger{}, err
-	}
-	evidence.comparison, evidence.eligible, err = realize.RootComparisonLedger(root, previous, evidence.bound)
-	return previous, err
 }
 
 func generatedLedger(ledger realize.Ledger) realize.Ledger {

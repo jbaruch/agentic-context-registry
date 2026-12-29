@@ -90,13 +90,12 @@ func ValidateFileProjection(request ValidateRequest, skillPrefix string) error {
 		if err != nil {
 			return NativeError(CodeInvalidSkillTree, "inspect skill tree %q: %v", root, err)
 		}
-		caches := PythonBytecodePaths(entries)
+		caches := pureBytecodeCaches(entries)
 		for _, entry := range entries {
 			if entry.Mode&fs.ModeSymlink != 0 || !entry.Mode.IsRegular() && !entry.Mode.IsDir() {
 				return NativeError(CodeInvalidSkillTree, "skill tree %q contains symlink or special entry %q", root, entry.Path)
 			}
-			_, projectedSource := expected[strings.TrimSuffix(entry.Path, "c")]
-			if caches[entry.Path] || strings.HasSuffix(entry.Path, ".pyc") && projectedSource {
+			if caches[entry.Path] || caches[path.Dir(entry.Path)] {
 				continue
 			}
 			if entry.Mode.IsDir() {
@@ -110,27 +109,19 @@ func ValidateFileProjection(request ValidateRequest, skillPrefix string) error {
 	return nil
 }
 
-// PythonBytecodePaths identifies pure __pycache__ directories, their regular
-// bytecode files, and legacy .pyc files alongside their Python source.
-func PythonBytecodePaths(entries []ObservedEntry) map[string]bool {
+// pureBytecodeCaches classifies whole directories so declared non-bytecode files
+// cannot hide unexpected bytecode siblings.
+func pureBytecodeCaches(entries []ObservedEntry) map[string]bool {
 	caches := make(map[string]bool)
-	modules := make(map[string]bool)
 	for _, entry := range entries {
 		if entry.Mode.IsDir() && path.Base(entry.Path) == "__pycache__" {
 			caches[entry.Path] = true
-		} else if entry.Mode.IsRegular() && strings.HasSuffix(entry.Path, ".py") {
-			modules[entry.Path+"c"] = true
 		}
 	}
 	for _, entry := range entries {
 		parent := path.Dir(entry.Path)
 		if caches[parent] && (!entry.Mode.IsRegular() || !strings.HasSuffix(entry.Path, ".pyc")) {
-			delete(caches, parent)
-		}
-	}
-	for _, entry := range entries {
-		if entry.Mode.IsRegular() && strings.HasSuffix(entry.Path, ".pyc") && (caches[path.Dir(entry.Path)] || modules[entry.Path]) {
-			caches[entry.Path] = true
+			caches[parent] = false
 		}
 	}
 	return caches

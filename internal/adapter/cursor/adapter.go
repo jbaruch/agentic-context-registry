@@ -23,6 +23,13 @@ const (
 	hooksPath      = ".cursor/hooks.json"
 )
 
+var versionOwner = adapter.OwnerRef{
+	Source:     "github:jbaruch/agentic-context-registry",
+	ArtifactID: "cursor-hooks-schema",
+	SourcePath: "internal/adapter/cursor/render.go",
+	Kind:       adapter.ArtifactHook,
+}
+
 // Adapter renders Cursor native layouts.
 type Adapter struct {
 	// StandDown names the other selected hosts that also run
@@ -74,12 +81,12 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 	}
 	if hookCount != 0 {
 		items = append(items, adapter.PlanItem{Owner: adapter.HookTranslatorOwner, Target: ".cursor/hooks/" + adapter.HookTranslatorBasename, Kind: adapter.OutputGeneratedFile, Mode: 0o755})
-		ownsVersion, err := adapter.OwnJSONHookVersion(request.Project, request.Previous, adapterID, hooksPath, adapter.CursorHookVersionOwner)
+		ownsVersion, err := adapter.OwnJSONHookVersion(request.Project, request.Previous, adapterID, hooksPath, versionOwner)
 		if err != nil {
 			return adapter.NativePlan{}, err
 		}
 		if ownsVersion {
-			items = append(items, adapter.PlanItem{Owner: adapter.CursorHookVersionOwner, Target: hooksPath, Kind: adapter.OutputConfigMerge, Mode: 0o644})
+			items = append(items, adapter.PlanItem{Owner: versionOwner, Target: hooksPath, Kind: adapter.OutputConfigMerge, Mode: 0o644})
 		}
 	}
 	sort.SliceStable(items, func(left, right int) bool {

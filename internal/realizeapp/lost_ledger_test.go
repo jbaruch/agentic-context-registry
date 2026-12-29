@@ -156,7 +156,6 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 		{"cursor", ".cursor", ".cursor/hooks.json"},
 		{"grok", ".grok", ".grok/hooks/acr.json"},
 		{"antigravity", ".agent", ".agent/hooks.json"},
-		{"copilot", ".github", ".github/hooks/acr.json"},
 	} {
 		for _, leaf := range []string{"session.sh", "renamed.sh"} {
 			t.Run(tc.agent+"/"+leaf, func(t *testing.T) {
@@ -197,85 +196,8 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 				if strings.Contains(config, "old-argument") || !strings.Contains(config, "/"+leaf) || !strings.Contains(config, "new-argument") {
 					t.Fatalf("stale command in %s", tc.config)
 				}
-				if leaf == "renamed.sh" {
-					requireExists(t, project, false, tc.root+"/hooks/acr__example__first__session/session start.sh")
-				}
 				if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
 					t.Fatal(err)
-				}
-			})
-		}
-	}
-}
-
-func TestLostLedgerHookIDChange(t *testing.T) {
-	for agent, surface := range nativeSurfaces {
-		for _, edit := range []string{"none", "executable", "config"} {
-			t.Run(agent+"/"+edit, func(t *testing.T) {
-				project, loader, app := uninstallFixtureWithHooks(t, []string{agent}, firstSource)
-				initRepository(t, project)
-				state := loadStateForRecovery(t, project)
-				state.Project.Freshness = "none"
-				pkg := loader.packages[firstSource]
-				pkg.manifest.Artifacts.Rules = nil
-				loader.packages[firstSource] = pkg
-				if err := dependency.WriteState(project, state); err != nil {
-					t.Fatal(err)
-				}
-				requireRealizedAndCurrent(t, app, project)
-				oldConfig := readProjectFile(t, project, surface.config)
-				// A lock-only rebuild restores package versions without the ledger.
-				if err := dependency.WriteState(project, state); err != nil {
-					t.Fatal(err)
-				}
-				pkg.manifest.Artifacts.Hooks[0].ID = "renamed"
-				loader.packages[firstSource] = pkg
-				const oldName = "acr__example__first__session"
-				oldFile := surface.root + "/hooks/" + oldName + "/session.sh"
-				switch edit {
-				case "executable":
-					writeFixture(t, filepath.Join(project, oldFile), []byte("#!/bin/sh\n# owner edit\n"), 0755)
-				case "config":
-					// The edited registration still mentions the old executable.
-					writeFixture(t, filepath.Join(project, surface.config), bytes.ReplaceAll(oldConfig, []byte("session.sh"), []byte("session.sh --custom")), 0644)
-				}
-				if edit != "none" {
-					before := hashProjectTree(t, project)
-					_, diag, code := runCLI(t, app, "realize", "--project", project)
-					if code != cli.ExitConflict || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
-						t.Fatalf("upgrade with unverified %s: %d %s", edit, code, diag)
-					}
-					return
-				}
-				realizeProject(t, app, project)
-				if got := readProjectFile(t, project, surface.config); bytes.Contains(got, []byte(oldName+"/")) || !bytes.Contains(got, []byte("acr__example__first__renamed/")) {
-					t.Errorf("hook ID change left inconsistent registrations in %s", surface.config)
-				}
-				requireExists(t, project, false, oldFile)
-				currentFile := filepath.Join(project, surface.root, "hooks/acr__example__first__renamed/session.sh")
-				if err := os.Remove(currentFile); err != nil {
-					t.Fatal(err)
-				}
-				if _, diag, code := runCLI(t, app, "check", "--project", project); code != cli.ExitChanges || !strings.Contains(diag, surface.config) {
-					t.Errorf("check with recorded registration and missing executable: %d %s", code, diag)
-				}
-				realizeProject(t, app, project)
-				if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
-					t.Errorf("uninstall after hook ID change: %v", err)
-				}
-
-				// A restored registration can refer to an absent executable even
-				// while its package is declared and the rest of the tree is current.
-				pkg.manifest.Artifacts.Hooks = nil
-				loader.packages[firstSource] = pkg
-				if err := dependency.WriteState(project, state); err != nil {
-					t.Fatal(err)
-				}
-				realizeProject(t, app, project)
-				writeFixture(t, filepath.Join(project, surface.config), oldConfig, 0644)
-				_, diag, code := runCLI(t, app, "check", "--project", project)
-				if code != cli.ExitChanges || !strings.Contains(diag, surface.config) {
-					t.Errorf("check with missing executable: %d %s", code, diag)
 				}
 			})
 		}
@@ -379,7 +301,6 @@ func TestLostLedgerWindowsHook(t *testing.T) {
 		t.Fatal("expected one current pair of commands")
 	}
 	requireLedgerOwnership(t, project, config, realize.OwnershipGenerated)
-	requireExists(t, project, false, ".codex/hooks/acr__example__first__session/old.ps1")
 	if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
 		t.Fatal(err)
 	}
@@ -514,11 +435,6 @@ func TestLostLedgerRefusesUnmatchedHandler(t *testing.T) {
 			if tc.agent == "cursor" {
 				want = "ambiguous hook invocation"
 			}
-			// Without ownership evidence the command text alone is ambiguous.
-			receipt := readProjectFile(t, project, appliedPath)
-			if err := os.Remove(filepath.Join(project, appliedPath)); err != nil {
-				t.Fatal(err)
-			}
 			before := readProjectFile(t, project, tc.config)
 			_, stderr, code := runCLI(t, app, "realize", "--project", project)
 			if code != cli.ExitConflict || !strings.Contains(stderr, want) || !strings.Contains(stderr, "remove the stale entry") || !strings.Contains(stderr, "acr realize") {
@@ -527,10 +443,6 @@ func TestLostLedgerRefusesUnmatchedHandler(t *testing.T) {
 			if !bytes.Equal(before, readProjectFile(t, project, tc.config)) {
 				t.Fatal("changed config despite unmatched handler")
 			}
-			// Restoring the exact receipt identifies both the old handler and file.
-			writeFixture(t, filepath.Join(project, appliedPath), receipt, 0644)
-			requireRealizedAndCurrent(t, app, project)
-			requireExists(t, project, false, nativeSurfaces[tc.agent].root+"/hooks/acr__example__first__session/"+tc.old)
 		})
 	}
 }

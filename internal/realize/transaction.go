@@ -74,14 +74,6 @@ func NewEngine() *Engine {
 	return &Engine{planner: NewPlanner()}
 }
 
-// WithPackageRemoval removes the verified package hook executables even if tracked.
-func (engine Engine) WithPackageRemoval(hooks map[string]bool) *Engine {
-	planner := *engine.planner
-	planner.uninstalledHooks = hooks
-	engine.planner = &planner
-	return &engine
-}
-
 // WithInputCheck returns an engine scoped to one realization. Apply verifies
 // the read-only inputs after planning and again before committing the journal.
 func (engine Engine) WithInputCheck(check func() error) *Engine {

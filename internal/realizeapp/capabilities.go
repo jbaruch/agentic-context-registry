@@ -276,7 +276,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 	}
 	var err error
 	var source []byte
-	var snapshot adapter.Snapshot = adapter.SnapshotFromRoot(root)
+	snapshot := adapter.SnapshotFromRoot(root)
 	if migration, ok := ctx.Value(initMigrationKey{}).(initMigration); ok {
 		source = migration.source
 		snapshot = adapter.SnapshotAfterMigration(root, migration.hosts)
@@ -312,12 +312,6 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		evidence, err := readCheckoutEvidence(ctx, root, previous, realize.ModeDryRun)
 		if err != nil {
 			return err
-		}
-		if state.Lock.Realization == nil {
-			previous, err = evidence.recoverHooks(root, snapshot, withFreshness, ids)
-			if err != nil {
-				return err
-			}
 		}
 		if _, _, err := configureNativeHooks(ctx, root, adapters, ids, packages); err != nil {
 			return err

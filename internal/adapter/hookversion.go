@@ -9,35 +9,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-// CursorHookVersionOwner owns the Cursor hook configuration version.
-var CursorHookVersionOwner = OwnerRef{
-	Source:     "github:jbaruch/agentic-context-registry",
-	ArtifactID: "cursor-hooks-schema",
-	SourcePath: "internal/adapter/cursor/render.go",
-	Kind:       ArtifactHook,
-}
-
-// CopilotHookVersionOwner owns the Copilot hook configuration version.
-var CopilotHookVersionOwner = OwnerRef{
-	Source: HookTranslatorOwner.Source, ArtifactID: "copilot-hook-config-version",
-	SourcePath: HookTranslatorOwner.SourcePath, Kind: ArtifactHook,
-}
-
-// IsHookVersionEntry identifies a version field contributed by its adapter.
-func IsHookVersionEntry(entry realize.Entry) bool {
-	var owner OwnerRef
-	switch entry.Adapter {
-	case "cursor":
-		owner = CursorHookVersionOwner
-	case "copilot":
-		owner = CopilotHookVersionOwner
-	default:
-		return false
-	}
-	return entry.ArtifactKind == realize.ArtifactStructuredEntry && entry.Source == owner.Source &&
-		entry.ArtifactID == owner.ArtifactID && entry.SourcePath == owner.SourcePath
-}
-
 // OwnJSONHookVersion preserves a user-owned schema field while continuing
 // to manage a version field already recorded in the ledger.
 func OwnJSONHookVersion(project Snapshot, previous realize.Ledger, adapterID, hooksPath string, owner OwnerRef) (bool, error) {

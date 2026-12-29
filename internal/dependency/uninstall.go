@@ -1,13 +1,7 @@
 package dependency
 
 import (
-	"context"
 	"fmt"
-	"os"
-	"strconv"
-	"strings"
-
-	"go.yaml.in/yaml/v4"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -65,46 +59,4 @@ func (lock *Lockfile) RecoverRealization(ledger realize.Ledger) error {
 	lock.RealizationHash = ""
 	lock.SchemaVersion, _ = requiredLockSchema(*lock, ledger.SchemaVersion)
 	return nil
-}
-
-// RecoverIndexedLock validates the indexed lock against the live declarations
-// without restoring it to the worktree.
-func RecoverIndexedLock(ctx context.Context, root *os.Root, project Project) (State, error) {
-	// Size and read the same immutable blob even if the index changes.
-	oid, err := realize.RunInspectionGit(ctx, root.Name(), "identify indexed lock", "rev-parse", "--verify", ":./"+LockFilename)
-	if err != nil {
-		return State{}, err
-	}
-	object := strings.TrimSpace(string(oid))
-	size, err := realize.RunInspectionGit(ctx, root.Name(), "size indexed lock", "cat-file", "-s", object)
-	if err != nil {
-		return State{}, err
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64)
-	if err != nil {
-		return State{}, err
-	}
-	if n > maxStateFileBytes {
-		return State{}, fmt.Errorf("indexed lock exceeds 8 MiB")
-	}
-	data, err := realize.RunInspectionGit(ctx, root.Name(), "read indexed lock", "cat-file", "blob", object)
-	if err != nil {
-		return State{}, err
-	}
-	if err := realize.VerifyProjectRoot(root); err != nil {
-		return State{}, err
-	}
-
-	var lock Lockfile
-	if err := yaml.Unmarshal(data, &lock); err != nil {
-		return State{}, err
-	}
-	if err := validateState(project, lock); err != nil {
-		return State{}, err
-	}
-	if err := migrateState(&project, &lock); err != nil {
-		return State{}, err
-	}
-	sortState(&project, &lock)
-	return State{Project: project, Lock: lock}, nil
 }

@@ -57,23 +57,6 @@ func newJourneyPackage(t *testing.T, fullName, version string) *journeyPackage {
 	return newJourneyPackageFrom(t, fullName, version, files)
 }
 
-// A lock-only removal can defer a skill when the package has no live hooks.
-func journeySkillOnlyPackage(t *testing.T, name string) *journeyPackage {
-	t.Helper()
-	pkg := newJourneyPackage(t, name, "1.0.0")
-	var files []journeyFile
-	for _, file := range pkg.files {
-		if file.path == "agent-plugin.yaml" {
-			header, _, _ := strings.Cut(file.body, "artifacts:")
-			file.body = header + "artifacts:\n  skills:\n    - id: advocate\n      path: skills/advocate\n"
-		} else if !strings.HasPrefix(file.path, "skills/") {
-			continue
-		}
-		files = append(files, file)
-	}
-	return newJourneyPackageFrom(t, name, pkg.version, files)
-}
-
 // newJourneySmallPackage builds the beta-shaped package: one always-on rule
 // and one hook. It is the sibling a journey holds still while it changes
 // alpha, so the two fixtures stay distinguishable in every output.

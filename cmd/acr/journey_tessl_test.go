@@ -711,7 +711,7 @@ func TestCLITesslUpdateRequiresExactPin(t *testing.T) {
 func TestCLIUninstallMissingLockWithTesslSurvivor(t *testing.T) {
 	newTesslJourneyRegistry(t)
 	github := newInProcessJourneyGitHub(t)
-	pkg := journeySkillOnlyPackage(t, "example/alpha")
+	pkg := newJourneyPackage(t, "example/alpha", "1.0.0")
 	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
 	project := journeyConsumer(t, github, pkg, "codex")
 	project.run(0, "install", tesslFixturePin, "--non-interactive")
@@ -732,7 +732,7 @@ func TestCLIUninstallWithMultipleMissingTesslPins(t *testing.T) {
 	before := project.snapshot()
 	for _, args := range [][]string{{"uninstall", "github:example/alpha"}, {"uninstall", "github:example/alpha", "--lock-only"}} {
 		out := project.run(cli.ExitConflict, args...)
-		if !strings.Contains(out.output(), "Restore the reviewed .agents/registry.lock") || !strings.Contains(out.output(), "tessl:acme/demo@1.2.3") || !strings.Contains(out.output(), "tessl:acme/other@1.2.3") || !strings.Contains(out.output(), "acr "+strings.Join(args, " ")+" --project") {
+		if !strings.Contains(out.output(), "Restore the reviewed .agents/registry.lock") || !strings.Contains(out.output(), "tessl:acme/demo@1.2.3") || !strings.Contains(out.output(), "tessl:acme/other@1.2.3") || strings.Count(out.output(), "\nacr uninstall ") != 1 || !strings.Contains(out.output(), "-- github:example/alpha") {
 			t.Fatal(out.output())
 		}
 		project.assertUnchanged(before, strings.Join(args, " "))
