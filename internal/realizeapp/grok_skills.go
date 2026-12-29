@@ -330,9 +330,11 @@ var grokSkillSeparators = regexp.MustCompile(`[^a-z0-9]+`)
 func grokIndependentSkillName(header []byte) (string, bool) {
 	var name string
 	seenName := false
-	var parent string
-	for line := range bytes.Lines(header) {
-		line = bytes.TrimRight(line, "\r\n")
+	for len(header) > 0 {
+		start := header
+		line, rest, _ := bytes.Cut(header, []byte("\n"))
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		header = rest
 		if bytes.Equal(line, []byte("---")) {
 			return name, true
 		}
@@ -340,28 +342,38 @@ func grokIndependentSkillName(header []byte) (string, bool) {
 		if len(trimmed) == 0 || trimmed[0] == '#' {
 			continue
 		}
-		if line[0] == ' ' || line[0] == '\t' {
-			if parent == "" || parent == "name" {
-				return "", false
-			}
-			continue
-		}
 		key, value, found := bytes.Cut(line, []byte(":"))
 		if !found || !grokFieldName.Match(key) || len(value) > 0 && value[0] != ' ' && value[0] != '\t' {
 			return "", false
 		}
-		parent = string(key)
+		multiline := false
+		for len(header) > 0 {
+			next, after, _ := bytes.Cut(header, []byte("\n"))
+			text := bytes.TrimSpace(next)
+			if len(text) > 0 && text[0] != '#' {
+				if next[0] != ' ' && next[0] != '\t' {
+					break
+				}
+				multiline = true
+			}
+			header = after
+		}
 		value = bytes.TrimSpace(value)
-		if parent == "name" {
-			if seenName || yaml.Unmarshal(value, &name) != nil {
+		isName := string(key) == "name"
+		quoted := len(value) > 0 && (value[0] == '\'' || value[0] == '"')
+		if !isName && !multiline && !quoted {
+			continue
+		}
+		var fields map[string]any
+		if yaml.Unmarshal(start[:len(start)-len(header)], &fields) != nil {
+			return "", false
+		}
+		if isName {
+			if seenName {
 				return "", false
 			}
+			name, _ = fields["name"].(string)
 			seenName = true
-		} else if len(value) > 0 && (value[0] == '\'' || value[0] == '"') {
-			var quoted string
-			if yaml.Unmarshal(value, &quoted) != nil {
-				return "", false
-			}
 		}
 	}
 	return "", false
