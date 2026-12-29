@@ -131,7 +131,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 		}
 		if host == "AGENTS.md" && planned["claude-code"] && !selected["claude-code"] &&
 			(planned["cursor"] || planned["grok"] || planned["copilot"]) {
-			if err := checkRetainedClaudeRules(project, coordinator.carried, packages); err != nil {
+			if err := checkRetainedClaudeRules(project, coordinator.carried, coordinator.compiler, packages, planned["grok"] || planned["copilot"]); err != nil {
 				return nil, err
 			}
 		}
@@ -215,10 +215,20 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 	return result, nil
 }
 
-func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, packages []Package) error {
-	roots, err := existingInstructionRoots(project, []string{".claude/CLAUDE.md", "CLAUDE.md"}, "CLAUDE.md")
+func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, compiler SharedCompiler, packages []Package, readsNested bool) error {
+	candidates := []string{"CLAUDE.md"}
+	if readsNested {
+		candidates = append(candidates, ".claude/CLAUDE.md")
+	}
+	roots, err := existingInstructionRoots(project, candidates, "CLAUDE.md")
 	if err != nil {
 		return err
+	}
+	active := map[string]bool{}
+	for _, pkg := range packages {
+		if len(pkg.Manifest.Artifacts.Rules) != 0 {
+			active[CanonicalMarkdownBlockID(OwnerRef{Source: pkg.Source, ArtifactID: packageRulesID(pkg.Source)}, "claude-code")] = true
+		}
 	}
 	refusal := &RetainedRuleError{Adapter: "claude-code"}
 	for _, host := range roots {
@@ -232,24 +242,33 @@ func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, packages
 		if err != nil {
 			return err
 		}
+		if !bytes.Contains(file.Content, []byte("<!-- acr:begin ")) {
+			continue
+		}
+		reader, ok := compiler.(interface {
+			PackageRuleBlockIDs(string, []byte, string) ([]string, error)
+		})
+		if !ok {
+			return fmt.Errorf("shared preservation compiler cannot inspect package rule blocks in %s", host)
+		}
+		ids, err := reader.PackageRuleBlockIDs(host, file.Content, "claude-code")
+		if err != nil {
+			return err
+		}
 		recorded := map[string]bool{}
 		for _, kept := range carried.Targets {
 			if kept.Path == host {
 				for _, entry := range kept.Entries {
-					if entry.Adapter == "claude-code" {
-						recorded[entry.ArtifactID] = true
-					}
+					owner := OwnerRef{Source: entry.Source, ArtifactID: entry.ArtifactID}
+					recorded[CanonicalMarkdownBlockID(owner, entry.Adapter)] = true
 				}
 			}
 		}
-		for _, pkg := range SortedPackages(packages) {
-			owner := OwnerRef{Source: pkg.Source, ArtifactID: packageRulesID(pkg.Source)}
-			id := CanonicalMarkdownBlockID(owner, "claude-code")
-			if len(pkg.Manifest.Artifacts.Rules) == 0 || !bytes.Contains(file.Content, []byte("<!-- acr:begin id="+id+" ")) {
-				continue
+		for _, id := range ids {
+			if active[id] {
+				refusal.Path = host
 			}
-			refusal.Path = host
-			if !recorded[owner.ArtifactID] {
+			if !recorded[id] {
 				refusal.UnrecordedBlocks = append(refusal.UnrecordedBlocks, host+" "+id)
 			}
 		}

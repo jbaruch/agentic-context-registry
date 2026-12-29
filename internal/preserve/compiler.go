@@ -52,6 +52,22 @@ func (*Compiler) MarkdownUnmanagedFragments(filename string, content []byte) ([]
 	return markdownUnmanagedFragments(content, blocks), nil
 }
 
+// PackageRuleBlockIDs identifies complete package-rule spans, including those
+// left behind when a dependency or its ledger entry has been removed.
+func (*Compiler) PackageRuleBlockIDs(filename string, content []byte, agent string) ([]string, error) {
+	blocks, err := parseMarkdownBlocks(filename, content)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, block := range blocks {
+		if block.adapterID == agent && adapter.IsPackageRulesID(block.artifactID) {
+			ids = append(ids, block.id)
+		}
+	}
+	return ids, nil
+}
+
 // CompileConfig implements adapter.SharedCompiler. Structured compilation is
 // supplied by jsondoc.go and tomldoc.go.
 func (*Compiler) CompileConfig(ctx context.Context, request adapter.ConfigCompileRequest) (adapter.SharedCompilation, error) {

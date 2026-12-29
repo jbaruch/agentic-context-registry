@@ -683,7 +683,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return err
 	}
 	if incompatible == nil {
-		legacy, err = migratedCursorRules(ctx, root, packages, committed, evidence.bound, intents, slices.Contains(projectAgents, "cursor"))
+		legacy, err = migratedCursorRules(ctx, root, packages, committed, evidence.bound, intents, slices.Contains(projectAgents, "cursor") || slices.Contains(projectAgents, "grok"))
 		if err := collectConflicts(err); err != nil {
 			return Result{}, err
 		}
@@ -781,6 +781,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
+			if strings.Contains(name, "/") {
+				continue
+			}
 			actual := skillLayout.VisibleTrees(skills[name])
 			if conflicts := actual.DuplicateSkills(); len(conflicts) > 0 {
 				conflict := conflicts[0]
@@ -1206,8 +1209,11 @@ func retainedOutputs(carried realize.Ledger) ([]string, bool) {
 func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize.Ledger) (map[string][]string, error) {
 	trees := map[string][]string{}
 	add := func(filename string) {
-		dir := path.Dir(filename)
-		name, tree := path.Base(dir), path.Dir(dir)
+		parts := strings.SplitN(filename, "/", 3)
+		if len(parts) != 3 || parts[1] != "skills" {
+			return
+		}
+		name, tree := path.Dir(parts[2]), strings.Join(parts[:2], "/")
 		if !slices.Contains(trees[name], tree) {
 			trees[name] = append(trees[name], tree)
 		}

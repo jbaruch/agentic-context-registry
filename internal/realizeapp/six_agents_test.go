@@ -909,6 +909,8 @@ func TestSubsetReportsEveryOrphanClaudeBlock(t *testing.T) {
 	}
 	state := loadStateForRecovery(t, root)
 	state.Lock.Realization, state.Lock.RealizationHash = nil, ""
+	state.Project.Dependencies = state.Project.Dependencies[:1]
+	state.Lock.Dependencies = state.Lock.Dependencies[:1]
 	state.Project.Agents = []string{"claude-code", "codex", "cursor", "grok"}
 	if err := dependency.WriteState(root, state); err != nil {
 		t.Fatal(err)
@@ -953,6 +955,39 @@ func TestDeselectedCursorKeepsTrackedRuleOnRerun(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireExists(t, root, true, rule)
+	}
+	state = loadStateForRecovery(t, root)
+	state.Project.Agents = []string{"codex", "grok"}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), rule) {
+		t.Fatalf("Grok accepted the unbound legacy rule: %v", err)
+	}
+	requireExists(t, root, true, rule)
+}
+
+func TestCursorAcceptsIndependentNestedClaudeRoot(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"claude-code", "codex", "cursor"}, firstSource)
+	writeFixture(t, filepath.Join(root, ".claude/CLAUDE.md"), []byte("Personal notes.\n"), 0644)
+	realizeProject(t, app, root)
+	if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeCheck); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNestedSkillDoesNotClaimTopLevelDirectoryID(t *testing.T) {
+	for _, agent := range []string{"cursor", "grok"} {
+		t.Run(agent, func(t *testing.T) {
+			root, loader, service := sharedSkillFixture(t, []string{agent}, false, firstSource)
+			writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/assets/template/SKILL.md"), []byte("---\nname: nested-example\ndescription: Example.\n---\n"), 0644)
+			writeFixture(t, filepath.Join(root, ".claude/skills/template/SKILL.md"), []byte("---\nname: personal-template\ndescription: Local guide.\n---\n"), 0644)
+			for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
+				if _, err := service.Run(isolatedSkillContext(t), root, nil, mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }
 

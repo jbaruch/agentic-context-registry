@@ -21,7 +21,7 @@ import (
 // A pulled root bundle can replace the committed Cursor targets before this
 // checkout retires its files. Inspect the namespace even when a rule ID changed.
 // Require both the exact former projection and the original file generation.
-func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, intents []realize.Intent, cursorActive bool) (realize.Ledger, error) {
+func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, intents []realize.Intent, readsCursorRules bool) (realize.Ledger, error) {
 	retire := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
 	rootRules := map[string]bool{}
 	owned := map[string]bool{}
@@ -48,7 +48,7 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 		return retire, nil
 	}
 	inside, err := localMigrationTree(root, ".cursor/rules")
-	if err != nil || !inside && !cursorActive {
+	if err != nil || !inside && !readsCursorRules {
 		return retire, err
 	}
 	var files []fs.DirEntry
@@ -92,7 +92,7 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 				continue
 			}
 			target, boundFile := bindings[filename]
-			if !cursorActive && !boundFile {
+			if !readsCursorRules && !boundFile {
 				continue
 			}
 			rule, current := rules[name]
