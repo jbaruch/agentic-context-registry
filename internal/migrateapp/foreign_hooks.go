@@ -323,10 +323,10 @@ func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, comput
 		}
 	}
 	// In a file, bare wildcard punctuation also occurs in arithmetic,
-	// shell case arms and block comments. It needs a literal path component.
+	// shell case arms and block comments. A multi-level glob is a path.
 	if !computed {
 		patterns = slices.DeleteFunc(patterns, func(pattern string) bool {
-			return strings.Trim(pattern, "*?/") == ""
+			return strings.Trim(pattern, "*?") == ""
 		})
 	}
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
@@ -405,6 +405,10 @@ func nativeInputPatterns(command, cwd string) []string {
 		token := command[span[0]:span[1]]
 		// Keep adjacent shell fragments together so a quoted program
 		// inherits earlier directory changes and a path keeps its prefix.
+		// An assignment or inline option names the operand after '='.
+		if key, value, ok := strings.Cut(token, "="); ok && key != "" && !strings.ContainsAny(key, "/'\"") {
+			token = value
+		}
 		word := inlineHookText(token)
 		if word != token && strings.ContainsAny(word, "*?[") {
 			patterns = append(patterns, nativeInputPatterns(word, cwd)...)
