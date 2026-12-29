@@ -1031,22 +1031,52 @@ func TestGrokRetiresEquivalentDeclaredSkill(t *testing.T) {
 
 func TestGrokLinkedEmptySkillDestination(t *testing.T) {
 	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
-	root, app := grokSkillFixture(t, []string{"grok"}, false)
-	for _, dir := range []string{".grok/skills", ".claude/skills"} {
-		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink("../../.grok/skills", filepath.Join(root, ".claude/skills/linked")); err != nil {
-		t.Fatal(err)
-	}
-	before := readFile(t, filepath.Join(root, dependency.LockFilename))
-	_, stderr, status := runCLI(t, app, "realize", "--project", root)
-	if status != cli.ExitOperational || !strings.Contains(stderr, ".claude/skills/linked/acr__example__all-agents__guide/SKILL.md") {
-		t.Fatalf("linked destination: exit %d: %s", status, stderr)
-	}
-	requireExists(t, root, false, ".grok/skills/acr__example__all-agents__guide/SKILL.md")
-	if !bytes.Equal(before, readFile(t, filepath.Join(root, dependency.LockFilename))) {
-		t.Fatal("wrote to the project before refusing the linked destination")
+	const descriptor = "acr__example__all-agents__guide/SKILL.md"
+	for _, tc := range []struct {
+		name, target, alias string
+		exists              bool
+	}{
+		{"empty directory", "../../.grok/skills", "linked/" + descriptor, true},
+		{"planned directory", "../../.grok/skills", "linked/" + descriptor, false},
+		{"planned descriptor", "../../.grok/skills/" + descriptor, "SKILL.md", false},
+		{"unrelated missing directory", "../../.grok/skills/unused", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, app := grokSkillFixture(t, []string{"grok"}, false)
+			if tc.exists {
+				if err := os.MkdirAll(filepath.Join(root, ".grok/skills"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Join(root, ".claude/skills")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			link := "linked"
+			if tc.alias == "SKILL.md" {
+				link = "SKILL.md"
+			}
+			if err := os.Symlink(tc.target, filepath.Join(dir, link)); err != nil {
+				t.Fatal(err)
+			}
+			before := readFile(t, filepath.Join(root, dependency.LockFilename))
+			_, stderr, status := runCLI(t, app, "realize", "--project", root)
+			if tc.alias == "" {
+				if status != 0 {
+					t.Fatalf("unrelated broken link: exit %d: %s", status, stderr)
+				}
+				if _, stderr, code := runCLI(t, app, "check", "--project", root); code != 0 {
+					t.Fatalf("checking the new checkout: exit %d: %s", code, stderr)
+				}
+				return
+			}
+			if status != cli.ExitOperational || !strings.Contains(stderr, ".claude/skills/"+tc.alias) {
+				t.Fatalf("linked destination: exit %d: %s", status, stderr)
+			}
+			requireExists(t, root, false, ".grok/skills/"+descriptor)
+			if !bytes.Equal(before, readFile(t, filepath.Join(root, dependency.LockFilename))) {
+				t.Fatal("wrote the lock before refusing the linked destination")
+			}
+		})
 	}
 }

@@ -114,7 +114,7 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 	project := adapter.SnapshotFromRoot(root)
 	planned := map[string][]byte{}
 	for _, intent := range intents {
-		if intent.Action == realize.ActionEnsure && path.Base(intent.Path) == "SKILL.md" {
+		if intent.Action == realize.ActionEnsure {
 			planned[intent.Path] = intent.Content
 		}
 	}
@@ -191,14 +191,40 @@ func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]
 	}
 	linked := info.Mode()&fs.ModeSymlink != 0
 	if linked {
-		source, err = skillLinkTarget(root, source)
+		source, err = skillLinkTarget(root, source, planned)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+		if ancestors[source] {
+			return nil
+		}
+		// A linked destination exposes planned descriptors even before its
+		// directory exists. A link to a descriptor can also supply SKILL.md.
+		prefix := source + "/"
+		if source == "." {
+			prefix = ""
+		}
+		for filename := range planned {
+			alias := visible
+			if rel, ok := strings.CutPrefix(filename, prefix); ok {
+				alias = path.Join(visible, rel)
+			} else if filename != source {
+				continue
+			}
+			if path.Base(alias) != "SKILL.md" {
+				continue
+			}
+			if err := visit(alias, filename); err != nil {
+				return err
+			}
+		}
 		info, err = root.Stat(source)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -211,17 +237,6 @@ func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]
 	}
 	if ancestors[source] {
 		return nil
-	}
-	// A link exposes the contents of its destination after this plan applies,
-	// including descriptors whose directories have yet to be created.
-	if linked {
-		for filename := range planned {
-			if rel, ok := strings.CutPrefix(filename, source+"/"); ok {
-				if err := visit(path.Join(visible, rel), filename); err != nil {
-					return err
-				}
-			}
-		}
 	}
 	ancestors[source] = true
 	defer delete(ancestors, source)
@@ -260,12 +275,24 @@ func grokSkillName(filename string, content []byte) (string, error) {
 	return normalize(path.Base(path.Dir(filename))), nil
 }
 
-func skillLinkTarget(root *os.Root, filename string) (string, error) {
+func skillLinkTarget(root *os.Root, filename string, planned map[string][]byte) (string, error) {
 	project, err := filepath.EvalSymlinks(root.Name())
 	if err != nil {
 		return "", err
 	}
-	target, err := filepath.EvalSymlinks(filepath.Join(project, filename))
+	link := filepath.Join(project, filename)
+	target, err := filepath.EvalSymlinks(link)
+	if errors.Is(err, fs.ErrNotExist) && len(planned) > 0 {
+		created := map[string]bool{}
+		for filename := range planned {
+			file := filepath.Join(project, filename)
+			created[file] = false
+			for p := filepath.Dir(file); p != project; p = filepath.Dir(p) {
+				created[p] = true
+			}
+		}
+		target, err = plannedSkillLink(link, created, map[string]bool{})
+	}
 	if err != nil {
 		return "", err
 	}
@@ -274,4 +301,54 @@ func skillLinkTarget(root *os.Root, filename string) (string, error) {
 		return "", fmt.Errorf("cannot verify Grok skill %s outside the project; move the skill into the project and retry", filename)
 	}
 	return filepath.ToSlash(rel), nil
+}
+
+// Resolve a dangling link against files and directories in the plan. Each missing
+// component must actually be created, including one traversed before "..".
+func plannedSkillLink(link string, created, visiting map[string]bool) (string, error) {
+	if visiting[link] {
+		return "", fmt.Errorf("cycle resolving Grok skill link %s", link)
+	}
+	visiting[link] = true
+	defer delete(visiting, link)
+
+	target, err := os.Readlink(link)
+	if err != nil {
+		return "", err
+	}
+	base := filepath.Dir(link)
+	if filepath.IsAbs(target) {
+		volume := filepath.VolumeName(target)
+		base = volume + string(filepath.Separator)
+		target = strings.TrimPrefix(target, volume)
+	} else {
+		// Discovery roots can themselves have a linked parent.
+		base, err = filepath.EvalSymlinks(base)
+		if err != nil {
+			return "", err
+		}
+	}
+	parts := strings.Split(filepath.ToSlash(target), "/")
+	for i, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		base = filepath.Join(base, part)
+		info, err := os.Lstat(base)
+		if errors.Is(err, fs.ErrNotExist) {
+			if directory, ok := created[base]; ok && (directory || i == len(parts)-1) {
+				continue
+			}
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			base, err = plannedSkillLink(base, created, visiting)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	return base, nil
 }
