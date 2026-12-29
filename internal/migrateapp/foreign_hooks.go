@@ -310,16 +310,17 @@ func retainFileInputs(plan *migrate.FinalizePlan, content, reason, cwd string) {
 
 func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, computed bool) {
 	command := strings.ToLower(hookRoot.Replace(hookQuoting.Replace(raw)))
-	// Opaque bytes can still contain literal paths (e.g. a stored zip
-	// member). Keep the state and scan names without tokenizing the binary.
+	// Stored archive members can contain literal paths and globs. A NUL
+	// ends an operand, so unrelated header bytes cannot prefix its path.
 	binary := strings.IndexByte(raw, 0) >= 0
 	if binary {
 		reason += " (binary input)"
 	}
-	glob := strings.ContainsAny(command, "*?[")
 	var patterns []string
-	if glob && !binary {
-		patterns = nativeInputPatterns(raw, cwd)
+	for segment := range strings.SplitSeq(raw, "\x00") {
+		if strings.ContainsAny(segment, "*?[") {
+			patterns = append(patterns, nativeInputPatterns(segment, cwd)...)
+		}
 	}
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
 		if edit.Operation != "delete" {
@@ -335,10 +336,6 @@ func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, comput
 		// A path to a personal script below .tessl also needs its manifest.
 		installation := edit.Path == "tessl.json" && strings.Contains(command, ".tessl/")
 		keep := installation || state && (computed || binary) || strings.Contains(command, name) || mentionsStem(command, stem)
-		if binary && glob && edit.LinkTarget != "" {
-			// Shell token boundaries in a binary cannot rule out a glob.
-			keep = true
-		}
 		if !keep && !slices.ContainsFunc(patterns, func(pattern string) bool {
 			return patternUsesPath(pattern, strings.ToLower(edit.Path))
 		}) {

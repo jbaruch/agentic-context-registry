@@ -468,23 +468,37 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 		}
 		plan.Edits = append(plan.Edits, edit)
 	}
-	// A retained plugin manifest must still describe an inventory that
-	// coexistence and finalization can read on the next invocation.
+	// A live native link still needs the plugin that owns its target.
+	// Otherwise the next inventory would classify that link as an orphan.
 	for _, install := range installs {
+		var reason string
 		for _, item := range plan.Retained {
 			if item.Path == install.Root+"/.tessl-plugin/plugin.json" || item.Path == install.Root+"/tile.json" {
-				plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
-					if edit.Operation != "delete" || (edit.Path != "tessl.json" && !strings.HasPrefix(edit.Path, install.Root+"/")) {
-						return false
-					}
-					plan.Retained = append(plan.Retained, migrate.RetentionRecord{
-						Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Hash: edit.Hash, Reason: item.Reason + " (retained installation)",
-					})
-					return true
-				})
+				reason = item.Reason
 				break
 			}
 		}
+		if reason == "" {
+			for _, link := range plan.Unowned {
+				target := filepath.ToSlash(filepath.Join(filepath.Dir(link.Path), filepath.FromSlash(link.Target)))
+				if strings.HasPrefix(target, install.Root+"/") {
+					reason = link.Reason
+					break
+				}
+			}
+		}
+		if reason == "" {
+			continue
+		}
+		plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
+			if edit.Operation != "delete" || (edit.Path != "tessl.json" && !strings.HasPrefix(edit.Path, install.Root+"/")) {
+				return false
+			}
+			plan.Retained = append(plan.Retained, migrate.RetentionRecord{
+				Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Hash: edit.Hash, Reason: reason + " (retained installation)",
+			})
+			return true
+		})
 	}
 	if proof != "" && !checkRetainedFiles(&plan, proof) {
 		blockers = append(blockers, migrate.Blocker{
