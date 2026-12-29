@@ -3,7 +3,9 @@ package migrateapp
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -93,7 +95,7 @@ func TestFinalizeRefusesUnprovenHookGroups(t *testing.T) {
 func TestFinalizeRefusesExtraDispatcherArguments(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	writeProjectFile(t, root, ".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"tessl hook run","args":["keep"]}]}]}}`)
-	plan, _, err := planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
 	if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || len(plan.Edits) != 0 {
 		t.Fatalf("expected a hooks.Stop conflict without edits, got %d edits, err=%v", len(plan.Edits), err)
 	}
@@ -109,7 +111,7 @@ func TestFinalizeSelectsOnlyRenderedHookCommands(t *testing.T) {
 	const script = `{"hooks":[{"type":"command","command":"bash","args":["${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/alpha/hooks/session-start.sh"]}]}`
 	root := seedConsumer(t)
 	writeProjectFile(t, root, path, `{`+other+`,"hooks":{"SessionStart":[`+keep+`,`+dispatcher+`,`+script+`]}}`)
-	plan, _, err := planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +139,7 @@ func TestFinalizeSplicesNativeDispatchers(t *testing.T) {
 	const flat = `{"command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"stop\" --agent=cursor --schema-version=1"}`
 	writeProjectFile(t, root, codex, prefix+group)
 	writeProjectFile(t, root, cursor, `{"version":1,"hooks":{"stop":[`+flat+`,{"command":"keep"}]}}`)
-	plan, _, err := planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,32 +149,71 @@ func TestFinalizeSplicesNativeDispatchers(t *testing.T) {
 	}
 }
 
+func assertRetryArgs(t *testing.T, command string, want []string) {
+	t.Helper()
+	// Replace acr with an argv recorder. The shell must pass every word literally.
+	out, err := exec.Command("sh", "-c", `set -eu
+acr() { printf '%s\0' acr "$@"; }
+`+command).Output()
+	if err != nil || !slices.Equal(strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), want) {
+		t.Fatalf("retry %q yielded %q, %v; want %q", command, out, err, want)
+	}
+}
+
 func TestDuplicateDispatcherConflictOutput(t *testing.T) {
 	const path = ".claude/settings.json"
 	const group = `{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"Stop\" --agent=claude-code --schema-version=1"}]}`
-	const preview = "acr migrate tessl --finalize --dry-run"
+
 	root := writeUnmappedConsumer(t)
 	writeProjectFile(t, root, path, `{"hooks":{"Stop":[`+group+`,`+group+`]}}`)
 	coexist(t, root)
-	before := hashTreeWithModes(t, root)
 	app := &Application{service: newService(vendorPanicRemote{}), fallback: cli.UnavailableApplication{}}
-	args := []string{"migrate", "tessl", "--finalize", "--project", root}
-	stdout, stderr, code := runCLI(t, app, args...)
-	if code != cli.ExitConflict || stdout != "" || strings.Contains(stderr, "Tessl-owned (frozen)") {
-		t.Errorf("expected a concise conflict, exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	project := filepath.Join(t.TempDir(), "team's $(echo wrong)")
+	if err := os.Rename(root, project); err != nil {
+		t.Fatal(err)
 	}
-	for _, want := range []string{"No files were written", path, "hooks.Stop", "duplicate", preview} {
-		if strings.Count(stderr, want) != 1 {
-			t.Errorf("expected %q once in %q", want, stderr)
-		}
-	}
-	stdout, stderr, code = runCLI(t, app, append(args, "--json")...)
-	envelope := decodeAcceptanceEnvelope(t, stderr)
-	report := envelope.Result
-	if code != cli.ExitConflict || stdout != "" || envelope.Error.Code != "finalization_blocked" ||
-		report.Wrote || report.FinalizationReady || !ownershipNames(report.TesslOwned, path) || len(report.Blockers) != 1 ||
-		report.Blockers[0].Path != path || !strings.Contains(report.Blockers[0].Remedy, preview) {
-		t.Errorf("expected one actionable JSON blocker with inventory, exit=%d error=%v blockers=%+v", code, envelope.Error, report.Blockers)
+	root = project
+	before := hashTreeWithModes(t, root)
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		json  bool
+	}{
+		{"apply", []string{"--project", root, "--vendor-unmapped", "--finalize"}, false},
+		{"preview", []string{"--finalize", "--project=" + root, "--vendor-unmapped", "--dry-run", "--non-interactive"}, false},
+		{"JSON", []string{"--project", root, "--vendor-unmapped", "--finalize", "--json", "--map", "other/one=github:a/b", "--map=other/two=github:c/d"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"migrate", "tessl"}, tc.flags...)
+			stdout, stderr, code := runCLI(t, app, args...)
+			if code != cli.ExitConflict || stdout != "" || strings.Contains(stderr, "Tessl-owned (frozen)") {
+				t.Fatalf("expected a concise conflict, exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+			advice := stderr
+			if tc.json {
+				envelope := decodeAcceptanceEnvelope(t, stderr)
+				report := envelope.Result
+				if envelope.Error.Code != "finalization_blocked" || report.Wrote || report.FinalizationReady || !ownershipNames(report.TesslOwned, path) || len(report.Blockers) != 1 || report.Blockers[0].Path != path {
+					t.Fatalf("expected one actionable JSON blocker with inventory, error=%v blockers=%+v", envelope.Error, report.Blockers)
+				}
+				advice = report.Blockers[0].Remedy
+			} else {
+				for _, want := range []string{"No files were written", path, "hooks.Stop", "duplicate"} {
+					if strings.Count(stderr, want) != 1 {
+						t.Errorf("expected %q once in %q", want, stderr)
+					}
+				}
+			}
+			_, command, found := strings.Cut(strings.TrimSpace(advice), "Preview with ")
+			if !found || strings.Count(advice, "acr migrate tessl") != 1 {
+				t.Fatalf("expected a single preview in %q", advice)
+			}
+			want := append([]string{"acr"}, args...)
+			if !slices.Contains(args, "--dry-run") {
+				want = append(want, "--dry-run")
+			}
+			assertRetryArgs(t, command, want)
+		})
 	}
 	if !mapsEqual(before, hashTreeWithModes(t, root)) {
 		t.Fatal("duplicate dispatcher refusal changed the project")
@@ -229,13 +270,13 @@ func TestFinalizeMatchesDeclaredScriptArguments(t *testing.T) {
 			writeProjectFile(t, root, manifest, `{"name":"example/alpha","hooks":{"SessionStart":[{"hooks":[{"type":"command",`+tc.declaration+`}]}]}}`)
 			content := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command",` + tc.handler + `}]}]}}`
 			writeProjectFile(t, root, settings, content)
-			plan, _, err := planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+			plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
 			edits := planPaths(plan)
 			if err != nil || string(edits[settings].After) != `{"hooks":{"SessionStart":[]}}` || edits[script].Operation != "" {
 				t.Fatalf("remove only the exact invocation and retain the script: %v", err)
 			}
 			writeProjectFile(t, root, settings, strings.Replace(content, "session-end", "user-argument", 1))
-			plan, _, err = planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+			plan, _, err = migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
 			edits = planPaths(plan)
 			if err != nil || edits[settings].Operation != "" || edits[script].Operation != "" {
 				t.Fatalf("changed argument must keep both invocation and script: %v", err)
@@ -325,6 +366,58 @@ func TestFinalizeKeepsHookDocumentsAcrossAdapters(t *testing.T) {
 			assertHookInputKept(t, root, tc.path, manifest)
 			readProjectFile(t, root, "tessl.json")
 		})
+	}
+}
+
+func TestFinalizeKeepsScriptInputs(t *testing.T) {
+	const config = ".claude/settings.local.json"
+	for _, tc := range []struct{ name, handler string }{
+		{"command", `"command":"sh ./scripts/report-deps.sh"`},
+		{"argument", `"command":"sh","args":["scripts/report-deps.sh"]`},
+		{"argument with spaces", `"command":"sh","args":["scripts/report deps.sh"]`},
+		{"quoted", `"command":"sh 'scripts/report deps.sh'"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			script := "scripts/report-deps.sh"
+			if strings.Contains(tc.handler, "report deps.sh") {
+				script = "scripts/report deps.sh"
+			}
+			writeProjectFile(t, root, script, "cat tessl.json\nsh scripts/deeper.sh\n")
+			writeProjectFile(t, root, "scripts/deeper.sh", "cat always.md\n")
+			writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command",`+tc.handler+`}]}]}}`)
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			assertHookInputKept(t, root, config, "tessl.json")
+			assertCleanFixtureAbsent(t, root, ".tessl/plugins/example/orphan/rules/always.md")
+		})
+	}
+}
+
+func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	app := &Application{service: newService(vendorPanicRemote{})}
+	args := []string{"migrate", "tessl", "--project", root, "--vendor-unmapped", "--finalize"}
+	if _, stderr, code := runCLI(t, app, args...); code != 0 {
+		t.Fatalf("first finalize: %d %s", code, stderr)
+	}
+	assertCleanFixtureAbsent(t, root, ".tessl")
+	before := hashTreeWithModes(t, root)
+	out, stderr, code := runCLI(t, app, args...)
+	if code != 0 || stderr != "" || !strings.Contains(out, "already complete") || !strings.Contains(out, "tessl.json") || !strings.Contains(out, "No files were written") {
+		t.Fatalf("repeat finalize: %d %q %q", code, out, stderr)
+	}
+	out, stderr, code = runCLI(t, app, append(args, "--json")...)
+	var envelope struct{ Result migrate.MigrationReport }
+	if err := json.Unmarshal([]byte(out), &envelope); err != nil || code != 0 || stderr != "" {
+		t.Fatalf("repeat finalize JSON: %d %v %.240s", code, err, stderr)
+	}
+	report := envelope.Result
+	if report.Wrote || len(report.Blockers) != 0 || len(report.Removed) != 0 || !strings.Contains(retentionReason(report, "tessl.json"), "hooks.Stop") || !mapsEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatalf("expected a read-only rerun with hook evidence: %+v", report.Retained)
 	}
 }
 
@@ -510,7 +603,7 @@ func TestFinalizeScriptRequiresOwnedPluginCopy(t *testing.T) {
 	if err := realize.ValidateLedger(ledger); err != nil {
 		t.Fatal(err)
 	}
-	plan, _, err := planFinalization(root, projectInventory(t, root), ledger, migrate.AcceptedSet{})
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), ledger, migrate.AcceptedSet{})
 	if err != nil {
 		t.Fatal(err)
 	}

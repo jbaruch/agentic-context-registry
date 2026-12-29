@@ -162,7 +162,8 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 		{
 			name: "migrate tessl",
 			args: []string{"migrate", "tessl", "--dry-run", "--non-interactive", "--mapping-file", "map.yaml", "--map", "one/pkg=github:owner/pkg@v1", "--vendor-unmapped", "--finalize"},
-			want: Invocation{Command: CommandMigrate, Subcommand: "tessl", ProjectDirectory: ".", Output: OutputText, DryRun: true, NonInteractive: true, MappingFile: "map.yaml", Mappings: []string{"one/pkg=github:owner/pkg@v1"}, Finalize: true, VendorUnmapped: true},
+			want: Invocation{MigrationArgs: []string{"tessl", "--dry-run", "--non-interactive", "--mapping-file", "map.yaml", "--map", "one/pkg=github:owner/pkg@v1", "--vendor-unmapped", "--finalize"},
+				Command: CommandMigrate, Subcommand: "tessl", ProjectDirectory: ".", Output: OutputText, DryRun: true, NonInteractive: true, MappingFile: "map.yaml", Mappings: []string{"one/pkg=github:owner/pkg@v1"}, Finalize: true, VendorUnmapped: true},
 		},
 		{
 			name: "migrate tessl-plugin",

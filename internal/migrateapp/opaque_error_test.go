@@ -19,7 +19,7 @@ import (
 
 func TestOpaqueErrorsThroughProductionMigration(t *testing.T) {
 	const retry = "; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
-	const publication = "complete producer stage 0: run 'acr migrate tessl-plugin' in the producer repository, publish a stable release with 'acr publish', then re-run 'acr migrate tessl'"
+	const publication = "complete producer stage 0: run 'acr migrate tessl-plugin' in the producer repository, publish a stable release with 'acr publish', then repeat the original acr migrate tessl command"
 	longTag := strings.Repeat("t", 1<<20)
 	tagToken := `"` + strings.Repeat("t", 128) + `...[truncated]"`
 	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -51,14 +51,18 @@ func TestOpaqueErrorsThroughProductionMigration(t *testing.T) {
 					if dryRun {
 						args = append(args, "--dry-run")
 					}
-					want := opaqueDiagnostic(strings.ReplaceAll(test.message, "; check network access and retry", "\ncheck network access and retry"), test.remedy)
 					if jsonOutput {
 						args = append(args, "--json")
-						remedy := ""
-						if test.remedy != "" {
-							remedy = fmt.Sprintf(",\"remedy\":%q", test.remedy)
+					}
+					message := expectedMigrationRetry(test.message, args, false)
+					remedy := expectedMigrationRetry(test.remedy, args, false)
+					want := opaqueDiagnostic(strings.ReplaceAll(message, "; check network access and retry", "\ncheck network access and retry"), remedy)
+					if jsonOutput {
+						field := ""
+						if remedy != "" {
+							field = fmt.Sprintf(",\"remedy\":%q", remedy)
 						}
-						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":%q,\"message\":%q%s}}\n", test.code, test.message, remedy)
+						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":%q,\"message\":%q%s}}\n", test.code, message, field)
 					}
 					stdout, stderr, exit := runCLI(t, application, args...)
 					if test.name == "megabyte YAML key" {
@@ -178,11 +182,26 @@ func TestMigrationManifestSummaryBoundsOnlyFirstIssue(t *testing.T) {
 	}
 }
 
+// runDiagnostic adds the output option after the fixture builds its argv.
+func expectedMigrationRetry(text string, args []string, jsonOutput bool) string {
+	const advice = "repeat the original acr migrate tessl command"
+	if !strings.HasSuffix(text, advice) {
+		return text
+	}
+	words := append([]string{"acr"}, args...)
+	if jsonOutput {
+		words = append(words, "--json")
+	}
+	return strings.TrimSuffix(text, advice) + "rerun " + diagnostic.ShellCommand(words...)
+}
+
 func assertMigrationFailureOutput(t *testing.T, app cli.Application, args []string, code, message, remedy string, exitCode int) {
 	t.Helper()
 	for _, jsonOutput := range []bool{false, true} {
 		t.Run(fmt.Sprintf("json=%t", jsonOutput), func(t *testing.T) {
 			invocation := append([]string(nil), args...)
+			message := expectedMigrationRetry(message, args, jsonOutput)
+			remedy := expectedMigrationRetry(remedy, args, jsonOutput)
 			want := opaqueDiagnostic(message, remedy)
 			if jsonOutput {
 				invocation = append(invocation, "--json")
@@ -204,7 +223,7 @@ func TestOpaqueDetailsEscapeThroughMigrationConsumer(t *testing.T) {
 	original := errors.New("decoder\n\x1b\u202e: " + strings.Repeat("detail ", 30))
 	cause := fmt.Errorf("decode package: %w; repair the source package", diagnostic.OpaqueError(original))
 	err := classifyResolutionError("github:example/alpha", fmt.Errorf("agent-plugin.yaml: %w", cause))
-	want := `"github:example/alpha" is not an ACR package: agent-plugin.yaml: decode package: decoder\u000a\u001b\u202e: ` + strings.Repeat("detail ", 30) + "; repair the source package; complete producer stage 0: run 'acr migrate tessl-plugin' in the producer repository, publish a stable release with 'acr publish', then re-run 'acr migrate tessl'"
+	want := `"github:example/alpha" is not an ACR package: agent-plugin.yaml: decode package: decoder\u000a\u001b\u202e: ` + strings.Repeat("detail ", 30) + "; repair the source package; complete producer stage 0: run 'acr migrate tessl-plugin' in the producer repository, publish a stable release with 'acr publish', then repeat the original acr migrate tessl command"
 	if !errors.Is(err, original) || err.Error() != want {
 		t.Fatal("escaped consumer message differs or original cause lost")
 	}

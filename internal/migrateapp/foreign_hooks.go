@@ -2,15 +2,19 @@ package migrateapp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -154,8 +158,45 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, genera
 	})
 }
 
+var hookWords = regexp.MustCompile(`(?:'[^']*'|"[^"]*"|\\.|[^\s'"\\;&|()<>])+`)
+
+// Inspect project files once. Never execute them or follow a second hop.
+func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason string, generated bool) error {
+	retainHookInputs(plan, command, reason, generated)
+	words := hookWords.FindAllString(command, -1)
+	if len(words) > 1 && strings.Contains(command, " ") {
+		// A single argv entry may itself be an unquoted filename with spaces.
+		words = append(words, command)
+	}
+	for _, word := range words {
+		if strings.HasPrefix(word, "-") {
+			if _, value, inline := strings.Cut(word, "="); inline {
+				word = value
+			}
+		}
+		name := path.Clean(hookQuoting.Replace(word))
+		if !fs.ValidPath(name) || name == "." {
+			continue
+		}
+		file, err := snapshot.ReadFile(name)
+		var nonFile *adapter.NonRegularFileError
+		var nonDirectory *realize.NonDirectoryParentError
+		if errors.Is(err, fs.ErrNotExist) || errors.As(err, &nonFile) || errors.As(err, &nonDirectory) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect %s for %s: %w", migrate.DiagnosticToken(name), reason, err)
+		}
+		// Tessl manifests contain literal inputs. Their JSON braces are
+		// structural, not a hook expansion.
+		metadata := name == "tessl.json" || strings.HasPrefix(name, ".tessl/") && path.Ext(name) == ".json"
+		retainHookInputs(plan, string(file.Content), reason, generated || metadata)
+	}
+	return nil
+}
+
 // Check the planned bytes even for read-only hosts and hosts without splices.
-func (host finalizationConfig) checkRetainedHooks(content []byte, plan *migrate.FinalizePlan, hashes []string) error {
+func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, content []byte, plan *migrate.FinalizePlan, hashes []string) error {
 	events, err := host.hookEvents(content)
 	if err != nil {
 		return err
@@ -180,15 +221,23 @@ func (host finalizationConfig) checkRetainedHooks(content []byte, plan *migrate.
 				if isDispatcher(command, hook["args"]) {
 					return true
 				}
-				retainHookInputs(plan, command, reason, generated)
+				err = inspectHookInputs(snapshot, plan, command, reason, generated)
+				if err != nil {
+					return true
+				}
 				args, _ := hook["args"].([]any)
 				for _, arg := range args {
 					if value, ok := arg.(string); ok {
-						retainHookInputs(plan, value, reason, false)
+						if err = inspectHookInputs(snapshot, plan, value, reason, false); err != nil {
+							return true
+						}
 					}
 				}
 				return false
 			})
+			if err != nil {
+				return err
+			}
 			if dispatcher {
 				return &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path,
 					Message: fmt.Sprintf("unmatched Tessl dispatcher at %s. Review and remove that dispatcher before retrying", migrate.DiagnosticToken(location))}

@@ -43,7 +43,7 @@ const (
 // lossy, and the shared surface carries skills, so an accepted artifact never
 // changes a link's disposition. A lossy skill would refuse here, which is the
 // safe outcome, not a silent removal.
-func sharedSurfacePlan(snapshot adapter.Snapshot, inventory migrate.Report, ledger realize.Ledger) ([]migrate.FinalizeEdit, []migrate.RetentionRecord, []migrate.Blocker, error) {
+func (args migrationArgs) sharedSurfacePlan(snapshot adapter.Snapshot, inventory migrate.Report, ledger realize.Ledger) ([]migrate.FinalizeEdit, []migrate.RetentionRecord, []migrate.Blocker, error) {
 	replacements := sharedReplacementRoots(ledger)
 	var edits []migrate.FinalizeEdit
 	var retained []migrate.RetentionRecord
@@ -57,7 +57,7 @@ func sharedSurfacePlan(snapshot adapter.Snapshot, inventory migrate.Report, ledg
 		case migrate.SharedSkillBlocked:
 			blockers = append(blockers, migrate.Blocker{
 				Code: blockerSharedOrphan, Path: entry.Path, Kind: "skill", ID: entry.SkillID, Detail: entry.Reason,
-				Remedy: "remove this native entry or repoint it to a retained skill tree outside the Tessl installation, then rerun acr migrate tessl --finalize",
+				Remedy: "remove this native entry or repoint it to a retained skill tree outside the Tessl installation, then rerun " + args.command(retryMigration),
 			})
 		case migrate.SharedSkillRemovable:
 			replacement, owned := replacements[entry.SkillID]
@@ -65,7 +65,7 @@ func sharedSurfacePlan(snapshot adapter.Snapshot, inventory migrate.Report, ledg
 				blockers = append(blockers, migrate.Blocker{
 					Code: blockerSharedReplacement, Path: entry.Path, Kind: "skill", ID: entry.SkillID,
 					Detail: "ACR owns no shared-surface entry for this skill",
-					Remedy: "run 'acr migrate tessl --vendor-unmapped' and commit its output so ACR realizes the shared skill surface, then finalize",
+					Remedy: "commit the resulting shared skill surface before finalizing. Run " + args.command(vendorCoexistence),
 				})
 				continue
 			}
@@ -77,7 +77,7 @@ func sharedSurfacePlan(snapshot adapter.Snapshot, inventory migrate.Report, ledg
 				blockers = append(blockers, migrate.Blocker{
 					Code: blockerSharedOwnership, Path: entry.Path, Kind: "skill", ID: entry.SkillID,
 					Detail: "the link changed after it was inventoried",
-					Remedy: fmt.Sprintf("re-run 'acr migrate tessl --vendor-unmapped' to re-inventory %s, then finalize", migrate.DiagnosticToken(entry.Path)),
+					Remedy: fmt.Sprintf("re-inventory %s before finalizing. Run %s", migrate.DiagnosticToken(entry.Path), args.command(vendorCoexistence)),
 				})
 				continue
 			}
@@ -264,7 +264,7 @@ func prunedTesslDirectories(root *os.Root, removed map[string]bool) ([]string, e
 	var visit func(directory string, depth int) (bool, error)
 	visit = func(directory string, depth int) (bool, error) {
 		if depth > maxTesslTreeDepth {
-			return false, diagnostic.WithAdvice(diagnostic.WithAdvice(fmt.Errorf("%s nests deeper than %d directories", migrate.DiagnosticToken(directory), maxTesslTreeDepth), "shorten the directory structure in the source package and reinstall or update it through Tessl, or remove the affected package through Tessl"), "then rerun acr migrate tessl --finalize")
+			return false, diagnostic.WithAdvice(diagnostic.WithAdvice(fmt.Errorf("%s nests deeper than %d directories", migrate.DiagnosticToken(directory), maxTesslTreeDepth), "shorten the directory structure in the source package and reinstall or update it through Tessl, or remove the affected package through Tessl"), "then repeat the original finalization command")
 		}
 		entries, err := readRootDir(root, directory)
 		if err != nil {
@@ -605,7 +605,7 @@ func projectIdentity(root *os.Root, projectDirectory string) (string, fs.FileInf
 // while the route to it and the bundle beneath it survive. The comparison is
 // against the removal plan that was actually built plus the directories
 // pruning empties, and it runs before any mutation is staged.
-func danglingSharedLinkBlockers(projectDirectory string, inventory migrate.Report, plan migrate.FinalizePlan) (blockers []migrate.Blocker, err error) {
+func (args migrationArgs) danglingSharedLinkBlockers(projectDirectory string, inventory migrate.Report, plan migrate.FinalizePlan) (blockers []migrate.Blocker, err error) {
 	retained := retainedDependencies(inventory, plan)
 	if len(retained) == 0 {
 		return nil, nil
@@ -622,7 +622,7 @@ func danglingSharedLinkBlockers(projectDirectory string, inventory migrate.Repor
 	project, projectInfo, identityFailure := projectIdentity(root, projectDirectory)
 	if identityFailure != "" {
 		for _, entry := range retained {
-			blockers = append(blockers, unprovenBlocker(entry, identityFailure))
+			blockers = append(blockers, args.unprovenBlocker(entry, identityFailure))
 		}
 		return blockers, nil
 	}
@@ -634,9 +634,9 @@ func danglingSharedLinkBlockers(projectDirectory string, inventory migrate.Repor
 		}
 		switch result.verdict {
 		case routeDangling:
-			blockers = append(blockers, danglingBlocker(entry, result.cause))
+			blockers = append(blockers, args.danglingBlocker(entry, result.cause))
 		case routeUnproven:
-			blockers = append(blockers, unprovenBlocker(entry, result.cause))
+			blockers = append(blockers, args.unprovenBlocker(entry, result.cause))
 		}
 	}
 	return blockers, nil
@@ -664,19 +664,19 @@ func retainedDependencies(inventory migrate.Report, plan migrate.FinalizePlan) [
 	return retained
 }
 
-func danglingBlocker(entry retainedDependency, cause string) migrate.Blocker {
+func (args migrationArgs) danglingBlocker(entry retainedDependency, cause string) migrate.Blocker {
 	return migrate.Blocker{
 		Code: blockerSharedDangling, Path: entry.path, Kind: entry.kind, ID: entry.id,
 		Detail: "the retained entry depends on " + cause + ", which this finalization removes",
-		Remedy: "remove this native entry or repoint it to a retained skill tree outside the Tessl installation, then rerun acr migrate tessl --finalize",
+		Remedy: "remove this native entry or repoint it to a retained skill tree outside the Tessl installation, then rerun " + args.command(retryMigration),
 	}
 }
 
-func unprovenBlocker(entry retainedDependency, cause string) migrate.Blocker {
+func (args migrationArgs) unprovenBlocker(entry retainedDependency, cause string) migrate.Blocker {
 	return migrate.Blocker{
 		Code: blockerSharedUnproven, Path: entry.path, Kind: entry.kind, ID: entry.id,
 		Detail: "the retained entry's survival cannot be proved: " + cause,
-		Remedy: "repoint this native entry at an inspectable retained tree outside the Tessl installation without unowned links, or remove that entry, then rerun acr migrate tessl --finalize",
+		Remedy: "repoint this native entry at an inspectable retained tree outside the Tessl installation without unowned links, or remove that entry, then rerun " + args.command(retryMigration),
 	}
 }
 

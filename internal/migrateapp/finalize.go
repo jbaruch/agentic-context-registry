@@ -42,7 +42,61 @@ func emptyMigrationReport(options Options) migrate.MigrationReport {
 	}
 }
 
-func planFinalization(projectDirectory string, inventory migrate.Report, ledger realize.Ledger, accepted migrate.AcceptedSet) (plan migrate.FinalizePlan, blockers []migrate.Blocker, err error) {
+// Without an installation, require both realized replacements for the
+// declared packages and a surviving hook that still protects the manifest.
+func completedFinalization(root *os.Root, options Options) (migrate.MigrationReport, error) {
+	state, _, err := dependency.LoadRootStateFiles(root)
+	if err != nil || len(state.Lock.Dependencies) == 0 {
+		return migrate.MigrationReport{}, err
+	}
+	ledger, err := realize.DecodeLedger(state.Lock.Realization)
+	if err != nil || len(ledger.Targets) == 0 {
+		return migrate.MigrationReport{}, err
+	}
+	versions, err := migrate.DeclaredTesslVersions(adapter.SnapshotFromRoot(root))
+	if err != nil || len(versions) == 0 {
+		return migrate.MigrationReport{}, err
+	}
+	realized := make(map[string]bool)
+	for _, target := range ledger.Targets {
+		for _, entry := range target.Entries {
+			realized[entry.Source] = true
+		}
+	}
+	sources := make(map[string]string)
+	for _, tier := range [][]migrate.Mapping{options.FileMappings, options.CLIMappings} {
+		for _, mapping := range tier {
+			sources[mapping.From] = mapping.Source
+		}
+	}
+	for id := range versions {
+		if source, mapped := sources[id]; mapped {
+			if !realized[source] {
+				return migrate.MigrationReport{}, nil
+			}
+			continue
+		}
+		if !realized["vendor:"+id] && !realized["tessl:"+id] && !realized["github:"+id] {
+			return migrate.MigrationReport{}, nil
+		}
+	}
+	plan, blockers, err := options.args.planFinalization(root.Name(), migrate.Report{}, ledger, migrate.AcceptedSet{})
+	if err != nil || len(plan.Edits) != 0 || len(blockers) != 0 {
+		return migrate.MigrationReport{}, err
+	}
+	for _, item := range plan.Retained {
+		if item.Path == "tessl.json" && item.Kind == "manifest" {
+			report := emptyMigrationReport(options)
+			report.Mode, report.FinalizationReady = "finalized", true
+			report.Project, report.Lock = state.Project, state.Lock
+			report.Retained = []migrate.RetentionRecord{item}
+			return report, nil
+		}
+	}
+	return migrate.MigrationReport{}, nil
+}
+
+func (args migrationArgs) planFinalization(projectDirectory string, inventory migrate.Report, ledger realize.Ledger, accepted migrate.AcceptedSet) (plan migrate.FinalizePlan, blockers []migrate.Blocker, err error) {
 	snapshot, err := adapter.NewRootSnapshot(projectDirectory)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
@@ -69,14 +123,14 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 	for _, record := range inventory.Unsupported {
 		plan.Retained = append(plan.Retained, migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
 	}
-	sharedEdits, sharedRetained, sharedBlockers, err := sharedSurfacePlan(snapshot, inventory, ledger)
+	sharedEdits, sharedRetained, sharedBlockers, err := args.sharedSurfacePlan(snapshot, inventory, ledger)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
 	}
 	plan.Edits = append(plan.Edits, sharedEdits...)
 	plan.Retained = append(plan.Retained, sharedRetained...)
 	blockers = append(blockers, sharedBlockers...)
-	canonicalMCP, mcpRetained, mcpBlockers := mcpRetirementDecisions(inventory)
+	canonicalMCP, mcpRetained, mcpBlockers := args.mcpRetirementDecisions(inventory)
 	plan.Retained = append(plan.Retained, mcpRetained...)
 	blockers = append(blockers, mcpBlockers...)
 	hosts, err := finalizationConfigHosts(snapshot)
@@ -131,12 +185,12 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 			}
 			switch {
 			case !owned:
-				blockers = append(blockers, mcpOwnershipBlocker(entry, reason))
+				blockers = append(blockers, args.mcpOwnershipBlocker(entry, reason))
 				plan.Retained = append(plan.Retained, migrate.RetentionRecord{
 					Path: host.path, Kind: "structured-entry", ID: entry.Container + "." + entry.Key, Reason: reason,
 				})
 			case !addressable:
-				blockers = append(blockers, mcpLayoutBlocker(entry))
+				blockers = append(blockers, args.mcpLayoutBlocker(entry))
 				plan.Retained = append(plan.Retained, migrate.RetentionRecord{
 					Path: host.path, Kind: "structured-entry", ID: entry.Container + "." + entry.Key, Reason: "unsupported-representation",
 				})
@@ -155,7 +209,7 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 			}
 		}
 		if host.agent != "" || host.readOnlyHooks {
-			if err := host.checkRetainedHooks(after, &plan, managed[host.path]); err != nil {
+			if err := host.checkRetainedHooks(snapshot, after, &plan, managed[host.path]); err != nil {
 				return migrate.FinalizePlan{}, nil, err
 			}
 		}
@@ -176,7 +230,7 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 	}
 	// The dangling check runs against the finished plan: a retained link is
 	// only safe once every removal it could depend on is known.
-	dangling, err := danglingSharedLinkBlockers(projectDirectory, inventory, plan)
+	dangling, err := args.danglingSharedLinkBlockers(projectDirectory, inventory, plan)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
 	}
@@ -443,7 +497,7 @@ func reanchorLedger(ledger realize.Ledger, plan migrate.FinalizePlan) (realize.L
 	return ledger, reanchored, nil
 }
 
-func applyFinalization(ctx context.Context, projectDirectory string, before []realize.StateFile, state *dependency.State, plan migrate.FinalizePlan) ([]migrate.ReanchoredTarget, error) {
+func applyFinalization(ctx context.Context, projectDirectory string, before []realize.StateFile, state *dependency.State, plan migrate.FinalizePlan, args migrationArgs) ([]migrate.ReanchoredTarget, error) {
 	if state.Project.TrackRealized {
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
@@ -458,7 +512,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 	// Build the registry.lock edit from the same exclusion snapshot that
 	// the transaction will apply, while holding the shared Git claim.
 	next := *state
-	const retryFinalization = "review and reconcile the reported change, then preview with 'acr migrate tessl --finalize --dry-run' and your original options before retrying finalization"
+	retryFinalization := "review and reconcile the reported change, then preview with " + args.command(previewFinalization)
 	err = realize.ApplyFileTransactionWithGitExclusion(ctx, projectDirectory, ledger, func(ledger realize.Ledger) ([]realize.FileTransactionEdit, error) {
 		project, err := realize.OpenProjectRoot(projectDirectory)
 		if err != nil {
@@ -511,7 +565,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 			remedy := retryFinalization
 			var incomplete *realize.IncompleteRecoveryError
 			if errors.As(err, &incomplete) {
-				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then rerun 'acr migrate tessl --finalize' with the same options to retry recovery", migrate.DiagnosticToken(incomplete.JournalDir))
+				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then retry recovery with %s", migrate.DiagnosticToken(incomplete.JournalDir), args.command(retryMigration))
 			}
 			return nil, recoveryError(cli.CodeFinalizationConflict, err.Error(), remedy, err)
 		}

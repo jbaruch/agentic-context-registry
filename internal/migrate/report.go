@@ -267,6 +267,9 @@ func DiagnosticToken(value string) string {
 
 // FormatCoexistenceText renders ownership, diffs, and safety notes.
 func FormatCoexistenceText(report MigrationReport) string {
+	if report.Mode == "finalized" && !report.Wrote && len(report.Retained) == 1 && report.Retained[0].Path == "tessl.json" {
+		return fmt.Sprintf("Tessl finalization already complete. Kept %s for a retained hook. No files were written.\n", DiagnosticToken(report.Retained[0].Path))
+	}
 	if report.finalizationSkipped() && report.Blockers[0].Path == "" {
 		blocker := report.Blockers[0]
 		advice := diagnostic.WithAdvice(errors.New(blocker.Detail), blocker.Remedy)

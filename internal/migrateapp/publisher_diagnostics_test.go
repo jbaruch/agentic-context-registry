@@ -205,6 +205,7 @@ func TestPublisherOperandsThroughInstallAndMigrate(t *testing.T) {
 						}
 						before := hashTreeWithModes(t, root)
 						message, cause, lines := runDiagnostic(t, productionMigrateApplication(t, test.transport()), jsonOutput, args...)
+						want = expectedMigrationRetry(want, args, jsonOutput)
 						if test.name == "release tag at commit lookup" && !jsonOutput && lines != 4 {
 							t.Fatalf("got %d diagnostic lines, want 4", lines)
 						}
@@ -260,6 +261,7 @@ func TestValidationListIsCappedForConsumersAndCompleteForAuthors(t *testing.T) {
 				message, cause, _ := runDiagnostic(t, productionMigrateApplication(t, hostileRelease(t, "v1.0.0", files, nil)), jsonOutput, args...)
 				want := `"github:example/alpha" is not an ACR package: validate downloaded github:example/alpha package: ` + firstIssue +
 					fmt.Sprintf("; and %d more; fix the package manifest and publish a new release; ", count-1) + sourceNotPublishedRemedy
+				want = expectedMigrationRetry(want, args, jsonOutput)
 				var validation *manifest.ValidationErrors
 				if message != want || !errors.As(cause, &validation) || len(validation.Issues) != count {
 					t.Fatalf("message = %q, want %q with all %d typed issues", message, want, count)
