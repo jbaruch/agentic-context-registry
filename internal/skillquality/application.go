@@ -82,7 +82,7 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 }
 
 func listReviewRunners() cli.Result {
-	const selection = "Select a runner with --runner claude-code or --runner codex (add PATH to review one skill)."
+	const selection = "Run acr review --runner claude-code or acr review --runner codex (add PATH to review one skill)."
 	runners := setup.InstalledExecutables()
 	instructions := selection
 	message := "Detected review runners: " + strings.Join(runners, ", ") + "\n" + selection
