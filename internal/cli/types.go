@@ -87,6 +87,7 @@ type Invocation struct {
 	ValidationPath        string
 	SkillProject          bool
 	SkillForce            bool
+	SkillReplaceEdited    bool
 	SkillReference        bool
 	SkillPath             string
 	SkillPackageRoot      string
