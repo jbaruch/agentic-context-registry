@@ -391,6 +391,7 @@ func skillLinkTarget(root *os.Root, filename string, planned map[string][]byte, 
 			if err != nil {
 				return "", err
 			}
+			return "", fmt.Errorf("cannot verify Grok skill %s outside the project; remove or redirect the discovery link and retry", filename)
 		}
 		if ignoreExternalFile {
 			info, err := os.Stat(target)
