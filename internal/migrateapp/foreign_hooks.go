@@ -43,6 +43,12 @@ func isDispatcher(command string, args any) bool {
 			words = append(words, value)
 		}
 	}
+	for len(words) > 1 && path.Base(hookQuoting.Replace(words[0])) == "env" {
+		words = words[1:]
+		for len(words) > 1 && (words[0] == "--" || words[0] == "-i" || strings.Contains(words[0], "=")) {
+			words = words[1:]
+		}
+	}
 	switch path.Base(hookQuoting.Replace(words[0])) {
 	case "sh", "bash", "dash", "zsh", "ksh":
 		inline := false
@@ -200,7 +206,8 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, genera
 		if stem == "" { // A dotfile without another extension is its own stem.
 			stem = name
 		}
-		if !computed && !strings.Contains(command, stem) {
+		possibleInput := edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/")
+		if !(computed && possibleInput) && !strings.Contains(command, stem) {
 			return false
 		}
 		plan.Retained = append(plan.Retained, migrate.RetentionRecord{
@@ -231,6 +238,7 @@ func inlineHookText(word string) string {
 
 // Inspect project files once. Never execute them or follow a second hop.
 func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason, cwd string, generated, argument bool) error {
+	command = strings.TrimPrefix(command, adapter.ClaudeHookProjectPrefix)
 	retainHookInputs(plan, command, reason, generated)
 	words := hookWords.FindAllString(command, -1)
 	if argument && len(words) > 1 {
@@ -284,11 +292,19 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) {
 			continue
 		}
-		if directories, ok := snapshot.(adapter.DirectorySnapshot); ok && errors.As(err, &nonFile) {
-			// A directory argument is not a script. ReadDir also refuses links,
-			// which must follow the conservative retention path below.
-			if _, dirErr := directories.ReadDir(name); dirErr == nil {
-				continue
+		if errors.As(err, &nonFile) {
+			if directories, ok := snapshot.(adapter.DirectorySnapshot); ok {
+				entries, dirErr := directories.ReadDir(name)
+				if dirErr == nil {
+					// A directory can itself be a script (python3 scripts).
+					// Its entry point is the first hop, never a recursive scan.
+					if slices.ContainsFunc(entries, func(entry adapter.ObservedEntry) bool {
+						return path.Base(entry.Path) == "__main__.py" || strings.HasPrefix(path.Base(entry.Path), "index.")
+					}) {
+						retainHookInputs(plan, "*", reason+" (executable directory "+migrate.DiagnosticToken(name)+")", false)
+					}
+					continue
+				}
 			}
 		}
 		if errors.As(err, &oversized) || errors.As(err, &nonFile) ||

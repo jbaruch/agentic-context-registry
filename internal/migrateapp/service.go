@@ -200,7 +200,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		report := emptyMigrationReport(options)
 		if manifestErr == nil {
 			if options.Finalize {
-				completed, err := completedFinalization(root, options)
+				completed, err := completedFinalization(ctx, root, options)
 				if err != nil {
 					return report, err
 				}
@@ -211,7 +211,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 						Remedy:      blockedFinalizationRemedy(completed.Blockers), Actionable: true,
 					}
 				}
-				if completed.Mode == "finalized" {
+				if completed.FinalizationReady {
 					return completed, nil
 				}
 			}

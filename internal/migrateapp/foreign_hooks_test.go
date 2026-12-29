@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -349,6 +350,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -o pipefail -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -eo pipefail -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -co pipefail 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["-c","tessl hook run"]}]}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[` + group + `]}}`},
 		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"` + command + `"}]}}`},
@@ -497,6 +499,85 @@ func TestFinalizeKeepsLinkedScriptInputs(t *testing.T) {
 	}
 }
 
+func TestFinalizeInspectsClaudeProjectLauncher(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const config = ".claude/settings.local.json"
+	writeProjectFile(t, root, ".claude/hooks/audit.sh", "cat tessl.json\n")
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	command, err := json.Marshal(adapter.ClaudeHookProjectPrefix + "'.claude/hooks/audit.sh'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":`+string(command)+`}]}]}}`)
+	assertHookInputKept(t, root, config, "tessl.json")
+}
+
+func TestFinalizeNamesUnreadableLocalSettings(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const config = ".claude/settings.local.json"
+	coexist(t, root)
+	writeProjectFile(t, root, "local.json", "{}")
+	if err := os.Symlink("../local.json", filepath.Join(root, config)); err != nil {
+		t.Fatal(err)
+	}
+	before := hashTreeWithModes(t, root)
+	report, err := finalize(t, root, false)
+	if err == nil || !strings.Contains(err.Error(), config) || !strings.Contains(err.Error(), "regular file") || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatalf("expected a path-specific settings blocker without edits, got %v", err)
+	}
+}
+
+func TestFinalizeKeepsDirectoryEntryPointInputs(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const config = ".claude/settings.local.json"
+	writeProjectFile(t, root, "scripts/__main__.py", "print(open('tessl.json').read())\n")
+	writeProjectFile(t, root, ".gitignore", "# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n")
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"python3 scripts"}]}]}}`)
+	assertHookInputKept(t, root, config, "tessl.json")
+}
+
+func TestFinalizeComputedScriptStillRetiresNativeSkills(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, "scripts/lint.sh", "echo $PWD\n")
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh scripts/lint.sh"}]}]}}`)
+	report, err := finalize(t, root, false)
+	if err != nil || !report.Wrote {
+		t.Fatalf("finalize: %v", err)
+	}
+	readProjectFile(t, root, "tessl.json")
+	assertCleanFixtureAbsent(t, root, ".claude/skills/tessl__review")
+}
+
+func TestRepeatFinalizeAfterHookRemoval(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const config = ".claude/settings.local.json"
+	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	if _, err := finalize(t, root, false); err != nil {
+		t.Fatal(err)
+	}
+	readProjectFile(t, root, "tessl.json")
+	if err := os.Remove(filepath.Join(root, config)); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := finalize(t, root, true)
+	if err != nil || preview.Mode != "finalize" || preview.Wrote || len(preview.Removed) != 1 || preview.Removed[0].Path != "tessl.json" {
+		t.Fatalf("preview: %v, mode=%s removed=%v", err, preview.Mode, preview.Removed)
+	}
+	readProjectFile(t, root, "tessl.json")
+	applied, err := finalize(t, root, false)
+	if err != nil || !applied.Wrote || len(applied.Removed) != 1 {
+		t.Fatalf("apply: %v, wrote=%t removed=%v", err, applied.Wrote, applied.Removed)
+	}
+	assertCleanFixtureAbsent(t, root, "tessl.json")
+}
+
 func TestFinalizeKeepsComputedJSONInput(t *testing.T) {
 	const config = ".claude/settings.local.json"
 	root := writeUnmappedConsumer(t)
@@ -571,7 +652,7 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 			writeProjectFile(t, root, manifest, plugin)
 			command := "cat tessl.json"
 			if origin == "lock only" {
-				command = "cat $INPUT"
+				command = "cat $INPUT .claude/skills/tessl__review/SKILL.md"
 			}
 			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+command+`"}]}]}}`)
 			remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchiveFor(t, "owner/replacement")}
@@ -683,6 +764,12 @@ func TestRepeatFinalizeChecksExplicitMapping(t *testing.T) {
 	if _, stderr, code := runCLI(t, app, "migrate", "tessl", "--project", root, "--map", "example/alpha=github:example/alpha", "--finalize", "--json"); code != 0 {
 		t.Fatalf("implicit literal version against identical tag: %d %.260s", code, stderr)
 	}
+	original := readProjectFile(t, root, "tessl.json")
+	writeProjectFile(t, root, "tessl.json", strings.Replace(original, pinned, "v2.0.0", 1))
+	if _, stderr, code := runCLI(t, app, "migrate", "tessl", "--project", root, "--finalize", "--json"); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) {
+		t.Fatalf("changed inferred version: %d %.260s", code, stderr)
+	}
+	writeProjectFile(t, root, "tessl.json", original)
 	if _, stderr, code := runCLI(t, app, "migrate", "tessl", "--project", root, "--map", "example/alpha=github:example/alpha", "--freshness", "install", "--finalize", "--json"); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) {
 		t.Fatalf("implicit latest against pin: %d %.260s", code, stderr)
 	}

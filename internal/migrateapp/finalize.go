@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -68,8 +69,8 @@ func recordRetainedAliases(lock *dependency.Lockfile, mappings []migrate.Mapping
 
 // Without an installation, require both realized replacements for the
 // declared packages and a surviving hook that still protects the manifest.
-func completedFinalization(root *os.Root, options Options) (migrate.MigrationReport, error) {
-	state, _, err := dependency.LoadRootStateFiles(root)
+func completedFinalization(ctx context.Context, root *os.Root, options Options) (migrate.MigrationReport, error) {
+	state, before, err := dependency.LoadRootStateFiles(root)
 	if err != nil || len(state.Lock.Dependencies) == 0 {
 		return migrate.MigrationReport{}, err
 	}
@@ -102,6 +103,10 @@ func completedFinalization(root *os.Root, options Options) (migrate.MigrationRep
 	}
 	policy, _ := freshness.Resolve(state.Project.Freshness, string(freshness.PolicyInstall), options.InstallLatest)
 	for id, version := range versions {
+		github := "github:" + id
+		if _, specified := sources[id]; !specified && realized[github] && aliases[github] == "" && !realized["vendor:"+id] && !realized["tessl:"+id] {
+			sources[id] = migrate.Mapping{From: id, Source: github}
+		}
 		if mapping, mapped := sources[id]; mapped {
 			mapping.Explicit = mapping.Requested != ""
 			mapping.TesslVersion = version
@@ -112,36 +117,54 @@ func completedFinalization(root *os.Root, options Options) (migrate.MigrationRep
 			delete(realized, mapping.Source)
 			continue
 		}
-		if !realized["vendor:"+id] && !realized["tessl:"+id] && (!realized["github:"+id] || aliases["github:"+id] != "") {
+		if !realized["vendor:"+id] && !realized["tessl:"+id] {
 			return migrate.MigrationReport{}, nil
 		}
 	}
 	plan, blockers, err := options.args.planFinalization(root.Name(), migrate.Report{}, ledger, migrate.AcceptedSet{})
-	if err != nil || len(plan.Edits) != 0 || len(blockers) != 0 {
+	if err != nil || len(blockers) != 0 {
 		return migrate.MigrationReport{}, err
 	}
-	for _, item := range plan.Retained {
-		if item.Path == "tessl.json" && item.Kind == "manifest" {
-			report := emptyMigrationReport(options)
-			report.Project, report.Lock = state.Project, state.Lock
-			report.Retained = []migrate.RetentionRecord{item}
-			if err := realize.VerifyLedgerFiles(root.Name(), ledger); err != nil {
-				report.Blockers = append(report.Blockers, migrate.Blocker{
-					Code: migrate.CodeTesslNotInstalled, Path: ".tessl",
-					Detail: "the installation is missing and ACR could not verify the replacement files: " + diagnostic.Escape(err.Error()),
-					Remedy: "restore the realized output from version control or run acr realize in the project, then retry " + options.args.command(dropAcceptance),
-				})
+	pending := len(plan.Edits) == 1 && plan.Edits[0].Operation == "delete" && plan.Edits[0].Path == "tessl.json"
+	kept := slices.ContainsFunc(plan.Retained, func(item migrate.RetentionRecord) bool {
+		return item.Path == "tessl.json" && item.Kind == "manifest"
+	})
+	if !pending && (len(plan.Edits) != 0 || !kept) {
+		return migrate.MigrationReport{}, nil
+	}
+	report := emptyMigrationReport(options)
+	report.Project, report.Lock = state.Project, state.Lock
+	report.Removed, report.Retained = finalizationRecords(plan, ledger)
+	if err := realize.VerifyLedgerFiles(root.Name(), ledger); err != nil {
+		report.Blockers = append(report.Blockers, migrate.Blocker{
+			Code: migrate.CodeTesslNotInstalled, Path: ".tessl",
+			Detail: "the installation is missing and ACR could not verify the replacement files: " + diagnostic.Escape(err.Error()),
+			Remedy: "restore the realized output from version control or run acr realize in the project, then retry " + options.args.command(dropAcceptance),
+		})
+	}
+	if options.AcceptReviewedChanges != "" {
+		report.Blockers = append(report.Blockers, options.args.staleAcceptanceBlocker(migrate.Acceptance{}))
+	}
+	if len(report.Blockers) != 0 {
+		return report, nil
+	}
+	if pending {
+		if _, err := ensureFinalizationTracked(root.Name(), state); err != nil {
+			return report, err
+		}
+		if !options.DryRun {
+			_, wrote, err := applyFinalization(ctx, root.Name(), before, &state, plan, options.args)
+			if err != nil {
+				return report, err
 			}
-			if options.AcceptReviewedChanges != "" {
-				report.Blockers = append(report.Blockers, options.args.staleAcceptanceBlocker(migrate.Acceptance{}))
-			}
-			if len(report.Blockers) == 0 {
-				report.Mode, report.FinalizationReady = "finalized", true
-			}
-			return report, nil
+			report.Wrote, report.Lock = wrote, state.Lock
 		}
 	}
-	return migrate.MigrationReport{}, nil
+	report.FinalizationReady = true
+	if !options.DryRun {
+		report.Mode = "finalized"
+	}
+	return report, nil
 }
 
 func (args migrationArgs) planFinalization(projectDirectory string, inventory migrate.Report, ledger realize.Ledger, accepted migrate.AcceptedSet) (plan migrate.FinalizePlan, blockers []migrate.Blocker, err error) {
@@ -191,6 +214,12 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 			continue
 		}
 		if readErr != nil {
+			if host.readOnlyHooks {
+				return migrate.FinalizePlan{}, nil, &preserve.ConflictError{
+					Code: preserve.CodeConfigConflict, Path: host.path,
+					Message: "cannot inspect local hooks: " + diagnostic.Escape(readErr.Error()) + ". Make the settings a readable regular file in this project before retrying",
+				}
+			}
 			return migrate.FinalizePlan{}, nil, readErr
 		}
 		var selectors []preserve.ForeignSelector
