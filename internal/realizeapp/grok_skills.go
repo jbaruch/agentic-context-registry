@@ -85,6 +85,26 @@ func planGrokSkills(packages []adapter.Package, layout adapter.SkillLayout) erro
 			}
 		}
 	}
+	// Grok discovers nested SKILL.md files as independent skills too.
+	// Check the final tree after coalescing equivalent top-level skills.
+	files, err := adapter.ProjectSkillFiles(packages, layout.Tree("grok"))
+	if err != nil {
+		return err
+	}
+	names := map[string]string{}
+	for _, file := range files {
+		if path.Base(file.Target) != "SKILL.md" {
+			continue
+		}
+		name, err := grokSkillName(file.Target, file.Content)
+		if err != nil {
+			return err
+		}
+		if prior := names[name]; prior != "" && prior != file.Target {
+			return cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Grok discovers both %s and %s as %q. Give the descriptors distinct names or rename the nested SKILL.md template.", prior, file.Target, name)
+		}
+		names[name] = file.Target
+	}
 	return nil
 }
 

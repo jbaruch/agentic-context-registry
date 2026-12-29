@@ -455,6 +455,34 @@ func TestKeepCursorRecoveryDropsConflictingGrok(t *testing.T) {
 	}
 }
 
+func TestInstallChecksNestedGrokDescriptorsBeforeWriting(t *testing.T) {
+	for name, descriptor := range map[string]string{
+		"invalid":   "---\nname: nested\ndescription: Use when: reviewing\n---\n",
+		"collision": "---\nname: skill-01\ndescription: Nested example.\n---\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			capabilityPackage(t, parent, "nested", 0, 0, 1)
+			plugin := filepath.Join(parent, "nested")
+			reverify2Put(t, plugin, "skills/skill-01/assets/template/SKILL.md", descriptor, 0644)
+			p := newJourneyProject(t, nil)
+			code := 1
+			if name == "invalid" {
+				code = 4
+			}
+			out := p.run(code, "install", plugin, "--agent", "grok", "--freshness", "none", "--non-interactive")
+			if !strings.Contains(out.stderr, "assets/template/SKILL.md") {
+				t.Fatal(out.stderr)
+			}
+			for _, file := range []string{"agents.yaml", ".agents/registry.lock"} {
+				if _, err := os.Stat(filepath.Join(p.root, file)); !os.IsNotExist(err) {
+					t.Fatalf("unexpected %s after refused install: %v", file, err)
+				}
+			}
+		})
+	}
+}
+
 func TestInstallChecksGrokSkillNamesBeforeWriting(t *testing.T) {
 	parent := t.TempDir()
 	for _, name := range []string{"first", "second"} {
