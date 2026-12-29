@@ -362,3 +362,20 @@ func TestMissingLockTrackedHookUpdatesSurvivor(t *testing.T) {
 		t.Fatalf("%d: %s%s; config = %s", code, out, diag, got)
 	}
 }
+
+func TestUninstallWithRebuiltPinsKeepsEditAndRemovesHooks(t *testing.T) {
+	project, _, app := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource)
+	initRepository(t, project)
+	lockedOnly := loadStateForRecovery(t, project)
+	realizeProject(t, app, project)
+	if err := dependency.WriteState(project, lockedOnly); err != nil {
+		t.Fatal(err)
+	}
+	const script = ".cursor/hooks/acr__example__first__session/session.sh"
+	writeFixture(t, filepath.Join(project, script), []byte("owner edit\n"), 0755)
+	app.service.rebuildLock = nil
+	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+	if code != cli.ExitSuccess || !strings.Contains(out+diag, script) || string(readProjectFile(t, project, script)) != "owner edit\n" || bytes.Contains(readProjectFile(t, project, ".cursor/hooks.json"), []byte("acr__example__first")) {
+		t.Fatalf("%d: %s%s", code, out, diag)
+	}
+}

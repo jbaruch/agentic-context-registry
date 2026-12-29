@@ -137,11 +137,22 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 			return UninstallResult{}, lockRebuildError(ctx, err, state)
 		}
 		state = resolved
-		kept, err = service.rebuildOwnership(ctx, root, &state, &removal)
-		if err != nil {
+		if err := dependency.CheckWindowsProjectState(state); err != nil {
 			return UninstallResult{}, err
 		}
-		if err := dependency.CheckWindowsProjectState(state); err != nil {
+	}
+	recoverOwnership := !before[1].BeforeExists
+	if !recoverOwnership && len(state.Lock.Realization) == 0 && len(state.Project.Agents) > 0 {
+		// A fresh lock-only install has no native state to recover.
+		_, receiptErr := root.Lstat(appliedPath)
+		if receiptErr != nil && !errors.Is(receiptErr, os.ErrNotExist) {
+			return UninstallResult{}, receiptErr
+		}
+		recoverOwnership = receiptErr == nil || state.Project.TrackRealized
+	}
+	if recoverOwnership {
+		kept, err = service.rebuildOwnership(ctx, root, &state, &removal)
+		if err != nil {
 			return UninstallResult{}, err
 		}
 	}

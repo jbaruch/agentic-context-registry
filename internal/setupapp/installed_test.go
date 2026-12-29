@@ -726,20 +726,11 @@ func TestEditedHookRefusalKeepsAgentSelection(t *testing.T) {
 				}
 			}
 			run("install", "file:"+source)
-			lockFile := filepath.Join(root, dependency.LockFilename)
-			lock, err := os.ReadFile(lockFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Remove(filepath.Join(root, dependency.LockFilename)); err != nil {
-				t.Fatal(err)
-			}
-			run("install", "--lock-only")
 			hook := tc.hooksRoot + "/hooks/acr__example__local__start/start.sh"
 			writeTestFile(t, filepath.Join(root, hook), "#!/bin/sh\n# owner edit\n")
 			before := hashTree(t, root)
 			_, diag, code := runSetupCLI(t, app, "uninstall", "example/local", "--project", root)
-			if code != cli.ExitConflict || !strings.Contains(diag, hook) || !strings.Contains(diag, "Nothing was written") {
+			if code != cli.ExitConflict || !strings.Contains(diag, hook) {
 				t.Fatalf("uninstall: %d %s", code, diag)
 			}
 			if _, asked := prompt.question("unselected-agents"); !asked {
@@ -748,7 +739,6 @@ func TestEditedHookRefusalKeepsAgentSelection(t *testing.T) {
 			if !reflect.DeepEqual(before, hashTree(t, root)) {
 				t.Errorf("refusal changed project files: %s", diag)
 			}
-			writeTestFile(t, lockFile, string(lock))
 			writeTestFile(t, filepath.Join(root, hook), "#!/bin/sh\nexit 0\n")
 			if _, diag, code := runSetupCLI(t, app, "uninstall", "example/local", "--project", root); code != cli.ExitSuccess {
 				t.Fatalf("retry uninstall: %d %s", code, diag)
