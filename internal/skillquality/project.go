@@ -161,6 +161,9 @@ func renderSkillRows(rows []skillRow) string {
 			if row.details != "" {
 				fmt.Fprintf(&lines, "%s\n%s\n", cli.DiagnosticToken(row.Path), row.details)
 			} else if row.Error != nil {
+				if row.Error.Code != "skill_read_failed" {
+					fmt.Fprintf(&lines, "%s\n", cli.DiagnosticToken(row.Path))
+				}
 				fmt.Fprintf(&lines, "%s: %s\n", row.Error.Code, row.Error.Message)
 			} else {
 				fmt.Fprintf(&lines, "%s: ok\n", cli.DiagnosticToken(row.Path))

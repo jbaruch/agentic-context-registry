@@ -87,6 +87,13 @@ artifacts:
 		!strings.Contains(stderr, "skill_read_failed") || !strings.Contains(stderr, "missing_reference") {
 		t.Fatalf("missing lint summary or findings: %q / %q", stdout, stderr)
 	}
+	_, stderr = runQuality(t, application{}, project, 1, "lint", "--root", "custom/zeta")
+	for _, path := range []string{"custom/alpha/SKILL.md", "custom/absent/SKILL.md", "custom/zeta/SKILL.md"} {
+		if strings.Count(stderr, path) != 1 {
+			t.Errorf("expected one %s in mixed lint results: %s", path, stderr)
+		}
+	}
+
 }
 
 func TestProjectLintFallbackAndInvalidManifest(t *testing.T) {

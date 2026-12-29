@@ -83,12 +83,16 @@ func validationFailure(failure *cli.Error, invalid *manifest.ValidationErrors, r
 	details := make([]issue, 0, len(issues))
 	var examples, other []string
 	var declaration manifest.ValidationError
-	missing, rules := 0, 0
+	paths := make(map[string]bool)
+	rules := 0
 	for _, item := range issues {
 		details = append(details, issue{item.Code, item.Field, item.Path, item.Message})
 		if item.Code == manifest.CodePathNotFound && item.Path != "" {
+			if paths[item.Path] {
+				continue
+			}
+			paths[item.Path] = true
 			declaration = item
-			missing++
 			if strings.HasPrefix(item.Field, "artifacts.rules[") {
 				rules++
 			}
@@ -99,6 +103,7 @@ func validationFailure(failure *cli.Error, invalid *manifest.ValidationErrors, r
 			other = append(other, item.TextMessage())
 		}
 	}
+	missing := len(paths)
 	if missing == 0 {
 		return cli.Result{}, failure
 	}

@@ -44,9 +44,12 @@ func lintSkill(invocation cli.Invocation, scoped *os.Root) (cli.Result, error) {
 	}
 	base := filepath.Dir(path)
 	if invocation.SkillPackageRoot != "" {
-		base, err = filepath.EvalSymlinks(projectPath(invocation.ProjectDirectory, invocation.SkillPackageRoot))
-		if err == nil {
+		base = projectPath(invocation.ProjectDirectory, invocation.SkillPackageRoot)
+		if !filepath.IsAbs(base) {
 			base, err = filepath.Abs(base)
+		}
+		if err == nil {
+			base, err = filepath.EvalSymlinks(base)
 		}
 		if err != nil {
 			return cli.Result{}, inspectionRootError(invocation.SkillPackageRoot, err)

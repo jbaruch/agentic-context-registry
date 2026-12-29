@@ -709,6 +709,19 @@ func TestAuthorRefusals(t *testing.T) {
 	if got := run("publish", ".", "--project", ".", "--dry-run"); !strings.Contains(got, "acr validate . --project .") || !strings.Contains(got, "acr publish . --project . --dry-run") || !strings.Contains(got, "Nothing was uploaded") || strings.Contains(got, "fatal:") {
 		t.Errorf("outside Git: %s", got)
 	}
+	write(skills + "    - {id: check, path: check}\n")
+	publicationGit(t, dir, "init", "--quiet")
+	publicationGit(t, dir, "add", "check/SKILL.md")
+	if err := os.Remove("check/SKILL.md"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("validate"); strings.Count(got, "check/SKILL.md") != 1 || strings.Contains(got, "2 declared paths") {
+		t.Errorf("duplicate missing entry point: %s", got)
+	}
+	if got := run("validate", "--json"); json.Unmarshal([]byte(got), &response) != nil || len(response.Result.Issues) != 2 || response.Result.Issues[0].Path != "check/SKILL.md" || response.Result.Issues[1].Path != "check/SKILL.md" {
+		t.Errorf("lost validation issues: %s", got)
+	}
+
 }
 
 func TestValidateManifestThroughSymlinkParent(t *testing.T) {
@@ -741,7 +754,11 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	t.Chdir(root)
+	alias := filepath.Join(t.TempDir(), "work")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(alias)
 	t.Setenv("GIT_CEILING_DIRECTORIES", root)
 	project := "./author's project\t"
 	target := "../package's files\nnext\x1b"
