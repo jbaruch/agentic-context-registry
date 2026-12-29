@@ -379,3 +379,22 @@ func TestUninstallWithRebuiltPinsKeepsEditAndRemovesHooks(t *testing.T) {
 		t.Fatalf("%d: %s%s", code, out, diag)
 	}
 }
+
+func TestUninstallFreshTrackedLockOnlyOffline(t *testing.T) {
+	project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code"}, firstSource)
+	initRepository(t, project)
+	state := loadStateForRecovery(t, project)
+	state.Project.EnableTrackedRealization()
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	const config = ".claude/settings.json"
+	const settings = `{"env":{"MY_SETTING":"keep"}}`
+	writeFixture(t, filepath.Join(project, config), []byte(settings), 0644)
+	loader.failures = map[string]error{firstSource: os.ErrNotExist}
+	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+	if code != cli.ExitSuccess || loader.calls != 0 || string(readProjectFile(t, project, config)) != settings {
+		t.Fatalf("%d: %s%s; materializations=%d", code, out, diag, loader.calls)
+	}
+}

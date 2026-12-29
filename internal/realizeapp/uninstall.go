@@ -148,7 +148,7 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 		if receiptErr != nil && !errors.Is(receiptErr, os.ErrNotExist) {
 			return UninstallResult{}, receiptErr
 		}
-		recoverOwnership = receiptErr == nil || state.Project.TrackRealized
+		recoverOwnership = receiptErr == nil
 	}
 	if recoverOwnership {
 		kept, err = service.rebuildOwnership(ctx, root, &state, &removal)
