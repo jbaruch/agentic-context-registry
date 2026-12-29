@@ -458,12 +458,14 @@ func TestSessionCheckTakesOverExpiredWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body = bytes.Replace(body, []byte("os.setsid()"), []byte(`time.time_ns = time.monotonic_ns = lambda: int(os.environ["ACR_TEST_NOW"])
+	body = bytes.Replace(body, []byte("os.setsid()"), []byte(`time.time_ns = lambda: int(os.environ["ACR_TEST_NOW"])
+time.clock_gettime_ns = lambda clock: int(os.environ["ACR_TEST_UPTIME"])
 os.setsid()`), 1)
 	if err := os.WriteFile(path, body, 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ACR_TEST_NOW", "1000000000")
+	t.Setenv("ACR_TEST_UPTIME", "1000000000")
 	t.Setenv("ACR_TEST_HOOK", path)
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	child := filepath.Join(root, "first-check")
@@ -475,7 +477,9 @@ export ACR_BIN=/bin/echo
 claim=("$ACR_STATE_HOME"/freshness/*/*/notice)
 command python3 -c 'import os, sys; os.utime(sys.argv[1], ns=(10**9, 10**9))' "${claim[0]}"
 ACR_TEST_NOW=500000000 bash "$ACR_TEST_HOOK" > "$0.live"
-ACR_TEST_NOW=61000000000 bash "$ACR_TEST_HOOK" > "$0.expired"
+# After suspension, only wall time has reached the deadline.
+ACR_TEST_NOW=61000000000 bash "$ACR_TEST_HOOK" > "$0.wake"
+ACR_TEST_NOW=61000000000 ACR_TEST_UPTIME=61000000000 bash "$ACR_TEST_HOOK" > "$0.expired"
 echo 'superseded result'
 `
 	if err := os.WriteFile(child, []byte(overlappingSessions), 0755); err != nil {
@@ -485,6 +489,9 @@ echo 'superseded result'
 	deferSessionNotice(t, root, path)
 	if out, err := os.ReadFile(child + ".live"); err != nil || len(out) != 0 {
 		t.Fatalf("session with live worker: %q, %v", out, err)
+	}
+	if out, err := os.ReadFile(child + ".wake"); err != nil || len(out) != 0 {
+		t.Fatalf("session after waking: %q, %v", out, err)
 	}
 	if out, err := os.ReadFile(child + ".expired"); err != nil || !strings.Contains(string(out), "freshness run --project") {
 		t.Fatalf("session with expired worker: %q, %v", out, err)

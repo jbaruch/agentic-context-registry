@@ -29,6 +29,8 @@ import time
 
 CHECK_TIMEOUT = 60
 CANCEL_GRACE = 5
+# Apple Python 3.9 has a process-local monotonic origin. Read kernel uptime.
+UPTIME_CLOCK = getattr(time, "CLOCK_UPTIME_RAW", time.CLOCK_MONOTONIC)
 
 os.setsid()
 root = Path(sys.argv[1]).absolute().parents[3].resolve()
@@ -85,7 +87,9 @@ def running(record):
     pid, start = record.get("pid"), record.get("start")
     if not (type(pid) is int and 0 < pid <= 2**31-1 and type(start) is int):
         return False
-    if time.time_ns() - pending.stat().st_mtime_ns >= CHECK_TIMEOUT * 1_000_000_000:
+    deadline_ns = CHECK_TIMEOUT * 1_000_000_000
+    if (time.time_ns() - pending.stat().st_mtime_ns >= deadline_ns
+            and time.clock_gettime_ns(UPTIME_CLOCK) - start >= deadline_ns):
         return False
     try:
         os.kill(pid, 0)
@@ -107,7 +111,7 @@ message = record.get("message")
 bound_to_inputs = outdated or "inputs" in record
 if not (isinstance(message, str) and message and not busy_notice(message) and
         (not bound_to_inputs or (record["schema_version"] == 3 and record.get("inputs") == fingerprint))):
-    owner = {"pid": os.getpid(), "start": time.monotonic_ns()}
+    owner = {"pid": os.getpid(), "start": time.clock_gettime_ns(UPTIME_CLOCK)}
     publish(2, **owner)
     fcntl.flock(lock, fcntl.LOCK_UN)
     retry = " ".join(map(shlex.quote, args))
