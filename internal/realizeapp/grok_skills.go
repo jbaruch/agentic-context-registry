@@ -327,23 +327,32 @@ var grokSkillSeparators = regexp.MustCompile(`[^a-z0-9]+`)
 
 // Grok also reads single-line metadata as key/value pairs. Recover only
 // an independent name, leaving ambiguous or unterminated fields to the YAML diagnostic.
-func grokFlatSkillName(header []byte) (string, bool) {
+func grokIndependentSkillName(header []byte) (string, bool) {
 	var name string
 	seenName := false
+	var parent string
 	for line := range bytes.Lines(header) {
 		line = bytes.TrimRight(line, "\r\n")
 		if bytes.Equal(line, []byte("---")) {
 			return name, true
 		}
-		if len(bytes.TrimSpace(line)) == 0 || bytes.HasPrefix(line, []byte("#")) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 || trimmed[0] == '#' {
+			continue
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if parent == "" || parent == "name" {
+				return "", false
+			}
 			continue
 		}
 		key, value, found := bytes.Cut(line, []byte(":"))
 		if !found || !grokFieldName.Match(key) || len(value) > 0 && value[0] != ' ' && value[0] != '\t' {
 			return "", false
 		}
+		parent = string(key)
 		value = bytes.TrimSpace(value)
-		if string(key) == "name" {
+		if parent == "name" {
 			if seenName || yaml.Unmarshal(value, &name) != nil {
 				return "", false
 			}
@@ -368,7 +377,7 @@ func grokSkillName(filename string, content []byte) (string, error) {
 		name, _ := fields["name"].(string)
 		if err != nil {
 			var ok bool
-			if name, ok = grokFlatSkillName(header); !ok {
+			if name, ok = grokIndependentSkillName(header); !ok {
 				return "", cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Cause: err, Actionable: true}.WithMessage("cannot verify Grok skill name: %v; correct the YAML frontmatter and retry", err)
 			}
 		}
