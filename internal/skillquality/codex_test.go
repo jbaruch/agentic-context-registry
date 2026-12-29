@@ -4,13 +4,11 @@ package skillquality
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
@@ -34,6 +32,7 @@ func TestCodexNativeReview(t *testing.T) {
 		{"timeout", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			path := filepath.Join(dir, "codex")
 			body := "#!/bin/bash\nset -euo pipefail\n" + `
@@ -53,36 +52,30 @@ printf '%s\n' "$@" > "$0.args"
 			if err := os.WriteFile(path, []byte(body), 0700); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("PATH", dir)
 			writeFile(t, path+".events", tc.stream)
-			ctx := t.Context()
+			mode := ""
 			if tc.name == "timeout" {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
-				defer cancel()
+				mode = "deadline"
 			}
 			project := t.TempDir()
 			writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
-			var stdout, stderr bytes.Buffer
-			code := cli.New(&stdout, &stderr, NewApplication(nil), cli.Build{}).Run(ctx, []string{
-				"review", "SKILL.md", "--runner", "codex", "--model", "fixture-model", "--json", "--project", project,
-			})
+			code, stdout, stderr := runReviewFixture(t, dir, project, mode, "SKILL.md", "--runner", "codex", "--model", "fixture-model")
 			if tc.name != "success" {
 				expected := "review_runner_unavailable"
 				if tc.name == "malformed" {
 					expected = "review_response_invalid"
 				}
-				if code != cli.ExitOperational || stdout.Len() != 0 || !strings.Contains(stderr.String(), expected) || strings.Contains(stderr.String(), "private") {
-					t.Fatalf("expected %s, got exit %d: %s", expected, code, &stderr)
+				if code != cli.ExitOperational || len(stdout) != 0 || !strings.Contains(stderr, expected) || strings.Contains(stderr, "private") {
+					t.Fatalf("expected %s, got exit %d: %s", expected, code, stderr)
 				}
-				if tc.name == "timeout" && !strings.Contains(stderr.String(), "deadline exceeded") {
-					t.Fatalf("timeout: %s", &stderr)
+				if tc.name == "timeout" && !strings.Contains(stderr, "deadline exceeded") {
+					t.Fatalf("timeout: %s", stderr)
 				}
 				return
 			}
-			if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), `"runner":"codex"`) ||
-				!strings.Contains(stdout.String(), `"model":"fixture-model"`) || !strings.Contains(stdout.String(), `"total":9`) {
-				t.Fatalf("review returned %d: %s %s", code, &stdout, &stderr)
+			if code != 0 || len(stderr) != 0 || !strings.Contains(stdout, `"runner":"codex"`) ||
+				!strings.Contains(stdout, `"model":"fixture-model"`) || !strings.Contains(stdout, `"total":9`) {
+				t.Fatalf("review returned %d: %s %s", code, stdout, stderr)
 			}
 			args, err := os.ReadFile(path + ".args")
 			if err != nil {

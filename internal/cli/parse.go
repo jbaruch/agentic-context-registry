@@ -616,6 +616,9 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 					flags.evalRunner = value
 					continue
 				}
+				if flags.skillReviewRunner != "" {
+					return parsedFlags{}, nil, usageError("review accepts one --runner\nchoose one runner listed by acr review")
+				}
 				flags.skillReviewRunner = value
 			}
 		case "--dry-run":
