@@ -85,14 +85,18 @@ func validationFailure(failure *cli.Error, invalid *manifest.ValidationErrors, r
 	var declaration manifest.ValidationError
 	paths := make(map[string]bool)
 	rules := 0
+	hasSupportFile := false
 	for _, item := range issues {
 		details = append(details, issue{item.Code, item.Field, item.Path, item.Message})
 		if item.Code == manifest.CodePathNotFound && item.Path != "" {
+			hasSupportFile = hasSupportFile || item.TrackedSupportFile
+			if !paths[item.Path] || !item.TrackedSupportFile {
+				declaration = item
+			}
 			if paths[item.Path] {
 				continue
 			}
 			paths[item.Path] = true
-			declaration = item
 			if strings.HasPrefix(item.Field, "artifacts.rules[") {
 				rules++
 			}
@@ -108,7 +112,13 @@ func validationFailure(failure *cli.Error, invalid *manifest.ValidationErrors, r
 		return cli.Result{}, failure
 	}
 	var summary, fix string
-	if missing == 1 {
+	if missing == 1 && declaration.TrackedSupportFile {
+		summary = fmt.Sprintf("Tracked skill file %s is missing.", examples[0])
+		fix = "Restore the file, or stage its deletion in Git if you meant to remove it."
+	} else if missing > 1 && hasSupportFile {
+		summary = fmt.Sprintf("%d package files or paths are missing, including %s.", missing, strings.Join(examples, " and "))
+		fix = "Restore missing files or correct their declarations. Stage intentional deletions of skill support files in Git."
+	} else if missing == 1 {
 		summary = fmt.Sprintf("%s declares a missing path.", declaration.Field)
 		repair := declaration.Path
 		if declaration.MissingDirectory {

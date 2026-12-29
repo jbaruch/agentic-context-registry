@@ -161,13 +161,14 @@ type HookArtifact struct {
 
 // ValidationError is one actionable failure at a stable manifest field.
 type ValidationError struct {
-	MissingDirectory bool   `json:"-"` // The missing declaration requires a skill directory.
-	Path             string // Original declared path for a missing file or directory.
-	cause            error
-	text             string
-	Code             ErrorCode
-	Field            string
-	Message          string
+	TrackedSupportFile bool   `json:"-"` // Selected from a skill tree, rather than required by its declaration.
+	MissingDirectory   bool   `json:"-"` // The missing declaration requires a skill directory.
+	Path               string // Original declared path for a missing file or directory.
+	cause              error
+	text               string
+	Code               ErrorCode
+	Field              string
+	Message            string
 }
 
 func validationErrorf(code ErrorCode, field, format string, args ...any) ValidationError {
@@ -751,7 +752,9 @@ func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list List
 			for _, name := range paths {
 				// Every selected leaf and ancestor is checked without walking siblings.
 				validateFilesystemPathFS(packageFS, name, field, false, func(issue ValidationError) {
-					if issue.Code != CodePathNotFound {
+					if issue.Code == CodePathNotFound {
+						issue.TrackedSupportFile = name != path.Join(relative, "SKILL.md")
+					} else {
 						issue.Code = CodeInvalidSkillTree
 					}
 					problems.appendIssue(issue)

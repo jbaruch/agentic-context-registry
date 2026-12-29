@@ -589,8 +589,8 @@ func assertPublicationInventory(t *testing.T, before, after map[string]publicati
 	}
 }
 
-func TestAuthorRefusals(t *testing.T) {
-	dir := t.TempDir()
+func isolateAuthorGit(t *testing.T, dir string) {
+	t.Helper()
 	// Git's repository-local overrides can redirect discovery, index or object
 	// writes out of this fixture. Setenv restores each inherited value at cleanup.
 	for _, key := range strings.Fields(publicationGit(t, dir, "rev-parse", "--local-env-vars")) {
@@ -601,6 +601,11 @@ func TestAuthorRefusals(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestAuthorRefusals(t *testing.T) {
+	dir := t.TempDir()
+	isolateAuthorGit(t, dir)
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
 	t.Chdir(dir)
 	run := func(args ...string) string {
@@ -731,6 +736,18 @@ func TestAuthorRefusals(t *testing.T) {
 	if got := run("validate", "--json"); json.Unmarshal([]byte(got), &response) != nil || len(response.Result.Issues) != 2 || response.Result.Issues[0].Path != "check/SKILL.md" || response.Result.Issues[1].Path != "check/SKILL.md" {
 		t.Errorf("lost validation issues: %s", got)
 	}
+	publicationGit(t, dir, "checkout", "--", "check/SKILL.md")
+	write(skills + "    - {id: check, path: check}\n  rules:\n    - {id: guide, path: rules/guide-1.md, activation: {mode: always}}\n")
+	if err := os.WriteFile("check/helper.md", []byte("helper"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	publicationGit(t, dir, "add", "check/helper.md")
+	if err := os.Remove("check/helper.md"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("validate"); !strings.Contains(got, "check/helper.md") || !strings.Contains(got, "stage") || strings.Contains(got, "remove the entry") {
+		t.Errorf("misleading support file repair: %s", got)
+	}
 }
 
 func TestValidateManifestThroughSymlinkParent(t *testing.T) {
@@ -768,6 +785,7 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(alias)
+	isolateAuthorGit(t, root)
 	t.Setenv("GIT_CEILING_DIRECTORIES", root)
 	project := "./author's project\t"
 	target := "../package's files\nnext\x1b"
