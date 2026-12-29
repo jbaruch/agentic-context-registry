@@ -1139,3 +1139,27 @@ func TestGrokPlannedLinkBudgetIncludesCompletedLookups(t *testing.T) {
 		t.Fatalf("exhausted expansion budget: %v", err)
 	}
 }
+
+func TestGrokWalkBoundsOnlyRepeatedDirectories(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	walk := grokSkillWalk{root: root, visited: map[string]bool{}, revisitsLeft: 1}
+	visit := func(_, _ string) error { return nil }
+	for _, name := range []string{"first", "second", "third"} {
+		if err := root.Mkdir(name, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := walk.directory(name, name, map[string]bool{}, visit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := walk.directory("alias", "first", map[string]bool{}, visit); err != nil {
+		t.Fatal(err)
+	}
+	if err := walk.directory("other-alias", "first", map[string]bool{}, visit); err == nil || !strings.Contains(err.Error(), "other-alias") {
+		t.Fatalf("expected a refusal naming the repeated directory: %v", err)
+	}
+}

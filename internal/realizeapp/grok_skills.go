@@ -147,6 +147,7 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 		}
 	}
 	copies := map[string]bool{}
+	walk := grokSkillWalk{root: root, planned: planned, visited: map[string]bool{}, revisitsLeft: 10_000}
 	for _, tree := range roots {
 		sourceTree := tree
 		parent := path.Dir(tree)
@@ -164,7 +165,7 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 			}
 			sourceTree = path.Join(parent, path.Base(tree))
 		}
-		err = walkGrokSkills(root, tree, sourceTree, map[string]bool{}, planned, func(filename, source string) error {
+		err = walk.directory(tree, sourceTree, map[string]bool{}, func(filename, source string) error {
 			if expected[filename] {
 				return nil
 			}
@@ -194,10 +195,18 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 	return slices.Sorted(maps.Keys(copies)), nil
 }
 
+type grokSkillWalk struct {
+	root         *os.Root
+	planned      map[string][]byte
+	visited      map[string]bool
+	revisitsLeft int
+}
+
 // Follow linked directories under the project while retaining the discovery
 // path in reports. An ancestor link ends that branch, while two distinct
 // aliases of the same directory remain two discovery paths.
-func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]bool, planned map[string][]byte, visit func(string, string) error) error {
+func (walk *grokSkillWalk) directory(visible, source string, ancestors map[string]bool, visit func(string, string) error) error {
+	root, planned := walk.root, walk.planned
 	aliasedRoot := visible != source && len(ancestors) == 0
 	info, err := root.Lstat(source)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -258,6 +267,15 @@ func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]
 	if ancestors[source] {
 		return nil
 	}
+	// Fresh directories are unlimited. Bound repeated scans through aliases
+	// across all roots while keeping distinct discovery paths in the report.
+	if walk.visited[source] {
+		if walk.revisitsLeft == 0 {
+			return fmt.Errorf("too many repeated Grok skill directories at %s; remove redundant directory links and retry", visible)
+		}
+		walk.revisitsLeft--
+	}
+	walk.visited[source] = true
 	ancestors[source] = true
 	defer delete(ancestors, source)
 	entries, err := fs.ReadDir(root.FS(), source)
@@ -268,7 +286,7 @@ func walkGrokSkills(root *os.Root, visible, source string, ancestors map[string]
 		if !entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 && entry.Name() != "SKILL.md" {
 			continue
 		}
-		if err := walkGrokSkills(root, path.Join(visible, entry.Name()), path.Join(source, entry.Name()), ancestors, planned, visit); err != nil {
+		if err := walk.directory(path.Join(visible, entry.Name()), path.Join(source, entry.Name()), ancestors, visit); err != nil {
 			return err
 		}
 	}
