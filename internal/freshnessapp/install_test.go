@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -131,8 +132,26 @@ func TestRestartIncludesCursorBorrowingClaudeSkillsAndRootRules(t *testing.T) {
 	for _, file := range []string{".claude/skills/demo/run.sh", "AGENTS.md"} {
 		result.Plan = realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: file}}}
 		previous := realize.Ledger{Targets: []realize.Target{{Path: file, Entries: []realize.Entry{{Adapter: "claude-code"}}}}}
+		previous.Targets = append(previous.Targets, realize.Target{Path: ".claude/skills/demo/SKILL.md"})
 		if got := strings.Join(affectedAgents(result, previous), ","); got != "claude-code,cursor" {
 			t.Fatalf("agents affected by %s: %s", file, got)
+		}
+	}
+}
+
+func TestRestartUsesWinningSkillAndUnchangedRuleImport(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
+	agents := []string{"claude-code", "codex", "cursor"}
+	result := realizeapp.Result{Agents: agents, SkillLayout: (adapter.Selection{Agents: agents}).SkillLayout(t.Context())}
+	previous := realize.Ledger{Targets: []realize.Target{
+		{Path: ".claude/skills/demo/SKILL.md"}, {Path: ".codex/skills/demo/SKILL.md"}, {Path: ".cursor/skills/demo/SKILL.md"},
+		{Path: "AGENTS.md", Entries: []realize.Entry{{Adapter: "codex"}}},
+		{Path: "CLAUDE.md", Entries: []realize.Entry{{Source: adapter.ProjectBlockSource, Adapter: "claude-code", ArtifactID: "shared-rule-import"}}},
+	}}
+	for path, want := range map[string]string{".claude/skills/demo/run.sh": "claude-code", "AGENTS.md": "claude-code,codex,cursor"} {
+		result.Plan = realize.Plan{NextLedger: previous, Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: path}}}
+		if got := strings.Join(affectedAgents(result, previous), ","); got != want {
+			t.Fatalf("agents affected by %s: %s, want %s", path, got, want)
 		}
 	}
 }

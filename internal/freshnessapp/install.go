@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 
@@ -101,16 +100,48 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 func affectedAgents(result realizeapp.Result, previous realize.Ledger) []string {
 	plan := result.Plan
 	set := make(map[string]struct{})
+	// Cursor CLI uses the highest-priority tree for each skill ID.
+	// Compare both layouts so a removed winning copy also triggers a restart.
+	loaded := map[string]map[string]bool{}
+	importsRoot := false
+	for _, ledger := range []realize.Ledger{previous, plan.NextLedger} {
+		roots := map[string][]string{}
+		for _, target := range ledger.Targets {
+			parts := strings.Split(target.Path, "/")
+			if len(parts) == 4 && parts[1] == "skills" && parts[3] == "SKILL.md" {
+				roots[parts[2]] = append(roots[parts[2]], strings.Join(parts[:2], "/"))
+			}
+			if target.Path == "CLAUDE.md" {
+				for _, entry := range target.Entries {
+					if entry.Adapter == "claude-code" && entry.Source == adapter.ProjectBlockSource && (entry.ArtifactID == "shared-rule-import" || entry.ArtifactID == "project-instructions-import") {
+						importsRoot = true
+					}
+				}
+			}
+		}
+		for name, trees := range roots {
+			for _, agent := range result.Agents {
+				for _, tree := range result.SkillLayout.SubsetTrees(agent, trees) {
+					if loaded[tree+"/"+name] == nil {
+						loaded[tree+"/"+name] = map[string]bool{}
+					}
+					loaded[tree+"/"+name][agent] = true
+				}
+			}
+		}
+	}
 	for _, operation := range plan.Operations {
 		if operation.Kind == realize.OperationPreserve {
 			continue
 		}
-		top, rest, _ := strings.Cut(operation.Path, "/")
-		for _, agent := range result.Agents {
-			if operation.Path == adapter.AntigravityRuleFile && adapter.ReadsSharedRootRules(agent) {
-				set[agent] = struct{}{}
+		parts := strings.SplitN(operation.Path, "/", 4)
+		if len(parts) == 4 && parts[1] == "skills" {
+			for reader := range loaded[strings.Join(parts[:3], "/")] {
+				set[reader] = struct{}{}
 			}
-			if tree := top + "/skills"; strings.HasPrefix(rest, "skills/") && slices.Contains(result.SkillLayout.SubsetTrees(agent, []string{tree}), tree) {
+		}
+		for _, agent := range result.Agents {
+			if operation.Path == adapter.AntigravityRuleFile && (adapter.ReadsSharedRootRules(agent) || agent == "claude-code" && importsRoot) {
 				set[agent] = struct{}{}
 			}
 		}
