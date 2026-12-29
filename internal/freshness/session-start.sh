@@ -75,6 +75,11 @@ def inputs():
         lock_entry = entry(state / "registry.lock") if stat.S_ISDIR(mode) else None
     return [entry(root / "agents.yaml"), directory_mode, lock_entry]
 
+def busy_notice(message):
+    # Only the standalone CLI busy code means nothing ran. Keep any other
+    # diagnostics that the executable returned alongside it.
+    return message.startswith("freshness_busy: ") and "\n" not in message
+
 def running(record, now):
     pid, start = record.get("pid"), record.get("start")
     if not (type(pid) is int and 0 < pid <= 2**31-1 and type(start) is int
@@ -99,7 +104,7 @@ outdated = sys.argv[2:] == ["--policy", "outdated"]
 fingerprint = inputs()
 message = record.get("message")
 bound_to_inputs = outdated or "inputs" in record
-if not (isinstance(message, str) and message and
+if not (isinstance(message, str) and message and not busy_notice(message) and
         (not bound_to_inputs or (record["schema_version"] == 3 and record.get("inputs") == fingerprint))):
     owner = {"pid": os.getpid(), "start": start}
     publish(2, **owner)
@@ -116,6 +121,8 @@ if not (isinstance(message, str) and message and
             output, _ = check.communicate(timeout=CHECK_TIMEOUT)
             failed = check.returncode != 0
             message = output.decode(errors="replace").rstrip("\n")
+            if not failed and busy_notice(message):
+                message = ""
             if failed and not message:
                 message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
         except subprocess.TimeoutExpired:

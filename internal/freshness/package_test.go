@@ -36,7 +36,7 @@ func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
 		},
 		{
 			name: "child exited without a diagnostic", policy: PolicyInstall, hookDir: ".codex",
-			fakeBody: "#!/bin/sh\nexit 27\n", wantContext: []string{"exited 27", "freshness run --project", "--policy install"},
+			fakeBody: "#!/usr/bin/env bash\nset -euo pipefail\nexit 27\n", wantContext: []string{"exited 27", "freshness run --project", "--policy install"},
 		},
 		{
 			name: "successful status under cursor", policy: PolicyOutdated, hookDir: ".cursor",
@@ -286,15 +286,35 @@ func TestDeferredOutdatedNoticeAfterLockUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("ACR_BIN", fake)
-	deferSessionNotice(t, root, hook, "--policy", "outdated")
 	if err := os.Mkdir(filepath.Join(root, ".agents"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	deferSessionNotice(t, root, hook, "--policy", "outdated")
 	if err := os.WriteFile(filepath.Join(root, ".agents", "registry.lock"), []byte("schemaVersion: 2\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := exec.Command("/bin/bash", hook, "--policy", "outdated").CombinedOutput(); err != nil || len(out) != 0 {
 		t.Fatalf("session after lock update: %q, %v", out, err)
+	}
+}
+
+func TestSessionRetriesAfterBusyProject(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "")
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	fake := filepath.Join(root, "busy-acr")
+	const busy = "#!/usr/bin/env bash\nset -euo pipefail\necho 'freshness_busy: Another ACR operation is active. No check ran.' >&2\n"
+	if err := os.WriteFile(fake, []byte(busy), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_BIN", fake)
+	if out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput(); err != nil || len(out) != 0 {
+		t.Errorf("session while busy: %q, %v", out, err)
+	}
+	deferSessionNotice(t, root, hook, "--policy", "install")
+	t.Setenv("ACR_BIN", "/bin/echo")
+	if out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput(); err != nil || !strings.Contains(string(out), "freshness run --project") {
+		t.Fatalf("session after contention: %q, %v", out, err)
 	}
 }
 
