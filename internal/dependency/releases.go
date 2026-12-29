@@ -29,6 +29,7 @@ type GitHubAPIError struct {
 	StatusCode  int
 	Message     string
 	RateLimited bool
+	ResumeAfter string // Retry-After delay or absolute reset time reported by GitHub.
 }
 
 // GitHubFieldError describes a single rejected field or a message-only rejection.

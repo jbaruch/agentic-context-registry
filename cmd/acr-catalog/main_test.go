@@ -320,9 +320,9 @@ type failingWriter struct{}
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("stdout closed") }
 
 func TestFuturePriorExplainsClockBeforeCrawl(t *testing.T) {
-	dir := t.TempDir()
-	prior := writePrior(t, dir, `{"schema_version":1,"generated_at":"2025-12-24T03:17:00Z","partial":false,"plugins":[]}`+"\n")
-	out := filepath.Join(dir, "next.json")
+	t.Chdir(t.TempDir())
+	prior := writePrior(t, ".", `{"schema_version":1,"generated_at":"2025-12-24T03:17:00Z","partial":false,"plugins":[]}`+"\n")
+	out := "next.json"
 	github := &publicGitHub{}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"-prior", prior, "-out", out}, &fakeClock{now: fixtureNow.Add(-time.Hour)}, github, &stdout, &stderr)

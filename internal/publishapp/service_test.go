@@ -3,10 +3,13 @@ package publishapp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -25,6 +28,9 @@ func TestPublishRefusesPublishedRelease(t *testing.T) {
 	remote := &fakeReleases{existing: dependency.Release{ID: 1, Tag: prepared.Identity.Tag}, exists: true, tagCommit: prepared.Identity.Commit, tagExists: true}
 	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
 	assertPublishCode(t, err, publish.CodeReleaseExists)
+	if !strings.Contains(err.Error(), "push the tag before running acr publish --dry-run") {
+		t.Fatal(err)
+	}
 	if remote.writeCalls() != 0 {
 		t.Fatalf("immutable refusal performed %d writes", remote.writeCalls())
 	}
@@ -197,7 +203,7 @@ func TestUnavailableAfterDraftDeletion(t *testing.T) {
 func TestPublishReportsRejectedDraft(t *testing.T) {
 	prepared := fixturePrepared(t)
 	remote := &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true,
-		createErr: &dependency.GitHubAPIError{StatusCode: http.StatusUnprocessableEntity, Message: "invalid tag name"}}
+		createErr: &dependency.GitHubAPIError{StatusCode: http.StatusUnprocessableEntity, Summary: "invalid tag name"}}
 	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(t.Context(), ".", false)
 	assertPublishCode(t, err, publish.CodeReleaseUpload)
 	if !strings.Contains(err.Error(), "invalid tag name") || !strings.Contains(err.Error(), "Nothing was published or uploaded") || strings.Contains(err.Error(), "/releases/tag/") || remote.publishCalls != 0 || remote.uploadCalls != 0 {
@@ -420,7 +426,7 @@ func TestPublishMutationReceipts(t *testing.T) {
 		{"Deletion", io.EOF, "may have been accepted"},
 		{"Draft creation", io.EOF, "may have been accepted"},
 		{"Publication", io.EOF, "may have been accepted"},
-		{"Publication", &dependency.GitHubAPIError{StatusCode: http.StatusForbidden, Message: "access denied"}, "was rejected"},
+		{"Publication", &dependency.GitHubAPIError{StatusCode: http.StatusForbidden, Summary: "access denied", Message: "access denied"}, "was rejected"},
 	} {
 		t.Run(tc.operation+"/"+tc.want, func(t *testing.T) {
 			remote := &fakeReleases{tagCommit: p.Identity.Commit, tagExists: true}
@@ -525,4 +531,148 @@ func TestRejectedTargetCommit(t *testing.T) {
 func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (Result, error) {
 	in := cli.Invocation{Command: cli.CommandPublish, PublicationPath: root, DryRun: dryRun}
 	return service.publish(ctx, root, dryRun, in.AuthorCommand())
+}
+
+type loopbackTransport struct{ target *url.URL }
+
+func (route loopbackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	local := req.Clone(req.Context())
+	local.URL.Scheme, local.URL.Host = route.target.Scheme, route.target.Host
+	return http.DefaultTransport.RoundTrip(local)
+}
+
+func TestReleaseFailureRecovery(t *testing.T) {
+	p := fixturePrepared(t)
+	type step struct {
+		method, path           string
+		status                 int
+		body, operation, state string
+	}
+	const base = "/repos/example/all-agents"
+	const tag = "/releases/tags/v1.0.0"
+	lookup := step{"GET", base + tag, 200, `{"id":1,"draft":true,"tag_name":"v1.0.0","assets":[{"id":1,"name":"acr-package.json","url":"https://api.github.com/old"}]}`, "", ""}
+	ref := step{"GET", base + "/git/ref/tags/v1.0.0", 200, `{"object":{"sha":"ref"}}`, "", ""}
+	commit := step{"GET", base + "/commits/refs/tags/v1.0.0", 200, fmt.Sprintf(`{"sha":%q}`, p.Identity.Commit), "", ""}
+	steps := []step{lookup, {"GET", "/old", 200, string(p.Assets.Metadata.Bytes), "", ""}, ref, commit,
+		{"DELETE", base + "/releases/1", 204, "", "Deletion of draft", ""},
+		{"POST", base + "/releases", 201, `{"id":2,"draft":true,"tag_name":"v1.0.0"}`, "Draft creation", "deleted the previous draft"}}
+	for _, asset := range []publish.Asset{p.Assets.Archive, p.Assets.Metadata, p.Assets.Checksums} {
+		steps = append(steps, step{"POST", base + "/releases/2/assets", 201, fmt.Sprintf(`{"id":9,"name":%q,"url":"https://api.github.com/new"}`, asset.Name), "Upload of", "created draft"},
+			step{"GET", "/new", 200, string(asset.Bytes), "Could not verify uploaded asset", "Uploaded"})
+	}
+	ref.operation, ref.state = "recheck pushed tag", "Uploaded"
+	commit.operation, commit.state = ref.operation, ref.state
+	steps = append(steps, ref, commit, step{"PATCH", base + "/releases/2", 200, "", "Publication of draft", "Uploaded"})
+	recheck := append([]step(nil), steps[:6]...)
+	recheck[5].status, recheck[5].body = 422, `{"message":"Validation failed"}`
+	lookup.operation, lookup.state = "Could not verify the release", "deleted the previous draft"
+	for i := range recheck {
+		recheck[i].operation = ""
+	}
+	recheck = append(recheck, lookup)
+	create := []step{steps[0], steps[2], steps[3], steps[5]}
+	create[0].status, create[0].body = 404, "{}"
+	create[3].state = "Nothing was published or uploaded"
+	for _, sequence := range [][]step{steps, create, recheck} {
+		for index, failed := range sequence {
+			if failed.operation == "" {
+				continue
+			}
+			for _, tc := range []struct {
+				status                         int
+				summary, header, value, remedy string
+			}{
+				{401, "Bad credentials", "", "", "gh auth login"}, {403, "Forbidden", "", "", "gh auth login"},
+				{404, "Not Found", "", "", "gh auth login"}, {503, "Service unavailable", "", "", ""},
+				{429, "Too many requests", "Retry-After", "60", "60 seconds"},
+				{403, "API rate limit exceeded", "X-RateLimit-Reset", "3600", "1970-01-01T01:00:00Z"},
+				{403, "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.", "", "", "wait a few minutes"},
+				{0, "EOF", "", "", ""},
+			} {
+				for _, args := range [][]string{{"publish"}, {"publish", "--json"}} {
+					t.Run(fmt.Sprintf("%s-%d/%d/%s/%s", failed.method, index, tc.status, tc.header, strings.Join(args, " ")), func(t *testing.T) {
+						requests := 0
+						server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							w.Header().Set("Connection", "close")
+							if requests > index {
+								t.Errorf("unexpected request: %s", r.URL)
+								http.Error(w, "unexpected", 500)
+								return
+							}
+							i := requests
+							requests++
+							next := sequence[i]
+							if r.Method != next.method || r.URL.Path != next.path {
+								t.Errorf("step %d: %s %s", i, r.Method, r.URL.Path)
+							}
+							if i == index {
+								if tc.status == 0 {
+									panic(http.ErrAbortHandler)
+								}
+								if tc.header != "" {
+									w.Header().Set(tc.header, tc.value)
+									if tc.header == "X-RateLimit-Reset" {
+										w.Header().Set("X-RateLimit-Remaining", "0")
+									}
+								}
+								w.WriteHeader(tc.status)
+								fmt.Fprintf(w, `{"message":%q}`, tc.summary)
+								return
+							}
+							w.WriteHeader(next.status)
+							io.WriteString(w, next.body)
+						}))
+						target, err := url.Parse(server.URL)
+						if err != nil {
+							t.Fatal(err)
+						}
+						client := dependency.NewGitHubClient(dependency.WithHTTPClient(&http.Client{Transport: loopbackTransport{target}}), dependency.WithTokenProvider(func(context.Context) string { return "fixture" }))
+						var out, diag bytes.Buffer
+						app := newApplication(NewService(fakePreparer{prepared: p}, client), nil)
+						exit := cli.New(&out, &diag, app, cli.Build{}).Run(t.Context(), args)
+						server.Close()
+						message := diag.String()
+						if len(args) > 1 {
+							var envelope struct{ Error struct{ Message string } }
+							if err := json.Unmarshal(diag.Bytes(), &envelope); err != nil {
+								t.Fatal(err)
+							}
+							message = envelope.Error.Message
+						}
+						before, after, ok := strings.Cut(message, "Inspect the release at "+p.Manifest.Source.Repository+"/releases")
+						if exit != 1 || requests != index+1 || !ok || strings.Contains(before, "try again") || strings.Contains(before, "retry") {
+							t.Fatalf("%v: %s", args, message)
+						}
+						// The two existence probes consume 404 as a confirmed absence.
+						if tc.status == 404 && (failed.path == base+tag || failed.path == ref.path) {
+							if !strings.Contains(before, failed.state) || strings.Contains(after, "gh auth login") {
+								t.Fatal(message)
+							}
+							return
+						}
+						detail := tc.summary
+						if tc.status != 0 {
+							detail = fmt.Sprintf("HTTP %d", tc.status)
+						}
+						op := strings.Index(before, failed.operation)
+						if op < 0 || !strings.Contains(before[op:], detail) || (failed.state != "" && strings.Index(before, failed.state) < op) || !strings.Contains(after, tc.remedy) {
+							t.Fatalf("%v: %s", args, message)
+						}
+						if strings.Contains(after, "gh auth login") != (tc.remedy == "gh auth login") {
+							t.Fatal(message)
+						}
+						if tc.remedy == "gh auth login" && (!strings.Contains(after, "write access") || !strings.Contains(after, "releases")) {
+							t.Fatal(message)
+						}
+						if tc.status != 0 && !strings.Contains(message, tc.summary) {
+							t.Fatal(message)
+						}
+						if tc.remedy == "" && !strings.HasSuffix(strings.TrimSpace(after), "before making changes.") {
+							t.Fatal(message)
+						}
+					})
+				}
+			}
+		}
+	}
 }

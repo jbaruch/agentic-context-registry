@@ -33,10 +33,9 @@ func validateAt(ctx context.Context, root string, in cli.Invocation) (cli.Result
 		const message = "Pass the package directory containing agent-plugin.yaml. Nothing was written."
 		// The suggested command cleans its argument. A symlink followed by ..
 		// can make that command select a different package.
-		in.ValidationPath = filepath.Dir(in.ValidationPath)
-		candidate := filepath.Join(filepath.Dir(root), manifest.Filename)
-		file, err := os.Lstat(candidate)
-		if filepath.Base(root) == manifest.Filename && err == nil && file.Mode().IsRegular() && os.SameFile(info, file) {
+		path := in.ValidationPath
+		if filepath.Clean(path) == strings.TrimPrefix(path, "."+string(filepath.Separator)) && filepath.Base(path) == manifest.Filename {
+			in.ValidationPath = filepath.Dir(path)
 			return cli.Result{}, failure.WithMessage(message+"\nRun %s", in.AuthorCommand())
 		}
 		return cli.Result{}, failure.WithMessage(message)

@@ -765,6 +765,9 @@ func TestValidateManifestThroughSymlinkParent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "selected", manifest.Filename), []byte("name: ["), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Link(filepath.Join(dir, "selected", manifest.Filename), filepath.Join(dir, manifest.Filename)); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(dir, "link") + "/../" + manifest.Filename
 	var out, diag bytes.Buffer
 	code := cli.New(&out, &diag, newApplication(nil, nil), cli.Build{Version: "test"}).Run(t.Context(), []string{"validate", path})
@@ -866,6 +869,7 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 		{"declares a missing path", []string{"validate", missing, "--project", project, "--json"}, nil},
 		{"fix the suite", []string{"eval", valid, "--project", project, "--repeats", "4"}, nil},
 		{"GitHub rejected draft", []string{"publish", target, "--project", project}, nil},
+		{"GitHub rejected draft", []string{"publish", target, "--project", project, "--json"}, nil},
 		{"Cannot read skills", []string{"lint", "--project", project, "--root", target, "--max-lines", "11"}, nil},
 		{"correct the reported skill lint errors", []string{"lint", skill, "--project", skills, "--root", ".", "--max-lines", "11"}, nil},
 		{"correct the reported skill lint errors", []string{"lint", "--project", skills}, nil},

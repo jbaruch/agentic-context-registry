@@ -164,28 +164,21 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 }
 
 func TestReviewStartsBeforeRunnerReturns(t *testing.T) {
-	_, exe := fakeClaude(t, "/bin/cat >/dev/null\nif [[ ! -s \"$0.progress\" ]]; then exit 2; fi\nprintf '%s\\n' '"+claudeInit+"'\n/bin/cat \"$0.result\"\n")
-	response, err := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": goodAnswer})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, exe+".result", string(response))
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "demo", "SKILL.md"), reviewSkill)
-	t.Setenv("TMPDIR", t.TempDir())
-	progress, err := os.Create(exe + ".progress")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer progress.Close()
-	var out bytes.Buffer
-	runner := cli.New(&out, progress, NewApplication(nil), cli.Build{Version: "test"})
-	if code := runner.WithTerminalProgress(true).Run(t.Context(), []string{"review", "--project", dir, "--runner", "claude"}); code != 0 {
-		t.Errorf("exit %d", code)
-	}
-
-	data, err := os.ReadFile(progress.Name())
-	if err != nil || !strings.Contains(string(data), "Reviewing 1 of 1") || !strings.Contains(string(data), "demo/SKILL.md") || !strings.Contains(string(data), "with Claude Code") {
-		t.Fatalf("progress: %s %v", data, err)
+	var out, progress bytes.Buffer
+	called := false
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		called = true
+		for _, want := range []string{"Reviewing 1 of 1", "demo/SKILL.md", "with Claude Code"} {
+			if !strings.Contains(progress.String(), want) {
+				t.Errorf("missing %q before review: %s", want, &progress)
+			}
+		}
+		return []byte(goodAnswer), "fixture-model", nil
+	})}
+	runner := cli.New(&out, &progress, app, cli.Build{Version: "test"})
+	if code := runner.WithTerminalProgress(true).Run(t.Context(), []string{"review", "--project", dir, "--runner", "claude"}); code != 0 || !called {
+		t.Fatalf("review exit %d: %s", code, &progress)
 	}
 }

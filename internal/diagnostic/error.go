@@ -123,13 +123,19 @@ type displayError struct {
 func (e *displayError) Unwrap() error       { return e.error }
 func (e *displayError) TextMessage() string { return e.text }
 
+// AdviceError retains the diagnosis separately for callers that own recovery.
+type AdviceError struct {
+	*displayError
+	Diagnosis error
+}
+
 // WithAdvice adds a remedy while retaining the original cause.
 func WithAdvice(cause error, remedy string) error {
 	text := AdviceText(cause)
 	if text == "" {
 		text = Escape(cause.Error())
 	}
-	return &displayError{fmt.Errorf("%w; %s", cause, remedy), text + "\n" + Escape(remedy)}
+	return &AdviceError{&displayError{fmt.Errorf("%w; %s", cause, remedy), text + "\n" + Escape(remedy)}, cause}
 }
 
 // WithContext adds operation context to both forms of the diagnostic.
