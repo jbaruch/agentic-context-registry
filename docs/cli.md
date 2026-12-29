@@ -388,6 +388,10 @@ The `--json` result for one skill contains `lines` and the findings, each with
 `level`, `code`, `detail`, and `line`. Any lint error or unreadable skill
 exits 1. Informational and unchecked findings alone exit 0.
 
+For missing inline paths, `detail` starts with the original path followed by
+` (checked skill folder … and package root …)`. Scripts can take the text
+before the first space to recover the path.
+
 Both commands show a table by default and print failed runs on stderr.
 With `--json`, project runs return a
 `skills` array with each skill's `path`, its `result` when available, and an
@@ -408,9 +412,8 @@ Omit the path to score every project skill.
 
 Use `--model NAME` with an explicit runner. Claude Code accepts model names or
 aliases and chooses its default when omitted. Codex uses `gpt-6-luna` when
-omitted, since its event stream doesn't report the selected model. Use up to
-100 ASCII letters, digits, dots, underscores or hyphens, starting with a letter
-or digit. Each selected skill uses one native session on your account to score
+omitted, since its event stream doesn't report the selected model. Quote bracketed aliases such as `'sonnet[1m]'`. Names may contain up to
+100 bytes, with no whitespace, control characters or leading hyphen. Each selected skill uses one native session on your account to score
 its text against the [v4 rubric](../internal/skillquality/rubric-v4.md).
 
 For a scripting gate, pin the ACR version, runner and model. A single-skill

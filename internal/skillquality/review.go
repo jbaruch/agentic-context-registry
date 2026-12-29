@@ -92,7 +92,8 @@ type reviewResult struct {
 var errInvalidResponse = errors.New("invalid native review response")
 
 func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root) (cli.Result, error) {
-	if root == nil {
+	singleSkill := root == nil
+	if singleSkill {
 		path, err := skillFile(invocation.ProjectDirectory, invocation.SkillPath)
 		if err != nil {
 			return cli.Result{}, skillReadError(invocation.SkillPath, err)
@@ -124,8 +125,11 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("%s review interrupted (%s)\nrerun when the native CLI is available", invocation.SkillReviewRunner, err)
 		}
 		if invocation.SkillReviewModel != "" {
-			return cli.Result{}, adviceRefusal(cli.ExitOperational, "review_runner_unavailable", err.Error(),
-				"check access to --model "+invocation.SkillReviewModel+" or choose an available model", err)
+			advice := "check model access or choose an available model"
+			if singleSkill {
+				advice += ", then retry: " + cli.RecoveryCommand(ctx, cli.CommandReview, nil)
+			}
+			return cli.Result{}, adviceRefusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), advice, err)
 		}
 		return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
 	}
@@ -133,7 +137,7 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 	if err != nil {
 		return cli.Result{}, invalidReview(err)
 	}
-	if !cli.ValidReviewModel(model) {
+	if !reportedModel.MatchString(model) {
 		return cli.Result{}, invalidReview(errors.New("runner did not identify the review model"))
 	}
 	out := reviewResult{
