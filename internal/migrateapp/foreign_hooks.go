@@ -303,6 +303,10 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 // Script bodies include unrelated expansions, comments and data literals.
 // Only a computed path or matching pattern provides evidence about an input.
 func retainFileInputs(plan *migrate.FinalizePlan, content, reason, cwd string) {
+	if strings.IndexByte(content, 0) >= 0 {
+		retainHookInputs(plan, "$", reason+" (binary input)", cwd)
+		return
+	}
 	computed := strings.ContainsAny(content, "$`%*?[{") &&
 		(strings.Contains(strings.ToLower(content), "tessl") || strings.Contains(content, "/$") || strings.Contains(content, "/%"))
 	matchHookInputs(plan, content, reason, cwd, computed)
@@ -310,7 +314,10 @@ func retainFileInputs(plan *migrate.FinalizePlan, content, reason, cwd string) {
 
 func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, computed bool) {
 	command := strings.ToLower(hookRoot.Replace(hookQuoting.Replace(raw)))
-	glob := strings.ContainsAny(command, "*?[")
+	var patterns []string
+	if strings.ContainsAny(command, "*?[") {
+		patterns = nativeInputPatterns(raw, cwd)
+	}
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
 		if edit.Operation != "delete" {
 			return false
@@ -322,10 +329,12 @@ func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, comput
 			stem = name
 		}
 		state := edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/")
-		possibleInput := state && computed || glob && nativeInputPattern(raw, strings.ToLower(edit.Path), cwd)
 		// A path to a personal script below .tessl also needs its manifest.
 		installation := edit.Path == "tessl.json" && strings.Contains(command, ".tessl/")
-		if !installation && !possibleInput && !strings.Contains(command, name) && !mentionsStem(command, stem) {
+		keep := installation || state && computed || strings.Contains(command, name) || mentionsStem(command, stem)
+		if !keep && !slices.ContainsFunc(patterns, func(pattern string) bool {
+			return patternUsesPath(pattern, strings.ToLower(edit.Path))
+		}) {
 			return false
 		}
 		if edit.LinkTarget != "" {
@@ -359,15 +368,19 @@ func mentionsStem(text, stem string) bool {
 }
 
 // A native link is itself an input when a hook globs a file below it.
-func nativeInputPattern(command, filename, cwd string) bool {
+func nativeInputPatterns(command, cwd string) []string {
+	var patterns []string
 	original := cwd
 	directory, options := false, false
 	var parents []string
-	end := 0
-	for _, span := range hookWords.FindAllStringIndex(command, -1) {
+	for {
+		span := hookWords.FindStringIndex(command)
+		if span == nil {
+			return patterns
+		}
 		// Only unquoted separators occur between words. A subshell's cd
 		// cannot change the base of a later glob in the parent.
-		for _, separator := range command[end:span[0]] {
+		for _, separator := range command[:span[0]] {
 			switch separator {
 			case '(':
 				parents = append(parents, cwd)
@@ -380,16 +393,16 @@ func nativeInputPattern(command, filename, cwd string) bool {
 		}
 		token := command[span[0]:span[1]]
 		// A quoted program inherits the invoking shell's current directory.
-		if inner := inlineHookText(token); inner != token && strings.ContainsAny(inner, "*?[") && nativeInputPattern(inner, filename, cwd) {
-			return true
+		word := inlineHookText(token)
+		if word != token && strings.ContainsAny(word, "*?[") {
+			patterns = append(patterns, nativeInputPatterns(word, cwd)...)
 		}
 		base := cwd
-		word := hookQuoting.Replace(token)
 		if relative := hookRoot.Replace(word); relative != word {
 			base, word = ".", relative
 		}
 		word = strings.ToLower(hookPWD.Replace(word))
-		end = span[1]
+		command = command[span[1]:]
 		if options && strings.HasPrefix(word, "-") && word != "-" {
 			options = word != "--"
 			continue
@@ -405,8 +418,9 @@ func nativeInputPattern(command, filename, cwd string) bool {
 		next := path.Join(base, word)
 		if strings.ContainsAny(word, "*?[") {
 			// A glob used as the directory operand is itself a link input.
-			if patternUsesPath(next, filename) || cwd != original && patternUsesPath(path.Join(original, word), filename) {
-				return true
+			patterns = append(patterns, next)
+			if cwd != original {
+				patterns = append(patterns, path.Join(original, word))
 			}
 		}
 		if directory {
@@ -414,7 +428,6 @@ func nativeInputPattern(command, filename, cwd string) bool {
 			directory, options = false, false
 		}
 	}
-	return false
 }
 
 func patternUsesPath(pattern, filename string) bool {
@@ -429,23 +442,30 @@ func patternUsesPath(pattern, filename string) bool {
 
 var changesDirectory = regexp.MustCompile(`(?:^|[\s;|&()])(?:cd|pushd|popd)(?:[\s;|&()]|$)`)
 
-var hookWords = regexp.MustCompile(`(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>])+`)
+const hookFragment = `'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>]`
+
+var hookWords = regexp.MustCompile("(?:" + hookFragment + ")+")
+var hookFragments = regexp.MustCompile(hookFragment)
 
 var inlineHookEscapes = strings.NewReplacer(`\\`, `\`, `\"`, `"`)
 
-// Strip just the enclosing command quotes. The inner matcher still needs
-// the script's quotes to keep filenames containing spaces together.
+// Adjacent quoted and escaped fragments form one filename. Decode each
+// fragment once, preserving literal quotes inside it, including apostrophes.
 func inlineHookText(word string) string {
-	if len(word) < 2 || word[0] != word[len(word)-1] {
+	if !strings.ContainsAny(word, "'\"\\") {
 		return word
 	}
-	switch word[0] {
-	case '\'':
-		return strings.ReplaceAll(word[1:len(word)-1], `'"'"'`, "'")
-	case '"':
-		return inlineHookEscapes.Replace(word[1 : len(word)-1])
-	}
-	return word
+	return hookFragments.ReplaceAllStringFunc(word, func(fragment string) string {
+		switch fragment[0] {
+		case '\'':
+			return fragment[1 : len(fragment)-1]
+		case '"':
+			return inlineHookEscapes.Replace(fragment[1 : len(fragment)-1])
+		case '\\':
+			return fragment[1:]
+		}
+		return fragment
+	})
 }
 
 // A rendered package script may also appear in failure diagnostics.
@@ -458,7 +478,7 @@ func managedInputWords(plan *migrate.FinalizePlan, command, reason, cwd string) 
 			retainHookInputs(plan, command[start:end], reason, cwd)
 			start = -1
 		}
-		name := hookQuoting.Replace(command[span[0]:span[1]])
+		name := inlineHookText(command[span[0]:span[1]])
 		if start < 0 && strings.Contains(name, "/hooks/acr__") && fs.ValidPath(name) && strings.HasPrefix(name, ".") {
 			start = span[1]
 		}
@@ -498,7 +518,6 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		}
 	}
 	for _, word := range words {
-		literal := strings.HasPrefix(word, "'") && strings.HasSuffix(word, "'")
 		word = inlineHookText(word)
 		if strings.HasPrefix(word, "-") {
 			if _, value, inline := strings.Cut(word, "="); inline {
@@ -506,9 +525,6 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			}
 		}
 		name := word
-		if !literal {
-			name = hookQuoting.Replace(word)
-		}
 		if name == "cd" || name == "pushd" || name == "popd" {
 			retainHookInputs(plan, "$", reason+" (hook changes directory)", cwd)
 			continue

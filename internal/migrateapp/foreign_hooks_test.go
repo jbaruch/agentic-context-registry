@@ -441,6 +441,8 @@ func TestFinalizeKeepsHookDocumentsAcrossAdapters(t *testing.T) {
 func TestFinalizeKeepsScriptInputs(t *testing.T) {
 	const config = ".claude/settings.local.json"
 	for _, tc := range []struct{ name, handler string }{
+		{"adjacent quotes", `"command":"sh 'scripts/QA checks/''report-deps.sh'"`},
+		{"mixed quotes", `"command":"sh scripts/'QA checks'/report-deps.sh"`},
 		{"working directory glob", `"command":"sh scripts/report-deps.sh"`},
 		{"Lua concatenation", `"command":"lua scripts/report-deps.sh"`},
 		{"concatenated manifest", `"command":"python3 scripts/report-deps.sh"`},
@@ -458,6 +460,9 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			script := "scripts/report-deps.sh"
+			if strings.Contains(tc.handler, "QA checks") {
+				script = "scripts/QA checks/report-deps.sh"
+			}
 			if strings.Contains(tc.handler, "report deps.sh") {
 				script = "scripts/report deps.sh"
 			}
@@ -1260,13 +1265,16 @@ func TestFinalizeHandlesUninspectableHookWords(t *testing.T) {
 	}{
 		{"long inline command", "echo" + strings.Repeat(" ok", 130), false},
 		{"long literal", "sh -c 'echo " + strings.Repeat("x", 300) + "'", false},
+		{"binary input", "scripts/check.bin", true},
 		{"oversized input", "scripts/tool.bin", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			coexist(t, root)
 			gitCommitFixture(t, root)
-			if tc.keep {
+			if tc.name == "binary input" {
+				writeProjectFile(t, root, tc.command, "ELF\x00binary")
+			} else if tc.keep {
 				writeProjectFile(t, root, tc.command, "cat tessl.json\n")
 				if err := os.Truncate(filepath.Join(root, tc.command), 33<<20); err != nil {
 					t.Fatal(err)
