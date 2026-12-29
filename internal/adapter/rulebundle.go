@@ -111,6 +111,14 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 		if target.forward {
 			if selected["claude-code"] {
 				addRuleBlock(result, ownerAdapter, host, claudeImportOwner, []byte("@AGENTS.md"), false)
+			} else {
+				for _, kept := range coordinator.carried.Targets {
+					if kept.Path == host && slices.ContainsFunc(kept.Entries, func(entry realize.Entry) bool {
+						return entry.Adapter == "claude-code" && IsPackageRulesID(entry.ArtifactID)
+					}) {
+						return nil, &RetainedRuleError{Path: host, Adapter: "claude-code"}
+					}
+				}
 			}
 			continue
 		}

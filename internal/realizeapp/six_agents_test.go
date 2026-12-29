@@ -847,6 +847,24 @@ func TestFreshCodexSubsetPlansSharedRuleHost(t *testing.T) {
 	}
 }
 
+func TestCodexSubsetRetainsExistingClaudeRuleHost(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"claude-code"}, firstSource)
+	realizeProject(t, app, root)
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Agents = []string{"claude-code", "codex", "cursor", "grok"}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	before := hashProjectTree(t, root)
+	if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply); err == nil ||
+		!strings.Contains(err.Error(), "--agent claude-code") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("expected retained Claude host conflict before writing: %v", err)
+	}
+}
+
 func TestRestoredSkillResolvesCursorDiscoveryLink(t *testing.T) {
 	adaptertest.DisableCursorImports(t)
 	root, _, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, false, firstSource)
@@ -860,7 +878,7 @@ func TestRestoredSkillResolvesCursorDiscoveryLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	const skill = "acr__example__first__skill0"
-	if err := os.RemoveAll(filepath.Join(root, ".claude/skills", skill)); err != nil {
+	if err := os.RemoveAll(filepath.Join(root, ".claude/skills")); err != nil {
 		t.Fatal(err)
 	}
 	result, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)

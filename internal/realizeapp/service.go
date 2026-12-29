@@ -1242,6 +1242,20 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 	if err != nil {
 		return err
 	}
+	project, err := filepath.EvalSymlinks(root.Name())
+	if err != nil {
+		return err
+	}
+	planned := map[string]bool{}
+	for _, intent := range intents {
+		if intent.Action == realize.ActionEnsure {
+			file := filepath.Join(project, filepath.FromSlash(intent.Path))
+			planned[file] = false
+			for dir := filepath.Dir(file); dir != project; dir = filepath.Dir(dir) {
+				planned[dir] = true
+			}
+		}
+	}
 	for name, written := range skills {
 		for _, tree := range layout.UnownedRoots("cursor", written) {
 			filename := path.Join(tree, name, "SKILL.md")
@@ -1251,17 +1265,20 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 			if statErr != nil && !missing {
 				return statErr
 			}
+			resolved, err := plannedDiscoveryPath(filepath.Join(project, filepath.FromSlash(filename)), planned)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
 			alias := false
 			for _, writer := range written {
-				left, right := filename, path.Join(writer, name, "SKILL.md")
-				if missing {
-					left, right = tree, writer
-				}
-				same, err := sameSkillPath(root, left, right)
+				source, err := plannedDiscoveryPath(filepath.Join(project, filepath.FromSlash(writer), name, "SKILL.md"), planned)
 				if err != nil {
 					return err
 				}
-				if same {
+				if source == resolved {
 					if aliases[name] == nil {
 						aliases[name] = map[string]string{}
 					}
@@ -1304,6 +1321,32 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 	}
 	slices.Sort(extra)
 	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Move the listed skill directories outside the discovery roots (for a linked directory, remove the discovery link), then run:\n%s", strings.Join(slices.Compact(extra), ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
+}
+
+// Resolve the nearest existing component, including a dangling discovery
+// link whose target realization is about to create.
+func plannedDiscoveryPath(file string, planned map[string]bool) (string, error) {
+	var suffix []string
+	for dir := file; ; dir = filepath.Dir(dir) {
+		info, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) && filepath.Dir(dir) != dir {
+			suffix = append(suffix, filepath.Base(dir))
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		target, err := filepath.EvalSymlinks(dir)
+		if errors.Is(err, os.ErrNotExist) && info.Mode()&os.ModeSymlink != 0 {
+			remaining := 40
+			target, err = plannedSkillLink(dir, planned, &remaining)
+		}
+		if err != nil {
+			return "", err
+		}
+		slices.Reverse(suffix)
+		return filepath.Join(append([]string{target}, suffix...)...), nil
+	}
 }
 
 // A symlink to the same directory entry follows its replacement on update.
