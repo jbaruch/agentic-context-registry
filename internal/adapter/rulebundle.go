@@ -31,11 +31,14 @@ type instructionRoot struct {
 }
 
 // RetainedRuleError identifies an omitted writer whose rule is still in use.
-type RetainedRuleError struct{ Path, Adapter, UnrecordedBlock string }
+type RetainedRuleError struct {
+	Path, Adapter    string
+	UnrecordedBlocks []string
+}
 
 func (e *RetainedRuleError) Error() string {
-	if e.UnrecordedBlock != "" {
-		return fmt.Sprintf("%s contains a package block absent from the ledger. Restore the previous realization ledger or back up %s and remove only the reviewed block with ID %s, then run a full realization", e.Path, e.Path, e.UnrecordedBlock)
+	if len(e.UnrecordedBlocks) != 0 {
+		return fmt.Sprintf("Package blocks absent from the ledger: %s. Restore the previous realization ledger or back up the listed files and remove only the reviewed spans with these IDs, then run a full realization", strings.Join(e.UnrecordedBlocks, ", "))
 	}
 	return fmt.Sprintf("this selection keeps instructions in %s owned by %s; add --agent %s or run without --agent", e.Path, e.Adapter, e.Adapter)
 }
@@ -127,7 +130,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 			continue
 		}
 		if host == "AGENTS.md" && planned["claude-code"] && !selected["claude-code"] &&
-			(planned["cursor"] || planned["grok"] || planned["copilot"] || planned["antigravity"]) {
+			(planned["cursor"] || planned["grok"] || planned["copilot"]) {
 			if err := checkRetainedClaudeRules(project, coordinator.carried, packages); err != nil {
 				return nil, err
 			}
@@ -213,31 +216,46 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 }
 
 func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, packages []Package) error {
-	const host = "CLAUDE.md"
-	file, _, err := readRuleInstructionRoot(project, host)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+	roots, err := existingInstructionRoots(project, []string{".claude/CLAUDE.md", "CLAUDE.md"}, "CLAUDE.md")
 	if err != nil {
 		return err
 	}
-	for _, pkg := range packages {
-		if len(pkg.Manifest.Artifacts.Rules) == 0 {
+	refusal := &RetainedRuleError{Adapter: "claude-code"}
+	for _, host := range roots {
+		if host == "AGENTS.md" {
 			continue
 		}
-		owner := OwnerRef{Source: pkg.Source, ArtifactID: packageRulesID(pkg.Source)}
-		id := CanonicalMarkdownBlockID(owner, "claude-code")
-		if !bytes.Contains(file.Content, []byte("<!-- acr:begin id="+id+" ")) {
+		file, _, err := readRuleInstructionRoot(project, host)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
+		if err != nil {
+			return err
+		}
+		recorded := map[string]bool{}
 		for _, kept := range carried.Targets {
-			if kept.Path == host && slices.ContainsFunc(kept.Entries, func(entry realize.Entry) bool {
-				return entry.Adapter == "claude-code" && entry.Source == pkg.Source && entry.ArtifactID == owner.ArtifactID
-			}) {
-				return &RetainedRuleError{Path: host, Adapter: "claude-code"}
+			if kept.Path == host {
+				for _, entry := range kept.Entries {
+					if entry.Adapter == "claude-code" {
+						recorded[entry.ArtifactID] = true
+					}
+				}
 			}
 		}
-		return &RetainedRuleError{Path: host, Adapter: "claude-code", UnrecordedBlock: id}
+		for _, pkg := range SortedPackages(packages) {
+			owner := OwnerRef{Source: pkg.Source, ArtifactID: packageRulesID(pkg.Source)}
+			id := CanonicalMarkdownBlockID(owner, "claude-code")
+			if len(pkg.Manifest.Artifacts.Rules) == 0 || !bytes.Contains(file.Content, []byte("<!-- acr:begin id="+id+" ")) {
+				continue
+			}
+			refusal.Path = host
+			if !recorded[owner.ArtifactID] {
+				refusal.UnrecordedBlocks = append(refusal.UnrecordedBlocks, host+" "+id)
+			}
+		}
+	}
+	if refusal.Path != "" {
+		return refusal
 	}
 	return nil
 }

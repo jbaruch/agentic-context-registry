@@ -92,6 +92,9 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 				continue
 			}
 			target, boundFile := bindings[filename]
+			if !cursorActive && !boundFile {
+				continue
+			}
 			rule, current := rules[name]
 			fromPackage := len(target.Entries) == 1 && target.Entries[0].Source == pkg.Source
 			if !current && !strings.HasPrefix(name, prefix) && !fromPackage {

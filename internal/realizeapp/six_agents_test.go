@@ -509,8 +509,8 @@ func TestFreshSubsetReportsOnlyAvailableTrees(t *testing.T) {
 	}
 }
 
-func TestCursorUsesRootRulesAcrossSubsets(t *testing.T) {
-	root, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
+func seedLegacyCursorRule(t *testing.T, root string) string {
+	t.Helper()
 	// Seed the Cursor whole-file projection produced before root rule blocks.
 	const legacy = ".cursor/rules/acr__example__first__guidance.mdc"
 	body := []byte("---\nalwaysApply: true\n---\n# Guidance from " + firstSource + "\n")
@@ -532,6 +532,12 @@ func TestCursorUsesRootRulesAcrossSubsets(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeApplied(t, root, ledger)
+	return legacy
+}
+
+func TestCursorUsesRootRulesAcrossSubsets(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
+	legacy := seedLegacyCursorRule(t, root)
 	before := hashProjectTree(t, root)
 	if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "--agent cursor") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 		t.Fatalf("legacy rule survived beside new root: %v", err)
@@ -887,6 +893,66 @@ func TestCodexSubsetRetainsExistingClaudeRuleHost(t *testing.T) {
 	}
 	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatalf("full realization with restored ledger: %v", err)
+	}
+}
+
+func TestSubsetReportsEveryOrphanClaudeBlock(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"claude-code"}, firstSource, secondSource)
+	const host = "CLAUDE.md"
+	const notes = "Personal notes.\n"
+	writeFixture(t, filepath.Join(root, host), []byte(notes), 0644)
+	realizeProject(t, app, root)
+	original := string(readProjectFile(t, root, host))
+	ids := regexp.MustCompile(`<!-- acr:begin id=([0-9a-f]+) `).FindAllStringSubmatch(original, -1)
+	if len(ids) != 2 {
+		t.Fatalf("expected two rule blocks: %s", original)
+	}
+	state := loadStateForRecovery(t, root)
+	state.Lock.Realization, state.Lock.RealizationHash = nil, ""
+	state.Project.Agents = []string{"claude-code", "codex", "cursor", "grok"}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	_, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply)
+	for _, match := range ids {
+		if err == nil || !strings.Contains(err.Error(), host+" "+match[1]) {
+			t.Fatalf("missing reviewed span %s in refusal: %v", match[1], err)
+		}
+	}
+	writeFixture(t, filepath.Join(root, "reviewed-backup.md"), []byte(original), 0644)
+	writeFixture(t, filepath.Join(root, host), []byte(notes), 0644)
+	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readProjectFile(t, root, host)), notes) {
+		t.Fatal("manual recovery lost personal notes")
+	}
+}
+
+func TestAntigravityAllowsIndependentCodexRuleHost(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"claude-code", "codex", "antigravity"}, firstSource)
+	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Personal notes.\n"), 0644)
+	realizeProject(t, app, root)
+	if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeCheck); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeselectedCursorKeepsTrackedRuleOnRerun(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"codex", "cursor"}, firstSource)
+	initRepository(t, root)
+	rule := seedLegacyCursorRule(t, root)
+	gitFixtureCommand(t, root, "add", "-f", rule)
+	state := loadStateForRecovery(t, root)
+	state.Project.Agents = []string{"codex"}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeApply, realize.ModeCheck} {
+		if _, err := app.service.Run(isolatedSkillContext(t), root, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+		requireExists(t, root, true, rule)
 	}
 }
 
