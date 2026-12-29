@@ -78,7 +78,7 @@ func listReviewRunners(input cli.Invocation) cli.Result {
 		target = "only " + cli.DiagnosticToken(input.SkillPath)
 	}
 	selection := fmt.Sprintf("No review ran. To review %s, run %s", target, input.AuthorCommand())
-	instructions := "Install Claude Code and make claude available on PATH. " + selection
+	instructions := claudePathAdvice + ". " + selection
 	runners := []string{}
 	message := instructions
 	if _, err := newClaudeRunner(); err == nil {

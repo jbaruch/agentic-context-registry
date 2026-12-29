@@ -88,7 +88,7 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 	}{rows}}
 	if missingRunner > 0 && missingRunner == len(rows) {
 		result.Message = ""
-		return result, refusal(cli.ExitOperational, "skill_review_failed", fmt.Sprintf("Claude Code is unavailable. 0 of %d skills reviewed. Install Claude Code and make claude available on PATH, then run %s", len(rows), original.AuthorCommand()), nil)
+		return result, refusal(cli.ExitOperational, "skill_review_failed", fmt.Sprintf("Claude Code is unavailable. 0 of %d skills reviewed. %s, then run %s", len(rows), claudePathAdvice, original.AuthorCommand()), nil)
 	}
 	if !failed {
 		return result, nil

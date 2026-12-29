@@ -328,7 +328,7 @@ func TestAuthorDiagnostics(t *testing.T) {
 		t.Errorf("missing runner progress: %s", &stderr)
 	}
 	errout = stderr.String()
-	if strings.Count(errout, "available on PATH") != 1 || !strings.Contains(errout, "0 of 2") || !strings.Contains(errout, "acr review --runner claude --project "+dir) {
+	if strings.Count(errout, "on PATH using an absolute path") != 1 || !strings.Contains(errout, "0 of 2") || !strings.Contains(errout, "acr review --runner claude --project "+dir) {
 		t.Errorf("review: %s", errout)
 	}
 	_, errout = runQuality(t, application{}, dir, 1, "review", "--runner", "claude", "--json")

@@ -24,7 +24,9 @@ type claudeRunner struct {
 	input      *cli.Invocation
 }
 
-var missingClaude = diagnostic.WithAdvice(errors.New("Claude Code unavailable"), "install Claude Code and make claude available on PATH")
+const claudePathAdvice = "Install Claude Code and put the directory containing claude on PATH using an absolute path"
+
+var missingClaude = diagnostic.WithAdvice(errors.New("Claude Code unavailable"), claudePathAdvice)
 
 // newClaudeRunner discovers the native executable without starting a session.
 func newClaudeRunner() (claudeRunner, error) {
