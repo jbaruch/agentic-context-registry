@@ -1664,3 +1664,39 @@ func TestSharedRuleReadersRefuseLinkedRoot(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeImportUsesRetainedRuleOwner(t *testing.T) {
+	root, loader, app := uninstallFixture(t, []string{"antigravity"}, firstSource)
+	realizeProject(t, app, root)
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Agents = append(state.Project.Agents, "claude-code", "codex", "cursor")
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	original := readProjectFile(t, root, "AGENTS.md")
+	if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"claude-code"}, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(original, readProjectFile(t, root, "AGENTS.md")) {
+		t.Fatal("Claude rewrote the retained Antigravity rules")
+	}
+	state, err = dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := &state.Lock.Dependencies[0]
+	lock.Tag, lock.PackageVersion, lock.ReleaseID = "v2.0.0", "2.0.0", 2
+	lock.Commit, lock.ContentHash = strings.Repeat("b", 40), "sha256:"+strings.Repeat("1", 64)
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "rules/guidance.md"), []byte("# New guidance\n"), 0644)
+	before := hashProjectTree(t, root)
+	_, err = app.service.Run(isolatedSkillContext(t), root, []string{"claude-code"}, realize.ModeApply)
+	if err == nil || !strings.Contains(err.Error(), "--agent antigravity") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("expected a refusal naming the retained owner: %v", err)
+	}
+}

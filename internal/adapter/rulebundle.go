@@ -124,10 +124,13 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 		}
 		if len(source) == 0 && host == "AGENTS.md" && !selected[ownerAdapter] && selected["claude-code"] &&
 			slices.ContainsFunc(hosts, func(target ruleHost) bool { return target.forward }) {
-			if slices.ContainsFunc(coordinator.carried.Targets, func(kept realize.Target) bool { return kept.Path == host }) {
-				importedOwner = ownerAdapter
-			} else {
-				ownerAdapter = "claude-code"
+			ownerAdapter = "claude-code"
+			for _, kept := range coordinator.carried.Targets {
+				if kept.Path == host {
+					importedOwner = kept.Entries[0].Adapter
+					ownerAdapter = importedOwner
+					break
+				}
 			}
 		}
 		if importedOwner == "" && !selected[ownerAdapter] && selected["cursor"] && host == "AGENTS.md" {
