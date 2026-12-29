@@ -45,8 +45,19 @@ func isDispatcher(command string, args any) bool {
 			words = append(words, value)
 		}
 	}
-	for len(words) > 1 && path.Base(hookQuoting.Replace(words[0])) == "env" {
-		words = words[1:]
+	for len(words) > 1 {
+		switch path.Base(hookQuoting.Replace(words[0])) {
+		case "command", "exec":
+			words = words[1:]
+			if len(words) > 1 && (words[0] == "--" || words[0] == "-p") {
+				words = words[1:]
+			}
+			continue
+		case "env":
+			words = words[1:]
+		default:
+			goto invocation
+		}
 		for len(words) > 1 {
 			flag := words[0]
 			if flag == "-u" || flag == "--unset" || flag == "-C" || flag == "--chdir" {
@@ -78,6 +89,7 @@ func isDispatcher(command string, args any) bool {
 			words = words[1:]
 		}
 	}
+invocation:
 	switch path.Base(hookQuoting.Replace(words[0])) {
 	case "sh", "bash", "dash", "zsh", "ksh":
 		inline := false
@@ -256,6 +268,9 @@ func nativeInputPattern(command, filename, cwd string) bool {
 	original := cwd
 	directory := false
 	for _, word := range hookWords.FindAllString(command, -1) {
+		if directory && (word == "--" || word == "-P" || word == "-L") {
+			continue
+		}
 		if word == "cd" || word == "pushd" {
 			directory = true
 			continue
@@ -321,7 +336,7 @@ func retainManagedArguments(plan *migrate.FinalizePlan, command, reason, cwd str
 			start = -1
 		}
 		name := hookQuoting.Replace(command[span[0]:span[1]])
-		if start < 0 && strings.Contains(name, "/hooks/acr__") && !strings.ContainsAny(name, " \t\n") {
+		if start < 0 && strings.Contains(name, "/hooks/acr__") && fs.ValidPath(name) && strings.HasPrefix(name, ".") {
 			start = span[1]
 		}
 		end = span[1]

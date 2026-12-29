@@ -575,6 +575,14 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		}
 		for _, item := range report.Retained {
 			if item.Path == "tessl.json" && item.Kind == "manifest" {
+				proof, proofErr := retainedFileProof(root, report.Retained)
+				if proofErr != nil {
+					return report, proofErr
+				}
+				if desired.Lock.Extra == nil {
+					desired.Lock.Extra = make(map[string]any)
+				}
+				desired.Lock.Extra[retainedTesslProof] = proof
 				recordRetainedAliases(&desired.Lock, mappings)
 				break
 			}

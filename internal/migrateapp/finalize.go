@@ -44,6 +44,30 @@ func emptyMigrationReport(options Options) migrate.MigrationReport {
 	}
 }
 
+// Only a successful cleanup transaction can certify a retained manifest.
+// Include the hash of the rule index if the same hook check retained it.
+const retainedTesslProof = "x-acr-retained-tessl-v1"
+
+func retainedFileProof(root *os.Root, retained []migrate.RetentionRecord) (string, error) {
+	snapshot := adapter.SnapshotFromRoot(root)
+	manifest, err := snapshot.ReadFile("tessl.json")
+	if err != nil {
+		return "", err
+	}
+	proof := migrate.HashFinalizationContent(manifest.Content)
+	for _, item := range retained {
+		if item.Path == ".tessl/RULES.md" {
+			rules, err := snapshot.ReadFile(item.Path)
+			if err != nil {
+				return "", err
+			}
+			proof += " " + migrate.HashFinalizationContent(rules.Content)
+			break
+		}
+	}
+	return proof, nil
+}
+
 // A retained manifest names the original package, but a repository alias
 // exists only in the plugin manifest that finalization retires.
 const retainedTesslIdentity = "x-acr-tessl-identity"
@@ -74,6 +98,15 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 	if err != nil || len(state.Lock.Dependencies) == 0 {
 		return migrate.MigrationReport{}, err
 	}
+	proof, ok := state.Lock.Extra[retainedTesslProof].(string)
+	if !ok {
+		return migrate.MigrationReport{}, nil
+	}
+	manifestHash, rulesHash, _ := strings.Cut(proof, " ")
+	manifest, err := adapter.SnapshotFromRoot(root).ReadFile("tessl.json")
+	if err != nil || migrate.HashFinalizationContent(manifest.Content) != manifestHash {
+		return migrate.MigrationReport{}, err
+	}
 	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil || len(ledger.Targets) == 0 {
 		return migrate.MigrationReport{}, err
@@ -93,7 +126,11 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 	for _, lock := range state.Lock.Dependencies {
 		if id, ok := lock.Extra[retainedTesslIdentity].(string); ok && id != "" && strings.HasPrefix(lock.Source, "github:") {
 			aliases[lock.Source] = id
-			sources[id] = migrate.Mapping{From: id, Source: lock.Source}
+			mapping := migrate.Mapping{From: id, Source: lock.Source}
+			if row, present := declarationBySource(state.Project.Dependencies, lock.Source); present {
+				mapping.Requested = row.Requested
+			}
+			sources[id] = mapping
 		}
 	}
 	for _, tier := range [][]migrate.Mapping{options.FileMappings, options.CLIMappings} {
@@ -143,6 +180,15 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
+	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
+		if edit.Path != ".tessl/RULES.md" || edit.Operation != "delete" || edit.Hash == rulesHash {
+			return false
+		}
+		plan.Retained = append(plan.Retained, migrate.RetentionRecord{
+			Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Reason: "the current rules index has no matching retention hash; inspect it manually",
+		})
+		return true
+	})
 	pending := len(plan.Edits) != 0
 	for _, edit := range plan.Edits {
 		if edit.Operation != "delete" || (edit.Path != "tessl.json" && edit.Path != ".tessl/RULES.md") {
@@ -158,6 +204,15 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 	report := emptyMigrationReport(options)
 	report.Project, report.Lock = state.Project, state.Lock
 	report.Blockers = append(report.Blockers, blockers...)
+	report.Blockers = append(report.Blockers, options.args.coverageBlockers(inventory, nil, migrate.AcceptedSet{}, migrate.AcceptedSet{})...)
+	for _, item := range inventory.Unmapped {
+		if item.Reason == "orphan-tessl-native" {
+			report.Blockers = append(report.Blockers, migrate.Blocker{
+				Code: blockerAmbiguousPath, Path: item.Path, Detail: "native Tessl output remains without its package manifest",
+				Remedy: "inspect the unowned native entry, move it out of the agent directory and retry " + options.args.command(dropAcceptance),
+			})
+		}
+	}
 	if err := realize.VerifyLedgerFiles(root.Name(), ledger); err != nil {
 		report.Blockers = append(report.Blockers, migrate.Blocker{
 			Code: migrate.CodeTesslNotInstalled, Path: ".tessl",
@@ -187,6 +242,11 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 			report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "no-version-control", Detail: "Git tracking checks do not apply"})
 		}
 		if !options.DryRun {
+			if kept {
+				state.Lock.Extra[retainedTesslProof] = manifestHash
+			} else {
+				delete(state.Lock.Extra, retainedTesslProof)
+			}
 			_, wrote, err := applyFinalization(ctx, root.Name(), before, &state, plan, options.args)
 			if err != nil {
 				return report, err

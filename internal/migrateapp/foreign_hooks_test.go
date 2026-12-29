@@ -351,6 +351,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -eo pipefail -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -co pipefail 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"command tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -u DEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -uDEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -S 'tessl hook run' --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
@@ -530,7 +531,7 @@ func TestFinalizeChecksManagedScriptContentForComputedInputs(t *testing.T) {
 
 func TestFinalizeKeepsManagedClaudeArguments(t *testing.T) {
 	root := writeUnmappedConsumer(t)
-	const script = ".claude/hooks/acr__example__orphan__audit/run.py"
+	const script = ".claude/hooks/acr__example__orphan__audit/run audit.py"
 	writeProjectFile(t, root, script, "import sys\nprint(open(sys.argv.pop()).read())\n")
 	coexist(t, root)
 	gitCommitFixture(t, root)
@@ -549,7 +550,7 @@ func TestFinalizeKeepsManagedClaudeArguments(t *testing.T) {
 				plan := migrate.FinalizePlan{Edits: []migrate.FinalizeEdit{{Path: "tessl.json", Kind: "manifest", Operation: "delete"}}}
 				command := adapter.ClaudeHookProjectPrefix + adapter.SingleQuote(script) + " " + adapter.SingleQuote("first\nsecond") + " 'tessl.json'"
 				if agent == "cursor" {
-					const cursor = ".cursor/hooks/acr__example__orphan__audit/run.py"
+					const cursor = ".cursor/hooks/acr__example__orphan__audit/run audit.py"
 					writeProjectFile(t, root, cursor, readProjectFile(t, root, script))
 					command = adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, agent, "Stop", cursor, []string{"first\nsecond", "tessl.json"})
 				}
@@ -700,7 +701,7 @@ func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd -- .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+input+`"}]}]}}`)
@@ -804,6 +805,46 @@ func TestFinalizeKeepsComputedJSONInput(t *testing.T) {
 	assertHookInputKept(t, root, config, "tessl.json")
 }
 
+func TestCoexistenceAloneCannotAuthorizeManifestRemoval(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	if err := os.RemoveAll(filepath.Join(root, ".tessl")); err != nil {
+		t.Fatal(err)
+	}
+	before := hashTreeWithModes(t, root)
+	for _, dry := range []bool{true, false} {
+		report, err := finalize(t, root, dry)
+		if err == nil || report.Wrote || !slices.Contains(blockerCodes(report), migrate.CodeTesslNotInstalled) || !mapsEqual(before, hashTreeWithModes(t, root)) {
+			t.Fatalf("unproven finalization dry=%t wrote=%t err=%v", dry, report.Wrote, err)
+		}
+	}
+}
+
+func TestRepeatFinalizeRejectsLeftoverNative(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const config = ".claude/settings.local.json"
+	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	if _, err := finalize(t, root, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, config)); err != nil {
+		t.Fatal(err)
+	}
+	const native = ".cursor/rules/tessl__rule__example__orphan__always.mdc"
+	writeProjectFile(t, root, native, "orphaned rule")
+	before := hashTreeWithModes(t, root)
+	for _, dry := range []bool{true, false} {
+		report, err := finalize(t, root, dry)
+		if err == nil || !slices.Contains(blockerCodes(report), blockerAmbiguousPath) || report.Wrote ||
+			len(report.Removed) != 0 || !mapsEqual(before, hashTreeWithModes(t, root)) {
+			t.Fatalf("unexpected orphan result dry=%t: %v %+v", dry, err, report.Blockers)
+		}
+	}
+}
+
 func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
@@ -815,6 +856,8 @@ func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 		t.Fatalf("first finalize: %d %s", code, stderr)
 	}
 	assertCleanFixtureAbsent(t, root, ".tessl")
+	const privateIndex = ".tessl/RULES.md"
+	writeProjectFile(t, root, privateIndex, "# Personal notes\n")
 	before := hashTreeWithModes(t, root)
 	out, stderr, code := runCLI(t, app, args...)
 	if code != 0 || stderr != "" || !strings.Contains(out, "already complete") || !strings.Contains(out, "tessl.json") || !strings.Contains(out, "No files were written") {
@@ -828,6 +871,10 @@ func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 	report := envelope.Result
 	if report.Wrote || len(report.Blockers) != 0 || len(report.Removed) != 0 || !strings.Contains(retentionReason(report, "tessl.json"), "hooks.Stop") || !mapsEqual(before, hashTreeWithModes(t, root)) {
 		t.Fatalf("expected a read-only rerun with hook evidence: %+v", report.Retained)
+	}
+	readProjectFile(t, root, privateIndex)
+	if retentionReason(report, privateIndex) == "" {
+		t.Fatal("expected the unproven rules index to be reported")
 	}
 	_, stderr, code = runCLI(t, app, append(args, "--accept-reviewed-changes", "stale", "--json")...)
 	refusal := decodeAcceptanceEnvelope(t, stderr)
@@ -859,7 +906,7 @@ func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 }
 
 func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
-	for _, origin := range []string{"manifest", "cli", "mapping file", "lock only"} {
+	for _, origin := range []string{"manifest", "cli", "pinned", "mapping file", "lock only"} {
 		t.Run(origin, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
@@ -873,7 +920,9 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 			remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchiveFor(t, "owner/replacement")}
 			app := &Application{service: newService(remote), fallback: realizeapp.NewApplication(remote)}
 			args := []string{"migrate", "tessl", "--project", root, "--freshness", "install", "--non-interactive"}
-			if origin == "cli" {
+			if origin == "pinned" {
+				args = append(args, "--map", "example/orphan=github:owner/replacement@v1.0.0")
+			} else if origin == "cli" {
 				args = append(args, "--map", "example/orphan=github:owner/replacement")
 			} else if origin == "mapping file" {
 				writeProjectFile(t, root, "map.yaml", "schemaVersion: 1\npackages:\n  - from: example/orphan\n    source: github:owner/replacement\n")
@@ -911,6 +960,9 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 					t.Fatalf("unchanged alias must not write again: %d %.380s", code, stderr)
 				}
 				return
+			}
+			if origin == "pinned" {
+				args = slices.Delete(args, slices.Index(args, "--map"), slices.Index(args, "--map")+2)
 			}
 			assertCleanFixtureAbsent(t, root, ".tessl")
 			before := hashTreeWithModes(t, root)

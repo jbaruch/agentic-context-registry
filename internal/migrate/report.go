@@ -267,8 +267,15 @@ func DiagnosticToken(value string) string {
 
 // FormatCoexistenceText renders ownership, diffs, and safety notes.
 func FormatCoexistenceText(report MigrationReport) string {
-	if report.Mode == "finalized" && !report.Wrote && len(report.Retained) == 1 && report.Retained[0].Path == "tessl.json" {
-		return fmt.Sprintf("Tessl finalization already complete. Kept %s for a retained hook. No files were written.\n", DiagnosticToken(report.Retained[0].Path))
+	if report.FinalizationReady && !report.Wrote && len(report.Removed) == 0 && len(report.Packages) == 0 && slices.ContainsFunc(report.Retained, func(item RetentionRecord) bool {
+		return item.Path == "tessl.json" && item.Kind == "manifest"
+	}) {
+		var output strings.Builder
+		output.WriteString("Tessl finalization already complete. No files were written.\n")
+		for _, item := range report.Retained {
+			fmt.Fprintf(&output, "Kept %s: %s\n", DiagnosticToken(item.Path), DiagnosticToken(item.Reason))
+		}
+		return output.String()
 	}
 	if report.finalizationSkipped() && report.Blockers[0].Path == "" {
 		blocker := report.Blockers[0]
