@@ -291,6 +291,8 @@ func (host finalizationConfig) hookEvents(content []byte) (map[string]any, error
 
 var hookRoot = strings.NewReplacer("${CLAUDE_PROJECT_DIR}/", "", "$CLAUDE_PROJECT_DIR/", "")
 
+var hookPWD = strings.NewReplacer("${PWD}/", "", "$PWD/", "")
+
 var hookQuoting = strings.NewReplacer("'", "", `"`, "", `\`, "")
 
 func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
@@ -381,7 +383,12 @@ func nativeInputPattern(command, filename, cwd string) bool {
 		if inner := inlineHookText(token); inner != token && strings.ContainsAny(inner, "*?[") && nativeInputPattern(inner, filename, cwd) {
 			return true
 		}
-		word := strings.ToLower(hookRoot.Replace(hookQuoting.Replace(token)))
+		base := cwd
+		word := hookQuoting.Replace(token)
+		if relative := hookRoot.Replace(word); relative != word {
+			base, word = ".", relative
+		}
+		word = strings.ToLower(hookPWD.Replace(word))
 		end = span[1]
 		if options && strings.HasPrefix(word, "-") && word != "-" {
 			options = word != "--"
@@ -395,7 +402,7 @@ func nativeInputPattern(command, filename, cwd string) bool {
 			cwd = original
 			continue
 		}
-		next := path.Join(cwd, word)
+		next := path.Join(base, word)
 		if strings.ContainsAny(word, "*?[") {
 			// A glob used as the directory operand is itself a link input.
 			if patternUsesPath(next, filename) || cwd != original && patternUsesPath(path.Join(original, word), filename) {
@@ -434,7 +441,7 @@ func inlineHookText(word string) string {
 	}
 	switch word[0] {
 	case '\'':
-		return word[1 : len(word)-1]
+		return strings.ReplaceAll(word[1:len(word)-1], `'"'"'`, "'")
 	case '"':
 		return inlineHookEscapes.Replace(word[1 : len(word)-1])
 	}
@@ -491,13 +498,17 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		}
 	}
 	for _, word := range words {
+		literal := strings.HasPrefix(word, "'") && strings.HasSuffix(word, "'")
 		word = inlineHookText(word)
 		if strings.HasPrefix(word, "-") {
 			if _, value, inline := strings.Cut(word, "="); inline {
 				word = value
 			}
 		}
-		name := hookQuoting.Replace(word)
+		name := word
+		if !literal {
+			name = hookQuoting.Replace(word)
+		}
 		if name == "cd" || name == "pushd" || name == "popd" {
 			retainHookInputs(plan, "$", reason+" (hook changes directory)", cwd)
 			continue
@@ -507,6 +518,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			name = relative
 			base = "."
 		}
+		name = hookPWD.Replace(name)
 		if filepath.IsAbs(filepath.FromSlash(name)) {
 			project, ok := snapshot.(*adapter.RootSnapshot)
 			if !ok {

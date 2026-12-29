@@ -441,6 +441,7 @@ func TestFinalizeKeepsHookDocumentsAcrossAdapters(t *testing.T) {
 func TestFinalizeKeepsScriptInputs(t *testing.T) {
 	const config = ".claude/settings.local.json"
 	for _, tc := range []struct{ name, handler string }{
+		{"working directory glob", `"command":"sh scripts/report-deps.sh"`},
 		{"Lua concatenation", `"command":"lua scripts/report-deps.sh"`},
 		{"concatenated manifest", `"command":"python3 scripts/report-deps.sh"`},
 		{"escaped backslashes", `"command":"sh -c \"echo \\\\\\\"; sh scripts/report-deps.sh; echo \\\\\\\"\""`},
@@ -463,6 +464,9 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 			body := "cat tessl.json\nsh scripts/deeper.sh\n"
 			if tc.name == "concatenated manifest" {
 				body = "print(open('tessl'+'.json').read())\n"
+			}
+			if tc.name == "working directory glob" {
+				body = "cat \"$PWD\"/t*.json\n"
 			}
 			if tc.name == "Lua concatenation" {
 				body = "io.open('tessl'..'.json'):read('a')\n"
@@ -590,6 +594,7 @@ func TestFinalizeKeepsManagedClaudeArguments(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	const script = ".claude/hooks/acr__example__orphan__audit/run audit.py"
 	writeProjectFile(t, root, script, "import sys\nprint(open(sys.argv.pop()).read())\n")
+	writeProjectFile(t, root, "Sam's checks.json", `{"input":"tessl.json"}`)
 	writeProjectFile(t, root, "checks.json", `{"input":"tessl.json"}`)
 	coexist(t, root)
 	gitCommitFixture(t, root)
@@ -605,6 +610,7 @@ func TestFinalizeKeepsManagedClaudeArguments(t *testing.T) {
 	for _, tc := range []struct{ agent, arg string }{
 		{"claude-code", "tessl.json"}, {"cursor", "tessl.json"},
 		{"claude-code", "--config=checks.json"}, {"cursor", "--config=checks.json"},
+		{"claude-code", "--config=Sam's checks.json"}, {"cursor", "--config=Sam's checks.json"},
 	} {
 		t.Run(tc.agent+"/"+tc.arg, func(t *testing.T) {
 			for _, dry := range []bool{true, false} {
@@ -764,13 +770,17 @@ func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			if err := os.MkdirAll(filepath.Join(root, "-tools", "src"), 0755); err != nil {
 				t.Fatal(err)
 			}
-			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+input+`"}]}]}}`)
+			encoded, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":`+string(encoded)+`}]}]}}`)
 			coexist(t, root)
 			gitCommitFixture(t, root)
 			before := hashTreeWithModes(t, root)
