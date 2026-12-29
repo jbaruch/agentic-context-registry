@@ -13,6 +13,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -134,7 +135,7 @@ func TestFinalizeSplicesNativeDispatchers(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	const codex = ".codex/config.toml"
 	const cursor = ".cursor/hooks.json"
-	const prefix = "# keep\r\n"
+	const prefix = "# keep\r\nv = [1, true, 1.5, 1979-05-27, [2, 3], {a = 4}]\r\n"
 	const group = "[[hooks.Stop]]\r\n[[hooks.Stop.hooks]]\r\ntype = \"command\"\r\n" +
 		`command = "tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"Stop\" --agent=codex --schema-version=1"` + "\r\n"
 	const flat = `{"command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"stop\" --agent=cursor --schema-version=1"}`
@@ -470,17 +471,30 @@ func TestFinalizeKeepsWindowsScriptInputs(t *testing.T) {
 }
 
 func TestFinalizeKeepsLinkedScriptInputs(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	const config = ".claude/settings.local.json"
-	writeProjectFile(t, root, "scripts/read.sh", "cat tessl.json\n")
-	if err := os.Symlink("read.sh", filepath.Join(root, "scripts/report.sh")); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct{ link, target, input, script string }{
+		{"scripts/report.sh", "read.sh", "scripts/report.sh", "scripts/read.sh"},
+		{"scripts/current", "../tools/bin", "scripts/current/../report.sh", "tools/report.sh"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			const config = ".claude/settings.local.json"
+			writeProjectFile(t, root, tc.script, "cat tessl.json\n")
+			if err := os.MkdirAll(filepath.Join(root, "scripts"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(root, "tools/bin"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.target, filepath.Join(root, tc.link)); err != nil {
+				t.Fatal(err)
+			}
+			writeProjectFile(t, root, ".gitignore", "# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n")
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh \"$CLAUDE_PROJECT_DIR\"/`+tc.input+`"}]}]}}`)
+			assertHookInputKept(t, root, config, "tessl.json")
+		})
 	}
-	writeProjectFile(t, root, ".gitignore", "# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n")
-	coexist(t, root)
-	gitCommitFixture(t, root)
-	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh \"$CLAUDE_PROJECT_DIR\"/scripts/report.sh"}]}]}}`)
-	assertHookInputKept(t, root, config, "tessl.json")
 }
 
 func TestFinalizeKeepsComputedJSONInput(t *testing.T) {
@@ -561,7 +575,7 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 			}
 			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+command+`"}]}]}}`)
 			remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchiveFor(t, "owner/replacement")}
-			app := &Application{service: newService(remote), fallback: dependency.NewApplication(remote)}
+			app := &Application{service: newService(remote), fallback: realizeapp.NewApplication(remote)}
 			args := []string{"migrate", "tessl", "--project", root, "--freshness", "install", "--non-interactive"}
 			if origin == "cli" {
 				args = append(args, "--map", "example/orphan=github:owner/replacement")
@@ -584,6 +598,17 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 				if len(applied.Removed) != 0 || len(applied.Reanchored) != 0 {
 					t.Fatalf("expected only a lock write, removed=%v reanchored=%v", applied.Removed, applied.Reanchored)
 				}
+				writeProjectFile(t, root, dependency.LockFilename, readProjectFile(t, root, dependency.LockFilename)+"# local formatting\n")
+				// The CLI rejects noncanonical state at its coexistence gate.
+				// Exercise the transaction's write decision directly.
+				state, files, err := dependency.LoadStateFiles(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, wrote, err := applyFinalization(t.Context(), root, files, &state, migrate.FinalizePlan{}, nil)
+				if err != nil || !wrote || strings.Contains(readProjectFile(t, root, dependency.LockFilename), "# local formatting") {
+					t.Fatalf("lock normalization wrote=%t: %v", wrote, err)
+				}
 				before := hashTreeWithModes(t, root)
 				stdout, stderr, code = runCLI(t, app, args...)
 				if code != 0 || decodeAcceptanceEnvelope(t, stdout).Result.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
@@ -595,6 +620,13 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 			before := hashTreeWithModes(t, root)
 			if stdout, stderr, code := runCLI(t, app, args...); code != 0 || !strings.Contains(stdout, "tessl.json") || !mapsEqual(before, hashTreeWithModes(t, root)) {
 				t.Fatalf("repeat manifest mapping: %d %.260s %.380s", code, stdout, stderr)
+			}
+			if origin == "cli" {
+				for _, action := range []string{"update", "realize"} {
+					if _, stderr, code := runCLI(t, app, action, "--project", root, "--non-interactive"); code != 0 {
+						t.Fatalf("%s after finalization: %d %.380s", action, code, stderr)
+					}
+				}
 			}
 			original := readProjectFile(t, root, "tessl.json")
 			for _, replacement := range []string{"example/new", "owner/replacement"} {
@@ -714,10 +746,11 @@ func TestFinalizeHandlesUninspectableHookWords(t *testing.T) {
 
 func TestFinalizeDeletesManifestForUnrelatedHook(t *testing.T) {
 	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, "src/module.js", "export default 1\n")
 	coexist(t, root)
 	gitCommitFixture(t, root)
 	writeProjectFile(t, root, "package.json", `{"scripts":{"check":"echo ok"}}`)
-	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat package.json"}]}]}}`)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"prettier src; cat package.json"}]}]}}`)
 	if _, err := finalize(t, root, false); err != nil {
 		t.Fatal(err)
 	}

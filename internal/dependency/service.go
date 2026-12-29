@@ -914,6 +914,11 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 			}
 			return State{}, resolveOutcome{}, fmt.Errorf("resolve %s@%s: %w", declaration.Source, declaration.Requested, err)
 		}
+		// Refresh release coordinates without losing source metadata such
+		// as the original identity of a migrated Tessl package.
+		if existing != nil && locked.Source == existing.Source && strings.HasPrefix(locked.Source, "github:") {
+			locked.Extra = existing.Extra
+		}
 		if existing != nil && strings.HasPrefix(locked.Source, "skills-sh:") && existing.Commit == locked.Commit && existing.ContentHash != locked.ContentHash {
 			return State{}, resolveOutcome{}, skillsSHDigestMismatch(locked)
 		}

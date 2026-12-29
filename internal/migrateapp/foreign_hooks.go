@@ -263,6 +263,11 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		if path.IsAbs(name) {
 			continue
 		}
+		if strings.Contains("/"+name+"/", "/../") {
+			// Cleaning a/../b erases a before the snapshot can reject a link.
+			retainHookInputs(plan, "*", reason+" (unverified parent traversal)", false)
+			continue
+		}
 		name = path.Join(base, name)
 		if !fs.ValidPath(name) || name == "." || nativepath.Validate(name, "hook input") != nil {
 			continue
@@ -278,6 +283,13 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		var nonDirectory *realize.NonDirectoryParentError
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) {
 			continue
+		}
+		if directories, ok := snapshot.(adapter.DirectorySnapshot); ok && errors.As(err, &nonFile) {
+			// A directory argument is not a script. ReadDir also refuses links,
+			// which must follow the conservative retention path below.
+			if _, dirErr := directories.ReadDir(name); dirErr == nil {
+				continue
+			}
 		}
 		if errors.As(err, &oversized) || errors.As(err, &nonFile) ||
 			errors.As(err, &nonDirectory) || errors.Is(err, fs.ErrPermission) {
@@ -347,6 +359,10 @@ func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, con
 				cwd, _ := hook["cwd"].(string)
 				if windows {
 					cwd = strings.ReplaceAll(cwd, `\`, "/")
+				}
+				if strings.Contains("/"+cwd+"/", "/../") {
+					retainHookInputs(plan, "*", reason+" (unverified directory traversal)", false)
+					return false
 				}
 				cwd = path.Clean(cwd)
 				if !fs.ValidPath(cwd) || nativepath.Validate(cwd, "hook directory") != nil || strings.ContainsAny(cwd, "$`%*?[{") {

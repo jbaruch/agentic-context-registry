@@ -554,14 +554,13 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			migrate.SortMigrationReport(&report)
 			return report, nil
 		}
-		aliasesChanged := false
 		for _, item := range report.Retained {
 			if item.Path == "tessl.json" && item.Kind == "manifest" {
-				aliasesChanged = recordRetainedAliases(&desired.Lock, mappings)
+				recordRetainedAliases(&desired.Lock, mappings)
 				break
 			}
 		}
-		applied, err := applyFinalization(ctx, projectDirectory, beforeFiles, &desired, finalizePlan, options.args)
+		applied, wrote, err := applyFinalization(ctx, projectDirectory, beforeFiles, &desired, finalizePlan, options.args)
 		if err != nil {
 			// Do not present planned removals or re-anchors as completed
 			// finalization when the transaction returned an error.
@@ -603,7 +602,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		report.Reanchored = applied
 		report.Mode = "finalized"
 		report.DryRun = false
-		report.Wrote = aliasesChanged || len(finalizePlan.Edits) != 0 || len(applied) != 0
+		report.Wrote = wrote
 		migrate.SortMigrationReport(&report)
 		return report, nil
 	}

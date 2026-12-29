@@ -47,8 +47,7 @@ func emptyMigrationReport(options Options) migrate.MigrationReport {
 // exists only in the plugin manifest that finalization retires.
 const retainedTesslIdentity = "x-acr-tessl-identity"
 
-func recordRetainedAliases(lock *dependency.Lockfile, mappings []migrate.Mapping) bool {
-	changed := false
+func recordRetainedAliases(lock *dependency.Lockfile, mappings []migrate.Mapping) {
 	for _, mapping := range mappings {
 		if !strings.HasPrefix(mapping.Source, "github:") || mapping.Source == "github:"+mapping.From {
 			continue
@@ -62,11 +61,9 @@ func recordRetainedAliases(lock *dependency.Lockfile, mappings []migrate.Mapping
 				row.Extra = make(map[string]any)
 			}
 			row.Extra[retainedTesslIdentity] = mapping.From
-			changed = true
 			break
 		}
 	}
-	return changed
 }
 
 // Without an installation, require both realized replacements for the
@@ -548,20 +545,21 @@ func reanchorLedger(ledger realize.Ledger, plan migrate.FinalizePlan) (realize.L
 	return ledger, reanchored, nil
 }
 
-func applyFinalization(ctx context.Context, projectDirectory string, before []realize.StateFile, state *dependency.State, plan migrate.FinalizePlan, args migrationArgs) ([]migrate.ReanchoredTarget, error) {
+func applyFinalization(ctx context.Context, projectDirectory string, before []realize.StateFile, state *dependency.State, plan migrate.FinalizePlan, args migrationArgs) ([]migrate.ReanchoredTarget, bool, error) {
 	if state.Project.TrackRealized {
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
 	decoded, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	ledger, reanchored, err := reanchorLedger(decoded, plan)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// Build the registry.lock edit from the same exclusion snapshot that
 	// the transaction will apply, while holding the shared Git claim.
+	var wrote bool
 	next := *state
 	retryFinalization := "review and reconcile the reported change, then preview with " + args.command(previewFinalization)
 	err = realize.ApplyFileTransactionWithGitExclusion(ctx, projectDirectory, ledger, func(ledger realize.Ledger) ([]realize.FileTransactionEdit, error) {
@@ -606,6 +604,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 				})
 			}
 		}
+		wrote = len(transactionEdits) != 0
 		return transactionEdits, nil
 	}, func() error {
 		return removeEmptyTesslDirectories(projectDirectory)
@@ -618,12 +617,12 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 			if errors.As(err, &incomplete) {
 				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then retry recovery with %s", migrate.DiagnosticToken(incomplete.JournalDir), args.command(retryMigration))
 			}
-			return nil, recoveryError(cli.CodeFinalizationConflict, err.Error(), remedy, err)
+			return nil, false, recoveryError(cli.CodeFinalizationConflict, err.Error(), remedy, err)
 		}
-		return nil, err
+		return nil, false, err
 	}
 	*state = next
-	return reanchored, nil
+	return reanchored, wrote, nil
 }
 
 // plannedReanchors previews the ledger changes finalization would make, and
