@@ -835,6 +835,16 @@ func TestPulledCursorLockCannotHideStaleCLISkill(t *testing.T) {
 	}
 }
 
+func TestClaudeSubsetRecognizesManagedAntigravityImport(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"claude-code", "antigravity"}, firstSource)
+	realizeProject(t, app, root)
+	before := hashProjectTree(t, root)
+	if result, err := app.service.Run(isolatedSkillContext(t), root, []string{"claude-code"}, realize.ModeCheck); err != nil ||
+		result.Plan.HasChanges() || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("current Claude subset: %v, plan %+v", err, result.Plan)
+	}
+}
+
 func TestFreshCodexSubsetPlansSharedRuleHost(t *testing.T) {
 	root, _, app := uninstallFixture(t, []string{"claude-code", "codex", "cursor"}, firstSource)
 	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Personal notes.\n"), 0644)
@@ -855,18 +865,28 @@ func TestCodexSubsetRetainsExistingClaudeRuleHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.Project.Agents = []string{"claude-code", "codex", "cursor", "grok"}
+	prior := state.Lock
 	for _, lost := range []bool{false, true} {
+		remedy := "--agent claude-code"
 		if lost {
 			state.Lock.Realization, state.Lock.RealizationHash = nil, ""
+			remedy = "Restore the previous realization ledger"
 		}
 		if err := dependency.WriteState(root, state); err != nil {
 			t.Fatal(err)
 		}
 		before := hashProjectTree(t, root)
 		if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply); err == nil ||
-			!strings.Contains(err.Error(), "--agent claude-code") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			!strings.Contains(err.Error(), remedy) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 			t.Fatalf("expected retained Claude host conflict before writing: %v", err)
 		}
+	}
+	state.Lock = prior
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+		t.Fatalf("full realization with restored ledger: %v", err)
 	}
 }
 
