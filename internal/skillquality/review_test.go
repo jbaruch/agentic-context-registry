@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -138,6 +139,45 @@ func TestAmbiguityQuoteResolution(t *testing.T) {
 	got, _, err = parseReview([]byte(goodAnswer), []string{"# Review", single})
 	if err != nil || len(got.Ambiguities) != 1 || !slices.Equal(got.Ambiguities[0].Clauses, []clause{{2, single}}) {
 		t.Fatalf("one citation should quote both clauses verbatim: %+v, err=%v", got, err)
+	}
+}
+
+func TestUnavailableReviewModel(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "owner's project")
+	writeFile(t, filepath.Join(project, "my skill", "SKILL.md"), reviewSkill)
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		return nil, "", errors.New("runner not installed")
+	})}
+	quotedProject := strings.ReplaceAll(project, "'", "'\"'\"'")
+	for _, tc := range []struct {
+		name string
+		args []string
+		exit int
+		want string
+	}{
+		{"missing runner", []string{"my skill", "--model", "sonnet[1m]", "--json"}, 2,
+			"acr review --runner claude --model 'sonnet[1m]' --json --project '" + quotedProject + "' -- 'my skill'"},
+		{"single refusal", []string{"my skill", "--runner", "claude", "--model", "a;$b"}, 1,
+			"acr review --runner claude --model 'a;$b' --project '" + quotedProject + "' -- 'my skill'"},
+		{"project refusal", []string{"--runner", "claude", "--model=unavailable", "--json"}, 1,
+			"acr review --runner claude --model=unavailable --json --project '" + quotedProject + "'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, stderr := runQuality(t, app, project, tc.exit, append([]string{"review"}, tc.args...)...)
+			if tc.exit == 1 && !strings.Contains(stderr, "runner not installed") {
+				t.Fatalf("missing runner diagnostic: %s", stderr)
+			}
+			if slices.Contains(tc.args, "--json") {
+				failure := decodeQuality(t, stderr).Error
+				if failure == nil || tc.exit == 1 && failure.Code != "skill_review_failed" {
+					t.Fatalf("unexpected refusal: %s", stderr)
+				}
+				stderr = failure.Message
+			}
+			if strings.Contains(stderr, "model access") || !strings.HasSuffix(strings.TrimSpace(stderr), tc.want) {
+				t.Fatalf("want retry %q in %s", tc.want, stderr)
+			}
+		})
 	}
 }
 

@@ -155,12 +155,13 @@ func lint(data []byte, root, packageRoot *os.Root, folder, name string, maxLines
 		}
 		switch n := node.(type) {
 		case *ast.Link:
-			if n.Reference != nil {
-				return ast.WalkContinue, nil
+			if n.Reference == nil {
+				if target, ok := localLink(n.Destination.Value(body)); ok {
+					checkPath(root, nil, folder, target, "reference", lineAt[n.Destination.Index().Start], add)
+				}
 			}
-			if target, ok := localLink(n.Destination.Value(body)); ok {
-				checkPath(root, nil, folder, target, "reference", lineAt[n.Destination.Index().Start], add)
-			}
+			// A path-shaped label describes the destination, not a second file.
+			return ast.WalkSkipChildren, nil
 		case *ast.CodeSpan:
 			target := n.Value.Str(body)
 			if inlineFile.MatchString(target) && fs.ValidPath(strings.TrimPrefix(target, "./")) &&

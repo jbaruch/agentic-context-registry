@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -38,36 +37,6 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 	if stderr != "" || !out.OK || len(out.Result.Skills) != 1 || out.Result.Skills[0].Path != "demo/SKILL.md" ||
 		!strings.Contains(stdout, `"runner":"claude"`) || !strings.Contains(stdout, `"model":"claude-sonnet-4-6[1m]"`) {
 		t.Fatalf("explicit native review: %q / %q", stdout, stderr)
-	}
-}
-
-func TestUnavailableReviewModel(t *testing.T) {
-	project := filepath.Join(t.TempDir(), "owner's project")
-	writeFile(t, filepath.Join(project, "my skill", "SKILL.md"), reviewSkill)
-	fakeClaude(t, "/bin/cat >/dev/null\nexit 1\n")
-	quotedProject := strings.ReplaceAll(project, "'", "'\"'\"'")
-	for _, tc := range []struct {
-		name string
-		args []string
-		exit int
-		want string
-	}{
-		{"missing runner", []string{"my skill", "--model", "sonnet[1m]", "--json"}, 2,
-			"acr review --runner claude --model 'sonnet[1m]' --json --project '" + quotedProject + "' -- 'my skill'"},
-		{"single refusal", []string{"my skill", "--runner", "claude", "--model", "a;$b"}, 1,
-			"acr review --runner claude --model 'a;$b' --project '" + quotedProject + "' -- 'my skill'"},
-		{"project refusal", []string{"--runner", "claude", "--model", "unavailable", "--json"}, 1,
-			"acr review --runner claude --model unavailable --json --project '" + quotedProject + "'"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, stderr := runQuality(t, NewApplication(nil), project, tc.exit, append([]string{"review"}, tc.args...)...)
-			if slices.Contains(tc.args, "--json") {
-				stderr = decodeQuality(t, stderr).Error.Message
-			}
-			if !strings.HasSuffix(strings.TrimSpace(stderr), tc.want) {
-				t.Fatalf("want retry %q in %s", tc.want, stderr)
-			}
-		})
 	}
 }
 
