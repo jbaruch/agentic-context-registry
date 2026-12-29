@@ -93,7 +93,7 @@ func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got := affectedAgents(test.plan, previous)
+			got := affectedAgents(realizeapp.Result{Plan: test.plan}, previous)
 			if strings.Join(got, ",") != strings.Join(test.want, ",") {
 				t.Fatalf("affectedAgents() = %#v, want %#v", got, test.want)
 			}
@@ -121,6 +121,19 @@ func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 	// Files changed without a version change, so the notice names only agents.
 	if want := "Restart affected agents to load freshness changes: claude-code."; result.Notices[0].Message != want || len(result.Versions) != 0 {
 		t.Fatalf("notice = %q, versions = %v, want %q and no versions", result.Notices[0].Message, result.Versions, want)
+	}
+}
+
+func TestRestartIncludesCursorBorrowingClaudeSkillsAndRootRules(t *testing.T) {
+	t.Setenv("CURSOR_USER_DATA_DIR", t.TempDir())
+	agents := []string{"claude-code", "cursor"}
+	result := realizeapp.Result{Agents: agents, SkillLayout: (adapter.Selection{Agents: agents}).SkillLayout(t.Context())}
+	for _, file := range []string{".claude/skills/demo/run.sh", "AGENTS.md"} {
+		result.Plan = realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: file}}}
+		previous := realize.Ledger{Targets: []realize.Target{{Path: file, Entries: []realize.Entry{{Adapter: "claude-code"}}}}}
+		if got := strings.Join(affectedAgents(result, previous), ","); got != "claude-code,cursor" {
+			t.Fatalf("agents affected by %s: %s", file, got)
+		}
 	}
 }
 

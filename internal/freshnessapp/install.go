@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -81,7 +83,7 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 	for i, version := range result.Versions {
 		args[i] = version
 	}
-	affected := affectedAgents(realized.Plan, previous)
+	affected := affectedAgents(realized, previous)
 	if len(affected) != 0 {
 		result.RestartRequired = true
 		result.RestartAgents = affected
@@ -96,11 +98,21 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 	return result, nil
 }
 
-func affectedAgents(plan realize.Plan, previous realize.Ledger) []string {
+func affectedAgents(result realizeapp.Result, previous realize.Ledger) []string {
+	plan := result.Plan
 	set := make(map[string]struct{})
 	for _, operation := range plan.Operations {
 		if operation.Kind == realize.OperationPreserve {
 			continue
+		}
+		top, rest, _ := strings.Cut(operation.Path, "/")
+		for _, agent := range result.Agents {
+			if operation.Path == adapter.AntigravityRuleFile && adapter.ReadsSharedRootRules(agent) {
+				set[agent] = struct{}{}
+			}
+			if tree := top + "/skills"; strings.HasPrefix(rest, "skills/") && slices.Contains(result.SkillLayout.SubsetTrees(agent, []string{tree}), tree) {
+				set[agent] = struct{}{}
+			}
 		}
 		if agent := nativePathAgent(operation.Path); agent != "" {
 			set[agent] = struct{}{}
@@ -136,7 +148,9 @@ func addLedgerAgents(set map[string]struct{}, ledger realize.Ledger, path string
 			continue
 		}
 		for _, entry := range target.Entries {
-			set[entry.Adapter] = struct{}{}
+			if entry.Adapter != realize.OwnerCoordinator {
+				set[entry.Adapter] = struct{}{}
+			}
 		}
 	}
 }

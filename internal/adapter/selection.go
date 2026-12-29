@@ -37,6 +37,11 @@ const (
 // AntigravityRuleFile is the only file Antigravity reads package rules from.
 const AntigravityRuleFile = "AGENTS.md"
 
+// ReadsSharedRootRules identifies clients that read AGENTS.md alongside their own native files.
+func ReadsSharedRootRules(agent string) bool {
+	return agent == "cursor" || agent == "antigravity" || agent == "grok" || agent == "copilot"
+}
+
 // SelectionConflict is one refusal. Agents lists the selected agents that
 // form it, ordered so the first is the one realization tells the operator to
 // remove.

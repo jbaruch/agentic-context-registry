@@ -116,7 +116,7 @@ func (err *MaterializationError) Unwrap() error {
 
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
-	skillLayout     adapter.SkillLayout
+	SkillLayout     adapter.SkillLayout  `json:"-"`
 	PackageContents *cli.PackageContents `json:"-"`
 	Agents          []string             `json:"agents"`
 	Plan            realize.Plan         `json:"plan"`
@@ -996,7 +996,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, skillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
+	return Result{Agents: agentIDs, SkillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {
@@ -1694,10 +1694,10 @@ func destinationSummary(result Result) string {
 	lines := []string{"Applied realization. Native destinations:"}
 	for _, agent := range result.Agents {
 		paths := destinations[agent]
-		if rootRules && (agent == "cursor" || agent == "antigravity" || agent == "grok" || agent == "copilot") && !slices.Contains(paths, adapter.AntigravityRuleFile) {
+		if rootRules && adapter.ReadsSharedRootRules(agent) && !slices.Contains(paths, adapter.AntigravityRuleFile) {
 			paths = append(paths, adapter.AntigravityRuleFile)
 		}
-		for _, root := range result.skillLayout.SubsetTrees(agent, skillRoots) {
+		for _, root := range result.SkillLayout.SubsetTrees(agent, skillRoots) {
 			paths = append(paths, root+"/")
 		}
 		slices.Sort(paths)

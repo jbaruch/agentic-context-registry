@@ -279,7 +279,7 @@ The optional `realizationHash` in the lock binds the normalized agent selection,
 
 The hook's `outdated` execution uses a read-only interface to dependency status and writes only its machine-local throttle record outside the project. Its `install` execution calls dependency reconciliation with `dryRun=false` and then this same realization service in apply mode. Reconciliation refreshes only declarations requested as `latest`; explicit tags and commits remain pinned. Both paths consult the dependency rollback-hold seam before accepting a newer release.
 
-Install-mode restart guidance is derived from the returned plan. Any non-`preserve` file operation marks the owning native adapter as affected; shared targets use current or previous ledger entries to identify their adapters. A ledger-only change does not require a restart. Reconcile and realization failures retain their existing transactional guarantees and are converted to session-start notices by the freshness application boundary.
+Install-mode restart guidance is derived from the returned plan. Any non-`preserve` file operation marks the owning native adapter as affected; the notice also names selected readers of changed skill trees and shared root rules. Shared targets use current and previous ledger entries to identify their owners. A ledger-only change does not require a restart. Reconcile and realization failures retain their existing transactional guarantees and are converted to session-start notices by the freshness application boundary.
 
 ## Git behavior
 
