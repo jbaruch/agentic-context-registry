@@ -28,11 +28,19 @@ type claudeRunner struct {
 	input      *cli.Invocation
 }
 
-// Drain stderr but only inspect a bounded prefix. Never display runner output.
-type stderrPrefix []byte
+type claudeStderr struct {
+	tail         []byte
+	unknownModel bool
+}
 
-func (p *stderrPrefix) Write(data []byte) (int, error) {
-	*p = append(*p, data[:min(len(data), 1024-len(*p))]...)
+func (s *claudeStderr) Write(data []byte) (int, error) {
+	const marker = "unknown model"
+	if !s.unknownModel {
+		// Keep only enough overlap to recognize a marker split across writes.
+		chunk := append(s.tail, bytes.ToLower(data)...)
+		s.unknownModel = bytes.Contains(chunk, []byte(marker))
+		s.tail = bytes.Clone(chunk[max(0, len(chunk)-len(marker)+1):])
+	}
 	return len(data), nil
 }
 
@@ -84,7 +92,7 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 	cmd.Stdin = io.MultiReader(strings.NewReader("Return one JSON object matching the following schema, without Markdown.\n"),
 		bytes.NewReader(reviewSchema), strings.NewReader("\n"), bytes.NewReader(prompt))
 	cmd.WaitDelay = time.Second
-	var stderr stderrPrefix
+	var stderr claudeStderr
 	cmd.Stderr = &stderr
 	// Own the pipe so cancellation also interrupts reads if a descendant holds stdout.
 	stdout, writer, err := os.Pipe()
@@ -115,7 +123,7 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
 		}
-		if bytes.Contains(bytes.ToLower(stderr), []byte("unknown model")) {
+		if stderr.unknownModel {
 			return nil, "", diagnostic.WithAdvice(errors.New("Claude Code reported an unknown model"), "choose an available --model or omit --model to use the default")
 		}
 		if waitErr != nil {
@@ -129,7 +137,8 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 	if ctx.Err() != nil {
 		return nil, "", ctx.Err()
 	}
-	if waitErr != nil {
+	// ErrWaitDelay means the runner exited successfully but a pipe stayed open.
+	if waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay) {
 		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code exited unsuccessfully"), "check the native login, restricted mode support and model availability")
 	}
 	return response, model, nil

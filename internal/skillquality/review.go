@@ -127,7 +127,11 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 		if errors.Is(err, errInvalidResponse) {
 			return cli.Result{}, invalidReview(err)
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.Canceled) {
+			return cli.Result{}, adviceRefusal(cli.ExitOperational, "review_runner_unavailable",
+				fmt.Sprintf("Claude Code review interrupted (%s)", err), "To score this skill, run the review again.", err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
 			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("Claude Code review interrupted (%s)", err)
 		}
 		return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)

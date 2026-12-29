@@ -20,17 +20,22 @@ const claudeInit = `{"type":"system","subtype":"init","model":"fixture-model","t
 
 func fakeClaude(t *testing.T, body string) (claudeRunner, string) {
 	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "claude")
-	if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\n"+body), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
+	path := claudeScript(t, body)
+	t.Setenv("PATH", filepath.Dir(path))
 	r, err := newClaudeRunner()
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r, path
+}
+
+func claudeScript(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\n"+body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestClaudeNativeReview(t *testing.T) {
@@ -83,12 +88,24 @@ printf '%s\n' '`+claudeInit+`' '{"type":"assistant","message":{}}'
 	}
 }
 
+func TestClaudeReviewWithInheritedStderr(t *testing.T) {
+	r := claudeRunner{executable: claudeScript(t, `
+/bin/cat >/dev/null
+printf '%s\n' '`+claudeInit+`' '{"type":"result","subtype":"success","is_error":false,"result":"{}"}'
+/bin/sleep 3 >/dev/null &
+`)}
+	response, model, err := r.run(t.Context(), nil)
+	if err != nil || string(response) != "{}" || model != "fixture-model" {
+		t.Fatalf("completed review lost: response=%q model=%q err=%v", response, model, err)
+	}
+}
+
 func TestClaudeStderrOnlyFailure(t *testing.T) {
 	for _, tc := range []struct{ message, want string }{
-		{"Unknown model: private-output", "unknown model"},
+		{strings.Repeat("warning: private-output\n", 54) + "Unknown model: private-output", "unknown model"},
 		{"private-output", "exited unsuccessfully"},
 	} {
-		r, _ := fakeClaude(t, "echo '"+tc.message+"' >&2\nexit 1")
+		r := claudeRunner{executable: claudeScript(t, "echo '"+tc.message+"' >&2\nexit 1")}
 		_, _, err := r.run(t.Context(), nil)
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.want) ||
 			strings.Contains(err.Error(), "private-output") || strings.Contains(err.Error(), "login") {

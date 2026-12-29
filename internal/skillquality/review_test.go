@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const goodAnswer = `{
@@ -188,13 +189,14 @@ func TestCancelledReviewOmitsRetry(t *testing.T) {
 		return nil, "", context.Canceled
 	})}
 	_, stderr := runQuality(t, app, project, 1, "review", "demo", "--runner", "claude", "--model", "sonnet")
-	if !strings.Contains(stderr, context.Canceled.Error()) || strings.Contains(stderr, "retry") || strings.Contains(stderr, "rerun") {
+	if !strings.Contains(stderr, context.Canceled.Error()) || strings.Contains(stderr, "retry") || strings.Contains(stderr, "acr review ") ||
+		!strings.HasSuffix(strings.TrimSpace(stderr), "To score this skill, run the review again.") {
 		t.Fatalf("unexpected cancellation advice: %s", stderr)
 	}
 }
 
 func TestReviewFailureEnvelopes(t *testing.T) {
-	project := t.TempDir()
+	project := filepath.Join(t.TempDir(), "owner's project")
 	writeFile(t, project+"/demo/SKILL.md", reviewSkill)
 	for _, tc := range []struct {
 		code string
@@ -225,8 +227,8 @@ func TestReviewFailureEnvelopes(t *testing.T) {
 			strings.Contains(stderr.String(), `"result"`) || strings.Contains(stderr.String(), "secret-looking") {
 			t.Errorf("invalid review: %d: %q / %q", exit, &out, &stderr)
 		}
-		want := "acr review --runner claude --json --project '" + project + "' -- demo"
-		if !strings.Contains(stderr.String(), want) {
+		want := "acr review --runner claude --json --project " + diagnostic.SingleQuote(project) + " -- demo"
+		if !strings.Contains(decodeQuality(t, stderr.String()).Error.Message, want) {
 			t.Errorf("missing retry %q in %s", want, &stderr)
 		}
 	}
