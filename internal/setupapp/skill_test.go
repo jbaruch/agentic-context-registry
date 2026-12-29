@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -680,6 +681,10 @@ func TestSkillSetupMigratesCurrentV1Receipt(t *testing.T) {
 	files := digest(testSkill) + "\n" + digest(testReference) + "\n"
 	v1 := "ACR skill hashes schema_version=1\n" + files
 	writeTestFile(t, filepath.Join(root.Name(), "acr", skillReceipt), v1+digest(v1)+"\n")
+	status := plannedSkill(t, root, "status", testSkill)
+	if status.status != "current" || status.setupRecommended {
+		t.Fatalf("matching v1 install: %+v", status)
+	}
 	setup := plannedSkill(t, root, "setup", testSkill)
 	if !slices.Contains(setup.files, skillFile{Path: skillReceipt, Action: "replace", Owned: true}) {
 		t.Fatalf("migration omitted receipt: %+v", setup.files)
@@ -1119,8 +1124,13 @@ func TestSkillReportsKeptStagesOnce(t *testing.T) {
 		writeTestFile(t, filepath.Join(parent, stage, "previous", "notes.md"), "personal")
 	}
 	writeTestFile(t, filepath.Join(parent, ".acr-backup", "notes.md"), "unrelated")
+	alias := filepath.Join(host.Home, "config-alias")
+	if err := os.Symlink(filepath.Dir(parent), alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", alias)
 	for _, command := range []string{"setup", "status", "remove"} {
-		inv := cli.Invocation{Subcommand: command, Agents: []string{"codex", "copilot"}}
+		inv := cli.Invocation{Subcommand: command, DryRun: true, Agents: []string{"codex", "copilot"}}
 		result, err := RunSkill(t.Context(), inv, host, "1.0.0", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -1158,6 +1168,8 @@ func TestSkillStatusCommandChangesState(t *testing.T) {
 		{"missing entry", "", ref, "", true},
 		{"edited entry missing reference", bundle + "personal", "absent", "", true},
 		{"outdated owned reference", bundle, "older reference", skillHashes{digest(bundle), digest("older reference"), "-", "-"}.encode(), true},
+		{"edited reference with receipt", bundle, ref + "personal", skillHashes{digest(bundle), digest(ref), "-", "-"}.encode(), false},
+		{"deleted reference with receipt", bundle, "absent", skillHashes{digest(bundle), digest(ref), "-", "-"}.encode(), true},
 		{"edited entry empty reference", bundle + "personal", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1182,6 +1194,21 @@ func TestSkillStatusCommandChangesState(t *testing.T) {
 				t.Fatalf("unexpected printed command: %s", status.Message)
 			}
 			if command != "" {
+				fileState := func() map[string]string {
+					files := map[string]string{}
+					for _, name := range []string{"SKILL.md", "references/cli.md", skillReceipt} {
+						data, err := os.ReadFile(filepath.Join(dir, name))
+						if errors.Is(err, os.ErrNotExist) {
+							continue
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						files[name] = string(data)
+					}
+					return files
+				}
+				before := fileState()
 				if !strings.Contains(status.Message, command) {
 					t.Fatalf("command missing from status: %s", status.Message)
 				}
@@ -1192,18 +1219,19 @@ func TestSkillStatusCommandChangesState(t *testing.T) {
 				if exit := cli.New(io.Discard, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), strings.Fields(command)[1:]); exit != 0 {
 					t.Fatalf("%s exited %d: %s", command, exit, stderr.String())
 				}
-				if data, err := os.ReadFile(receipt); err != nil || string(data) == tc.receipt {
-					t.Fatalf("%s did not update the receipt: %v", command, err)
+				files := fileState()
+				if tc.reference == "absent" && files["references/cli.md"] != ref {
+					t.Fatalf("%s did not restore the bundled reference", command)
 				}
 				after, err := runSkill(t, "status", "cursor")
-				if err != nil || skillItems(t, after)[0].NextCommand == command {
+				if err != nil || after.Message == status.Message && maps.Equal(before, files) {
 					t.Fatalf("repeated %s: %s, %v", command, after.Message, err)
 				}
 			}
 			if tc.command != (command != "") {
 				t.Fatalf("unexpected recommendation: %s", status.Message)
 			}
-			if !tc.command && !strings.Contains(status.Message, "kept (user files) SKILL.md, references/cli.md") {
+			if tc.name == "edited entry empty reference" && !strings.Contains(status.Message, "kept (user files) SKILL.md, references/cli.md") {
 				t.Fatalf("missing kept files: %s", status.Message)
 			}
 		})
@@ -1211,40 +1239,81 @@ func TestSkillStatusCommandChangesState(t *testing.T) {
 }
 
 func TestSkillReportsStageCreatedDuringConfirmation(t *testing.T) {
-	skillProject(t, t.TempDir())
-	parent := ".cursor/skills"
-	writeTestFile(t, filepath.Join(parent, "acr/SKILL.md"), cli.BundledSkill("1")+"personal")
-	stage := filepath.Join(parent, ".acr-ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-	synctest.Test(t, func(t *testing.T) {
-		input, answer := io.Pipe()
-		defer input.Close()
-		defer answer.Close()
-		var output strings.Builder
-		prompt := NewTerminalPrompter(input, &output, true)
-		done := make(chan error, 1)
-		go func() {
-			result, err := RunSkill(t.Context(), cli.Invocation{Subcommand: "setup", SkillProject: true, Agents: []string{"cursor"}}, machineWith(), "1", prompt)
-			for _, notice := range result.Notices {
-				output.WriteString(notice.Message)
+	for _, tc := range []struct {
+		name, answer, stage string
+		fail                bool
+	}{
+		{"approved", "y", ".acr-ABCDEFGHIJKLMNOPQRSTUVWXYZ", false},
+		{"declined after interrupted publish", "n", ".acr-skill-stage-v1-ABCDEFGHIJKLMNOPQRSTUVWXYZ", false},
+		{"reinspection fails", "y", ".acr-ABCDEFGHIJKLMNOPQRSTUVWXYZ", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			skillProject(t, t.TempDir())
+			parent := ".cursor/skills"
+			writeTestFile(t, filepath.Join(parent, "acr/SKILL.md"), cli.BundledSkill("1")+"personal")
+			stage := filepath.Join(parent, tc.stage)
+			stagedFile := filepath.Join(stage, "previous/notes.md")
+			if tc.answer == "n" {
+				// An interrupted publish leaves only the generated payload. Declining the
+				// edit needs no apply step that would otherwise clean up this stage.
+				writeTestFile(t, filepath.Join(parent, "acr/references/cli.md"), cli.SkillCLIReference())
+				hashes := skillHashes{digest(cli.BundledSkill("1")), digest(cli.SkillCLIReference()), "-", "-"}
+				writeTestFile(t, filepath.Join(parent, "acr", skillReceipt), hashes.encode())
+				stagedFile = filepath.Join(stage, "new-ABCDEFGHIJKLMNOPQRSTUVWXYZ/SKILL.md")
 			}
-			done <- err
-		}()
-		synctest.Wait()
-		if !strings.Contains(output.String(), "[y/N]") {
-			t.Fatalf("missing confirmation: %s", output.String())
+			synctest.Test(t, func(t *testing.T) {
+				input, answer := io.Pipe()
+				defer input.Close()
+				defer answer.Close()
+				var output strings.Builder
+				prompt := NewTerminalPrompter(input, &output, true)
+				done := make(chan error, 1)
+				go func() {
+					result, err := RunSkill(t.Context(), cli.Invocation{Subcommand: "setup", SkillProject: true, Agents: []string{"cursor"}}, machineWith(), "1", prompt)
+					for _, notice := range result.Notices {
+						output.WriteString(notice.Message)
+					}
+					done <- err
+				}()
+				synctest.Wait()
+				if !strings.Contains(output.String(), "[y/N]") {
+					t.Fatalf("missing confirmation: %s", output.String())
+				}
+				writeTestFile(t, stagedFile, "owner")
+				if tc.fail {
+					if err := os.Rename(filepath.Join(parent, "acr"), filepath.Join(parent, "old")); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink("old", filepath.Join(parent, "acr")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := io.WriteString(answer, tc.answer+"\n"); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; (err != nil) != tc.fail {
+					t.Fatal(err)
+				}
+				if strings.Count(output.String(), stage) != 1 {
+					t.Fatalf("missing or repeated stage: %s", output.String())
+				}
+				if data, err := os.ReadFile(stagedFile); err != nil || string(data) != "owner" {
+					t.Fatalf("lost stage: %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestSkillReportsFailedStageScan(t *testing.T) {
+	skillProject(t, t.TempDir())
+	writeTestFile(t, ".cursor/skills", "not a directory")
+	for _, cmd := range []string{"status", "setup", "remove"} {
+		result, err := runSkill(t, cmd, "cursor")
+		if err == nil || !slices.ContainsFunc(result.Notices, func(n cli.Notice) bool {
+			return n.Code == "skill_stage_scan_failed" && strings.Contains(n.Message, ".cursor/skills")
+		}) {
+			t.Fatalf("%s missing scan failure: %+v, %v", cmd, result.Notices, err)
 		}
-		writeTestFile(t, filepath.Join(stage, "previous/notes.md"), "owner")
-		if _, err := io.WriteString(answer, "y\n"); err != nil {
-			t.Fatal(err)
-		}
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
-		if strings.Count(output.String(), stage) != 1 {
-			t.Fatalf("missing or repeated stage: %s", output.String())
-		}
-		if data, err := os.ReadFile(filepath.Join(stage, "previous/notes.md")); err != nil || string(data) != "owner" {
-			t.Fatalf("lost stage: %v", err)
-		}
-	})
+	}
 }

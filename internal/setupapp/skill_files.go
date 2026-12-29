@@ -44,7 +44,6 @@ type skillPlan struct {
 	base, path, status string
 	invocation         cli.Invocation
 	files              []skillFile
-	keptStages         []string
 	setupRecommended   bool
 	existed            bool
 	hashes             skillHashes
@@ -177,7 +176,7 @@ func (p *skillPlan) withSkillParent(ctx context.Context, visit func(*os.Root) er
 func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 	path := p.path
 	if root != nil {
-		if err := p.scanSkillStages(root, true); err != nil {
+		if err := p.cleanSkillStages(root); err != nil {
 			return err
 		}
 	}
@@ -261,11 +260,11 @@ func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 		case record != "" && entry.usable && (entry.body != markdown || ref.body != reference):
 			p.status = "outdated"
 			p.setupRecommended = proposed.changes()
+		case entry.kind == skillOwned && ref.kind == skillOwned && entry.body == markdown && ref.body == reference:
+			p.status = "current"
 		case proposed.changes():
 			p.status = "incomplete"
 			p.setupRecommended = true
-		case entry.kind == skillOwned && ref.kind == skillOwned:
-			p.status = "current"
 		default:
 			p.status = "unchanged"
 		}
@@ -623,7 +622,7 @@ var skillStageName = regexp.MustCompile(`^\.acr-skill-stage-v1-([A-Z2-7]{26,})$`
 
 var legacySkillStageName = regexp.MustCompile(`^\.acr-(skill-schema_version=1-)?[A-Z2-7]{26,}$`)
 
-func (p *skillPlan) scanSkillStages(root *os.Root, clean bool) error {
+func (p *skillPlan) cleanSkillStages(root *os.Root) error {
 	if root == nil {
 		return nil
 	}
@@ -637,10 +636,6 @@ func (p *skillPlan) scanSkillStages(root *os.Root, clean bool) error {
 			continue
 		}
 		stage := filepath.Join(parent, entry.Name())
-		if legacySkillStageName.MatchString(entry.Name()) {
-			p.keptStages = append(p.keptStages, filepath.Join(root.Name(), stage))
-			continue
-		}
 		match := skillStageName.FindStringSubmatch(entry.Name())
 		if match == nil {
 			continue
@@ -652,18 +647,11 @@ func (p *skillPlan) scanSkillStages(root *os.Root, clean bool) error {
 		if len(children) > 0 {
 			payload := "new-" + match[1]
 			if len(children) != 1 || !children[0].IsDir() || children[0].Name() != payload {
-				p.keptStages = append(p.keptStages, filepath.Join(root.Name(), stage))
-				continue
-			}
-			if !clean {
 				continue
 			}
 			if err := root.RemoveAll(filepath.Join(stage, payload)); err != nil {
 				return skillCleanupError("delete staged skill", filepath.Join(root.Name(), stage), err)
 			}
-		}
-		if !clean {
-			continue
 		}
 		if err := root.Remove(stage); err != nil {
 			return skillCleanupError("delete staged skill", filepath.Join(root.Name(), stage), err)

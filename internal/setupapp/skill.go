@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -63,7 +64,9 @@ func skillLocation(agent string, project bool) (directory, override string) {
 }
 
 // RunSkill runs the bundled skill lifecycle independently of realization.
-func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, version string, prompter *TerminalPrompter) (cli.Result, error) {
+func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, version string, prompter *TerminalPrompter) (result cli.Result, err error) {
+	plans := make(map[string]*skillPlan)
+	defer reportSkillStages(ctx, plans, &result)
 	base := host.Home
 	agents := invocation.Agents
 	if invocation.SkillProject {
@@ -101,26 +104,10 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	}
 
 	items := make([]skillItem, 0, len(agents))
-	plans := make(map[string]*skillPlan)
-	result := cli.Result{}
 	var message strings.Builder
 	markdown, reference := cli.BundledSkill(version), cli.SkillCLIReference()
 	var edits []*skillPlan
 	wrote := false
-	reportedStages := map[string]bool{}
-	reportStages := func(stages []string) {
-		for _, stage := range stages {
-			if reportedStages[stage] {
-				continue
-			}
-			reportedStages[stage] = true
-			result.Notices = append(result.Notices, cli.Notice{
-				Code:    "skill_stage_kept",
-				Message: fmt.Sprintf("Kept skill staging directory %s. Check it for personal files before deleting it.", stage),
-			})
-		}
-	}
-	var inspectErr error
 	for _, agent := range agents {
 		directory, override := skillLocation(agent, invocation.SkillProject)
 		root := base
@@ -140,20 +127,25 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			return result, err
 		}
 		path := filepath.Join(root, directory, "acr")
-		p := plans[path]
-		if p == nil {
-			p = &skillPlan{base: root, path: filepath.Join(directory, "acr")}
+		if plans[path] == nil {
+			plans[path] = &skillPlan{base: root, path: filepath.Join(directory, "acr")}
+		}
+		items = append(items, skillItem{Agent: agent, Path: path})
+	}
+	var inspectErr error
+	for i := range items {
+		item := &items[i]
+		p := plans[item.Path]
+		if len(p.agents) == 0 {
 			inspectErr = p.inspect(ctx, invocation, markdown, reference)
-			reportStages(p.keptStages)
 			if invocation.Subcommand == "setup" && inspectErr == nil && p.editedHash != "" && (p.conflictPath == "" || p.conflictPath == "SKILL.md") {
 				edits = append(edits, p)
 			}
-			plans[path] = p
 		}
-		p.agents = append(p.agents, agent)
-		items = append(items, skillItem{Agent: agent, Path: path})
+		p.agents = append(p.agents, item.Agent)
 		if inspectErr != nil {
-			items[len(items)-1].Status = "failed"
+			item.Status = "failed"
+			items = items[:i+1]
 			break
 		}
 	}
@@ -227,20 +219,6 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			opErr = p.apply(ctx, markdown, reference)
 			wrote = wrote || opErr == nil
 		}
-		if invocation.Subcommand == "setup" && !preview && item.Status != "failed" {
-			p.keptStages = nil
-			stageErr := p.withSkillParent(ctx, func(root *os.Root) error {
-				return p.scanSkillStages(root, false)
-			})
-			reportStages(p.keptStages)
-			if stageErr != nil {
-				parent := filepath.Dir(item.Path)
-				result.Notices = append(result.Notices, cli.Notice{
-					Code:    "skill_stage_scan_failed",
-					Message: fmt.Sprintf("Could not check %s for retained staging directories: %v. Inspect that directory for personal files.", parent, stageErr),
-				})
-			}
-		}
 		if opErr != nil {
 			item.Status = "failed"
 			item.Files = nil
@@ -290,6 +268,45 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		return result, cli.NewActionableError(cli.Error{Message: opErr.Error(), Cause: opErr})
 	}
 	return result, opErr
+}
+
+// Inspect the directories after the operation and after any confirmation or error.
+func reportSkillStages(ctx context.Context, plans map[string]*skillPlan, result *cli.Result) {
+	scanned := map[string]bool{}
+	for _, path := range slices.Sorted(maps.Keys(plans)) {
+		p := plans[path]
+		parent := filepath.Dir(path)
+		err := p.withSkillParent(ctx, func(root *os.Root) error {
+			if root == nil {
+				return nil
+			}
+			realParent, err := filepath.EvalSymlinks(parent)
+			if err != nil || scanned[realParent] {
+				return err
+			}
+			entries, err := skillChildren(root, filepath.Dir(p.path))
+			if err != nil {
+				return err
+			}
+			scanned[realParent] = true
+			for _, entry := range entries {
+				if entry.IsDir() && (skillStageName.MatchString(entry.Name()) || legacySkillStageName.MatchString(entry.Name())) {
+					stage := filepath.Join(realParent, entry.Name())
+					result.Notices = append(result.Notices, cli.Notice{
+						Code:    "skill_stage_kept",
+						Message: fmt.Sprintf("Kept skill staging directory %s. Check it for personal files before deleting it.", stage),
+					})
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			result.Notices = append(result.Notices, cli.Notice{
+				Code:    "skill_stage_scan_failed",
+				Message: fmt.Sprintf("Could not check %s for retained staging directories: %v. Inspect that directory for personal files.", parent, err),
+			})
+		}
+	}
 }
 
 func skillSymlink(path string) error {
