@@ -726,7 +726,7 @@ func TestAuthorRefusals(t *testing.T) {
 	}
 	write(skills + "    - {id: check, path: check}\n")
 	publicationGit(t, dir, "init", "--quiet")
-	publicationGit(t, dir, "add", "check/SKILL.md")
+	publicationGit(t, dir, "add", "-f", "--", "check/SKILL.md")
 	if err := os.Remove("check/SKILL.md"); err != nil {
 		t.Fatal(err)
 	}
@@ -741,7 +741,7 @@ func TestAuthorRefusals(t *testing.T) {
 	if err := os.WriteFile("check/helper.md", []byte("helper"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	publicationGit(t, dir, "add", "check/helper.md")
+	publicationGit(t, dir, "add", "-f", "--", "check/helper.md")
 	if err := os.Remove("check/helper.md"); err != nil {
 		t.Fatal(err)
 	}
