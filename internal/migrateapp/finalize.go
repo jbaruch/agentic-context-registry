@@ -231,7 +231,7 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 			})
 		}
 	}
-	if err := realize.VerifyLedgerFiles(root.Name(), ledger); err != nil {
+	if err := verifyReplacementFiles(ctx, root, ledger); err != nil {
 		report.Blockers = append(report.Blockers, migrate.Blocker{
 			Code: migrate.CodeTesslNotInstalled, Path: ".tessl",
 			Detail: "the installation is missing and ACR could not verify the replacement files: " + diagnostic.Escape(err.Error()),
@@ -278,6 +278,45 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 		report.Mode = "finalized"
 	}
 	return report, nil
+}
+
+// Personal edits to a shared file can remove the last dependency on the
+// retained manifest. Recheck ownership before accepting those edits locally.
+func verifyReplacementFiles(ctx context.Context, root *os.Root, ledger realize.Ledger) error {
+	ledger.Targets = slices.Clone(ledger.Targets)
+	snapshot := adapter.SnapshotFromRoot(root)
+	compiler := preserve.NewCompiler()
+	for i, target := range ledger.Targets {
+		if target.Ownership != realize.OwnershipShared || len(target.Entries) == 0 {
+			continue
+		}
+		file, err := snapshot.ReadFile(target.Path)
+		if err != nil {
+			return err
+		}
+		hash := migrate.HashFinalizationContent(file.Content)
+		if hash == target.OutputHash {
+			continue
+		}
+		shared := adapter.SharedTarget{Path: target.Path, Observed: &file, Previous: &target, Retained: target.Entries}
+		switch target.Entries[0].ArtifactKind {
+		case realize.ArtifactManagedBlock:
+			err = preserve.VerifyMarkdownProjectOwnership(target.Path, file.Content, &target)
+		case realize.ArtifactStructuredEntry:
+			format := adapter.ConfigJSON
+			if filepath.Ext(target.Path) == ".toml" {
+				format = adapter.ConfigTOML
+			}
+			_, err = compiler.CompileConfig(ctx, adapter.ConfigCompileRequest{Target: shared, Format: format})
+		default:
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		ledger.Targets[i].OutputHash = hash
+	}
+	return realize.VerifyLedgerFiles(root.Name(), ledger)
 }
 
 func (args migrationArgs) planFinalization(projectDirectory string, inventory migrate.Report, ledger realize.Ledger, accepted migrate.AcceptedSet, proof string) (plan migrate.FinalizePlan, blockers []migrate.Blocker, err error) {

@@ -294,9 +294,21 @@ var hookRoot = strings.NewReplacer("${CLAUDE_PROJECT_DIR}/", "", "$CLAUDE_PROJEC
 var hookQuoting = strings.NewReplacer("'", "", `"`, "", `\`, "")
 
 func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
-	raw := command
-	command = strings.ToLower(hookRoot.Replace(hookQuoting.Replace(raw)))
-	computed := strings.ContainsAny(command, "$`%*?[{") || changesDirectory.MatchString(command)
+	computed := strings.ContainsAny(hookRoot.Replace(hookQuoting.Replace(command)), "$`%*?[{") || changesDirectory.MatchString(command)
+	matchHookInputs(plan, command, reason, cwd, computed)
+}
+
+// Script bodies include unrelated expansions, comments and data literals.
+// Only a computed path or matching pattern provides evidence about an input.
+func retainFileInputs(plan *migrate.FinalizePlan, content, reason, cwd string) {
+	computed := strings.ContainsAny(content, "$`%*?[{") &&
+		(strings.Contains(strings.ToLower(content), "tessl") || strings.Contains(content, "/$") || strings.Contains(content, "/%"))
+	matchHookInputs(plan, content, reason, cwd, computed)
+}
+
+func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, computed bool) {
+	command := strings.ToLower(hookRoot.Replace(hookQuoting.Replace(raw)))
+	glob := strings.ContainsAny(command, "*?[")
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
 		if edit.Operation != "delete" {
 			return false
@@ -307,8 +319,8 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 		if stem == "" { // A dotfile without another extension is its own stem.
 			stem = name
 		}
-		possibleInput := computed && (edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/") ||
-			nativeInputPattern(raw, strings.ToLower(edit.Path), cwd))
+		state := edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/")
+		possibleInput := state && computed || glob && nativeInputPattern(raw, strings.ToLower(edit.Path), cwd)
 		// A path to a personal script below .tessl also needs its manifest.
 		installation := edit.Path == "tessl.json" && strings.Contains(command, ".tessl/")
 		if !installation && !possibleInput && !strings.Contains(command, name) && !mentionsStem(command, stem) {
@@ -329,7 +341,7 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 // Bare filenames can occur in expressions such as 'tessl'+'.json'.
 // A hyphen belongs to the token so --plugin does not name plugin.json.
 func mentionsStem(text, stem string) bool {
-	const boundaries = " /\r\n\t=,;:|&()<>+!@#~"
+	const boundaries = " ./\r\n\t=,;:|&()<>+!@#~"
 	for {
 		i := strings.Index(text, stem)
 		if i < 0 {
@@ -364,7 +376,12 @@ func nativeInputPattern(command, filename, cwd string) bool {
 				}
 			}
 		}
-		word := strings.ToLower(hookRoot.Replace(hookQuoting.Replace(command[span[0]:span[1]])))
+		token := command[span[0]:span[1]]
+		// A quoted program inherits the invoking shell's current directory.
+		if inner := inlineHookText(token); inner != token && strings.ContainsAny(inner, "*?[") && nativeInputPattern(inner, filename, cwd) {
+			return true
+		}
+		word := strings.ToLower(hookRoot.Replace(hookQuoting.Replace(token)))
 		end = span[1]
 		if options && strings.HasPrefix(word, "-") && word != "-" {
 			options = word != "--"
@@ -470,13 +487,11 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 	// a project file. Probe its words too, without following another script.
 	for _, word := range words {
 		if inner := inlineHookText(word); inner != word && !generated {
-			if strings.ContainsAny(inner, "*?[") {
-				retainHookInputs(plan, inner, reason, cwd)
-			}
 			words = append(words, hookWords.FindAllString(inner, -1)...)
 		}
 	}
 	for _, word := range words {
+		word = inlineHookText(word)
 		if strings.HasPrefix(word, "-") {
 			if _, value, inline := strings.Cut(word, "="); inline {
 				word = value
@@ -557,7 +572,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				strings.HasSuffix(name, "/hooks/"+adapter.HookTranslatorBasename) ||
 				strings.HasSuffix(name, "/hooks/"+adapter.WindowsHookTranslatorBasename))
 			if !runtime {
-				retainHookInputs(plan, string(file.Content), through, cwd)
+				retainFileInputs(plan, string(file.Content), through, cwd)
 			}
 			continue
 		}
@@ -574,7 +589,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				return fmt.Errorf("inspect JSON input %s: %w", migrate.DiagnosticToken(name), err)
 			}
 			if literal, ok := token.(string); ok {
-				retainHookInputs(plan, literal, through, cwd)
+				retainFileInputs(plan, literal, through, cwd)
 			}
 		}
 	}
