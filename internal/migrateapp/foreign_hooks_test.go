@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/pelletier/go-toml/v2"
@@ -285,6 +286,20 @@ func TestFinalizeMatchesDeclaredScriptArguments(t *testing.T) {
 	}
 }
 
+func TestFinalizeMatchesDeclaredHookMatcher(t *testing.T) {
+	root := seedConsumer(t)
+	const settings = ".claude/settings.json"
+	const group = `{"matcher":"Bash","hooks":[{"type":"command","command":"bash \"${TESSL_PLUGIN_DIR}/hooks/session-start.sh\""}]}`
+	writeProjectFile(t, root, ".tessl/plugins/example/alpha/.tessl-plugin/plugin.json", `{"name":"example/alpha","hooks":{"PreToolUse":[`+group+`]}}`)
+	rendered := strings.Replace(group, "${TESSL_PLUGIN_DIR}", "${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/alpha", 1)
+	other := strings.Replace(rendered, "Bash", "Write", 1)
+	writeProjectFile(t, root, settings, `{"hooks":{"PreToolUse":[`+rendered+","+other+`]}}`)
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	if got := string(planPaths(plan)[settings].After); err != nil || got != `{"hooks":{"PreToolUse":[`+other+`]}}` {
+		t.Fatalf("expected only the declared Bash group to retire: %s, %v", got, err)
+	}
+}
+
 func TestFinalizeRetainsUnrelatedEscapedScript(t *testing.T) {
 	const script = ".tessl/plugins/example/orphan/hooks/my hook.sh"
 	const settings = ".claude/settings.json"
@@ -315,7 +330,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 	const group = `{"hooks":[{"type":"command","command":"` + command + `"}]}`
 	for _, tc := range []struct{ path, config string }{
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
-		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -e -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -o pipefail -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["-c","tessl hook run"]}]}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[` + group + `]}}`},
 		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"` + command + `"}]}}`},
@@ -402,6 +417,16 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 	}
 }
 
+func TestFinalizeKeepsScriptRelativeToHookDirectory(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const config = ".github/hooks/local.json"
+	writeProjectFile(t, root, "tools/report.sh", "cat ../tessl.json\n")
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	writeProjectFile(t, root, config, `{"version":1,"hooks":{"agentStop":[{"type":"command","cwd":"tools","bash":"sh report.sh"}]}}`)
+	assertHookInputKept(t, root, config, "tessl.json")
+}
+
 func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
@@ -456,11 +481,37 @@ func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 	}
 }
 
+func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
+	plugin := strings.Replace(readProjectFile(t, root, manifest), `"name":`, `"repository":"https://github.com/owner/replacement","name":`, 1)
+	writeProjectFile(t, root, manifest, plugin)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
+	remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchiveFor(t, "owner/replacement")}
+	app := &Application{service: newService(remote), fallback: dependency.NewApplication(remote)}
+	args := []string{"migrate", "tessl", "--project", root, "--freshness", "install", "--non-interactive"}
+	if _, stderr, code := runCLI(t, app, args...); code != 0 {
+		t.Fatalf("coexistence: %d %.380s", code, stderr)
+	}
+	gitCommitFixture(t, root)
+	args = append(args, "--finalize")
+	if _, stderr, code := runCLI(t, app, args...); code != 0 {
+		t.Fatalf("finalize: %d %.380s", code, stderr)
+	}
+	assertCleanFixtureAbsent(t, root, ".tessl")
+	before := hashTreeWithModes(t, root)
+	if stdout, stderr, code := runCLI(t, app, args...); code != 0 || !strings.Contains(stdout, "tessl.json") || !mapsEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatalf("repeat manifest mapping: %d %.260s %.380s", code, stdout, stderr)
+	}
+}
+
 func TestRepeatFinalizeChecksExplicitMapping(t *testing.T) {
 	root := reviewedConsumer(t)
 	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
 	app := reviewedApplication(t)
 	const pinned = "v1.0.0"
+	selectReviewedMigrationPolicy(t, root)
+	writeProjectFile(t, root, "tessl.json", `{"dependencies":{"example/alpha":{"version":"v1.0.0"}}}`)
 	if _, stderr, code := runCLI(t, app, reviewedArgsAt(root, pinned)...); code != 0 {
 		t.Fatalf("coexistence: %d %.260s", code, stderr)
 	}
@@ -493,6 +544,9 @@ func TestRepeatFinalizeChecksExplicitMapping(t *testing.T) {
 	}
 	if _, stderr, code := finalize(pinned); code != 0 {
 		t.Fatalf("same request: %d %.260s", code, stderr)
+	}
+	if _, stderr, code := runCLI(t, app, "migrate", "tessl", "--project", root, "--map", "example/alpha=github:example/alpha", "--finalize", "--json"); code != 0 {
+		t.Fatalf("implicit literal version against identical tag: %d %.260s", code, stderr)
 	}
 	if _, stderr, code := runCLI(t, app, "migrate", "tessl", "--project", root, "--map", "example/alpha=github:example/alpha", "--freshness", "install", "--finalize", "--json"); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) {
 		t.Fatalf("implicit latest against pin: %d %.260s", code, stderr)
@@ -559,6 +613,7 @@ func TestFinalizeDeletesManifestForUnrelatedHook(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	coexist(t, root)
 	gitCommitFixture(t, root)
+	writeProjectFile(t, root, "package.json", `{"scripts":{"check":"echo ok"}}`)
 	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat package.json"}]}]}}`)
 	if _, err := finalize(t, root, false); err != nil {
 		t.Fatal(err)

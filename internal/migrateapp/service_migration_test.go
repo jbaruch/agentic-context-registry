@@ -503,6 +503,10 @@ func TestTesslPluginPathNativeHookIsTesslOwned(t *testing.T) {
 	if _, script := codexHost.tesslHookOwnership(codex, project, inventory); !script {
 		t.Fatal("Codex plugin path hook was not claimed")
 	}
+	withArgument := []byte(`{"hooks":{"Stop":[{"command":"bash \"${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/alpha/hooks/stop.sh\" session-end"}]}}`)
+	if _, script := claudeHost.tesslHookOwnership(withArgument, project, inventory); !script {
+		t.Fatal("quoted plugin path with a literal argument was not claimed")
+	}
 	user := []byte(`{"hooks":{"Stop":[{"command":"./scripts/notify.sh --state .tessl/state.json"}]}}`)
 	if _, script := claudeHost.tesslHookOwnership(user, project, inventory); script {
 		t.Fatal("unrelated user hook was claimed")

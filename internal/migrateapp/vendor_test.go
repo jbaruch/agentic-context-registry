@@ -1855,7 +1855,12 @@ func (vendorPanicRemote) DownloadReleaseAsset(context.Context, dependency.Reposi
 
 func orphanPackageArchive(t *testing.T) []byte {
 	t.Helper()
-	manifest := "schemaVersion: 1\nname: example/orphan\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/orphan\nartifacts:\n  rules:\n    - id: always\n      path: rules/always.md\n      activation:\n        mode: always\n  skills:\n    - id: review\n      path: skills/review\n"
+	return orphanPackageArchiveFor(t, "example/orphan")
+}
+
+func orphanPackageArchiveFor(t *testing.T, identity string) []byte {
+	t.Helper()
+	manifest := "schemaVersion: 1\nname: " + identity + "\nversion: 1.0.0\nsource:\n  repository: https://github.com/" + identity + "\nartifacts:\n  rules:\n    - id: always\n      path: rules/always.md\n      activation:\n        mode: always\n  skills:\n    - id: review\n      path: skills/review\n"
 	files := map[string]struct {
 		content string
 		mode    int64

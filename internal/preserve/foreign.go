@@ -69,19 +69,19 @@ func FindEmptyForeignArrays(format adapter.ConfigFormat, filename string, conten
 
 // RenderHookGroup serializes one expected command with the same field order,
 // quoting and host line endings as the native config writers.
-func RenderHookGroup(agent, event, command string, args []string, content []byte) ([]byte, error) {
+func RenderHookGroup(agent, event, matcher, command string, args []string, content []byte) ([]byte, error) {
 	switch agent {
 	case "codex":
 		return renderNativeTOMLHookEntry(adapter.ConfigEntry{
 			Container: []string{"hooks", event}, Kind: adapter.ConfigElement,
-			Representation: adapter.ConfigEntryTOMLHookTables, EncodedValue: adapter.TOMLCommandHookValue(command),
+			Representation: adapter.ConfigEntryTOMLHookTables, EncodedValue: adapter.TOMLCommandHookValueWithTimeout(matcher, command, 0),
 		}, firstEOL(content))
 	case "cursor":
 		return json.Marshal(jsonHook{Command: command})
 	case "github":
 		return json.Marshal(jsonHook{Type: "command", Bash: command})
 	case "claude-code", "gemini":
-		return json.Marshal(jsonHook{Hooks: []jsonHook{{Type: "command", Command: command, Args: args}}})
+		return json.Marshal(jsonHook{Matcher: matcher, Hooks: []jsonHook{{Type: "command", Command: command, Args: args}}})
 	default:
 		return nil, fmt.Errorf("no hook writer for %q", agent)
 	}

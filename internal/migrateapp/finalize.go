@@ -71,6 +71,7 @@ func completedFinalization(root *os.Root, options Options) (migrate.MigrationRep
 		}
 	}
 	policy, _ := freshness.Resolve(state.Project.Freshness, string(freshness.PolicyInstall), options.InstallLatest)
+	var unresolved []string
 	for id, version := range versions {
 		if mapping, mapped := sources[id]; mapped {
 			mapping.Explicit = mapping.Requested != ""
@@ -79,11 +80,42 @@ func completedFinalization(root *os.Root, options Options) (migrate.MigrationRep
 			if _, matches := matchingLock(state, mapping); !matches || !realized[mapping.Source] {
 				return migrate.MigrationReport{}, nil
 			}
+			delete(realized, mapping.Source)
 			continue
 		}
-		if !realized["vendor:"+id] && !realized["tessl:"+id] && !realized["github:"+id] {
+		switch {
+		case realized["vendor:"+id]:
+			delete(realized, "vendor:"+id)
+		case realized["tessl:"+id]:
+			delete(realized, "tessl:"+id)
+		case realized["github:"+id]:
+			delete(realized, "github:"+id)
+		default:
+			unresolved = append(unresolved, id)
+		}
+	}
+	// A removed plugin manifest could have named a different repository.
+	// Require an unambiguous, distinct declared and locked replacement.
+	for _, id := range unresolved {
+		mapping := migrate.Mapping{From: id, TesslVersion: versions[id]}
+		mapping.Requested = mapping.EffectiveRequest(versions[id], policy == freshness.PolicyInstall)
+		var source string
+		for candidate := range realized {
+			if !strings.HasPrefix(candidate, "github:") {
+				continue
+			}
+			mapping.Source = candidate
+			if _, matches := matchingLock(state, mapping); matches {
+				if source != "" {
+					return migrate.MigrationReport{}, nil
+				}
+				source = candidate
+			}
+		}
+		if source == "" {
 			return migrate.MigrationReport{}, nil
 		}
+		delete(realized, source)
 	}
 	plan, blockers, err := options.args.planFinalization(root.Name(), migrate.Report{}, ledger, migrate.AcceptedSet{})
 	if err != nil || len(plan.Edits) != 0 || len(blockers) != 0 {

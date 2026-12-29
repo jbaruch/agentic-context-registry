@@ -44,8 +44,13 @@ func isDispatcher(command string, args any) bool {
 	case "sh", "bash", "dash", "zsh", "ksh":
 		for i := 1; i+1 < len(words); i++ {
 			flag := hookQuoting.Replace(words[i])
-			if !strings.HasPrefix(flag, "-") || flag == "--" {
+			if (!strings.HasPrefix(flag, "-") && !strings.HasPrefix(flag, "+")) || flag == "--" {
 				break
+			}
+			switch flag {
+			case "-o", "+o", "-O", "+O", "--rcfile", "--init-file":
+				i++
+				continue
 			}
 			if !strings.HasPrefix(flag, "--") && strings.Contains(flag, "c") {
 				words = hookWords.FindAllString(inlineHookText(words[i+1]), -1)
@@ -69,8 +74,8 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 	}
 	type group struct{ event, raw string }
 	expected := make(map[group]bool)
-	add := func(event, command string, args []string) error {
-		raw, err := preserve.RenderHookGroup(host.agent, event, command, args, content)
+	add := func(event, matcher, command string, args []string) error {
+		raw, err := preserve.RenderHookGroup(host.agent, event, matcher, command, args, content)
 		if err != nil {
 			return err
 		}
@@ -82,12 +87,16 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 			continue
 		}
 		for _, event := range events {
-			if err := add(event, dispatcherCommand(install.Root, event, host.agent), nil); err != nil {
+			if err := add(event, "", dispatcherCommand(install.Root, event, host.agent), nil); err != nil {
 				return nil, err
 			}
 		}
 		for _, hook := range install.Hooks {
-			if (hook.Agent != "" && hook.Agent != host.agent) || !slices.Contains(events, hook.NativeEvent) || hook.Matcher != "" {
+			if (hook.Agent != "" && hook.Agent != host.agent) || !slices.Contains(events, hook.NativeEvent) {
+				continue
+			}
+			if hook.Matcher != "" && (hook.NativeEvent != "PreToolUse" || hook.Matcher != "Bash" ||
+				(host.agent != "claude-code" && host.agent != "codex")) {
 				continue
 			}
 			parsed, err := tesslplugin.ParseHookCommand(hook.Command, hook.Args)
@@ -106,7 +115,7 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 				}
 				args = append([]string{root + "/" + parsed.Path}, parsed.Args...)
 			}
-			if err := add(hook.NativeEvent, command, args); err != nil {
+			if err := add(hook.NativeEvent, hook.Matcher, command, args); err != nil {
 				return nil, err
 			}
 		}
@@ -202,7 +211,7 @@ func inlineHookText(word string) string {
 }
 
 // Inspect project files once. Never execute them or follow a second hop.
-func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason string, generated, argument bool) error {
+func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason, cwd string, generated, argument bool) error {
 	retainHookInputs(plan, command, reason, generated)
 	words := hookWords.FindAllString(command, -1)
 	if argument && len(words) > 1 {
@@ -222,7 +231,11 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				word = value
 			}
 		}
-		name := path.Clean(hookQuoting.Replace(word))
+		name := hookQuoting.Replace(word)
+		if path.IsAbs(name) {
+			continue
+		}
+		name = path.Join(cwd, name)
 		if !fs.ValidPath(name) || name == "." {
 			continue
 		}
@@ -248,9 +261,8 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		if err != nil {
 			return fmt.Errorf("inspect %s for %s: %w", migrate.DiagnosticToken(name), reason, err)
 		}
-		// Tessl manifests contain literal inputs. Their JSON braces are
-		// structural, not a hook expansion.
-		metadata := name == "tessl.json" || strings.HasPrefix(name, ".tessl/") && path.Ext(name) == ".json"
+		// Structural JSON braces are not shell expansion.
+		metadata := path.Ext(name) == ".json" && json.Valid(file.Content)
 		retainHookInputs(plan, string(file.Content), reason+" through "+migrate.DiagnosticToken(name), generated || metadata)
 	}
 	return nil
@@ -282,14 +294,20 @@ func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, con
 				if isDispatcher(command, hook["args"]) {
 					return true
 				}
-				err = inspectHookInputs(snapshot, plan, command, reason, generated, false)
+				cwd, _ := hook["cwd"].(string)
+				cwd = path.Clean(cwd)
+				if !fs.ValidPath(cwd) || strings.ContainsAny(cwd, "$`%*?[{") {
+					retainHookInputs(plan, "*", reason+" (cannot resolve hook directory)", false)
+					return false
+				}
+				err = inspectHookInputs(snapshot, plan, command, reason, cwd, generated, false)
 				if err != nil {
 					return true
 				}
 				args, _ := hook["args"].([]any)
 				for _, arg := range args {
 					if value, ok := arg.(string); ok {
-						if err = inspectHookInputs(snapshot, plan, value, reason, false, true); err != nil {
+						if err = inspectHookInputs(snapshot, plan, value, reason, cwd, false, true); err != nil {
 							return true
 						}
 					}

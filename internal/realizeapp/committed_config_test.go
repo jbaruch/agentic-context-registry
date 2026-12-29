@@ -404,8 +404,7 @@ func TestRealizePreservesRewrittenHookNeighbors(t *testing.T) {
 
 // A foreign tool that re-serializes a JSON config sorts object keys and
 // re-indents it, changing no value. Every JSON adapter's managed hook, which
-// shares its file with project content, must survive. Grok refuses to share a
-// checkout with Claude Code or Cursor.
+// shares its file with project content, must survive.
 func TestRealizePreservesKeyReorderedHooks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -1028,7 +1028,7 @@ func matchingLock(existing dependency.State, mapping migrate.Mapping) (dependenc
 	if mapping.Explicit || mapping.Requested == "latest" {
 		return locked, locked.Requested == mapping.Requested
 	}
-	return locked, dependency.TagMatchesVersion(locked.Tag, mapping.TesslVersion)
+	return locked, locked.Tag == mapping.TesslVersion || dependency.TagMatchesVersion(locked.Tag, mapping.TesslVersion)
 }
 
 func (service *Service) resolveMapping(ctx context.Context, existing dependency.State, mapping migrate.Mapping) (string, dependency.LockedDependency, *dependency.Release, bool, error) {
@@ -1294,9 +1294,9 @@ func hookScript(command string, args any) string {
 	if strings.ContainsAny(command, "&|;<>\n\r`\\()") {
 		return ""
 	}
-	if len(command) >= 2 && (command[0] == '\'' || command[0] == '"') && command[len(command)-1] == command[0] {
-		command = command[1 : len(command)-1]
-	} else if strings.ContainsAny(command, " \t") {
+	if word := hookWords.FindString(command); word != "" && strings.HasPrefix(command, word) {
+		command = inlineHookText(word)
+	} else {
 		return ""
 	}
 	if strings.ContainsAny(command, "'\"") {
