@@ -417,6 +417,26 @@ func TestHostilePluginPathStopHookNeedsALiveManifest(t *testing.T) {
 	}
 }
 
+func TestFinalizeRejectsNonregularManifestBeforeInventory(t *testing.T) {
+	for _, installed := range []bool{true, false} {
+		root := t.TempDir()
+		if installed {
+			if err := os.Mkdir(filepath.Join(root, ".tessl"), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Mkdir(filepath.Join(root, "tessl.json"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		before := hashTreeWithModes(t, root)
+		report, err := finalize(t, root, false)
+		var migrationErr *Error
+		if !errors.As(err, &migrationErr) || migrationErr.Code != "tessl_manifest_absent" || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+			t.Fatalf("expected the manifest refusal without writes installed=%t: %v", installed, err)
+		}
+	}
+}
+
 // TestHostileFinalizationRequiresCurrentCoexistenceState proves #8 refuses to
 // remove Tessl until the host-selection-safe ACR realization has been applied.
 func TestHostileFinalizationRequiresCurrentCoexistenceState(t *testing.T) {

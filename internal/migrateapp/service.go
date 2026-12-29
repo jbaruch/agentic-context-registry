@@ -195,7 +195,10 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	}
 	manifestPath := filepath.Join(projectDirectory, "tessl.json")
 	tesslRoot := filepath.Join(projectDirectory, ".tessl")
-	_, manifestErr := os.Lstat(manifestPath)
+	manifestInfo, manifestErr := os.Lstat(manifestPath)
+	if manifestErr == nil && !manifestInfo.Mode().IsRegular() {
+		return migrate.MigrationReport{}, namedError(cli.CodeTesslManifestAbsent, "tessl.json must be a regular file", nil)
+	}
 	_, rootErr := os.Lstat(tesslRoot)
 	missingInstall := errors.Is(rootErr, os.ErrNotExist)
 	var inventory migrate.Report
@@ -266,12 +269,11 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			TextMessage: reason + "\n" + remedy, Cause: manifestErr, Actionable: true,
 		}
 	}
-	if info, err := os.Lstat(manifestPath); errors.Is(err, os.ErrNotExist) {
-		return migrate.MigrationReport{}, namedError(cli.CodeTesslManifestAbsent, "tessl.json is required to establish live Tessl package ownership", err)
-	} else if err != nil {
-		return migrate.MigrationReport{}, fmt.Errorf("inspect tessl.json: %w", err)
-	} else if !info.Mode().IsRegular() {
-		return migrate.MigrationReport{}, namedError(cli.CodeTesslManifestAbsent, "tessl.json must be a regular file", nil)
+	if errors.Is(manifestErr, os.ErrNotExist) {
+		return migrate.MigrationReport{}, namedError(cli.CodeTesslManifestAbsent, "tessl.json is required to establish live Tessl package ownership", manifestErr)
+	}
+	if manifestErr != nil {
+		return migrate.MigrationReport{}, fmt.Errorf("inspect tessl.json: %w", manifestErr)
 	}
 	if !options.Finalize {
 		inventory, err = service.Inventory(projectDirectory)
