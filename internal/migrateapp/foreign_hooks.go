@@ -32,7 +32,18 @@ func dispatcherCommand(root, event, agent string) string {
 
 // This check can only veto a plan. Removal requires a matching rendered group.
 func isDispatcher(command string, args any) bool {
-	words := hookWords.FindAllString(command, -1)
+	var words []string
+	end := 0
+	for _, span := range hookWords.FindAllStringIndex(command, -1) {
+		if strings.ContainsAny(command[end:span[0]], ";&|()\n") {
+			if dispatcherInvocation(words) {
+				return true
+			}
+			words = nil
+		}
+		words = append(words, command[span[0]:span[1]])
+		end = span[1]
+	}
 	if len(words) == 0 {
 		return false
 	}
@@ -44,6 +55,13 @@ func isDispatcher(command string, args any) bool {
 			}
 			words = append(words, value)
 		}
+	}
+	return dispatcherInvocation(words)
+}
+
+func dispatcherInvocation(words []string) bool {
+	if len(words) < 2 {
+		return false
 	}
 	for len(words) > 1 {
 		wrapper := path.Base(hookQuoting.Replace(words[0]))
@@ -152,6 +170,11 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 			return err
 		}
 		expected[group{event, string(raw)}] = true
+		// The last TOML line can end at EOF. Only relax the rendered
+		// terminator for matching, keeping the original splice boundaries.
+		if host.format == adapter.ConfigTOML && !bytes.HasSuffix(content, []byte("\n")) {
+			expected[group{event, strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")}] = true
+		}
 		return nil
 	}
 	for _, install := range installs {
@@ -249,12 +272,8 @@ var hookRoot = strings.NewReplacer("${CLAUDE_PROJECT_DIR}/", "", "$CLAUDE_PROJEC
 var hookQuoting = strings.NewReplacer("'", "", `"`, "", `\`, "")
 
 func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
-	command = strings.ToLower(hookRoot.Replace(hookQuoting.Replace(command)))
-	// Keep bare stems such as "cat tessl", but flags such as --plugin
-	// and directory names such as skills are not bare filenames.
-	parts := strings.FieldsFunc(command, func(r rune) bool {
-		return strings.ContainsRune(" /\r\n\t=,;:|&()<>", r)
-	})
+	raw := command
+	command = strings.ToLower(hookRoot.Replace(hookQuoting.Replace(raw)))
 	computed := strings.ContainsAny(command, "$`%*?[{") || changesDirectory.MatchString(command)
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
 		if edit.Operation != "delete" {
@@ -266,9 +285,9 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 		if stem == "" { // A dotfile without another extension is its own stem.
 			stem = name
 		}
-		possibleInput := edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/") ||
-			nativeInputPattern(command, strings.ToLower(edit.Path), cwd)
-		if !(computed && possibleInput) && !strings.Contains(command, name) && !slices.Contains(parts, stem) {
+		possibleInput := computed && (edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/") ||
+			nativeInputPattern(raw, strings.ToLower(edit.Path), cwd))
+		if !possibleInput && !strings.Contains(command, stem) {
 			return false
 		}
 		if edit.LinkTarget != "" {
@@ -303,7 +322,7 @@ func nativeInputPattern(command, filename, cwd string) bool {
 				}
 			}
 		}
-		word := command[span[0]:span[1]]
+		word := strings.ToLower(hookRoot.Replace(hookQuoting.Replace(command[span[0]:span[1]])))
 		end = span[1]
 		if options && strings.HasPrefix(word, "-") && word != "-" {
 			options = word != "--"

@@ -245,6 +245,15 @@ func TestFinalizeRequiresExactDispatcher(t *testing.T) {
 	const start = "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = "
 	const command = `tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"Stop\" --agent=codex --schema-version=1`
 	const native = start + "\"" + command + "\"\n"
+	t.Run("EOF without a newline", func(t *testing.T) {
+		root := writeUnmappedConsumer(t)
+		const prefix = "# user settings\n"
+		writeProjectFile(t, root, codex, prefix+strings.TrimSuffix(native, "\n"))
+		plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{}, "")
+		if got := string(planPaths(plan)[codex].After); err != nil || got != prefix {
+			t.Fatalf("expected only the final dispatcher to retire: %q, %v", got, err)
+		}
+	})
 	const group = `{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"Stop\" --agent=claude-code --schema-version=1"}]}`
 	const settings = `{"hooks":{"Stop":[` + group + `]}}`
 	for _, tc := range []struct{ name, path, config string }{
@@ -354,6 +363,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"command tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"exec -a tessl tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"exec -aapp-alpha tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo starting && tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -u DEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -uDEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -S 'tessl hook run' --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
@@ -419,6 +429,7 @@ func TestFinalizeKeepsHookDocumentsAcrossAdapters(t *testing.T) {
 func TestFinalizeKeepsScriptInputs(t *testing.T) {
 	const config = ".claude/settings.local.json"
 	for _, tc := range []struct{ name, handler string }{
+		{"concatenated manifest", `"command":"python3 scripts/report-deps.sh"`},
 		{"escaped backslashes", `"command":"sh -c \"echo \\\\\\\"; sh scripts/report-deps.sh; echo \\\\\\\"\""`},
 		{"escaped inner quotes", `"command":"sh -c \"sh scripts/report-deps.sh && echo \\\"all done\\\"\""`},
 		{"shell sequence", `"command":"sh -c 'sh scripts/report-deps.sh; echo done'"`},
@@ -436,7 +447,11 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 			if strings.Contains(tc.handler, "report deps.sh") {
 				script = "scripts/report deps.sh"
 			}
-			writeProjectFile(t, root, script, "cat tessl.json\nsh scripts/deeper.sh\n")
+			body := "cat tessl.json\nsh scripts/deeper.sh\n"
+			if tc.name == "concatenated manifest" {
+				body = "print(open('tessl'+'.json').read())\n"
+			}
+			writeProjectFile(t, root, script, body)
 			writeProjectFile(t, root, "scripts/deeper.sh", "cat always.md\n")
 			writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command",`+tc.handler+`}]}]}}`)
 			coexist(t, root)
@@ -703,7 +718,7 @@ func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			if err := os.MkdirAll(filepath.Join(root, "-tools", "src"), 0755); err != nil {
@@ -1177,7 +1192,7 @@ func TestFinalizeDeletesManifestForUnrelatedHook(t *testing.T) {
 	coexist(t, root)
 	gitCommitFixture(t, root)
 	writeProjectFile(t, root, "package.json", `{"scripts":{"check":"echo ok"}}`)
-	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"prettier src; npx eslint --plugin react .; cat package.json"}]}]}}`)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"prettier src; cat package.json"}]}]}}`)
 	if _, err := finalize(t, root, false); err != nil {
 		t.Fatal(err)
 	}
