@@ -1,0 +1,140 @@
+package skillquality
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+)
+
+func absoluteExecutable(name string) (string, error) {
+	path, err := exec.LookPath(name)
+	if err != nil || !filepath.IsAbs(path) {
+		return "", diagnostic.WithAdvice(errors.New(name+" unavailable"), "install "+name+" on an absolute PATH entry")
+	}
+	return path, nil
+}
+
+func runNativeReview(ctx context.Context, input *cli.Invocation, name, executable string, args []string, prompt []byte, read func(io.Reader) ([]byte, string, error)) (response []byte, model string, err error) {
+	if executable == "" {
+		executable, err = absoluteExecutable(name)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	parent := os.TempDir()
+	if input != nil {
+		parent, err = outsideReviewTemp(parent, *input)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	dir, err := os.MkdirTemp(parent, "acr-review-*")
+	if err != nil {
+		return nil, "", diagnostic.WithAdvice(errors.New("cannot create the temporary review working directory"), "check the temporary directory permissions")
+	}
+	defer func() {
+		if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
+			response, model, err = nil, "", errors.Join(err, diagnostic.WithAdvice(errors.New("cannot remove the temporary review working directory"), "check temporary directory permissions"))
+		}
+	}()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.Dir = dir
+	// Keep the schema in the prompt so the native session needs no output tool.
+	cmd.Stdin = io.MultiReader(strings.NewReader("Return one JSON object matching the following schema, without Markdown.\n"),
+		bytes.NewReader(reviewSchema), strings.NewReader("\n"), bytes.NewReader(prompt))
+	cmd.WaitDelay = time.Second
+	// Own the pipe so cancellation also interrupts reads if a descendant holds stdout.
+	stdout, writer, err := os.Pipe()
+	if err != nil {
+		return nil, "", diagnostic.WithAdvice(errors.New("cannot open review output pipe"), "check available file descriptors")
+	}
+	defer stdout.Close()
+	stop := context.AfterFunc(ctx, func() { stdout.Close() })
+	defer stop()
+	cmd.Stdout = writer
+	err = cmd.Start()
+	writer.Close()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		return nil, "", diagnostic.WithAdvice(errors.New("cannot start "+name), "check the native installation")
+	}
+	response, model, err = read(stdout)
+	if err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		cancel()
+	}
+	waitErr := cmd.Wait()
+	if err != nil {
+		return nil, "", err
+	}
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
+	}
+	if waitErr != nil {
+		return nil, "", diagnostic.WithAdvice(errors.New(name+" exited unsuccessfully"), "check the native login, model and CLI compatibility")
+	}
+	return response, model, nil
+}
+
+func outsideReviewTemp(parent string, input cli.Invocation) (string, error) {
+	tempError := diagnostic.WithAdvice(errors.New("cannot use the temporary directory for an isolated skill review"), "set TMPDIR (TMP or TEMP on Windows) to an accessible directory outside the project, the skill, and any Git checkout")
+	parent, err := filepath.Abs(parent)
+	if err != nil {
+		return "", tempError
+	}
+	parent, err = filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", tempError
+	}
+	projectDir, err := filepath.Abs(projectPath(".", input.ProjectDirectory))
+	if err != nil {
+		return "", tempError
+	}
+	projectDir, err = filepath.EvalSymlinks(projectDir)
+	if err != nil {
+		return "", tempError
+	}
+	project, err := os.Stat(projectDir)
+	if err != nil {
+		return "", tempError
+	}
+	skill, err := skillFile(input.ProjectDirectory, input.SkillPath)
+	if err != nil {
+		return "", tempError
+	}
+	skillDir, err := os.Stat(filepath.Dir(skill))
+	if err != nil {
+		return "", tempError
+	}
+	// Compare filesystem identities so aliases and case-insensitive paths
+	// cannot hide an input directory in the temp ancestry.
+	for dir := parent; ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err != nil || os.SameFile(info, project) || os.SameFile(info, skillDir) {
+			return "", tempError
+		}
+		// Refuse any marker, including a linked worktree's .git file,
+		// without opening Git metadata.
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
+			return "", tempError
+		}
+		if dir == filepath.Dir(dir) {
+			return parent, nil
+		}
+	}
+}

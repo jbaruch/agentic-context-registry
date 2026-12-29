@@ -248,7 +248,7 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	})}
 	stdout, stderr := runQuality(t, app, project, 0, "review", "--json")
 	out := decodeQuality(t, stdout)
-	if !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{}) ||
+	if !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{"codex"}) ||
 		!strings.Contains(out.Result.Instructions, "--runner claude") {
 		t.Fatalf("unexpected empty runner list: %q / %q", stdout, stderr)
 	}
@@ -275,7 +275,7 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	}
 	stdout, stderr = runQuality(t, app, project, 0, "review", "nonexistent", "--json")
 	out = decodeQuality(t, stdout)
-	if !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{"claude"}) ||
+	if !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{"claude-code", "codex"}) ||
 		!strings.Contains(out.Result.Instructions, "--runner claude") {
 		t.Fatalf("unexpected runner list: %q / %q", stdout, stderr)
 	}
@@ -287,6 +287,6 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 		t.Fatalf("Claude Code was invoked or the invocation marker could not be checked: %v", err)
 	}
 	if _, err := os.Stat(codex + ".invoked"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unsupported executable was invoked or its marker could not be checked: %v", err)
+		t.Fatalf("Codex was invoked or its marker could not be checked: %v", err)
 	}
 }

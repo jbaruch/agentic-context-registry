@@ -191,7 +191,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandReview: {
 		command:          CommandReview,
-		usage:            "acr review [PATH] [--runner claude [--model NAME]] [--json]",
+		usage:            "acr review [PATH] [--runner AGENT [--model NAME]] [--json]",
 		summary:          "List available review runners or score project skills with an explicitly selected runner",
 		maximumArguments: 1,
 	},
@@ -328,7 +328,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 		invocation.SkillPackageRoot = flags.skillPackageRoot
 		invocation.SkillMaxLines = flags.skillMaxLines
 		if flags.skillReviewModel != "" && flags.skillReviewRunner == "" {
-			return Invocation{}, false, usageError("--model requires --runner claude")
+			return Invocation{}, false, usageError("--model requires --runner AGENT")
 		}
 		invocation.SkillReviewRunner = flags.skillReviewRunner
 		invocation.SkillReviewModel = flags.skillReviewModel
@@ -608,16 +608,13 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				flags.evalRepeats = repeats
 			case "--model":
 				if !ValidReviewModel(value) {
-					return parsedFlags{}, nil, usageError("invalid --model value\nuse a Claude Code alias or model name starting with a letter or digit and containing only letters, digits, dots, underscores or hyphens (up to 100 characters)")
+					return parsedFlags{}, nil, usageError("invalid --model value\nuse a model name or alias starting with a letter or digit and containing only letters, digits, dots, underscores or hyphens (up to 100 characters)")
 				}
 				flags.skillReviewModel = value
 			case "--runner":
 				if spec.command == CommandEval {
 					flags.evalRunner = value
 					continue
-				}
-				if value != "claude" {
-					return parsedFlags{}, nil, usageError("unsupported review runner %q\nuse --runner claude", value)
 				}
 				flags.skillReviewRunner = value
 			}
@@ -940,8 +937,8 @@ func helpFor(command Command) string {
 	}
 	if command == CommandReview {
 		builder.WriteString("  PATH                Review one SKILL.md or skill directory (default: all project skills)\n")
-		builder.WriteString("  --runner claude      Use the native Claude Code CLI (omit to list detected runners without running them)\n")
-		builder.WriteString("  --model NAME         Select a Claude Code model or alias with --runner claude (default: Claude Code chooses)\n")
+		builder.WriteString("  --runner AGENT       Use claude-code (alias claude) or codex. Omit to list detected agents.\n                      cursor, antigravity, grok and copilot retain sessions and cannot score privately.\n")
+		builder.WriteString("  --model NAME         Select the native review model or alias (requires --runner)\n")
 	}
 	if spec.allowDryRun {
 		builder.WriteString("  --dry-run           Plan without applying changes\n")

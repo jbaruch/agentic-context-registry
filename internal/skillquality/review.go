@@ -89,7 +89,7 @@ type reviewResult struct {
 	reviewAnswer
 }
 
-var errInvalidResponse = errors.New("invalid Claude Code review response")
+var errInvalidResponse = errors.New("invalid native review response")
 
 func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root) (cli.Result, error) {
 	if root == nil {
@@ -115,23 +115,17 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 	if err != nil {
 		return cli.Result{}, skillReadError(invocation.SkillPath, err)
 	}
-	if runner == nil {
-		runner, err = newClaudeRunner()
-		if err != nil {
-			return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
-		}
-	}
 	response, model, err := runner.run(ctx, prompt)
 	if err != nil {
 		if errors.Is(err, errInvalidResponse) {
 			return cli.Result{}, invalidReview(err)
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("Claude Code review interrupted (%s)\nrerun when Claude Code is available", err)
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("%s review interrupted (%s)\nrerun when the native CLI is available", invocation.SkillReviewRunner, err)
 		}
 		if invocation.SkillReviewModel != "" {
 			return cli.Result{}, adviceRefusal(cli.ExitOperational, "review_runner_unavailable", err.Error(),
-				"check access to --model "+invocation.SkillReviewModel+" or choose an available Claude Code model", err)
+				"check access to --model "+invocation.SkillReviewModel+" or choose an available model", err)
 		}
 		return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
 	}
@@ -140,10 +134,10 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 		return cli.Result{}, invalidReview(err)
 	}
 	if !cli.ValidReviewModel(model) {
-		return cli.Result{}, invalidReview(errors.New("Claude Code did not identify the review model"))
+		return cli.Result{}, invalidReview(errors.New("runner did not identify the review model"))
 	}
 	out := reviewResult{
-		RubricVersion: rubricVersion, Runner: "claude", Model: model,
+		RubricVersion: rubricVersion, Runner: invocation.SkillReviewRunner, Model: model,
 		InputDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
 		Total:       total, MaxTotal: 16, reviewAnswer: answer,
 	}
@@ -151,7 +145,7 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 }
 
 func invalidReview(err error) error {
-	return cli.Error{ExitCode: cli.ExitOperational, Code: "review_response_invalid", Cause: err, Actionable: true}.WithMessage("Claude Code returned no usable review (%s)\ncheck CLI compatibility before rerunning", err)
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "review_response_invalid", Cause: err, Actionable: true}.WithMessage("Runner returned no usable review (%s)\ncheck CLI compatibility before rerunning", err)
 }
 
 func reviewPrompt(lines []string) ([]byte, error) {

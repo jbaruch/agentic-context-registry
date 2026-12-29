@@ -59,7 +59,7 @@ The undo steps that run `acr init` or `acr realize` after restoring state apply 
 | `acr skill remove` | Nothing | ACR-owned skill directories at the selected locations | Foreign skills, project state, and hooks | Run `acr skill setup` with the same selection and scope |
 | `acr skill remove --agent NAME` | Nothing | ACR-owned skill directories for the explicitly selected agents | Other skill locations | Run `acr skill setup` with the same selection and scope |
 | `acr lint [PATH]` | Nothing | Nothing | Project and machine state, script contents, and network | No undo is needed |
-| `acr review [PATH]` | Nothing without `--runner`. With Claude Code selected, a private temporary working directory | Only its own temporary directory, if created | ACR leaves the project unchanged. Without `--runner`, it checks executable availability without launching Claude Code or checking authentication | No project undo is needed |
+| `acr review [PATH]` | Nothing without `--runner`. With an executable review runner selected, a private temporary working directory | Only its own temporary directory, if created | ACR leaves the project unchanged. Without `--runner`, it checks executable availability without launching agents or checking authentication | No project undo is needed |
 | `acr eval [PATH]` | Nothing | Nothing | Checkout, credentials and network. Preview only reads package files and checks PATH. Execution is unavailable. | No undo is needed |
 | `acr publish [PATH]` | One GitHub draft followed by an immutable visible release and exactly three release assets | A same-tag draft only after its asset names and `acr-package.json` prove ACR ownership of this exact tagged tree | Local package bytes, tags, commits, Git index, visible releases, and foreign drafts | A visible release is immutable; bump `agent-plugin.yaml`, commit, tag, and run `acr publish` for a new version |
 | `acr migrate tessl` | `agents.yaml`, `.agents/registry.lock`, ACR-owned native paths and spans, and [verified archive cache records](dependencies.md#verified-package-archive-cache); ACR's own [lock policy block](dependencies.md#committing-the-lockfile) in `.agents/.gitignore` when apply stores a different freshness policy | Obsolete ACR-owned output. The cache may evict older recognized records to make space | `tessl.json`, `.tessl/**`, `tessl__*` native output, Tessl-managed host spans/objects, and the Tessl `.gitignore` block | Rule 4; then restore the committed state and shared files and run `acr init` and `acr realize`. Keep Tessl installed |
@@ -98,3 +98,22 @@ Mutating realization and migration operations claim the project and persist sync
 ### Migration undo
 
 Finalization requires tracked Tessl evidence so the original tool can be restored. Run `git checkout tessl.json .agents/vendor`, restore any committed native/config files named by the finalization report, then run `tessl install`. ACR never prints this as a substitute for the dependency hold barrier or journal recovery; they protect different boundaries.
+
+## Skill review isolation
+
+ACR passes the selected SKILL.md, rubric and response schema to the native
+review CLI over stdin. The runner starts in a private empty directory outside
+the project, skill and Git checkouts. ACR bounds time and output, rejects
+reported tool activity and removes the directory on return.
+
+| Native CLI | Isolation and limits |
+| --- | --- |
+| Claude Code | Restricted print mode disables user and project settings. ACR requests empty tools and strict empty MCP, disables session persistence and checks the native inventory. Administrator-managed policies still apply. [CLI reference](https://code.claude.com/docs/en/cli-reference) |
+| Codex | Ephemeral `exec` skips user config and rules. A custom permission profile grants only the empty workspace read access and disables command networking. Hooks, shell, apps, plugins, web search and subagents are disabled. Codex has additional built-ins and does not attest to an empty tool inventory. ACR rejects unexpected stream activity, including any tool item. Enterprise policy can constrain the effective settings. [Noninteractive execution](https://learn.chatgpt.com/docs/non-interactive-mode) · [Permissions](https://learn.chatgpt.com/docs/permissions) |
+| Cursor | Ask mode is read-only. The print runner opens a chat `store.db`. Its local agent store writes conversation blobs. The CLI exposes no ephemeral print switch. [Cursor's 2026.12.23 CLI distribution](https://downloads.cursor.com/lab/2026.12.23-045d656/darwin/arm64/agent-cli-package.tar.gz) |
+| Antigravity | Plan mode and the terminal sandbox constrain tools. Print mode returns a conversation ID for later resume and keeps the conversation database. [Headless mode](https://antigravity.google/docs/cli/headless/) · [Conversation storage](https://antigravity.google/docs/cli/conversations/) |
+| Grok | The CLI can restrict tools and disable cross-session memory. It saves conversations in both headless and ACP modes. [Sessions](https://docs.grok.com/build/features/sessions) |
+| Copilot | The CLI can restrict available tools and disable cloud sync. Prompt-mode sessions still write a local event log. [Command reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) · [Session data](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/session-data) |
+
+ACR refuses the four session-saving CLIs before launch. A temporary working
+directory alone does not isolate their session stores.

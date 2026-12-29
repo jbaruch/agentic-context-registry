@@ -25,7 +25,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr skill status [--agent NAME]... [--project] [--json]` | Inspect installed copies of the bundled skill | Available |
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
-| `acr review [PATH] [--runner claude [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
+| `acr review [PATH] [--runner AGENT [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
 | `acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Validate a package suite and preview the invocation count offline | Preview only |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
@@ -395,46 +395,32 @@ With `--json`, project runs return a
 Successful JSON runs write to stdout. On failure the error envelope includes
 the available results on stderr. An empty project returns an empty list.
 
-Run `acr review` to list detected runners. It lists `claude` only when it finds
-the executable on an absolute `PATH` entry. Discovery does not launch Claude
-Code, check authentication, or select a runner for you.
+Run `acr review` to list native CLIs found on absolute `PATH` entries. Discovery
+uses the same six agent IDs as `acr eval` and starts no processes. To score one
+skill with your native login, run `acr review demo/SKILL.md --runner codex --json`.
+Omit the path to score every project skill.
 
-Install Claude Code with support for `--restricted` and sign in through the
-installed CLI. ACR uses that existing login and does not require an API key.
-Run `acr review --runner claude` to review all project skills or
-`acr review demo/SKILL.md --runner claude --json` for one skill.
+| Runner | How ACR handles the skill |
+| --- | --- |
+| `claude-code` (`claude` also accepted) | Restricted print mode, empty tool list and MCP configuration, settings and session persistence disabled. The CLI reports the model and its empty inventories. |
+| `codex` | Ephemeral execution with read access confined to the temporary workspace. ACR disables shell, hooks, plugins, apps, subagents and web search. Codex can expose other built-ins. ACR rejects tool events and model reroutes. |
+| `cursor`, `antigravity`, `grok`, `copilot` | Their native headless CLIs save resumable session data. Selection returns `review_runner_unavailable` before reading or sending the skill. See [review isolation](safety.md#skill-review-isolation) for each CLI's limits. |
 
-Choose a model with `acr review --runner claude --model sonnet`. ACR passes
-the alias or full name to Claude Code for each selected skill. Omit `--model`
-to use Claude Code’s default. The option requires `--runner claude`. Use up to
+Use `--model NAME` with an explicit runner. Claude Code accepts model names or
+aliases and chooses its default when omitted. Codex uses `gpt-6-luna` when
+omitted, since its event stream doesn't report the selected model. Use up to
 100 ASCII letters, digits, dots, underscores or hyphens, starting with a letter
-or digit. If the model is unavailable, check your account’s access or choose
-another model.
+or digit. Each selected skill uses one native session on your account to score
+its text against the [v4 rubric](../internal/skillquality/rubric-v4.md).
 
-Review supplies only the [v4 rubric](../internal/skillquality/rubric-v4.md)
-and the selected skill text as evidence, plus the response schema. Claude Code
-uses its own account connection for inference. ACR does not call a model API
-itself. The CLI runs in restricted mode in an empty temporary working
-directory, with setting sources and session persistence disabled. ACR only
-accepts a successful result after Claude Code reports a single session with
-empty tool and MCP inventories.
+For a scripting gate, pin the ACR version, runner and model. A single-skill
+response puts the following fields in `result`. For a project, read each
+`result.skills[].result` and check for per-skill errors.
 
-Review records the rubric version, model reported by Claude Code, SHA-256 digest
-of the input, four writing ratings, and their evidence. ACR validates the
-structured response and adds the ratings out of 16. If any dimension is
-unscored, the total is also unscored. No lint findings, linked content,
-scripts, implementation, runtime evaluations, or publication thresholds
-inform the score. A valid low score still exits 0. An unavailable runner,
-failed invocation, or five-minute timeout exits 1 with
-`review_runner_unavailable`. An unusable response exits 1 with
-`review_response_invalid`. Neither failure returns a quality score.
-
-For a scripted gate, read `result.rubric_version` (currently `"v4"`) and
-`result.model` (the name Claude Code reports, which can differ from the alias).
-Check `dimensions.description.score`, `dimensions.structure.score`,
-`dimensions.concision.score` and `dimensions.clarity.score` in that result.
-For project runs, use each `result.skills[].result`. A `null` score means
-unscored. Low scores exit 0, so apply your threshold in the script.
+- `rubric_version` identifies the built-in rubric (currently `"v4"`). `runner` records the selected spelling and `model` identifies the scorer. `input_digest` is the SHA-256 digest of the original SKILL.md bytes.
+- Each of `dimensions.description`, `dimensions.structure`, `dimensions.concision` and `dimensions.clarity` contains a `score` from 0 to 4, a `reason` and a one-based `line` citation or `null`. A `null` score means unscored and makes `total` null. Otherwise `total` is the sum out of `max_total` (16).
+- `ambiguities` lists competing interpretations with line citations, actions and a clarification. `highest_value_change` is the most valuable suggested edit or `null`.
+- Valid low scores exit 0. Apply your own threshold. Native failures and five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable response exits 1 with `review_response_invalid`. Project runs retain available results when a skill fails.
 
 ## Package evals
 

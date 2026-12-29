@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
@@ -26,11 +27,7 @@ func fakeClaude(t *testing.T, body string) (claudeRunner, string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	r, err := newClaudeRunner()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r, path
+	return claudeRunner{executable: path}, path
 }
 
 func TestClaudeNativeReview(t *testing.T) {
@@ -71,7 +68,7 @@ printf '%s\n' '`+claudeInit+`' '{"type":"assistant","message":{}}'
 		return data
 	}
 	args := strings.Split(strings.TrimSuffix(string(read(".args")), "\x00"), "\x00")
-	want := []string{"-p", "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "", "--no-session-persistence", "--output-format", "stream-json", "--verbose"}
+	want := []string{"-p", "--restricted", "--safe-mode", "--settings", `{"disableAllHooks":true}`, "--include-hook-events", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "", "--no-session-persistence", "--output-format", "stream-json", "--verbose"}
 	if !slices.Equal(args, want) {
 		t.Fatalf("args = %q", args)
 	}
@@ -90,6 +87,9 @@ func TestClaudeNativeFailures(t *testing.T) {
 		exit         string
 		canceled     bool
 	}{
+		{"tool attempt", claudeInit + "\n" + `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write"}]}}` + "\n" + success, "0", false},
+		{"missing login", `{"type":"result","subtype":"error_during_execution","is_error":true}`, "1", false},
+		{"unknown model", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true,"result":"private-output"}`, "1", false},
 		{"missing init", success, "0", false},
 		{"missing inventory", strings.Replace(claudeInit, `"tools":[]`, `"other":[]`, 1) + "\n" + success, "0", false},
 		{"null MCP", strings.Replace(claudeInit, `"mcp_servers":[]`, `"mcp_servers":null`, 1) + "\n" + success, "0", false},
@@ -160,5 +160,14 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 		if _, err := os.Stat(executable + ".started"); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("Claude launched or marker inaccessible: %v", err)
 		}
+	}
+}
+
+func TestClaudeReviewDeadline(t *testing.T) {
+	r, _ := fakeClaude(t, "exec /bin/sleep 60")
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, _, err := r.run(ctx, []byte("review")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout: %v", err)
 	}
 }

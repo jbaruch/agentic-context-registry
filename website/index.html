@@ -196,7 +196,7 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
       <thead><tr><th scope="col">Check</th><th scope="col">Scope</th><th scope="col">Availability</th></tr></thead>
       <tbody>
         <tr><th scope="row">Lint</th><td>ACR checks frontmatter, declared script paths and local links offline. It never runs the scripts.</td><td><code>acr lint</code></td></tr>
-        <tr><th scope="row">Review</th><td>Claude scores the instructions against a writing rubric. Scores can vary and never block publication.</td><td><code>acr review --runner claude</code></td></tr>
+        <tr><th scope="row">Review</th><td>Your selected runner (Claude Code or Codex) scores the instructions against a writing rubric. Scores can vary and never block publication.</td><td><code>acr review --runner codex</code></td></tr>
         <tr><th scope="row">Evals</th><td>Compare results on the same task with and without the skill, using the same success criteria.</td><td><a href="https://github.com/jbaruch/agentic-context-registry/issues/431">Coming soon</a></td></tr>
       </tbody>
     </table>

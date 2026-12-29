@@ -14,6 +14,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 const maxSkillBytes = 256 << 10
@@ -34,9 +35,13 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 		switch invocation.SkillReviewRunner {
 		case "":
 			return listReviewRunners(), nil
-		case "claude":
+		case "claude", "claude-code", "codex":
+		case "cursor", "antigravity", "grok", "copilot":
+			return cli.Result{}, adviceRefusal(cli.ExitOperational, "review_runner_unavailable",
+				invocation.SkillReviewRunner+" saves a local review session in headless mode",
+				"select claude-code or codex for an ephemeral review", nil)
 		default:
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nuse --runner claude")
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nchoose a runner listed by acr review")
 		}
 	case cli.CommandLint:
 	default:
@@ -67,20 +72,23 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 	}
 	runner := app.runner
 	if runner == nil {
-		runner = claudeRunner{input: &invocation}
+		if invocation.SkillReviewRunner == "codex" {
+			runner = codexRunner{input: &invocation}
+		} else {
+			runner = claudeRunner{input: &invocation}
+		}
 	}
 	return reviewOne(ctx, invocation, runner, scoped)
 }
 
 func listReviewRunners() cli.Result {
-	const selection = "Select a runner explicitly with acr review --runner claude (add PATH to review one skill)."
-	instructions := "No supported runners detected. Install Claude Code on an absolute PATH entry. " + selection
-	runners := []string{}
-	message := instructions
-	if _, err := newClaudeRunner(); err == nil {
-		runners = append(runners, "claude")
-		instructions = selection
-		message = "Detected review runners: claude\n" + selection
+	const selection = "Select a runner with --runner claude-code or --runner codex (add PATH to review one skill)."
+	runners := setup.InstalledExecutables()
+	instructions := selection
+	message := "Detected review runners: " + strings.Join(runners, ", ") + "\n" + selection
+	if len(runners) == 0 {
+		instructions = "Install a native agent CLI on an absolute PATH entry. " + selection
+		message = "No supported runners detected. " + instructions
 	}
 	return cli.Result{Message: message, Value: struct {
 		Runners      []string `json:"runners"`
