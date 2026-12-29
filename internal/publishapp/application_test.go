@@ -627,7 +627,7 @@ func TestAuthorRefusals(t *testing.T) {
 		parts []string
 	}{
 		{[]string{"validate", "agent-plugin.yaml", "--json"}, []string{`"code":"git_access_failed"`}},
-		{[]string{"validate", "agent-plugin.yaml"}, []string{"package directory", "Nothing was written"}},
+		{[]string{"validate", "agent-plugin.yaml"}, []string{"package directory", "Nothing was written", "acr validate ."}},
 		{[]string{"validate"}, []string{"line", "Fix", "acr validate ."}},
 	} {
 		got := run(tc.args...)
@@ -642,6 +642,9 @@ func TestAuthorRefusals(t *testing.T) {
 	}
 	if err := os.WriteFile("project/pkg/agent-plugin.yaml", []byte("name: [\n"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if got := run("validate", "project/pkg/agent-plugin.yaml"); !strings.Contains(got, "acr validate project/pkg\n") {
+		t.Errorf("missing directory retry: %s", got)
 	}
 	if got := run("validate", "pkg", "--project", "project"); !strings.Contains(got, "project/pkg/agent-plugin.yaml") || !strings.Contains(got, "acr validate pkg --project project") {
 		t.Errorf("wrong manifest or retry: %s", got)
@@ -767,6 +770,12 @@ func TestValidateManifestThroughSymlinkParent(t *testing.T) {
 	code := cli.New(&out, &diag, newApplication(nil, nil), cli.Build{Version: "test"}).Run(t.Context(), []string{"validate", path})
 	if code != cli.ExitOperational || !strings.Contains(diag.String(), "package directory") || strings.Contains(diag.String(), "Run acr validate") {
 		t.Fatalf("unsafe file-argument recovery: exit %d, %s", code, &diag)
+	}
+	diag.Reset()
+	root := filepath.Join(dir, "link") + "/.."
+	code = cli.New(&out, &diag, newApplication(nil, nil), cli.Build{Version: "test"}).Run(t.Context(), []string{"validate", root})
+	if code != cli.ExitOperational || !strings.Contains(diag.String(), root+"/"+manifest.Filename) || strings.Contains(diag.String(), filepath.Join(dir, manifest.Filename)) {
+		t.Fatalf("wrong YAML repair path: exit %d, %s", code, &diag)
 	}
 }
 

@@ -49,3 +49,8 @@ func TestValidateListsEveryInvalidDeclaration(t *testing.T) {
 		}
 	}
 }
+
+// validatePackage checks a local package without credentials, remote calls or writes.
+func validatePackage(ctx context.Context, root string) (cli.Result, error) {
+	return validateAt(ctx, root, cli.Invocation{Command: cli.CommandValidate, ValidationPath: root})
+}

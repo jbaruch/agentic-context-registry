@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -270,6 +271,10 @@ type fakeReleases struct {
 	tagExists          bool
 	lookupCalls        int
 	tagCalls           int
+	recheckErr         error
+	verifyErr          error
+	lookupErr          error
+	nonFinal           bool
 	createCalls        int
 	uploadCalls        int
 	publishCalls       int
@@ -287,6 +292,9 @@ type fakeReleases struct {
 
 func (fake *fakeReleases) LookupRelease(context.Context, dependency.Repository, string) (dependency.Release, bool, error) {
 	fake.lookupCalls++
+	if fake.createCalls > 0 && fake.lookupErr != nil {
+		return dependency.Release{}, false, fake.lookupErr
+	}
 	return fake.existing, fake.exists || (fake.createCalls > 0 && fake.existing.ID != 0), nil
 }
 
@@ -297,8 +305,12 @@ func (fake *fakeReleases) DownloadReleaseAsset(context.Context, dependency.Repos
 
 func (fake *fakeReleases) TagCommit(context.Context, dependency.Repository, string) (string, bool, error) {
 	fake.tagCalls++
+	if fake.tagCalls == 2 && fake.recheckErr != nil {
+		return "", false, fake.recheckErr
+	}
 	if fake.tagCalls <= len(fake.tagCommits) {
-		return fake.tagCommits[fake.tagCalls-1], fake.tagExists, nil
+		commit := fake.tagCommits[fake.tagCalls-1]
+		return commit, commit != "" && fake.tagExists, nil
 	}
 	return fake.tagCommit, fake.tagExists, nil
 }
@@ -314,6 +326,9 @@ func (fake *fakeReleases) CreateRelease(_ context.Context, _ dependency.Reposito
 
 func (fake *fakeReleases) UploadAsset(_ context.Context, _ dependency.Repository, _ int64, name, _ string, contents []byte) (dependency.ReleaseAsset, []byte, error) {
 	fake.uploadCalls++
+	if fake.verifyErr != nil {
+		return dependency.ReleaseAsset{ID: 1, Name: name}, nil, fake.verifyErr
+	}
 	if fake.uploadErrorAt == fake.uploadCalls {
 		return dependency.ReleaseAsset{}, nil, errors.New("injected upload failure")
 	}
@@ -325,6 +340,9 @@ func (fake *fakeReleases) UploadAsset(_ context.Context, _ dependency.Repository
 
 func (fake *fakeReleases) PublishRelease(_ context.Context, _ dependency.Repository, releaseID int64) (dependency.Release, error) {
 	fake.publishCalls++
+	if fake.nonFinal {
+		return dependency.Release{ID: releaseID, Draft: true}, nil
+	}
 	if fake.publishErr != nil {
 		return dependency.Release{}, fake.publishErr
 	}
@@ -426,4 +444,85 @@ func TestPublishMutationReceipts(t *testing.T) {
 			}
 		})
 	}
+}
+
+type unavailableTransport struct{}
+
+func (unavailableTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{Request: req, StatusCode: 503, Status: "503 Service Unavailable", Body: io.NopCloser(strings.NewReader("{}"))}, nil
+}
+
+func TestPublishInspectAfterWrite(t *testing.T) {
+	p := fixturePrepared(t)
+	client := dependency.NewGitHubClient(dependency.WithHTTPClient(&http.Client{Transport: unavailableTransport{}}),
+		dependency.WithTokenProvider(func(context.Context) string { return "fixture" }))
+	repo := dependency.Repository{Owner: "example", Name: "all-agents"}
+	_, unavailable := client.CreateRelease(t.Context(), repo, p.Identity.Tag, p.Identity.Commit)
+	_, publicationErr := client.PublishRelease(t.Context(), repo, 2)
+	_, downloadErr := client.DownloadReleaseAsset(t.Context(), repo, dependency.ReleaseAsset{URL: "https://api.github.com/asset"})
+	rejected := &dependency.GitHubAPIError{StatusCode: 422, Message: "rejected"}
+	for _, tc := range []struct {
+		name   string
+		remote fakeReleases
+		state  string
+		detail string
+	}{
+		{"delete", fakeReleases{deleteErr: unavailable}, "Deletion of draft #1", "503"},
+		{"replacement", fakeReleases{createErr: unavailable}, "deleted the previous draft #1", "Nothing was published or uploaded"},
+		{"rejected replacement", fakeReleases{createErr: rejected}, "deleted the previous draft #1", "Nothing was published or uploaded"},
+		{"rejected replacement lookup", fakeReleases{createErr: rejected, lookupErr: unavailable}, "deleted the previous draft #1", "503"},
+		{"upload", fakeReleases{uploadErrorAt: 1}, "created draft #2", "may have been accepted"},
+		{"verify", fakeReleases{verifyErr: downloadErr}, "Uploaded", "503"},
+		{"checksum", fakeReleases{corruptAt: 1}, "Uploaded", "SHA-256"},
+		{"tag probe", fakeReleases{recheckErr: unavailable}, "Uploaded", "503"},
+		{"tag missing", fakeReleases{tagCommits: []string{p.Identity.Commit, ""}}, "Uploaded", "disappeared"},
+		{"tag moved", fakeReleases{tagCommits: []string{p.Identity.Commit, "other"}}, "Uploaded", "moved"},
+		{"publication", fakeReleases{publishErr: publicationErr}, "Publication of draft #2", "503"},
+		{"receipt", fakeReleases{nonFinal: true}, "Publication of draft #2", "non-final"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, args := range [][]string{{"publish"}, {"publish", "--json"}} {
+				remote := tc.remote
+				if remote.createErr != nil || remote.deleteErr != nil {
+					remote.exists = true
+					remote.existing = dependency.Release{ID: 1, Draft: true, Assets: []dependency.ReleaseAsset{{Name: publish.MetadataAssetName}}}
+					remote.assetBytes = p.Assets.Metadata.Bytes
+				}
+				remote.tagExists = true
+				remote.tagCommit = p.Identity.Commit
+				var out, diag bytes.Buffer
+				app := newApplication(NewService(fakePreparer{prepared: p}, &remote), nil)
+				exit := cli.New(&out, &diag, app, cli.Build{Version: "test"}).Run(t.Context(), args)
+				got := diag.String()
+				if exit != 1 || !strings.Contains(got, tc.state) || !strings.Contains(got, tc.detail) || strings.Count(got, "Inspect the release at "+p.Manifest.Source.Repository+"/releases") != 1 || strings.Contains(got, "retry") {
+					t.Errorf("%v: exit %d, %s", args, exit, got)
+				}
+			}
+		})
+	}
+}
+
+func TestRejectedTargetCommit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("work/pkg", 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := fixturePrepared(t)
+	remote := &fakeReleases{tagCommit: p.Identity.Commit, tagExists: true, createErr: &dependency.GitHubAPIError{
+		StatusCode: 422, Validation: []dependency.GitHubFieldError{{Field: "target_commitish", Code: "invalid", Message: "Use an approved commit."}},
+	}}
+	app := newApplication(NewService(fakePreparer{prepared: p}, remote), nil)
+	var out, diag bytes.Buffer
+	exit := cli.New(&out, &diag, app, cli.Build{Version: "test"}).Run(t.Context(), []string{"publish", "pkg", "--project", "work"})
+	got := diag.String()
+	if exit != 1 || !strings.Contains(got, "Use an approved commit.") || !strings.Contains(got, "acr publish pkg --project work") || strings.Contains(got, "pushed tag") {
+		t.Fatalf("commit rejection: %d %s", exit, got)
+	}
+}
+
+// Publish validates and gates a package, probes immutable remote state, and
+// uploads through a draft that becomes visible only after byte verification.
+func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (Result, error) {
+	in := cli.Invocation{Command: cli.CommandPublish, PublicationPath: root, DryRun: dryRun}
+	return service.publish(ctx, root, dryRun, in.AuthorCommand())
 }

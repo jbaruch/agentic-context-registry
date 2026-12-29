@@ -22,11 +22,6 @@ type validationResult struct {
 	Files   []string `json:"files"`
 }
 
-// validatePackage checks a local package without credentials, remote calls or writes.
-func validatePackage(ctx context.Context, root string) (cli.Result, error) {
-	return validateAt(ctx, root, cli.Invocation{Command: cli.CommandValidate, ValidationPath: root})
-}
-
 func validateAt(ctx context.Context, root string, in cli.Invocation) (cli.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return cli.Result{}, err
@@ -34,7 +29,17 @@ func validateAt(ctx context.Context, root string, in cli.Invocation) (cli.Result
 	// Git is optional here: a directory outside a work tree is walked whole, and
 	// one inside it skips what Git ignores so validate lists what publish will read.
 	if info, statErr := os.Stat(root); statErr == nil && !info.IsDir() {
-		return cli.Result{}, cli.Error{Code: publish.CodeGitAccess, ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Pass the package directory containing agent-plugin.yaml. Nothing was written.")
+		failure := cli.Error{Code: publish.CodeGitAccess, ExitCode: cli.ExitOperational, Actionable: true}
+		const message = "Pass the package directory containing agent-plugin.yaml. Nothing was written."
+		// The suggested command cleans its argument. A symlink followed by ..
+		// can make that command select a different package.
+		in.ValidationPath = filepath.Dir(in.ValidationPath)
+		candidate := filepath.Join(filepath.Dir(root), manifest.Filename)
+		file, err := os.Lstat(candidate)
+		if filepath.Base(root) == manifest.Filename && err == nil && file.Mode().IsRegular() && os.SameFile(info, file) {
+			return cli.Result{}, failure.WithMessage(message+"\nRun %s", in.AuthorCommand())
+		}
+		return cli.Result{}, failure.WithMessage(message)
 	}
 	list, err := publish.PackageListing(ctx, root)
 	var value manifest.Manifest
@@ -55,7 +60,12 @@ func validateAt(ctx context.Context, root string, in cli.Invocation) (cli.Result
 		var decode *manifest.DecodeError
 		if errors.As(err, &decode) {
 			failure.Actionable = true
-			return cli.Result{}, failure.WithMessage("YAML error in %s: %s\nNothing was written. Fix the manifest, then run %s", filepath.Join(root, manifest.Filename), decode.Err, in.AuthorCommand())
+			// Preserve symlink/.. exactly as the OS opened it.
+			path := filepath.Join(root, manifest.Filename)
+			if filepath.Clean(root) != root {
+				path = root + string(filepath.Separator) + manifest.Filename
+			}
+			return cli.Result{}, failure.WithMessage("YAML error in %s: %s\nNothing was written. Fix the manifest, then run %s", path, decode.Err, in.AuthorCommand())
 		}
 		var invalid *manifest.ValidationErrors
 		if errors.As(err, &invalid) && len(invalid.Issues) > 0 {
