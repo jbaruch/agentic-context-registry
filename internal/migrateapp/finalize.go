@@ -334,6 +334,24 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 		}
 		plan.Edits = append(plan.Edits, edit)
 	}
+	// A retained plugin manifest must still describe an inventory that
+	// coexistence and finalization can read on the next invocation.
+	for _, install := range installs {
+		for _, item := range plan.Retained {
+			if item.Path == install.Root+"/.tessl-plugin/plugin.json" || item.Path == install.Root+"/tile.json" {
+				plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
+					if edit.Operation != "delete" || (edit.Path != "tessl.json" && !strings.HasPrefix(edit.Path, install.Root+"/")) {
+						return false
+					}
+					plan.Retained = append(plan.Retained, migrate.RetentionRecord{
+						Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Reason: item.Reason + " (retained installation)",
+					})
+					return true
+				})
+				break
+			}
+		}
+	}
 	// The dangling check runs against the finished plan: a retained link is
 	// only safe once every removal it could depend on is known.
 	dangling, err := args.danglingSharedLinkBlockers(projectDirectory, inventory, plan)

@@ -97,7 +97,7 @@ func isDispatcher(command string, args any) bool {
 				continue
 			}
 			if inline && i < len(words) {
-				words = hookWords.FindAllString(inlineHookText(words[i]), -1)
+				return isDispatcher(inlineHookText(words[i]), nil)
 			}
 			break
 		}
@@ -258,10 +258,8 @@ func nativeInputPattern(command, filename string) bool {
 		}
 		for pattern := strings.TrimPrefix(word, "./"); pattern != "." && pattern != "/"; pattern = path.Dir(pattern) {
 			if !strings.Contains(pattern, "/") {
-				// A directory-relative glob can name a native skill below a
-				// changed working directory. A lone wildcard is also our
-				// fallback for computed project inputs.
-				if matched, err := path.Match(pattern, path.Base(filename)); pattern != "*" && err == nil && matched {
+				// A hook may name a link after changing to its parent.
+				if matched, err := path.Match(pattern, path.Base(filename)); err == nil && matched {
 					return true
 				}
 				break
@@ -297,7 +295,7 @@ func inlineHookText(word string) string {
 
 // Inspect project files once. Never execute them or follow a second hop.
 func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason, cwd string, generated, argument bool) error {
-	command = strings.ReplaceAll(command, adapter.ClaudeHookProjectPrefix, "")
+	command = strings.ReplaceAll(adapter.StripHookStandDown(command), adapter.ClaudeHookProjectPrefix, "")
 	// A recorded wrapper is ACR boilerplate. Inspect the package script and
 	// its arguments without matching words from the launcher itself.
 	if !generated {
@@ -322,8 +320,16 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			}
 		}
 		name := hookQuoting.Replace(word)
+		if generated && strings.Contains(name, "/hooks/acr__") {
+			// Package arguments share the invocation line. The surrounding
+			// adapter guard can have unrelated expansions on later lines.
+			if _, tail, ok := strings.Cut(command, word); ok {
+				arguments, _, _ := strings.Cut(tail, "\n")
+				retainHookInputs(plan, arguments, reason)
+			}
+		}
 		if name == "cd" || name == "pushd" || name == "popd" {
-			retainHookInputs(plan, "*", reason+" (hook changes directory)")
+			retainHookInputs(plan, "$", reason+" (hook changes directory)")
 			return nil
 		}
 		base := cwd
@@ -336,7 +342,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		}
 		if strings.Contains("/"+name+"/", "/../") {
 			// Cleaning a/../b erases a before the snapshot can reject a link.
-			retainHookInputs(plan, "*", reason+" (unverified parent traversal)")
+			retainHookInputs(plan, "$", reason+" (unverified parent traversal)")
 			continue
 		}
 		name = path.Join(base, name)
@@ -365,7 +371,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 						base := path.Base(entry.Path)
 						return base == "__main__.py" || base == "package.json" || strings.HasPrefix(base, "index.")
 					}) {
-						retainHookInputs(plan, "*", reason+" (executable directory "+migrate.DiagnosticToken(name)+")")
+						retainHookInputs(plan, "$", reason+" (executable directory "+migrate.DiagnosticToken(name)+")")
 					}
 					continue
 				}
@@ -375,7 +381,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			errors.As(err, &nonDirectory) || errors.Is(err, fs.ErrPermission) {
 			// The project may supply inputs we cannot see. Keep all candidates
 			// and explain why, without weakening snapshot stability checks.
-			retainHookInputs(plan, "*", reason+" (cannot inspect "+migrate.DiagnosticToken(name)+")")
+			retainHookInputs(plan, "$", reason+" (cannot inspect "+migrate.DiagnosticToken(name)+")")
 			continue
 		}
 		if err != nil {
@@ -446,12 +452,12 @@ func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, con
 					cwd = strings.ReplaceAll(cwd, `\`, "/")
 				}
 				if strings.Contains("/"+cwd+"/", "/../") {
-					retainHookInputs(plan, "*", reason+" (unverified directory traversal)")
+					retainHookInputs(plan, "$", reason+" (unverified directory traversal)")
 					return false
 				}
 				cwd = path.Clean(cwd)
 				if !fs.ValidPath(cwd) || nativepath.Validate(cwd, "hook directory") != nil || strings.ContainsAny(cwd, "$`%*?[{") {
-					retainHookInputs(plan, "*", reason+" (cannot resolve hook directory)")
+					retainHookInputs(plan, "$", reason+" (cannot resolve hook directory)")
 					return false
 				}
 				err = inspectHookInputs(snapshot, plan, command, reason, cwd, generated, false)

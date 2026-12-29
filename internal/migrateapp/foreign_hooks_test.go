@@ -354,6 +354,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -u DEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -uDEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -S 'tessl hook run' --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh -c \"env -S 'tessl hook run' --plugin-path=.tessl/plugins/example/orphan\""}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["-c","tessl hook run"]}]}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[` + group + `]}}`},
 		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"` + command + `"}]}}`},
@@ -406,6 +407,8 @@ func TestFinalizeKeepsHookDocumentsAcrossAdapters(t *testing.T) {
 
 			assertHookInputKept(t, root, tc.path, manifest)
 			readProjectFile(t, root, "tessl.json")
+			readProjectFile(t, root, plugin+"/rules/always.md")
+			verifyRetainedPackageRetry(t, root)
 		})
 	}
 }
@@ -525,6 +528,43 @@ func TestFinalizeChecksManagedScriptContentForComputedInputs(t *testing.T) {
 	}
 }
 
+func TestFinalizeKeepsManagedClaudeArguments(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const script = ".claude/hooks/acr__example__orphan__audit/run.py"
+	writeProjectFile(t, root, script, "import sys\nprint(open(sys.argv.pop()).read())\n")
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	snapshot, err := adapter.NewRootSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snapshot.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, dry := range []bool{true, false} {
+		plan := migrate.FinalizePlan{Edits: []migrate.FinalizeEdit{{Path: "tessl.json", Kind: "manifest", Operation: "delete"}}}
+		command := adapter.ClaudeHookProjectPrefix + adapter.SingleQuote(script) + " 'tessl.json'"
+		if err := inspectHookInputs(snapshot, &plan, command, "hooks.Stop", ".", true, false); err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.Edits) != 0 || len(plan.Retained) != 1 || plan.Retained[0].Path != "tessl.json" {
+			t.Fatalf("lost literal managed hook input: %+v", plan)
+		}
+		if !dry {
+			state, files, err := dependency.LoadStateFiles(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, wrote, err := applyFinalization(t.Context(), root, files, &state, plan, nil); err != nil || wrote {
+				t.Fatalf("retention-only apply wrote=%t: %v", wrote, err)
+			}
+		}
+		readProjectFile(t, root, "tessl.json")
+	}
+}
+
 func TestFinalizeInspectsClaudeProjectLauncher(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	const config = ".claude/settings.local.json"
@@ -603,7 +643,7 @@ func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md"} {
+	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+input+`"}]}]}}`)
@@ -1073,8 +1113,18 @@ func TestFinalizeKeepsUnownedScriptsAcrossAdapters(t *testing.T) {
 				assertCleanFixtureAbsent(t, root, "tessl.json")
 			} else {
 				readProjectFile(t, root, "tessl.json")
+				verifyRetainedPackageRetry(t, root)
 			}
 		})
+	}
+}
+
+func verifyRetainedPackageRetry(t *testing.T, root string) {
+	t.Helper()
+	before := hashTreeWithModes(t, root)
+	report, err := finalize(t, root, false)
+	if err != nil || report.Wrote || len(report.Removed) != 0 || !mapsEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatalf("repeat with retained package: wrote=%t removed=%v err=%v", report.Wrote, report.Removed, err)
 	}
 }
 
