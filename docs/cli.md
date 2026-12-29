@@ -21,7 +21,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr check [--agent NAME]` | Report native-layout drift without applying changes | Available |
 | `acr validate [PATH]` | Validate the authored manifest and complete distribution file inventory locally | Available |
 | `acr skill show [reference]` | Print the bundled skill or its complete CLI reference | Available |
-| `acr skill setup [--agent NAME]... [--project] [--dry-run] [--force] [--json]` | Install or update the bundled skill | Available |
+| `acr skill setup [--agent NAME]... [--project] [--dry-run] [--force] [--replace-edited] [--json]` | Install or update the bundled skill | Available |
 | `acr skill status [--agent NAME]... [--project] [--json]` | Inspect installed copies of the bundled skill | Available |
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
@@ -323,7 +323,11 @@ Validation resolves a relative `PATH` (default `.`) against `--project`; a relat
 
 On macOS and Linux, `acr skill setup`, `status`, and `remove` default to user scope and select agents detected on the machine. Pass `--project` to use the current directory, as `acr list` and `acr check` do, and its `agents.yaml` selection. A symlinked or invalid `agents.yaml` is refused. Only a project without `agents.yaml` uses machine detection. Repeated `--agent NAME` flags override that selection. Codex, Copilot, and Antigravity share one user copy in `~/.agents/skills/acr` by default. Setting `CODEX_HOME` selects `$CODEX_HOME/skills/acr` for Codex, and `CLAUDE_CONFIG_DIR` selects `$CLAUDE_CONFIG_DIR/skills/acr` for Claude Code. An agent whose user skill directory cannot be determined is skipped with a notice.
 
-User-scope commands follow a symlinked agent configuration directory, such as `~/.claude` linked to a dotfiles checkout. All three commands use the link target. They refuse a symlink at `skills/`, at `skills/acr`, or anywhere within the skill directory. Move the reported link aside to use that location, including when running setup with `--force`. Project-scope commands stay within the project directory.
+User-scope commands follow a symlinked agent configuration directory, such as `~/.claude` linked to a dotfiles checkout. All three commands use the link target. Setup, status and remove report personal symlinks inside the skill directory as kept and leave their targets alone. If permissions prevent listing a personal directory, all three commands keep it and report its path once as `kept (unreadable)` (`action: keep` and `unreadable: true` in JSON). Symlinks at managed paths are refused. A symlinked receipt blocks that destination with exit 4. Other selected destinations are still processed. Project-scope commands stay within the project directory.
+
+Setup stages new files beside the skill. It publishes a new installation in one rename. For an existing skill it updates the reference first, then the entry point and finally the receipt. Remove deletes verified files in the same order and removes only empty directories it owns. Personal files stay at their original paths throughout. Setup, status and remove clean up abandoned staging copies under the skill directory lock. Dry runs preserve and report them. Adding a missing file to an existing skill requires a filesystem that supports exclusive rename.
+
+If interrupted, retry with the same CLI version. Setup lists files it will adopt and refreshes their receipt when they match the running bundle byte for byte. Other mismatches stay in place as possible edits. Status recommends setup only when its file plan would make a change. For example, if the receipt is missing, the entry point has personal edits and the reference is empty, status lists both files as kept. Remove never updates a stale receipt to claim a file. Setup stages independent copies under `.acr-skill-stage-v1-<nonce>/new-<nonce>/` and publishes them by rename. Setup, status and remove report each retained staging directory once with `skill_stage_kept` so you can recover personal files.
 
 Preview a project install for Codex:
 
@@ -331,11 +335,17 @@ Preview a project install for Codex:
 $ acr skill setup --project --agent codex --dry-run
 # fixture: bare
 # exit: 0
-codex: installed (PROJECT/.codex/skills/acr)
-Dry run.
+codex: Would install (PROJECT/.codex/skills/acr) — Would create ./, references/ — Would write .acr-skill-hashes, SKILL.md, references/cli.md
+Nothing was written.
 ```
 
-Setup reports `installed`, `updated`, `unchanged`, or `foreign` for each agent. A foreign copy lacks ACR's ownership marker. Setup leaves it in place and exits `4`. `--force` replaces a foreign directory, but never a file named `acr`. Status reports `current`, `outdated`, `missing`, or `foreign`. A copy is outdated when the version or either bundled file differs. Remove deletes only a marked skill directory and reports `removed`, `missing`, or `foreign`. Setup and remove accept `--dry-run` to preview the same actions. An agent whose skill operation fails reports `failed`. The command then stops with an error whose `result.agents[]` also lists the outcomes of the agents before it. The lifecycle commands support `--json` for per-agent results. A setup refusal returns those results on stdout with `"ok":false`.
+Setup installs missing files alongside personal files, including when called with `--force`. Without a receipt, setup and remove recognize each bundled file by an exact match with the current bundle or a known release shipped before receipts. A locally chosen `acr-version` does not establish ownership. Setup adopts matching files. Remove deletes them directly. Interactive setup lists each edited ACR entry point with a short diff summary and asks once whether to replace them all. Enter keeps the edits. Ctrl-C at the question exits 2 with `setup_cancelled` before applying setup changes. Dry runs, JSON output and piped input keep edits by default and report the scoped command with `--replace-edited` to replace the entry point. Setup still installs the other bundled files when the entry point is usable. If a personal entry or an empty `SKILL.md` prevents a usable installation, setup reports the conflict, installs at the other safe destinations and exits 4. Status reports `current` when both installed files match the running bundle and their receipt. An interrupted installation without a receipt reports `incomplete` with the scoped setup command. Remove reports `partially removed` when it removes files and keeps the entry point.
+
+The bundled skill lifecycle in `internal/setupapp` owns `.acr-skill-hashes`. Setup records SHA-256 hashes for files it wrote or adopted. Setup and remove compare the live bytes with that record before automatically replacing or removing a file. Explicit replacement of an edited entry point verifies its inspected bytes before writing. Remove keeps the validated receipt while a bundled file is kept, so repeated removal preserves edits. Otherwise it deletes the receipt. A directory is eligible for removal only when setup recorded creating that same directory and all its entries are eligible for removal. Pre-existing and unidentifiable directories stay in place. Preview either operation with `--dry-run`. Directory paths in the inventory end in `/`, and `./` names the skill directory.
+
+The receipt has six LF-terminated lines. The header is `ACR skill hashes schema_version=2`. The next four lines hold lowercase hexadecimal SHA-256 hashes for `SKILL.md`, `references/cli.md`, the skill directory identity and the `references/` directory identity, respectively. Directory identity uses the device, inode and birth timestamp. A dash means ownership is unknown. The final line is the SHA-256 of all preceding lines including line endings. On setup, a valid version 1 receipt migrates to version 2 even when both files are current. Its two file hashes carry forward, with dashes for pre-existing directories. A malformed or unsupported receipt grants no ownership and is kept.
+
+Text output groups agents that share a skill directory on one line. With `--json`, `result.agents[]` reports each agent's status and file actions relative to its skill directory. Skill conflicts return these results and a remedy on stderr with `error.code` set to `skill_conflict`. Setup without a selected agent exits 4 with `no_skill_agent`. Successful JSON results use stdout. Operational failures report the failed agent and preceding outcomes.
 
 ## Skill quality
 
@@ -614,12 +624,14 @@ Producer conversion refusals include `field` on the error object when the named 
 | `1` | Operational failure, including producer conversion refusals (`unknown_field`, `unmapped_field`, `agent_widening`, `ambiguous_manifest`, `manifest_conflict`, `unpublishable_content`, and #4 validation codes) |
 | `2` | Invalid command, flag, argument, or dependency source |
 | `3` | `check` found unapplied changes, or `verify` could not confirm the recorded realization |
-| `4` | A refusal listed below or a foreign copy during [skill setup](#bundled-agent-skill) |
+| `4` | A refusal listed below |
 
 ### Exit-4 refusal codes
 
 | Cause | Error code | Commands |
 | --- | --- | --- |
+| [Skill](#bundled-agent-skill) receipt symlink | `skill_conflict` | `acr skill setup`, `acr skill status`, `acr skill remove` |
+| Conflicting skill files or no selected agent | `skill_conflict`, `no_skill_agent` | `acr skill setup` |
 | Managed/unmanaged target conflict | `realization_conflict` | `acr migrate tessl`, `acr realize`, `acr check`, `acr uninstall`, `acr freshness run` |
 | Preservation conflict | `realization_conflict` | `acr migrate tessl`, `acr realize`, `acr check`, `acr uninstall`, `acr freshness run` |
 | Tessl finalization gate is blocked | `finalization_blocked` | `acr migrate tessl --finalize` |

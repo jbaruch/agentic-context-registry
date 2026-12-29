@@ -168,7 +168,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandSkill: {
 		command:          CommandSkill,
-		usage:            "acr skill show [reference]\n  acr skill setup [--agent NAME]... [--project] [--dry-run] [--force] [--json]\n  acr skill status [--agent NAME]... [--project] [--json]\n  acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]",
+		usage:            "acr skill show [reference]\n  acr skill setup [--agent NAME]... [--project] [--dry-run] [--force] [--replace-edited] [--json]\n  acr skill status [--agent NAME]... [--project] [--json]\n  acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]",
 		summary:          "Print or manage the bundled ACR agent skill",
 		minimumArguments: 1,
 		maximumArguments: 2,
@@ -242,6 +242,7 @@ type parsedFlags struct {
 	ifMissing         bool
 	skillProject      bool
 	skillForce        bool
+	replaceEdited     bool
 	skillPackageRoot  string
 	skillMaxLines     int
 	skillReviewRunner string
@@ -307,7 +308,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 		show := invocation.Subcommand == "show"
 		if len(positionals) == 2 && (!show || positionals[1] != "reference") ||
 			show && (flags.skillProject || len(flags.agents) != 0 || flags.output == OutputJSON) ||
-			flags.skillForce && invocation.Subcommand != "setup" ||
+			(flags.skillForce || flags.replaceEdited) && invocation.Subcommand != "setup" ||
 			flags.dryRun && (show || invocation.Subcommand == "status") ||
 			slices.Contains(flags.agents, AllAgents) {
 			err := usageError("usage: %s", spec.usage)
@@ -317,6 +318,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 		invocation.SkillReference = len(positionals) == 2
 		invocation.SkillProject = flags.skillProject
 		invocation.SkillForce = flags.skillForce
+		invocation.SkillReplaceEdited = flags.replaceEdited
 	case CommandLint, CommandReview:
 		if len(positionals) != 0 {
 			if positionals[0] == "" {
@@ -809,11 +811,15 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			index = next
 			flags.repository = value
 		default:
-			if spec.command == CommandSkill && name == "--force" {
+			if spec.command == CommandSkill && (name == "--force" || name == "--replace-edited") {
 				if hasInlineValue {
-					return parsedFlags{}, nil, usageError("--force does not accept a value\nremove the value")
+					return parsedFlags{}, nil, usageError("%s does not accept a value\nremove the value", name)
 				}
-				flags.skillForce = true
+				if name == "--force" {
+					flags.skillForce = true
+				} else {
+					flags.replaceEdited = true
+				}
 				continue
 			}
 			return parsedFlags{}, nil, usageError("unknown flag %q for %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
@@ -903,7 +909,8 @@ func helpFor(command Command) string {
 		builder.WriteString("  --agent NAME        Select an agent (repeatable; default: detected agents or project selection)\n")
 		builder.WriteString("  --project           Use the current project instead of the user account\n")
 		builder.WriteString("  --dry-run           Preview setup or removal without writing\n")
-		builder.WriteString("  --force             Let setup replace a foreign skill directory named acr\n")
+		builder.WriteString("  --force             Preserve personal files (also the default)\n")
+		builder.WriteString("  --replace-edited    Replace an edited ACR SKILL.md during setup\n")
 		builder.WriteString("  --json              Emit machine-readable lifecycle results\n")
 		builder.WriteString("  -h, --help          Show command help\n")
 		return builder.String()
