@@ -20,7 +20,7 @@ import (
 // A pulled root bundle can replace the committed Cursor targets before this
 // checkout retires its files. Inspect the namespace even when a rule ID changed.
 // Require both the exact former projection and the original file generation.
-func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger) (realize.Ledger, error) {
+func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, intents []realize.Intent) (realize.Ledger, error) {
 	retire := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
 	if _, err := root.Lstat(".cursor/rules"); errors.Is(err, os.ErrNotExist) {
 		return retire, nil
@@ -33,6 +33,15 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 		owned[target.Path] = true
 		if target.Path == "AGENTS.md" {
 			for _, entry := range target.Entries {
+				if entry.ArtifactKind == realize.ArtifactManagedBlock && adapter.IsPackageRulesID(entry.ArtifactID) {
+					rootRules[entry.Source] = true
+				}
+			}
+		}
+	}
+	for _, intent := range intents {
+		if intent.Path == "AGENTS.md" && intent.Action == realize.ActionEnsure {
+			for _, entry := range intent.Entries {
 				if entry.ArtifactKind == realize.ArtifactManagedBlock && adapter.IsPackageRulesID(entry.ArtifactID) {
 					rootRules[entry.Source] = true
 				}
@@ -112,26 +121,31 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 			retire.Targets = append(retire.Targets, target)
 		}
 	}
-	if len(retire.Targets) != 0 {
-		index, err := realize.RootTrackedPaths(ctx, root, []string{"."})
+	return retire, checkLegacyCursorIndex(ctx, root, retire.Targets)
+}
+
+func checkLegacyCursorIndex(ctx context.Context, root *os.Root, targets []realize.Target) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	index, err := realize.RootTrackedPaths(ctx, root, []string{"."})
+	if err != nil {
+		return err
+	}
+	for _, target := range targets {
+		exact, err := realize.ExactTargetSpelling(root, target.Path, index)
 		if err != nil {
-			return retire, err
+			return err
 		}
-		for _, target := range retire.Targets {
-			exact, err := realize.ExactTargetSpelling(root, target.Path, index)
-			if err != nil {
-				return retire, err
-			}
-			if !exact || index[target.Path] {
-				return retire, &realize.ConflictError{Operations: []realize.Operation{{
-					Kind: realize.OperationConflict, Path: target.Path,
-					Reason: "legacy rule is tracked or has an alias",
-					Advice: "review its working copy and index entry, move the legacy rule outside .cursor/rules, and retry",
-				}}}
-			}
+		if !exact || index[target.Path] {
+			return &realize.ConflictError{Operations: []realize.Operation{{
+				Kind: realize.OperationConflict, Path: target.Path,
+				Reason: "legacy Cursor file is tracked or has an alias",
+				Advice: "review its working copy and index entry, move the legacy file outside the discovery tree, and retry",
+			}}}
 		}
 	}
-	return retire, nil
+	return nil
 }
 
 func unverifiedCursorRule(filename string) error {
@@ -174,4 +188,60 @@ func matchesLegacyCursorRule(pkg adapter.Package, rule manifest.RuleArtifact, ha
 		}
 	}
 	return false, nil
+}
+
+// When another checkout has already committed the move to an imported tree,
+// the old Cursor targets survive only in this checkout's receipt.
+func migratedCursorSkills(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, replacementRoot string) ([]realize.Target, error) {
+	const prefix = ".cursor/skills/"
+	bindings := map[string]realize.Target{}
+	for _, target := range bound.Targets {
+		if strings.HasPrefix(target.Path, prefix) {
+			bindings[target.Path] = target
+		}
+	}
+	if len(bindings) == 0 {
+		return nil, nil
+	}
+	locked := map[string]realize.Target{}
+	for _, target := range committed.Targets {
+		locked[target.Path] = target
+	}
+	files, err := adapter.ProjectSkillFiles(packages, ".cursor/skills")
+	if err != nil {
+		return nil, err
+	}
+	var retired []realize.Target
+	for _, file := range files {
+		target, bound := bindings[file.Target]
+		if locked[file.Target].Path != "" {
+			continue
+		}
+		replacement := locked[path.Join(replacementRoot, strings.TrimPrefix(file.Target, prefix))]
+		matches := func(entry realize.Entry) bool {
+			return entry.Source == file.Owner.Source && entry.ArtifactID == file.Owner.ArtifactID &&
+				entry.SourcePath == file.Owner.SourcePath && entry.ArtifactKind == realize.ArtifactFile
+		}
+		if !slices.ContainsFunc(replacement.Entries, matches) {
+			continue
+		}
+		if !bound || len(target.Entries) != 1 || !matches(target.Entries[0]) ||
+			target.Entries[0].Adapter != "cursor" || target.Ownership != realize.OwnershipGenerated ||
+			target.Mode != uint32(file.Mode) || target.OutputHash != fmt.Sprintf("sha256:%x", sha256.Sum256(file.Content)) {
+			if _, err := root.Lstat(file.Target); errors.Is(err, fs.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return nil, err
+			}
+			return nil, &realize.ConflictError{Operations: []realize.Operation{{
+				Kind: realize.OperationConflict, Path: file.Target, Reason: "cannot verify the former Cursor skill file",
+				Advice: "review the legacy skill, move it outside .cursor/skills, and retry",
+			}}}
+		}
+		retired = append(retired, target)
+	}
+	if err := checkLegacyCursorIndex(ctx, root, retired); err != nil {
+		return nil, err
+	}
+	return retired, nil
 }

@@ -672,10 +672,17 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	var legacy realize.Ledger
 	if incompatible == nil {
-		legacy, err = migratedCursorRules(ctx, root, packages, committed, evidence.bound)
+		legacy, err = migratedCursorRules(ctx, root, packages, committed, evidence.bound, intents)
 		if err != nil {
 			return Result{}, err
 		}
+	}
+	if incompatible == nil && len(selected) == 0 && slices.Contains(agentIDs, "cursor") && !skillLayout.Writes("cursor") {
+		skills, err := migratedCursorSkills(ctx, root, packages, committed, evidence.bound, skillLayout.Tree("cursor"))
+		if err != nil {
+			return Result{}, err
+		}
+		legacy.Targets = append(legacy.Targets, skills...)
 	}
 	if len(legacy.Targets) != 0 {
 		scoped, err = realize.MergeLedgers(scoped, legacy)
@@ -859,7 +866,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				}
 				for _, retired := range legacy.Targets {
 					if !slices.ContainsFunc(liveApplied.Targets, func(t realize.Target) bool { return reflect.DeepEqual(t, retired) }) {
-						return nil, fmt.Errorf("legacy Cursor rule %s changed during realization; review it and retry", retired.Path)
+						return nil, fmt.Errorf("legacy Cursor file %s changed during realization; review it and retry", retired.Path)
 					}
 				}
 				_, eligible, err := realize.RootComparisonLedger(root, committed, liveApplied)
