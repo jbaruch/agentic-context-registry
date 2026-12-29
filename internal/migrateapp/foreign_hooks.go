@@ -27,12 +27,28 @@ func dispatcherCommand(root, event, agent string) string {
 
 // This check can only veto a plan. Removal still requires the exact group bytes.
 func isDispatcher(command string, args any) bool {
-	words := strings.Fields(command)
-	if len(words) == 1 && words[0] == "tessl" {
-		argv, _ := args.([]any)
-		return len(argv) >= 2 && argv[0] == "hook" && argv[1] == "run"
+	words := hookWords.FindAllString(command, -1)
+	if len(words) == 0 {
+		return false
 	}
-	return len(words) >= 3 && words[0] == "tessl" && words[1] == "hook" && words[2] == "run"
+	if argv, ok := args.([]any); ok {
+		for _, arg := range argv {
+			value, ok := arg.(string)
+			if !ok {
+				break
+			}
+			words = append(words, value)
+		}
+	}
+	switch path.Base(hookQuoting.Replace(words[0])) {
+	case "sh", "bash", "dash", "zsh", "ksh":
+		if len(words) < 3 || !strings.HasPrefix(words[1], "-") || !strings.HasSuffix(words[1], "c") {
+			return false
+		}
+		words = hookWords.FindAllString(inlineHookText(words[2]), -1)
+	}
+	return len(words) >= 3 && hookQuoting.Replace(path.Base(words[0])) == "tessl" &&
+		hookQuoting.Replace(words[1]) == "hook" && hookQuoting.Replace(words[2]) == "run"
 }
 
 // Build removal evidence from the installation and the host. No part of the
@@ -160,7 +176,22 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, genera
 	})
 }
 
-var hookWords = regexp.MustCompile(`(?:'[^']*'|"[^"]*"|\\.|[^\s'"\\;&|()<>])+`)
+var hookWords = regexp.MustCompile(`(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>])+`)
+
+// Strip just the enclosing command quotes. The inner matcher still needs
+// the script's quotes to keep filenames containing spaces together.
+func inlineHookText(word string) string {
+	if len(word) < 2 || word[0] != word[len(word)-1] {
+		return word
+	}
+	switch word[0] {
+	case '\'':
+		return word[1 : len(word)-1]
+	case '"':
+		return strings.ReplaceAll(word[1:len(word)-1], `\"`, `"`)
+	}
+	return word
+}
 
 // Inspect project files once. Never execute them or follow a second hop.
 func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason string, generated, argument bool) error {
@@ -173,8 +204,8 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 	// A quoted inline command (e.g. sh -c 'sh scripts/check.sh') can name
 	// a project file. Probe its words too, without following another script.
 	for _, word := range words {
-		if len(word) > 1 && (word[0] == '\'' || word[0] == '"') && word[len(word)-1] == word[0] {
-			words = append(words, hookWords.FindAllString(word[1:len(word)-1], -1)...)
+		if inner := inlineHookText(word); inner != word {
+			words = append(words, hookWords.FindAllString(inner, -1)...)
 		}
 	}
 	for _, word := range words {

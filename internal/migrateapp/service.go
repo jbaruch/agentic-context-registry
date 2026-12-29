@@ -228,8 +228,11 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 				blocker.Remedy = "restore the Tessl installation if you intend to migrate it, then run " + options.args.command(applyCoexistence)
 			}
 			report.Blockers = append(report.Blockers, blocker)
-			// A remaining tessl.json is unfinished Tessl state, so refuse.
+			// A missing installation cannot supply evidence for a reviewed change.
 			if manifestErr == nil {
+				if options.AcceptReviewedChanges != "" {
+					report.Blockers = append(report.Blockers, options.args.staleAcceptanceBlocker(migrate.Acceptance{}))
+				}
 				return report, &Error{
 					Code: "finalization_blocked", Message: blockedFinalizationMessage(report.Blockers, "; "), TextMessage: blockedFinalizationMessage(report.Blockers, "\n"), Remedy: blockedFinalizationRemedy(report.Blockers), Actionable: true,
 				}
