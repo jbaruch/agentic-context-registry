@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -155,7 +156,8 @@ func lint(data []byte, root, packageRoot *os.Root, folder, name string, maxLines
 			}
 		case *ast.CodeSpan:
 			target := n.Value.Str(body)
-			if inlineFile.MatchString(target) && fs.ValidPath(strings.TrimPrefix(target, "./")) {
+			if inlineFile.MatchString(target) && fs.ValidPath(strings.TrimPrefix(target, "./")) &&
+				!slices.Contains(strings.Split(target, "/"), "...") {
 				checkPath(root, packageRoot, folder, target, "reference", lineAt[n.Pos()], add)
 			}
 		}
@@ -176,7 +178,7 @@ var scheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 var percentEscape = regexp.MustCompile(`%[0-9a-fA-F]{2}|%`)
 
 // Match literal file names only. Commands, patterns and placeholders are examples.
-var inlineFile = regexp.MustCompile(`^(\./)?(scripts|references)/[\pL\pN_./+-]+$`)
+var inlineFile = regexp.MustCompile(`^(\./)?(scripts|references)/[\pL\pN_./+@-]+$`)
 
 func relativePath(path string) bool {
 	return !strings.ContainsAny(path, "\\\x00\r\n") && !strings.HasPrefix(path, "/") && !scheme.MatchString(path)

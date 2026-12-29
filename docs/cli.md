@@ -379,8 +379,10 @@ Lint also checks inline code spans containing only a literal path such as
 `scripts/check.sh` or `./references/guide.md`. It looks in the skill directory
 and then at the package root (`--root`, defaulting to the project directory).
 A path missing from both now produces `missing_reference`, so previously
-passing skills can fail. Commands, whitespace, placeholders, globs and fenced
-code blocks are skipped.
+passing skills can fail. Use `scripts/` or `references/` with an optional leading `./`.
+Each component can contain letters, digits and `_ . + @ -`. Lint skips
+ellipsis components (`...`), commands, whitespace, placeholders, globs and
+fenced code blocks.
 
 The `--json` result for one skill contains `lines` and the findings, each with
 `level`, `code`, `detail`, and `line`. Any lint error or unreadable skill

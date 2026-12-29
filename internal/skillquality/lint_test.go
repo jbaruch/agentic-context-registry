@@ -173,7 +173,7 @@ func TestLintInlinePaths(t *testing.T) {
 	writeFile(t, filepath.Join(project, "pkg", "scripts", "shared.sh"), "shared")
 	body := "---\nname: demo\ndescription: Demo\n---\n" +
 		"See `./references/local.md` and `scripts/shared.sh`.\n" +
-		"Ignore `bash scripts/run`, `scripts/run --help`, `scripts/a b`, `scripts/*.py`, `references/<name>.md`, `scripts/../x`.\n" +
+		"Ignore `bash scripts/run`, `scripts/run --help`, `scripts/a b`, `scripts/*.py`, `references/<name>.md`, `scripts/../x`, `scripts/...`, `references/.../guide.md`.\n" +
 		"```sh\n`scripts/example`\n```\n"
 	writeFile(t, file, body)
 	runs := []struct {
@@ -190,11 +190,12 @@ func TestLintInlinePaths(t *testing.T) {
 	}
 
 	writeFile(t, filepath.Join(project, "references", "guide.md"), "outside explicit root")
-	writeFile(t, file, body+"Run `./scripts/missing.py`.\nSee `references/guide.md`.\n")
+	writeFile(t, file, body+"Run `./scripts/missing.py`.\nSee `references/guide.md`.\nSee `references/api@v2.md`.\n")
 	for _, run := range runs {
 		_, stderr := runQuality(t, application{}, project, 1, run.args...)
 		if !strings.Contains(stderr, `line 10 [error] missing_reference: "./scripts/missing.py"`) ||
-			strings.Contains(stderr, `line 11 [error] missing_reference: "references/guide.md"`) != run.explicitRoot {
+			strings.Contains(stderr, `line 11 [error] missing_reference: "references/guide.md"`) != run.explicitRoot ||
+			!strings.Contains(stderr, `line 12 [error] missing_reference: "references/api@v2.md"`) {
 			t.Fatalf("%v: %s", run.args, stderr)
 		}
 	}
