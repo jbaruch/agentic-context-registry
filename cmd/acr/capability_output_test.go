@@ -457,8 +457,9 @@ func TestKeepCursorRecoveryDropsConflictingGrok(t *testing.T) {
 
 func TestInstallChecksNestedGrokDescriptorsBeforeWriting(t *testing.T) {
 	for name, descriptor := range map[string]string{
-		"invalid":   "---\nname: [nested\ndescription: Nested example.\n---\n",
-		"collision": "---\nname: skill-01\ndescription: Nested example.\n---\n",
+		"invalid":    "---\nname: [nested\ndescription: Nested example.\n---\n",
+		"open quote": "---\ndescription: \"Use when: reviewing\nname: review\n---\n",
+		"collision":  "---\nname: skill-01\ndescription: Nested example.\n---\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			parent := t.TempDir()
@@ -467,7 +468,7 @@ func TestInstallChecksNestedGrokDescriptorsBeforeWriting(t *testing.T) {
 			reverify2Put(t, plugin, "skills/skill-01/assets/template/SKILL.md", descriptor, 0644)
 			p := newJourneyProject(t, nil)
 			code := 1
-			if name == "invalid" {
+			if name != "collision" {
 				code = 4
 			}
 			out := p.run(code, "install", plugin, "--agent", "grok", "--freshness", "none", "--non-interactive")

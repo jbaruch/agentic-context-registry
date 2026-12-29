@@ -321,7 +321,7 @@ func (walk *grokSkillWalk) directory(visible, source string, ancestors map[strin
 	return nil
 }
 
-var grokUnquotedDescription = regexp.MustCompile(`(?m)^description:[ \t]+[^\r\n]+:[ \t][^\r\n]*`)
+var grokUnquotedDescription = regexp.MustCompile(`(?m)^description:[ \t]+[\pL\pN][^\r\n]*:[ \t][^\r\n]*`)
 var grokSkillSeparators = regexp.MustCompile(`[^a-z0-9]+`)
 
 func grokSkillName(filename string, content []byte) (string, error) {
