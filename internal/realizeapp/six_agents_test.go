@@ -807,6 +807,30 @@ func TestPulledCursorLockCannotHideStaleCLISkill(t *testing.T) {
 	}
 }
 
+func TestCursorLinkedSharedTreeFollowsNativeSkill(t *testing.T) {
+	root, _, service := sharedSkillFixture(t, []string{"cursor", "claude-code"}, false, firstSource)
+	if err := os.Symlink("../.claude/skills", filepath.Join(root, ".agents/skills")); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeApply, realize.ModeCheck} {
+		result, err := service.Run(isolatedSkillContext(t), root, nil, mode)
+		if err != nil || mode == realize.ModeCheck && result.Plan.HasChanges() {
+			t.Fatalf("%s: %v, plan %+v", mode, err, result.Plan)
+		}
+	}
+}
+
+func TestUnreadableCursorImportsExplainGrokDuplicate(t *testing.T) {
+	profile := t.TempDir()
+	t.Setenv("CURSOR_USER_DATA_DIR", profile)
+	writeFixture(t, filepath.Join(profile, "User/globalStorage/state.vscdb"), []byte("invalid"), 0600)
+	root, _, service := sharedSkillFixture(t, []string{"cursor", "claude-code", "grok"}, false, firstSource)
+	_, stderr, code := runCLI(t, &Application{service: service}, "realize", "--project", root)
+	if code != cli.ExitUsage || !strings.Contains(stderr, "Cannot determine Cursor skill settings") || !strings.Contains(stderr, "[compat.") || strings.Contains(stderr, "Run acr realize") {
+		t.Fatalf("unreadable Cursor settings: %d %s", code, stderr)
+	}
+}
+
 func TestCursorUnknownImportsUsesOneSharedSkill(t *testing.T) {
 	profile := t.TempDir()
 	t.Setenv("CURSOR_USER_DATA_DIR", profile)

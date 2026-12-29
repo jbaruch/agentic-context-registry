@@ -215,6 +215,16 @@ func closestSelection(ctx context.Context, root *os.Root, project dependency.Pro
 			return nil, "", err
 		}
 		if len(refused.Combinations) == 0 {
+			if skills && slices.Contains(ids, "grok") {
+				if err := planGrokSkills(slices.Clone(packages), layout); err != nil {
+					var collision *cli.Error
+					if !errors.As(err, &collision) || collision.Code != "realization_failed" {
+						return nil, "", err
+					}
+					queue = append(queue, slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == "grok" }))
+					continue
+				}
+			}
 			return &SelectionOption{Name: name, Agents: ids, shared: project.SharedSkills}, "", nil
 		}
 		if refused.SelectionNote != "" && note == "" {
@@ -255,7 +265,7 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 	for _, conflict := range layout.DuplicateSkills() {
 		for _, pkg := range packages {
 			for _, skill := range pkg.Manifest.Artifacts.Skills {
-				refused.Combinations = append(refused.Combinations, adapter.UnsupportedCombination{AdapterID: conflict.Agents[0], Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill, Remedy: fmt.Sprintf("%s loads %s. Disable one of those skill imports in its settings, or remove that tree’s producer from agents.yaml.", conflict.Agents[0], strings.Join(conflict.Trees, " and "))})
+				refused.Combinations = append(refused.Combinations, adapter.UnsupportedCombination{AdapterID: conflict.Agents[0], Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill, Remedy: conflict.Detail})
 			}
 		}
 	}

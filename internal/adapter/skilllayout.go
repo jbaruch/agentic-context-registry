@@ -232,9 +232,27 @@ func (layout SkillLayout) DuplicateSkills() []SelectionConflict {
 				}
 			}
 		}
-		conflicts = append(conflicts, SelectionConflict{Kind: ConflictSkillCopies, Agents: agents, Trees: trees})
+		conflict := SelectionConflict{Kind: ConflictSkillCopies, Agents: agents, Trees: trees}
+		conflict.Detail = layout.duplicateSkillRemedy(conflict)
+		conflicts = append(conflicts, conflict)
 	}
 	return conflicts
+}
+
+func (layout SkillLayout) duplicateSkillRemedy(conflict SelectionConflict) string {
+	agent := conflict.Agents[0]
+	var parts []string
+	for _, id := range slices.Sorted(maps.Keys(layout.problems)) {
+		parts = append(parts, fmt.Sprintf("Cannot determine %s skill settings: %v.", agentNames[id], layout.problems[id]))
+	}
+	parts = append(parts, fmt.Sprintf("%s loads %s.", agentNames[agent], strings.Join(conflict.Trees, " and ")))
+	for _, tree := range conflict.Trees {
+		if setting := switchFor(agent, tree); setting != "" {
+			parts = append(parts, fmt.Sprintf("Disable %s to stop importing %s.", setting, tree))
+			return strings.Join(parts, " ")
+		}
+	}
+	return strings.Join(append(parts, "Remove one of the tree producers from agents.yaml."), " ")
 }
 
 // SingleDelivery reports whether each selected client presents exactly one

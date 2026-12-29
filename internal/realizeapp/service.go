@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -677,7 +678,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
-	if incompatible == nil && len(selected) == 0 {
+	if incompatible == nil && contents.Skills && len(selected) == 0 {
 		for _, agent := range agentIDs {
 			if skillLayout.Writes(agent) {
 				continue
@@ -769,6 +770,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			actual := skillLayout.VisibleTrees(skills[name])
 			if conflicts := actual.DuplicateSkills(); len(conflicts) > 0 {
 				conflict := conflicts[0]
+				if len(selected) == 0 {
+					return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s No native files were written.", conflict.Detail)
+				}
 				return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run %s", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "), cli.RecoveryCommand(ctx, cli.CommandRealize, []string{}))
 			}
 			for _, notice := range actual.Notices(projectDirectory) {
@@ -1231,6 +1235,20 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 			} else if err != nil {
 				return err
 			}
+			alias := false
+			for _, tree := range written {
+				same, err := sameSkillPath(root, filename, path.Join(tree, name, "SKILL.md"))
+				if err != nil {
+					return err
+				}
+				if same {
+					alias = true
+					break
+				}
+			}
+			if alias {
+				continue
+			}
 			candidates = append(candidates, filename)
 		}
 	}
@@ -1261,7 +1279,30 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 		return nil
 	}
 	slices.Sort(extra)
-	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Move the listed skill directories outside the discovery roots, then run:\n%s", strings.Join(slices.Compact(extra), ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Move the listed skill directories outside the discovery roots (for a linked directory, remove the discovery link), then run:\n%s", strings.Join(slices.Compact(extra), ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
+}
+
+// A symlink to the same directory entry follows its replacement on update.
+// A hard link at a different path can retain the old revision.
+func sameSkillPath(root *os.Root, left, right string) (bool, error) {
+	resolve := func(file string) (string, error) {
+		if _, err := root.Stat(file); err != nil {
+			return "", err
+		}
+		return filepath.EvalSymlinks(filepath.Join(root.Name(), filepath.FromSlash(file)))
+	}
+	a, err := resolve(left)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	b, err := resolve(right)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return a == b, err
 }
 
 // refuseCopiesOfRetained detects a subset that adds copies beside a retained

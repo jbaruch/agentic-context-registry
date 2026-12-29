@@ -316,8 +316,7 @@ func explain(conflict adapter.SelectionConflict) explanation {
 			label:  "root AGENTS.md exceeds or cannot verify Antigravity's rule limit",
 		}
 	case adapter.ConflictSkillCopies:
-		reason := fmt.Sprintf("%s loads duplicate skills from %s", conflict.Agents[0], strings.Join(conflict.Trees, " and "))
-		return explanation{reason: reason, label: reason}
+		return explanation{reason: conflict.Detail, label: conflict.Detail}
 	case adapter.ConflictPackageScripts:
 		return explanation{reason: conflict.Agents[0] + " cannot load standalone package scripts in this selection", label: "cannot load standalone package scripts in this selection"}
 	case adapter.ConflictRootRuleHost:

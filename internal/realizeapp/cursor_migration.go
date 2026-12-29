@@ -201,8 +201,15 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 			bindings[target.Path] = target
 		}
 	}
-	if len(bindings) == 0 {
+	// Cursor and Grok inspect unowned descriptors during discovery, including
+	// their aliases. Only receipt-backed retirements need this migration there.
+	if len(bindings) == 0 && (agent == "cursor" || agent == "grok") {
 		return nil, nil
+	}
+	if _, err := root.Stat(nativeRoot); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
 	locked := map[string]realize.Target{}
 	for _, target := range committed.Targets {
@@ -233,6 +240,15 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 				continue
 			} else if err != nil {
 				return nil, err
+			}
+			if agent == "cursor" {
+				alias, err := sameSkillPath(root, file.Target, replacement.Path)
+				if err != nil {
+					return nil, err
+				}
+				if alias {
+					continue
+				}
 			}
 			return nil, &realize.ConflictError{Operations: []realize.Operation{{
 				Kind: realize.OperationConflict, Path: file.Target, Reason: "cannot verify the former " + agent + " skill file",
