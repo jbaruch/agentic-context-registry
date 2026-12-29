@@ -520,9 +520,17 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	autoAntigravity := invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate) && slices.Contains(agentIDs, "antigravity")
 	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(skillLayout.DuplicateSkills()) > 0
 	if conflictingSharing && command == cli.CommandFreshness {
+		persisted, _, err := dependency.LoadRootStateFiles(root)
+		if err != nil {
+			return Result{}, err
+		}
+		retry := "realize"
+		if len(persisted.Project.Dependencies) != len(persisted.Lock.Dependencies) {
+			retry = "install"
+		}
 		return Result{}, &realize.ConflictError{Operations: []realize.Operation{{
 			Kind: realize.OperationConflict, Path: dependency.ProjectFilename,
-			Reason: fmt.Sprintf("sharedSkills would load package skills twice with the current agent settings. Run %s to update the project layout", commandline.Project(projectDirectory, nil, "realize")),
+			Reason: fmt.Sprintf("sharedSkills would load package skills twice with the current agent settings. Run %s to update the project layout", commandline.Project(projectDirectory, nil, retry)),
 		}}}
 	}
 	if len(selected) == 0 && expectedFiles != nil && (autoAntigravity || conflictingSharing) {

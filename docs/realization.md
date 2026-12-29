@@ -164,7 +164,7 @@ Missing, corrupt or unsupported evidence grants no additional overwrite permissi
 
 ## Shared skill surface
 
-Session-start freshness reports a conflict if local agent settings would require changing the project’s shared skill layout. Run a full `acr realize` to apply that change.
+Session-start freshness reports a conflict if local agent settings would require changing the project’s shared skill layout. Run `acr install` when the project still has unlocked dependencies, or a full `acr realize` when its lock is complete.
 
 `.agents/skills` is a surface any generic consumer reads, not an agent tree. A project whose `agents.yaml` sets `sharedSkills: true` gets one coordinator-owned copy of every package skill at `.agents/skills/acr__<workspace>__<package>__<skill>`, with the same content and modes a per-agent skill tree receives, ledger-owned and hash-verified like any other target. Rules and hooks stay out of it: a generic consumer has no hook runtime and no rule-activation vocabulary. Codex, Cursor, Grok, Copilot and Antigravity also load the surface, so they normally reuse it. Cursor and Grok reuse this copy even when their compatibility settings cannot be read. Claude Code still writes `.claude/skills` (see [skill layout](adapters.md#skill-layout)).
 

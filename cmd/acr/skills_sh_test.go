@@ -336,6 +336,34 @@ func TestSkillsSHCLI(t *testing.T) {
 	})
 }
 
+func TestFreshnessWithMissingSkillLockReportsInstall(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "0")
+	f := &skillFixture{Remote: dependencytest.NewRemote(), t: t, tip: strings.Repeat("a", 40)}
+	ffaRun(t, f, root, 0, "install", skillSource, "--agent", "claude-code", "--agent", "grok", "--freshness", "install", "--non-interactive", "--lock-only")
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.SharedSkills = true
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	before := snapshotProjectTree(t, root)
+	out := ffaRun(t, f, root, 4, "freshness", "run", "--policy", "install")
+	if !strings.Contains(out, "acr install --project "+adapter.ShellQuote(root)) {
+		t.Fatal(out)
+	}
+	assertTreeUnchanged(t, before, root, "freshness requiring explicit install")
+	ffaRun(t, f, root, 0, "install", "--non-interactive")
+	ffaRun(t, f, root, 0, "check")
+}
+
 func TestSkillsSHFreshnessTransaction(t *testing.T) {
 	for _, failure := range []string{"success", "missing commit at replay", "changed digest at replay", "local edit", "concurrent project edit"} {
 		t.Run(failure, func(t *testing.T) {
