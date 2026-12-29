@@ -12,6 +12,8 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
+var errCodexActivity = errors.New("Codex reported a tool, error, or unexpected activity")
+
 type codexRunner struct {
 	input *cli.Invocation
 }
@@ -89,7 +91,7 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 					answer = []byte(event.Item.Text)
 				}
 			default:
-				return nil, diagnostic.WithAdvice(errors.New("Codex reported a tool, error, or unexpected activity"), "check the selected model and native CLI compatibility")
+				return nil, diagnostic.WithAdvice(errCodexActivity, "check the selected model and native CLI compatibility")
 			}
 		case "turn.completed":
 			if !turn || len(answer) == 0 {
@@ -106,14 +108,17 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 			return nil, invalid
 		}
 	}
-	if !done && reportedError {
-		return nil, diagnostic.WithAdvice(errors.New("Codex did not complete its review"), "check native login and model availability")
-	}
-	if input.N == maxStream+1 && lines.Err() == nil {
-		return nil, diagnostic.WithAdvice(errors.New("Codex returned no review events"), "check native login and model availability")
-	}
-	if !done || lines.Err() != nil || input.N == 0 {
+	if lines.Err() != nil || input.N == 0 {
 		return nil, invalid
+	}
+	if !done && reportedError {
+		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex did not complete its review: %w", io.ErrUnexpectedEOF), "check native login and model availability")
+	}
+	if input.N == maxStream+1 {
+		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex returned no review events: %w", io.ErrUnexpectedEOF), "check native login and model availability")
+	}
+	if !done {
+		return nil, fmt.Errorf("%w: %w", invalid, io.ErrUnexpectedEOF)
 	}
 	return answer, nil
 }

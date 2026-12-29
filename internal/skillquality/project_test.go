@@ -195,7 +195,7 @@ func TestProjectReviewContinuesAfterSkillFailures(t *testing.T) {
 		prompts = append(prompts, name)
 		switch name {
 		case "alpha":
-			return nil, "", errors.New("runner failure")
+			return nil, "", context.DeadlineExceeded
 		case "beta":
 			return []byte("not a review"), "fake-model", nil
 		default:
@@ -288,5 +288,33 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	}
 	if _, err := os.Stat(codex + ".invoked"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Codex was invoked or its marker could not be checked: %v", err)
+	}
+}
+
+func TestProjectReviewLimitBeforeLaunch(t *testing.T) {
+	project := t.TempDir()
+	for i := range 100 {
+		writeFile(t, filepath.Join(project, fmt.Sprint(i), "SKILL.md"), reviewSkill)
+	}
+	calls := 0
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		calls++
+		return []byte(goodAnswer), "fixture", nil
+	})}
+	runQuality(t, app, project, 0, "review", "--runner", "claude")
+	if calls != 100 {
+		t.Fatalf("expected 100 reviews, got %d", calls)
+	}
+	writeFile(t, filepath.Join(project, "100", "SKILL.md"), reviewSkill)
+	calls = 0
+	for _, runner := range []string{"claude", "claude-code", "codex", "cursor", "grok", "antigravity", "copilot"} {
+		_, stderr := runQuality(t, app, project, 1, "review", "--runner", runner, "--json")
+		if calls != 0 || !strings.Contains(stderr, "pass a skill path") || !strings.Contains(stderr, "100") {
+			t.Fatalf("%s launched %d reviews: %s", runner, calls, stderr)
+		}
+	}
+	runQuality(t, app, project, 0, "review", "100", "--runner", "claude")
+	if calls != 1 {
+		t.Fatalf("explicit skill: got %d reviews", calls)
 	}
 }

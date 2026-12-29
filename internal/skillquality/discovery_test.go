@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,17 +27,25 @@ func TestMain(m *testing.M) {
 	ctx := context.Background()
 	if os.Args[2] == "deadline" {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 	}
-	os.Exit(cli.New(os.Stdout, os.Stderr, NewApplication(nil), cli.Build{}).Run(ctx, os.Args[3:]))
+	exit := cli.New(os.Stdout, os.Stderr, NewApplication(nil), cli.Build{}).Run(ctx, os.Args[3:])
+	if deadline, ok := ctx.Deadline(); ok {
+		ready, err := os.Stat(os.Getenv("REVIEW_READY"))
+		if err != nil || ready.ModTime().After(deadline) {
+			fmt.Fprintln(os.Stderr, "fake reviewer did not reach its blocking step before the deadline")
+			os.Exit(2)
+		}
+	}
+	os.Exit(exit)
 }
 
 func runReviewFixture(t *testing.T, bin, project, mode string, args ...string) (int, string, string) {
 	t.Helper()
 	argv := append([]string{"review-fixture", mode, "review", "--project", project, "--json"}, args...)
 	cmd := exec.CommandContext(t.Context(), os.Args[0], argv...)
-	cmd.Env = append(os.Environ(), "PATH="+bin)
+	cmd.Env = append(os.Environ(), "PATH="+bin, "REVIEW_READY="+filepath.Join(bin, "review.ready"))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

@@ -35,9 +35,12 @@ func readAgentReview(reader io.Reader, parse func([]byte, *agentReview) error) (
 		}
 	}
 	if input.N == limit+1 && s.Err() == nil {
-		return nil, "", errAgentFailed
+		return nil, "", fmt.Errorf("%w: %w", errAgentFailed, io.ErrUnexpectedEOF)
 	}
-	if !review.done || s.Err() != nil || input.N == 0 || review.text == "" || len(review.text) > maxResponseBytes {
+	if !review.done && s.Err() == nil && input.N > 0 {
+		return nil, "", fmt.Errorf("%w: %w", errInvalidResponse, io.ErrUnexpectedEOF)
+	}
+	if s.Err() != nil || input.N == 0 || review.text == "" || len(review.text) > maxResponseBytes {
 		return nil, "", errInvalidResponse
 	}
 	return []byte(review.text), review.model, nil
@@ -72,6 +75,10 @@ func cursorOrGrokEvent(line []byte, review *agentReview) error {
 			default:
 				return errAgentActivity
 			}
+		}
+	case "connection":
+		if e.Subtype != "reconnecting" && e.Subtype != "reconnected" {
+			return errAgentActivity
 		}
 	case "thinking", "retry":
 	case "result":
@@ -182,7 +189,7 @@ func copilotEvent(line []byte, review *agentReview) error {
 		"session.mcp_servers_loaded", "session.tools_updated", "instruction.update":
 	case "session.error":
 		if e.Data.ErrorType == "quota" {
-			return errors.New("Copilot quota exceeded; check the native account quota")
+			return errors.New("Copilot quota is used up. Choose another --runner or wait for the quota to reset")
 		}
 		return errAgentFailed
 	case "result":

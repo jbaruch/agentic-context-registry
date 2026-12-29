@@ -101,7 +101,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("%w: incomplete or oversized Claude Code stream", errInvalidResponse)
 	}
 	if response == nil {
-		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code returned no successful result"), "check login and restricted mode support")
+		return nil, "", diagnostic.WithAdvice(fmt.Errorf("Claude Code returned no successful result: %w", io.ErrUnexpectedEOF), "check login and restricted mode support")
 	}
 	return response, model, nil
 }

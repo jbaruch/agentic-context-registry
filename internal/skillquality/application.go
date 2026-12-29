@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -34,7 +35,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	case cli.CommandReview:
 		switch invocation.SkillReviewRunner {
 		case "":
-			return listReviewRunners(ctx), nil
+			return listReviewRunners(), nil
 		case "claude", "claude-code", "codex", "cursor", "antigravity", "grok", "copilot":
 		default:
 			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nchoose a runner listed by acr review")
@@ -80,10 +81,10 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 	return reviewOne(ctx, invocation, runner, scoped)
 }
 
-func listReviewRunners(ctx context.Context) cli.Result {
+func listReviewRunners() cli.Result {
 	runners := []string{}
 	for _, agent := range setup.SupportedAgents() {
-		if _, err := reviewExecutable(ctx, agent); err == nil {
+		if _, err := lookupReviewExecutable(agent); err == nil {
 			runners = append(runners, agent)
 		}
 	}
@@ -97,6 +98,13 @@ func listReviewRunners(ctx context.Context) cli.Result {
 	if len(runners) == 0 {
 		instructions = "Install a native agent CLI on an absolute PATH entry. " + selection
 		message = "No supported runners detected. " + instructions
+	}
+	if !slices.Contains(runners, "cursor") {
+		if _, err := absoluteExecutable("agent"); err == nil {
+			const hint = " If agent is your Cursor CLI, select --runner cursor."
+			message += hint
+			instructions += hint
+		}
 	}
 	return cli.Result{Message: message, Value: struct {
 		Runners      []string `json:"runners"`

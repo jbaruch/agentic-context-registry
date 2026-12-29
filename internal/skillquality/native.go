@@ -5,6 +5,7 @@ import (
 	"context"
 	json "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -51,8 +52,21 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = dir
+	if name == "cursor" {
+		// Scope the trust marker and CLI approval settings to this session.
+		cmd.Dir = filepath.Join(dir, "workspace")
+		if err := os.Mkdir(cmd.Dir, 0700); err != nil {
+			return nil, "", diagnostic.WithAdvice(errors.New("cannot create Cursor workspace"), "check the temporary directory permissions")
+		}
+		data := filepath.Join(dir, "cursor")
+		cmd.Env = append(cmd.Environ(), "CURSOR_DATA_DIR="+data, "CURSOR_CONFIG_DIR="+data)
+	}
 	// Keep the schema in the prompt so the native session needs no output tool.
 	message := "Return one JSON object matching the following schema, without Markdown.\n" + string(reviewSchema) + "\n" + string(prompt)
+	if name == "copilot" {
+		// Encode file mentions inside JSON strings before Copilot expands @paths.
+		message = strings.ReplaceAll(message, "@", `\u0040`)
+	}
 	if name == "antigravity" {
 		payload, err := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"content": message}})
 		if err != nil {
@@ -85,6 +99,8 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	defer stdout.Close()
 	stop := context.AfterFunc(ctx, func() { stdout.Close() })
 	defer stop()
+	var stderr reviewStderr
+	cmd.Stderr = &stderr
 	cmd.Stdout = writer
 	err = cmd.Start()
 	writer.Close()
@@ -95,23 +111,51 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 		return nil, "", diagnostic.WithAdvice(errors.New("cannot start "+name), "check the native installation")
 	}
 	response, model, err = read(stdout)
-	if err != nil {
+	// A parser rejecting activity must stop the process immediately. At clean
+	// EOF, let Wait report the native exit status before classifying the stream.
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
 		cancel()
-	}
-	waitErr := cmd.Wait()
-	if err != nil {
+		_ = cmd.Wait()
 		return nil, "", err
 	}
+	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return nil, "", ctx.Err()
 	}
 	if waitErr != nil {
-		return nil, "", diagnostic.WithAdvice(errors.New(name+" exited unsuccessfully"), "check the native login, model and CLI compatibility")
+		return nil, "", diagnostic.WithAdvice(fmt.Errorf("%s: %s (%w)", name, stderr.cause(), waitErr), "check the native account, model and CLI compatibility")
+	}
+	if err != nil {
+		return nil, "", err
 	}
 	return response, model, nil
+}
+
+// Keep only a bounded excerpt to recognize common failures. Native diagnostics
+// may contain credentials or skill text, so never include them in the report.
+type reviewStderr []byte
+
+func (s *reviewStderr) Write(p []byte) (int, error) {
+	const limit = 8192
+	*s = append(*s, p[:min(len(p), limit-len(*s))]...)
+	return len(p), nil
+}
+
+func (s reviewStderr) cause() string {
+	text := strings.ToLower(string(s))
+	switch {
+	case strings.Contains(text, "quota"):
+		return "quota exhausted"
+	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"):
+		return "unknown model"
+	case strings.Contains(text, "not logged in"), strings.Contains(text, "authentication"), strings.Contains(text, "unauthorized"):
+		return "authentication failed"
+	default:
+		return "native review failed"
+	}
 }
 
 func outsideReviewTemp(parent string, input cli.Invocation) (string, error) {

@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
@@ -26,7 +25,6 @@ func fakeClaude(t *testing.T, body string) (claudeRunner, string) {
 	if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\n"+body), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir)
 	return claudeRunner{executable: path}, path
 }
 
@@ -143,6 +141,7 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 	writeFile(t, filepath.Join(checkout, ".git"), "gitdir: "+gitDir+"\n")
 	writeFile(t, filepath.Join(checkout, "scratch", "keep"), "")
 	_, executable := fakeClaude(t, "touch_marker=$0.started\nprintf started > \"$touch_marker\"")
+	t.Setenv("PATH", filepath.Dir(executable))
 	for _, tc := range []struct {
 		temp string
 		args []string
@@ -164,10 +163,12 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 }
 
 func TestClaudeReviewDeadline(t *testing.T) {
-	r, _ := fakeClaude(t, "exec /bin/sleep 60")
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	if _, _, err := r.run(ctx, []byte("review")); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("timeout: %v", err)
+	t.Parallel()
+	_, path := fakeClaude(t, "echo ready > \"$REVIEW_READY\"\nexec /bin/sleep 60")
+	project := t.TempDir()
+	writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
+	exit, _, stderr := runReviewFixture(t, filepath.Dir(path), project, "deadline", "SKILL.md", "--runner", "claude")
+	if exit != 1 || !strings.Contains(stderr, "deadline exceeded") {
+		t.Fatalf("timeout: %d %s", exit, stderr)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -19,37 +20,57 @@ import (
 
 type agentRunner struct{ input *cli.Invocation }
 
-func reviewExecutable(ctx context.Context, agent string) (string, error) {
+func lookupReviewExecutable(agent string) (string, error) {
 	switch agent {
 	case "claude-code", "claude":
 		return absoluteExecutable("claude")
 	case "antigravity":
 		return absoluteExecutable("agy")
 	case "cursor":
-		if path, err := absoluteExecutable("cursor-agent"); err == nil {
-			return path, nil
-		}
-		// Grok also installs an executable named agent. Only send the skill
-		// after its help identifies it as Cursor.
-		if path, err := absoluteExecutable("agent"); err == nil && isCursorAgent(ctx, path) {
-			return path, nil
-		}
-		return "", diagnostic.WithAdvice(errors.New("Cursor Agent unavailable"), "install cursor-agent or the Cursor agent CLI on PATH")
+		return absoluteExecutable("cursor-agent")
 	default:
 		return absoluteExecutable(agent)
 	}
 }
 
-func isCursorAgent(ctx context.Context, path string) bool {
+// Only explicit Cursor selection may execute an ambiguous binary to identify it.
+func reviewExecutable(ctx context.Context, agent string) (string, error) {
+	path, err := lookupReviewExecutable(agent)
+	if err == nil || agent != "cursor" {
+		return path, err
+	}
+	if path, err = absoluteExecutable("agent"); err == nil {
+		matches, err := isCursorAgent(ctx, path)
+		if err != nil {
+			return "", err
+		}
+		if matches {
+			return path, nil
+		}
+	}
+	return "", diagnostic.WithAdvice(errors.New("Cursor Agent unavailable"), "install cursor-agent or the Cursor agent CLI on PATH")
+}
+
+func isCursorAgent(ctx context.Context, path string) (matches bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "acr-cursor-help-*")
 	if err != nil {
-		return false
+		return false, diagnostic.WithAdvice(diagnostic.WithContext("cannot create Cursor probe directory", diagnostic.FilesystemCause(err)), "check the temporary directory and its permissions")
 	}
+	defer func() {
+		if cleanup := os.RemoveAll(dir); cleanup != nil {
+			err = errors.Join(err, diagnostic.WithAdvice(diagnostic.WithContext("cannot remove Cursor probe directory", diagnostic.FilesystemCause(cleanup)), "check temporary directory permissions"))
+		}
+	}()
 	help, err := nativeMetadata(ctx, dir, path, nil, "--help")
-	removed := os.RemoveAll(dir)
-	return removed == nil && err == nil && bytes.Contains(help, []byte("Start the Cursor Agent"))
+	if ctx.Err() != nil {
+		return false, fmt.Errorf("Cursor identity check interrupted: %w", ctx.Err())
+	}
+	if err != nil {
+		return false, diagnostic.WithAdvice(diagnostic.WithContext("cannot run agent --help", diagnostic.PathCause(err)), "check the agent executable on PATH")
+	}
+	return bytes.Contains(help, []byte("Start the Cursor Agent")), nil
 }
 
 // nativeMetadata reads a local help or configuration command without a prompt.
@@ -107,21 +128,21 @@ func (r agentRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 	var parse func([]byte, *agentReview) error
 	switch name {
 	case "cursor":
-		args = []string{"--print", "--mode", "ask", "--sandbox", "enabled",
-			"--disable-project-configs", "--exclude-workspace-context", "--output-format", "stream-json"}
+		args = []string{"--print", "--trust", "--mode", "ask", "--sandbox", "enabled",
+			"--disable-project-configs", "--disable-indexing", "--disable-codebase-ref", "--output-format", "stream-json"}
 		parse = cursorOrGrokEvent
 	case "antigravity":
 		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox", "--no-server", "--settings",
-			`{"disableSlashCommands":false,"permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}`}
+			`{"disableSlashCommands":false,"toolPermission":"strict","permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}`}
 		parse = antigravityEvent
 	case "grok":
-		args = []string{"-p", "--tools", "", "--deny", "MCPTool", "--permission-mode", "dontAsk",
+		args = []string{"-p", "--tools", "", "--deny", "Read", "--deny", "Grep", "--deny", "Edit",
+			"--deny", "Bash", "--deny", "WebFetch", "--deny", "WebSearch", "--deny", "MCPTool", "--permission-mode", "dontAsk",
 			"--sandbox", "strict", "--disable-web-search", "--no-subagents", "--no-memory",
 			"--max-turns", "1", "--output-format", "stream-json"}
 		parse = cursorOrGrokEvent
 	case "copilot":
-		args = []string{"-p", "Review the supplied skill using the supplied rubric.",
-			"--available-tools=", "--deny-tool", "shell,write,read,memory,url", "--sandbox",
+		args = []string{"--available-tools=", "--deny-tool", "shell,write,read,memory,url", "--sandbox",
 			"--disable-builtin-mcps", "--no-custom-instructions", "--no-ask-user",
 			"--disallow-temp-dir", "--sync-session=off", "--output-format", "json", "--stream", "off"}
 		parse = copilotEvent
@@ -130,10 +151,6 @@ func (r agentRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 		args = append(args, "--model", model)
 	}
 	return runNativeReview(ctx, r.input, name, path, args, prompt, func(reader io.Reader) ([]byte, string, error) {
-		answer, model, err := readAgentReview(reader, parse)
-		if name == "cursor" && errors.Is(err, errAgentFailed) {
-			err = diagnostic.WithAdvice(err, "check Cursor login and use a private temporary parent already trusted in Cursor")
-		}
-		return answer, model, err
+		return readAgentReview(reader, parse)
 	})
 }

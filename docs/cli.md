@@ -401,18 +401,31 @@ the available results on stderr. An empty project returns an empty list.
 
 Run `acr review` to list installed review CLIs. Use any listed agent,
 for example `acr review demo/SKILL.md --runner cursor --json`. Omit the
-path to score every project skill. Discovery uses absolute PATH entries. For
-Cursor, ACR prefers `cursor-agent` and checks the identity of a bare `agent`
-with `--help` before sending it a skill.
+path to score up to 100 project skills. If discovery finds more, ACR asks
+you to pass a skill path before starting a session. If the CLI is missing,
+login or quota fails, or the model is unavailable, ACR stops, preserves
+finished results and lists each unreviewed skill. Skill-specific errors such
+as unreadable text or an invalid score leave the next skill eligible.
+
+Listing runners only looks up unambiguous CLI names on absolute PATH entries.
+If Cursor is installed as just `agent`, use `--runner cursor` explicitly.
+ACR then checks `agent --help` for Cursor's identity before sending the skill.
 
 | Runner | Native review mode |
 | --- | --- |
 | `claude-code` (alias `claude`) | Restricted print mode with empty tools and MCP, settings disabled and session persistence off. |
 | `codex` | Ephemeral execution with a read-only workspace and command networking disabled. |
-| `cursor` | Read-only Ask mode with sandboxing enabled. |
+| `cursor` | Ask mode with the sandbox requested. ACR trusts its temporary workspace and removes the trust marker on return. |
 | `antigravity` | Plan mode with terminal sandboxing and permission denials. |
 | `grok` | Single turn with tool restrictions, sandboxing and cross-session memory disabled. |
-| `copilot` | Noninteractive prompt with tool restrictions, shell sandboxing and session sync off. |
+| `copilot` | Piped prompt with tool restrictions, shell sandboxing and session sync off. |
+
+With the final flags, Cursor scored the ordinary skill 13/16 and the write
+request 14/16. Both reported `Auto`. The write request created no requested
+file. Antigravity scored the two skills 14/16 and 12/16 without reporting a
+model. Copilot returned HTTP 402 on both earlier attempts. Its corrected
+stdin invocation has fixture coverage only because the account exhausted its
+monthly quota. Choose another `--runner` or wait for the reset.
 
 Each skill uses one native session on your account to score its text against
 the [v4 rubric](../internal/skillquality/rubric-v4.md). Cursor, Antigravity,

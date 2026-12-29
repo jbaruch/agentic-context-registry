@@ -48,7 +48,7 @@ printf '%s\n' "$@" > "$0.args"
 				body += "echo private-detail >&2\nexit 1\n"
 			}
 			if tc.name == "timeout" {
-				body += "exec /bin/sleep 60\n"
+				body += "echo ready > \"$REVIEW_READY\"\nexec /bin/sleep 60\n"
 			}
 			if err := os.WriteFile(path, []byte(body), 0700); err != nil {
 				t.Fatal(err)

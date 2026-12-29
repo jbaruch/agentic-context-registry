@@ -23,6 +23,7 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 	}
 	initEvent := strings.Replace(claudeInit, "fixture-model", "claude-sonnet-4-6[1m]", 1)
 	_, path := fakeClaude(t, "printf '%s\\n' \"$@\" > \"$0.args\"\n/bin/cat > /dev/null\nprintf '%s\\n' '"+initEvent+"'\n/bin/cat \"$0.result\"\n")
+	t.Setenv("PATH", filepath.Dir(path))
 	writeFile(t, path+".result", string(result))
 	app := NewApplication(nil)
 	stdout, stderr := runQuality(t, app, project, 0, "review", "--model", "sonnet[1m]", "--runner", "claude", "--json")
