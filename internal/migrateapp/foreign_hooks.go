@@ -396,10 +396,16 @@ func nativeInputPatterns(command, cwd string) []string {
 			}
 		}
 		token := command[span[0]:span[1]]
-		// A quoted program inherits the invoking shell's current directory.
+		// A quoted program inherits the current directory. Inspect each
+		// literal separately too: a language prefix such as Python's r
+		// belongs to the expression, while the glob starts inside the quotes.
 		word := inlineHookText(token)
 		if word != token && strings.ContainsAny(word, "*?[") {
-			patterns = append(patterns, nativeInputPatterns(word, cwd)...)
+			for _, fragment := range hookFragments.FindAllString(token, -1) {
+				if inner := inlineHookText(fragment); inner != fragment && strings.ContainsAny(inner, "*?[") {
+					patterns = append(patterns, nativeInputPatterns(inner, cwd)...)
+				}
+			}
 		}
 		base := cwd
 		if relative := hookRoot.Replace(word); relative != word {
@@ -475,6 +481,12 @@ func inlineHookText(word string) string {
 // A rendered package script may also appear in failure diagnostics.
 // Only unquoted command boundaries end its literal argument list.
 func managedInputWords(plan *migrate.FinalizePlan, command, reason, cwd string) []string {
+	// Grok passes the entire generated invocation as one shell argument.
+	if outer, wrapped := strings.CutPrefix(command, "/bin/bash -c "); wrapped {
+		if inner := inlineHookText(outer); adapter.SingleQuote(inner) == outer {
+			command = inner
+		}
+	}
 	var inputs []string
 	start, end := -1, 0
 	for _, span := range hookWords.FindAllStringIndex(command, -1) {

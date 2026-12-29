@@ -614,18 +614,23 @@ func TestFinalizeKeepsManagedClaudeArguments(t *testing.T) {
 		}
 	})
 	for _, tc := range []struct{ agent, arg string }{
-		{"claude-code", "tessl.json"}, {"cursor", "tessl.json"},
+		{"claude-code", "tessl.json"}, {"cursor", "tessl.json"}, {"grok", "tessl.json"},
 		{"claude-code", "--config=checks.json"}, {"cursor", "--config=checks.json"},
 		{"claude-code", "--config=Sam's checks.json"}, {"cursor", "--config=Sam's checks.json"},
+		{"grok", "--config=Sam's checks.json"},
 	} {
 		t.Run(tc.agent+"/"+tc.arg, func(t *testing.T) {
 			for _, dry := range []bool{true, false} {
 				plan := migrate.FinalizePlan{Edits: []migrate.FinalizeEdit{{Path: "tessl.json", Kind: "manifest", Operation: "delete"}}}
 				command := adapter.ClaudeHookProjectPrefix + adapter.SingleQuote(script) + " " + adapter.SingleQuote("first\nsecond") + " " + adapter.SingleQuote(tc.arg)
-				if tc.agent == "cursor" {
-					const cursor = ".cursor/hooks/acr__example__orphan__audit/run audit.py"
-					writeProjectFile(t, root, cursor, readProjectFile(t, root, script))
-					command = adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, tc.agent, "Stop", cursor, []string{"first\nsecond", tc.arg})
+				if tc.agent != "claude-code" {
+					dir := "." + tc.agent + "/hooks/"
+					target := dir + strings.TrimPrefix(script, ".claude/hooks/")
+					writeProjectFile(t, root, target, readProjectFile(t, root, script))
+					command = adapter.TranslatedHookCommand(dir+adapter.HookTranslatorBasename, tc.agent, "Stop", target, []string{"first\nsecond", tc.arg})
+					if tc.agent == "grok" {
+						command = "/bin/bash -c " + adapter.SingleQuote("set -euo pipefail\n"+command)
+					}
 				}
 				if err := inspectHookInputs(snapshot, &plan, command, "hooks.Stop", ".", true, false); err != nil {
 					t.Fatal(err)
@@ -788,6 +793,7 @@ func TestFinalizeChecksBinarySkillInputs(t *testing.T) {
 	}{
 		{"literal", "open('.claude/skills/tessl__review/SKILL.md').read()", true},
 		{"glob", "import glob; print(glob.glob('.claude/skills/*/SKILL.md'))", true},
+		{"raw glob", "import glob; print(glob.glob(r'.claude/skills/*/SKILL.md'))", true},
 		{"unrelated", "print([1, 2])", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
