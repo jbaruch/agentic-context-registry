@@ -322,6 +322,13 @@ func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, comput
 			patterns = append(patterns, nativeInputPatterns(segment, cwd)...)
 		}
 	}
+	// In a file, bare wildcard punctuation also occurs in arithmetic,
+	// shell case arms and block comments. It needs a literal path component.
+	if !computed {
+		patterns = slices.DeleteFunc(patterns, func(pattern string) bool {
+			return strings.Trim(pattern, "*?/") == ""
+		})
+	}
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
 		if edit.Operation != "delete" {
 			return false
@@ -396,15 +403,15 @@ func nativeInputPatterns(command, cwd string) []string {
 			}
 		}
 		token := command[span[0]:span[1]]
-		// A quoted program inherits the current directory. Inspect each
-		// literal separately too: a language prefix such as Python's r
-		// belongs to the expression, while the glob starts inside the quotes.
+		// Keep adjacent shell fragments together so a quoted program
+		// inherits earlier directory changes and a path keeps its prefix.
 		word := inlineHookText(token)
 		if word != token && strings.ContainsAny(word, "*?[") {
-			for _, fragment := range hookFragments.FindAllString(token, -1) {
-				if inner := inlineHookText(fragment); inner != fragment && strings.ContainsAny(inner, "*?[") {
-					patterns = append(patterns, nativeInputPatterns(inner, cwd)...)
-				}
+			patterns = append(patterns, nativeInputPatterns(word, cwd)...)
+			// A string prefix in script source is not part of the path.
+			if prefix := literalPrefix.FindString(token); prefix != "" {
+				literal := inlineHookText(token[len(prefix)-1:])
+				patterns = append(patterns, nativeInputPatterns(literal, cwd)...)
 			}
 		}
 		base := cwd
@@ -451,6 +458,8 @@ func patternUsesPath(pattern, filename string) bool {
 }
 
 var changesDirectory = regexp.MustCompile(`(?:^|[\s;|&()])(?:cd|pushd|popd)(?:[\s;|&()]|$)`)
+
+var literalPrefix = regexp.MustCompile(`^(?i:r|b|u|f|br|rb|fr|rf)['"]`)
 
 const hookFragment = `'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>]`
 

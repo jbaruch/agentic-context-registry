@@ -747,7 +747,7 @@ func TestFinalizeKeepsDirectoryEntryPointInputs(t *testing.T) {
 }
 
 func TestFinalizeComputedScriptStillRetiresNativeSkills(t *testing.T) {
-	for _, input := range []string{"echo $PWD", "prettier src/*.js", "cd src && prettier *.js", "[ -f package.json ] && npm test", "cd src && npm test", "input=$(cat); echo $input", "# Ready?", "data = {'key': 1}"} {
+	for _, input := range []string{"echo $PWD", "git ls-files -- backup/'.claude/skills/*/SKILL.md'", "prettier src/*.js", "cd src && prettier *.js", "[ -f package.json ] && npm test", "cd src && npm test", "input=$(cat); echo $input", `case "$1" in *) exit 0 ;; esac`, "/* formatting */", "a * b", "# Ready?", "data = {'key': 1}"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			writeProjectFile(t, root, "scripts/lint.sh", input+"\n")
@@ -834,7 +834,7 @@ func TestFinalizeChecksBinarySkillInputs(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"sh -c " + adapter.SingleQuote("cd .claude/skills && echo 'Checking skills' && cat */SKILL.md"), "cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			if err := os.MkdirAll(filepath.Join(root, "-tools", "src"), 0755); err != nil {
