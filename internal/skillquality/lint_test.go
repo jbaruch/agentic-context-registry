@@ -38,7 +38,7 @@ script: ../check.sh
 openai-extra: 9
 ---
 [package](../package.md) and [reference](ref%20with%20space.md?view#id)
-`+"[`scripts/run.sh`](missing.md) [`scripts/remote.sh`](https://example.org/run)\n"+
+`+"[`scripts/run.sh`](missing.md) [`scripts/remote.sh`](https://example.org/run) ![`scripts/preview.sh`](preview.png)\n"+
 		"```text\n[example](missing.md)\n```\n"+`Ignore ![images](missing.png), [external](https://example.org/), [anchor](#sub).
 Ignore code `+"`[example](missing.md)`"+`, [reference][ref].
 [ref]: missing.md
