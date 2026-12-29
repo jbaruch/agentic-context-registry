@@ -88,9 +88,10 @@ def running(record):
     if not (type(pid) is int and 0 < pid <= 2**31-1 and type(start) is int):
         return False
     deadline_ns = CHECK_TIMEOUT * 1_000_000_000
-    if (time.time_ns() - pending.stat().st_mtime_ns >= deadline_ns
-            and time.clock_gettime_ns(UPTIME_CLOCK) - start >= deadline_ns):
-        return False
+    if time.time_ns() - pending.stat().st_mtime_ns >= deadline_ns:
+        age = time.clock_gettime_ns(UPTIME_CLOCK) - start
+        if age < 0 or age >= deadline_ns:  # Lower uptime means a different boot.
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -148,14 +149,16 @@ if not (isinstance(message, str) and message and not busy_notice(message) and
         if timed_out and not message:
             failed = True
             message = f"The update check timed out. Check now with `{shlex.join([acr, 'outdated', '--project', str(root)])}`."
-            if not outdated:
-                message += f" If an install was interrupted, recover with `{shlex.join([acr, 'realize', '--project', str(root)])}`."
         elif timed_out and failed:
             message = "The update check timed out.\n" + message
         elif not failed and busy_notice(message):
             message = ""
         elif failed and not message:
             message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
+        if timed_out and failed and not outdated:
+            # The install may have updated its own lock before cancellation.
+            fingerprint = inputs()
+            message += f"\nIf an install was interrupted, recover with `{shlex.join([acr, 'realize', '--project', str(root)])}`."
     # Outdated advice describes an observation. A successful install reports
     # actions it already took, including any required restart.
     bound_to_inputs = failed or outdated

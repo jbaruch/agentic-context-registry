@@ -319,7 +319,7 @@ func TestSessionRetriesAfterBusyProject(t *testing.T) {
 	}
 }
 
-func installTestHook(t *testing.T, root, timeout string) string {
+func installTestHook(t *testing.T, root, cancelGrace string) string {
 	t.Helper()
 	path := filepath.Join(root, ".claude/hooks/owner/session-start.sh")
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
@@ -329,8 +329,11 @@ func installTestHook(t *testing.T, root, timeout string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if timeout != "" {
-		body = bytes.Replace(body, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = "+timeout), 1)
+	if cancelGrace != "" {
+		// Expire the check after its child signals that the handler is ready.
+		body = bytes.Replace(body, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = 0"), 1)
+		body = bytes.Replace(body, []byte("CANCEL_GRACE = 5"), []byte("CANCEL_GRACE = "+cancelGrace), 1)
+		body = bytes.Replace(body, []byte("start_new_session=True)"), []byte("start_new_session=True)\n        check.stdout.readline()"), 1)
 	}
 	if err := os.WriteFile(path, body, 0755); err != nil {
 		t.Fatal(err)
@@ -390,16 +393,6 @@ python3() {
 func TestStalledCheckReleasesNextSession(t *testing.T) {
 	root := t.TempDir()
 	path := installTestHook(t, root, "0")
-	// Expire both deadlines after the child has installed its signal handler.
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body = bytes.Replace(body, []byte("CANCEL_GRACE = 5"), []byte("CANCEL_GRACE = 0"), 1)
-	body = bytes.Replace(body, []byte("start_new_session=True)"), []byte("start_new_session=True)\n        check.stdout.readline()"), 1)
-	if err := os.WriteFile(path, body, 0755); err != nil {
-		t.Fatal(err)
-	}
 	child := filepath.Join(root, "stalled")
 	const stalled = "#!/usr/bin/env python3\nimport signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint('ready', flush=True)\nsignal.pause()\n"
 	if err := os.WriteFile(child, []byte(stalled), 0755); err != nil {
@@ -417,6 +410,40 @@ func TestStalledCheckReleasesNextSession(t *testing.T) {
 	out, err = exec.Command("/bin/bash", path).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "freshness run --project") {
 		t.Fatalf("check after timeout: %q, %v", out, err)
+	}
+}
+
+func TestDeferredInstallTimeoutAfterLockWrite(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "5")
+	child := filepath.Join(root, "acr")
+	const install = `#!/usr/bin/env python3
+import signal
+import sys
+from pathlib import Path
+
+def cancel(signum, frame):
+    sys.exit("Archive download cancelled")
+
+signal.signal(signal.SIGTERM, cancel)
+lock = Path(sys.argv[4]) / ".agents" / "registry.lock"
+lock.parent.mkdir()
+lock.write_text("new lock\n")
+print("ready", flush=True)
+signal.pause()
+`
+	if err := os.WriteFile(child, []byte(install), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	t.Setenv("ACR_BIN", child)
+	deferSessionNotice(t, root, hook, "--policy", "install")
+	installTestHook(t, root, "")
+	t.Setenv("ACR_BIN", "true")
+	out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "Archive download cancelled") ||
+		!strings.Contains(string(out), " realize --project ") {
+		t.Fatalf("session after interrupted install: %q, %v", out, err)
 	}
 }
 
@@ -451,6 +478,19 @@ echo 'restart_required: Restart Codex.'
 }
 
 func TestSessionCheckTakesOverExpiredWorker(t *testing.T) {
+	for _, test := range []struct{ name, uptime string }{
+		{"expired", "61000000000"},
+		{"reused PID after reboot", "500000000"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("ACR_TEST_FINAL_UPTIME", test.uptime)
+			testExpiredClaimTakeover(t)
+		})
+	}
+}
+
+func testExpiredClaimTakeover(t *testing.T) {
+	t.Helper()
 	root := t.TempDir()
 	path := installTestHook(t, root, "")
 	// Both sessions use the production clock comparison, with fixed readings.
@@ -479,7 +519,7 @@ command python3 -c 'import os, sys; os.utime(sys.argv[1], ns=(10**9, 10**9))' "$
 ACR_TEST_NOW=500000000 bash "$ACR_TEST_HOOK" > "$0.live"
 # After suspension, only wall time has reached the deadline.
 ACR_TEST_NOW=61000000000 bash "$ACR_TEST_HOOK" > "$0.wake"
-ACR_TEST_NOW=61000000000 ACR_TEST_UPTIME=61000000000 bash "$ACR_TEST_HOOK" > "$0.expired"
+ACR_TEST_NOW=61000000000 ACR_TEST_UPTIME="$ACR_TEST_FINAL_UPTIME" bash "$ACR_TEST_HOOK" > "$0.expired"
 echo 'superseded result'
 `
 	if err := os.WriteFile(child, []byte(overlappingSessions), 0755); err != nil {
