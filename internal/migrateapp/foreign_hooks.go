@@ -45,7 +45,18 @@ func isDispatcher(command string, args any) bool {
 	}
 	for len(words) > 1 && path.Base(hookQuoting.Replace(words[0])) == "env" {
 		words = words[1:]
-		for len(words) > 1 && (words[0] == "--" || words[0] == "-i" || strings.Contains(words[0], "=")) {
+		for len(words) > 1 {
+			flag := words[0]
+			if flag == "-u" || flag == "--unset" || flag == "-C" || flag == "--chdir" {
+				if len(words) < 3 {
+					return false
+				}
+				words = words[2:]
+				continue
+			}
+			if flag != "--" && flag != "-i" && flag != "--ignore-environment" && !strings.Contains(flag, "=") {
+				break
+			}
 			words = words[1:]
 		}
 	}
@@ -206,9 +217,16 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, genera
 		if stem == "" { // A dotfile without another extension is its own stem.
 			stem = name
 		}
-		possibleInput := edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/")
+		possibleInput := edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/") ||
+			strings.ContainsAny(command, "*?[") || strings.Contains(command, "tessl__") ||
+			strings.Contains(command, strings.ToLower(path.Dir(edit.Path))+"/")
 		if !(computed && possibleInput) && !strings.Contains(command, stem) {
 			return false
+		}
+		if edit.LinkTarget != "" {
+			plan.Unowned = append(plan.Unowned, migrate.UnownedNative{
+				Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Target: edit.LinkTarget, Reason: reason,
+			})
 		}
 		plan.Retained = append(plan.Retained, migrate.RetentionRecord{
 			Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Reason: reason,
@@ -299,7 +317,8 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 					// A directory can itself be a script (python3 scripts).
 					// Its entry point is the first hop, never a recursive scan.
 					if slices.ContainsFunc(entries, func(entry adapter.ObservedEntry) bool {
-						return path.Base(entry.Path) == "__main__.py" || strings.HasPrefix(path.Base(entry.Path), "index.")
+						base := path.Base(entry.Path)
+						return base == "__main__.py" || base == "package.json" || strings.HasPrefix(base, "index.")
 					}) {
 						retainHookInputs(plan, "*", reason+" (executable directory "+migrate.DiagnosticToken(name)+")", false)
 					}

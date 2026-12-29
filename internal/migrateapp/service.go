@@ -202,7 +202,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			if options.Finalize {
 				completed, err := completedFinalization(ctx, root, options)
 				if err != nil {
-					return report, err
+					return completed, err
 				}
 				if len(completed.Blockers) != 0 {
 					return completed, &Error{

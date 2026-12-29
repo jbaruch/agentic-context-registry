@@ -351,6 +351,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -eo pipefail -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -co pipefail 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -u DEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["-c","tessl hook run"]}]}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[` + group + `]}}`},
 		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"` + command + `"}]}}`},
@@ -553,6 +554,39 @@ func TestFinalizeComputedScriptStillRetiresNativeSkills(t *testing.T) {
 	assertCleanFixtureAbsent(t, root, ".claude/skills/tessl__review")
 }
 
+func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
+	app, root := declaredSourceApp(t, false)
+	const config = ".claude/settings.local.json"
+	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
+	args := []string{"migrate", "tessl", "--project", root, "--freshness", "install", "--non-interactive", "--finalize", "--json"}
+	for i := 0; i < 2; i++ {
+		out, stderr, code := runCLI(t, app, args...)
+		if code != 0 || decodeAcceptanceEnvelope(t, out).Result.Wrote != (i == 0) {
+			t.Fatalf("declared pin pass %d: %d %.320s", i, code, stderr)
+		}
+	}
+}
+
+func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
+	for _, input := range []string{"tessl__review", ".claude/skills/tessl__*/SKILL.md"} {
+		t.Run(input, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat `+input+`"}]}]}}`)
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			before := hashTreeWithModes(t, root)
+			for _, dry := range []bool{true, false} {
+				report, err := finalize(t, root, dry)
+				if err == nil {
+					readProjectFile(t, root, ".claude/skills/tessl__review/SKILL.md")
+				} else if report.Wrote || !slices.Contains(blockerCodes(report), blockerSharedDangling) || !mapsEqual(before, hashTreeWithModes(t, root)) {
+					t.Fatalf("expected an intact skill or a refusal without writes, dry=%t err=%v", dry, err)
+				}
+			}
+		})
+	}
+}
+
 func TestRepeatFinalizeAfterHookRemoval(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	const config = ".claude/settings.local.json"
@@ -566,6 +600,24 @@ func TestRepeatFinalizeAfterHookRemoval(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, config)); err != nil {
 		t.Fatal(err)
 	}
+	args := []string{"migrate", "tessl", "--project", root, "--vendor-unmapped", "--finalize", "--json"}
+	app := &Application{service: newService(vendorPanicRemote{})}
+	original := readProjectFile(t, root, "tessl.json")
+	writeProjectFile(t, root, "tessl.json", strings.Replace(original, "legacy", "2.0.0", 1))
+	for _, extra := range [][]string{nil, {"--dry-run"}} {
+		if _, stderr, code := runCLI(t, app, append(args, extra...)...); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) {
+			t.Fatalf("changed vendor version: %d %.360s", code, stderr)
+		}
+	}
+	writeProjectFile(t, root, "tessl.json", original)
+	if _, stderr, code := runCLI(t, app, append(args, "--accept-reviewed-changes", "stale")...); code != cli.ExitConflict || len(decodeAcceptanceEnvelope(t, stderr).Result.Removed) != 0 {
+		t.Fatalf("refused retry reported removals: %d %.360s", code, stderr)
+	}
+	runGitFixture(t, root, "rm", "--cached", "tessl.json")
+	if _, stderr, code := runCLI(t, app, args...); code != cli.ExitConflict || !slices.Contains(blockerCodes(*decodeAcceptanceEnvelope(t, stderr).Result), blockerUntrackedState) || !strings.Contains(stderr, "git add tessl.json") {
+		t.Fatalf("untracked manifest: %d %.360s", code, stderr)
+	}
+	runGitFixture(t, root, "add", "tessl.json")
 	preview, err := finalize(t, root, true)
 	if err != nil || preview.Mode != "finalize" || preview.Wrote || len(preview.Removed) != 1 || preview.Removed[0].Path != "tessl.json" {
 		t.Fatalf("preview: %v, mode=%s removed=%v", err, preview.Mode, preview.Removed)

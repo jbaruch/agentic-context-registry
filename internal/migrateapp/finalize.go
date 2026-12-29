@@ -105,7 +105,13 @@ func completedFinalization(ctx context.Context, root *os.Root, options Options) 
 	for id, version := range versions {
 		github := "github:" + id
 		if _, specified := sources[id]; !specified && realized[github] && aliases[github] == "" && !realized["vendor:"+id] && !realized["tessl:"+id] {
-			sources[id] = migrate.Mapping{From: id, Source: github}
+			requested := ""
+			if policy == freshness.PolicyInstall {
+				if row, ok := declarationBySource(state.Project.Dependencies, github); ok {
+					requested = row.Requested
+				}
+			}
+			sources[id] = migrate.Mapping{From: id, Source: github, Requested: requested}
 		}
 		if mapping, mapped := sources[id]; mapped {
 			mapping.Explicit = mapping.Requested != ""
@@ -117,7 +123,12 @@ func completedFinalization(ctx context.Context, root *os.Root, options Options) 
 			delete(realized, mapping.Source)
 			continue
 		}
-		if !realized["vendor:"+id] && !realized["tessl:"+id] {
+		if source := "vendor:" + id; realized[source] {
+			locked, ok := lockBySource(state.Lock.Dependencies, source)
+			if !ok || version != "" && version != locked.PackageVersion {
+				return migrate.MigrationReport{}, nil
+			}
+		} else if !realized["tessl:"+id] {
 			return migrate.MigrationReport{}, nil
 		}
 	}
@@ -134,7 +145,6 @@ func completedFinalization(ctx context.Context, root *os.Root, options Options) 
 	}
 	report := emptyMigrationReport(options)
 	report.Project, report.Lock = state.Project, state.Lock
-	report.Removed, report.Retained = finalizationRecords(plan, ledger)
 	if err := realize.VerifyLedgerFiles(root.Name(), ledger); err != nil {
 		report.Blockers = append(report.Blockers, migrate.Blocker{
 			Code: migrate.CodeTesslNotInstalled, Path: ".tessl",
@@ -149,8 +159,19 @@ func completedFinalization(ctx context.Context, root *os.Root, options Options) 
 		return report, nil
 	}
 	if pending {
-		if _, err := ensureFinalizationTracked(root.Name(), state); err != nil {
-			return report, err
+		tracked, err := ensureFinalizationTracked(root.Name(), state)
+		if err != nil {
+			var trackingErr *Error
+			if !errors.As(err, &trackingErr) {
+				return report, err
+			}
+			report.Blockers = append(report.Blockers, migrate.Blocker{
+				Code: blockerUntrackedState, Detail: trackingErr.Message, Remedy: trackingErr.Remedy,
+			})
+			return report, trackingErr
+		}
+		if !tracked {
+			report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "no-version-control", Detail: "Git tracking checks do not apply"})
 		}
 		if !options.DryRun {
 			_, wrote, err := applyFinalization(ctx, root.Name(), before, &state, plan, options.args)
@@ -160,6 +181,7 @@ func completedFinalization(ctx context.Context, root *os.Root, options Options) 
 			report.Wrote, report.Lock = wrote, state.Lock
 		}
 	}
+	report.Removed, report.Retained = finalizationRecords(plan, ledger)
 	report.FinalizationReady = true
 	if !options.DryRun {
 		report.Mode = "finalized"
