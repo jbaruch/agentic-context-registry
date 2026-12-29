@@ -398,3 +398,29 @@ func TestUninstallFreshTrackedLockOnlyOffline(t *testing.T) {
 		t.Fatalf("%d: %s%s; materializations=%d", code, out, diag, loader.calls)
 	}
 }
+
+func TestMissingLockKeepsAntigravityHookArguments(t *testing.T) {
+	project, loader, app := uninstallFixtureWithHooks(t, []string{"antigravity"}, firstSource, secondSource)
+	initRepository(t, project)
+	for source, pkg := range loader.packages {
+		pkg.manifest.Artifacts.Rules = nil
+		loader.packages[source] = pkg
+	}
+	state := loadStateForRecovery(t, project)
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	const config = ".agent/hooks.json"
+	writeFixture(t, filepath.Join(project, config), []byte(`{"owner-hook":{"Stop":[{"command":"echo owner-hook"}]}}`), 0644)
+	realizeProject(t, app, project)
+	loader.packages[secondSource].manifest.Artifacts.Hooks[0].Args = []string{"--new-setting"}
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+	got := readProjectFile(t, project, config)
+	if code != cli.ExitSuccess || !strings.Contains(out+diag, "uninstall_unverified_hook") || bytes.Contains(got, []byte("--new-setting")) || bytes.Contains(got, []byte("acr__example__first")) || !bytes.Contains(got, []byte("acr__example__second")) || !bytes.Contains(got, []byte("owner-hook")) {
+		t.Fatalf("%d: %s%s; hooks = %s", code, out, diag, got)
+	}
+}

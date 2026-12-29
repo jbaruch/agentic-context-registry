@@ -611,6 +611,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if comparisonErr != nil {
 			return Result{}, comparisonErr
 		}
+		// A partially verified config has a removal-only intent. Render the
+		// survivor preview with the same unowned view used to discover it.
+		if removal != nil && len(removal.edited) > 0 {
+			comparison.Targets = slices.DeleteFunc(slices.Clone(comparison.Targets), func(target realize.Target) bool {
+				return slices.ContainsFunc(removal.edited, func(intent realize.Intent) bool { return intent.Path == target.Path })
+			})
+		}
 		render := coordinator.RealizeWithNotices
 		if service.publicationLayout {
 			render = coordinator.RenderForPublication
