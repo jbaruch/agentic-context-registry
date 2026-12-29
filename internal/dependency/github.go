@@ -711,7 +711,7 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 			}
 		}
 		if len(details) > 0 {
-			message = strings.Join(details, "; ")
+			message = diagnostic.BoundedText(strings.Join(details, "; "))
 		}
 	}
 	var advice string
@@ -748,7 +748,7 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 		message += "; " + advice
 	}
 	api := &GitHubAPIError{text: text, StatusCode: response.StatusCode, Message: message, RateLimited: gitHubRateLimited(response, payload.Message)}
-	api.Summary = payload.Message
+	api.Summary = diagnostic.BoundedText(payload.Message)
 	api.Validation = validation
 	return &RemoteError{StatusCode: response.StatusCode, Err: api}
 }

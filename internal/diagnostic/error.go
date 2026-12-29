@@ -36,6 +36,11 @@ func OpaqueError(err error) error {
 }
 
 func boundOpaqueError(err error, detail string) error {
+	return &opaqueError{display: BoundedText(detail), original: err}
+}
+
+// BoundedText limits external diagnostic detail at a UTF-8 boundary.
+func BoundedText(detail string) string {
 	display := strings.ToValidUTF8(detail, "\ufffd")
 	const limit = 16384
 	if len(display) > limit {
@@ -45,7 +50,7 @@ func boundOpaqueError(err error, detail string) error {
 		}
 		display = display[:end] + "...[truncated]"
 	}
-	return &opaqueError{display: display, original: err}
+	return display
 }
 
 // Token bounds and quotes one untrusted operand. It lives here for the

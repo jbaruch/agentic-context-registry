@@ -204,6 +204,27 @@ func TestPublishReportsRejectedDraft(t *testing.T) {
 	}
 }
 
+func TestLargeTagRejectionKeepsRecovery(t *testing.T) {
+	p := fixturePrepared(t)
+	api := &dependency.GitHubAPIError{StatusCode: 422, Summary: "Validation Failed", Validation: []dependency.GitHubFieldError{{Field: "tag_name", Code: "custom", Message: strings.Repeat("x", 65536)}}}
+	remote := &fakeReleases{tagCommit: p.Identity.Commit, tagExists: true, createErr: api}
+	_, err := NewService(fakePreparer{prepared: p}, remote).Publish(t.Context(), ".", false)
+	var failure *publish.Error
+	if !errors.As(err, &failure) {
+		t.Fatal(err)
+	}
+	for _, message := range []string{failure.Message, failure.TextMessage} {
+		if len(message) >= len(api.Validation[0].Message) {
+			t.Fatal("unbounded remote detail")
+		}
+		for _, part := range []string{"tag_name", "[truncated]", "Nothing was published or uploaded", "choose a new version", "After resolving the rejection, run acr publish ."} {
+			if !strings.Contains(message, part) {
+				t.Errorf("missing %q", part)
+			}
+		}
+	}
+}
+
 func TestPublishRefusesLostCreateRace(t *testing.T) {
 	t.Parallel()
 

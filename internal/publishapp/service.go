@@ -232,7 +232,8 @@ func (service *Service) rejectedDraft(ctx context.Context, repository dependency
 	}
 	headline := fmt.Sprintf("GitHub rejected draft %s (422).", tag)
 	state := "Nothing was published or uploaded."
-	diagnosis := strings.Join(append([]string{headline}, details...), " ") + " " + state
+	remoteDetail := diagnostic.BoundedText(strings.Join(details, "\n"))
+	diagnosis := headline + " " + strings.ReplaceAll(remoteDetail, "\n", " ") + " " + state
 	action := "Check the repository's release requirements and the pushed tag on GitHub."
 	release, found, lookupErr := service.releases.LookupRelease(ctx, repository, tag)
 	switch {
@@ -245,13 +246,13 @@ func (service *Service) rejectedDraft(ctx context.Context, repository dependency
 	case found:
 		action = "Inspect the draft now on GitHub before making any changes."
 	case rejectedTag:
-		action = "Check the repository's rules for the version tag from agent-plugin.yaml. If the required tag format conflicts with those rules, ask the repository owner to allow it."
+		action = "Check GitHub's tag error above. If this tag cannot be used, choose a new version in agent-plugin.yaml and tag its commit."
 	}
 	failure := refusal(publish.CodeReleaseUpload, "%s\n%s", diagnosis, action)
-	failure.TextMessage = diagnostic.Escape(headline) + "\n" + strings.Join(details, "\n") + "\n" + state + " " + diagnostic.Escape(action)
+	failure.TextMessage = diagnostic.Escape(headline) + "\n" + remoteDetail + "\n" + state + " " + diagnostic.Escape(action)
 	if lookupErr == nil && !found && rejectedTag {
-		failure.Message += " Then run " + string(retry)
-		failure.TextMessage += "\nThen run " + string(retry)
+		failure.Message += " After resolving the rejection, run " + string(retry)
+		failure.TextMessage += "\nAfter resolving the rejection, run " + string(retry)
 	}
 	failure.Cause = api
 	return failure
