@@ -250,6 +250,11 @@ var hookQuoting = strings.NewReplacer("'", "", `"`, "", `\`, "")
 
 func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 	command = strings.ToLower(hookRoot.Replace(hookQuoting.Replace(command)))
+	// Keep bare stems such as "cat tessl", but flags such as --plugin
+	// and directory names such as skills are not bare filenames.
+	parts := strings.FieldsFunc(command, func(r rune) bool {
+		return strings.ContainsRune(" /\r\n\t=,;:|&()<>", r)
+	})
 	computed := strings.ContainsAny(command, "$`%*?[{") || changesDirectory.MatchString(command)
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
 		if edit.Operation != "delete" {
@@ -263,7 +268,7 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 		}
 		possibleInput := edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/") ||
 			nativeInputPattern(command, strings.ToLower(edit.Path), cwd)
-		if !(computed && possibleInput) && !strings.Contains(command, stem) {
+		if !(computed && possibleInput) && !strings.Contains(command, name) && !slices.Contains(parts, stem) {
 			return false
 		}
 		if edit.LinkTarget != "" {
@@ -282,7 +287,24 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 func nativeInputPattern(command, filename, cwd string) bool {
 	original := cwd
 	directory, options := false, false
-	for _, word := range hookWords.FindAllString(command, -1) {
+	var parents []string
+	end := 0
+	for _, span := range hookWords.FindAllStringIndex(command, -1) {
+		// Only unquoted separators occur between words. A subshell's cd
+		// cannot change the base of a later glob in the parent.
+		for _, separator := range command[end:span[0]] {
+			switch separator {
+			case '(':
+				parents = append(parents, cwd)
+			case ')':
+				if len(parents) != 0 {
+					cwd = parents[len(parents)-1]
+					parents = parents[:len(parents)-1]
+				}
+			}
+		}
+		word := command[span[0]:span[1]]
+		end = span[1]
 		if options && strings.HasPrefix(word, "-") && word != "-" {
 			options = word != "--"
 			continue
@@ -297,7 +319,6 @@ func nativeInputPattern(command, filename, cwd string) bool {
 		}
 		next := path.Join(cwd, word)
 		if strings.ContainsAny(word, "*?[") {
-			// A subshell can change directory without changing the parent.
 			// A glob used as the directory operand is itself a link input.
 			if patternUsesPath(next, filename) || cwd != original && patternUsesPath(path.Join(original, word), filename) {
 				return true

@@ -394,17 +394,18 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		return migrate.MigrationReport{}, err
 	}
 	previous, retry := existing.Lock.Extra[retainedTesslProof].(string)
-	if retry && !options.Finalize {
-		// A new coexistence inventory supersedes the previous cleanup only
-		// when the installed consumer has a different manifest.
+	if retry && !options.Finalize && len(inventory.Packages) != 0 {
+		// Coexistence can refresh the installed manifest. It cannot confer
+		// ownership of an index added or edited since the last finalization.
 		manifest, readErr := adapter.SnapshotFromRoot(root).ReadFile("tessl.json")
 		if readErr != nil {
 			return migrate.MigrationReport{}, readErr
 		}
 		hash, _, _ := strings.Cut(previous, " ")
-		if migrate.HashFinalizationContent(manifest.Content) != hash {
+		current := migrate.HashFinalizationContent(manifest.Content)
+		if current != hash {
 			desired.Lock.Extra = maps.Clone(desired.Lock.Extra)
-			delete(desired.Lock.Extra, retainedTesslProof)
+			desired.Lock.Extra[retainedTesslProof] = current + strings.TrimPrefix(previous, hash)
 		}
 	}
 	desired.Project.Agents = selectedAgents(inventory)

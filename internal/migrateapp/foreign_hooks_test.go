@@ -703,10 +703,10 @@ func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
-			if err := os.Mkdir(filepath.Join(root, "-tools"), 0755); err != nil {
+			if err := os.MkdirAll(filepath.Join(root, "-tools", "src"), 0755); err != nil {
 				t.Fatal(err)
 			}
 			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+input+`"}]}]}}`)
@@ -971,7 +971,10 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 				if _, stderr, code := runCLI(t, app, args...); code != 0 {
 					t.Fatalf("updated installation: %d %.380s", code, stderr)
 				}
-				assertCleanFixtureAbsent(t, root, "tessl.json", ".tessl/RULES.md")
+				assertCleanFixtureAbsent(t, root, "tessl.json")
+				if got := readProjectFile(t, root, ".tessl/RULES.md"); got != "# Updated rules\n" {
+					t.Fatalf("coexistence acquired an unproven index: %q", got)
+				}
 				return
 			} else if origin == "lock only" {
 				if len(applied.Removed) != 0 || len(applied.Reanchored) != 0 {
@@ -1005,6 +1008,10 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 					if !hookPresent {
 						if err := os.Remove(filepath.Join(root, ".claude/settings.local.json")); err != nil {
 							t.Fatal(err)
+						}
+						writeProjectFile(t, root, "tessl.json", readProjectFile(t, root, "tessl.json")+"\n")
+						if _, stderr, code := runCLI(t, app, args[:len(args)-2]...); code != 0 {
+							t.Fatalf("coexistence after manifest formatting: %d %.380s", code, stderr)
 						}
 					}
 					if _, stderr, code := runCLI(t, app, append(args, "--dry-run")...); code != 0 || readProjectFile(t, root, notesLink) != notes {
@@ -1170,7 +1177,7 @@ func TestFinalizeDeletesManifestForUnrelatedHook(t *testing.T) {
 	coexist(t, root)
 	gitCommitFixture(t, root)
 	writeProjectFile(t, root, "package.json", `{"scripts":{"check":"echo ok"}}`)
-	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"prettier src; cat package.json"}]}]}}`)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"prettier src; npx eslint --plugin react .; cat package.json"}]}]}}`)
 	if _, err := finalize(t, root, false); err != nil {
 		t.Fatal(err)
 	}
