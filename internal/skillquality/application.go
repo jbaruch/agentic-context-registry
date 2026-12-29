@@ -63,10 +63,7 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 		defer scoped.Close()
 	}
 	if invocation.Command == cli.CommandLint {
-		if scoped == nil {
-			return executeLint(invocation)
-		}
-		return lintSkill(invocation, scoped)
+		return lintSkill(invocation, scoped, project)
 	}
 	runner := app.runner
 	if runner == nil {

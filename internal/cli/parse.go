@@ -912,7 +912,7 @@ func helpFor(command Command) string {
 	builder.WriteString("  --project PATH      Use PATH as the project directory (default .)\n")
 	if command == CommandLint {
 		builder.WriteString("  PATH                Check one SKILL.md or skill directory (default: all project skills)\n")
-		builder.WriteString("  --root PATH         Inspect relative references within this package root\n")
+		builder.WriteString("  --root PATH         Set the package root for links and inline scripts/ or references/ paths\n")
 		builder.WriteString("  --max-lines N       Flag skills longer than N lines\n")
 	}
 	if command == CommandEval {

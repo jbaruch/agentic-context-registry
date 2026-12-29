@@ -41,7 +41,7 @@ func TestLintDoesNotFollowExternalSymlinks(t *testing.T) {
 	if err := os.Symlink(external, filepath.Join(project, "demo", "link.md")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := executeLint(cli.Invocation{ProjectDirectory: project, SkillPath: "demo"})
+	got, err := lintSkill(cli.Invocation{ProjectDirectory: project, SkillPath: "demo"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestLintDoesNotFollowExternalSymlinks(t *testing.T) {
 	if err := os.Symlink(skill, filepath.Join(alias, "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := executeLint(cli.Invocation{ProjectDirectory: project, SkillPath: alias}); err == nil {
+	if _, err := lintSkill(cli.Invocation{ProjectDirectory: project, SkillPath: alias}, nil, nil); err == nil {
 		t.Fatal("accepted symlinked SKILL.md")
 	}
 }

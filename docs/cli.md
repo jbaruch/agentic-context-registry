@@ -369,12 +369,20 @@ check the whole file against a positive line budget. There is no default line
 budget.
 
 Lint checks inline Markdown links relative to the skill directory. It skips
-external URLs, absolute paths, images, reference-style links, and code.
-Fragments and queries are not checked. With no `--root`, references outside the
+external URLs, absolute paths, images, and reference-style links.
+Fragments and queries are not checked. With no `--root`, link targets outside the
 skill directory are reported as `not_checked`. Set `--root PATH` to the package
 root to inspect shared files within that boundary. Lint does not follow
-symlinks out of the boundary. A missing in-scope target is an error. The
-`--json` result for one skill contains `lines` and the findings, each with
+symlinks out of the boundary. A missing in-scope target is an error.
+
+Lint also checks inline code spans containing only a literal path such as
+`scripts/check.sh` or `./references/guide.md`. It looks in the skill directory
+and then at the package root (`--root`, defaulting to the project directory).
+A path missing from both now produces `missing_reference`, so previously
+passing skills can fail. Commands, whitespace, placeholders, globs and fenced
+code blocks are skipped.
+
+The `--json` result for one skill contains `lines` and the findings, each with
 `level`, `code`, `detail`, and `line`. Any lint error or unreadable skill
 exits 1. Informational and unchecked findings alone exit 0.
 

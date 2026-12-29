@@ -51,15 +51,15 @@ Ignore code `+"`[example](missing.md)`"+`, [reference][ref].
 			{"error", "missing_reference", "100%.md", 15},
 			{"not_checked", "outside_scope_script", "../check.sh", 1},
 		}
-		result, err := executeLint(cli.Invocation{ProjectDirectory: project, SkillPath: "demo"})
+		result, err := lintSkill(cli.Invocation{ProjectDirectory: project, SkillPath: "demo"}, nil, nil)
 		if err == nil || !reflect.DeepEqual(result.Value.(lintResult).Findings, want) {
 			t.Fatalf("lint = %+v, %v; want %+v", result.Value, err, want)
 		}
 	})
 	t.Run("package", func(t *testing.T) {
-		result, err := executeLint(cli.Invocation{
+		result, err := lintSkill(cli.Invocation{
 			ProjectDirectory: project, SkillPath: "demo/SKILL.md", SkillPackageRoot: ".", SkillMaxLines: 12,
-		})
+		}, nil, nil)
 		if err == nil {
 			t.Fatal("accepted missing reference and exceeded line limit")
 		}
@@ -99,7 +99,7 @@ func TestLintShapeAndLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { root.Close() })
-			out := lint([]byte(tc.skill), root, ".", "demo", 0)
+			out := lint([]byte(tc.skill), root, root, ".", "demo", 0)
 			var codes []string
 			for _, f := range out.Findings {
 				codes = append(codes, f.Code)
@@ -157,5 +157,41 @@ func TestLintJSONAndRefusals(t *testing.T) {
 	writeFile(t, file, strings.Repeat("x", maxSkillBytes+1))
 	if exit := run("lint", file); exit != 1 || !strings.Contains(stderr.String(), "exceeds") {
 		t.Fatalf("oversized input %d: %q / %q", exit, &stdout, &stderr)
+	}
+}
+
+func TestLintInlinePaths(t *testing.T) {
+	project := t.TempDir()
+	skill := filepath.Join(project, "pkg", "demo")
+	file := filepath.Join(skill, "SKILL.md")
+	writeFile(t, filepath.Join(skill, "references", "local.md"), "local")
+	writeFile(t, filepath.Join(project, "scripts", "shared.sh"), "shared")
+	writeFile(t, filepath.Join(project, "pkg", "scripts", "shared.sh"), "shared")
+	body := "---\nname: demo\ndescription: Demo\n---\n" +
+		"See `./references/local.md` and `scripts/shared.sh`.\n" +
+		"Ignore `bash scripts/run`, `scripts/run --help`, `scripts/a b`, `scripts/*.py`, `references/<name>.md`, `scripts/../x`.\n" +
+		"```sh\n`scripts/example`\n```\n"
+	writeFile(t, file, body)
+	runs := []struct {
+		args         []string
+		explicitRoot bool
+	}{
+		{[]string{"lint"}, false},
+		{[]string{"lint", "pkg/demo"}, false},
+		{[]string{"lint", "--root", "pkg"}, true},
+		{[]string{"lint", "pkg/demo", "--root", "pkg"}, true},
+	}
+	for _, run := range runs {
+		runQuality(t, application{}, project, 0, run.args...)
+	}
+
+	writeFile(t, filepath.Join(project, "references", "guide.md"), "outside explicit root")
+	writeFile(t, file, body+"Run `./scripts/missing.py`.\nSee `references/guide.md`.\n")
+	for _, run := range runs {
+		_, stderr := runQuality(t, application{}, project, 1, run.args...)
+		if !strings.Contains(stderr, `line 10 [error] missing_reference: "./scripts/missing.py"`) ||
+			strings.Contains(stderr, `line 11 [error] missing_reference: "references/guide.md"`) != run.explicitRoot {
+			t.Fatalf("%v: %s", run.args, stderr)
+		}
 	}
 }
