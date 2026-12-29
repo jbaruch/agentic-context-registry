@@ -26,7 +26,7 @@ func TestCodexNativeReview(t *testing.T) {
 		name, stream string
 		exit         int
 	}{
-		{"success", start + string(message) + end, 0},
+		{"success", start + `{"type":"error","message":"Reconnecting... 1/5"}` + "\n" + string(message) + end, 0},
 		{"malformed", start + "{broken", 0},
 		{"missing login", "", 1},
 		{"unknown model", start + `{"type":"turn.failed","error":{"message":"private model detail"}}`, 1},

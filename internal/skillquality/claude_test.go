@@ -44,7 +44,7 @@ files=(*)
 printf '%s' "$PWD" > "$0.cwd"
 printf '%s\0' "$@" > "$0.args"
 /bin/cat > "$0.stdin"
-printf '%s\n' '`+claudeInit+`' '{"type":"assistant","message":{}}'
+printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt":1,"error_status":429}' '{"type":"assistant","message":{}}'
 /bin/cat "$0.result"
 `)
 	writeFile(t, path+".result", string(result))

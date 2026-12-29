@@ -49,7 +49,7 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 	lines := bufio.NewScanner(input)
 	lines.Buffer(nil, maxStream)
 	var answer []byte
-	var thread, turn, done bool
+	var thread, turn, done, reportedError bool
 	invalid := fmt.Errorf("%w: invalid or incomplete Codex event stream", errInvalidResponse)
 	for lines.Scan() {
 		var event struct {
@@ -95,11 +95,18 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 				return nil, invalid
 			}
 			done = true
-		case "error", "turn.failed":
+		case "error":
+			// exec emits the same notification for a reconnect and a terminal
+			// error. turn.completed and a successful process exit confirm recovery.
+			reportedError = true
+		case "turn.failed":
 			return nil, diagnostic.WithAdvice(errors.New("Codex review failed"), "check native login and model availability")
 		default:
 			return nil, invalid
 		}
+	}
+	if !done && reportedError {
+		return nil, diagnostic.WithAdvice(errors.New("Codex did not complete its review"), "check native login and model availability")
 	}
 	if input.N == maxStream+1 && lines.Err() == nil {
 		return nil, diagnostic.WithAdvice(errors.New("Codex returned no review events"), "check native login and model availability")

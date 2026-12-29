@@ -68,7 +68,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 					return nil, "", fmt.Errorf("%w: Claude Code reported a tool or unexpected assistant content", errInvalidResponse)
 				}
 			}
-		case event.Type == "rate_limit_event", event.Type == "system" && event.Subtype == "thinking_tokens":
+		case event.Type == "rate_limit_event", event.Type == "system" && (event.Subtype == "thinking_tokens" || event.Subtype == "api_retry"):
 		case event.Type == "result":
 			if len(event.Denials) != 0 {
 				return nil, "", fmt.Errorf("%w: Claude Code attempted a denied tool", errInvalidResponse)
