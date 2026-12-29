@@ -554,9 +554,10 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			migrate.SortMigrationReport(&report)
 			return report, nil
 		}
+		aliasesChanged := false
 		for _, item := range report.Retained {
 			if item.Path == "tessl.json" && item.Kind == "manifest" {
-				recordManifestAliases(&desired.Lock, mappings)
+				aliasesChanged = recordRetainedAliases(&desired.Lock, mappings)
 				break
 			}
 		}
@@ -602,7 +603,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		report.Reanchored = applied
 		report.Mode = "finalized"
 		report.DryRun = false
-		report.Wrote = len(finalizePlan.Edits) != 0 || len(applied) != 0
+		report.Wrote = aliasesChanged || len(finalizePlan.Edits) != 0 || len(applied) != 0
 		migrate.SortMigrationReport(&report)
 		return report, nil
 	}

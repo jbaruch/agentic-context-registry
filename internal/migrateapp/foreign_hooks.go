@@ -17,6 +17,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
+	"github.com/jbaruch/agentic-context-registry/internal/nativepath"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
@@ -44,20 +45,27 @@ func isDispatcher(command string, args any) bool {
 	}
 	switch path.Base(hookQuoting.Replace(words[0])) {
 	case "sh", "bash", "dash", "zsh", "ksh":
-		for i := 1; i+1 < len(words); i++ {
+		inline := false
+		for i := 1; i < len(words); i++ {
 			flag := hookQuoting.Replace(words[i])
-			if (!strings.HasPrefix(flag, "-") && !strings.HasPrefix(flag, "+")) || flag == "--" {
-				break
-			}
-			if flag == "--rcfile" || flag == "--init-file" ||
-				(!strings.HasPrefix(flag, "--") && (strings.HasSuffix(flag, "o") || strings.HasSuffix(flag, "O"))) {
+			if flag == "--" {
+				i++
+			} else if flag == "--rcfile" || flag == "--init-file" {
 				i++
 				continue
+			} else if strings.HasPrefix(flag, "--") {
+				continue
+			} else if strings.HasPrefix(flag, "-") || strings.HasPrefix(flag, "+") {
+				inline = inline || strings.Contains(flag, "c")
+				if strings.HasSuffix(flag, "o") || strings.HasSuffix(flag, "O") {
+					i++
+				}
+				continue
 			}
-			if !strings.HasPrefix(flag, "--") && strings.Contains(flag, "c") {
-				words = hookWords.FindAllString(inlineHookText(words[i+1]), -1)
-				break
+			if inline && i < len(words) {
+				words = hookWords.FindAllString(inlineHookText(words[i]), -1)
 			}
+			break
 		}
 	}
 	return len(words) >= 3 && hookQuoting.Replace(path.Base(words[0])) == "tessl" &&
@@ -256,7 +264,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			continue
 		}
 		name = path.Join(base, name)
-		if !fs.ValidPath(name) || name == "." {
+		if !fs.ValidPath(name) || name == "." || nativepath.Validate(name, "hook input") != nil {
 			continue
 		}
 		// A managed Codex launcher names agents.yaml to locate the root.
@@ -268,11 +276,11 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		var oversized *adapter.FileTooLargeError
 		var nonFile *adapter.NonRegularFileError
 		var nonDirectory *realize.NonDirectoryParentError
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) ||
-			errors.As(err, &nonFile) || errors.As(err, &nonDirectory) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) {
 			continue
 		}
-		if errors.As(err, &oversized) || errors.Is(err, fs.ErrPermission) {
+		if errors.As(err, &oversized) || errors.As(err, &nonFile) ||
+			errors.As(err, &nonDirectory) || errors.Is(err, fs.ErrPermission) {
 			// The project may supply inputs we cannot see. Keep all candidates
 			// and explain why, without weakening snapshot stability checks.
 			retainHookInputs(plan, "*", reason+" (cannot inspect "+migrate.DiagnosticToken(name)+")", false)
@@ -328,13 +336,20 @@ func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, con
 		}
 		for i, group := range groups {
 			generated := len(managed[event]) == len(groups) && managed[event][i]
-			dispatcher := host.walkHookCommands(group, func(_, command string, hook map[string]any) bool {
+			dispatcher := host.walkHookCommands(group, func(field, command string, hook map[string]any) bool {
+				windows := field == "powershell" || field == "command_windows"
+				if windows {
+					command = strings.ReplaceAll(command, `\`, "/")
+				}
 				if isDispatcher(command, hook["args"]) {
 					return true
 				}
 				cwd, _ := hook["cwd"].(string)
+				if windows {
+					cwd = strings.ReplaceAll(cwd, `\`, "/")
+				}
 				cwd = path.Clean(cwd)
-				if !fs.ValidPath(cwd) || strings.ContainsAny(cwd, "$`%*?[{") {
+				if !fs.ValidPath(cwd) || nativepath.Validate(cwd, "hook directory") != nil || strings.ContainsAny(cwd, "$`%*?[{") {
 					retainHookInputs(plan, "*", reason+" (cannot resolve hook directory)", false)
 					return false
 				}
@@ -345,6 +360,9 @@ func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, con
 				args, _ := hook["args"].([]any)
 				for _, arg := range args {
 					if value, ok := arg.(string); ok {
+						if windows {
+							value = strings.ReplaceAll(value, `\`, "/")
+						}
 						if err = inspectHookInputs(snapshot, plan, value, reason, cwd, false, true); err != nil {
 							return true
 						}

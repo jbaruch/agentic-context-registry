@@ -347,6 +347,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -o pipefail -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -eo pipefail -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -co pipefail 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["-c","tessl hook run"]}]}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[` + group + `]}}`},
 		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"` + command + `"}]}}`},
@@ -452,6 +453,36 @@ func TestFinalizeKeepsScriptRelativeToHookDirectory(t *testing.T) {
 	}
 }
 
+func TestFinalizeKeepsWindowsScriptInputs(t *testing.T) {
+	for _, tc := range []struct{ config, command string }{
+		{".github/hooks/local.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","powershell":"pwsh -File scripts\\report.ps1"}]}}`},
+		{".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command', command='echo \"status: ok\"', command_windows='pwsh -File scripts\\report.ps1'}]\n"},
+	} {
+		t.Run(tc.config, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, "scripts/report.ps1", "Get-Content tessl.json\n")
+			writeProjectFile(t, root, tc.config, tc.command)
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			assertHookInputKept(t, root, tc.config, "tessl.json")
+		})
+	}
+}
+
+func TestFinalizeKeepsLinkedScriptInputs(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const config = ".claude/settings.local.json"
+	writeProjectFile(t, root, "scripts/read.sh", "cat tessl.json\n")
+	if err := os.Symlink("read.sh", filepath.Join(root, "scripts/report.sh")); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, root, ".gitignore", "# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n")
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh \"$CLAUDE_PROJECT_DIR\"/scripts/report.sh"}]}]}}`)
+	assertHookInputKept(t, root, config, "tessl.json")
+}
+
 func TestFinalizeKeepsComputedJSONInput(t *testing.T) {
 	const config = ".claude/settings.local.json"
 	root := writeUnmappedConsumer(t)
@@ -518,34 +549,62 @@ func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 }
 
 func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
-	plugin := strings.Replace(readProjectFile(t, root, manifest), `"name":`, `"repository":"https://github.com/owner/replacement","name":`, 1)
-	writeProjectFile(t, root, manifest, plugin)
-	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
-	remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchiveFor(t, "owner/replacement")}
-	app := &Application{service: newService(remote), fallback: dependency.NewApplication(remote)}
-	args := []string{"migrate", "tessl", "--project", root, "--freshness", "install", "--non-interactive"}
-	if _, stderr, code := runCLI(t, app, args...); code != 0 {
-		t.Fatalf("coexistence: %d %.380s", code, stderr)
-	}
-	gitCommitFixture(t, root)
-	args = append(args, "--finalize")
-	if _, stderr, code := runCLI(t, app, args...); code != 0 {
-		t.Fatalf("finalize: %d %.380s", code, stderr)
-	}
-	assertCleanFixtureAbsent(t, root, ".tessl")
-	before := hashTreeWithModes(t, root)
-	if stdout, stderr, code := runCLI(t, app, args...); code != 0 || !strings.Contains(stdout, "tessl.json") || !mapsEqual(before, hashTreeWithModes(t, root)) {
-		t.Fatalf("repeat manifest mapping: %d %.260s %.380s", code, stdout, stderr)
-	}
-	original := readProjectFile(t, root, "tessl.json")
-	for _, replacement := range []string{"example/new", "owner/replacement"} {
-		writeProjectFile(t, root, "tessl.json", strings.Replace(original, "example/orphan", replacement, 1))
-		before = hashTreeWithModes(t, root)
-		if _, stderr, code := runCLI(t, app, args...); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) || !mapsEqual(before, hashTreeWithModes(t, root)) {
-			t.Fatalf("unrelated package must not satisfy a changed identity: %d %.380s", code, stderr)
-		}
+	for _, origin := range []string{"manifest", "cli", "mapping file", "lock only"} {
+		t.Run(origin, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			const manifest = ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json"
+			plugin := strings.Replace(readProjectFile(t, root, manifest), `"name":`, `"repository":"https://github.com/owner/replacement","name":`, 1)
+			writeProjectFile(t, root, manifest, plugin)
+			command := "cat tessl.json"
+			if origin == "lock only" {
+				command = "cat $INPUT"
+			}
+			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+command+`"}]}]}}`)
+			remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchiveFor(t, "owner/replacement")}
+			app := &Application{service: newService(remote), fallback: dependency.NewApplication(remote)}
+			args := []string{"migrate", "tessl", "--project", root, "--freshness", "install", "--non-interactive"}
+			if origin == "cli" {
+				args = append(args, "--map", "example/orphan=github:owner/replacement")
+			} else if origin == "mapping file" {
+				writeProjectFile(t, root, "map.yaml", "schemaVersion: 1\npackages:\n  - from: example/orphan\n    source: github:owner/replacement\n")
+				args = append(args, "--mapping-file", filepath.Join(root, "map.yaml"))
+			}
+			if _, stderr, code := runCLI(t, app, args...); code != 0 {
+				t.Fatalf("coexistence: %d %.380s", code, stderr)
+			}
+			gitCommitFixture(t, root)
+			args = append(args, "--finalize", "--json")
+			stdout, stderr, code := runCLI(t, app, args...)
+			if code != 0 {
+				t.Fatalf("finalize: %d %.380s", code, stderr)
+			}
+			if applied := decodeAcceptanceEnvelope(t, stdout).Result; !applied.Wrote {
+				t.Fatal("first apply must report the alias lock write")
+			} else if origin == "lock only" {
+				if len(applied.Removed) != 0 || len(applied.Reanchored) != 0 {
+					t.Fatalf("expected only a lock write, removed=%v reanchored=%v", applied.Removed, applied.Reanchored)
+				}
+				before := hashTreeWithModes(t, root)
+				stdout, stderr, code = runCLI(t, app, args...)
+				if code != 0 || decodeAcceptanceEnvelope(t, stdout).Result.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+					t.Fatalf("unchanged alias must not write again: %d %.380s", code, stderr)
+				}
+				return
+			}
+			assertCleanFixtureAbsent(t, root, ".tessl")
+			before := hashTreeWithModes(t, root)
+			if stdout, stderr, code := runCLI(t, app, args...); code != 0 || !strings.Contains(stdout, "tessl.json") || !mapsEqual(before, hashTreeWithModes(t, root)) {
+				t.Fatalf("repeat manifest mapping: %d %.260s %.380s", code, stdout, stderr)
+			}
+			original := readProjectFile(t, root, "tessl.json")
+			for _, replacement := range []string{"example/new", "owner/replacement"} {
+				writeProjectFile(t, root, "tessl.json", strings.Replace(original, "example/orphan", replacement, 1))
+				before = hashTreeWithModes(t, root)
+				if _, stderr, code := runCLI(t, app, args...); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) || !mapsEqual(before, hashTreeWithModes(t, root)) {
+					t.Fatalf("unrelated package must not satisfy a changed identity: %d %.380s", code, stderr)
+				}
+			}
+		})
 	}
 }
 
@@ -790,10 +849,10 @@ func TestFinalizeKeepsUnownedScriptsAcrossAdapters(t *testing.T) {
 					t.Fatal("retained hook or script changed")
 				}
 			}
-			if tc.path != ".cursor/hooks.json" && tc.path != ".github/hooks/local.json" {
-				readProjectFile(t, root, "tessl.json")
-			} else {
+			if tc.path == ".github/hooks/local.json" {
 				assertCleanFixtureAbsent(t, root, "tessl.json")
+			} else {
+				readProjectFile(t, root, "tessl.json")
 			}
 		})
 	}

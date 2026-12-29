@@ -47,23 +47,26 @@ func emptyMigrationReport(options Options) migrate.MigrationReport {
 // exists only in the plugin manifest that finalization retires.
 const retainedTesslIdentity = "x-acr-tessl-identity"
 
-func recordManifestAliases(lock *dependency.Lockfile, mappings []migrate.Mapping) {
+func recordRetainedAliases(lock *dependency.Lockfile, mappings []migrate.Mapping) bool {
+	changed := false
 	for _, mapping := range mappings {
-		if mapping.Origin != migrate.MappingOriginManifest || !strings.HasPrefix(mapping.Source, "github:") ||
-			mapping.Source == "github:"+mapping.From {
+		if !strings.HasPrefix(mapping.Source, "github:") || mapping.Source == "github:"+mapping.From {
 			continue
 		}
 		for i := range lock.Dependencies {
 			row := &lock.Dependencies[i]
-			if row.Source == mapping.Source {
-				if row.Extra == nil {
-					row.Extra = make(map[string]any)
-				}
-				row.Extra[retainedTesslIdentity] = mapping.From
-				break
+			if row.Source != mapping.Source || row.Extra[retainedTesslIdentity] == mapping.From {
+				continue
 			}
+			if row.Extra == nil {
+				row.Extra = make(map[string]any)
+			}
+			row.Extra[retainedTesslIdentity] = mapping.From
+			changed = true
+			break
 		}
 	}
+	return changed
 }
 
 // Without an installation, require both realized replacements for the
