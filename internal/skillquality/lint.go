@@ -154,6 +154,8 @@ func lint(data []byte, root, packageRoot *os.Root, folder, name string, maxLines
 			return ast.WalkContinue, nil
 		}
 		switch n := node.(type) {
+		case *ast.Image:
+			return ast.WalkSkipChildren, nil
 		case *ast.Link:
 			if n.Reference == nil {
 				if target, ok := localLink(n.Destination.Value(body)); ok {
