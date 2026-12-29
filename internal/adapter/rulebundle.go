@@ -119,6 +119,17 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 						return nil, &RetainedRuleError{Path: host, Adapter: "claude-code"}
 					}
 				}
+				file, _, err := readRuleInstructionRoot(project, host)
+				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return nil, err
+				}
+				for _, pkg := range packages {
+					owner := OwnerRef{Source: pkg.Source, ArtifactID: packageRulesID(pkg.Source)}
+					marker := "<!-- acr:begin id=" + CanonicalMarkdownBlockID(owner, "claude-code") + " "
+					if len(pkg.Manifest.Artifacts.Rules) != 0 && bytes.Contains(file.Content, []byte(marker)) {
+						return nil, &RetainedRuleError{Path: host, Adapter: "claude-code"}
+					}
+				}
 			}
 			continue
 		}

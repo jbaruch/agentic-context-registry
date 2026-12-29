@@ -855,13 +855,18 @@ func TestCodexSubsetRetainsExistingClaudeRuleHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.Project.Agents = []string{"claude-code", "codex", "cursor", "grok"}
-	if err := dependency.WriteState(root, state); err != nil {
-		t.Fatal(err)
-	}
-	before := hashProjectTree(t, root)
-	if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply); err == nil ||
-		!strings.Contains(err.Error(), "--agent claude-code") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-		t.Fatalf("expected retained Claude host conflict before writing: %v", err)
+	for _, lost := range []bool{false, true} {
+		if lost {
+			state.Lock.Realization, state.Lock.RealizationHash = nil, ""
+		}
+		if err := dependency.WriteState(root, state); err != nil {
+			t.Fatal(err)
+		}
+		before := hashProjectTree(t, root)
+		if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply); err == nil ||
+			!strings.Contains(err.Error(), "--agent claude-code") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("expected retained Claude host conflict before writing: %v", err)
+		}
 	}
 }
 
