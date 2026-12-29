@@ -21,6 +21,7 @@ func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 	// reject reroute notifications so the JSON result identifies the scorer.
 	model := r.input.SkillReviewModel
 	if model == "" {
+		// Recheck availability quarterly and when updating the supported Codex CLI.
 		model = "gpt-6-luna"
 	}
 	args := []string{"--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-user-config",
