@@ -249,7 +249,7 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 	for _, conflict := range layout.DuplicateSkills() {
 		for _, pkg := range packages {
 			for _, skill := range pkg.Manifest.Artifacts.Skills {
-				refused.Combinations = append(refused.Combinations, adapter.UnsupportedCombination{AdapterID: conflict.Agents[0], Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill, Remedy: "Choose one skill delivery tree."})
+				refused.Combinations = append(refused.Combinations, adapter.UnsupportedCombination{AdapterID: conflict.Agents[0], Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill, Remedy: fmt.Sprintf("%s loads %s. Disable one of those skill imports in its settings, or remove that tree’s producer from agents.yaml.", conflict.Agents[0], strings.Join(conflict.Trees, " and "))})
 			}
 		}
 	}

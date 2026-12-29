@@ -445,6 +445,14 @@ func TestInstallAdjustsExplicitSharingForGrok(t *testing.T) {
 			if wantShared {
 				t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
 				before := p.snapshot()
+				scoped := p.run(2, "realize", "--dry-run", "--agent", "claude-code", "--agent", "grok")
+				_, retry, ok := strings.Cut(strings.TrimSpace(scoped.stderr), "Run ")
+				if !ok || !strings.Contains(retry, "--dry-run") || strings.Contains(retry, "--agent") {
+					t.Fatal(scoped.stderr)
+				}
+				t.Setenv("PATH", filepath.Dir(journeyBuiltBinary(t))+string(os.PathListSeparator)+os.Getenv("PATH"))
+				pasteRecovery(t, t.TempDir(), retry)
+				p.assertUnchanged(before, "scoped preview and its retry")
 				preview := p.run(0, "update", "--dry-run")
 				if !strings.Contains(preview.stderr, "Would change sharedSkills from true to false") {
 					t.Fatal(preview.stderr)

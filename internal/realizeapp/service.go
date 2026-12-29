@@ -764,7 +764,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			actual := skillLayout.VisibleTrees(skills[name])
 			if conflicts := actual.DuplicateSkills(); len(conflicts) > 0 {
 				conflict := conflicts[0]
-				return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run %s without --agent.", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "), commandline.Project(projectDirectory, nil, "realize"))
+				return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run %s", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "), cli.RecoveryCommand(ctx, cli.CommandRealize, []string{}))
 			}
 			for _, notice := range actual.Notices(projectDirectory) {
 				if !slices.Contains(notices, notice) {
