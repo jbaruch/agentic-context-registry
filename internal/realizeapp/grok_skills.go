@@ -12,12 +12,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"go.yaml.in/yaml/v4"
 )
 
 type grokSkill struct {
@@ -321,8 +323,24 @@ func (walk *grokSkillWalk) directory(visible, source string, ancestors map[strin
 	return nil
 }
 
-var grokUnquotedDescription = regexp.MustCompile(`(?m)^description:[ \t]+[\pL\pN][^\r\n]*:[ \t][^\r\n]*`)
+var grokDescriptionLine = regexp.MustCompile(`(?m)^description:[ \t]+[^\r\n]*:[ \t][^\r\n]*`)
 var grokSkillSeparators = regexp.MustCompile(`[^a-z0-9]+`)
+
+func quoteGrokDescription(line []byte) []byte {
+	value := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("description:")))
+	// Mask mapping separators to ask the YAML parser whether this is a
+	// plain string. Preserve its original value in the repaired document.
+	probe := bytes.ReplaceAll(bytes.ReplaceAll(value, []byte(": "), []byte("꞉ ")), []byte(":\t"), []byte("꞉\t"))
+	var doc yaml.Node
+	if err := yaml.Unmarshal(probe, &doc); err != nil || len(doc.Content) != 1 {
+		return line
+	}
+	node := doc.Content[0]
+	if node.Kind != yaml.ScalarNode || node.Style != 0 || node.Tag != "!!str" {
+		return line
+	}
+	return []byte("description: " + strconv.Quote(string(value)))
+}
 
 func grokSkillName(filename string, content []byte) (string, error) {
 	normalize := func(value string) string {
@@ -331,9 +349,9 @@ func grokSkillName(filename string, content []byte) (string, error) {
 	first, _, _ := bytes.Cut(content, []byte("\n"))
 	if bytes.Equal(bytes.TrimSuffix(first, []byte("\r")), []byte("---")) {
 		fields, _, err := adapter.ParseFrontmatter(content, filename)
-		if err != nil && grokUnquotedDescription.Match(content) {
+		if err != nil && grokDescriptionLine.Match(content) {
 			// Grok accepts an unquoted description containing a colon and a space.
-			fields, _, err = adapter.ParseFrontmatter(grokUnquotedDescription.ReplaceAll(content, []byte(`description: ""`)), filename)
+			fields, _, err = adapter.ParseFrontmatter(grokDescriptionLine.ReplaceAllFunc(content, quoteGrokDescription), filename)
 		}
 		if err != nil {
 			return "", cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Cause: err, Actionable: true}.WithMessage("cannot verify Grok skill name: %v; correct the YAML frontmatter and retry", err)
