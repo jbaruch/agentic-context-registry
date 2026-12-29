@@ -1345,7 +1345,7 @@ func plannedDiscoveryPath(file string, planned map[string]bool) (string, error) 
 			return "", err
 		}
 		slices.Reverse(suffix)
-		return filepath.Join(append([]string{target}, suffix...)...), nil
+		return plannedSkillSpelling(filepath.Join(append([]string{target}, suffix...)...), planned)
 	}
 }
 
