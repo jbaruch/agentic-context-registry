@@ -389,12 +389,26 @@ python3() {
 
 func TestStalledCheckReleasesNextSession(t *testing.T) {
 	root := t.TempDir()
-	// Use an already-expired child deadline. The baseline runs the same
-	// command to completion and delivers its output instead of a timeout.
 	path := installTestHook(t, root, "0")
+	// Expire both deadlines after the child has installed its signal handler.
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = bytes.Replace(body, []byte("CANCEL_GRACE = 5"), []byte("CANCEL_GRACE = 0"), 1)
+	body = bytes.Replace(body, []byte("start_new_session=True)"), []byte("start_new_session=True)\n        check.stdout.readline()"), 1)
+	if err := os.WriteFile(path, body, 0755); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(root, "stalled")
+	const stalled = "#!/usr/bin/env python3\nimport signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint('ready', flush=True)\nsignal.pause()\n"
+	if err := os.WriteFile(child, []byte(stalled), 0755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	t.Setenv("ACR_BIN", "/bin/echo")
+	t.Setenv("ACR_BIN", child)
 	deferSessionNotice(t, root, path)
+	t.Setenv("ACR_BIN", "/bin/echo")
 	installTestHook(t, root, "")
 	out, err := exec.Command("/bin/bash", path).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "timed out") {

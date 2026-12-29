@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -300,6 +301,62 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			}
 			project.assertUnchanged(before, "offline freshness and immediate retry")
 		})
+	}
+}
+
+func TestTimedOutSessionRecordsAttempt(t *testing.T) {
+	project := newJourneyProject(t, nil)
+	npm := newJourneyNPMRegistry(t)
+	npm.seed("1.2.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "1.2.0", "fixture\n")))
+	project.run(0, "install", journeyNPMSource, "--agent", "codex", "--freshness", "outdated", "--non-interactive")
+	binary := journeyBuiltBinary(t)
+	t.Setenv("ACR_BIN", binary)
+
+	ready, request, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	defer request.Close()
+	var calls atomic.Int32
+	release := make(chan struct{})
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			if _, err := request.WriteString("ready"); err != nil {
+				t.Error(err)
+			}
+			<-release
+		}
+		http.Error(w, "offline fixture", http.StatusServiceUnavailable)
+	}))
+	defer proxy.Close()
+	defer close(release)
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	// Expire the deadline when the real CLI is waiting on the registry.
+	// An early CLI exit also wakes the supervisor so it can report the error.
+	hook := project.path(nativeHookExecutable(".codex", "jbaruch/agentic-context-registry", "freshness-session-start", "session-start.sh"))
+	source, err := os.ReadFile(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source = bytes.Replace(source, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = 0"), 1)
+	source = bytes.Replace(source, []byte("start_new_session=True)"), []byte("start_new_session=True)\n        import select\n        select.select([3, check.stdout], [], [])"), 1)
+	if err := os.WriteFile(hook, source, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Keep descriptor 4 until the worker exits, including a late delivery.
+	command := exec.Command("/bin/bash", "-c", `exec 4>&1; exec /bin/bash "$@"`, "bash", hook, "--policy", "outdated")
+	command.ExtraFiles = []*os.File{ready}
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("session hook: %s, %v", out, err)
+	}
+	repeat := project.runBinary(binary, 1, "freshness", "run", "--policy", "outdated", "--json")
+	result, ok := journeyEnvelope(t, repeat.stdout)["result"].(map[string]any)
+	if calls.Load() != 1 || !ok || result["throttled"] != true {
+		t.Fatalf("after timeout: %d registry requests, %s", calls.Load(), repeat.output())
 	}
 }
 

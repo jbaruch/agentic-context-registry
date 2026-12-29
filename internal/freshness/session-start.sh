@@ -28,6 +28,7 @@ import tempfile
 import time
 
 CHECK_TIMEOUT = 60
+CANCEL_GRACE = 5
 
 os.setsid()
 root = Path(sys.argv[1]).absolute().parents[3].resolve()
@@ -117,24 +118,40 @@ if not (isinstance(message, str) and message and not busy_notice(message) and
     except OSError as error:
         message = f"Could not run {acr}: {error.strerror}. Please install acr or set ACR_BIN to its executable path."
     else:
+        timed_out = False
         try:
-            output, _ = check.communicate(timeout=CHECK_TIMEOUT)
-            failed = check.returncode != 0
-            message = output.decode(errors="replace").rstrip("\n")
-            if not failed and busy_notice(message):
-                message = ""
-            if failed and not message:
-                message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
+            output, _ = check.communicate(timeout=max(0, CHECK_TIMEOUT - CANCEL_GRACE))
         except subprocess.TimeoutExpired:
-            # The unreaped leader pins the process group, including children
-            # that may still hold the output pipe or a project lock.
+            timed_out = True
+            # Give acr time to finish its transaction and save the throttle
+            # record. The unreaped leader pins the group until cleanup ends.
             try:
-                os.killpg(check.pid, signal.SIGKILL)
+                os.killpg(check.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass  # The group already exited.
-            check.stdout.close()
-            check.wait()
-            message = f"The update check timed out after {CHECK_TIMEOUT} seconds. Retry with `{retry}`."
+            try:
+                output, _ = check.communicate(timeout=CANCEL_GRACE)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(check.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass  # The group already exited.
+                check.stdout.close()
+                check.wait()
+                output = b""
+        failed = check.returncode != 0
+        message = output.decode(errors="replace").rstrip("\n")
+        if timed_out and not message:
+            failed = True
+            message = f"The update check timed out. Check now with `{shlex.join([acr, 'outdated', '--project', str(root)])}`."
+            if not outdated:
+                message += f" If an install was interrupted, recover with `{shlex.join([acr, 'realize', '--project', str(root)])}`."
+        elif timed_out and failed:
+            message = "The update check timed out.\n" + message
+        elif not failed and busy_notice(message):
+            message = ""
+        elif failed and not message:
+            message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
     # Outdated advice describes an observation. A successful install reports
     # actions it already took, including any required restart.
     bound_to_inputs = failed or outdated
