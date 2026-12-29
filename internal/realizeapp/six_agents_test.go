@@ -5,6 +5,7 @@ package realizeapp
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1616,5 +1617,50 @@ func TestGrokWalkBoundsOnlyRepeatedDirectories(t *testing.T) {
 	}
 	if err := walk.directory("other-alias", "first", map[string]bool{}, visit); err == nil || !strings.Contains(err.Error(), "other-alias") {
 		t.Fatalf("expected a refusal naming the repeated directory: %v", err)
+	}
+}
+
+func TestScopedRealizationSuppliesFreshRuleHost(t *testing.T) {
+	for _, tc := range []struct {
+		selected   string
+		configured []string
+	}{
+		{"claude-code", []string{"claude-code", "codex", "cursor"}},
+		{"cursor", []string{"claude-code"}},
+	} {
+		t.Run(tc.selected, func(t *testing.T) {
+			root, _, app := uninstallFixture(t, tc.configured, firstSource)
+			for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
+				if _, err := app.service.Run(isolatedSkillContext(t), root, []string{tc.selected}, mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := string(readProjectFile(t, root, "AGENTS.md")); !strings.Contains(got, "# Guidance from "+firstSource) {
+				t.Fatalf("missing package guidance: %s", got)
+			}
+			if tc.selected == "cursor" {
+				requireExists(t, root, false, "CLAUDE.md")
+			} else if got := string(readProjectFile(t, root, "CLAUDE.md")); !strings.Contains(got, "@AGENTS.md") {
+				t.Fatalf("missing Claude import: %s", got)
+			}
+		})
+	}
+}
+
+func TestSharedRuleReadersRefuseLinkedRoot(t *testing.T) {
+	for _, agents := range [][]string{{"claude-code", "cursor"}, {"cursor"}, {"antigravity"}} {
+		t.Run(strings.Join(agents, "-"), func(t *testing.T) {
+			root, _, app := uninstallFixture(t, agents, firstSource)
+			writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Personal notes.\n"), 0644)
+			if err := os.Symlink("CLAUDE.md", filepath.Join(root, "AGENTS.md")); err != nil {
+				t.Fatal(err)
+			}
+			before := hashProjectTree(t, root)
+			_, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
+			var refusal *adapter.NonRegularFileError
+			if !errors.As(err, &refusal) || refusal.Path != "AGENTS.md" || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+				t.Fatalf("expected unsupported root alias refusal before writing: %v", err)
+			}
+		})
 	}
 }

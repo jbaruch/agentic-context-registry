@@ -122,6 +122,14 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 			}
 			continue
 		}
+		if len(source) == 0 && host == "AGENTS.md" && !selected[ownerAdapter] && selected["claude-code"] &&
+			slices.ContainsFunc(hosts, func(target ruleHost) bool { return target.forward }) {
+			if slices.ContainsFunc(coordinator.carried.Targets, func(kept realize.Target) bool { return kept.Path == host }) {
+				importedOwner = ownerAdapter
+			} else {
+				ownerAdapter = "claude-code"
+			}
+		}
 		if importedOwner == "" && !selected[ownerAdapter] && selected["cursor"] && host == "AGENTS.md" {
 			ownerAdapter = "cursor" // The caller refuses a carried owner before rendering.
 		}
@@ -447,6 +455,13 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	if planned["copilot"] && len(roots) == 0 {
 		roots = append(roots, instructionRoot{adapterID: "copilot", path: "AGENTS.md"})
 	}
+	// A root AGENTS.md symlink is unsupported even when another reader
+	// would resolve it to its own instruction file.
+	if planned["cursor"] || planned["antigravity"] {
+		if _, _, err := readRuleInstructionRoot(project, "AGENTS.md"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
 	if planned["cursor"] {
 		roots = append(roots, instructionRoot{"cursor", "AGENTS.md"})
 	}
@@ -488,7 +503,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		forward = missing && selected["claude-code"] || bytes.Contains(claude.Content, []byte(marker))
 		// Cursor reads both files. A managed import can coexist with the
 		// operator's notes, including when replacing an old package block.
-		if planned["cursor"] && (selected["claude-code"] || slices.Contains(configured, "cursor")) {
+		if planned["cursor"] && (missing || selected["claude-code"] || slices.Contains(configured, "cursor")) {
 			forward = true
 		}
 		if forward {
