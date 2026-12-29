@@ -717,26 +717,37 @@ func TestLostLedgerDetectsLegacyCursorRuleBeforeWriting(t *testing.T) {
 	}
 }
 
-func TestPulledLockRetiresBoundCursorSkillTree(t *testing.T) {
+func TestPulledLockRetiresBoundSkillTree(t *testing.T) {
 	t.Setenv("CURSOR_USER_DATA_DIR", t.TempDir())
-	root, _, old := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
-	if _, err := old.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	peer, _, current := sharedSkillFixture(t, []string{"cursor", "codex"}, false, firstSource)
-	if _, err := current.Run(isolatedSkillContext(t), peer, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range []string{dependency.ProjectFilename, dependency.LockFilename} {
-		writeFixture(t, filepath.Join(root, file), readProjectFile(t, peer, file), 0644)
-	}
-	const skill = "/skills/acr__example__first__skill0/"
-	if _, err := current.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"SKILL.md", "references/notes.md", "run.sh"} {
-		requireExists(t, root, false, ".cursor"+skill+name)
-		requireExists(t, root, true, ".codex"+skill+name)
+	for _, tc := range []struct {
+		agent, replacement string
+		agents             []string
+		shared             bool
+	}{
+		{"cursor", ".codex", []string{"cursor", "codex"}, false},
+		{"codex", ".agents", []string{"codex"}, true},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			root, _, old := sharedSkillFixture(t, []string{tc.agent}, false, firstSource)
+			if _, err := old.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+				t.Fatal(err)
+			}
+			peer, _, current := sharedSkillFixture(t, tc.agents, tc.shared, firstSource)
+			if _, err := current.Run(isolatedSkillContext(t), peer, nil, realize.ModeApply); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{dependency.ProjectFilename, dependency.LockFilename} {
+				writeFixture(t, filepath.Join(root, file), readProjectFile(t, peer, file), 0644)
+			}
+			const skill = "/skills/acr__example__first__skill0/"
+			if _, err := current.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"SKILL.md", "references/notes.md", "run.sh"} {
+				requireExists(t, root, false, "."+tc.agent+skill+name)
+				requireExists(t, root, true, tc.replacement+skill+name)
+			}
+		})
 	}
 }
 

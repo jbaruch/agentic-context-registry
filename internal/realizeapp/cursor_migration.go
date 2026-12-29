@@ -121,10 +121,10 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 			retire.Targets = append(retire.Targets, target)
 		}
 	}
-	return retire, checkLegacyCursorIndex(ctx, root, retire.Targets)
+	return retire, checkLegacyIndex(ctx, root, retire.Targets)
 }
 
-func checkLegacyCursorIndex(ctx context.Context, root *os.Root, targets []realize.Target) error {
+func checkLegacyIndex(ctx context.Context, root *os.Root, targets []realize.Target) error {
 	if len(targets) == 0 {
 		return nil
 	}
@@ -140,7 +140,7 @@ func checkLegacyCursorIndex(ctx context.Context, root *os.Root, targets []realiz
 		if !exact || index[target.Path] {
 			return &realize.ConflictError{Operations: []realize.Operation{{
 				Kind: realize.OperationConflict, Path: target.Path,
-				Reason: "legacy Cursor file is tracked or has an alias",
+				Reason: "legacy file is tracked or has an alias",
 				Advice: "review its working copy and index entry, move the legacy file outside the discovery tree, and retry",
 			}}}
 		}
@@ -191,9 +191,10 @@ func matchesLegacyCursorRule(pkg adapter.Package, rule manifest.RuleArtifact, ha
 }
 
 // When another checkout has already committed the move to an imported tree,
-// the old Cursor targets survive only in this checkout's receipt.
-func migratedCursorSkills(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, replacementRoot string) ([]realize.Target, error) {
-	const prefix = ".cursor/skills/"
+// the old native targets survive only in this checkout's receipt.
+func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, agent, replacementRoot string) ([]realize.Target, error) {
+	nativeRoot := adapter.OwnSkillTree(agent)
+	prefix := nativeRoot + "/"
 	bindings := map[string]realize.Target{}
 	for _, target := range bound.Targets {
 		if strings.HasPrefix(target.Path, prefix) {
@@ -207,7 +208,7 @@ func migratedCursorSkills(ctx context.Context, root *os.Root, packages []adapter
 	for _, target := range committed.Targets {
 		locked[target.Path] = target
 	}
-	files, err := adapter.ProjectSkillFiles(packages, ".cursor/skills")
+	files, err := adapter.ProjectSkillFiles(packages, nativeRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +227,7 @@ func migratedCursorSkills(ctx context.Context, root *os.Root, packages []adapter
 			continue
 		}
 		if !bound || len(target.Entries) != 1 || !matches(target.Entries[0]) ||
-			target.Entries[0].Adapter != "cursor" || target.Ownership != realize.OwnershipGenerated ||
+			target.Entries[0].Adapter != agent || target.Ownership != realize.OwnershipGenerated ||
 			target.Mode != uint32(file.Mode) || target.OutputHash != fmt.Sprintf("sha256:%x", sha256.Sum256(file.Content)) {
 			if _, err := root.Lstat(file.Target); errors.Is(err, fs.ErrNotExist) {
 				continue
@@ -234,13 +235,13 @@ func migratedCursorSkills(ctx context.Context, root *os.Root, packages []adapter
 				return nil, err
 			}
 			return nil, &realize.ConflictError{Operations: []realize.Operation{{
-				Kind: realize.OperationConflict, Path: file.Target, Reason: "cannot verify the former Cursor skill file",
-				Advice: "review the legacy skill, move it outside .cursor/skills, and retry",
+				Kind: realize.OperationConflict, Path: file.Target, Reason: "cannot verify the former " + agent + " skill file",
+				Advice: "review the legacy skill, move it outside " + nativeRoot + ", and retry",
 			}}}
 		}
 		retired = append(retired, target)
 	}
-	if err := checkLegacyCursorIndex(ctx, root, retired); err != nil {
+	if err := checkLegacyIndex(ctx, root, retired); err != nil {
 		return nil, err
 	}
 	return retired, nil

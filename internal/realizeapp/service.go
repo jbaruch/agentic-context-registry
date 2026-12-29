@@ -677,12 +677,17 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
-	if incompatible == nil && len(selected) == 0 && slices.Contains(agentIDs, "cursor") && !skillLayout.Writes("cursor") {
-		skills, err := migratedCursorSkills(ctx, root, packages, committed, evidence.bound, skillLayout.Tree("cursor"))
-		if err != nil {
-			return Result{}, err
+	if incompatible == nil && len(selected) == 0 {
+		for _, agent := range agentIDs {
+			if skillLayout.Writes(agent) {
+				continue
+			}
+			skills, err := migratedSkillFiles(ctx, root, packages, committed, evidence.bound, agent, skillLayout.Tree(agent))
+			if err != nil {
+				return Result{}, err
+			}
+			legacy.Targets = append(legacy.Targets, skills...)
 		}
-		legacy.Targets = append(legacy.Targets, skills...)
 	}
 	if len(legacy.Targets) != 0 {
 		scoped, err = realize.MergeLedgers(scoped, legacy)
@@ -838,9 +843,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		for _, target := range candidates {
 			if tracked[target.Path] {
 				const advice = "review the file, remove it from Git and the working tree, and retry"
+				entry := target.Entries[0]
+				reason := "was dropped by an upgraded package"
+				if strings.HasPrefix(target.Path, ".cursor/rules/") || (!skillLayout.Writes(entry.Adapter) && strings.HasPrefix(target.Path, adapter.OwnSkillTree(entry.Adapter)+"/")) {
+					reason = "would remain in the previous discovery tree"
+				}
 				conflicts = append(conflicts, realize.Operation{
 					Kind: realize.OperationConflict, Path: target.Path,
-					Reason: fmt.Sprintf("%q is tracked by Git and was dropped by an upgraded package; its recorded managedHash is %s; %s", target.Path, target.Entries[0].ManagedHash, advice),
+					Reason: fmt.Sprintf("%q is tracked by Git and %s; its recorded managedHash is %s; %s", target.Path, reason, entry.ManagedHash, advice),
 					Advice: advice,
 				})
 			}
@@ -866,7 +876,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				}
 				for _, retired := range legacy.Targets {
 					if !slices.ContainsFunc(liveApplied.Targets, func(t realize.Target) bool { return reflect.DeepEqual(t, retired) }) {
-						return nil, fmt.Errorf("legacy Cursor file %s changed during realization; review it and retry", retired.Path)
+						return nil, fmt.Errorf("legacy file %s changed during realization; review it and retry", retired.Path)
 					}
 				}
 				_, eligible, err := realize.RootComparisonLedger(root, committed, liveApplied)
