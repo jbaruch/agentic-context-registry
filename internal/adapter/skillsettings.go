@@ -76,7 +76,7 @@ func cursorThirdPartySkills(ctx context.Context) (bool, error) {
 	// so a diagnostic cannot expose anything else from Cursor's database.
 	const query = `BEGIN; PRAGMA user_version; SELECT CASE CAST(value AS TEXT) WHEN 'true' THEN 'on' WHEN 'false' THEN 'off' ELSE 'invalid' END
 FROM ItemTable WHERE key = 'cursor/thirdPartyExtensibilityEnabled'; COMMIT`
-	out, err := exec.CommandContext(ctx, "sqlite3", "-batch", "-readonly", "-init", os.DevNull, db, query).Output()
+	out, err := exec.CommandContext(ctx, "sqlite3", "-batch", "-readonly", "-init", os.DevNull, "-cmd", ".timeout 2000", db, query).Output()
 	if err != nil {
 		return false, fmt.Errorf("read %s with sqlite3: %w", db, err)
 	}
