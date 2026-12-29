@@ -1261,7 +1261,7 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 		return nil
 	}
 	slices.Sort(extra)
-	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Move the listed skill directories outside the discovery roots, then run:\n%s", strings.Join(slices.Compact(extra), ", "), commandline.Project(root.Name(), selected, "realize"))
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Move the listed skill directories outside the discovery roots, then run:\n%s", strings.Join(slices.Compact(extra), ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
 }
 
 // refuseCopiesOfRetained detects a subset that adds copies beside a retained

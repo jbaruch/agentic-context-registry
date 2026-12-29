@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 )
 
 // Local package fixtures reproduce the 35 rules and seven skills in #529
@@ -471,11 +473,13 @@ func TestInstallAdjustsExplicitSharingForGrok(t *testing.T) {
 				before := p.snapshot()
 				scoped := p.run(2, "realize", "--dry-run", "--agent", "claude-code", "--agent", "grok")
 				_, retry, ok := strings.Cut(strings.TrimSpace(scoped.stderr), "Run ")
-				if !ok || !strings.Contains(retry, "--dry-run") || strings.Contains(retry, "--agent") {
+				retryArgs := []string{"realize", "--dry-run"}
+				if !ok || retry != commandline.Project(p.root, nil, retryArgs[0], retryArgs[1:]...) {
 					t.Fatal(scoped.stderr)
 				}
-				t.Setenv("PATH", filepath.Dir(journeyBuiltBinary(t))+string(os.PathListSeparator)+os.Getenv("PATH"))
-				pasteRecovery(t, t.TempDir(), retry)
+				if out := p.run(0, retryArgs...); !strings.Contains(out.stderr, "Would change sharedSkills from true to false") {
+					t.Fatal(out.stderr)
+				}
 				p.assertUnchanged(before, "scoped preview and its retry")
 				preview := p.run(0, "update", "--dry-run")
 				if !strings.Contains(preview.stderr, "Would change sharedSkills from true to false") {
