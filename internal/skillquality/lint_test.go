@@ -146,6 +146,10 @@ func TestLintJSONAndRefusals(t *testing.T) {
 		{[]string{"lint", "demo", "--root", t.TempDir()}, 2, "usage", ""},
 		{[]string{"lint", "demo", "--max-lines", "0"}, 2, "usage", "--max-lines must be a positive integer"},
 		{[]string{"lint", "demo", "--runner", "claude"}, 2, "usage", "--runner is not supported by lint"},
+		{[]string{"review", "--model", "sonnet"}, 2, "usage", "--model requires --runner claude"},
+		{[]string{"review", "--runner", "claude", "--model=--help"}, 2, "usage", "invalid --model"},
+		{[]string{"review", "--runner", "claude", "--model", "a b"}, 2, "usage", "invalid --model"},
+		{[]string{"lint", "--model", "sonnet"}, 2, "usage", "--model is not supported by lint"},
 		{[]string{"review", "demo", "--runner", "/bin/sh"}, 2, "usage", "unsupported review runner"},
 		{[]string{"review", "demo", "--runner", "claude", "--root", "."}, 2, "usage", "--root is not supported by review"},
 	} {

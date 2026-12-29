@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -90,10 +89,7 @@ type reviewResult struct {
 	reviewAnswer
 }
 
-var (
-	errInvalidResponse = errors.New("invalid Claude Code review response")
-	modelName          = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
-)
+var errInvalidResponse = errors.New("invalid Claude Code review response")
 
 func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root) (cli.Result, error) {
 	if root == nil {
@@ -133,13 +129,17 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("Claude Code review interrupted (%s)\nrerun when Claude Code is available", err)
 		}
+		if invocation.SkillReviewModel != "" {
+			return cli.Result{}, adviceRefusal(cli.ExitOperational, "review_runner_unavailable", err.Error(),
+				"check access to --model "+invocation.SkillReviewModel+" or choose an available Claude Code model", err)
+		}
 		return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
 	}
 	answer, total, err := parseReview(response, lines)
 	if err != nil {
 		return cli.Result{}, invalidReview(err)
 	}
-	if !modelName.MatchString(model) {
+	if !cli.ValidReviewModel(model) {
 		return cli.Result{}, invalidReview(errors.New("Claude Code did not identify the review model"))
 	}
 	out := reviewResult{

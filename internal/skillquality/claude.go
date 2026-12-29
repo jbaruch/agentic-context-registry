@@ -62,6 +62,9 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 	cmd := exec.CommandContext(ctx, r.executable, "-p", "--restricted", "--tools", "",
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "",
 		"--no-session-persistence", "--output-format", "stream-json", "--verbose")
+	if r.input != nil && r.input.SkillReviewModel != "" {
+		cmd.Args = append(cmd.Args, "--model", r.input.SkillReviewModel)
+	}
 	cmd.Dir = dir
 	// Keep the schema in the prompt so the native session needs no output tool.
 	cmd.Stdin = io.MultiReader(strings.NewReader("Return one JSON object matching the following schema, without Markdown.\n"),
@@ -174,7 +177,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 		}
 		switch {
 		case event.Type == "system" && event.Subtype == "init":
-			if model != "" || !modelName.MatchString(event.Model) || event.Tools == nil || len(event.Tools) != 0 || event.MCP == nil || len(event.MCP) != 0 {
+			if model != "" || !cli.ValidReviewModel(event.Model) || event.Tools == nil || len(event.Tools) != 0 || event.MCP == nil || len(event.MCP) != 0 {
 				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory"), "check restricted mode support")
 			}
 			model = event.Model

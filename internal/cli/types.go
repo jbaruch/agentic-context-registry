@@ -95,6 +95,7 @@ type Invocation struct {
 	EvalRunner            string
 	EvalRepeats           int
 	SkillReviewRunner     string
+	SkillReviewModel      string
 	PublicationPath       string
 	Repository            string
 	ACROnly               bool

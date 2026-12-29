@@ -25,7 +25,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr skill status [--agent NAME]... [--project] [--json]` | Inspect installed copies of the bundled skill | Available |
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
-| `acr review [PATH] [--runner claude] [--json]` | List detected runners or score project skills with an explicit runner | Available |
+| `acr review [PATH] [--runner claude [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
 | `acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Validate a package suite and preview the invocation count offline | Preview only |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
@@ -402,6 +402,13 @@ installed CLI. ACR uses that existing login and does not require an API key.
 Run `acr review --runner claude` to review all project skills or
 `acr review demo/SKILL.md --runner claude --json` for one skill.
 
+Choose a model with `acr review --runner claude --model sonnet`. ACR passes
+the alias or full name to Claude Code for each selected skill. Omit `--model`
+to use Claude Code’s default. The option requires `--runner claude`. Use up to
+100 ASCII letters, digits, dots, underscores or hyphens, starting with a letter
+or digit. If the model is unavailable, check your account’s access or choose
+another model.
+
 Review supplies only the [v4 rubric](../internal/skillquality/rubric-v4.md)
 and the selected skill text as evidence, plus the response schema. Claude Code
 uses its own account connection for inference. ACR does not call a model API
@@ -419,6 +426,13 @@ inform the score. A valid low score still exits 0. An unavailable runner,
 failed invocation, or five-minute timeout exits 1 with
 `review_runner_unavailable`. An unusable response exits 1 with
 `review_response_invalid`. Neither failure returns a quality score.
+
+For a scripted gate, read `result.rubric_version` (currently `"v4"`) and
+`result.model` (the name Claude Code reports, which can differ from the alias).
+Check `dimensions.description.score`, `dimensions.structure.score`,
+`dimensions.concision.score` and `dimensions.clarity.score` in that result.
+For project runs, use each `result.skills[].result`. A `null` score means
+unscored. Low scores exit 0, so apply your threshold in the script.
 
 ## Package evals
 

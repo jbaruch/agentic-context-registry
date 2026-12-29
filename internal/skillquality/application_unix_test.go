@@ -21,14 +21,35 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, path := fakeClaude(t, "/bin/cat > /dev/null\nprintf '%s\\n' '"+claudeInit+"'\n/bin/cat \"$0.result\"\n")
+	_, path := fakeClaude(t, "printf '%s\\n' \"$@\" > \"$0.args\"\n/bin/cat > /dev/null\nprintf '%s\\n' '"+claudeInit+"'\n/bin/cat \"$0.result\"\n")
 	writeFile(t, path+".result", string(result))
 	app := NewApplication(nil)
-	stdout, stderr := runQuality(t, app, project, 0, "review", "--runner", "claude", "--json")
+	stdout, stderr := runQuality(t, app, project, 0, "review", "--model", "sonnet", "--runner", "claude", "--json")
+	args, err := os.ReadFile(path + ".args")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(args), "\n--model\nsonnet\n") {
+		t.Fatalf("missing model arguments: %q", args)
+	}
 	out := decodeQuality(t, stdout)
 	if stderr != "" || !out.OK || len(out.Result.Skills) != 1 || out.Result.Skills[0].Path != "demo/SKILL.md" ||
 		!strings.Contains(stdout, `"runner":"claude"`) || !strings.Contains(stdout, `"model":"fixture-model"`) {
 		t.Fatalf("explicit native review: %q / %q", stdout, stderr)
+	}
+}
+
+func TestUnavailableReviewModel(t *testing.T) {
+	project := t.TempDir()
+	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
+	fakeClaude(t, "/bin/cat >/dev/null\nexit 1\n")
+	_, stderr := runQuality(t, NewApplication(nil), project, 1, "review", "demo", "--runner", "claude", "--model=unavailable", "--json")
+	if !strings.Contains(stderr, `"code":"review_runner_unavailable"`) || !strings.Contains(stderr, "--model unavailable") {
+		t.Fatalf("missing model advice: %s", stderr)
+	}
+	_, stderr = runQuality(t, NewApplication(nil), project, 1, "review", "--runner", "claude", "--model=unavailable", "--json")
+	if !strings.Contains(stderr, "acr review --runner claude --model unavailable") {
+		t.Fatalf("missing project retry command: %s", stderr)
 	}
 }
 
