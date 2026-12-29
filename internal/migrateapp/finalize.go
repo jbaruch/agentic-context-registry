@@ -63,15 +63,16 @@ func completedFinalization(root *os.Root, options Options) (migrate.MigrationRep
 			realized[entry.Source] = true
 		}
 	}
-	sources := make(map[string]string)
+	sources := make(map[string]migrate.Mapping)
 	for _, tier := range [][]migrate.Mapping{options.FileMappings, options.CLIMappings} {
 		for _, mapping := range tier {
-			sources[mapping.From] = mapping.Source
+			sources[mapping.From] = mapping
 		}
 	}
 	for id := range versions {
-		if source, mapped := sources[id]; mapped {
-			if !realized[source] {
+		if mapping, mapped := sources[id]; mapped {
+			locked, present := lockBySource(state.Lock.Dependencies, mapping.Source)
+			if !present || !realized[mapping.Source] || mapping.Requested != "" && locked.Requested != mapping.Requested {
 				return migrate.MigrationReport{}, nil
 			}
 			continue
@@ -93,11 +94,13 @@ func completedFinalization(root *os.Root, options Options) (migrate.MigrationRep
 				report.Blockers = append(report.Blockers, migrate.Blocker{
 					Code: migrate.CodeTesslNotInstalled, Path: ".tessl",
 					Detail: "the installation is missing and ACR could not verify the replacement files: " + diagnostic.Escape(err.Error()),
-					Remedy: "restore the realized output from version control or run acr realize in the project, then retry " + options.args.command(retryMigration),
+					Remedy: "restore the realized output from version control or run acr realize in the project, then retry " + options.args.command(dropAcceptance),
 				})
-			} else if options.AcceptReviewedChanges != "" {
+			}
+			if options.AcceptReviewedChanges != "" {
 				report.Blockers = append(report.Blockers, options.args.staleAcceptanceBlocker(migrate.Acceptance{}))
-			} else {
+			}
+			if len(report.Blockers) == 0 {
 				report.Mode, report.FinalizationReady = "finalized", true
 			}
 			return report, nil

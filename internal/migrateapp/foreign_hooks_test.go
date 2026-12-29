@@ -372,6 +372,8 @@ func TestFinalizeKeepsHookDocumentsAcrossAdapters(t *testing.T) {
 func TestFinalizeKeepsScriptInputs(t *testing.T) {
 	const config = ".claude/settings.local.json"
 	for _, tc := range []struct{ name, handler string }{
+		{"shell sequence", `"command":"sh -c 'sh scripts/report-deps.sh; echo done'"`},
+		{"shell quoted file", `"command":"sh -c 'sh \"scripts/report deps.sh\" && echo done'"`},
 		{"shell command", `"command":"sh -c 'sh scripts/report-deps.sh'"`},
 		{"command", `"command":"sh ./scripts/report-deps.sh"`},
 		{"argument", `"command":"sh","args":["scripts/report-deps.sh"]`},
@@ -440,6 +442,52 @@ func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 	_, stderr, code = runCLI(t, app, args...)
 	if code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) {
 		t.Fatalf("deleted realized input: %d %.280s", code, stderr)
+	}
+	_, stderr, code = runCLI(t, app, append(args, "--accept-reviewed-changes=stale", "--json")...)
+	refusal = decodeAcceptanceEnvelope(t, stderr)
+	if code != cli.ExitConflict || !slices.Contains(blockerCodes(*refusal.Result), blockerAcceptanceStale) ||
+		!slices.Contains(blockerCodes(*refusal.Result), migrate.CodeTesslNotInstalled) || strings.Contains(stderr, "--accept-reviewed-changes") {
+		t.Fatalf("expected both blockers and a retry without stale consent: %d %.300s", code, stderr)
+	}
+
+}
+
+func TestRepeatFinalizeChecksExplicitMapping(t *testing.T) {
+	root := reviewedConsumer(t)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
+	app := reviewedCoexistence(t, root)
+	finalize := func(version string) (string, string, int) {
+		return runCLI(t, app, reviewedArgsAt(root, version, "--finalize")...)
+	}
+	preview := reviewedPreview(t, app, root)
+	stdout, stderr, code := runCLI(t, app, reviewedArgs(root, "--finalize", "--accept-reviewed-changes", preview.Acceptance.Token)...)
+	if code != 0 {
+		t.Fatalf("first finalize: %d %.260s", code, stderr)
+	}
+	// Complete the manual cleanup of the unowned installed hook.
+	const launcher = ".tessl/plugins/example/alpha/hooks/session-start.sh"
+	if retentionReason(*decodeAcceptanceEnvelope(t, stdout).Result, launcher) == "" {
+		t.Fatal("expected the unowned hook to be retained")
+	}
+	if err := os.Remove(filepath.Join(root, launcher)); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeEmptyTesslDirectories(root); err != nil {
+		t.Fatal(err)
+	}
+	assertCleanFixtureAbsent(t, root, ".tessl")
+	if _, err := os.Stat(filepath.Join(root, "tessl.json")); err != nil {
+		t.Fatalf("hook manifest missing: %v", err)
+	}
+	if _, stderr, code := finalize("latest"); code != 0 {
+		t.Fatalf("same request: %d %.260s", code, stderr)
+	}
+	if stdout, stderr, code := finalize("v2.0.0"); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) {
+		t.Fatalf("different request: %d %.260s %.540s", code, stderr, stdout)
+	}
+	writeProjectFile(t, root, ".claude/settings.local.json", "{broken")
+	if _, stderr, code := finalize("latest"); code != cli.ExitOperational || !strings.Contains(stderr, "migrate_failed") {
+		t.Fatalf("cannot inspect hooks: %d %.260s", code, stderr)
 	}
 }
 

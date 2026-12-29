@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -172,8 +173,8 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 	// A quoted inline command (e.g. sh -c 'sh scripts/check.sh') can name
 	// a project file. Probe its words too, without following another script.
 	for _, word := range words {
-		if parts := strings.Fields(strings.Trim(word, `'"`)); len(parts) > 1 {
-			words = append(words, parts...)
+		if len(word) > 1 && (word[0] == '\'' || word[0] == '"') && word[len(word)-1] == word[0] {
+			words = append(words, hookWords.FindAllString(word[1:len(word)-1], -1)...)
 		}
 	}
 	for _, word := range words {
@@ -184,6 +185,11 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		}
 		name := path.Clean(hookQuoting.Replace(word))
 		if !fs.ValidPath(name) || name == "." {
+			continue
+		}
+		// A managed Codex launcher names agents.yaml to locate the root.
+		// Its sharedSkills flag is not a reference to a Tessl SKILL.md.
+		if generated && name == dependency.ProjectFilename {
 			continue
 		}
 		file, err := snapshot.ReadFile(name)
@@ -206,7 +212,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		// Tessl manifests contain literal inputs. Their JSON braces are
 		// structural, not a hook expansion.
 		metadata := name == "tessl.json" || strings.HasPrefix(name, ".tessl/") && path.Ext(name) == ".json"
-		retainHookInputs(plan, string(file.Content), reason, generated || metadata)
+		retainHookInputs(plan, string(file.Content), reason+" through "+migrate.DiagnosticToken(name), generated || metadata)
 	}
 	return nil
 }
