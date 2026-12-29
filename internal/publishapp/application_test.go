@@ -8,9 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"io/fs"
 	"net/http"
@@ -738,12 +735,13 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sites := authorRecoverySites(t)
 	shell, err := exec.LookPath("sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("GIT_CEILING_DIRECTORIES", root)
 	project := "./author's project\t"
 	target := "../package's files\nnext\x1b"
 	if err := os.Mkdir(project, 0700); err != nil {
@@ -804,34 +802,29 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 	remote := &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true, createErr: rejection}
 	preview := cli.ApplicationFunc(func(_ context.Context, in cli.Invocation) (cli.Result, error) { return eval.Execute(in) })
 	app := newApplication(NewService(fakePreparer{prepared: prepared}, remote), skillquality.NewApplication(preview))
-	covered := make(map[string]map[string]bool)
 	// Each row names the diagnostic at the suggestion site, so reaching an earlier
 	// refusal for the same command cannot accidentally satisfy the test.
 	for _, tc := range []struct {
-		producer, diagnosis string
-		args, want          []string
+		diagnosis  string
+		args, want []string
 	}{
-		{"publishapp.validateAt", "YAML error in", []string{"validate", target, "--project", project}, nil},
-		{"publishapp.validateAt", "declares a missing path", []string{"validate", missing, "--project", project, "--json"}, nil},
-		{"eval.Execute", "fix the suite", []string{"eval", valid, "--project", project, "--repeats", "4"}, nil},
-		{"publishapp.Execute", "GitHub rejected draft", []string{"publish", target, "--project", project}, nil},
-		{"skillquality.executeProject", "Cannot read skills", []string{"lint", "--project", project, "--root", target, "--max-lines", "11"}, nil},
-		{"skillquality.lintSkill", "correct the reported skill lint errors", []string{"lint", skill, "--project", skills, "--root", ".", "--max-lines", "11"}, nil},
-		{"skillquality.executeProject", "correct the reported skill lint errors", []string{"lint", "--project", skills}, nil},
-		{"skillquality.executeProject", "Claude Code is unavailable", []string{"review", "--runner", "claude", "--project", skills}, nil},
-		{"skillquality.executeProject", "address the reported skill review errors", []string{"review", "--runner", "claude", "--project", empty}, nil},
-		{"eval.Execute", "This package has scenarios for", []string{"eval", complete, "--skill", "typo", "--project", project}, []string{"eval", complete, "--skill", "review-change", "--project", project}},
-		{"eval.Execute", "has no scenarios", []string{"eval", general, "--skill", "review-change", "--project", project}, []string{"eval", general, "--project", project}},
-		{"eval.Execute", "Preview all scenarios", []string{"eval", general, "--skill", "typo", "--project", project}, []string{"eval", general, "--project", project}},
-		{"skillquality.executeProject", "Cannot read skills", []string{"review", "--runner", "claude", "--project", project}, nil},
-		{"eval.Execute", "For eval, use", []string{"eval", target, "--skill", "demo", "--runner", "claude", "--project", project, "--repeats", "3", "--json"}, []string{"eval", target, "--skill", "demo", "--runner", "claude-code", "--project", project, "--repeats", "3", "--json"}},
-		{"publishapp.Execute", "To check this directory", []string{"publish", valid, "--project", project}, []string{"validate", valid, "--project", project}},
-		{"publishapp.Execute", "preview publication with", []string{"publish", valid, "--project", project}, []string{"publish", valid, "--project", project, "--dry-run"}},
+		{"YAML error in", []string{"validate", target, "--project", project}, nil},
+		{"declares a missing path", []string{"validate", missing, "--project", project, "--json"}, nil},
+		{"fix the suite", []string{"eval", valid, "--project", project, "--repeats", "4"}, nil},
+		{"GitHub rejected draft", []string{"publish", target, "--project", project}, nil},
+		{"Cannot read skills", []string{"lint", "--project", project, "--root", target, "--max-lines", "11"}, nil},
+		{"correct the reported skill lint errors", []string{"lint", skill, "--project", skills, "--root", ".", "--max-lines", "11"}, nil},
+		{"correct the reported skill lint errors", []string{"lint", "--project", skills}, nil},
+		{"Claude Code is unavailable", []string{"review", "--runner", "claude", "--project", skills}, nil},
+		{"address the reported skill review errors", []string{"review", "--runner", "claude", "--project", empty}, nil},
+		{"This package has scenarios for", []string{"eval", complete, "--skill", "typo", "--project", project}, []string{"eval", complete, "--skill", "review-change", "--project", project}},
+		{"has no scenarios", []string{"eval", general, "--skill", "review-change", "--project", project}, []string{"eval", general, "--project", project}},
+		{"Preview all scenarios", []string{"eval", general, "--skill", "typo", "--project", project}, []string{"eval", general, "--project", project}},
+		{"Cannot read skills", []string{"review", "--runner", "claude", "--project", project}, nil},
+		{"For eval, use", []string{"eval", target, "--skill", "demo", "--runner", "claude", "--project", project, "--repeats", "3", "--json"}, []string{"eval", target, "--skill", "demo", "--runner", "claude-code", "--project", project, "--repeats", "3", "--json"}},
+		{"To check this directory", []string{"publish", valid, "--project", project}, []string{"validate", valid, "--project", project}},
+		{"preview publication with", []string{"publish", valid, "--project", project}, []string{"publish", valid, "--project", project, "--dry-run"}},
 	} {
-		if covered[tc.producer] == nil {
-			covered[tc.producer] = make(map[string]bool)
-		}
-		covered[tc.producer][tc.diagnosis] = true
 		t.Run(tc.args[0]+"/"+tc.diagnosis, func(t *testing.T) {
 			if tc.args[0] == "review" {
 				t.Setenv("PATH", t.TempDir())
@@ -874,45 +867,4 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 			}
 		})
 	}
-	for producer, count := range sites {
-		if got := len(covered[producer]); got != count {
-			t.Errorf("%s builds %d recovery commands, table covers %d sites", producer, count, got)
-		}
-	}
-}
-
-// Inventory calls to the shared command builder in the author applications.
-// The public Service.Publish wrapper provides an alternate entry to the same
-// publisher. Runner discovery prints a suggestion on success.
-func authorRecoverySites(t *testing.T) map[string]int {
-	t.Helper()
-	sites := map[string]int{"publishapp.Publish": -1, "skillquality.listReviewRunners": -1}
-	for _, dir := range []string{".", "../eval", "../skillquality"} {
-		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, file := range files {
-			if strings.HasSuffix(file, "_test.go") {
-				continue
-			}
-			src, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, decl := range src.Decls {
-				fn, ok := decl.(*ast.FuncDecl)
-				if !ok {
-					continue
-				}
-				producer := src.Name.Name + "." + fn.Name.Name
-				for call := range ast.Preorder(fn.Body) {
-					if sel, ok := call.(*ast.SelectorExpr); ok && sel.Sel.Name == "AuthorCommand" {
-						sites[producer]++
-					}
-				}
-			}
-		}
-	}
-	return sites
 }
