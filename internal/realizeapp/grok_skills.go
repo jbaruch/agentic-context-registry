@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -323,40 +322,56 @@ func (walk *grokSkillWalk) directory(visible, source string, ancestors map[strin
 	return nil
 }
 
-var grokDescriptionLine = regexp.MustCompile(`(?m)^description:[ \t]+[^\r\n]*:[ \t][^\r\n]*`)
+var grokFieldName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 var grokSkillSeparators = regexp.MustCompile(`[^a-z0-9]+`)
 
-func quoteGrokDescription(line []byte) []byte {
-	value := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("description:")))
-	// Mask mapping separators to ask the YAML parser whether this is a
-	// plain string. Preserve its original value in the repaired document.
-	probe := bytes.ReplaceAll(bytes.ReplaceAll(value, []byte(": "), []byte("꞉ ")), []byte(":\t"), []byte("꞉\t"))
-	var doc yaml.Node
-	if err := yaml.Unmarshal(probe, &doc); err != nil || len(doc.Content) != 1 {
-		return line
+// Grok also reads single-line metadata as key/value pairs. Recover only
+// an independent name, leaving ambiguous or unterminated fields to the YAML diagnostic.
+func grokFlatSkillName(header []byte) (string, bool) {
+	var name string
+	seenName := false
+	for line := range bytes.Lines(header) {
+		line = bytes.TrimRight(line, "\r\n")
+		if bytes.Equal(line, []byte("---")) {
+			return name, true
+		}
+		if len(bytes.TrimSpace(line)) == 0 || bytes.HasPrefix(line, []byte("#")) {
+			continue
+		}
+		key, value, found := bytes.Cut(line, []byte(":"))
+		if !found || !grokFieldName.Match(key) || len(value) > 0 && value[0] != ' ' && value[0] != '\t' {
+			return "", false
+		}
+		value = bytes.TrimSpace(value)
+		if string(key) == "name" {
+			if seenName || yaml.Unmarshal(value, &name) != nil {
+				return "", false
+			}
+			seenName = true
+		} else if len(value) > 0 && (value[0] == '\'' || value[0] == '"') {
+			var quoted string
+			if yaml.Unmarshal(value, &quoted) != nil {
+				return "", false
+			}
+		}
 	}
-	node := doc.Content[0]
-	if node.Kind != yaml.ScalarNode || node.Style != 0 || node.Tag != "!!str" {
-		return line
-	}
-	return []byte("description: " + strconv.Quote(string(value)))
+	return "", false
 }
 
 func grokSkillName(filename string, content []byte) (string, error) {
 	normalize := func(value string) string {
 		return strings.Trim(grokSkillSeparators.ReplaceAllString(strings.ToLower(value), "-"), "-")
 	}
-	first, _, _ := bytes.Cut(content, []byte("\n"))
+	first, header, _ := bytes.Cut(content, []byte("\n"))
 	if bytes.Equal(bytes.TrimSuffix(first, []byte("\r")), []byte("---")) {
 		fields, _, err := adapter.ParseFrontmatter(content, filename)
-		if err != nil && grokDescriptionLine.Match(content) {
-			// Grok accepts an unquoted description containing a colon and a space.
-			fields, _, err = adapter.ParseFrontmatter(grokDescriptionLine.ReplaceAllFunc(content, quoteGrokDescription), filename)
-		}
-		if err != nil {
-			return "", cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Cause: err, Actionable: true}.WithMessage("cannot verify Grok skill name: %v; correct the YAML frontmatter and retry", err)
-		}
 		name, _ := fields["name"].(string)
+		if err != nil {
+			var ok bool
+			if name, ok = grokFlatSkillName(header); !ok {
+				return "", cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Cause: err, Actionable: true}.WithMessage("cannot verify Grok skill name: %v; correct the YAML frontmatter and retry", err)
+			}
+		}
 		if normalized := normalize(name); normalized != "" && len(normalized) <= 64 {
 			return normalized, nil
 		}
