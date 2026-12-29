@@ -34,7 +34,7 @@ type instructionRoot struct {
 type RetainedRuleError struct{ Path, Adapter string }
 
 func (e *RetainedRuleError) Error() string {
-	return fmt.Sprintf("this selection keeps package rules in %s owned by %s; add --agent %s or run without --agent", e.Path, e.Adapter, e.Adapter)
+	return fmt.Sprintf("this selection keeps instructions in %s owned by %s; add --agent %s or run without --agent", e.Path, e.Adapter, e.Adapter)
 }
 
 // buildRuleBundles plans package rule blocks for the selected adapters.
@@ -71,7 +71,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 			if !slices.Contains(configured, id) && (len(configured) > 0 || !selected[id]) {
 				continue
 			}
-			if !selected[id] && selected["claude-code"] {
+			if !selected[id] && (selected["claude-code"] || selected["cursor"]) {
 				importedOwner = id
 			}
 			if selected[id] || importedOwner == id {
@@ -154,7 +154,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 		}
 	}
 	if importedOwner != "" {
-		// Claude imports this file but cannot rewrite another adapter's blocks.
+		// A selected reader cannot rewrite another adapter's blocks.
 		// Compare the same candidate that the owning adapter would publish.
 		root, _, err := readRuleInstructionRoot(project, "AGENTS.md")
 		if errors.Is(err, fs.ErrNotExist) {
