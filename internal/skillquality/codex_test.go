@@ -25,6 +25,7 @@ func TestCodexNativeReview(t *testing.T) {
 		exit         int
 	}{
 		{"success", start + `{"type":"error","message":"Reconnecting... 1/5"}` + "\n" + string(message) + end, 0},
+		{"default model", start + string(message) + end, 0},
 		{"malformed", start + "{broken", 0},
 		{"missing login", "", 1},
 		{"unknown model", start + `{"type":"turn.failed","error":{"message":"private model detail"}}`, 1},
@@ -59,8 +60,15 @@ printf '%s\n' "$@" > "$0.args"
 			}
 			project := t.TempDir()
 			writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
-			code, stdout, stderr := runReviewFixture(t, dir, project, mode, "SKILL.md", "--runner", "codex", "--model", "fixture-model")
-			if tc.name != "success" {
+			model := "fixture-model"
+			options := []string{"SKILL.md", "--runner", "codex"}
+			if tc.name == "default model" {
+				model = "gpt-6.2-sol"
+			} else {
+				options = append(options, "--model", model)
+			}
+			code, stdout, stderr := runReviewFixture(t, dir, project, mode, options...)
+			if tc.name != "success" && tc.name != "default model" {
 				expected := "review_runner_unavailable"
 				if tc.name == "malformed" {
 					expected = "review_response_invalid"
@@ -74,14 +82,14 @@ printf '%s\n' "$@" > "$0.args"
 				return
 			}
 			if code != 0 || len(stderr) != 0 || !strings.Contains(stdout, `"runner":"codex"`) ||
-				!strings.Contains(stdout, `"model":"fixture-model"`) || !strings.Contains(stdout, `"total":9`) {
+				!strings.Contains(stdout, `"model":"`+model+`"`) || !strings.Contains(stdout, `"total":9`) {
 				t.Fatalf("review returned %d: %s %s", code, stdout, stderr)
 			}
 			args, err := os.ReadFile(path + ".args")
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, flag := range []string{"--ask-for-approval\nnever", "--ephemeral", "--ignore-user-config", "--no-subagents", "--disable\nhooks", "--disable\napps", "--disable\nplugins", "--disable\nshell_tool", "permissions.review.network.enabled=false", `permissions.review.filesystem={":workspace_roots"="read"}`, "--model\nfixture-model"} {
+			for _, flag := range []string{"--ask-for-approval\nnever", "--ephemeral", "--ignore-user-config", "--no-subagents", "--disable\nhooks", "--disable\napps", "--disable\nplugins", "--disable\nshell_tool", "permissions.review.network.enabled=false", `permissions.review.filesystem={":workspace_roots"="read"}`, "--model\n" + model} {
 				if !strings.Contains("\n"+string(args), "\n"+flag+"\n") {
 					t.Errorf("missing %q in args", flag)
 				}

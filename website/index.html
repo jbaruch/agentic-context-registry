@@ -196,11 +196,11 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
       <thead><tr><th scope="col">Check</th><th scope="col">Scope</th><th scope="col">Availability</th></tr></thead>
       <tbody>
         <tr><th scope="row">Lint</th><td>ACR checks frontmatter, declared script paths and local links offline. It never runs the scripts.</td><td><code>acr lint</code></td></tr>
-        <tr><th scope="row">Review</th><td>Your selected runner (Claude Code or Codex) scores the instructions against a writing rubric. Scores can vary and never block publication.</td><td><code>acr review --runner codex</code></td></tr>
+        <tr><th scope="row">Review</th><td>Any of the six supported agents can score the instructions against a writing rubric. Scores can vary and never block publication.</td><td><code>acr review --runner codex</code></td></tr>
         <tr><th scope="row">Evals</th><td>Compare results on the same task with and without the skill, using the same success criteria.</td><td><a href="https://github.com/jbaruch/agentic-context-registry/issues/431">Coming soon</a></td></tr>
       </tbody>
     </table>
-    <p class="note">Check for private information before running the optional review. It sends the skill text to Claude through your signed-in CLI with tools and MCP disabled. A high score can't tell you whether the code is safe or the skill works.</p>
+    <p class="note">Check for private information before running the optional review. Your selected CLI sends the skill text to its provider. Cursor, Antigravity, Grok and Copilot keep the review in local history. A high score can't tell you whether the code is safe or the skill works.</p>
     <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/cli.md#skill-quality">Lint rules and review criteria ↗</a>
   </section>
   <section id="try" class="wrap">

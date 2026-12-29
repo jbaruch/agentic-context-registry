@@ -82,7 +82,7 @@ type reviewAnswer = reviewResponse[clause]
 type reviewResult struct {
 	RubricVersion string `json:"rubric_version"`
 	Runner        string `json:"runner"`
-	Model         string `json:"model"`
+	Model         string `json:"model,omitzero"`
 	InputDigest   string `json:"input_digest"`
 	Total         *int   `json:"total"`
 	MaxTotal      int    `json:"max_total"`
@@ -137,8 +137,11 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 	if err != nil {
 		return cli.Result{}, invalidReview(err)
 	}
-	if !reportedModel.MatchString(model) {
-		return cli.Result{}, invalidReview(errors.New("runner did not identify the review model"))
+	if model == "" {
+		model = invocation.SkillReviewModel
+	}
+	if model != "" && !brief(model, 100) {
+		return cli.Result{}, invalidReview(errors.New("invalid model name in review"))
 	}
 	out := reviewResult{
 		RubricVersion: rubricVersion, Runner: invocation.SkillReviewRunner, Model: model,
@@ -285,7 +288,11 @@ func (a reviewResponse[C]) ratings() [4]namedRating {
 
 func renderReview(result reviewResult) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "Skill writing review %s (%s, %s)\nInput %s\n", result.RubricVersion, result.Runner, result.Model, result.InputDigest)
+	model := result.Model
+	if model == "" {
+		model = "model unreported"
+	}
+	fmt.Fprintf(&out, "Skill writing review %s (%s, %s)\nInput %s\n", result.RubricVersion, result.Runner, model, result.InputDigest)
 	for _, field := range result.ratings() {
 		score := string(field.rating.Score) + "/4"
 		if string(field.rating.Score) == "null" {

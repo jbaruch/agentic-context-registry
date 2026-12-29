@@ -3,6 +3,7 @@ package skillquality
 import (
 	"bytes"
 	"context"
+	json "encoding/json/v2"
 	"errors"
 	"io"
 	"os"
@@ -51,8 +52,30 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = dir
 	// Keep the schema in the prompt so the native session needs no output tool.
-	cmd.Stdin = io.MultiReader(strings.NewReader("Return one JSON object matching the following schema, without Markdown.\n"),
-		bytes.NewReader(reviewSchema), strings.NewReader("\n"), bytes.NewReader(prompt))
+	message := "Return one JSON object matching the following schema, without Markdown.\n" + string(reviewSchema) + "\n" + string(prompt)
+	if name == "antigravity" {
+		payload, err := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"content": message}})
+		if err != nil {
+			return nil, "", err
+		}
+		cmd.Stdin = bytes.NewReader(append(payload, '\n'))
+	} else {
+		cmd.Stdin = strings.NewReader(message)
+	}
+	if name == "grok" {
+		cmd.Env = cmd.Environ()
+		for _, host := range []string{"CURSOR", "CLAUDE"} {
+			for _, source := range []string{"RULES", "SKILLS", "MCPS", "HOOKS", "AGENTS"} {
+				cmd.Env = append(cmd.Env, "GROK_"+host+"_"+source+"_ENABLED=0")
+			}
+		}
+	}
+	if name == "copilot" {
+		cmd.Env = append(cmd.Environ(), "COPILOT_ALLOW_ALL=false", "COPILOT_ASSISTED_APPROVAL=false", "COPILOT_PLUGIN_DIR_ONLY=true")
+		if err := disableCopilotMCP(ctx, cmd); err != nil {
+			return nil, "", err
+		}
+	}
 	cmd.WaitDelay = time.Second
 	// Own the pipe so cancellation also interrupts reads if a descendant holds stdout.
 	stdout, writer, err := os.Pipe()

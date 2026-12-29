@@ -399,28 +399,35 @@ With `--json`, project runs return a
 Successful JSON runs write to stdout. On failure the error envelope includes
 the available results on stderr. An empty project returns an empty list.
 
-Run `acr review` to list native CLIs found on absolute `PATH` entries. Discovery
-uses the same six agent IDs as `acr eval` and starts no processes. To score one
-skill with your native login, run `acr review demo/SKILL.md --runner codex --json`.
-Omit the path to score every project skill.
+Run `acr review` to list installed review CLIs. Use any listed agent,
+for example `acr review demo/SKILL.md --runner cursor --json`. Omit the
+path to score every project skill. Discovery uses absolute PATH entries. For
+Cursor, ACR prefers `cursor-agent` and checks the identity of a bare `agent`
+with `--help` before sending it a skill.
 
-| Runner | How ACR handles the skill |
+| Runner | Native review mode |
 | --- | --- |
-| `claude-code` (`claude` also accepted) | Restricted print mode, empty tool list and MCP configuration, settings and session persistence disabled. The CLI reports the model and its empty inventories. |
-| `codex` | Ephemeral execution with read access confined to the temporary workspace. ACR disables shell, hooks, plugins, apps, subagents and web search. Codex can expose other built-ins. ACR rejects tool events and model reroutes. |
-| `cursor`, `antigravity`, `grok`, `copilot` | Their native headless CLIs save resumable session data. Selection returns `review_runner_unavailable` before reading or sending the skill. See [review isolation](safety.md#skill-review-isolation) for each CLI's limits. |
+| `claude-code` (alias `claude`) | Restricted print mode with empty tools and MCP, settings disabled and session persistence off. |
+| `codex` | Ephemeral execution with a read-only workspace and command networking disabled. |
+| `cursor` | Read-only Ask mode with sandboxing enabled. |
+| `antigravity` | Plan mode with terminal sandboxing and permission denials. |
+| `grok` | Single turn with tool restrictions, sandboxing and cross-session memory disabled. |
+| `copilot` | Noninteractive prompt with tool restrictions, shell sandboxing and session sync off. |
 
-Use `--model NAME` with an explicit runner. Claude Code accepts model names or
-aliases and chooses its default when omitted. Codex uses `gpt-6-luna` when
-omitted, since its event stream doesn't report the selected model. Quote bracketed aliases such as `'sonnet[1m]'`. Names may contain up to
-100 bytes, with no whitespace, control characters or leading hyphen. Each selected skill uses one native session on your account to score
-its text against the [v4 rubric](../internal/skillquality/rubric-v4.md).
+Each skill uses one native session on your account to score its text against
+the [v4 rubric](../internal/skillquality/rubric-v4.md). Cursor, Antigravity,
+Grok and Copilot keep the review in local history. See [review isolation](safety.md#skill-review-isolation).
+
+Use `--model NAME` with an explicit runner. Codex defaults to `gpt-6.2-sol`.
+Other runners use their native default. Quote bracketed aliases such as
+`'sonnet[1m]'`. Names may contain up to 100 bytes, with no whitespace, control
+characters or leading hyphen.
 
 For a scripting gate, pin the ACR version, runner and model. A single-skill
 response puts the following fields in `result`. For a project, read each
 `result.skills[].result` and check for per-skill errors.
 
-- `rubric_version` identifies the built-in rubric (currently `"v4"`). `runner` records the selected spelling and `model` identifies the scorer. `input_digest` is the SHA-256 digest of the original SKILL.md bytes.
+- `rubric_version` identifies the built-in rubric (currently `"v4"`). `runner` records the selected spelling and `model` contains the name the CLI reports, falling back to the requested model. ACR omits `model` when neither is available. `input_digest` is the SHA-256 digest of the original SKILL.md bytes.
 - Each of `dimensions.description`, `dimensions.structure`, `dimensions.concision` and `dimensions.clarity` contains a `score` from 0 to 4, a `reason` and a one-based `line` citation or `null`. A `null` score means unscored and makes `total` null. Otherwise `total` is the sum out of `max_total` (16).
 - `ambiguities` lists competing interpretations with line citations, actions and a clarification. `highest_value_change` is the most valuable suggested edit or `null`.
 - Valid low scores exit 0. Apply your own threshold. Native failures and five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable response exits 1 with `review_response_invalid`. Project runs retain available results when a skill fails.

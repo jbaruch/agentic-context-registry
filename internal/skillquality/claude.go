@@ -37,6 +37,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 	input := &io.LimitedReader{R: stdout, N: maxStreamBytes + 1}
 	lines := bufio.NewScanner(input)
 	lines.Buffer(nil, maxStreamBytes)
+	var initialized bool
 	var model string
 	var response []byte
 	for lines.Scan() {
@@ -49,6 +50,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 			IsError *bool            `json:"is_error"`
 			Result  string           `json:"result"`
 			Message struct {
+				Model   string `json:"model"`
 				Content []struct {
 					Type string `json:"type"`
 				} `json:"content"`
@@ -60,11 +62,15 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 		}
 		switch {
 		case event.Type == "system" && event.Subtype == "init":
-			if model != "" || !reportedModel.MatchString(event.Model) || event.Tools == nil || len(event.Tools) != 0 || event.MCP == nil || len(event.MCP) != 0 {
+			if initialized || (event.Model != "" && !reportedModel.MatchString(event.Model)) || event.Tools == nil || len(event.Tools) != 0 || event.MCP == nil || len(event.MCP) != 0 {
 				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory"), "check restricted mode support")
 			}
+			initialized = true
 			model = event.Model
 		case event.Type == "assistant":
+			if event.Message.Model != "" {
+				model = event.Message.Model
+			}
 			for _, block := range event.Message.Content {
 				switch block.Type {
 				case "text", "thinking", "redacted_thinking":
@@ -77,7 +83,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 			if len(event.Denials) != 0 {
 				return nil, "", fmt.Errorf("%w: Claude Code attempted a denied tool", errInvalidResponse)
 			}
-			if model == "" {
+			if !initialized {
 				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code omitted its restricted session inventory"), "check CLI compatibility")
 			}
 			if event.Subtype != "success" || event.IsError == nil || *event.IsError {

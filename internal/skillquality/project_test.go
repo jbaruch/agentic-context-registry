@@ -249,7 +249,7 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	stdout, stderr := runQuality(t, app, project, 0, "review", "--json")
 	out := decodeQuality(t, stdout)
 	if !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{"codex"}) ||
-		!strings.Contains(out.Result.Instructions, "--runner claude") {
+		!strings.Contains(out.Result.Instructions, "--runner codex") {
 		t.Fatalf("unexpected empty runner list: %q / %q", stdout, stderr)
 	}
 	demo := t.TempDir()

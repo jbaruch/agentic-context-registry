@@ -44,7 +44,7 @@ files=(*)
 printf '%s' "$PWD" > "$0.cwd"
 printf '%s\0' "$@" > "$0.args"
 /bin/cat > "$0.stdin"
-printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt":1,"error_status":429}' '{"type":"assistant","message":{}}'
+printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt":1,"error_status":429}' '{"type":"assistant","message":{"model":"native-scorer"}}'
 /bin/cat "$0.result"
 `)
 	writeFile(t, path+".result", string(result))
@@ -53,7 +53,7 @@ printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt"
 	t.Setenv("TMPDIR", t.TempDir())
 	r.input = &cli.Invocation{ProjectDirectory: project, SkillPath: "demo"}
 	response, model, err := r.run(t.Context(), []byte(reviewSkill))
-	if err != nil || string(response) != goodAnswer || model != "fixture-model" {
+	if err != nil || string(response) != goodAnswer || model != "native-scorer" {
 		t.Fatalf("native review failed: model=%q err=%v", model, err)
 	}
 	if _, _, err := parseReview(response, normalizedLines([]byte(reviewSkill))); err != nil {

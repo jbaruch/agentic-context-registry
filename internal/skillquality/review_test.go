@@ -154,7 +154,7 @@ func TestReviewFailureEnvelopes(t *testing.T) {
 		{"review_response_invalid", func(context.Context, []byte) ([]byte, string, error) {
 			return []byte("secret-looking output"), "fake-model", nil
 		}},
-		{"review_response_invalid", func(context.Context, []byte) ([]byte, string, error) { return []byte(goodAnswer), "", nil }},
+		{"review_response_invalid", func(context.Context, []byte) ([]byte, string, error) { return []byte(goodAnswer), "bad\nmodel", nil }},
 	} {
 		calls := 0
 		var out, stderr bytes.Buffer

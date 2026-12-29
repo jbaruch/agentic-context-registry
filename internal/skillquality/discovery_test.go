@@ -71,13 +71,6 @@ func TestReviewRecognizesEveryNativeCLI(t *testing.T) {
 	if got := decodeQuality(t, out).Result.Runners; !reflect.DeepEqual(got, setup.SupportedAgents()) {
 		t.Fatalf("detected %v", got)
 	}
-	for _, name := range []string{"cursor", "antigravity", "grok", "copilot"} {
-		code, _, stderr := runReviewFixture(t, bin, project, "", "SKILL.md", "--runner", name)
-		if code != cli.ExitOperational || !strings.Contains(stderr, `"code":"review_runner_unavailable"`) || !strings.Contains(stderr, name) ||
-			!strings.Contains(stderr, "session") {
-			t.Errorf("%s refusal: %s", name, stderr)
-		}
-	}
 	code, _, stderr = runReviewFixture(t, bin, project, "", "--runner", "typo", "--runner", "claude")
 	if code != cli.ExitUsage || !strings.Contains(stderr, "one --runner") {
 		t.Fatalf("repeated runner returned %d: %s", code, stderr)

@@ -34,12 +34,8 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	case cli.CommandReview:
 		switch invocation.SkillReviewRunner {
 		case "":
-			return listReviewRunners(), nil
-		case "claude", "claude-code", "codex":
-		case "cursor", "antigravity", "grok", "copilot":
-			return cli.Result{}, adviceRefusal(cli.ExitOperational, "review_runner_unavailable",
-				invocation.SkillReviewRunner+" saves a local review session in headless mode",
-				"select claude-code or codex for an ephemeral review", nil)
+			return listReviewRunners(ctx), nil
+		case "claude", "claude-code", "codex", "cursor", "antigravity", "grok", "copilot":
 		default:
 			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nchoose a runner listed by acr review")
 		}
@@ -72,18 +68,30 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 	}
 	runner := app.runner
 	if runner == nil {
-		if invocation.SkillReviewRunner == "codex" {
+		switch invocation.SkillReviewRunner {
+		case "codex":
 			runner = codexRunner{input: &invocation}
-		} else {
+		case "claude", "claude-code":
 			runner = claudeRunner{input: &invocation}
+		default:
+			runner = agentRunner{input: &invocation}
 		}
 	}
 	return reviewOne(ctx, invocation, runner, scoped)
 }
 
-func listReviewRunners() cli.Result {
-	const selection = "Run acr review --runner claude-code or acr review --runner codex (add PATH to review one skill)."
-	runners := setup.InstalledExecutables()
+func listReviewRunners(ctx context.Context) cli.Result {
+	runners := []string{}
+	for _, agent := range setup.SupportedAgents() {
+		if _, err := reviewExecutable(ctx, agent); err == nil {
+			runners = append(runners, agent)
+		}
+	}
+	example := "AGENT"
+	if len(runners) > 0 {
+		example = runners[0]
+	}
+	selection := "Run acr review --runner " + example + " (add PATH to review one skill)."
 	instructions := selection
 	message := "Detected review runners: " + strings.Join(runners, ", ") + "\n" + selection
 	if len(runners) == 0 {

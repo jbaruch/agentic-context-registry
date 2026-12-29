@@ -942,8 +942,8 @@ func helpFor(command Command) string {
 	}
 	if command == CommandReview {
 		builder.WriteString("  PATH                Review one SKILL.md or skill directory (default: all project skills)\n")
-		builder.WriteString("  --runner AGENT       Use claude-code (alias claude) or codex. Omit to list detected agents.\n                      cursor, antigravity, grok and copilot retain sessions and cannot score privately.\n")
-		builder.WriteString("  --model NAME         Select the native review model or alias (requires --runner)\n")
+		builder.WriteString("  --runner AGENT       Use claude-code (alias claude), codex, cursor, antigravity, grok or copilot.\n                      Omit to list detected agents.\n")
+		builder.WriteString("  --model NAME         Select a native model or alias (requires --runner). Codex defaults to gpt-6.2-sol.\n")
 	}
 	if spec.allowDryRun {
 		builder.WriteString("  --dry-run           Plan without applying changes\n")

@@ -22,7 +22,7 @@ func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 	model := r.input.SkillReviewModel
 	if model == "" {
 		// Recheck availability quarterly and when updating the supported Codex CLI.
-		model = "gpt-6-luna"
+		model = "gpt-6.2-sol"
 	}
 	args := []string{"--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-user-config",
 		"--ignore-rules", "--skip-git-repo-check", "--web-search", "disabled",
