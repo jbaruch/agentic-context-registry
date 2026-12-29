@@ -106,7 +106,7 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 		return nil, "", ctx.Err()
 	}
 	if waitErr != nil {
-		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code exited unsuccessfully"), "check the native login and restricted mode support")
+		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code exited unsuccessfully"), "check the native login, restricted mode support and model availability")
 	}
 	return response, model, nil
 }

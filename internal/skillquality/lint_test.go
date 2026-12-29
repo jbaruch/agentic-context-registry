@@ -38,8 +38,8 @@ script: ../check.sh
 openai-extra: 9
 ---
 [package](../package.md) and [reference](ref%20with%20space.md?view#id)
-[absent](missing.md)
-`+"```text\n[example](missing.md)\n```\n"+`Ignore ![images](missing.png), [external](https://example.org/), [anchor](#sub).
+`+"[`scripts/run.sh`](missing.md) [`scripts/remote.sh`](https://example.org/run)\n"+
+		"```text\n[example](missing.md)\n```\n"+`Ignore ![images](missing.png), [external](https://example.org/), [anchor](#sub).
 Ignore code `+"`[example](missing.md)`"+`, [reference][ref].
 [ref]: missing.md
 [present](100%%20complete.md) [also present](100%25%20complete.md) [absent](100%.md)
@@ -169,7 +169,10 @@ func TestLintJSONAndRefusals(t *testing.T) {
 }
 
 func TestLintInlinePaths(t *testing.T) {
-	project := t.TempDir()
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	skill := filepath.Join(project, "pkg", "demo")
 	file := filepath.Join(skill, "SKILL.md")
 	writeFile(t, filepath.Join(skill, "references", "local.md"), "local")
@@ -201,7 +204,7 @@ func TestLintInlinePaths(t *testing.T) {
 		if run.explicitRoot {
 			pkg = filepath.Join(project, "pkg")
 		}
-		checked := ` (checked skill folder "` + skill + `" and package root "` + pkg + `")`
+		checked := " (checked skill folder " + cli.DiagnosticToken(skill) + " and package root " + cli.DiagnosticToken(pkg) + ")"
 		if !strings.Contains(stderr, `line 10 [error] missing_reference: "./scripts/missing.py"`+checked) ||
 			strings.Contains(stderr, `line 11 [error] missing_reference: "references/guide.md"`) != run.explicitRoot ||
 			!strings.Contains(stderr, `line 12 [error] missing_reference: "references/api@v2.md"`) {
