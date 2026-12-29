@@ -2,6 +2,7 @@ package realizeapp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -248,6 +249,43 @@ func TestMissingLockEditedDepartingHook(t *testing.T) {
 	tree := hashProjectTree(t, project)
 	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
 	if code != cli.ExitConflict || !strings.Contains(diag, config) || !reflect.DeepEqual(tree, hashProjectTree(t, project)) {
+		t.Fatalf("%d: %s%s", code, out, diag)
+	}
+}
+
+func TestMissingLockChangedMarkdownBlock(t *testing.T) {
+	project, loader, app := uninstallFixture(t, []string{"claude-code"}, firstSource, secondSource)
+	initRepository(t, project)
+	writeFixture(t, filepath.Join(project, "CLAUDE.md"), []byte("my instructions\n"), 0644)
+	realizeProject(t, app, project)
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "rules/guidance.md"), []byte("new release\n"), 0644)
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	tree := hashProjectTree(t, project)
+	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+	if code != cli.ExitConflict || !strings.Contains(diag, "Restore the reviewed") || !reflect.DeepEqual(tree, hashProjectTree(t, project)) {
+		t.Fatalf("%d: %s%s", code, out, diag)
+	}
+}
+
+func TestMissingLockSharedSkillConflict(t *testing.T) {
+	project, loader, service := sharedSkillFixture(t, []string{"codex"}, true, firstSource)
+	state := loadStateForRecovery(t, project)
+	service.rebuildLock = func(_ context.Context, _ string, s dependency.State) (dependency.State, error) {
+		s.Lock = state.Lock
+		return s, nil
+	}
+	app := &Application{service: service, fallback: cli.UnavailableApplication{}}
+	initRepository(t, project)
+	realizeProject(t, app, project)
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/references/notes.md"), []byte("updated notes\n"), 0644)
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	tree := hashProjectTree(t, project)
+	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+	if code != cli.ExitConflict || !strings.Contains(diag, ".agents/skills/") || !strings.Contains(diag, "Restore the reviewed") || !reflect.DeepEqual(tree, hashProjectTree(t, project)) {
 		t.Fatalf("%d: %s%s", code, out, diag)
 	}
 }

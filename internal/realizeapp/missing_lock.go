@@ -8,9 +8,12 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
+
+const restoreUninstallLock = "Nothing was written. Restore the reviewed .agents/registry.lock and retry uninstall."
 
 // Plan the declared installation without applying it. Only adopt targets
 // already present exactly as planned, before planning the ordinary prune.
@@ -20,6 +23,11 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 	}
 	preview, err := service.runRootStateFrom(ctx, root, *state, nil, *state, nil, realize.ModeDryRun, nil, nil, nil, nil)
 	if err != nil {
+		var planConflict *realize.ConflictError
+		var contentConflict *preserve.ConflictError
+		if errors.As(err, &planConflict) || errors.As(err, &contentConflict) {
+			return nil, diagnostic.WithAdvice(err, restoreUninstallLock)
+		}
 		return nil, err
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
@@ -46,6 +54,19 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 			return nil, err
 		}
 		if file.Hash != target.OutputHash || uint32(file.Mode.Perm()) != target.Mode {
+			if slices.ContainsFunc(target.Entries, func(e realize.Entry) bool {
+				return e.ArtifactKind == realize.ArtifactManagedBlock && removedEntry(e, removal.source, false)
+			}) {
+				if err := preserve.VerifyMarkdownProjectOwnership(target.Path, file.Content, &target); err != nil {
+					return nil, diagnostic.WithAdvice(err, restoreUninstallLock)
+				}
+				target.Ownership = realize.OwnershipShared
+				target.Excluded = false
+				target.OutputHash = file.Hash
+				target.Mode = uint32(file.Mode.Perm())
+				ledger.Targets = append(ledger.Targets, target)
+				continue
+			}
 			if options, ok := formats[target.Path]; ok {
 				matches, err := preserve.MatchingConfigEntries(options.ConfigFormat, file, target.Entries)
 				if err != nil {
@@ -88,6 +109,6 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 func missingLockConflict(path, reason string) error {
 	return &realize.ConflictError{Operations: []realize.Operation{{
 		Kind: realize.OperationConflict, Path: path, Reason: reason,
-		Advice: "Nothing was written. Restore the reviewed .agents/registry.lock and retry uninstall.",
+		Advice: restoreUninstallLock,
 	}}}
 }
