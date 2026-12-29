@@ -1242,7 +1242,8 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 	for name, written := range skills {
 		for _, tree := range layout.UnownedRoots("cursor", written) {
 			filename := path.Join(tree, name, "SKILL.md")
-			if _, err := root.Stat(filename); errors.Is(err, os.ErrNotExist) {
+			// Discovery follows client links for metadata only. All mutations remain rooted.
+			if _, err := os.Stat(filepath.Join(root.Name(), filepath.FromSlash(filename))); errors.Is(err, os.ErrNotExist) {
 				continue
 			} else if err != nil {
 				return err
@@ -1298,9 +1299,6 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 // A hard link at a different path can retain the old revision.
 func sameSkillPath(root *os.Root, left, right string) (bool, error) {
 	resolve := func(file string) (string, error) {
-		if _, err := root.Stat(file); err != nil {
-			return "", err
-		}
 		return filepath.EvalSymlinks(filepath.Join(root.Name(), filepath.FromSlash(file)))
 	}
 	a, err := resolve(left)

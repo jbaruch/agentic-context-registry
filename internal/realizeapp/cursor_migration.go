@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,11 +23,6 @@ import (
 // Require both the exact former projection and the original file generation.
 func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, intents []realize.Intent) (realize.Ledger, error) {
 	retire := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
-	if _, err := root.Lstat(".cursor/rules"); errors.Is(err, os.ErrNotExist) {
-		return retire, nil
-	} else if err != nil {
-		return retire, err
-	}
 	rootRules := map[string]bool{}
 	owned := map[string]bool{}
 	for _, target := range committed.Targets {
@@ -50,6 +46,9 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 	}
 	if len(rootRules) == 0 {
 		return retire, nil
+	}
+	if inside, err := localMigrationTree(root, ".cursor/rules"); err != nil || !inside {
+		return retire, err
 	}
 	files, err := fs.ReadDir(root.FS(), ".cursor/rules")
 	if err != nil {
@@ -216,9 +215,7 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 	if len(bindings) == 0 && (agent == "cursor" || agent == "grok") {
 		return nil, nil
 	}
-	if _, err := root.Stat(nativeRoot); errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
+	if inside, err := localMigrationTree(root, nativeRoot); err != nil || !inside {
 		return nil, err
 	}
 	locked := map[string]realize.Target{}
@@ -276,4 +273,28 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 		return nil, err
 	}
 	return retired, nil
+}
+
+// External discovery directories cannot contain a checkout-owned migration target.
+func localMigrationTree(root *os.Root, tree string) (bool, error) {
+	_, statErr := root.Stat(tree)
+	if statErr == nil || errors.Is(statErr, fs.ErrNotExist) {
+		return statErr == nil, nil
+	}
+	project, err := filepath.EvalSymlinks(root.Name())
+	if err != nil {
+		return false, err
+	}
+	target, err := filepath.EvalSymlinks(filepath.Join(project, filepath.FromSlash(tree)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	relative, err := filepath.Rel(project, target)
+	if err == nil && !filepath.IsLocal(relative) {
+		return false, nil
+	}
+	return false, statErr
 }

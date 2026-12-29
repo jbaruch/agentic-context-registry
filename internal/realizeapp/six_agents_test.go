@@ -848,6 +848,35 @@ func TestCursorLinkedSharedTreeFollowsNativeSkill(t *testing.T) {
 	}
 }
 
+func TestExternalDiscoveryDoesNotClaimLegacyFiles(t *testing.T) {
+	t.Run("unselected Cursor rules", func(t *testing.T) {
+		root, _, app := uninstallFixture(t, []string{"codex"}, firstSource)
+		external := t.TempDir()
+		writeFixture(t, filepath.Join(external, "rules/acr__example__first__guidance.mdc"), []byte("Personal rule\n"), 0644)
+		if err := os.Symlink(external, filepath.Join(root, ".cursor")); err != nil {
+			t.Fatal(err)
+		}
+		realizeProject(t, app, root)
+		requireExists(t, external, true, "rules/acr__example__first__guidance.mdc")
+	})
+	t.Run("Cursor skill import", func(t *testing.T) {
+		root, _, service := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
+		external := t.TempDir()
+		if err := os.Symlink(external, filepath.Join(root, ".claude")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+			t.Fatal(err)
+		}
+		const descriptor = "skills/acr__example__first__skill0/SKILL.md"
+		writeFixture(t, filepath.Join(external, descriptor), []byte("Personal skill\n"), 0644)
+		if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), ".claude/"+descriptor) {
+			t.Fatalf("expected external discovered copy to be reported: %v", err)
+		}
+		requireExists(t, external, true, descriptor)
+	})
+}
+
 func TestCopilotLinkedNativeTreeFollowsClaudeSkill(t *testing.T) {
 	root, _, service := sharedSkillFixture(t, []string{"copilot", "claude-code"}, false, firstSource)
 	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
