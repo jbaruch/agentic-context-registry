@@ -83,6 +83,20 @@ printf '%s\n' '`+claudeInit+`' '{"type":"assistant","message":{}}'
 	}
 }
 
+func TestClaudeStderrOnlyFailure(t *testing.T) {
+	for _, tc := range []struct{ message, want string }{
+		{"Unknown model: private-output", "unknown model"},
+		{"private-output", "exited unsuccessfully"},
+	} {
+		r, _ := fakeClaude(t, "echo '"+tc.message+"' >&2\nexit 1")
+		_, _, err := r.run(t.Context(), nil)
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.want) ||
+			strings.Contains(err.Error(), "private-output") || strings.Contains(err.Error(), "login") {
+			t.Errorf("stderr-only failure: %v", err)
+		}
+	}
+}
+
 func TestClaudeNativeFailures(t *testing.T) {
 	const success = `{"type":"result","subtype":"success","is_error":false,"result":"{}"}`
 	for _, tc := range []struct {

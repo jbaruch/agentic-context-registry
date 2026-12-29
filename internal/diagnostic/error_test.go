@@ -11,6 +11,12 @@ import (
 	"unicode/utf8"
 )
 
+func TestShellQuoteLeadingEquals(t *testing.T) {
+	if got := ShellQuote("=draft"); got != "'=draft'" {
+		t.Fatalf("zsh expands a leading equals sign in %q", got)
+	}
+}
+
 func TestOpaqueErrorDisplay(t *testing.T) {
 	t.Parallel()
 	if OpaqueError(nil) != nil {

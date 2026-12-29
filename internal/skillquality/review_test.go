@@ -181,6 +181,18 @@ func TestUnavailableReviewModel(t *testing.T) {
 	}
 }
 
+func TestCancelledReviewOmitsRetry(t *testing.T) {
+	project := t.TempDir()
+	writeFile(t, project+"/demo/SKILL.md", reviewSkill)
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		return nil, "", context.Canceled
+	})}
+	_, stderr := runQuality(t, app, project, 1, "review", "demo", "--runner", "claude", "--model", "sonnet")
+	if !strings.Contains(stderr, context.Canceled.Error()) || strings.Contains(stderr, "retry") || strings.Contains(stderr, "rerun") {
+		t.Fatalf("unexpected cancellation advice: %s", stderr)
+	}
+}
+
 func TestReviewFailureEnvelopes(t *testing.T) {
 	project := t.TempDir()
 	writeFile(t, project+"/demo/SKILL.md", reviewSkill)
@@ -190,6 +202,12 @@ func TestReviewFailureEnvelopes(t *testing.T) {
 	}{
 		{"review_runner_unavailable", func(context.Context, []byte) ([]byte, string, error) {
 			return nil, "", errors.New("runner not installed")
+		}},
+		{"review_runner_unavailable", func(context.Context, []byte) ([]byte, string, error) {
+			return nil, "", context.DeadlineExceeded
+		}},
+		{"review_response_invalid", func(context.Context, []byte) ([]byte, string, error) {
+			return nil, "", errInvalidResponse
 		}},
 		{"review_response_invalid", func(context.Context, []byte) ([]byte, string, error) {
 			return []byte("secret-looking output"), "fake-model", nil
@@ -205,7 +223,11 @@ func TestReviewFailureEnvelopes(t *testing.T) {
 		exit := cmd.Run(context.Background(), []string{"review", "demo", "--runner", "claude", "--project", project, "--json"})
 		if exit != 1 || calls != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), `"code":"`+tc.code+`"`) ||
 			strings.Contains(stderr.String(), `"result"`) || strings.Contains(stderr.String(), "secret-looking") {
-			t.Fatalf("invalid review: %d: %q / %q", exit, &out, &stderr)
+			t.Errorf("invalid review: %d: %q / %q", exit, &out, &stderr)
+		}
+		want := "acr review --runner claude --json --project '" + project + "' -- demo"
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("missing retry %q in %s", want, &stderr)
 		}
 	}
 }

@@ -28,6 +28,16 @@ type claudeRunner struct {
 	input      *cli.Invocation
 }
 
+// Drain stderr but only inspect a bounded prefix. Never display runner output.
+type stderrPrefix []byte
+
+func (p *stderrPrefix) Write(data []byte) (int, error) {
+	*p = append(*p, data[:min(len(data), 1024-len(*p))]...)
+	return len(data), nil
+}
+
+var errNoResult = errors.New("Claude Code returned no successful result")
+
 // newClaudeRunner discovers the native executable without starting a session.
 func newClaudeRunner() (claudeRunner, error) {
 	path, err := exec.LookPath("claude")
@@ -74,6 +84,8 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 	cmd.Stdin = io.MultiReader(strings.NewReader("Return one JSON object matching the following schema, without Markdown.\n"),
 		bytes.NewReader(reviewSchema), strings.NewReader("\n"), bytes.NewReader(prompt))
 	cmd.WaitDelay = time.Second
+	var stderr stderrPrefix
+	cmd.Stderr = &stderr
 	// Own the pipe so cancellation also interrupts reads if a descendant holds stdout.
 	stdout, writer, err := os.Pipe()
 	if err != nil {
@@ -92,13 +104,25 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 		return nil, "", diagnostic.WithAdvice(errors.New("cannot start Claude Code"), "check the native installation")
 	}
 	response, model, err = readClaudeReview(stdout)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoResult) {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
 		cancel()
 	}
 	waitErr := cmd.Wait()
+	if errors.Is(err, errNoResult) {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		if bytes.Contains(bytes.ToLower(stderr), []byte("unknown model")) {
+			return nil, "", diagnostic.WithAdvice(errors.New("Claude Code reported an unknown model"), "choose an available --model or omit --model to use the default")
+		}
+		if waitErr != nil {
+			err = errors.New("Claude Code exited unsuccessfully")
+		}
+		return nil, "", diagnostic.WithAdvice(err, "check the runner configuration and CLI compatibility")
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -202,7 +226,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("%w: incomplete or oversized Claude Code stream", errInvalidResponse)
 	}
 	if response == nil {
-		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code returned no successful result"), "check login and restricted mode support")
+		return nil, "", errNoResult
 	}
 	return response, model, nil
 }

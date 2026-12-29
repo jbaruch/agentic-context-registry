@@ -40,6 +40,31 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 	}
 }
 
+func TestReviewRetryKeepsProjectAcrossSymlink(t *testing.T) {
+	t.Chdir(t.TempDir())
+	work, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, "team/first/SKILL.md", reviewSkill)
+	writeFile(t, "store/team/second/SKILL.md", reviewSkill)
+	if err := os.Mkdir("store/branch", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("store/branch", "linked"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	for _, path := range [][]string{nil, {"first"}} {
+		args := append([]string{"review", "--runner", "claude", "--json"}, path...)
+		_, stderr := runQuality(t, NewApplication(nil), "linked/../team", 1, args...)
+		message := decodeQuality(t, stderr).Error.Message
+		if !strings.Contains(message, "--project '"+work+"/team'") || !strings.Contains(stderr, "Claude Code unavailable") {
+			t.Errorf("retry for %v changed the project: %s", path, stderr)
+		}
+	}
+}
+
 func TestLintDoesNotFollowExternalSymlinks(t *testing.T) {
 	project := t.TempDir()
 	external := filepath.Join(t.TempDir(), "external.md")

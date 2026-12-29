@@ -995,6 +995,10 @@ func helpFor(command Command) string {
 		builder.WriteString("  --accept-reviewed-changes TOKEN  Finalize the reviewed differences a --finalize --dry-run preview listed under that token\n")
 	}
 	builder.WriteString("  -h, --help          Show command help\n")
+	if command == CommandReview {
+		builder.WriteString("\nEach score has a reason. The review lists ambiguities (conflicting instructions)\n")
+		builder.WriteString("and highest_value_change (the most useful edit, or null).\n")
+	}
 	return builder.String()
 }
 
