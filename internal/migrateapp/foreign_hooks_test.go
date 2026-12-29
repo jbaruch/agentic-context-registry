@@ -353,6 +353,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -u DEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -uDEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -S 'tessl hook run' --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["-c","tessl hook run"]}]}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[` + group + `]}}`},
 		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"` + command + `"}]}}`},
@@ -516,7 +517,7 @@ func TestFinalizeChecksManagedScriptContentForComputedInputs(t *testing.T) {
 	})
 	const rule = ".tessl/plugins/example/orphan/rules/always.md"
 	plan := migrate.FinalizePlan{Edits: []migrate.FinalizeEdit{{Operation: "delete", Path: rule}, {Operation: "delete", Path: ".claude/skills/tessl__review"}}}
-	if err := inspectHookInputs(snapshot, &plan, adapter.ClaudeHookProjectPrefix+"'"+file+"'", "hooks.Stop", ".", true, false); err != nil {
+	if err := inspectHookInputs(snapshot, &plan, "acr_route_hook() { echo review; "+adapter.ClaudeHookProjectPrefix+"'"+file+"'; }", "hooks.Stop", ".", true, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(plan.Retained) != 1 || plan.Retained[0].Path != rule || !strings.Contains(plan.Retained[0].Reason, file) || len(plan.Edits) != 1 || plan.Edits[0].Path != ".claude/skills/tessl__review" {
@@ -602,10 +603,10 @@ func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"tessl__review", ".claude/skills/tessl__*/SKILL.md"} {
+	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
-			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat `+input+`"}]}]}}`)
+			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+input+`"}]}]}}`)
 			coexist(t, root)
 			gitCommitFixture(t, root)
 			before := hashTreeWithModes(t, root)
