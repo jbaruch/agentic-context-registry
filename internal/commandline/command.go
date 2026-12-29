@@ -41,13 +41,13 @@ func render(project string, words, operands []string) string {
 		words = append(words, operands...)
 	}
 	for i, word := range words {
-		words[i] = ShellQuote(word)
+		words[i] = displayWord(word)
 	}
 	return strings.Join(words, " ")
 }
 
-// ShellQuote quotes one argument for a POSIX shell command string.
-func ShellQuote(value string) string {
+// Keep terminal control bytes out of displayed retry commands.
+func displayWord(value string) string {
 	if strings.IndexFunc(value, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
 		var out strings.Builder
 		out.WriteString("$'")
@@ -57,6 +57,11 @@ func ShellQuote(value string) string {
 		out.WriteByte('\'')
 		return out.String()
 	}
+	return ShellQuote(value)
+}
+
+// ShellQuote quotes an argument for a generated POSIX shell script.
+func ShellQuote(value string) string {
 	if value != "" && value[0] != '~' && value[0] != '#' && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {
 		return value
 	}
