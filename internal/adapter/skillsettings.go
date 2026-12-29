@@ -14,6 +14,14 @@ import (
 	"strings"
 )
 
+type grokSystemFilesKey struct{}
+
+// WithGrokSystemFiles supplies the complete machine policy from the named
+// directory for callers running with an isolated machine configuration.
+func WithGrokSystemFiles(ctx context.Context, dir string) context.Context {
+	return context.WithValue(ctx, grokSystemFilesKey{}, dir)
+}
+
 // skillDiscovery takes one snapshot per realization, so scoring every
 // candidate layout and rendering its notices use the same settings.
 func skillDiscovery(ctx context.Context, agents []string, grokSystemDir string) (map[string][]string, map[string]error) {
@@ -87,6 +95,10 @@ FROM ItemTable WHERE key = 'cursor/thirdPartyExtensibilityEnabled'; COMMIT`
 }
 
 func grokDisabledSkillTrees(ctx context.Context, systemDir string) ([]string, error) {
+	isolated, filesOnly := ctx.Value(grokSystemFilesKey{}).(string)
+	if filesOnly {
+		systemDir = isolated
+	}
 	dir := os.Getenv("GROK_HOME")
 	if dir == "" {
 		home, err := os.UserHomeDir()
@@ -110,7 +122,7 @@ func grokDisabledSkillTrees(ctx context.Context, systemDir string) ([]string, er
 			return nil, err
 		}
 	}
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" && !filesOnly {
 		if err := readGrokManagedRequirements(ctx, requirements); err != nil {
 			return nil, err
 		}

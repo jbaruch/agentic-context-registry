@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -633,7 +634,8 @@ func runCLI(t *testing.T, application cli.Application, args ...string) (string, 
 	t.Helper()
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(context.Background(), args)
+	ctx := adapter.WithGrokSystemFiles(t.Context(), t.TempDir())
+	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(ctx, args)
 	return stdout.String(), stderr.String(), exitCode
 }
 

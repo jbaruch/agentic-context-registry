@@ -26,6 +26,7 @@ import (
 // realization and the predicate disagree, so a refusal added to realization
 // without the predicate cannot go unnoticed.
 func TestSelectionPredicateMatchesRealization(t *testing.T) {
+	ctx := adapter.WithGrokSystemFiles(t.Context(), t.TempDir())
 	agents := []string{"antigravity", "claude-code", "codex", "cursor", "grok", "copilot"}
 	layouts := map[string]map[string]string{
 		"no instruction files": {},
@@ -65,7 +66,7 @@ func TestSelectionPredicateMatchesRealization(t *testing.T) {
 						t.Fatal(err)
 					}
 					conflicts, err := adapter.RuleHostConflicts(snapshot, selected, preserve.NewCompiler(), nil, nil)
-					conflicts = append(conflicts, (adapter.Selection{Agents: selected, SharedSkills: shared}).SkillLayout(t.Context()).DuplicateSkills()...)
+					conflicts = append(conflicts, (adapter.Selection{Agents: selected, SharedSkills: shared}).SkillLayout(ctx).DuplicateSkills()...)
 					if closeErr := snapshot.Close(); err != nil || closeErr != nil {
 						t.Fatal(err, closeErr)
 					}
