@@ -110,8 +110,14 @@ outdated = sys.argv[2:] == ["--policy", "outdated"]
 fingerprint = inputs()
 message = record.get("message")
 bound_to_inputs = outdated or "inputs" in record
-if not (isinstance(message, str) and message and not busy_notice(message) and
-        (not bound_to_inputs or (record["schema_version"] == 3 and record.get("inputs") == fingerprint))):
+observed_inputs = record.get("inputs") if record.get("schema_version") == 3 else None
+if (outdated and observed_inputs is not None and observed_inputs != fingerprint and isinstance(message, str) and
+        message.startswith(("freshness_outdated: ", "dependency_hold_resumable: "))):
+    # The daily throttle still applies. Offer one current check without
+    # replaying package names or commands for the old project state.
+    message = f"The project changed after an update was found. Check current dependencies with `{shlex.join([acr, 'outdated', '--project', str(root)])}`."
+elif not (isinstance(message, str) and message and not busy_notice(message) and
+          (not bound_to_inputs or observed_inputs == fingerprint)):
     owner = {"pid": os.getpid(), "start": time.clock_gettime_ns(UPTIME_CLOCK)}
     publish(2, **owner)
     fcntl.flock(lock, fcntl.LOCK_UN)
@@ -177,8 +183,10 @@ try:
     sys.stdout.buffer.write(payload)
     sys.stdout.buffer.flush()
 except BrokenPipeError:
-    # The host's deadline expired. Publish the completed notice atomically.
-    publish(3, message=message, **({"inputs": fingerprint} if bound_to_inputs else {}))
+    # An undelivered notice is already on disk. Keep its original inputs on
+    # delivery retries. Only a new worker needs to replace its claim.
+    if "pid" in record:
+        publish(3, message=message, **({"inputs": fingerprint} if bound_to_inputs else {}))
     os._exit(0)
 
 pending.unlink()

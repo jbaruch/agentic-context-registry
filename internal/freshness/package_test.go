@@ -277,12 +277,12 @@ func TestDeferredFailureFromOlderHook(t *testing.T) {
 	}
 }
 
-func TestDeferredOutdatedNoticeAfterLockUpdate(t *testing.T) {
+func TestDeferredOutdatedFailureAfterLockRepair(t *testing.T) {
 	root := t.TempDir()
 	hook := installTestHook(t, root, "")
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	fake := filepath.Join(root, "acr")
-	const check = "#!/usr/bin/env bash\nset -euo pipefail\nif test ! -e \"$4/.agents/registry.lock\"; then echo 'Dependency is unlocked'; fi\n"
+	const check = "#!/usr/bin/env bash\nset -euo pipefail\nif test ! -e \"$4/.agents/registry.lock\"; then echo 'Could not read the lock' >&2; exit 1; fi\n"
 	if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
 		t.Fatal(err)
 	}
