@@ -657,7 +657,7 @@ func namespacedOutput(id, target string, owner OwnerRef) bool {
 	}
 	switch owner.Kind {
 	case ArtifactSkill:
-		return id != "antigravity" && strings.HasPrefix(target, root+"/skills/"+name+"/")
+		return strings.HasPrefix(target, root+"/skills/"+name+"/")
 	case ArtifactScript:
 		return id != "antigravity" && id != "grok" && id != "copilot" && target == root+"/scripts/"+name+"/"+SourceBasename(owner.SourcePath)
 	case ArtifactHook:

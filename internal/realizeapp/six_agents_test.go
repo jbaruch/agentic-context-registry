@@ -685,6 +685,28 @@ func TestPulledRootRuleRetiresBoundLegacyCursorFile(t *testing.T) {
 	}
 }
 
+func TestLostLedgerRecoversNativeAntigravitySkill(t *testing.T) {
+	root, loader, service := sharedSkillFixture(t, sixAgents, false, firstSource)
+	const descriptor = "skills/skill0/SKILL.md"
+	source := filepath.Join(loader.packages[firstSource].root, descriptor)
+	const header = "---\nname: skill0\ndescription: Test skill.\n---\n"
+	writeFixture(t, source, []byte(header+"First revision.\n"), 0644)
+	before := loadStateForRecovery(t, root)
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	if err := dependency.WriteState(root, before); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, source, []byte(header+"Updated revision.\n"), 0644)
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(readProjectFile(t, root, ".agent/skills/acr__example__first__skill0/SKILL.md")); got != header+"Updated revision.\n" {
+		t.Fatal(got)
+	}
+}
+
 func TestLostLedgerDetectsLegacyCursorRuleBeforeWriting(t *testing.T) {
 	root, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
 	const legacy = ".cursor/rules/acr__example__first__guidance.mdc"
