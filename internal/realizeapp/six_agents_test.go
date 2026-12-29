@@ -1701,6 +1701,19 @@ func TestScopedRealizationSuppliesFreshRuleHost(t *testing.T) {
 	}
 }
 
+func TestGrokSkillOnlyLeavesLinkedInstructionsAlone(t *testing.T) {
+	root, _, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource)
+	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("User instructions.\n"), 0644)
+	if err := os.Symlink("CLAUDE.md", filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
+		if _, err := service.Run(isolatedSkillContext(t), root, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSharedRuleReadersRefuseLinkedRoot(t *testing.T) {
 	for _, agents := range [][]string{{"claude-code", "cursor"}, {"cursor"}, {"antigravity"}} {
 		t.Run(strings.Join(agents, "-"), func(t *testing.T) {

@@ -26,7 +26,7 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 	grokActive := slices.Contains(projectAgents, "grok")
 	readsCursorRules := grokActive || slices.Contains(projectAgents, "cursor")
 	hosts := []string{"AGENTS.md"}
-	if grokActive {
+	if grokActive && slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Rules) > 0 }) {
 		grokHosts, err := adapter.GrokInstructionHosts(adapter.SnapshotFromRoot(root))
 		if err != nil {
 			return retire, err
