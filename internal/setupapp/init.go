@@ -285,7 +285,7 @@ func projectLayout(ctx context.Context, projectDirectory string, stored setup.Se
 		var preview func() ([]byte, error)
 		if pkg != nil && (pkg.Root != "" || len(source) != 0) {
 			preview = func() ([]byte, error) {
-				return realizeapp.FirstInstallRuleRoot(ctx, snapshot, agents, source, *pkg)
+				return realizeapp.FirstInstallRuleRoot(ctx, snapshot, adapter.Selection{Agents: agents, SharedSkills: stored.SharedSkills}, source, *pkg)
 			}
 		}
 		conflicts, err := adapter.RuleHostConflicts(snapshot, agents, preserve.NewCompiler(), source, preview)

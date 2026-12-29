@@ -719,3 +719,37 @@ func TestAntigravityRealizeEnablesSkills(t *testing.T) {
 		t.Fatalf("exit %d: %s, state %v, %v", exit, stderr, state.Project, err)
 	}
 }
+
+func TestFirstInstallPreviewUsesSharedSkillLinkAtRuleLimit(t *testing.T) {
+	project, packageDir, state, m := realizationFixture(t)
+	m.Artifacts.Skills = []manifest.SkillArtifact{{ID: "guide", Path: "skills/guide"}}
+	writeFixture(t, filepath.Join(packageDir, "skills/guide/SKILL.md"), []byte("---\nname: guide\ndescription: Guide\n---\n"), 0644)
+	pkg := dependency.SetupPackage{Source: state.Project.Dependencies[0].Source, MaterializedPackage: dependency.MaterializedPackage{Root: packageDir, Manifest: m}}
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	selection := adapter.Selection{Agents: []string{"codex", "antigravity"}}
+	const link = "See skills/guide/SKILL.md\n"
+	preview := func(padding int) []byte {
+		t.Helper()
+		writeFixture(t, filepath.Join(packageDir, "rules/guidance.md"), []byte(strings.Repeat("x", padding)+link), 0644)
+		out, err := FirstInstallRuleRoot(t.Context(), adapter.SnapshotFromRoot(root), selection, nil, pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	body := preview(0)
+	if !strings.Contains(string(body), ".agents/skills/") {
+		t.Fatalf("preview omitted the shared skill reference: %s", body)
+	}
+	padding := adapter.AntigravityRuleFileLimit - len(body)
+	if err := adapter.VerifyAntigravityRuleContent(preview(padding)); err != nil {
+		t.Fatalf("at the limit: %v", err)
+	}
+	if err := adapter.VerifyAntigravityRuleContent(preview(padding + 1)); err == nil {
+		t.Fatal("accepted an oversized preview")
+	}
+}
