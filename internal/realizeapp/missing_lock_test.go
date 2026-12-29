@@ -2,6 +2,7 @@ package realizeapp
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -181,5 +182,72 @@ func TestMissingLockPrunesOnlyVerifiedCursorHooks(t *testing.T) {
 	got := readProjectFile(t, project, config)
 	if code != cli.ExitSuccess || bytes.Contains(got, []byte("acr__example__first__session")) || bytes.Contains(got, []byte(survivor)) || !bytes.Contains(got, []byte("my-custom-hook")) {
 		t.Fatalf("uninstall %d: %s%s; surviving hooks = %s", code, out, diag, got)
+	}
+}
+
+func TestMissingLockChangedRelease(t *testing.T) {
+	for _, change := range []string{"updated", "dropped"} {
+		t.Run(change, func(t *testing.T) {
+			project, loader, app := uninstallFixture(t, []string{"cursor"}, firstSource)
+			initRepository(t, project)
+			realizeProject(t, app, project)
+			const rule = ".cursor/rules/acr__example__first__guidance.mdc"
+			pkg := loader.packages[firstSource]
+			if change == "updated" {
+				writeFixture(t, filepath.Join(pkg.root, "rules/guidance.md"), []byte("new release\n"), 0644)
+			} else {
+				pkg.manifest.Artifacts.Rules = nil
+				loader.packages[firstSource] = pkg
+			}
+			if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+				t.Fatal(err)
+			}
+			before := hashProjectTree(t, project)
+			out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+			if change == "updated" {
+				if code != cli.ExitSuccess {
+					t.Fatalf("%d: %s%s", code, out, diag)
+				}
+				requireExists(t, project, false, rule)
+			} else if code != cli.ExitConflict || !strings.Contains(diag, rule) || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+				t.Fatalf("%d: %s%s", code, out, diag)
+			}
+		})
+	}
+}
+
+func TestMissingLockEditedDepartingHook(t *testing.T) {
+	project, _, app := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource, secondSource)
+	initRepository(t, project)
+	realizeProject(t, app, project)
+	const config = ".cursor/hooks.json"
+	before := readProjectFile(t, project, config)
+	var doc struct {
+		Version int                         `json:"version"`
+		Hooks   map[string][]map[string]any `json:"hooks"`
+	}
+	if err := json.Unmarshal(before, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range doc.Hooks["sessionStart"] {
+		if strings.Contains(entry["command"].(string), "acr__example__first__session/session.sh") {
+			entry["command"] = ".cursor/hooks/acr__example__first__session/session.sh --custom"
+		}
+	}
+	edited, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(edited, []byte("session.sh --custom")) {
+		t.Fatal("missing departing hook")
+	}
+	writeFixture(t, filepath.Join(project, config), edited, 0644)
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	tree := hashProjectTree(t, project)
+	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+	if code != cli.ExitConflict || !strings.Contains(diag, config) || !reflect.DeepEqual(tree, hashProjectTree(t, project)) {
+		t.Fatalf("%d: %s%s", code, out, diag)
 	}
 }

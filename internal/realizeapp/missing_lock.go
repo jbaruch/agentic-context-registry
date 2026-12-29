@@ -23,11 +23,21 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 		return nil, err
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
-	ledger := preview.Plan.NextLedger
+	evidence, err := readCheckoutEvidence(ctx, root, preview.Plan.NextLedger, realize.ModeDryRun)
+	if err != nil {
+		return nil, err
+	}
+	for _, prior := range evidence.bound.Targets {
+		if slices.ContainsFunc(prior.Entries, func(e realize.Entry) bool { return removedEntry(e, removal.source, false) }) &&
+			!slices.ContainsFunc(preview.Plan.NextLedger.Targets, func(t realize.Target) bool { return t.Path == prior.Path }) {
+			return nil, missingLockConflict(prior.Path, "the resolved package no longer declares this installed output")
+		}
+	}
+	ledger := evidence.comparison
 	ledger.Targets = nil
 	formats := priorConfigOptions(preview.Plan.NextLedger)
 	var kept []adapter.Notice
-	for _, target := range preview.Plan.NextLedger.Targets {
+	for _, target := range evidence.comparison.Targets {
 		file, err := snapshot.ReadFile(target.Path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -40,6 +50,11 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 				matches, err := preserve.MatchingConfigEntries(options.ConfigFormat, file, target.Entries)
 				if err != nil {
 					return nil, err
+				}
+				for _, entry := range target.Entries {
+					if removedEntry(entry, removal.source, false) && !slices.Contains(matches, entry) {
+						return nil, missingLockConflict(target.Path, "cannot verify the departing package’s hook registration")
+					}
 				}
 				if len(matches) > 0 {
 					target.Entries = matches
@@ -68,4 +83,11 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 	}
 	ledger.SchemaVersion = ledger.RequiredSchemaVersion()
 	return kept, state.Lock.RecoverRealization(ledger)
+}
+
+func missingLockConflict(path, reason string) error {
+	return &realize.ConflictError{Operations: []realize.Operation{{
+		Kind: realize.OperationConflict, Path: path, Reason: reason,
+		Advice: "Nothing was written. Restore the reviewed .agents/registry.lock and retry uninstall.",
+	}}}
 }

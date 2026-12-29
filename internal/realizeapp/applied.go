@@ -22,6 +22,7 @@ type checkoutEvidence struct {
 	file       realize.StateFile
 	comparison realize.Ledger
 	eligible   realize.Ledger
+	bound      realize.Ledger
 	problem    string
 }
 
@@ -50,7 +51,7 @@ func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.
 			var comparison, eligible realize.Ledger
 			comparison, eligible, err = realize.RootComparisonLedger(root, committed, decoded)
 			if err == nil {
-				evidence.comparison, evidence.eligible = comparison, eligible
+				evidence.comparison, evidence.eligible, evidence.bound = comparison, eligible, decoded
 				return evidence, nil
 			}
 		}
