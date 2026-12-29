@@ -24,6 +24,7 @@ import (
 )
 
 type skillItem struct {
+	plan        *skillPlan
 	Agent       string      `json:"agent"`
 	Path        string      `json:"path"`
 	Status      string      `json:"status"`
@@ -127,23 +128,22 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		if err != nil {
 			return result, err
 		}
-		if !invocation.SkillProject {
-			// Agent configuration roots may be aliases. Inspection handles missing
-			// or inaccessible roots and checks links below the configuration root.
-			if resolved, err := filepath.EvalSymlinks(root); err == nil {
-				root = resolved
-			}
-		}
 		path := filepath.Join(root, directory, "acr")
-		if plans[path] == nil {
-			plans[path] = &skillPlan{base: root, path: filepath.Join(directory, "acr")}
+		if !invocation.SkillProject {
+			root = skillConfigRoot(root)
 		}
-		items = append(items, skillItem{Agent: agent, Path: path})
+		key := filepath.Join(root, directory, "acr")
+		p := plans[key]
+		if p == nil {
+			p = &skillPlan{base: root, path: filepath.Join(directory, "acr")}
+			plans[key] = p
+		}
+		items = append(items, skillItem{Agent: agent, Path: path, plan: p})
 	}
 	var inspectErr error
 	for i := range items {
 		item := &items[i]
-		p := plans[item.Path]
+		p := item.plan
 		if len(p.agents) == 0 {
 			inspectErr = p.inspect(ctx, invocation, markdown, reference)
 			if invocation.Subcommand == "setup" && inspectErr == nil && p.editedHash != "" && (p.conflictPath == "" || p.conflictPath == "SKILL.md") {
@@ -174,7 +174,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 				if err := approved.inspect(ctx, invocation, markdown, reference); err != nil {
 					return result, diagnostic.WithContext(fmt.Sprintf("inspect skill at %s", filepath.Join(p.base, p.path)), err)
 				}
-				plans[filepath.Join(p.base, p.path)] = approved
+				*p = *approved
 			}
 		}
 	}
@@ -183,7 +183,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		if item.Status == "failed" {
 			continue
 		}
-		p := plans[item.Path]
+		p := item.plan
 		item.Status, item.Files = p.status, p.files
 		if p.conflictPath != "" || p.editedHash != "" || p.setupRecommended {
 			scope := ""
@@ -212,15 +212,15 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	}
 	preview := invocation.DryRun
 	var conflict *cli.Error
-	seen := make(map[string]bool)
+	seen := make(map[*skillPlan]bool)
 	var opErr error
 	for i := range items {
 		item := &items[i]
-		p := plans[item.Path]
-		if seen[item.Path] {
+		p := item.plan
+		if seen[p] {
 			continue
 		}
-		seen[item.Path] = true
+		seen[p] = true
 		if item.Status == "failed" {
 			opErr = inspectErr
 		} else if !preview && p.changes() {
@@ -276,6 +276,20 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		return result, cli.NewActionableError(cli.Error{Message: opErr.Error(), Cause: opErr})
 	}
 	return result, opErr
+}
+
+// Resolve existing configuration ancestors even before the first install creates
+// the config directory. Unresolvable roots retain their normal inspection errors.
+func skillConfigRoot(root string) string {
+	for path := root; ; path = filepath.Dir(path) {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			return filepath.Join(resolved, strings.TrimPrefix(root, path))
+		}
+		if !errors.Is(err, os.ErrNotExist) || path == filepath.Dir(path) {
+			return root
+		}
+	}
 }
 
 // Inspect the directories after the operation and after any confirmation or error.

@@ -1158,6 +1158,30 @@ func TestSkillReportsKeptStagesOnce(t *testing.T) {
 	}
 }
 
+func TestSkillSetupSharesMissingConfigThroughHomeAlias(t *testing.T) {
+	host := machineWith()
+	host.Home = t.TempDir()
+	alias := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(host.Home, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", filepath.Join(alias, ".agents"))
+	for _, cmd := range []string{"setup", "status", "remove"} {
+		inv := cli.Invocation{Subcommand: cmd, Agents: []string{"codex", "copilot"}}
+		result, err := RunSkill(t.Context(), inv, host, "1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := skillItems(t, result)
+		if len(items) != 2 || items[0].Path != filepath.Join(alias, ".agents/skills/acr") || items[1].Path != filepath.Join(host.Home, ".agents/skills/acr") {
+			t.Fatalf("%s lost configured paths: %+v", cmd, items)
+		}
+		if !strings.Contains(result.Message, "codex, copilot:") {
+			t.Fatalf("%s did not group the shared destination: %s", cmd, result.Message)
+		}
+	}
+}
+
 func TestSkillStatusCommandChangesState(t *testing.T) {
 	bundle := cli.BundledSkill("1.0.0")
 	ref := cli.SkillCLIReference()
