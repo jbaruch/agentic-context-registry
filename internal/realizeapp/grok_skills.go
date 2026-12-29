@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -323,58 +324,46 @@ func (walk *grokSkillWalk) directory(visible, source string, ancestors map[strin
 }
 
 var grokFieldName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+var grokMappingSeparator = regexp.MustCompile(`:[ \t]`)
+var grokHintArguments = regexp.MustCompile(`^\[[^\[\]]+\](?:[ \t]+\[[^\[\]]+\])+$`)
 var grokSkillSeparators = regexp.MustCompile(`[^a-z0-9]+`)
 
-// Grok also reads single-line metadata as key/value pairs. Recover only
-// an independent name, leaving ambiguous or unterminated fields to the YAML diagnostic.
+// Grok accepts plain text containing mapping separators and bracketed
+// argument hints. Quote those values for YAML without changing the file.
+func grokMetadataLine(line []byte) []byte {
+	key, value, found := bytes.Cut(line, []byte(":"))
+	if !found || !grokFieldName.Match(key) || string(key) == "name" || len(value) == 0 || value[0] != ' ' && value[0] != '\t' {
+		return line
+	}
+	value = bytes.TrimSpace(value)
+	if string(key) != "argument-hint" || !grokHintArguments.Match(value) {
+		if !grokMappingSeparator.Match(value) {
+			return line
+		}
+		// Keep quoted, structured and tagged YAML intact. Only plain
+		// scalars become text when the mapping separators are masked.
+		var probe yaml.Node
+		if err := yaml.Unmarshal(grokMappingSeparator.ReplaceAllLiteral(value, []byte("꞉ ")), &probe); err != nil ||
+			len(probe.Content) != 1 || probe.Content[0].Kind != yaml.ScalarNode || probe.Content[0].Style != 0 {
+			return line
+		}
+	}
+	return []byte(string(key) + ": " + strconv.Quote(string(value)))
+}
+
 func grokIndependentSkillName(header []byte) (string, bool) {
-	var name string
-	seenName := false
-	for len(header) > 0 {
-		start := header
-		line, rest, _ := bytes.Cut(header, []byte("\n"))
-		line = bytes.TrimSuffix(line, []byte("\r"))
-		header = rest
+	var document bytes.Buffer
+	for line := range bytes.Lines(header) {
+		line = bytes.TrimRight(line, "\r\n")
 		if bytes.Equal(line, []byte("---")) {
-			return name, true
-		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 || trimmed[0] == '#' {
-			continue
-		}
-		key, value, found := bytes.Cut(line, []byte(":"))
-		if !found || !grokFieldName.Match(key) || len(value) > 0 && value[0] != ' ' && value[0] != '\t' {
-			return "", false
-		}
-		multiline := false
-		for len(header) > 0 {
-			next, after, _ := bytes.Cut(header, []byte("\n"))
-			text := bytes.TrimSpace(next)
-			if len(text) > 0 && text[0] != '#' {
-				if next[0] != ' ' && next[0] != '\t' {
-					break
-				}
-				multiline = true
+			var metadata struct {
+				Name string `yaml:"name"`
 			}
-			header = after
+			err := yaml.Unmarshal(document.Bytes(), &metadata)
+			return metadata.Name, err == nil
 		}
-		value = bytes.TrimSpace(value)
-		isName := string(key) == "name"
-		quoted := len(value) > 0 && (value[0] == '\'' || value[0] == '"')
-		if !isName && !multiline && !quoted {
-			continue
-		}
-		var fields map[string]any
-		if yaml.Unmarshal(start[:len(start)-len(header)], &fields) != nil {
-			return "", false
-		}
-		if isName {
-			if seenName {
-				return "", false
-			}
-			name, _ = fields["name"].(string)
-			seenName = true
-		}
+		document.Write(grokMetadataLine(line))
+		document.WriteByte('\n')
 	}
 	return "", false
 }

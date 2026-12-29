@@ -457,10 +457,11 @@ func TestKeepCursorRecoveryDropsConflictingGrok(t *testing.T) {
 
 func TestInstallChecksNestedGrokDescriptorsBeforeWriting(t *testing.T) {
 	for name, descriptor := range map[string]string{
-		"invalid":        "---\nname: [nested\ndescription: Nested example.\n---\n",
-		"indented quote": "---\ndescription:\n  \"Use when: reviewing\nname: review\n---\n",
-		"open quote":     "---\ndescription: \"Use when: reviewing\nname: review\n---\n",
-		"collision":      "---\nname: skill-01\ndescription: Nested example.\n---\n",
+		"invalid":         "---\nname: [nested\ndescription: Nested example.\n---\n",
+		"structured name": "---\nname: [review]\ndescription: Use when: reviewing\n---\n",
+		"indented quote":  "---\ndescription:\n  \"Use when: reviewing\nname: review\n---\n",
+		"open quote":      "---\ndescription: \"Use when: reviewing\nname: review\n---\n",
+		"collision":       "---\nname: skill-01\ndescription: Nested example.\n---\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			parent := t.TempDir()
