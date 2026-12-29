@@ -48,24 +48,51 @@ func emptyMigrationReport(options Options) migrate.MigrationReport {
 // Include the hash of the rule index if the same hook check retained it.
 const retainedTesslProof = "x-acr-retained-tessl-v1"
 
-func retainedFileProof(root *os.Root, retained []migrate.RetentionRecord) (string, error) {
-	snapshot := adapter.SnapshotFromRoot(root)
-	manifest, err := snapshot.ReadFile("tessl.json")
-	if err != nil {
-		return "", err
-	}
-	proof := migrate.HashFinalizationContent(manifest.Content)
-	for _, item := range retained {
-		if item.Path == ".tessl/RULES.md" {
-			rules, err := snapshot.ReadFile(item.Path)
-			if err != nil {
-				return "", err
+// Bind retries to the bytes captured by the planner. A later read could
+// certify a replacement that never participated in the first finalization.
+func retainedFileProof(plan migrate.FinalizePlan, previous string) string {
+	_, previousRules, _ := strings.Cut(previous, " ")
+	var manifest, rules string
+	for _, item := range plan.Retained {
+		switch item.Path {
+		case "tessl.json":
+			if item.Kind == "manifest" {
+				manifest = item.Hash
 			}
-			proof += " " + migrate.HashFinalizationContent(rules.Content)
-			break
+		case ".tessl/RULES.md":
+			if previous == "" || item.Hash == previousRules {
+				rules = item.Hash
+			}
 		}
 	}
-	return proof, nil
+	if manifest == "" || rules == "" {
+		return manifest
+	}
+	return manifest + " " + rules
+}
+
+func checkRetainedFiles(plan *migrate.FinalizePlan, proof string) bool {
+	manifestHash, rulesHash, _ := strings.Cut(proof, " ")
+	for _, edit := range plan.Edits {
+		if edit.Path == "tessl.json" && edit.Hash != manifestHash {
+			return false
+		}
+	}
+	for _, item := range plan.Retained {
+		if item.Path == "tessl.json" && item.Kind == "manifest" && item.Hash != manifestHash {
+			return false
+		}
+	}
+	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
+		if edit.Path != ".tessl/RULES.md" || edit.Operation != "delete" || edit.Hash == rulesHash {
+			return false
+		}
+		plan.Retained = append(plan.Retained, migrate.RetentionRecord{
+			Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Reason: "the current rules index has no matching retention hash; inspect it manually",
+		})
+		return true
+	})
+	return true
 }
 
 // A retained manifest names the original package, but a repository alias
@@ -102,7 +129,7 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 	if !ok {
 		return migrate.MigrationReport{}, nil
 	}
-	manifestHash, rulesHash, _ := strings.Cut(proof, " ")
+	manifestHash, _, _ := strings.Cut(proof, " ")
 	manifest, err := adapter.SnapshotFromRoot(root).ReadFile("tessl.json")
 	if err != nil || migrate.HashFinalizationContent(manifest.Content) != manifestHash {
 		return migrate.MigrationReport{}, err
@@ -180,15 +207,9 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
-	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
-		if edit.Path != ".tessl/RULES.md" || edit.Operation != "delete" || edit.Hash == rulesHash {
-			return false
-		}
-		plan.Retained = append(plan.Retained, migrate.RetentionRecord{
-			Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Reason: "the current rules index has no matching retention hash; inspect it manually",
-		})
-		return true
-	})
+	if !checkRetainedFiles(&plan, proof) {
+		return migrate.MigrationReport{}, nil
+	}
 	pending := len(plan.Edits) != 0
 	for _, edit := range plan.Edits {
 		if edit.Operation != "delete" || (edit.Path != "tessl.json" && edit.Path != ".tessl/RULES.md") {
@@ -243,7 +264,7 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 		}
 		if !options.DryRun {
 			if kept {
-				state.Lock.Extra[retainedTesslProof] = manifestHash
+				state.Lock.Extra[retainedTesslProof] = retainedFileProof(plan, proof)
 			} else {
 				delete(state.Lock.Extra, retainedTesslProof)
 			}
@@ -421,7 +442,7 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 						return false
 					}
 					plan.Retained = append(plan.Retained, migrate.RetentionRecord{
-						Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Reason: item.Reason + " (retained installation)",
+						Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Hash: edit.Hash, Reason: item.Reason + " (retained installation)",
 					})
 					return true
 				})

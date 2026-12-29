@@ -501,6 +501,14 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 				Remedy: "resolve the reported failure, then re-run " + options.args.command(retryMigration),
 			}, err)
 		}
+		previous, retry := existing.Lock.Extra[retainedTesslProof].(string)
+		if retry && !checkRetainedFiles(&plan, previous) {
+			planBlockers = append(planBlockers, migrate.Blocker{
+				Code: blockerAmbiguousPath, Path: "tessl.json",
+				Detail: "the manifest changed since finalization",
+				Remedy: "review the changed manifest and restore the retained version before retrying",
+			})
+		}
 		finalizePlan = plan
 		report.Blockers = append(append([]migrate.Blocker{}, options.args.coverageBlockers(inventory, report.EffectiveDiffs, accepted, reviewable)...), planBlockers...)
 		if staleAcceptance {
@@ -573,19 +581,14 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			migrate.SortMigrationReport(&report)
 			return report, nil
 		}
-		for _, item := range report.Retained {
-			if item.Path == "tessl.json" && item.Kind == "manifest" {
-				proof, proofErr := retainedFileProof(root, report.Retained)
-				if proofErr != nil {
-					return report, proofErr
-				}
-				if desired.Lock.Extra == nil {
-					desired.Lock.Extra = make(map[string]any)
-				}
-				desired.Lock.Extra[retainedTesslProof] = proof
-				recordRetainedAliases(&desired.Lock, mappings)
-				break
+		if proof := retainedFileProof(finalizePlan, previous); proof != "" {
+			if desired.Lock.Extra == nil {
+				desired.Lock.Extra = make(map[string]any)
 			}
+			desired.Lock.Extra[retainedTesslProof] = proof
+			recordRetainedAliases(&desired.Lock, mappings)
+		} else if retry {
+			delete(desired.Lock.Extra, retainedTesslProof)
 		}
 		applied, wrote, err := applyFinalization(ctx, projectDirectory, beforeFiles, &desired, finalizePlan, options.args)
 		if err != nil {

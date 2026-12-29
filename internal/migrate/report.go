@@ -180,6 +180,7 @@ type RemovalRecord struct {
 
 // RetentionRecord is evidence deliberately left in place.
 type RetentionRecord struct {
+	Hash   string `json:"-"` // Before-image of a deletion vetoed by a hook.
 	Path   string `json:"path"`
 	Kind   string `json:"kind,omitempty"`
 	ID     string `json:"id,omitempty"`

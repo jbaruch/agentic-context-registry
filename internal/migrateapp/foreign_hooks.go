@@ -46,10 +46,25 @@ func isDispatcher(command string, args any) bool {
 		}
 	}
 	for len(words) > 1 {
-		switch path.Base(hookQuoting.Replace(words[0])) {
+		wrapper := path.Base(hookQuoting.Replace(words[0]))
+		switch wrapper {
 		case "command", "exec":
 			words = words[1:]
-			if len(words) > 1 && (words[0] == "--" || words[0] == "-p") {
+			for len(words) > 1 {
+				flag := hookQuoting.Replace(words[0])
+				if flag == "--" {
+					words = words[1:]
+					break
+				}
+				if !strings.HasPrefix(flag, "-") || flag == "-" || wrapper == "command" && flag != "-p" {
+					break
+				}
+				if wrapper == "exec" && !strings.HasPrefix(flag, "--") && strings.HasSuffix(flag, "a") {
+					if len(words) < 3 {
+						return false
+					}
+					words = words[1:]
+				}
 				words = words[1:]
 			}
 			continue
@@ -257,7 +272,7 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 			})
 		}
 		plan.Retained = append(plan.Retained, migrate.RetentionRecord{
-			Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Reason: reason,
+			Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Hash: edit.Hash, Reason: reason,
 		})
 		return true
 	})
@@ -268,7 +283,7 @@ func nativeInputPattern(command, filename, cwd string) bool {
 	original := cwd
 	directory := false
 	for _, word := range hookWords.FindAllString(command, -1) {
-		if directory && (word == "--" || word == "-P" || word == "-L") {
+		if directory && strings.HasPrefix(word, "-") && word != "-" {
 			continue
 		}
 		if word == "cd" || word == "pushd" {

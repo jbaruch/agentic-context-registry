@@ -352,6 +352,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -co pipefail 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"command tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"exec -a tessl tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -u DEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -uDEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -S 'tessl hook run' --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
@@ -701,7 +702,7 @@ func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd -- .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+input+`"}]}]}}`)
@@ -845,6 +846,19 @@ func TestRepeatFinalizeRejectsLeftoverNative(t *testing.T) {
 	}
 }
 
+func TestRetryRejectsManifestReplacedBeforePlanning(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	proof := migrate.HashFinalizationContent([]byte(readProjectFile(t, root, "tessl.json")))
+	writeProjectFile(t, root, "tessl.json", readProjectFile(t, root, "tessl.json")+"\n")
+	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, projectInventory(t, root), realize.Ledger{}, migrate.AcceptedSet{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checkRetainedFiles(&plan, proof) {
+		t.Fatal("a replacement after verification must invalidate cleanup")
+	}
+}
+
 func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
@@ -959,6 +973,21 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 				if code != 0 || decodeAcceptanceEnvelope(t, stdout).Result.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
 					t.Fatalf("unchanged alias must not write again: %d %.380s", code, stderr)
 				}
+				const index = ".tessl/RULES.md"
+				const notes = "# Personal notes\n"
+				writeProjectFile(t, root, index, notes)
+				for _, hookPresent := range []bool{true, false} {
+					if !hookPresent {
+						if err := os.Remove(filepath.Join(root, ".claude/settings.local.json")); err != nil {
+							t.Fatal(err)
+						}
+					}
+					stdout, stderr, code = runCLI(t, app, args...)
+					if code != 0 || readProjectFile(t, root, index) != notes || hookPresent && decodeAcceptanceEnvelope(t, stdout).Result.Wrote {
+						t.Fatalf("retry with hook=%t must preserve the new index: %d %.380s", hookPresent, code, stderr)
+					}
+				}
+				assertCleanFixtureAbsent(t, root, "tessl.json")
 				return
 			}
 			if origin == "pinned" {
