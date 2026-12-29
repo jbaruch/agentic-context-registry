@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -252,25 +253,39 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 
 // A native link is itself an input when a hook globs a file below it.
 func nativeInputPattern(command, filename, cwd string) bool {
-	words := hookWords.FindAllString(command, -1)
-	for i := 0; i < len(words); i++ {
-		word := strings.TrimPrefix(words[i], "./")
+	original := cwd
+	directory := false
+	for _, word := range hookWords.FindAllString(command, -1) {
 		if word == "cd" || word == "pushd" {
-			i++
-			if i < len(words) {
-				cwd = path.Join(cwd, words[i])
-			}
+			directory = true
 			continue
 		}
-		if !strings.ContainsAny(word, "*?[") {
+		if word == "popd" {
+			cwd = original
 			continue
 		}
-		// Match both the entry and the directory through which a child is read.
-		for pattern := path.Join(cwd, word); pattern != "." && pattern != "/"; pattern = path.Dir(pattern) {
-			if matched, err := path.Match(pattern, filename); err == nil && matched {
+		next := path.Join(cwd, word)
+		if strings.ContainsAny(word, "*?[") {
+			// A subshell can change directory without changing the parent.
+			// A glob used as the directory operand is itself a link input.
+			if patternUsesPath(next, filename) || cwd != original && patternUsesPath(path.Join(original, word), filename) {
 				return true
 			}
 		}
+		if directory {
+			cwd = next
+			directory = false
+		}
+	}
+	return false
+}
+
+func patternUsesPath(pattern, filename string) bool {
+	for pattern != "." && pattern != "/" {
+		if matched, err := path.Match(pattern, filename); err == nil && matched {
+			return true
+		}
+		pattern = path.Dir(pattern)
 	}
 	return false
 }
@@ -296,14 +311,35 @@ func inlineHookText(word string) string {
 	return word
 }
 
+// A rendered package script may also appear in failure diagnostics.
+// Only unquoted command boundaries end its literal argument list.
+func retainManagedArguments(plan *migrate.FinalizePlan, command, reason, cwd string) {
+	start, end := -1, 0
+	for _, span := range hookWords.FindAllStringIndex(command, -1) {
+		if start >= 0 && strings.ContainsAny(command[end:span[0]], "\n;&|") {
+			retainHookInputs(plan, command[start:end], reason, cwd)
+			start = -1
+		}
+		name := hookQuoting.Replace(command[span[0]:span[1]])
+		if start < 0 && strings.Contains(name, "/hooks/acr__") && !strings.ContainsAny(name, " \t\n") {
+			start = span[1]
+		}
+		end = span[1]
+	}
+	if start >= 0 {
+		retainHookInputs(plan, command[start:end], reason, cwd)
+	}
+}
+
 // Inspect project files once. Never execute them or follow a second hop.
 func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason, cwd string, generated, argument bool) error {
 	command = adapter.StripHookStandDown(command)
-	claude := strings.HasPrefix(command, adapter.ClaudeHookProjectPrefix)
 	command = strings.ReplaceAll(command, adapter.ClaudeHookProjectPrefix, "")
 	// A recorded wrapper is ACR boilerplate. Inspect the package script and
 	// its arguments without matching words from the launcher itself.
-	if !generated {
+	if generated {
+		retainManagedArguments(plan, command, reason, cwd)
+	} else {
 		retainHookInputs(plan, command, reason, cwd)
 	}
 	words := hookWords.FindAllString(command, -1)
@@ -325,27 +361,26 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			}
 		}
 		name := hookQuoting.Replace(word)
-		if generated && strings.Contains(name, "/hooks/acr__") {
-			// Claude embeds all quoted arguments, including literal newlines.
-			// Translators append runtime code after the invocation line.
-			if _, tail, ok := strings.Cut(command, word); ok {
-				if !claude {
-					tail, _, _ = strings.Cut(tail, "\n")
-				}
-				retainHookInputs(plan, tail, reason, cwd)
-			}
-		}
 		if name == "cd" || name == "pushd" || name == "popd" {
 			retainHookInputs(plan, "$", reason+" (hook changes directory)", cwd)
-			return nil
+			continue
 		}
 		base := cwd
 		if relative := hookRoot.Replace(name); relative != name {
 			name = relative
 			base = "."
 		}
-		if path.IsAbs(name) {
-			continue
+		if filepath.IsAbs(filepath.FromSlash(name)) {
+			project, ok := snapshot.(*adapter.RootSnapshot)
+			if !ok {
+				retainHookInputs(plan, "$", reason+" (unknown project root)", cwd)
+				continue
+			}
+			relative, err := filepath.Rel(project.RootPath(), filepath.FromSlash(name))
+			if err != nil || !filepath.IsLocal(relative) {
+				continue
+			}
+			name, base = filepath.ToSlash(relative), "."
 		}
 		if strings.Contains("/"+name+"/", "/../") {
 			// Cleaning a/../b erases a before the snapshot can reject a link.

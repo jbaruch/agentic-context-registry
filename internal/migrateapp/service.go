@@ -197,20 +197,27 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	_, manifestErr := os.Lstat(manifestPath)
 	_, rootErr := os.Lstat(tesslRoot)
 	missingInstall := errors.Is(rootErr, os.ErrNotExist)
-	if options.Finalize && manifestErr == nil && rootErr == nil {
-		// A completed run may leave user scripts, reference files and empty
-		// directories. Only a package manifest establishes a live install.
-		installs, err := migrate.LoadInstalls(adapter.SnapshotFromRoot(root))
+	var inventory migrate.Report
+	if options.Finalize && manifestErr == nil && (rootErr == nil || missingInstall) {
+		// A retained manifest can still be a target of a user's shared skill,
+		// even when the last plugin and its directory have disappeared.
+		inventory, err = service.Inventory(projectDirectory)
 		if err != nil {
 			return report, err
 		}
-		missingInstall = len(installs) == 0
+		if !missingInstall && len(inventory.Packages) == 0 {
+			declared, err := migrate.DeclaredTesslVersions(adapter.SnapshotFromRoot(root))
+			if err != nil {
+				return report, err
+			}
+			missingInstall = len(declared) != 0
+		}
 	}
 	if missingInstall && (manifestErr == nil || errors.Is(manifestErr, os.ErrNotExist)) {
 		report := emptyMigrationReport(options)
 		if manifestErr == nil {
 			if options.Finalize {
-				completed, err := service.completedFinalization(ctx, root, options)
+				completed, err := service.completedFinalization(ctx, root, options, inventory)
 				if err != nil {
 					return completed, err
 				}
@@ -265,9 +272,11 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	} else if !info.Mode().IsRegular() {
 		return migrate.MigrationReport{}, namedError(cli.CodeTesslManifestAbsent, "tessl.json must be a regular file", nil)
 	}
-	inventory, err := service.Inventory(projectDirectory)
-	if err != nil {
-		return migrate.MigrationReport{}, err
+	if !options.Finalize {
+		inventory, err = service.Inventory(projectDirectory)
+		if err != nil {
+			return migrate.MigrationReport{}, err
+		}
 	}
 	automaticPackages := make([]migrate.PackageReport, 0, len(inventory.Packages))
 	var manualPackages []migrate.PackageReport

@@ -69,7 +69,7 @@ func recordRetainedAliases(lock *dependency.Lockfile, mappings []migrate.Mapping
 
 // Without an installation, require both realized replacements for the
 // declared packages and a surviving hook that still protects the manifest.
-func (service *Service) completedFinalization(ctx context.Context, root *os.Root, options Options) (migrate.MigrationReport, error) {
+func (service *Service) completedFinalization(ctx context.Context, root *os.Root, options Options, inventory migrate.Report) (migrate.MigrationReport, error) {
 	state, before, err := dependency.LoadRootStateFiles(root)
 	if err != nil || len(state.Lock.Dependencies) == 0 {
 		return migrate.MigrationReport{}, err
@@ -139,19 +139,25 @@ func (service *Service) completedFinalization(ctx context.Context, root *os.Root
 			return migrate.MigrationReport{}, nil
 		}
 	}
-	plan, blockers, err := options.args.planFinalization(root.Name(), migrate.Report{}, ledger, migrate.AcceptedSet{})
-	if err != nil || len(blockers) != 0 {
+	plan, blockers, err := options.args.planFinalization(root.Name(), inventory, ledger, migrate.AcceptedSet{})
+	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
-	pending := len(plan.Edits) == 1 && plan.Edits[0].Operation == "delete" && plan.Edits[0].Path == "tessl.json"
+	pending := len(plan.Edits) != 0
+	for _, edit := range plan.Edits {
+		if edit.Operation != "delete" || (edit.Path != "tessl.json" && edit.Path != ".tessl/RULES.md") {
+			return migrate.MigrationReport{}, nil
+		}
+	}
 	kept := slices.ContainsFunc(plan.Retained, func(item migrate.RetentionRecord) bool {
 		return item.Path == "tessl.json" && item.Kind == "manifest"
 	})
-	if !pending && (len(plan.Edits) != 0 || !kept) {
+	if !pending && !kept {
 		return migrate.MigrationReport{}, nil
 	}
 	report := emptyMigrationReport(options)
 	report.Project, report.Lock = state.Project, state.Lock
+	report.Blockers = append(report.Blockers, blockers...)
 	if err := realize.VerifyLedgerFiles(root.Name(), ledger); err != nil {
 		report.Blockers = append(report.Blockers, migrate.Blocker{
 			Code: migrate.CodeTesslNotInstalled, Path: ".tessl",
@@ -243,6 +249,17 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 			continue
 		}
 		if readErr != nil {
+			var parent *realize.NonDirectoryParentError
+			if host.antigravity && errors.As(readErr, &parent) {
+				// Both aliases are inventoried. Only a link to the other
+				// configured directory can reuse its inspection.
+				if target, err := snapshot.ReadLink(parent.Path); err == nil {
+					dir := filepath.ToSlash(filepath.Clean(target))
+					if dir == parent.Path+"s" || dir+"s" == parent.Path {
+						continue
+					}
+				}
+			}
 			if host.readOnlyHooks {
 				return migrate.FinalizePlan{}, nil, &preserve.ConflictError{
 					Code: preserve.CodeConfigConflict, Path: host.path,
