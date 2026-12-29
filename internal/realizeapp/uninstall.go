@@ -144,11 +144,11 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 	recoverOwnership := !before[1].BeforeExists
 	if !recoverOwnership && len(state.Lock.Realization) == 0 && len(state.Project.Agents) > 0 {
 		// A fresh lock-only install has no native state to recover.
-		_, receiptErr := root.Lstat(appliedPath)
-		if receiptErr != nil && !errors.Is(receiptErr, os.ErrNotExist) {
-			return UninstallResult{}, receiptErr
+		evidence, err := readCheckoutEvidence(ctx, root, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}, realize.ModeDryRun)
+		if err != nil {
+			return UninstallResult{}, err
 		}
-		recoverOwnership = receiptErr == nil
+		recoverOwnership = len(evidence.bound.Targets) > 0
 	}
 	if recoverOwnership {
 		kept, err = service.rebuildOwnership(ctx, root, &state, &removal)
