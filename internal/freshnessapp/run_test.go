@@ -144,7 +144,7 @@ func TestRunnerCorruptAndNewerStateConverge(t *testing.T) {
 }
 
 func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
-	t.Parallel()
+	t.Setenv("ACR_BIN", "")
 
 	tests := []struct {
 		name     string

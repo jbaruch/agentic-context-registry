@@ -324,10 +324,10 @@ func TestAgentAllSurfacesAFailedProjectDetection(t *testing.T) {
 	assertNoProjectFile(t, root)
 }
 
-// TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization passes the grok
-// and claude-code pair through: those commands know the packages, so their
+// TestAgentAllOnCheckLeavesConflictsToRealization passes the grok
+// and claude-code pair through: check knows the packages, so its
 // own refusal decides whether a hook makes the pair unusable.
-func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
+func TestAgentAllOnCheckLeavesConflictsToRealization(t *testing.T) {
 	t.Parallel()
 
 	for _, command := range []string{"check"} {
@@ -364,8 +364,8 @@ const (
 )
 
 // Every installed agent the project omits is named. The ones one acr init can
-// add get the command, which never mentions --project, so it says where to run.
-func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
+// add get project-scoped commands that save the selection and write the files.
+func TestCheckNamesInstalledAgentsTheProjectOmits(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
@@ -435,8 +435,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 			files:      map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project notes.\n"},
 			wantReason: "would load duplicate package skills in Grok",
 		},
-		// realize --agent codex succeeds here, and every installed agent is
-		// missing from the stored selection.
+		// Every installed agent is missing from the stored selection.
 		"an agents.yaml that selects nothing": {
 			stored: "schemaVersion: 2\nagents: []\nfreshness: outdated\n", commands: []string{"claude", "codex"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, codex", "claude-code, codex", "--agent claude-code --agent codex"),

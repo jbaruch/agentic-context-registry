@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -48,22 +49,31 @@ def read_record():
         record = json.loads(pending.read_bytes())
     except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
-    return record if isinstance(record, dict) and record.get("schema_version") == 2 else {}
+    return record if isinstance(record, dict) and record.get("schema_version") in (2, 3) else {}
 
-def publish(**fields):
+def publish(version, **fields):
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as staged:
-        staged.write(json.dumps(dict(schema_version=2, **fields)).encode())
+        staged.write(json.dumps(dict(schema_version=version, **fields)).encode())
     os.replace(staged.name, pending)
 
+def entry(path):
+    try:
+        st = path.lstat()
+    except OSError as error:
+        return {"errno": error.errno}
+    return [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
 def inputs():
-    result = []
-    for path in (root / "agents.yaml", root / ".agents/registry.lock"):
-        try:
-            st = path.lstat()
-            result.append([st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
-        except OSError as error:
-            result.append({"errno": error.errno})
-    return result
+    state = root / ".agents"
+    try:
+        mode = state.lstat().st_mode
+    except OSError as error:
+        directory_mode = {"errno": error.errno}
+        lock_entry = None
+    else:
+        directory_mode = mode
+        lock_entry = entry(state / "registry.lock") if stat.S_ISDIR(mode) else None
+    return [entry(root / "agents.yaml"), directory_mode, lock_entry]
 
 def running(record, now):
     pid, start = record.get("pid"), record.get("start")
@@ -90,9 +100,9 @@ fingerprint = inputs()
 message = record.get("message")
 bound_to_inputs = outdated or "inputs" in record
 if not (isinstance(message, str) and message and
-        (not bound_to_inputs or record.get("inputs") == fingerprint)):
+        (not bound_to_inputs or (record["schema_version"] == 3 and record.get("inputs") == fingerprint))):
     owner = {"pid": os.getpid(), "start": start}
-    publish(**owner)
+    publish(2, **owner)
     fcntl.flock(lock, fcntl.LOCK_UN)
     retry = " ".join(map(shlex.quote, args))
     failed = True
@@ -137,7 +147,7 @@ try:
     sys.stdout.buffer.flush()
 except BrokenPipeError:
     # The host's deadline expired. Publish the completed notice atomically.
-    publish(message=message, **({"inputs": fingerprint} if bound_to_inputs else {}))
+    publish(3, message=message, **({"inputs": fingerprint} if bound_to_inputs else {}))
     os._exit(0)
 
 pending.unlink()

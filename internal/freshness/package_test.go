@@ -162,7 +162,8 @@ func TestSlowSessionCheckDeliversNextSession(t *testing.T) {
 			t.Setenv("ACR_STATE_HOME", t.TempDir())
 			t.Setenv("ACR_TEST_INPUT", input)
 			fake := filepath.Join(root, "acr")
-			const check = `#!/bin/sh
+			const check = `#!/usr/bin/env bash
+set -euo pipefail
 echo run >> "$0.calls"
 if [ "$(cat "$ACR_TEST_INPUT")" = broken ]; then
     echo 'Invalid project configuration' >&2
@@ -194,30 +195,84 @@ fi
 }
 
 func TestDeferredFailureAfterSymlinkRepair(t *testing.T) {
+	for _, name := range []string{"agents.yaml", ".agents"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			hook := installTestHook(t, root, "")
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			fake := filepath.Join(root, "acr")
+			const check = "#!/usr/bin/env bash\nset -euo pipefail\nif test -L \"$4/$ACR_TEST_ENTRY\"; then echo 'Replace the symlink'; exit 1; fi\n"
+			if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ACR_BIN", fake)
+			t.Setenv("ACR_TEST_ENTRY", name)
+			link := filepath.Join(root, name)
+			target := filepath.Join(root, "saved")
+			if name == ".agents" {
+				if err := os.Mkdir(target, 0755); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(target, []byte("agents: [codex]\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			deferSessionNotice(t, root, hook, "--policy", "install")
+			// The repair preserves the original target and its contents.
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(target, link); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput(); err != nil || len(out) != 0 {
+				t.Fatalf("session after symlink repair: %q, %v", out, err)
+			}
+		})
+	}
+}
+
+func TestDeferredFailureFromOlderHook(t *testing.T) {
 	root := t.TempDir()
 	hook := installTestHook(t, root, "")
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	fake := filepath.Join(root, "acr")
-	const check = "#!/bin/sh\nif test -L \"$4/agents.yaml\"; then echo 'Replace the symlink'; exit 1; fi\n"
-	if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ACR_BIN", fake)
+	state := t.TempDir()
+	t.Setenv("ACR_STATE_HOME", state)
+	t.Setenv("ACR_BIN", "false")
 	project := filepath.Join(root, "agents.yaml")
-	target := filepath.Join(root, "saved.yaml")
-	if err := os.WriteFile(target, []byte("agents: [codex]\n"), 0600); err != nil {
+	if err := os.WriteFile(project, []byte("agents: [codex]\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, project); err != nil {
+	deferSessionNotice(t, root, hook)
+	files, err := filepath.Glob(filepath.Join(state, "freshness", "*", "*", "notice"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("deferred notice = %v, %v", files, err)
+	}
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
 		t.Fatal(err)
 	}
-	deferSessionNotice(t, root, hook, "--policy", "install")
-	// Replacing the link with its target preserves file size and mtime.
-	if err := os.Rename(target, project); err != nil {
+	var record map[string]any
+	if err := json.Unmarshal(raw, &record); err != nil || record["schema_version"] != float64(3) {
+		t.Fatalf("saved failure = %s, %v", raw, err)
+	}
+	info, err := os.Stat(project)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput(); err != nil || len(out) != 0 {
-		t.Fatalf("session after symlink repair: %q, %v", out, err)
+	record["schema_version"] = 2
+	record["inputs"] = []any{[]int64{info.Size(), info.ModTime().UnixNano()}, map[string]int{"errno": 2}}
+	raw, err = json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(files[0], raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_BIN", "/bin/echo")
+	if out, err := exec.Command("/bin/bash", hook).CombinedOutput(); err != nil || !strings.Contains(string(out), "freshness run --project") || strings.Contains(string(out), "exited 1") {
+		t.Fatalf("session after old failure: %q, %v", out, err)
 	}
 }
 
@@ -226,7 +281,7 @@ func TestDeferredOutdatedNoticeAfterLockUpdate(t *testing.T) {
 	hook := installTestHook(t, root, "")
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	fake := filepath.Join(root, "acr")
-	const check = "#!/bin/sh\nif test ! -e \"$4/.agents/registry.lock\"; then echo 'Dependency is unlocked'; fi\n"
+	const check = "#!/usr/bin/env bash\nset -euo pipefail\nif test ! -e \"$4/.agents/registry.lock\"; then echo 'Dependency is unlocked'; fi\n"
 	if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -346,8 +401,8 @@ func TestSessionCheckTakesOverExpiredWorker(t *testing.T) {
 	t.Setenv("ACR_TEST_HOOK", path)
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	child := filepath.Join(root, "first-check")
-	const overlappingSessions = `#!/bin/sh
-set -eu
+	const overlappingSessions = `#!/usr/bin/env bash
+set -euo pipefail
 unset BASH_ENV
 export ACR_BIN=/bin/echo
 ACR_TEST_NOW=2000000000 bash "$ACR_TEST_HOOK" > "$0.live"
