@@ -87,7 +87,7 @@ func RenderHookGroup(agent, event, matcher, command string, args []string, conte
 	}
 }
 
-// ManagedHookGroups reports ledger matches in each event's array order.
+// ManagedHookGroups reports ledger matches in event order or by top-level hook name for Antigravity.
 func ManagedHookGroups(format adapter.ConfigFormat, filename string, content []byte, managedHashes []string) (map[string][]bool, error) {
 	if len(managedHashes) == 0 {
 		return nil, nil
@@ -102,7 +102,9 @@ func ManagedHookGroups(format adapter.ConfigFormat, filename string, content []b
 	}
 	groups := make(map[string][]bool)
 	for _, location := range document.locations() {
-		if location.kind == adapter.ConfigElement && len(location.container) == 2 && location.container[0] == "hooks" {
+		if location.kind == adapter.ConfigField && len(location.container) == 0 {
+			groups[location.key] = []bool{ownedByAny(format, location, managed)}
+		} else if location.kind == adapter.ConfigElement && len(location.container) == 2 && location.container[0] == "hooks" {
 			event := location.container[1]
 			groups[event] = append(groups[event], ownedByAny(format, location, managed))
 		}

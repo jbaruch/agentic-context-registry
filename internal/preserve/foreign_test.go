@@ -8,6 +8,16 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 )
 
+func TestManagedHookGroupsBindsNamedHandlers(t *testing.T) {
+	const raw = `{"Stop":[{"type":"command","command":"echo Stop"}]}`
+	hash := structuredEntryHash(adapter.ConfigJSON, nil, adapter.ConfigField, "example", []byte(raw))
+	config := []byte(`{"example":` + raw + `,"personal":` + raw + "}")
+	groups, err := ManagedHookGroups(adapter.ConfigJSON, ".agent/hooks.json", config, []string{hash})
+	if err != nil || len(groups["example"]) != 1 || !groups["example"][0] || len(groups["personal"]) != 1 || groups["personal"][0] {
+		t.Fatalf("expected only the ledger-owned name to match: %v, %v", groups, err)
+	}
+}
+
 func TestAcrOwnershipSurvivesTesslSiblingRemoval(t *testing.T) {
 	t.Parallel()
 	content := []byte("{\n  \"hooks\": [\n    {\"command\":\"tessl hook run\"},\n    {\"command\":\"acr hook run\"}\n  ],\n  \"theme\": \"dark\"\n}\n")
