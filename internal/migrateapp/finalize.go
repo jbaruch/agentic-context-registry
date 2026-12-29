@@ -87,9 +87,19 @@ func completedFinalization(root *os.Root, options Options) (migrate.MigrationRep
 	for _, item := range plan.Retained {
 		if item.Path == "tessl.json" && item.Kind == "manifest" {
 			report := emptyMigrationReport(options)
-			report.Mode, report.FinalizationReady = "finalized", true
 			report.Project, report.Lock = state.Project, state.Lock
 			report.Retained = []migrate.RetentionRecord{item}
+			if err := realize.VerifyLedgerFiles(root.Name(), ledger); err != nil {
+				report.Blockers = append(report.Blockers, migrate.Blocker{
+					Code: migrate.CodeTesslNotInstalled, Path: ".tessl",
+					Detail: "the installation is missing and ACR could not verify the replacement files: " + diagnostic.Escape(err.Error()),
+					Remedy: "restore the realized output from version control or run acr realize in the project, then retry " + options.args.command(retryMigration),
+				})
+			} else if options.AcceptReviewedChanges != "" {
+				report.Blockers = append(report.Blockers, options.args.staleAcceptanceBlocker(migrate.Acceptance{}))
+			} else {
+				report.Mode, report.FinalizationReady = "finalized", true
+			}
 			return report, nil
 		}
 	}

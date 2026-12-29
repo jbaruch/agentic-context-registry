@@ -65,7 +65,7 @@ func newJourneySmallPackage(t *testing.T, fullName, version string) *journeyPack
 	files := []journeyFile{
 		{path: "agent-plugin.yaml", body: journeySmallManifest(fullName, version)},
 		{path: "rules/sibling.md", body: "# " + fullName + " sibling rule\nRevision " + version + ".\n"},
-		{path: "hooks/session-start.sh", body: "#!/usr/bin/env bash\nset -euo pipefail\nprintf 'sibling " + version + "\\n'\n", executable: true},
+		{path: "hooks/session-start.sh", body: "#!/usr/bin/env bash\nset -euo pipefail\nprintf 'secondary " + version + "\\n'\n", executable: true},
 	}
 	return newJourneyPackageFrom(t, fullName, version, files)
 }

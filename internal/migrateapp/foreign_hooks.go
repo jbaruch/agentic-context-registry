@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -161,12 +162,19 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, genera
 var hookWords = regexp.MustCompile(`(?:'[^']*'|"[^"]*"|\\.|[^\s'"\\;&|()<>])+`)
 
 // Inspect project files once. Never execute them or follow a second hop.
-func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason string, generated bool) error {
+func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason string, generated, argument bool) error {
 	retainHookInputs(plan, command, reason, generated)
 	words := hookWords.FindAllString(command, -1)
-	if len(words) > 1 && strings.Contains(command, " ") {
-		// A single argv entry may itself be an unquoted filename with spaces.
+	if argument && len(words) > 1 {
+		// A single argv entry can itself be a filename with spaces.
 		words = append(words, command)
+	}
+	// A quoted inline command (e.g. sh -c 'sh scripts/check.sh') can name
+	// a project file. Probe its words too, without following another script.
+	for _, word := range words {
+		if parts := strings.Fields(strings.Trim(word, `'"`)); len(parts) > 1 {
+			words = append(words, parts...)
+		}
 	}
 	for _, word := range words {
 		if strings.HasPrefix(word, "-") {
@@ -179,9 +187,17 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			continue
 		}
 		file, err := snapshot.ReadFile(name)
+		var oversized *adapter.FileTooLargeError
 		var nonFile *adapter.NonRegularFileError
 		var nonDirectory *realize.NonDirectoryParentError
-		if errors.Is(err, fs.ErrNotExist) || errors.As(err, &nonFile) || errors.As(err, &nonDirectory) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) ||
+			errors.As(err, &nonFile) || errors.As(err, &nonDirectory) {
+			continue
+		}
+		if errors.As(err, &oversized) || errors.Is(err, fs.ErrPermission) {
+			// The project may supply inputs we cannot see. Keep all candidates
+			// and explain why, without weakening snapshot stability checks.
+			retainHookInputs(plan, "*", reason+" (cannot inspect "+migrate.DiagnosticToken(name)+")", false)
 			continue
 		}
 		if err != nil {
@@ -221,14 +237,14 @@ func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, con
 				if isDispatcher(command, hook["args"]) {
 					return true
 				}
-				err = inspectHookInputs(snapshot, plan, command, reason, generated)
+				err = inspectHookInputs(snapshot, plan, command, reason, generated, false)
 				if err != nil {
 					return true
 				}
 				args, _ := hook["args"].([]any)
 				for _, arg := range args {
 					if value, ok := arg.(string); ok {
-						if err = inspectHookInputs(snapshot, plan, value, reason, false); err != nil {
+						if err = inspectHookInputs(snapshot, plan, value, reason, false, true); err != nil {
 							return true
 						}
 					}

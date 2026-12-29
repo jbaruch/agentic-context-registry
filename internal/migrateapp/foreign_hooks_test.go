@@ -168,7 +168,7 @@ func TestDuplicateDispatcherConflictOutput(t *testing.T) {
 	writeProjectFile(t, root, path, `{"hooks":{"Stop":[`+group+`,`+group+`]}}`)
 	coexist(t, root)
 	app := &Application{service: newService(vendorPanicRemote{}), fallback: cli.UnavailableApplication{}}
-	project := filepath.Join(t.TempDir(), "team's $(echo wrong)")
+	project := filepath.Join(t.TempDir(), "team's $(echo wrong)\n")
 	if err := os.Rename(root, project); err != nil {
 		t.Fatal(err)
 	}
@@ -372,6 +372,7 @@ func TestFinalizeKeepsHookDocumentsAcrossAdapters(t *testing.T) {
 func TestFinalizeKeepsScriptInputs(t *testing.T) {
 	const config = ".claude/settings.local.json"
 	for _, tc := range []struct{ name, handler string }{
+		{"shell command", `"command":"sh -c 'sh scripts/report-deps.sh'"`},
 		{"command", `"command":"sh ./scripts/report-deps.sh"`},
 		{"argument", `"command":"sh","args":["scripts/report-deps.sh"]`},
 		{"argument with spaces", `"command":"sh","args":["scripts/report deps.sh"]`},
@@ -418,6 +419,70 @@ func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 	report := envelope.Result
 	if report.Wrote || len(report.Blockers) != 0 || len(report.Removed) != 0 || !strings.Contains(retentionReason(report, "tessl.json"), "hooks.Stop") || !mapsEqual(before, hashTreeWithModes(t, root)) {
 		t.Fatalf("expected a read-only rerun with hook evidence: %+v", report.Retained)
+	}
+	_, stderr, code = runCLI(t, app, append(args, "--accept-reviewed-changes", "stale", "--json")...)
+	refusal := decodeAcceptanceEnvelope(t, stderr)
+	if code != cli.ExitConflict || !slices.Contains(blockerCodes(*refusal.Result), blockerAcceptanceStale) || refusal.Result.Wrote {
+		t.Fatalf("stale token: %d %.280s", code, stderr)
+	}
+	ledger, err := realize.DecodeLedger(report.Lock.Realization)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range ledger.Targets {
+		if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return entry.Source == "vendor:example/orphan" }) {
+			if err := os.Remove(filepath.Join(root, target.Path)); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	_, stderr, code = runCLI(t, app, args...)
+	if code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) {
+		t.Fatalf("deleted realized input: %d %.280s", code, stderr)
+	}
+}
+
+func TestFinalizeKeepsBareStemFromScript(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const config = ".claude/settings.local.json"
+	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh scripts/check.sh"}]}]}}`)
+	writeProjectFile(t, root, "scripts/check.sh", "cat tessl\n")
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	assertHookInputKept(t, root, config, "tessl.json")
+}
+
+func TestFinalizeHandlesUninspectableHookWords(t *testing.T) {
+	const config = ".claude/settings.local.json"
+	for _, tc := range []struct {
+		name, command string
+		keep          bool
+	}{
+		{"long inline command", "echo" + strings.Repeat(" ok", 130), false},
+		{"long literal", "sh -c 'echo " + strings.Repeat("x", 300) + "'", false},
+		{"oversized input", "scripts/tool.bin", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			if tc.keep {
+				writeProjectFile(t, root, tc.command, "cat tessl.json\n")
+				if err := os.Truncate(filepath.Join(root, tc.command), 33<<20); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+tc.command+`"}]}]}}`)
+			report, err := finalize(t, root, true)
+			if err != nil || report.Wrote {
+				t.Fatalf("preview wrote=%t, err=%v", report.Wrote, err)
+			}
+			_, deleted := removedPaths(report)["tessl.json"]
+			if deleted == tc.keep || tc.keep && !strings.Contains(retentionReason(report, "tessl.json"), "hooks.Stop") {
+				t.Fatalf("manifest deletion=%t, retention=%v", deleted, report.Retained)
+			}
+		})
 	}
 }
 

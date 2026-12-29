@@ -204,6 +204,13 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 				if err != nil {
 					return report, err
 				}
+				if len(completed.Blockers) != 0 {
+					return completed, &Error{
+						Code: "finalization_blocked", Message: blockedFinalizationMessage(completed.Blockers, "; "),
+						TextMessage: blockedFinalizationMessage(completed.Blockers, "\n"),
+						Remedy:      blockedFinalizationRemedy(completed.Blockers), Actionable: true,
+					}
+				}
 				if completed.Mode == "finalized" {
 					return completed, nil
 				}

@@ -258,7 +258,7 @@ Stable migration outcomes include:
 
 | Code | Exit | Meaning |
 | --- | --- | --- |
-| `tessl_not_installed` | `0` | Finalization skips removal when neither `tessl.json` nor the `.tessl` tree exists. JSON reports `ok: true` and omits `project` and `lock` because planning did not run. An apply can still recover an interrupted transaction before checking for Tessl. When only `tessl.json` remains, coexistence reports a notice and finalization exits `4` with `finalization_blocked`. |
+| `tessl_not_installed` | `0` | Finalization skips removal when neither `tessl.json` nor the `.tessl` tree exists. JSON reports `ok: true` and omits `project` and `lock` because planning did not run. An apply can still recover an interrupted transaction before checking for Tessl. When only `tessl.json` remains, coexistence reports a notice. A repeated finalization exits `0` if a retained hook still needs the manifest, ACR verifies the realized replacements and no cleanup is pending. Otherwise it exits `4` with `finalization_blocked`. Remove stale acceptance tokens before retrying. |
 | `unmapped_package` | `1` | Under `outdated` or `none`, a package needs an explicit mapping or `--vendor-unmapped` |
 | `root_skill_requires_manual_migration` | `1` | A package-root skill needs a source-package fix or manual project installation; other packages can migrate. See [Package mappings](migration.md#package-mappings) |
 | `no_artifacts` | `1` | A synthesized vendor manifest declares no rule, skill, script, or hook |
