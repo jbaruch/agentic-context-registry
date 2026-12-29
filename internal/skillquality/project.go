@@ -148,15 +148,16 @@ func skipSkillDirectory(name string) bool {
 }
 
 func renderSkillRows(rows []skillRow) string {
-	var findings int
+	var findings, checked int
 	for _, row := range rows {
 		if lint, ok := row.Result.(lintResult); ok {
+			checked++
 			findings += len(lint.Findings)
 		}
 	}
 	if findings > 0 {
 		var lines strings.Builder
-		fmt.Fprintf(&lines, "Total findings: %d. Skills checked: %d.\n", findings, len(rows))
+		fmt.Fprintf(&lines, "Total findings: %d. Skills checked: %d.\n", findings, checked)
 		for _, row := range rows {
 			if row.details != "" {
 				fmt.Fprintf(&lines, "%s\n%s\n", cli.DiagnosticToken(row.Path), row.details)

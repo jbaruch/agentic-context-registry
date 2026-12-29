@@ -591,6 +591,16 @@ func assertPublicationInventory(t *testing.T, before, after map[string]publicati
 
 func TestAuthorRefusals(t *testing.T) {
 	dir := t.TempDir()
+	// Git's repository-local overrides can redirect discovery, index or object
+	// writes out of this fixture. Setenv restores each inherited value at cleanup.
+	for _, key := range strings.Fields(publicationGit(t, dir, "rev-parse", "--local-env-vars")) {
+		if _, set := os.LookupEnv(key); set {
+			t.Setenv(key, "")
+			if err := os.Unsetenv(key); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
 	t.Chdir(dir)
 	run := func(args ...string) string {
@@ -721,7 +731,6 @@ func TestAuthorRefusals(t *testing.T) {
 	if got := run("validate", "--json"); json.Unmarshal([]byte(got), &response) != nil || len(response.Result.Issues) != 2 || response.Result.Issues[0].Path != "check/SKILL.md" || response.Result.Issues[1].Path != "check/SKILL.md" {
 		t.Errorf("lost validation issues: %s", got)
 	}
-
 }
 
 func TestValidateManifestThroughSymlinkParent(t *testing.T) {
