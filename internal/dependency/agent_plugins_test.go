@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -25,7 +26,7 @@ func TestAgentPluginsNativeManifestPrecedence(t *testing.T) {
 	files["plugin.json"] = "not JSON"
 	files["mcp.json"] = "{}"
 	dual, err := verifyPackageArchive(t.Context(), testArchive(t, "root", files), repository, "", LockedDependency{}, nil)
-	if err != nil || dual != native {
+	if err != nil || !reflect.DeepEqual(dual, native) {
 		t.Fatalf("native-and-spec archive = %+v, %v, want %+v", dual, err, native)
 	}
 }

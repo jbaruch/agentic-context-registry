@@ -266,6 +266,8 @@ func hasExactPath(root *os.Root, target string) (bool, error) {
 	return true, nil
 }
 
+const editedGenerated = "managed generated output was modified"
+
 func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, intent Intent, snapshot fileSnapshot, unmodified bool) {
 	if len(intent.Content) > maxTargetBytes {
 		plan.addConflict(intent.Path, ownershipBefore(owned, previous), fmt.Sprintf("rendered target exceeds %d MiB", maxTargetBytes>>20))
@@ -281,9 +283,8 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 			mode = uint32(snapshot.mode.Perm())
 		}
 	}
-	// The coordinator constructs shared skill paths directly. Other proofs
-	// are bound to the exact snapshot the compiler inspected.
-	recoverable := intent.RecoverGenerated && (intent.Owner == OwnerCoordinator || intent.ObservedHash == snapshot.hash)
+	// Recovery proofs are bound to the exact file the compiler inspected.
+	recoverable := intent.RecoverGenerated && intent.ObservedHash == snapshot.hash
 	next := Target{
 		Path: intent.Path, Owner: intent.Owner, Mode: mode, Ownership: intent.Ownership,
 		OutputHash: contentHash(intent.Content), Entries: append([]Entry(nil), intent.Entries...),
@@ -310,6 +311,11 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 		}
 		plan.NextLedger.Targets = append(plan.NextLedger.Targets, next)
 		plan.Operations = append(plan.Operations, mutation(OperationCreate, previous, owned, snapshot, next, intent.Content, "create missing managed output"))
+		return
+	}
+
+	if !owned && intent.Owner == OwnerCoordinator && (snapshot.hash != next.OutputHash || uint32(snapshot.mode.Perm()) != next.Mode) {
+		plan.addAdvisedConflict(intent.Path, OwnershipUnmanaged, "ACR does not own this shared skill file", "move it out of the shared skill tree and retry")
 		return
 	}
 
@@ -345,7 +351,7 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 	}
 	if previous.Ownership == OwnershipGenerated && currentChanged {
 		if !intent.ManagedIntact {
-			plan.addAdvisedConflict(intent.Path, previous.Ownership, "managed generated output was modified", "resolve the conflict before realizing")
+			plan.addAdvisedConflict(intent.Path, previous.Ownership, editedGenerated, "save your edits elsewhere and restore the generated files")
 			plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 			return
 		}

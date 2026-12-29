@@ -864,7 +864,7 @@ func TestDroppedActivationProseIsReviewable(t *testing.T) {
 		t.Fatalf("unexpected finalization refusal text, exit %d, stderr bytes %d", exit, len(stderr))
 	}
 	stdout, stderr, exit = runCLI(t, application, append(args, "--accept-reviewed-changes", report.Acceptance.Token)...)
-	if exit != cli.ExitSuccess || stderr != "" || len(stdout) > 16384 || strings.ContainsRune(stdout, '\x1b') || strings.Contains(stdout, "\nreview this clause") || !strings.Contains(stdout, "detail: "+migrate.DiagnosticToken(wantDetail)) {
+	if exit != cli.ExitSuccess || stderr != "" || len(stdout) > 16384 || strings.ContainsRune(stdout, '\x1b') || strings.Contains(stdout, "\nreview this clause") || strings.Contains(stdout, "(declared in agents.yaml)") || !strings.Contains(stdout, "detail: "+migrate.DiagnosticToken(wantDetail)) {
 		t.Fatalf("unexpected accepted-change text, exit %d, stdout bytes %d, stderr bytes %d", exit, len(stdout), len(stderr))
 	}
 }

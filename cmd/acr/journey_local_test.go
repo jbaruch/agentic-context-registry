@@ -21,7 +21,7 @@ func TestLocalInstallManifestVersionAdvice(t *testing.T) {
 	project := newJourneyProject(t, nil)
 	writeProjectText(t, project.root, "pkg/agent-plugin.yaml", "schemaVersion: 99\n")
 	result := project.run(cli.ExitOperational, "install", "./pkg", "--agent", "codex", "--non-interactive")
-	if !strings.Contains(result.stderr, "version 99 is not supported\nuse schemaVersion 1, 2, 3 or 4") {
+	if !strings.Contains(result.stderr, "version 99 is not supported\nuse schemaVersion 1, 2, 3, 4 or 5") {
 		t.Fatalf("install stderr = %q", result.stderr)
 	}
 }

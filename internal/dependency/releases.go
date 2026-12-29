@@ -72,7 +72,7 @@ func (client *GitHubClient) TagCommit(ctx context.Context, repository Repository
 	if _, exists, err := client.TagObject(ctx, repository, tag); err != nil || !exists {
 		return "", exists, err
 	}
-	commit, err = client.ResolveCommit(ctx, repository, tag)
+	commit, err = client.ResolveCommit(ctx, repository, "refs/tags/"+tag)
 	if err != nil {
 		return "", false, err
 	}

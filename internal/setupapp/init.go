@@ -29,28 +29,32 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	selection, err := application.chooseSetup(ctx, invocation, configured)
+	selection, err := application.chooseSetup(ctx, invocation, configured, nil)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	result, err := setup.Initialize(ctx, invocation.ProjectDirectory, selection, invocation.DryRun)
+	result, err := setup.Initialize(ctx, invocation.ProjectDirectory, selection, invocation.DryRun, application.check)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	response := cli.Result{Message: initMessage(result, invocation.DryRun), Value: result}
+	response := cli.Result{Message: initMessage(ctx, result, invocation.DryRun), Value: result}
 	if result.InstructionNotice != "" {
 		response.Notices = []cli.Notice{{Code: "instruction_migration_skipped", Message: result.InstructionNotice}}
+	}
+	if result.SharingNotice.Code != "" {
+		response.Notices = append(response.Notices, result.SharingNotice)
 	}
 	return response, nil
 }
 
-// chooseSetup answers the agent and freshness questions without writing them.
-func (application *Application) chooseSetup(ctx context.Context, invocation cli.Invocation, configured bool) (setup.Selection, error) {
+// chooseSetup answers the setup questions without writing the selection.
+func (application *Application) chooseSetup(ctx context.Context, invocation cli.Invocation, configured bool, contents *cli.PackageContents) (setup.Selection, error) {
 	stored, err := setup.Stored(invocation.ProjectDirectory)
 	if err != nil {
 		return setup.Selection{}, err
 	}
-	agents, err := application.chooseAgents(ctx, invocation, configured, stored)
+	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track, contents)
+	agents, err := application.chooseAgents(ctx, invocation, stored, layout, configured)
 	if err != nil {
 		return setup.Selection{}, err
 	}
@@ -61,58 +65,116 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 	return setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track}, nil
 }
 
-// chooseAgents resolves the agent selection. A repeated --agent wins outright
-// and replaces a stored selection, which is the only way to narrow one. On a
-// project that already has an agents.yaml the stored selection is
-// pre-selected and detection only contributes candidates, so nothing is
-// overwritten silently.
-//
-// A project with no agents.yaml pre-selects every agent its tree shows, as it
-// always has, and every agent installed on the machine except one
-// setup.Compatible withholds because realization would refuse it beside them.
-// A layout refusal among project agents also needs a compatible default.
-// A withheld agent the answer still omits is reported by name, also when
-// nothing else is left to select.
-//
-// A configured project that cannot prompt returns its stored selection before
-// detection runs. Detection contributes only candidates for a question nobody
-// will be asked, so running it would let a malformed detected agent file fail
-// an acr init --non-interactive that has nothing to decide.
-func (application *Application) chooseAgents(ctx context.Context, invocation cli.Invocation, configured bool, stored setup.Selection) ([]string, error) {
-	if len(invocation.Agents) != 0 {
-		return supportedAgents(invocation.Agents)
-	}
+func (application *Application) chooseAgents(ctx context.Context, invocation cli.Invocation, stored setup.Selection, layout setup.Layout, configured bool) ([]string, error) {
 	interactive := application.interactive(invocation)
-	if configured && !interactive {
+	selected := invocation.Agents
+	preselected := stored.Agents
+	var detected []string
+	var withheld []setup.Withheld
+	if len(selected) != 0 {
+		if layout.Contents == nil {
+			return supportedAgents(selected)
+		}
+	} else if configured && !interactive {
 		return refuseEmptySelection(stored.Agents)
-	}
-	project, installed, err := application.detectAgents(ctx, invocation.ProjectDirectory)
-	if err != nil {
-		return nil, err
-	}
-	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track)
-	preselected, withheld := stored.Agents, []setup.Withheld(nil)
-	if !configured {
-		preselected, withheld = setup.CompatibleDefaults(project, installed, layout)
-	}
-	selected := preselected
-	if interactive {
-		answer, err := application.prompter.Ask(ctx, agentQuestion(setup.Union(project, installed), preselected, withheld))
+	} else {
+		project, installed, err := application.detectAgents(ctx, invocation.ProjectDirectory)
 		if err != nil {
 			return nil, err
 		}
-		if answer.Cancelled {
-			return nil, cancelledSetup()
+		detected = setup.Union(project, installed)
+		if !configured {
+			preselected, withheld = setup.CompatibleDefaults(project, installed, layout)
 		}
-		selected = answer.Values
-	}
-	agents, err := supportedAgents(selected)
-	for _, held := range withheld {
-		if !contains(selected, held.Agent) {
-			cli.ReportNotice(ctx, withheldNotice(held, agents, layout))
+		if !interactive {
+			selected = preselected
 		}
 	}
-	return agents, err
+
+	question := agentQuestion(detected, preselected, withheld, layout.Contents)
+	for {
+		if interactive && len(selected) == 0 {
+			answer, err := application.prompter.Ask(ctx, question)
+			if err != nil {
+				return nil, err
+			}
+			if answer.Cancelled {
+				return nil, cancelledSetup()
+			}
+			selected = answer.Values
+		}
+		agents, err := supportedAgents(selected)
+		if layout.Contents != nil && err == nil {
+			conflicts := layout.Conflicts(agents)
+			if !invocation.LockOnly && contains(agents, "antigravity") {
+				// The capability preflight can offer a verified host or consumer choice.
+				conflicts = slices.DeleteFunc(conflicts, func(c adapter.SelectionConflict) bool {
+					return c.Kind == adapter.ConflictAntigravityRules || c.Kind == adapter.ConflictCursorRules ||
+						c.Kind == adapter.ConflictPackageScripts && slices.Contains(c.Agents, "antigravity")
+				})
+			}
+			if len(conflicts) > 0 {
+				reason := explain(conflicts[0], layout.Contents).reason
+				if len(preselected) == 0 {
+					preselected, withheld = setup.Compatible(nil, agents, layout)
+				}
+				if len(preselected) == 0 {
+					// Codex supports every package artifact on its own.
+					preselected = []string{"codex"}
+				}
+				if !interactive {
+					return nil, incompatibleInstall(invocation, reason, preselected)
+				}
+				question = agentQuestion(detected, preselected, withheld, layout.Contents)
+				question.Prompt = reason + ".\n" + question.Prompt
+				selected = nil
+				continue
+			}
+		}
+		for _, held := range withheld {
+			if !contains(selected, held.Agent) {
+				cli.ReportNotice(ctx, withheldNotice(held, agents, layout))
+			}
+		}
+		return agents, err
+	}
+}
+
+// incompatibleInstall keeps the source, project and install options in a retry.
+func incompatibleInstall(invocation cli.Invocation, reason string, agents []string) error {
+	source := invocation.Source
+	if invocation.LocalPath != "" {
+		source = "file:" + invocation.LocalPath
+	} else if invocation.RequestedVersion != "" && invocation.RequestedVersion != "latest" {
+		source += "@" + invocation.RequestedVersion
+	}
+	args := []string{source, "--project", invocation.ProjectDirectory}
+	if invocation.FreshnessExplicit {
+		args = append(args, "--freshness", string(invocation.Freshness))
+	}
+	if invocation.Track {
+		args = append(args, "--track")
+	}
+	if invocation.LockOnly {
+		args = append(args, "--lock-only")
+	}
+	if invocation.DryRun {
+		args = append(args, "--dry-run")
+	}
+	if invocation.IfMissing {
+		args = append(args, "--if-missing")
+	}
+	if invocation.Downgrade != cli.DowngradeUnset {
+		args = append(args, "--"+string(invocation.Downgrade))
+	}
+	if invocation.Output == cli.OutputJSON {
+		args = append(args, "--json")
+	}
+	args = append(args, "--non-interactive")
+	for _, agent := range agents {
+		args = append(args, "--agent", agent)
+	}
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s. Nothing was written. Retry with:\n%s", reason, adapter.ShellJoin("acr install", args))
 }
 
 // detectAgents reports the agents the project tree shows evidence of and the
@@ -128,12 +190,8 @@ func (application *Application) detectAgents(ctx context.Context, projectDirecto
 // expandAllAgents replaces --agent all with every detected agent. The parser
 // has already refused all beside a name.
 //
-// init and install run before packages are resolved, so they refuse a
-// detected set that conflicts as a whole in the stored layout, rather than
-// write a selection the first package breaks. Unlike the implicit default,
-// all asks for the set by name, so a conflict the project tree already shows
-// refuses it too. realize and check know the packages, so their own refusals
-// decide.
+// init checks the project layout. First install checks the expanded set
+// after verifying the package, just like an explicitly named set.
 //
 // install reads --agent only on the first install of a SOURCE into a project
 // with no agents.yaml. Anywhere else all is dropped unexpanded, like the
@@ -161,19 +219,23 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 	if len(detected) == 0 {
 		return invocation, cli.Error{ExitCode: cli.ExitUsage, Code: "no_agent_selected"}.WithMessage("--agent all found no supported agent in this project or installed on this machine\nrerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot")
 	}
-	if invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall {
+	if invocation.Command == cli.CommandInit {
 		stored, err := setup.Stored(invocation.ProjectDirectory)
 		if err != nil {
 			return invocation, err
 		}
-		layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track)
-		if conflicts := layout.Conflicts(detected); len(conflicts) != 0 {
+		layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track, nil)
+		if contains(detected, "antigravity") {
+			layout.SharedSkills = true
+		}
+		conflicts := slices.DeleteFunc(layout.Conflicts(detected), func(c adapter.SelectionConflict) bool { return c.Kind == adapter.ConflictAntigravityRules })
+		if len(conflicts) != 0 {
 			example := ""
 			if compatible, _ := setup.Compatible(project, installed, layout); len(compatible) != 0 && len(layout.Conflicts(compatible)) == 0 {
 				example = ", for example " + agentFlags(compatible)
 			}
 			selection := strings.Join(detected, ", ")
-			reason := explain(conflicts[0]).reason
+			reason := explain(conflicts[0], layout.Contents).reason
 			return invocation, &cli.Error{
 				ExitCode: cli.ExitUsage,
 				Code:     "usage",
@@ -193,8 +255,8 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 // whose instruction files realization cannot plan shows no conflict here;
 // realization reports that failure itself, and setup must still be able to
 // select agents for it.
-func projectLayout(ctx context.Context, projectDirectory string, sharedSkills, track bool) setup.Layout {
-	return setup.Layout{SharedSkills: sharedSkills, RuleHosts: func(agents []string) []adapter.SelectionConflict {
+func projectLayout(ctx context.Context, projectDirectory string, sharedSkills, track bool, contents *cli.PackageContents) setup.Layout {
+	return setup.Layout{Contents: contents, SharedSkills: sharedSkills, RuleHosts: func(agents []string) []adapter.SelectionConflict {
 		root, err := os.OpenRoot(projectDirectory)
 		if err != nil {
 			return nil
@@ -206,6 +268,9 @@ func projectLayout(ctx context.Context, projectDirectory string, sharedSkills, t
 			if err != nil {
 				return nil
 			}
+		}
+		if contents != nil && !contents.Rules && len(source) == 0 {
+			return nil
 		}
 		conflicts, err := adapter.RuleHostConflicts(adapter.SnapshotFromRoot(root), agents, preserve.NewCompiler(), source)
 		if err != nil {
@@ -224,9 +289,12 @@ type explanation struct {
 
 // explain is the one statement of each refusal operators read. The rules
 // themselves are adapter.Selection's; nothing here decides a conflict.
-func explain(conflict adapter.SelectionConflict) explanation {
+func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) explanation {
 	switch conflict.Kind {
 	case adapter.ConflictAntigravitySkills, adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
+		if contents != nil {
+			return explanation{reason: "Antigravity needs package rules in a root AGENTS.md from Codex or Claude Code", label: "needs a root AGENTS.md for package rules"}
+		}
 		found := explanation{
 			reason: "antigravity loads package skills only with 'sharedSkills: true' in " + dependency.ProjectFilename +
 				" and package rules only from a root AGENTS.md that codex or claude-code realizes, without cursor",
@@ -234,7 +302,7 @@ func explain(conflict adapter.SelectionConflict) explanation {
 			fix:   " once codex or claude-code realizes package rules into root AGENTS.md",
 		}
 		if conflict.Kind == adapter.ConflictAntigravitySkills {
-			found.fix = ", then add 'sharedSkills: true' to " + dependency.ProjectFilename
+			found.fix = " (ACR enables shared skills when a plugin needs them)"
 		}
 		return found
 	case adapter.ConflictAntigravityRuleContent:
@@ -242,6 +310,8 @@ func explain(conflict adapter.SelectionConflict) explanation {
 			reason: "root AGENTS.md already exceeds Antigravity's 24,000-byte rule limit or contains an inline include whose expanded size cannot be verified",
 			label:  "root AGENTS.md exceeds or cannot verify Antigravity's rule limit",
 		}
+	case adapter.ConflictPackageScripts:
+		return explanation{reason: conflict.Agents[0] + " cannot load standalone package scripts in this selection", label: "cannot load standalone package scripts in this selection"}
 	case adapter.ConflictCursorRules:
 		return explanation{
 			reason: "cursor would load package rules twice beside antigravity, from AGENTS.md and .cursor/rules, and realization refuses that once a package ships a rule",
@@ -256,11 +326,18 @@ func explain(conflict adapter.SelectionConflict) explanation {
 			reason: "grok loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import, this project's instruction files put package rules where grok would miss them or see them twice, and realization refuses that once a package ships a rule",
 			label:  "does not load this project's package rule file exactly once",
 		}
-	default:
-		return explanation{
-			reason: "grok also loads the hook and skill files ACR realizes for claude-code and cursor, and realization refuses that combination once a package ships a hook",
-			label:  "grok conflicts with claude-code and cursor",
+	case adapter.ConflictGrokSkillTrees:
+		found := explanation{
+			reason: "Grok would load the same package skill from multiple directories",
+			label:  "would load duplicate package skills in Grok",
 		}
+		if contents == nil {
+			found.reason += " if a package ships skills"
+			found.label += " if a package ships skills"
+		}
+		return found
+	default:
+		return explanation{reason: "realization refuses this agent selection", label: "incompatible agent selection"}
 	}
 }
 
@@ -274,14 +351,14 @@ func explain(conflict adapter.SelectionConflict) explanation {
 // in that layout. Otherwise the notice gives the remaining refusal instead of
 // a command realization would still refuse.
 func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout) cli.Notice {
-	found := explain(held.Conflict)
+	found := explain(held.Conflict, layout.Contents)
 	if held.Conflict.Kind == adapter.ConflictAntigravitySkills {
 		layout.SharedSkills = true
 	}
 	wanted, dropped := setup.Compatible([]string{held.Agent}, selected, layout)
 	message := fmt.Sprintf("%s was detected but left out of the default selection: %s.", held.Agent, found.reason)
 	if remaining := layout.Conflicts(wanted); len(remaining) != 0 {
-		return cli.Notice{Code: "detected_agent_not_selected", Message: message + " No 'acr init --agent' command is suggested, because " + refusedSelection(remaining, found.reason)}
+		return cli.Notice{Code: "detected_agent_not_selected", Message: message + " No 'acr init --agent' command is suggested, because " + refusedSelection(remaining, found.reason, layout.Contents)}
 	}
 	remedy := fmt.Sprintf(" To select it, run 'acr init %s' in the project directory", agentFlags(wanted))
 	if len(dropped) != 0 {
@@ -297,9 +374,9 @@ func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout)
 // refusedSelection ends the sentence of a notice that prints no acr init
 // command because the whole selection it would name still has conflicts.
 // given is a reason the notice already printed, which is not repeated.
-func refusedSelection(conflicts []adapter.SelectionConflict, given string) string {
+func refusedSelection(conflicts []adapter.SelectionConflict, given string, contents *cli.PackageContents) string {
 	const refused = "realization would refuse that selection in this project layout"
-	if reason := explain(conflicts[0]).reason; reason != given {
+	if reason := explain(conflicts[0], contents).reason; reason != given {
 		return refused + ": " + reason + "."
 	}
 	return refused + "."
@@ -310,23 +387,39 @@ func agentFlags(agents []string) string {
 	return "--agent " + strings.Join(agents, " --agent ")
 }
 
-// unselectedNotices names every agent installed on this machine that
-// agents.yaml does not select. The agents realization accepts beside the
-// stored selection get the acr init command, when the selection it names has
-// no conflict; the rest get the reason they are not in it. An agents.yaml that
-// selects nothing omits every installed agent, so only a project without the
-// file stays silent. The stored selection is read after the command ran, so a
-// read that fails here is a concurrent edit; the advisory is dropped instead
-// of failing a command that already did its work.
-func (application *Application) unselectedNotices(projectDirectory string, output cli.OutputFormat) []cli.Notice {
+// unselectedOffer is what the stored selection lacks among the agents
+// installed on this machine, and how to add it.
+type unselectedOffer struct {
+	stored   setup.Selection
+	omitted  []string
+	missing  []string
+	proposed []string
+	withheld []setup.Withheld
+	// conflicts is why the proposed selection cannot be written. It is empty
+	// when the command is safe to print or run.
+	conflicts []adapter.SelectionConflict
+}
+
+// unselectedFor reads agents.yaml and names every agent installed on this
+// machine that it does not select. The agents realization accepts beside the
+// stored selection are missing; the rest are withheld with the reason. An
+// agents.yaml that selects nothing omits every installed agent, so only a
+// project without the file stays silent. A read that fails is dropped: the
+// advisory must not fail a command.
+func (application *Application) unselectedFor(ctx context.Context, projectDirectory string, contents *cli.PackageContents) (unselectedOffer, bool) {
 	configured, err := setup.Configured(projectDirectory)
 	if err != nil || !configured {
-		return nil
+		return unselectedOffer{}, false
 	}
 	stored, err := setup.Stored(projectDirectory)
 	if err != nil {
-		return nil
+		return unselectedOffer{}, false
 	}
+	return application.unselectedFrom(ctx, projectDirectory, stored, contents)
+}
+
+// unselectedFrom judges an already-read stored selection.
+func (application *Application) unselectedFrom(ctx context.Context, projectDirectory string, stored setup.Selection, contents *cli.PackageContents) (unselectedOffer, bool) {
 	var omitted []string
 	for _, agent := range setup.Installed(application.host) {
 		if !contains(stored.Agents, agent) {
@@ -334,13 +427,13 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 		}
 	}
 	if len(omitted) == 0 {
-		return nil
+		return unselectedOffer{}, false
 	}
 	omitted = setup.Union(omitted)
 	// The stored selection is kept whole: the suggested command repeats every
 	// stored agent, because --agent replaces the selection and must not drop
 	// one. Compatible judges only the additions.
-	layout := projectLayout(context.Background(), projectDirectory, stored.SharedSkills, stored.Track)
+	layout := projectLayout(ctx, projectDirectory, stored.SharedSkills, stored.Track, contents)
 	compatible, withheld := setup.Compatible(stored.Agents, omitted, layout)
 	var missing []string
 	for _, agent := range omitted {
@@ -349,26 +442,37 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 		}
 	}
 	proposed := setup.Union(stored.Agents, missing)
+	return unselectedOffer{stored: stored, omitted: omitted, missing: missing, proposed: proposed, withheld: withheld, conflicts: layout.Conflicts(proposed)}, true
+}
+
+// unselectedNotices renders the offer as the installed_agent_not_selected
+// notice.
+func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents) []cli.Notice {
+	offer, ok := application.unselectedFor(ctx, projectDirectory, contents)
+	if !ok {
+		return nil
+	}
+	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
 	if output != cli.OutputJSON {
 		lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
 		if len(missing) != 0 {
-			if remaining := layout.Conflicts(proposed); len(remaining) != 0 {
+			if remaining := offer.conflicts; len(remaining) != 0 {
 				for _, conflict := range remaining {
-					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict).label+".")
+					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict, contents).label+".")
 				}
 			} else {
-				lines = append(lines, "In the project directory, run:", "acr init "+agentFlags(proposed), "acr realize")
+				lines = append(lines, "To add "+strings.Join(missing, ", ")+", run in the project directory:", "acr init "+agentFlags(proposed), "acr realize")
 			}
 		}
 		for _, entry := range withheld {
-			lines = append(lines, entry.Agent+": "+explain(entry.Conflict).label+".")
+			lines = append(lines, entry.Agent+": "+explain(entry.Conflict, contents).label+".")
 		}
 		return []cli.Notice{{Code: "installed_agent_not_selected", Message: strings.Join(lines, "\n")}}
 	}
 	held := map[string][]string{}
 	var reasons []string
 	for _, entry := range withheld {
-		reason := explain(entry.Conflict).reason
+		reason := explain(entry.Conflict, contents).reason
 		if held[reason] == nil {
 			reasons = append(reasons, reason)
 		}
@@ -379,16 +483,15 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 	// The command is printed only when the whole selection it names has no
 	// conflict; one the stored selection or the project's instruction files
 	// already cause would make realization refuse the command's result too.
-	if remaining := layout.Conflicts(proposed); len(missing) != 0 && len(remaining) != 0 {
-		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
+	if remaining := offer.conflicts; len(missing) != 0 && len(remaining) != 0 {
+		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "", contents)
 	} else if len(missing) != 0 {
-		message += fmt.Sprintf(" To add %s, run 'acr init %s' and then 'acr realize' in the project directory.",
-			strings.Join(missing, ", "), agentFlags(proposed))
+		message += fmt.Sprintf(" To add %s, run 'acr init %s' and then 'acr realize' in the project directory.", strings.Join(missing, ", "), agentFlags(proposed))
 	}
 	for _, reason := range reasons {
 		message += fmt.Sprintf(" Not offered: %s, because %s.", strings.Join(held[reason], ", "), reason)
 	}
-	if len(reasons) != 0 {
+	if contents == nil && len(reasons) != 0 {
 		message += " To select one anyway, name the whole selection with 'acr init --agent' in the project directory."
 	}
 	return []cli.Notice{{Code: "installed_agent_not_selected", Message: message}}
@@ -426,7 +529,7 @@ func detectProject(ctx context.Context, projectDirectory string) (detected []str
 	return setup.Detect(ctx, snapshot)
 }
 
-func agentQuestion(detected, preselected []string, withheld []setup.Withheld) Question {
+func agentQuestion(detected, preselected []string, withheld []setup.Withheld, contents *cli.PackageContents) Question {
 	question := Question{
 		ID:     "agents",
 		Prompt: "Which agents should this project realize context for?",
@@ -437,7 +540,7 @@ func agentQuestion(detected, preselected []string, withheld []setup.Withheld) Qu
 		held := slices.IndexFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agentID })
 		switch {
 		case held >= 0:
-			label += " (detected, not pre-selected: " + explain(withheld[held].Conflict).label + ")"
+			label += " (detected, not pre-selected: " + explain(withheld[held].Conflict, contents).label + ")"
 		case contains(detected, agentID):
 			label += " (detected)"
 		}
@@ -503,14 +606,17 @@ func setupError(err error) error {
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: "setup_failed", Message: err.Error(), Cause: err}
 }
 
-func initMessage(result setup.Result, dryRun bool) string {
+func initMessage(ctx context.Context, result setup.Result, dryRun bool) string {
 	if len(result.InstructionHosts) != 0 {
 		return instructionMigrationMessage(result, dryRun)
 	}
 	selection := strings.Join(result.Agents, ", ")
+	followup := "To add a package, run " + cli.RecoveryCommand(ctx, cli.CommandInstall, nil) + " SOURCE"
+	if result.HasLockedPackages {
+		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
+	}
 	if len(result.Agents) > 1 {
 		verb := "Selected agents"
-		followup := "Run 'acr install SOURCE' to add a package."
 		if dryRun && result.Changed {
 			verb = "Would select agents"
 			followup = "Rerun without --dry-run to write it."
@@ -527,18 +633,18 @@ func initMessage(result setup.Result, dryRun bool) string {
 		if dryRun && result.Changed {
 			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s.\nRerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)
 		}
-		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\nRun 'acr install SOURCE' to add a package.", dependency.ProjectFilename, selection, result.Freshness)
+		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\n%s", dependency.ProjectFilename, selection, result.Freshness, followup)
 	}
 	switch {
 	case !result.Changed:
-		return fmt.Sprintf("%s already selects %s with freshness %s.\nRun 'acr install SOURCE' to add a package.",
-			dependency.ProjectFilename, selection, result.Freshness)
+		return fmt.Sprintf("%s already selects %s with freshness %s.\n%s",
+			dependency.ProjectFilename, selection, result.Freshness, followup)
 	case dryRun:
 		return fmt.Sprintf("Would select %s with freshness %s in %s.\nRerun without --dry-run to write it.",
 			selection, result.Freshness, dependency.ProjectFilename)
 	default:
-		return fmt.Sprintf("Selected %s with freshness %s in %s.\nRun 'acr install SOURCE' to add a package.",
-			selection, result.Freshness, dependency.ProjectFilename)
+		return fmt.Sprintf("Selected %s with freshness %s in %s.\n%s",
+			selection, result.Freshness, dependency.ProjectFilename, followup)
 	}
 }
 

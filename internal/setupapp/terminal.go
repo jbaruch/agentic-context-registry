@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -109,4 +110,51 @@ func (prompter *TerminalPrompter) write(text string) error {
 
 func positionLabel(index int) string {
 	return strconv.Itoa(index + 1)
+}
+
+func (prompter *TerminalPrompter) confirmSkillEdits(ctx context.Context, edits []*skillPlan) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	var prompt strings.Builder
+	for _, p := range edits {
+		prompt.WriteString(diagnostic.Textf("%s — %s\n", filepath.Join(p.base, p.path, "SKILL.md"), p.editSummary))
+	}
+	if len(edits) == 1 {
+		prompt.WriteString("SKILL.md has your edits. Replace it with the new version? [y/N] ")
+	} else {
+		prompt.WriteString("These files have your edits. Replace all of them with the new version? [y/N] ")
+	}
+	if err := prompter.write(prompt.String()); err != nil {
+		return false, err
+	}
+
+	// A terminal read can block through SIGINT. Only the read may outlive a
+	// cancelled command; it cannot apply a later answer.
+	type reply struct {
+		line string
+		err  error
+	}
+	replies := make(chan reply, 1)
+	go func() {
+		line, err := prompter.reader.ReadString('\n')
+		replies <- reply{line, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case response := <-replies:
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		line, err := response.line, response.err
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil {
+			return false, diagnostic.WithAdvice(fmt.Errorf("read skill replacement choice: %w", err), "check terminal input and retry, or pass --replace-edited to replace your edits")
+		}
+		answer := strings.ToLower(strings.TrimSpace(line))
+		return answer == "y" || answer == "yes", nil
+	}
 }

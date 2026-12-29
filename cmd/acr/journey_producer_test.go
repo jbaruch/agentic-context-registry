@@ -18,6 +18,8 @@ func producerJourneys() []journeyCase {
 	return []journeyCase{
 		{leaf: "validate", name: "authored-offline", kind: journeySuccess, run: journeyValidateSuccess},
 		{leaf: "validate", name: "invalid-authored-tree", kind: journeyRefusal, run: journeyValidateRefusals},
+		{leaf: "eval", name: "checkout-preview", kind: journeySuccess, run: journeyEvalPreview},
+		{leaf: "eval", name: "unknown-runner", kind: journeyRefusal, run: journeyEvalRefusal},
 		{leaf: "lint", name: "project-skills-offline", kind: journeySuccess, run: journeyLintProject},
 		{leaf: "lint", name: "invalid-project-skill", kind: journeyRefusal, run: journeyLintRefusal},
 		{leaf: "review", name: "runner-selection-only", kind: journeySuccess, run: journeyReviewRunners},
@@ -29,6 +31,28 @@ func producerJourneys() []journeyCase {
 		{leaf: "migrate tessl", name: "mapped-vendor-and-finalize", kind: journeySuccess, run: journeyMigrateConsumerSuccess},
 		{leaf: "migrate tessl", name: "unmapped-package", kind: journeyRefusal, run: journeyMigrateConsumerRefusals},
 	}
+}
+
+func journeyEvalPreview(t *testing.T) int {
+	project, root := validationFixture(t)
+	reverify2Put(t, root, "evals/demo/task.md", "Write a haiku.", 0644)
+	reverify2Put(t, root, "evals/demo/criteria.json", `{"context":"Poem","type":"weighted_checklist","checklist":[{"name":"form","description":"Has three lines","max_score":1}]}`, 0644)
+	before := snapshotProjectTree(t, root)
+	run := project.runOnPath(root, 0, "eval", "--json")
+	result := journeyResult(t, run.stdout)
+	if result["invocations"] != float64(12) || !reflect.DeepEqual(before, snapshotProjectTree(t, root)) {
+		t.Fatalf("eval preview changed the checkout or miscounted: %s", run.output())
+	}
+	return 1
+}
+
+func journeyEvalRefusal(t *testing.T) int {
+	project := newJourneyProject(t, nil)
+	run := project.run(2, "eval", "--runner", "nope", "--json")
+	if journeyError(t, run.stderr)["code"] != "usage" || run.stdout != "" {
+		t.Fatalf("unexpected unknown-runner result: %s", run.output())
+	}
+	return 1
 }
 
 func journeyLintProject(t *testing.T) int {

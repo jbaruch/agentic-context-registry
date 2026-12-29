@@ -32,7 +32,7 @@ func reportProject(t *testing.T) (string, *perSourceGitHub) {
 	remote := &perSourceGitHub{
 		latest: map[string]Release{reportLatest: {ID: 1, Tag: "v1.0.0"}},
 		commits: map[string]string{
-			reportLatest + "@v1.0.0":                     reportV1Commit,
+			reportLatest + "@refs/tags/v1.0.0":           reportV1Commit,
 			reportPinned + "@" + reportPinnedCommit[:12]: reportPinnedCommit,
 		},
 		archives: map[string][]byte{
@@ -54,7 +54,7 @@ func reportProject(t *testing.T) (string, *perSourceGitHub) {
 func publishReportRelease(t *testing.T, _ string, remote *perSourceGitHub) {
 	t.Helper()
 	remote.latest[reportLatest] = Release{ID: 2, Tag: "v2.0.0"}
-	remote.commits[reportLatest+"@v2.0.0"] = reportV2Commit
+	remote.commits[reportLatest+"@refs/tags/v2.0.0"] = reportV2Commit
 	remote.archives[reportV2Commit] = packageArchiveFor(t, "owner/plugin", "2.0.0", "two\n")
 }
 

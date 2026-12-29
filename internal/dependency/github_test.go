@@ -94,6 +94,61 @@ func TestGitHubClientReleaseAndCommitContracts(t *testing.T) {
 	}
 }
 
+func TestInstallResolvesReleaseTagWithSameNamedBranch(t *testing.T) {
+	t.Parallel()
+
+	tagCommit := strings.Repeat("a", 40)
+	branchCommit := strings.Repeat("b", 40)
+	tagArchive := packageArchive(t, "1.2.3", "tag contents\n")
+	noCommit := func(writer http.ResponseWriter, reference string) {
+		// GitHub answers 422, not 404, when a commits reference does not resolve.
+		writer.WriteHeader(http.StatusUnprocessableEntity)
+		writeTestResponse(t, writer, fmt.Sprintf(`{"message":"No commit found for SHA: %s"}`, reference))
+	}
+	for _, tag := range []string{"annotated", "missing"} {
+		t.Run(tag, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/repos/owner/plugin/releases/tags/v1.2.3":
+					writeTestResponse(t, writer, `{"id":42,"tag_name":"v1.2.3"}`)
+				case "/repos/owner/plugin/commits/refs/tags/v1.2.3":
+					if tag == "missing" {
+						noCommit(writer, "refs/tags/v1.2.3")
+						return
+					}
+					writeTestResponse(t, writer, fmt.Sprintf(`{"sha":%q}`, tagCommit))
+				case "/repos/owner/plugin/commits/tags/v1.2.3":
+					noCommit(writer, "tags/v1.2.3")
+				case "/repos/owner/plugin/commits/v1.2.3":
+					writeTestResponse(t, writer, fmt.Sprintf(`{"sha":%q}`, branchCommit))
+				case "/repos/owner/plugin/tarball/" + tagCommit:
+					writeTestResponse(t, writer, string(tagArchive))
+				default:
+					t.Errorf("unexpected GitHub request %s", request.URL.Path)
+					http.NotFound(writer, request)
+				}
+			}))
+			defer server.Close()
+			client := newGitHubClient(server.URL, server.Client())
+			client.tokenOnce.Do(func() {})
+
+			locked, err := NewResolver(client).Resolve(context.Background(), Declaration{
+				Source: "github:owner/plugin", Requested: "v1.2.3",
+			})
+			if tag == "missing" {
+				var remote *RemoteError
+				if !errors.As(err, &remote) || locked.Commit != "" || !strings.Contains(err.Error(), "verify the tag or commit exists in the repository") {
+					t.Fatalf("Resolve() = %#v, %v, want missing tag advice and no locked commit", locked, err)
+				}
+				return
+			}
+			if err != nil || locked.Commit != tagCommit {
+				t.Fatalf("Resolve() = %#v, %v, want tag commit %s", locked, err, tagCommit)
+			}
+		})
+	}
+}
+
 func TestGitHubClientRejectsPrereleaseTag(t *testing.T) {
 	t.Parallel()
 
@@ -130,8 +185,10 @@ func TestGitHubClientReleasePublishingContracts(t *testing.T) {
 			writeTestResponse(t, writer, `{"id":77,"tag_name":"v1.2.3","target_commitish":"`+commit+`","draft":true,"prerelease":false,"assets":[]}`)
 		case request.Method == http.MethodGet && request.URL.Path == "/repos/owner/plugin/git/ref/tags/v1.2.3":
 			writeTestResponse(t, writer, `{"object":{"type":"tag","sha":"`+tagObject+`"}}`)
-		case request.Method == http.MethodGet && request.URL.Path == "/repos/owner/plugin/commits/v1.2.3":
+		case request.Method == http.MethodGet && request.URL.Path == "/repos/owner/plugin/commits/refs/tags/v1.2.3":
 			writeTestResponse(t, writer, `{"sha":"`+commit+`"}`)
+		case request.Method == http.MethodGet && request.URL.Path == "/repos/owner/plugin/commits/v1.2.3":
+			writeTestResponse(t, writer, `{"sha":"`+strings.Repeat("d", 40)+`"}`)
 		case request.Method == http.MethodPost && request.URL.Path == "/repos/owner/plugin/releases":
 			var payload struct {
 				Body       string `json:"body"`
@@ -622,4 +679,52 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return function(request)
+}
+
+func TestResolveLatestWithoutTagAdvisesPublisher(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/repos/owner/plugin/releases/latest":
+			writeTestResponse(t, writer, `{"id":42,"tag_name":"v1.2.3"}`)
+		default:
+			writer.WriteHeader(http.StatusUnprocessableEntity)
+			writeTestResponse(t, writer, `{"message":"No commit found for SHA: refs/tags/v1.2.3"}`)
+		}
+	}))
+	defer server.Close()
+	client := newGitHubClient(server.URL, server.Client())
+	client.tokenOnce.Do(func() {})
+
+	_, err := NewResolver(client).Resolve(context.Background(), Declaration{Source: "github:owner/plugin", Requested: "latest"})
+	if err == nil || !strings.Contains(err.Error(), "has no matching tag") || !strings.Contains(err.Error(), "ask the publisher") || strings.Contains(err.Error(), "verify the tag or commit") {
+		t.Fatalf("Resolve(latest) error = %v, want publisher advice replacing the generic one", err)
+	}
+	var remote *RemoteError
+	var api *GitHubAPIError
+	if !errors.As(err, &remote) || !errors.As(err, &api) || api.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("Resolve(latest) error = %v, want the wrapped RemoteError and GitHubAPIError with status 422", err)
+	}
+}
+
+func TestResolveLatestOtherUnprocessableKeepsGenericDiagnostic(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/repos/owner/plugin/releases/latest" {
+			writeTestResponse(t, writer, `{"id":42,"tag_name":"v1.2.3"}`)
+			return
+		}
+		writer.WriteHeader(http.StatusUnprocessableEntity)
+		writeTestResponse(t, writer, `{"message":"Validation Failed"}`)
+	}))
+	defer server.Close()
+	client := newGitHubClient(server.URL, server.Client())
+	client.tokenOnce.Do(func() {})
+
+	_, err := NewResolver(client).Resolve(context.Background(), Declaration{Source: "github:owner/plugin", Requested: "latest"})
+	if err == nil || strings.Contains(err.Error(), "has no matching tag") || !strings.Contains(err.Error(), "Validation Failed") {
+		t.Fatalf("Resolve(latest) error = %v, want the generic 422 diagnostic", err)
+	}
 }

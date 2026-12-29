@@ -189,7 +189,7 @@ func TestInitReportsAUserRuleItWillNotEdit(t *testing.T) {
 	}
 }
 
-func TestFailedFirstInstallRendersLockPolicyFailure(t *testing.T) {
+func TestFailedFirstInstallPreservesLockPolicy(t *testing.T) {
 	for _, format := range []string{"text", "json"} {
 		t.Run(format, func(t *testing.T) {
 			project := newLockPolicyProject(t)
@@ -199,7 +199,9 @@ func TestFailedFirstInstallRendersLockPolicyFailure(t *testing.T) {
 			if format == "json" {
 				args = append(args, "--json")
 			}
+			before := project.snapshot()
 			run := project.run(1, args...)
+			project.assertUnchanged(before, "first install with an unavailable source")
 			message := run.stderr
 			if format == "json" {
 				diagnostic := journeyError(t, run.stderr)
@@ -208,11 +210,15 @@ func TestFailedFirstInstallRendersLockPolicyFailure(t *testing.T) {
 				}
 				message, _ = diagnostic["message"].(string)
 			}
-			for _, want := range []string{"no such file or directory", "lockfile ignore rule", "acr init"} {
+			for _, want := range []string{"no such file or directory", ".agents/.gitignore", "marker lines", "acr init"} {
 				if !strings.Contains(message, want) {
 					t.Errorf("diagnostic lacks %q: %s", want, message)
 				}
 			}
+			if strings.Contains(message, "could not apply the lockfile ignore rule") {
+				t.Fatalf("failed resolution: %s", message)
+			}
+
 			if strings.Contains(message, "the command completed") || readProjectFile(t, project, ".agents/.gitignore") != broken {
 				t.Fatalf("failed install reported completion or rewrote the rule: %s", message)
 			}

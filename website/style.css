@@ -122,7 +122,7 @@ footer { padding: 28px 0; font-size: 14px; color: var(--muted); flex-wrap: wrap;
 }
 @media (max-width: 570px) {
   nav { gap: 15px; font-size: 14px }
-  nav a:not([href="#trust"]):not([href="#agent-plugins"]):not(:last-child) { display: none }
+  :where(body:not(.catalog-page)) nav a:not([href="#trust"]):not([href="#agent-plugins"]):not(:last-child) { display: none }
   #demo { margin-inline: -2vw; padding: 18px 12px; border-radius: 24px }
   .files { padding-left: 17px }
   .files:before { left: 2px }
@@ -207,7 +207,7 @@ thead th { color: var(--mint); font-size: 15px }
 .quality td:last-child { width: 26% }
 @media (max-width: 740px) {
   nav { gap: 12px }
-  nav a:first-child { display: none }
+  :where(body:not(.catalog-page)) nav a:first-child { display: none }
   table { font-size: 14px }
   th, td { padding: 12px 5px }
   thead th { font-size: 14px }
@@ -224,4 +224,94 @@ thead th { color: var(--mint); font-size: 15px }
   .quality td:first-of-type { grid-column: 1 / -1 }
   .quality thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden }
   .rollout > div { padding: 10px 4px; font-size: 14px }
+}
+.catalog-page .skip { position: absolute; left: 5%; top: -100px; padding: 10px; background: #080c19 }
+.catalog-page .skip:focus { top: 4px }
+.catalog-page :focus-visible { outline: 3px solid white; outline-offset: 3px }
+.catalog-page header, .catalog-page nav { flex-wrap: wrap; gap: 12px 22px }
+.catalog-page nav a { display: inline-flex; align-items: center; min-height: 44px }
+.catalog-page [aria-current] { color: var(--mint); text-decoration: underline; text-underline-offset: 6px }
+#catalog { padding: 26px 0 48px; overflow-wrap: anywhere }
+#catalog a { color: var(--mint); text-decoration: underline; text-underline-offset: 4px }
+#catalog .hook-note { color: #ffe0d1; padding: 14px 18px }
+.snapshot, #hint, #discovery, .facts, .constraints { color: var(--muted); font-size: 15px }
+.state { margin-block: 16px; padding: 14px 18px; border-radius: 14px; background: #111c34; font-size: 16px }
+.state.warn { background: #211c2a }
+.state.warn p { color: #ffc6ac }
+.state button { margin-top: 12px }
+#catalog form { margin: 24px 0 14px }
+#catalog label { display: grid; gap: 6px; font-weight: 550; font-size: 15px }
+#catalog input, #catalog select, #catalog button {
+  min-height: 44px; padding: 0 14px; border: 1px solid #7484a6; border-radius: 12px;
+  color: #f6f8ff; background: #131c33; font-size: 16px; min-width: 0; max-width: 100%;
+}
+#catalog input { width: 100%; margin: 6px 0 4px; font-size: 18px; min-height: 52px }
+#catalog button, #catalog select { cursor: pointer }
+#catalog button { font-weight: 600; color: var(--mint) }
+#catalog button:hover:enabled { color: #080c19; background: var(--mint) }
+#catalog button:disabled { opacity: .55; cursor: default }
+#facets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; margin-top: 16px }
+.toggle { display: none }
+.constraints { margin-top: 12px }
+.result-bar, .identity, .facts, .install { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px }
+.result-bar { margin-block: 20px 12px; min-height: 44px }
+.result-bar h2 { margin: 0; font-size: 20px; line-height: 1.4; letter-spacing: -.02em; scroll-margin: 18px }
+#catalog .clear { border: none; background: transparent; text-decoration: underline; text-underline-offset: 4px; padding: 0 }
+#catalog .result-bar label { display: flex; align-items: center; gap: 12px; margin-left: auto; min-width: 0 }
+.plugins { list-style: none; padding: 0 }
+.plugin { padding: 24px 0; border-top: 1px solid var(--edge); display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px }
+.plugin > * { grid-column: 1 / -1 }
+.plugin .identity { grid-column: 1 }
+.plugin h3 { margin: 0; font-size: 24px; letter-spacing: -.025em }
+.identity code { color: #adbbff }
+.stars { color: var(--mint); font-weight: 600; white-space: nowrap }
+.stars .compact { display: none }
+.plugin > a { grid-column: 2; grid-row: 1; display: flex; align-items: center; min-height: 44px; font-weight: 550 }
+.description { margin-top: 4px; color: #e2e9ff; white-space: pre-wrap }
+.facts { margin-top: 8px; gap: 4px 24px }
+.facts span:last-child { margin-left: auto }
+.plugin .matched { color: var(--mint); margin-top: 6px; font-size: 15px }
+mark { background: #b5f9e7; color: #080c19; border-radius: 3px }
+.plugin details { padding: 0; margin-block: 6px; border: none }
+.plugin summary { font-size: 16px; line-height: 44px; width: fit-content }
+.plugin dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 24px; margin: 0 0 16px }
+.plugin dl > div { display: block; padding: 0; border: none }
+.plugin dt { margin-bottom: 4px }
+.plugin .hook-note { margin-bottom: 10px }
+.install { padding: 12px 14px; background: #131c33; border: 1px solid var(--edge); border-radius: 14px }
+.install code { flex: 1 1 280px; color: var(--mint); user-select: all; min-width: 0 }
+.install .manual-copy { flex-basis: 100% }
+#catalog .install button { background: #080c19 }
+#catalog nav { justify-content: center; margin-block: 16px; gap: 12px }
+@media (max-width: 850px) {
+  #facets { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .facts span:last-child { margin-left: 0 }
+  .install code { flex-basis: 100% }
+}
+@media (max-width: 570px) {
+  .stars .full { display: none }
+  .stars .compact { display: inline }
+  .catalog-page header { gap: 8px }
+  .catalog-page nav { gap: 12px }
+  .catalog-page header nav a[href="../#trust"] { display: none }
+  #catalog { padding-top: 12px }
+  #catalog .lead { margin-bottom: 16px }
+  #catalog .hook-note { padding: 12px 14px; font-size: 15px }
+  #catalog form { margin-top: 16px }
+  #hint { font-size: 14px }
+  .toggle { display: block; margin-top: 12px }
+  #facets:not(.expanded) { display: none }
+  #facets, .plugin, .plugin dl { grid-template-columns: minmax(0, 1fr) }
+  .plugin > a { grid-column: 1; grid-row: auto; width: fit-content }
+  .result-bar, .identity, .facts, .install { flex-direction: column; align-items: stretch }
+  #catalog .result-bar label { margin-left: 0; justify-content: space-between }
+  #catalog .clear { align-self: start }
+  .install code { flex: auto }
+  .install .manual-copy { flex: auto }
+  .plugin h3 { font-size: 21px }
+  .plugin { padding: 20px 0 }
+}
+@media (forced-colors: active) {
+  .catalog-page :focus-visible { outline-color: Highlight }
+  #catalog mark { color: HighlightText; background: Highlight; forced-color-adjust: none }
 }

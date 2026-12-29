@@ -69,7 +69,7 @@ type ChangeResult struct {
 	Held         []string           `json:"held,omitempty"`
 	Resumed      []string           `json:"resumed,omitempty"`
 	Notices      []string           `json:"notices,omitempty"`
-	// Versions is reported by update only.
+	// Versions is reported by update and session-start freshness only.
 	Versions []VersionChange `json:"versions,omitempty"`
 
 	tesslPins    []LockedDependency
@@ -207,10 +207,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	var selectedSetup *cli.InstallSetup
-	if invocation != nil {
-		selectedSetup = invocation.SelectedInstallSetup
-	}
-	if selectedSetup != nil && beforeFiles[0].BeforeExists {
+	if invocation != nil && invocation.ChooseInstallSetup != nil && beforeFiles[0].BeforeExists {
 		return ChangeResult{}, diagnostic.WithAdvice(fmt.Errorf("project was configured concurrently"), "retry against current state")
 	}
 	if err := CheckWindowsProjectState(state); err != nil {
@@ -221,6 +218,9 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	}
 	before := cloneState(state)
 	if runtime.GOOS != "windows" {
+		if err := ApplyOfferedAgents(&state.Project, beforeFiles[0], invocation); err != nil {
+			return ChangeResult{}, err
+		}
 		state.Project.applyInstallPolicy(invocation)
 	}
 	declaration := Declaration{Source: source, Requested: requested}
@@ -258,6 +258,16 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	if err != nil {
 		return ChangeResult{}, err
 	}
+	if invocation != nil && invocation.ChooseInstallSetup != nil {
+		selectedSetup, err = invocation.ChooseInstallSetup(outcome.contents)
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		state.Project.applyInstallSetup(selectedSetup)
+	}
+	if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
+		return ChangeResult{}, err
+	}
 	changed := !reflect.DeepEqual(before, state)
 	if err := service.resolver.CheckWindowsPackages(ctx, state); err != nil {
 		return ChangeResult{}, err
@@ -278,7 +288,16 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		}
 		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}, nil
 	}
-	if selectedSetup != nil && !dryRun {
+	// Selected GitHub and npm installs reserve the recoverable publication slot.
+	// Ordinary setup may write its state beside a disjoint native journal.
+	if selectedSetup != nil && !dryRun && !strings.Contains(source, "#") && !strings.HasPrefix(source, "npm:") {
+		_, err := writeClaimedStateFrom(project, beforeFiles, state, func() (func() error, error) {
+			return realize.ClaimRootInstallState(ctx, project, selectedSetup.Track)
+		})
+		if err != nil {
+			return ChangeResult{}, err
+		}
+	} else if selectedSetup != nil && !dryRun {
 		edits, err := stateFileEdits(beforeFiles, state)
 		if err != nil {
 			return ChangeResult{}, err
@@ -348,6 +367,9 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 	}
 	before := cloneState(state)
 	if runtime.GOOS != "windows" {
+		if err := ApplyOfferedAgents(&state.Project, beforeFiles[0], invocation); err != nil {
+			return ChangeResult{}, err
+		}
 		state.Project.applyInstallPolicy(invocation)
 	}
 	refresh := make(map[string]bool)
@@ -362,6 +384,9 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 	}
 	state, outcome, err := service.resolveState(ctx, root, state, refresh, selection)
 	if err != nil {
+		return ChangeResult{}, err
+	}
+	if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
@@ -390,7 +415,11 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}, nil
+	result := ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}
+	if selection.installLatest {
+		result.Versions = versionChanges(before, state, "")
+	}
+	return result, nil
 }
 
 // Update refreshes one or all latest declarations without changing pins.
@@ -437,6 +466,11 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
+	if changed {
+		if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
+			return ChangeResult{}, err
+		}
+	}
 	if changed && !dryRun {
 		if _, err := WriteRootStateFrom(ctx, project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
@@ -638,7 +672,19 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 		if current && declaration.Hold == nil {
 			continue
 		}
-		decision, err := service.holds.Resolve(ctx, declaration, existing, release)
+		var decision HoldDecision
+		_, projectPolicy := service.holds.(projectHolds)
+		if hold := declaration.Hold; hold != nil && projectPolicy && (existing == nil || !lockMatchesReference(*existing, hold.Pin)) {
+			// The project policy's held lock is missing: report from release
+			// metadata instead of downloading and verifying the held archive only
+			// to discard it. Other policies decide for themselves.
+			decision.Skip = true
+			if beyondBarrier(release, existing, hold) {
+				decision.Notice, decision.NoticeText = resumeSuggestion(declaration.Source, hold, release.Tag)
+			}
+		} else {
+			decision, err = service.holds.Resolve(ctx, declaration, existing, release)
+		}
 		if err != nil {
 			return OutdatedReport{}, &ResolutionError{Source: declaration.Source, Err: fmt.Errorf("resolve hold for %s: %w", declaration.Source, err)}
 		}
@@ -699,6 +745,8 @@ func (service *Service) ResolveMissingTessl(ctx context.Context, state *State) e
 
 // resolveOutcome reports what one resolution pass did beyond the state itself.
 type resolveOutcome struct {
+	// contents describes the single verified dependency of a first install.
+	contents    cli.PackageContents
 	notices     []string
 	noticeTexts []string
 	held        []string
@@ -751,11 +799,11 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				locks = append(locks, *existing)
 				continue
 			}
-			_, locked, cleanup, err := snapshotLocal(sourceRoot)
+			pkg, locked, cleanup, err := snapshotLocal(sourceRoot)
 			if err != nil {
 				return State{}, resolveOutcome{}, err
 			}
-			if err := cleanup(); err != nil {
+			if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 				return State{}, resolveOutcome{}, err
 			}
 			if locked.Source != declaration.Source {
@@ -852,12 +900,12 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 						locked = *decision.Pin
 						err = validateHeldPin(declaration, locked)
 					default:
-						locked, err = service.resolver.resolveAt(ctx, declaration, candidate)
+						locked, outcome.contents, err = service.resolver.resolveAt(ctx, declaration, candidate)
 					}
 				}
 			}
 		} else {
-			locked, err = service.resolver.Resolve(ctx, declaration)
+			locked, outcome.contents, err = service.resolver.resolve(ctx, declaration)
 		}
 		if err != nil {
 			var resolution *ResolutionError

@@ -58,11 +58,8 @@ func TestHoldBarrierStands(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := heldProject(t, commit)
 			projectBefore, lockBefore := readStateFiles(t, root)
-			candidateCommit := strings.Repeat("f", 40)
 			remote := &fakeGitHub{
-				latest:   candidate,
-				commits:  map[string]string{candidate.Tag: candidateCommit},
-				archives: map[string][]byte{candidateCommit: packageArchive(t, strings.TrimPrefix(candidate.Tag, "v"), "candidate\n")},
+				latest: candidate,
 			}
 
 			result, err := NewService(NewResolver(remote)).Reconcile(context.Background(), root, false)
@@ -131,7 +128,7 @@ func TestHoldDoesNotBlockSiblingLatestRefresh(t *testing.T) {
 	}
 	remote := &perSourceGitHub{
 		latest:   map[string]Release{heldSource: {ID: 1024, Tag: rejectedTag}, siblingSourc: {ID: 6, Tag: "v2.1.0"}},
-		commits:  map[string]string{heldSource + "@" + rejectedTag: strings.Repeat("d", 40), siblingSourc + "@v2.1.0": siblingNew},
+		commits:  map[string]string{siblingSourc + "@refs/tags/v2.1.0": siblingNew},
 		archives: map[string][]byte{siblingNew: packageArchiveFor(t, "owner/sibling", "2.1.0", "sibling\n")},
 	}
 
@@ -178,7 +175,7 @@ func TestHoldRestoresADeletedLockWithoutCrossingTheBarrier(t *testing.T) {
 	remote := &fakeGitHub{
 		latest:   Release{ID: 1024, Tag: rejectedTag},
 		releases: map[string]Release{heldTag: {ID: 987, Tag: heldTag}, rejectedTag: {ID: 1024, Tag: rejectedTag}},
-		commits:  map[string]string{heldTag: heldCommit, rejectedTag: rejectedCommit},
+		commits:  map[string]string{"refs/tags/" + heldTag: heldCommit, "refs/tags/" + rejectedTag: rejectedCommit},
 		archives: map[string][]byte{heldCommit: packageArchive(t, "1.3.2", "known good\n")},
 	}
 
@@ -209,7 +206,7 @@ func TestHoldToleratesAMissingBarrierRelease(t *testing.T) {
 	remote := &fakeGitHub{
 		latest:   Release{ID: 2048, Tag: "v1.4.1"},
 		releases: map[string]Release{heldTag: {ID: 987, Tag: heldTag}},
-		commits:  map[string]string{heldTag: heldCommit, "v1.4.1": strings.Repeat("9", 40)},
+		commits:  map[string]string{"refs/tags/" + heldTag: heldCommit, "refs/tags/v1.4.1": strings.Repeat("9", 40)},
 		archives: map[string][]byte{heldCommit: packageArchive(t, "1.3.2", "known good\n")},
 	}
 
@@ -230,5 +227,63 @@ func TestHoldToleratesAMissingBarrierRelease(t *testing.T) {
 	}
 	if len(result.Notices) != 1 || !strings.Contains(result.Notices[0], "acr resume") {
 		t.Fatalf("Reconcile() notices = %#v, want the resume suggestion", result.Notices)
+	}
+}
+
+// With the held lock missing, outdated reports from release metadata and never
+// downloads the held archive only to discard it.
+func TestOutdatedHeldWithoutLockDownloadsNothing(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	state := State{Project: Project{SchemaVersion: CurrentSchemaVersion, Dependencies: []Declaration{{
+		Source: heldSource, Requested: "latest", Hold: &Hold{Pin: heldTag, Rejected: rejectedTag},
+	}}}, Lock: Lockfile{SchemaVersion: CurrentSchemaVersion}}
+	if err := WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	remote := &fakeGitHub{
+		latest:  Release{ID: 2048, Tag: "v1.5.0"},
+		commits: map[string]string{"refs/tags/v1.5.0": strings.Repeat("a", 40)},
+	}
+
+	report, err := NewService(NewResolver(remote)).OutdatedReport(context.Background(), root)
+	if err != nil {
+		t.Fatalf("OutdatedReport() error = %v", err)
+	}
+	if remote.downloadCalls != 0 {
+		t.Fatalf("outdated downloaded %d archives, want none", remote.downloadCalls)
+	}
+	if len(report.Dependencies) != 1 || report.Dependencies[0].Status != OutdatedBeyondBarrier || report.Dependencies[0].Notice == "" {
+		t.Fatalf("report = %#v, want a beyond-barrier row with a resume notice", report.Dependencies)
+	}
+}
+
+// A substituted hold policy decides a held dependency with no lock; outdated
+// must still consult it instead of assuming the project policy.
+func TestOutdatedHeldWithoutLockHonorsConfiguredPolicy(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	state := State{Project: Project{SchemaVersion: CurrentSchemaVersion, Dependencies: []Declaration{{
+		Source: heldSource, Requested: "latest", Hold: &Hold{Pin: heldTag, Rejected: rejectedTag},
+	}}}, Lock: Lockfile{SchemaVersion: CurrentSchemaVersion}}
+	if err := WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	remote := &fakeGitHub{
+		latest:  Release{ID: 2048, Tag: "v1.5.0"},
+		commits: map[string]string{"refs/tags/v1.5.0": strings.Repeat("a", 40)},
+	}
+
+	report, err := NewServiceWithHoldPolicy(NewResolver(remote), nil).OutdatedReport(context.Background(), root)
+	if err != nil {
+		t.Fatalf("OutdatedReport() error = %v", err)
+	}
+	if remote.downloadCalls != 0 {
+		t.Fatalf("outdated downloaded %d archives, want none", remote.downloadCalls)
+	}
+	if len(report.Dependencies) != 1 || report.Dependencies[0].Status != OutdatedUpdate {
+		t.Fatalf("report = %#v, want an update row under noHolds", report.Dependencies)
 	}
 }

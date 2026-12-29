@@ -18,6 +18,8 @@ const (
 	CodeMappingConflict              = "mapping_conflict"
 	CodeAgentPluginWarning           = "agent_plugin_warning"
 	CodeArchiveCacheUnavailable      = "package_archive_cache_unavailable"
+	CodeSelectedAgentsNotRealized    = "selected_agents_not_realized"
+	CodeSelectedAgentsChanged        = "selected_agents_changed"
 	CodePendingTransaction           = "pending_transaction"
 	CodeProjectStateConflict         = "project_state_conflict"
 	CodeRecoveryConflict             = "recovery_conflict"
@@ -83,6 +85,7 @@ var RefusalCodes = []string{
 	"invalid_artifact_type",
 	"invalid_executable_mode",
 	"invalid_exclude",
+	"invalid_evals",
 	"invalid_hook_tool",
 	"invalid_include",
 	"invalid_native_event",
@@ -104,10 +107,12 @@ var RefusalCodes = []string{
 	"no_agent_selected",
 	"no_artifacts",
 	"no_publishable_tag",
+	"no_skill_agent",
 	"not_implemented",
 	"operation_failed",
 	"review_response_invalid",
 	"review_runner_unavailable",
+	"skill_conflict",
 	"skill_discovery_failed",
 	"skill_lint_failed",
 	"skill_operation_cancelled",
@@ -160,24 +165,32 @@ var RefusalCodes = []string{
 }
 
 // NoticeCodes is the complete, stable set of machine-readable codes that
-// describe an exit-zero observation.
+// describe an observation: an exit-zero notice, or one that accompanies an
+// application error.
 var NoticeCodes = []string{
 	"adapter_hook_skipped",
+	"eval_preview",
+	"eval_activation_unverified",
 	"ambiguous_legacy_git_exclusion",
 	CodeLocalDependency,
 	"ambiguous",
 	"applied_evidence_unavailable",
 	CodeDependencyHoldResumable,
 	"detected_agent_not_selected",
+	CodeSelectedAgentsNotRealized,
+	CodeSelectedAgentsChanged,
 	developmentBuildCode,
 	"directory_cleanup_skipped",
 	CodeTesslSnapshotPin,
 	"duplicate-effect",
 	"freshness_busy",
 	"freshness_outdated",
+	"freshness_updated",
 	"gitignored_state",
 	"installed_agent_not_selected",
 	"skill_path_unknown",
+	"skill_stage_kept",
+	"skill_stage_scan_failed",
 	"instruction_migration_skipped",
 	"lock_policy_conflict",
 	"lossy",

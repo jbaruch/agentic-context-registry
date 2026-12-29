@@ -87,6 +87,15 @@ subcommand.
 To check admission and cache routing without starting Go, run
 `python3 -B scripts/test_mini_go.py`.
 
+## Catalog search pages
+
+Ordinary package tests replay the committed seeds in `FuzzSearchPage`. Add new
+regression cases with `f.Add` in `internal/catalog/search_page_test.go`.
+
+```sh
+/usr/local/libexec/mini-job run -- go test -p 2 -timeout 40m ./internal/catalog
+```
+
 ## Lanes
 
 Each lane proves a different thing, and one never stands in for another.

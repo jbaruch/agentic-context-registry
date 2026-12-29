@@ -9,6 +9,7 @@ package realizeapp
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,7 +61,9 @@ func TestSelectionPredicateMatchesRealization(t *testing.T) {
 						writeFixture(t, filepath.Join(projectRoot, name), []byte(content), 0o644)
 					}
 
-					conflicts := adapter.Selection{Agents: selected, SharedSkills: shared, Hooks: true, Rules: true, Skills: true}.Conflicts()
+					// Full realize enables the shared tree when these skills need it.
+					effectiveShared := shared || slices.Contains(selected, "antigravity")
+					conflicts := adapter.Selection{Agents: selected, SharedSkills: effectiveShared, Rules: true, Skills: true}.Conflicts()
 					snapshot, err := adapter.NewRootSnapshot(projectRoot)
 					if err != nil {
 						t.Fatal(err)

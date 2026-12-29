@@ -25,6 +25,7 @@ var nativeEvents = map[manifest.HookEvent]string{
 	manifest.HookUserPromptSubmit: "UserPromptSubmit",
 	manifest.HookSessionEnd:       "SessionEnd",
 	manifest.HookPostToolUse:      "PostToolUse",
+	manifest.HookStop:             "Stop",
 }
 
 // SupportsHookEvent reports whether Grok projects the event in a supported checkout.

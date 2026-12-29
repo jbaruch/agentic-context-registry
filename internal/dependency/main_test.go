@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/setuptest"
 )
 
@@ -19,6 +20,10 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := m.Run()
+	if err := dependency.RemoveCallerBinary(); err != nil {
+		fmt.Fprintf(os.Stderr, "remove the shared acr build: %v\n", err)
+		code = 1
+	}
 	if err := restoreMachine(); err != nil {
 		fmt.Fprintf(os.Stderr, "remove the isolated machine: %v\n", err)
 		if code == 0 {

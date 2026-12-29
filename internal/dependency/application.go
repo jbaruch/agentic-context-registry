@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -16,14 +17,22 @@ import (
 
 // Application wires issue #5 dependency commands to the CLI boundary.
 type Application struct {
-	service  *Service
-	fallback cli.Application
+	preflight InstallPreflight
+	service   *Service
+	fallback  cli.Application
 }
 
 // NewApplication constructs the dependency application with production
 // fallbacks for commands owned by later implementation issues.
 func NewApplication(github GitHub) *Application {
 	return &Application{service: NewService(NewResolver(github)), fallback: cli.UnavailableApplication{}}
+}
+
+// NewApplicationWithPreflight checks capabilities before install or update commits state.
+func NewApplicationWithPreflight(github GitHub, check InstallPreflight) *Application {
+	app := NewApplication(github)
+	app.preflight = check
+	return app
 }
 
 // ValidateInstallSource checks explicit install notation before first-install
@@ -42,20 +51,22 @@ func ValidateInstallSource(invocation cli.Invocation) error {
 }
 
 // Execute dispatches dependency-state commands and preserves the shared CLI contract.
-func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (output cli.Result, executeErr error) {
+	preflight := installPreflight{check: application.preflight, preview: invocation.DryRun}
+	if preflight.check != nil && !invocation.LockOnly && (invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
+		preflight.command = invocation.Command
+		defer func() {
+			executeErr = WithPackageCleanup(executeErr, preflight.release())
+		}()
+		preflight.packages = make(map[manifestKey]adapter.Package)
+		ctx = context.WithValue(ctx, installPreflightKey{}, &preflight)
+	}
 	switch invocation.Command {
 	case cli.CommandInstall:
 		var result ChangeResult
 		var err error
 		if invocation.LocalPath != "" {
-			var freshnessChoice []string
-			if invocation.FreshnessExplicit {
-				freshnessChoice = []string{string(invocation.Freshness)}
-			}
-			result, err = application.service.InstallLocal(ctx, invocation.ProjectDirectory, invocation.LocalPath, invocation.DryRun, freshnessChoice...)
-			if err == nil && invocation.DryRun && invocation.SelectedInstallSetup != nil {
-				result.proposed.Project.applyInstallPolicy(&invocation)
-			}
+			result, err = application.service.installLocal(ctx, invocation.ProjectDirectory, invocation.LocalPath, invocation.DryRun, &invocation)
 		} else if invocation.Reconcile {
 			result, err = application.service.reconcile(ctx, invocation.ProjectDirectory, invocation.DryRun, &invocation, resolveSelection{}, nil)
 		} else {
@@ -70,12 +81,16 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			result, err = application.service.install(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, choice, invocation.DryRun, invocation.IfMissing, &invocation)
 		}
 		if err != nil {
-			if commandErr, ok := err.(*cli.Error); ok {
+			var commandErr *cli.Error
+			if errors.As(err, &commandErr) {
 				return cli.Result{}, commandErr
 			}
 			return cli.Result{}, dependencyError(err)
 		}
 		notices := dependencyNotices(result, invocation.DryRun)
+		if preflight.sharingNotice.Code != "" {
+			notices = append(notices, preflight.sharingNotice)
+		}
 		for _, locked := range result.Dependencies {
 			if locked.Kind == ResolutionLocal {
 				message, text := LocalNotice(invocation.ProjectDirectory, Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path})
@@ -129,7 +144,11 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 					Message: "A pending transaction may restore dependency state. Run 'acr realize' in the owning project before retrying update."})
 			}
 		}
-		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
+		notices := dependencyNotices(result, invocation.DryRun)
+		if preflight.sharingNotice.Code != "" {
+			notices = append(notices, preflight.sharingNotice)
+		}
+		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: notices}, nil
 	case cli.CommandResume:
 		result, err := application.service.Resume(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
 		if err != nil {
@@ -145,16 +164,16 @@ func (project *Project) applyInstallPolicy(invocation *cli.Invocation) {
 	if invocation == nil {
 		return
 	}
-	if setup := invocation.SelectedInstallSetup; setup != nil {
-		project.Agents = slices.Sorted(slices.Values(setup.Agents))
-		project.Freshness = setup.Freshness
-		if setup.Track {
-			project.EnableTrackedRealization()
-		}
-		return
-	}
 	policy, _ := freshness.Resolve(project.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit)
 	project.Freshness = string(policy)
+}
+
+func (project *Project) applyInstallSetup(setup *cli.InstallSetup) {
+	project.Agents = slices.Sorted(slices.Values(setup.Agents))
+	project.Freshness = setup.Freshness
+	if setup.Track {
+		project.EnableTrackedRealization()
+	}
 }
 
 func dependencyNotices(change ChangeResult, dryRun bool) []cli.Notice {
@@ -194,8 +213,9 @@ func dependencyError(err error) error {
 	if transaction := StateTransactionCLIError(err); transaction != nil {
 		return transaction
 	}
-	if usage, ok := err.(*cli.Error); ok && usage.ExitCode == cli.ExitUsage {
-		return usage
+	var commandErr *cli.Error
+	if errors.As(err, &commandErr) {
+		return commandErr
 	}
 	var compatibility *manifest.CompatibilityError
 	if errors.As(err, &compatibility) {
@@ -356,25 +376,34 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	} else {
 		message += "."
 	}
-	for _, version := range result.Versions {
-		message += "\n" + versionLine(version)
-	}
-	if len(result.Resumed) != 0 {
-		if invocation.DryRun {
-			message += fmt.Sprintf("\nWould resume latest for %s and retire its rollback barrier.", strings.Join(result.Resumed, ", "))
-		} else {
-			message += fmt.Sprintf("\nResumed latest for %s and retired its rollback barrier.", strings.Join(result.Resumed, ", "))
-		}
-	}
-	if len(result.Held) != 0 {
-		message += fmt.Sprintf("\nHeld behind a rollback barrier: %s.", strings.Join(result.Held, ", "))
+	if details := result.Details(invocation.DryRun); details != "" {
+		message += "\n" + details
 	}
 	return message
 }
 
-// versionLine renders one VersionChange as SOURCE OLD -> NEW, or as
-// SOURCE VERSION unchanged when the lock row did not move.
-func versionLine(version VersionChange) string {
+// Details reports versions and barriers independently of the dependency write status.
+func (result ChangeResult) Details(dryRun bool) string {
+	var lines []string
+	for _, version := range result.Versions {
+		lines = append(lines, version.String())
+	}
+	if len(result.Resumed) != 0 {
+		if dryRun {
+			lines = append(lines, fmt.Sprintf("Would resume latest for %s and retire its rollback barrier.", strings.Join(result.Resumed, ", ")))
+		} else {
+			lines = append(lines, fmt.Sprintf("Resumed latest for %s and retired its rollback barrier.", strings.Join(result.Resumed, ", ")))
+		}
+	}
+	if len(result.Held) != 0 {
+		lines = append(lines, fmt.Sprintf("Held behind a rollback barrier: %s.", strings.Join(result.Held, ", ")))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// String renders the change as SOURCE OLD -> NEW, or as SOURCE VERSION
+// unchanged when the lock row did not move.
+func (version VersionChange) String() string {
 	if !version.Changed {
 		return fmt.Sprintf("%s %s unchanged", version.Source, version.To)
 	}

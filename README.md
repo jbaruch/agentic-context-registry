@@ -10,7 +10,7 @@ ACR is a package manager for AI coding agent instructions. It consumes packages 
 brew install jbaruch/agentic-context-registry/acr
 ```
 
-On native Windows x64, try the experimental [Scoop or verified ZIP installation](docs/install.md#windows-installation) and [file issues](https://github.com/jbaruch/agentic-context-registry/issues/new).
+On native Windows x64, try the experimental [Scoop or verified ZIP installation](docs/install.md#windows-installation) and [report how it went on #14](https://github.com/jbaruch/agentic-context-registry/issues/14): we need real Windows sessions to make it supported.
 See [Installing acr](docs/install.md) for verified direct downloads and `go install`.
 
 See [llms.txt](https://context.supply/llms.txt) for agent setup commands and docs. On macOS or Linux, run `acr skill setup` to install the bundled skill for detected agents. On Windows, use `acr skill show`.
@@ -35,16 +35,16 @@ For skills distributed through npm, use `acr install npm:scope/package@VERSION`.
 
 | Agent (`--agent` name) | Version | Rules | Skills | Scripts | Hooks |
 | --- | --- | --- | --- | --- | --- |
-| `claude-code` | `1.0.6` | Yes | Yes | Yes | Yes |
+| `claude-code` | `1.0.7` | Yes | Yes | Yes | Yes |
 | `codex` | `1.1.1` | Yes | Yes | Yes | Yes |
-| `cursor` | `1.1.1` | Yes | Yes | Yes | Yes |
-| `grok` | `1.1.0` | Yes | Yes | No | Five events |
+| `cursor` | `1.1.2` | Yes | Yes | Yes | Yes |
+| `grok` | `1.2.0` | Yes | Yes | No | Six events |
 | GitHub Copilot CLI (`copilot`, tested with 1.0.125) | `1.0.0` | Yes | Yes | No | Six events, with Claude Code hook reuse |
 | Antigravity (`antigravity`) | `1.0.0` | Shared root `AGENTS.md` from Codex or Claude Code | Shared `.agents/skills/` with `sharedSkills: true` | Shared from a script-producing adapter | Four events |
 
 The last four columns are the kinds of content a package can carry. Claude Code, Codex, and Cursor take all four. Grok and Copilot do not support package scripts. **Version** tracks changes to the file formats each adapter writes. ACR's CLI has its own release version. See [How ACR writes each agent's files](docs/adapters.md).
 
-Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, and `PostToolUse` package hooks in trusted Git checkouts on Linux or macOS. Hooks require `/bin/bash` and `python3` ≥ 3.9 on Grok's `PATH`. ACR skips `Stop` and the built-in freshness advisory, and refuses package hooks when Grok is paired with Claude Code or Cursor. See the [Grok adapter details](docs/adapters.md#grok).
+Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop` package hooks in trusted Git checkouts on Linux or macOS. Hooks require `/bin/bash` and `python3` ≥ 3.9 on Grok's `PATH`. For a hook-only package, first install can preselect Grok, Claude Code, Cursor and Antigravity together. For a package with skills, Grok would load each skill twice if both Claude Code and Cursor wrote it. Grok runs each package hook once through its native binding, including when launched inside Claude Code or Cursor. When Copilot reuses Claude Code hooks alongside Cursor, launch Copilot from a shell with `CURSOR_VERSION` unset so those hooks run. See the [Grok adapter details](docs/adapters.md#grok).
 
 ### Deferred capabilities
 
@@ -76,6 +76,7 @@ acr skill remove
 acr lint
 acr review
 acr review --runner claude
+acr eval
 acr publish
 acr migrate tessl-plugin
 acr migrate tessl
@@ -190,7 +191,7 @@ Deleted 55 target(s) and spliced 1 shared target(s) for claude-code, codex, curs
 
 Under `.github`, agent realization manages only the Copilot paths listed above. The `<name>` directories use ACR’s namespaced artifact names. ACR writes it only with `copilot` selected and can remove its owned output when uninstalling a package or reconciling a changed selection. ACR leaves `.gemini`, `.vscode`, and `.openhands` untouched during consumer realization.
 
-Some tools read skills from a shared `.agents/skills/` folder rather than an agent-specific one. Set `sharedSkills: true` in `agents.yaml` and ACR also copies every package skill there, as `.agents/skills/acr__OWNER__REPO__<skill>`. Only skills are copied. Rules and hooks stay out, because a generic reader has no way to run hooks or scope rules. `acr migrate tessl` turns this on when the Tessl project already used that folder. `acr init` never does.
+Some tools read skills from a shared `.agents/skills/` folder rather than an agent-specific one. Set `sharedSkills: true` in `agents.yaml` and ACR also copies every package skill there, as `.agents/skills/acr__OWNER__REPO__<skill>`. Only skills are copied. Rules and hooks stay out, because a generic reader has no way to run hooks or scope rules. `acr migrate tessl` turns this on when the Tessl project already used that folder. `acr init` enables it when Antigravity needs skills from locked packages.
 
 ## Read more
 

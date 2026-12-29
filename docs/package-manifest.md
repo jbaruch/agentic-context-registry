@@ -2,7 +2,7 @@
 
 An ACR-format package has an `agent-plugin.yaml` file at its root. The manifest describes logical artifacts without naming Claude Code, Codex, Cursor, or any native destination path. Adapters map this model into their own layouts.
 
-The machine-readable schema is [`schemas/agent-plugin.schema.json`](../schemas/agent-plugin.schema.json). The [minimal example](../examples/minimal/agent-plugin.yaml) uses v1. The [complete example](../examples/complete/agent-plugin.yaml) uses v2 and declares macOS and Linux compatibility for its executable shell hooks.
+The machine-readable schema is [`schemas/agent-plugin.schema.json`](../schemas/agent-plugin.schema.json). The [minimal example](../examples/minimal/agent-plugin.yaml) uses v1. The [complete example](../examples/complete/agent-plugin.yaml) uses v5 to point to its [eval suite](../examples/complete/checks/scenarios) and declares macOS and Linux compatibility for its executable shell hooks.
 
 ## Agent Plugins specification
 
@@ -14,7 +14,7 @@ For `plugin.json` packages, ACR warns about unknown fields and skips invalid ski
 
 ## Identity and Versioning
 
-`schemaVersion` is the integer version of this contract. ACR reads versions 1 to 4 and rejects unknown fields in each version. Use v1 if the package does not need an OS allowlist, a hook tool restriction or excluded files. V2 adds `os`. V3 keeps every v2 rule and adds a hook's `tool`. V4 keeps every v3 rule and adds `exclude`. Consumers reject versions newer than they understand.
+`schemaVersion` is the integer version of this contract. ACR reads versions 1 to 5 and rejects unknown fields in each version. Use v1 if the package does not need an OS allowlist, a hook tool restriction, excluded files or a custom eval directory. V2 adds `os`. V3 keeps every v2 rule and adds a hook's `tool`. V4 keeps every v3 rule and adds `exclude`. V5 adds `evals`. Consumers reject versions newer than they understand.
 
 `name` is the stable lowercase `owner/package` identity. `version` is the package's semantic version. Publishing must verify that `version` matches the Git tag; the publishing workflow is outside this contract.
 
@@ -56,6 +56,16 @@ Each entry is a `.gitignore` pattern evaluated from the package root. A pattern 
 
 Exclusion applies only to files inside declared skills. Validation, publication, the `contentHash` and every adapter's realized skill tree use the files that remain. An entry that matches `agent-plugin.yaml`, a declared rule, script or hook, or a skill's `SKILL.md` is refused with `invalid_exclude`, because the package would ship without it. Git selection still applies first, so an ignored or untracked file needs no entry. Excluded files are left out of the package but are still checked, so they must be regular files rather than symbolic links or special files.
 
+## Eval directory
+
+`acr eval` looks in `evals/` by default at every schema version. To use a
+different location, set `schemaVersion: 5` and a top-level field such as
+`evals: checks/scenarios`. Upgrade readers before distributing a v5 manifest.
+The path must be a normalized package-relative directory separate from named
+artifacts, including skill directories. The suite stays in the checkout,
+outside published files and `contentHash`. Only `acr eval` requires and checks
+the [scenario files](plugin-authoring.md#package-evals).
+
 ## OS Compatibility
 
 V2 accepts an optional top-level `os` allowlist. If present, it must be a non-empty list of unique values from `darwin`, `linux`, and `windows`. Omit it for no package-level OS restriction. WSL is a Linux target, not native Windows.
@@ -85,7 +95,7 @@ Hook event names are lowercase and agent-neutral. An adapter reports an unsuppor
 
 Grok retains native input metadata and adds canonical fields without rewriting tool names, arguments or results. The hook gets the ACR project as `CLAUDE_PROJECT_DIR` and the native session directory as `cwd`. `UserPromptSubmit` carries the native prompt and retains `promptId`. `SessionEnd` carries the native reason, observed as `shutdown`. `PostToolUse` uses native `toolResult` for `tool_response` when present and otherwise preserves the `tool_response` alias.
 
-Grok's translator and shell guards produce native `deny` for pre-tool denials and `block` for prompt blocks, including exit 2 and translation or runtime failures at either gate. They attach a reason and use `{}` for a neutral reply, which does not grant permission. Both gating bindings request native `failClosed`. Live runs with generated bindings verified neutral prompt pass-through, exit-2 prompt blocking, post-tool dispatch after a read, and session-end dispatch on shutdown in both prompt cases. A separate no-reply control verified native prompt denial by changing only the disposable fixture's prompt command target to a missing wrapper. The generated config was restored byte-for-byte. `SessionStart`, `SessionEnd`, and `PostToolUse` are side-effect-only. Failures and unsupported replies on those events are advisory diagnostics. Post-tool replies cannot deny, undo, or rewrite the completed tool call. Prompt context is dropped with a diagnostic without overriding a valid prompt block. `Stop` is not projected. [Grok hook delivery](adapters.md#grok)
+Grok's translator and shell guards produce native `deny` for pre-tool denials and `block` for prompt blocks, including exit 2 and translation or runtime failures at either gate. They attach a reason and use `{}` for a neutral reply, which does not grant permission. Both gating bindings request native `failClosed`. Live runs with generated bindings verified neutral prompt pass-through, exit-2 prompt blocking, post-tool dispatch after a read, and session-end dispatch on shutdown in both prompt cases. A separate no-reply control verified native prompt denial by changing only the disposable fixture's prompt command target to a missing wrapper. The generated config was restored byte-for-byte. `SessionStart`, `SessionEnd`, and `PostToolUse` are side-effect-only. Failures and unsupported replies on those events are advisory diagnostics. Post-tool replies cannot deny, undo, or rewrite the completed tool call. Prompt context is dropped with a diagnostic without overriding a valid prompt block. Grok runs `Stop` hooks once at turn end. A block reply or exit 2 continues the turn, and a hook failure lets the turn end. [Grok hook delivery](adapters.md#grok)
 
 Antigravity keeps native camelCase input fields and supplies canonical aliases for the event, conversation ID, transcript path, tool call name and arguments. Canonical `cwd` uses the supplied absolute native path or defaults to the project root. Tool events use `toolCall.id` when available and otherwise use `<conversationId>:<stepIdx>` for the trajectory step. A before-tool event lacking either form of correlation is denied. An after-tool event with missing correlation reports a diagnostic and keeps the result. Session start supplies `source: startup`. A true `continuationActive` or positive `executionNum` sets `stop_hook_active`. A supplied tool result is preserved as `tool_response`. The process cwd and `CLAUDE_PROJECT_DIR` both reference the project root.
 
@@ -158,6 +168,7 @@ Validation failures carry stable codes:
 | `unsupported_hook_event` | A hook event is outside the canonical vocabulary |
 | `invalid_hook_tool` | A hook `tool` appears before v3, is not `shell`, or is set on an event other than `pre-tool-use` |
 | `invalid_os` | The OS allowlist is invalid or not permitted by the schema version |
+| `invalid_evals` | A custom suite directory needs schema version 5 and a relative path separate from declared artifacts. |
 | `invalid_exclude` | `exclude` appears before v4, is empty, holds a non-string, empty, negated or space-padded pattern or a pattern containing NUL, or matches the manifest or a declared rule, script, hook or `SKILL.md` |
 
 Declaration validation reports semantic and filesystem failures in manifest order. ACR checks authored paths for aliases even when one spelling cannot be opened locally. Alias checks sort and exact-deduplicate leaves before checking each leaf and its ancestors, so reordered inventories produce the same diagnostics.

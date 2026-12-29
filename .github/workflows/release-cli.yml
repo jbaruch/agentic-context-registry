@@ -401,7 +401,7 @@ jobs:
           name: acr-formula-${{ github.sha }}
           path: formula
       - name: Set up Homebrew
-        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # main
+        uses: Homebrew/actions/setup-homebrew@90345081ed2e15d9782d3fb39f7d70ed114791ef # main
       - name: Install and test the published release
         env:
           COMMIT: ${{ github.sha }}
