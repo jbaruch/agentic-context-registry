@@ -1114,6 +1114,21 @@ func TestExternalDiscoveryDoesNotClaimLegacyFiles(t *testing.T) {
 		requireExists(t, external, true, rule)
 		requireExists(t, root, false, "AGENTS.md")
 	})
+	t.Run("Grok discovery through an external parent", func(t *testing.T) {
+		root, _, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource)
+		external := t.TempDir()
+		if err := os.Symlink(external, filepath.Join(root, ".cursor")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, filepath.Join(external, "skills/example/SKILL.md"), []byte("User skill\n"), 0644)
+		_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeCheck)
+		if err == nil || !strings.Contains(err.Error(), ".cursor/skills outside the project") {
+			t.Fatalf("expected external skill tree refusal: %v", err)
+		}
+	})
 	t.Run("Cursor skill import", func(t *testing.T) {
 		root, _, service := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
 		external := t.TempDir()
