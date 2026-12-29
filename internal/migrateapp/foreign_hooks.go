@@ -404,10 +404,6 @@ func nativeInputPatterns(command, cwd string) []string {
 		}
 		token := command[span[0]:span[1]]
 		command = command[span[1]:]
-		if strings.HasPrefix(token, "#") {
-			_, command, _ = strings.Cut(command, "\n")
-			continue
-		}
 		// An assignment or inline option supplies a path, not another
 		// directory command in the enclosing program.
 		if key, value, ok := strings.Cut(token, "="); ok && !directory && key != "" && !strings.ContainsAny(key, "/'\"") {
@@ -476,6 +472,7 @@ var literalPrefix = regexp.MustCompile(`^(?i:r|b|u|f|br|rb|fr|rf)['"]`)
 const hookFragment = `'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>]`
 
 var hookWords = regexp.MustCompile("(?:" + hookFragment + ")+")
+var shellCommentOrWord = regexp.MustCompile(`#[^\n]*|` + hookWords.String())
 var hookFragments = regexp.MustCompile(hookFragment)
 
 var inlineHookEscapes = strings.NewReplacer(`\\`, `\`, `\"`, `"`)
@@ -637,7 +634,19 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				strings.HasSuffix(name, "/hooks/"+adapter.HookTranslatorBasename) ||
 				strings.HasSuffix(name, "/hooks/"+adapter.WindowsHookTranslatorBasename))
 			if !runtime {
-				retainFileInputs(plan, string(file.Content), through, cwd)
+				content := string(file.Content)
+				switch path.Ext(name) {
+				case ".sh", ".bash", ".zsh", ".ksh":
+					// Match comments before words so quotes in a comment
+					// cannot consume operands from the next line.
+					content = shellCommentOrWord.ReplaceAllStringFunc(content, func(token string) string {
+						if strings.HasPrefix(token, "#") {
+							return ""
+						}
+						return token
+					})
+				}
+				retainFileInputs(plan, content, through, cwd)
 			}
 			continue
 		}

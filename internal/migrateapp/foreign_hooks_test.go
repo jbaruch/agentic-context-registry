@@ -747,7 +747,7 @@ func TestFinalizeKeepsDirectoryEntryPointInputs(t *testing.T) {
 }
 
 func TestFinalizeComputedScriptStillRetiresNativeSkills(t *testing.T) {
-	for _, input := range []string{"echo $PWD", "git ls-files -- backup/'.claude/skills/*/SKILL.md'", "git ls-files -- backup/key='.claude/skills/*/SKILL.md'", "prettier src/*.js", "cd src && prettier *.js", "[ -f package.json ] && npm test", "cd src && npm test", "input=$(cat); echo $input", `case "$1" in *) exit 0 ;; esac`, "/* formatting */", "a * b", "# Expected layout: */*/*\necho done", "echo done # links: */*/*", "# Ready?", "data = {'key': 1}"} {
+	for _, input := range []string{"echo $PWD", "git ls-files -- backup/'.claude/skills/*/SKILL.md'", "git ls-files -- backup/key='.claude/skills/*/SKILL.md'", "prettier src/*.js", "cd src && prettier *.js", "[ -f package.json ] && npm test", "cd src && npm test", "input=$(cat); echo $input", `case "$1" in *) exit 0 ;; esac`, "/* formatting */", "a * b", "# Expected layout: */*/*\necho done", "# Old location: .claude/skills/tessl__review/SKILL.md\necho done", "echo done # links: */*/*", "# Ready?", "data = {'key': 1}"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			writeProjectFile(t, root, "scripts/lint.sh", input+"\n")
@@ -834,13 +834,15 @@ func TestFinalizeChecksBinarySkillInputs(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cd .claude/skills && echo action=cd && cat */SKILL.md", "sh scripts/lint.sh", "python3 scripts/audit.py", "sh -c " + adapter.SingleQuote("cd .claude/skills && echo 'Checking skills' && cat */SKILL.md"), "cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"cd .claude/skills && echo action=cd && cat */SKILL.md", "sh scripts/lint.sh", "sh scripts/review.sh", "node scripts/audit.cjs", "python3 scripts/audit.py", "sh -c " + adapter.SingleQuote("cd .claude/skills && echo 'Checking skills' && cat */SKILL.md"), "cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			if err := os.MkdirAll(filepath.Join(root, "-tools", "src"), 0755); err != nil {
 				t.Fatal(err)
 			}
 			writeProjectFile(t, root, "scripts/lint.sh", "pattern='.claude/skills/*/SKILL.md'; cat $pattern\n")
+			writeProjectFile(t, root, "scripts/review.sh", "#don't skip this check\ncat .claude/skills/*/SKILL.md\necho 'done'\n")
+			writeProjectFile(t, root, "scripts/audit.cjs", "class Audit { #files = require('node:fs').globSync('.claude/skills/*/SKILL.md'); list() { return this.#files } }\nconsole.log(new Audit().list())\n")
 			writeProjectFile(t, root, "scripts/audit.py", "from pathlib import Path\nfor p in Path('.').glob('*/*/*'):\n    if p.parent == Path('.claude/skills'): print((p / 'SKILL.md').read_text())\n")
 			encoded, err := json.Marshal(input)
 			if err != nil {
