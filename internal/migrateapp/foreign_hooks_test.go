@@ -352,6 +352,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -co pipefail 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -u DEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"env -uDEBUG tessl hook run --plugin-path=.tessl/plugins/example/orphan"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["-c","tessl hook run"]}]}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[` + group + `]}}`},
 		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"` + command + `"}]}}`},
@@ -500,6 +501,29 @@ func TestFinalizeKeepsLinkedScriptInputs(t *testing.T) {
 	}
 }
 
+func TestFinalizeChecksManagedScriptContentForComputedInputs(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const file = ".claude/hooks/acr__example__orphan__audit/run.sh"
+	writeProjectFile(t, root, file, "cat \"$CLAUDE_PROJECT_DIR\"/.tessl/plugins/example/orphan/rules/\"$RULE\".md\n")
+	snapshot, err := adapter.NewRootSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snapshot.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	const rule = ".tessl/plugins/example/orphan/rules/always.md"
+	plan := migrate.FinalizePlan{Edits: []migrate.FinalizeEdit{{Operation: "delete", Path: rule}, {Operation: "delete", Path: ".claude/skills/tessl__review"}}}
+	if err := inspectHookInputs(snapshot, &plan, adapter.ClaudeHookProjectPrefix+"'"+file+"'", "hooks.Stop", ".", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Retained) != 1 || plan.Retained[0].Path != rule || !strings.Contains(plan.Retained[0].Reason, file) || len(plan.Edits) != 1 || plan.Edits[0].Path != ".claude/skills/tessl__review" {
+		t.Fatalf("unexpected hook evidence: retained=%v, remaining=%v", plan.Retained, plan.Edits)
+	}
+}
+
 func TestFinalizeInspectsClaudeProjectLauncher(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	const config = ".claude/settings.local.json"
@@ -541,17 +565,27 @@ func TestFinalizeKeepsDirectoryEntryPointInputs(t *testing.T) {
 }
 
 func TestFinalizeComputedScriptStillRetiresNativeSkills(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	writeProjectFile(t, root, "scripts/lint.sh", "echo $PWD\n")
-	coexist(t, root)
-	gitCommitFixture(t, root)
-	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh scripts/lint.sh"}]}]}}`)
-	report, err := finalize(t, root, false)
-	if err != nil || !report.Wrote {
-		t.Fatalf("finalize: %v", err)
+	for _, input := range []string{"echo $PWD", "prettier src/*.js", "[ -f package.json ] && npm test", "cd src && npm test"} {
+		t.Run(input, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, "scripts/lint.sh", input+"\n")
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh scripts/lint.sh"}]}]}}`)
+			const link = ".claude/skills/tessl__review"
+			for _, dry := range []bool{true, false} {
+				report, err := finalize(t, root, dry)
+				if err != nil || report.Wrote == dry {
+					t.Fatalf("finalize dry=%t: %v", dry, err)
+				}
+				if _, deleting := removedPaths(report)[link]; !deleting {
+					t.Fatalf("unrelated hook retained native link %s", link)
+				}
+				readProjectFile(t, root, "tessl.json")
+			}
+			assertCleanFixtureAbsent(t, root, link)
+		})
 	}
-	readProjectFile(t, root, "tessl.json")
-	assertCleanFixtureAbsent(t, root, ".claude/skills/tessl__review")
 }
 
 func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
@@ -578,6 +612,9 @@ func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
 			for _, dry := range []bool{true, false} {
 				report, err := finalize(t, root, dry)
 				if err == nil {
+					if _, removing := removedPaths(report)[".claude/skills/tessl__review"]; removing {
+						t.Fatal("live skill link planned for deletion")
+					}
 					readProjectFile(t, root, ".claude/skills/tessl__review/SKILL.md")
 				} else if report.Wrote || !slices.Contains(blockerCodes(report), blockerSharedDangling) || !mapsEqual(before, hashTreeWithModes(t, root)) {
 					t.Fatalf("expected an intact skill or a refusal without writes, dry=%t err=%v", dry, err)
@@ -603,10 +640,12 @@ func TestRepeatFinalizeAfterHookRemoval(t *testing.T) {
 	args := []string{"migrate", "tessl", "--project", root, "--vendor-unmapped", "--finalize", "--json"}
 	app := &Application{service: newService(vendorPanicRemote{})}
 	original := readProjectFile(t, root, "tessl.json")
-	writeProjectFile(t, root, "tessl.json", strings.Replace(original, "legacy", "2.0.0", 1))
-	for _, extra := range [][]string{nil, {"--dry-run"}} {
-		if _, stderr, code := runCLI(t, app, append(args, extra...)...); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) {
-			t.Fatalf("changed vendor version: %d %.360s", code, stderr)
+	for _, replacement := range []string{`{"version":"2.0.0"}`, "{}"} {
+		writeProjectFile(t, root, "tessl.json", strings.Replace(original, `{"version":"legacy"}`, replacement, 1))
+		for _, extra := range [][]string{nil, {"--dry-run"}} {
+			if _, stderr, code := runCLI(t, app, append(args, extra...)...); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) {
+				t.Fatalf("changed vendor version: %d %.360s", code, stderr)
+			}
 		}
 	}
 	writeProjectFile(t, root, "tessl.json", original)
@@ -618,6 +657,14 @@ func TestRepeatFinalizeAfterHookRemoval(t *testing.T) {
 		t.Fatalf("untracked manifest: %d %.360s", code, stderr)
 	}
 	runGitFixture(t, root, "add", "tessl.json")
+	const rule = ".agents/vendor/example/orphan/rules/always.md"
+	body := readProjectFile(t, root, rule)
+	writeProjectFile(t, root, rule, body+"drift\n")
+	if _, stderr, code := runCLI(t, app, args...); code != cli.ExitOperational || !strings.Contains(stderr, "content hash mismatch") {
+		t.Fatalf("vendor drift: %d %.400s", code, stderr)
+	}
+	readProjectFile(t, root, "tessl.json")
+	writeProjectFile(t, root, rule, body)
 	preview, err := finalize(t, root, true)
 	if err != nil || preview.Mode != "finalize" || preview.Wrote || len(preview.Removed) != 1 || preview.Removed[0].Path != "tessl.json" {
 		t.Fatalf("preview: %v, mode=%s removed=%v", err, preview.Mode, preview.Removed)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/nativepath"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
@@ -52,6 +53,10 @@ func isDispatcher(command string, args any) bool {
 					return false
 				}
 				words = words[2:]
+				continue
+			}
+			if strings.HasPrefix(flag, "-u") || strings.HasPrefix(flag, "-C") || strings.HasPrefix(flag, "-S") {
+				words = words[1:]
 				continue
 			}
 			if flag != "--" && flag != "-i" && flag != "--ignore-environment" && !strings.Contains(flag, "=") {
@@ -206,7 +211,7 @@ var hookQuoting = strings.NewReplacer("'", "", `"`, "", `\`, "")
 func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, generated bool) {
 	command = strings.ToLower(hookRoot.Replace(hookQuoting.Replace(command)))
 	// Ledger-proven launchers expand their project root and exit status.
-	computed := !generated && strings.ContainsAny(command, "$`%*?[{")
+	computed := !generated && (strings.ContainsAny(command, "$`%*?[{") || changesDirectory.MatchString(command))
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
 		if edit.Operation != "delete" {
 			return false
@@ -218,8 +223,7 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, genera
 			stem = name
 		}
 		possibleInput := edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/") ||
-			strings.ContainsAny(command, "*?[") || strings.Contains(command, "tessl__") ||
-			strings.Contains(command, strings.ToLower(path.Dir(edit.Path))+"/")
+			nativeInputPattern(command, strings.ToLower(edit.Path))
 		if !(computed && possibleInput) && !strings.Contains(command, stem) {
 			return false
 		}
@@ -234,6 +238,26 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, genera
 		return true
 	})
 }
+
+// A native link is itself an input when a hook globs a file below it.
+func nativeInputPattern(command, filename string) bool {
+	for _, word := range hookWords.FindAllString(command, -1) {
+		if !strings.ContainsAny(word, "*?[") {
+			continue
+		}
+		for pattern := strings.TrimPrefix(word, "./"); pattern != "." && pattern != "/"; pattern = path.Dir(pattern) {
+			if !strings.Contains(pattern, "/") {
+				break
+			}
+			if matched, err := path.Match(pattern, filename); err == nil && matched {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var changesDirectory = regexp.MustCompile(`(?:^|[\s;|&()])(?:cd|pushd|popd)(?:[\s;|&()]|$)`)
 
 var hookWords = regexp.MustCompile(`(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>])+`)
 
@@ -338,7 +362,12 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		}
 		through := reason + " through " + migrate.DiagnosticToken(name)
 		if path.Ext(name) != ".json" || !json.Valid(file.Content) {
-			retainHookInputs(plan, string(file.Content), through, generated)
+			// Only ACR's own runtime code inherits a generated launcher's
+			// expansion exemption. Other scripts belong to their packages.
+			runtime := generated && (strings.HasSuffix(name, "__"+freshness.ArtifactID+"/"+path.Base(freshness.SourcePath)) ||
+				strings.HasSuffix(name, "/hooks/"+adapter.HookTranslatorBasename) ||
+				strings.HasSuffix(name, "/hooks/"+adapter.WindowsHookTranslatorBasename))
+			retainHookInputs(plan, string(file.Content), through, runtime)
 			continue
 		}
 		// Check decoded keys and values, including shell expansions inside
@@ -354,7 +383,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				return fmt.Errorf("inspect JSON input %s: %w", migrate.DiagnosticToken(name), err)
 			}
 			if literal, ok := token.(string); ok {
-				retainHookInputs(plan, literal, through, generated)
+				retainHookInputs(plan, literal, through, false)
 			}
 		}
 	}

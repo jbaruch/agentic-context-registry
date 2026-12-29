@@ -200,7 +200,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		report := emptyMigrationReport(options)
 		if manifestErr == nil {
 			if options.Finalize {
-				completed, err := completedFinalization(ctx, root, options)
+				completed, err := service.completedFinalization(ctx, root, options)
 				if err != nil {
 					return completed, err
 				}

@@ -69,7 +69,7 @@ func recordRetainedAliases(lock *dependency.Lockfile, mappings []migrate.Mapping
 
 // Without an installation, require both realized replacements for the
 // declared packages and a surviving hook that still protects the manifest.
-func completedFinalization(ctx context.Context, root *os.Root, options Options) (migrate.MigrationReport, error) {
+func (service *Service) completedFinalization(ctx context.Context, root *os.Root, options Options) (migrate.MigrationReport, error) {
 	state, before, err := dependency.LoadRootStateFiles(root)
 	if err != nil || len(state.Lock.Dependencies) == 0 {
 		return migrate.MigrationReport{}, err
@@ -125,8 +125,15 @@ func completedFinalization(ctx context.Context, root *os.Root, options Options) 
 		}
 		if source := "vendor:" + id; realized[source] {
 			locked, ok := lockBySource(state.Lock.Dependencies, source)
-			if !ok || version != "" && version != locked.PackageVersion {
+			if !ok || locked.Kind != dependency.ResolutionVendor || version != locked.PackageVersion {
 				return migrate.MigrationReport{}, nil
+			}
+			_, cleanup, err := service.resolver.MaterializeLockedAt(ctx, root.Name(), locked)
+			if err != nil {
+				return migrate.MigrationReport{}, err
+			}
+			if err := cleanup(); err != nil {
+				return migrate.MigrationReport{}, err
 			}
 		} else if !realized["tessl:"+id] {
 			return migrate.MigrationReport{}, nil
