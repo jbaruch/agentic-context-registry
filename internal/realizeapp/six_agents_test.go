@@ -847,6 +847,29 @@ func TestFreshCodexSubsetPlansSharedRuleHost(t *testing.T) {
 	}
 }
 
+func TestRestoredSkillResolvesCursorDiscoveryLink(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
+	root, _, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, false, firstSource)
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".grok"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../.claude/skills", filepath.Join(root, ".grok/skills")); err != nil {
+		t.Fatal(err)
+	}
+	const skill = "acr__example__first__skill0"
+	if err := os.RemoveAll(filepath.Join(root, ".claude/skills", skill)); err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
+	if err != nil || result.SkillAliases[skill][".grok/skills"] != ".claude/skills" {
+		t.Fatalf("restored skill reader: %v, %v", result.SkillAliases, err)
+	}
+	requireExists(t, root, true, ".grok/skills/"+skill+"/SKILL.md")
+}
+
 func TestCursorLinkedSharedTreeFollowsNativeSkill(t *testing.T) {
 	root, _, service := sharedSkillFixture(t, []string{"cursor", "claude-code"}, false, firstSource)
 	if err := os.Symlink("../.claude/skills", filepath.Join(root, ".agents/skills")); err != nil {

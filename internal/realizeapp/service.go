@@ -789,7 +789,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				}
 				return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run %s", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "), cli.RecoveryCommand(ctx, cli.CommandRealize, []string{}))
 			}
-			for _, notice := range actual.Notices(projectDirectory) {
+			noticeTrees := append(slices.Clone(skills[name]), slices.Sorted(maps.Keys(skillAliases[name]))...)
+			for _, notice := range skillLayout.VisibleTrees(noticeTrees).Notices(projectDirectory) {
 				if !slices.Contains(notices, notice) {
 					notices = append(notices, notice)
 				}
@@ -1244,15 +1245,19 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 	for name, written := range skills {
 		for _, tree := range layout.UnownedRoots("cursor", written) {
 			filename := path.Join(tree, name, "SKILL.md")
-			// Discovery follows client links for metadata only. All mutations remain rooted.
-			if _, err := os.Stat(filepath.Join(root.Name(), filepath.FromSlash(filename))); errors.Is(err, os.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return err
+			// A missing descriptor can appear through a directory link when its writer repairs it.
+			_, statErr := os.Stat(filepath.Join(root.Name(), filepath.FromSlash(filename)))
+			missing := errors.Is(statErr, os.ErrNotExist)
+			if statErr != nil && !missing {
+				return statErr
 			}
 			alias := false
 			for _, writer := range written {
-				same, err := sameSkillPath(root, filename, path.Join(writer, name, "SKILL.md"))
+				left, right := filename, path.Join(writer, name, "SKILL.md")
+				if missing {
+					left, right = tree, writer
+				}
+				same, err := sameSkillPath(root, left, right)
 				if err != nil {
 					return err
 				}
@@ -1265,7 +1270,7 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 					break
 				}
 			}
-			if alias {
+			if alias || missing {
 				continue
 			}
 			candidates = append(candidates, filename)
