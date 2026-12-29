@@ -196,7 +196,17 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	tesslRoot := filepath.Join(projectDirectory, ".tessl")
 	_, manifestErr := os.Lstat(manifestPath)
 	_, rootErr := os.Lstat(tesslRoot)
-	if errors.Is(rootErr, os.ErrNotExist) && (manifestErr == nil || errors.Is(manifestErr, os.ErrNotExist)) {
+	missingInstall := errors.Is(rootErr, os.ErrNotExist)
+	if options.Finalize && manifestErr == nil && rootErr == nil {
+		// A completed run may leave user scripts, reference files and empty
+		// directories. Only a package manifest establishes a live install.
+		installs, err := migrate.LoadInstalls(adapter.SnapshotFromRoot(root))
+		if err != nil {
+			return report, err
+		}
+		missingInstall = len(installs) == 0
+	}
+	if missingInstall && (manifestErr == nil || errors.Is(manifestErr, os.ErrNotExist)) {
 		report := emptyMigrationReport(options)
 		if manifestErr == nil {
 			if options.Finalize {

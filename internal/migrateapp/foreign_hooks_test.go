@@ -545,7 +545,7 @@ func TestFinalizeKeepsManagedClaudeArguments(t *testing.T) {
 	})
 	for _, dry := range []bool{true, false} {
 		plan := migrate.FinalizePlan{Edits: []migrate.FinalizeEdit{{Path: "tessl.json", Kind: "manifest", Operation: "delete"}}}
-		command := adapter.ClaudeHookProjectPrefix + adapter.SingleQuote(script) + " 'tessl.json'"
+		command := adapter.ClaudeHookProjectPrefix + adapter.SingleQuote(script) + " " + adapter.SingleQuote("first\nsecond") + " 'tessl.json'"
 		if err := inspectHookInputs(snapshot, &plan, command, "hooks.Stop", ".", true, false); err != nil {
 			t.Fatal(err)
 		}
@@ -606,7 +606,7 @@ func TestFinalizeKeepsDirectoryEntryPointInputs(t *testing.T) {
 }
 
 func TestFinalizeComputedScriptStillRetiresNativeSkills(t *testing.T) {
-	for _, input := range []string{"echo $PWD", "prettier src/*.js", "[ -f package.json ] && npm test", "cd src && npm test"} {
+	for _, input := range []string{"echo $PWD", "prettier src/*.js", "cd src && prettier *", "[ -f package.json ] && npm test", "cd src && npm test"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			writeProjectFile(t, root, "scripts/lint.sh", input+"\n")
@@ -643,7 +643,7 @@ func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md"} {
+	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+input+`"}]}]}}`)
@@ -887,6 +887,15 @@ func TestRepeatFinalizeChecksExplicitMapping(t *testing.T) {
 	const launcher = ".tessl/plugins/example/alpha/hooks/session-start.sh"
 	if retentionReason(*decodeAcceptanceEnvelope(t, stdout).Result, launcher) == "" {
 		t.Fatal("expected the unowned hook to be retained")
+	}
+	beforeCleanup := hashTreeWithModes(t, root)
+	stdout, stderr, code = finalize(pinned)
+	if code != 0 {
+		t.Fatalf("repeat with the original script: %d %.360s", code, stderr)
+	}
+	retained := decodeAcceptanceEnvelope(t, stdout).Result
+	if retained.Wrote || len(retained.Removed) != 0 || retentionReason(*retained, launcher) == "" || !mapsEqual(beforeCleanup, hashTreeWithModes(t, root)) {
+		t.Fatalf("expected a verified read-only retry listing %s, got %+v", launcher, retained.Retained)
 	}
 	if err := os.Remove(filepath.Join(root, launcher)); err != nil {
 		t.Fatal(err)

@@ -220,7 +220,7 @@ var hookRoot = strings.NewReplacer("${CLAUDE_PROJECT_DIR}/", "", "$CLAUDE_PROJEC
 
 var hookQuoting = strings.NewReplacer("'", "", `"`, "", `\`, "")
 
-func retainHookInputs(plan *migrate.FinalizePlan, command, reason string) {
+func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 	command = strings.ToLower(hookRoot.Replace(hookQuoting.Replace(command)))
 	computed := strings.ContainsAny(command, "$`%*?[{") || changesDirectory.MatchString(command)
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
@@ -234,7 +234,7 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason string) {
 			stem = name
 		}
 		possibleInput := edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/") ||
-			nativeInputPattern(command, strings.ToLower(edit.Path))
+			nativeInputPattern(command, strings.ToLower(edit.Path), cwd)
 		if !(computed && possibleInput) && !strings.Contains(command, stem) {
 			return false
 		}
@@ -251,19 +251,22 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason string) {
 }
 
 // A native link is itself an input when a hook globs a file below it.
-func nativeInputPattern(command, filename string) bool {
-	for _, word := range hookWords.FindAllString(command, -1) {
+func nativeInputPattern(command, filename, cwd string) bool {
+	words := hookWords.FindAllString(command, -1)
+	for i := 0; i < len(words); i++ {
+		word := strings.TrimPrefix(words[i], "./")
+		if word == "cd" || word == "pushd" {
+			i++
+			if i < len(words) {
+				cwd = path.Join(cwd, words[i])
+			}
+			continue
+		}
 		if !strings.ContainsAny(word, "*?[") {
 			continue
 		}
-		for pattern := strings.TrimPrefix(word, "./"); pattern != "." && pattern != "/"; pattern = path.Dir(pattern) {
-			if !strings.Contains(pattern, "/") {
-				// A hook may name a link after changing to its parent.
-				if matched, err := path.Match(pattern, path.Base(filename)); err == nil && matched {
-					return true
-				}
-				break
-			}
+		// Match both the entry and the directory through which a child is read.
+		for pattern := path.Join(cwd, word); pattern != "." && pattern != "/"; pattern = path.Dir(pattern) {
 			if matched, err := path.Match(pattern, filename); err == nil && matched {
 				return true
 			}
@@ -295,11 +298,13 @@ func inlineHookText(word string) string {
 
 // Inspect project files once. Never execute them or follow a second hop.
 func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason, cwd string, generated, argument bool) error {
-	command = strings.ReplaceAll(adapter.StripHookStandDown(command), adapter.ClaudeHookProjectPrefix, "")
+	command = adapter.StripHookStandDown(command)
+	claude := strings.HasPrefix(command, adapter.ClaudeHookProjectPrefix)
+	command = strings.ReplaceAll(command, adapter.ClaudeHookProjectPrefix, "")
 	// A recorded wrapper is ACR boilerplate. Inspect the package script and
 	// its arguments without matching words from the launcher itself.
 	if !generated {
-		retainHookInputs(plan, command, reason)
+		retainHookInputs(plan, command, reason, cwd)
 	}
 	words := hookWords.FindAllString(command, -1)
 	if argument && len(words) > 1 {
@@ -321,15 +326,17 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		}
 		name := hookQuoting.Replace(word)
 		if generated && strings.Contains(name, "/hooks/acr__") {
-			// Package arguments share the invocation line. The surrounding
-			// adapter guard can have unrelated expansions on later lines.
+			// Claude embeds all quoted arguments, including literal newlines.
+			// Translators append runtime code after the invocation line.
 			if _, tail, ok := strings.Cut(command, word); ok {
-				arguments, _, _ := strings.Cut(tail, "\n")
-				retainHookInputs(plan, arguments, reason)
+				if !claude {
+					tail, _, _ = strings.Cut(tail, "\n")
+				}
+				retainHookInputs(plan, tail, reason, cwd)
 			}
 		}
 		if name == "cd" || name == "pushd" || name == "popd" {
-			retainHookInputs(plan, "$", reason+" (hook changes directory)")
+			retainHookInputs(plan, "$", reason+" (hook changes directory)", cwd)
 			return nil
 		}
 		base := cwd
@@ -342,7 +349,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		}
 		if strings.Contains("/"+name+"/", "/../") {
 			// Cleaning a/../b erases a before the snapshot can reject a link.
-			retainHookInputs(plan, "$", reason+" (unverified parent traversal)")
+			retainHookInputs(plan, "$", reason+" (unverified parent traversal)", cwd)
 			continue
 		}
 		name = path.Join(base, name)
@@ -371,7 +378,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 						base := path.Base(entry.Path)
 						return base == "__main__.py" || base == "package.json" || strings.HasPrefix(base, "index.")
 					}) {
-						retainHookInputs(plan, "$", reason+" (executable directory "+migrate.DiagnosticToken(name)+")")
+						retainHookInputs(plan, "$", reason+" (executable directory "+migrate.DiagnosticToken(name)+")", cwd)
 					}
 					continue
 				}
@@ -381,7 +388,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			errors.As(err, &nonDirectory) || errors.Is(err, fs.ErrPermission) {
 			// The project may supply inputs we cannot see. Keep all candidates
 			// and explain why, without weakening snapshot stability checks.
-			retainHookInputs(plan, "$", reason+" (cannot inspect "+migrate.DiagnosticToken(name)+")")
+			retainHookInputs(plan, "$", reason+" (cannot inspect "+migrate.DiagnosticToken(name)+")", cwd)
 			continue
 		}
 		if err != nil {
@@ -393,7 +400,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				strings.HasSuffix(name, "/hooks/"+adapter.HookTranslatorBasename) ||
 				strings.HasSuffix(name, "/hooks/"+adapter.WindowsHookTranslatorBasename))
 			if !runtime {
-				retainHookInputs(plan, string(file.Content), through)
+				retainHookInputs(plan, string(file.Content), through, cwd)
 			}
 			continue
 		}
@@ -410,7 +417,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				return fmt.Errorf("inspect JSON input %s: %w", migrate.DiagnosticToken(name), err)
 			}
 			if literal, ok := token.(string); ok {
-				retainHookInputs(plan, literal, through)
+				retainHookInputs(plan, literal, through, cwd)
 			}
 		}
 	}
@@ -452,12 +459,12 @@ func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, con
 					cwd = strings.ReplaceAll(cwd, `\`, "/")
 				}
 				if strings.Contains("/"+cwd+"/", "/../") {
-					retainHookInputs(plan, "$", reason+" (unverified directory traversal)")
+					retainHookInputs(plan, "$", reason+" (unverified directory traversal)", cwd)
 					return false
 				}
 				cwd = path.Clean(cwd)
 				if !fs.ValidPath(cwd) || nativepath.Validate(cwd, "hook directory") != nil || strings.ContainsAny(cwd, "$`%*?[{") {
-					retainHookInputs(plan, "$", reason+" (cannot resolve hook directory)")
+					retainHookInputs(plan, "$", reason+" (cannot resolve hook directory)", cwd)
 					return false
 				}
 				err = inspectHookInputs(snapshot, plan, command, reason, cwd, generated, false)
