@@ -58,7 +58,6 @@ func (reconciler *fakeReconciler) ReconcileForFreshness(_ context.Context, _ str
 
 type fakeRealizer struct {
 	calls  int
-	mode   realize.Mode
 	result realizeapp.Result
 	err    error
 }
@@ -67,9 +66,8 @@ func (realizer *fakeRealizer) ApplyReconciled(context.Context, *os.Root, depende
 	return realizeapp.Result{}, errors.New("unexpected skills-sh transaction")
 }
 
-func (realizer *fakeRealizer) Run(_ context.Context, _ string, _ []string, mode realize.Mode) (realizeapp.Result, error) {
+func (realizer *fakeRealizer) Refresh(context.Context, string) (realizeapp.Result, error) {
 	realizer.calls++
-	realizer.mode = mode
 	return realizer.result, realizer.err
 }
 

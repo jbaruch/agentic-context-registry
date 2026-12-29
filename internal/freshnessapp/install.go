@@ -27,7 +27,7 @@ type dependencyReconciler interface {
 
 type realizationService interface {
 	ApplyReconciled(context.Context, *os.Root, dependency.State, []realize.StateFile) (realizeapp.Result, error)
-	Run(context.Context, string, []string, realize.Mode) (realizeapp.Result, error)
+	Refresh(context.Context, string) (realizeapp.Result, error)
 }
 
 type installExecutor struct {
@@ -56,7 +56,7 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 		return Result{}, fmt.Errorf("reconcile latest dependencies: %w", err)
 	}
 	if !applied {
-		realized, err = executor.realizer.Run(ctx, root, nil, realize.ModeApply)
+		realized, err = executor.realizer.Refresh(ctx, root)
 		if err != nil {
 			return Result{}, fmt.Errorf("realize reconciled dependencies: %w", err)
 		}

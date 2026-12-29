@@ -131,6 +131,11 @@ func (service *Service) Run(ctx context.Context, projectDirectory string, select
 	return service.run(ctx, projectDirectory, selected, mode, false, false, nil, nil)
 }
 
+// Refresh applies the persisted layout without changing project settings at session start.
+func (service *Service) Refresh(ctx context.Context, projectDirectory string) (Result, error) {
+	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, false, nil, &cli.Invocation{Command: cli.CommandFreshness})
+}
+
 func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool, resolved *dependency.ChangeResult, invocation *cli.Invocation) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
@@ -334,7 +339,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
 	}
-	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil, nil)
+	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil, &cli.Invocation{Command: cli.CommandFreshness})
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -514,6 +519,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	autoAntigravity := invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate) && slices.Contains(agentIDs, "antigravity")
 	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(skillLayout.DuplicateSkills()) > 0
+	if conflictingSharing && command == cli.CommandFreshness {
+		return Result{}, &realize.ConflictError{Operations: []realize.Operation{{
+			Kind: realize.OperationConflict, Path: dependency.ProjectFilename,
+			Reason: fmt.Sprintf("sharedSkills would load package skills twice with the current agent settings. Run %s to update the project layout", commandline.Project(projectDirectory, nil, "realize")),
+		}}}
+	}
 	if len(selected) == 0 && expectedFiles != nil && (autoAntigravity || conflictingSharing) {
 		before := state.Project.SharedSkills
 		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, command); err != nil {

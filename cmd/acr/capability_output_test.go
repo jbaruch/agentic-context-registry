@@ -525,6 +525,11 @@ func TestInstallAdjustsExplicitSharingForGrok(t *testing.T) {
 			if wantShared {
 				t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
 				before := p.snapshot()
+				freshness := p.run(4, "freshness", "run", "--policy", "install")
+				if !strings.Contains(freshness.output(), "sharedSkills would load package skills twice") {
+					t.Fatal(freshness.output())
+				}
+				p.assertUnchanged(before, "freshness must preserve the configured layout")
 				scoped := p.run(2, "realize", "--dry-run", "--agent", "claude-code", "--agent", "grok")
 				_, retry, ok := strings.Cut(strings.TrimSpace(scoped.stderr), "Run ")
 				retryArgs := []string{"realize", "--dry-run"}
