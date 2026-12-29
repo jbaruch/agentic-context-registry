@@ -408,7 +408,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		forward = missing && selected["claude-code"] || bytes.Contains(claude.Content, []byte(marker))
 		// Cursor reads both files. A managed import can coexist with the
 		// operator's notes, including when replacing an old package block.
-		if planned["cursor"] && selected["claude-code"] {
+		if planned["cursor"] {
 			forward = true
 		}
 		if forward {

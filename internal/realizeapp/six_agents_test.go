@@ -835,6 +835,18 @@ func TestPulledCursorLockCannotHideStaleCLISkill(t *testing.T) {
 	}
 }
 
+func TestFreshCodexSubsetPlansSharedRuleHost(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"claude-code", "codex", "cursor"}, firstSource)
+	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Personal notes.\n"), 0644)
+	if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	if countIn(t, root, []string{"AGENTS.md"}, "# Guidance from "+firstSource) != 1 ||
+		string(readProjectFile(t, root, "CLAUDE.md")) != "Personal notes.\n" {
+		t.Fatal("Codex subset failed to deliver rules or changed omitted Claude notes")
+	}
+}
+
 func TestCursorLinkedSharedTreeFollowsNativeSkill(t *testing.T) {
 	root, _, service := sharedSkillFixture(t, []string{"cursor", "claude-code"}, false, firstSource)
 	if err := os.Symlink("../.claude/skills", filepath.Join(root, ".agents/skills")); err != nil {
