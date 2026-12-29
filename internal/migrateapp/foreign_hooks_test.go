@@ -254,6 +254,18 @@ func TestFinalizeRequiresExactDispatcher(t *testing.T) {
 			t.Fatalf("expected only the final dispatcher to retire: %q, %v", got, err)
 		}
 	})
+	t.Run("duplicates across EOF", func(t *testing.T) {
+		root := writeUnmappedConsumer(t)
+		writeProjectFile(t, root, codex, "# keep\n"+native+strings.TrimSuffix(native, "\n"))
+		coexist(t, root)
+		before := hashTreeWithModes(t, root)
+		for _, dry := range []bool{true, false} {
+			report, err := finalize(t, root, dry)
+			if err == nil || !strings.Contains(err.Error(), "hooks.Stop") || report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root)) {
+				t.Fatalf("ambiguous EOF group must refuse without writing dry=%v: %v", dry, err)
+			}
+		}
+	})
 	const group = `{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"Stop\" --agent=claude-code --schema-version=1"}]}`
 	const settings = `{"hooks":{"Stop":[` + group + `]}}`
 	for _, tc := range []struct{ name, path, config string }{
@@ -546,6 +558,30 @@ func TestFinalizeChecksManagedScriptContentForComputedInputs(t *testing.T) {
 	}
 }
 
+func TestFinalizeIgnoresTranslatorDiagnostics(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const script = ".cursor/hooks/acr__example__orphan__audit/run.sh"
+	writeProjectFile(t, root, script, "echo ok\n")
+	writeProjectFile(t, root, "agent/index.js", "console.log(1)\n")
+	snapshot, err := adapter.NewRootSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := snapshot.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	plan := migrate.FinalizePlan{Edits: []migrate.FinalizeEdit{{Path: "tessl.json", Kind: "manifest", Operation: "delete"}}}
+	command := adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, "cursor", "Stop", script, nil)
+	if err := inspectHookInputs(snapshot, &plan, command, "hooks.Stop", ".", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Edits) != 1 || len(plan.Retained) != 0 {
+		t.Fatalf("launcher diagnostics retained unrelated files: %+v", plan.Retained)
+	}
+}
+
 func TestFinalizeKeepsManagedClaudeArguments(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	const script = ".claude/hooks/acr__example__orphan__audit/run audit.py"
@@ -718,7 +754,7 @@ func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			if err := os.MkdirAll(filepath.Join(root, "-tools", "src"), 0755); err != nil {
@@ -1192,7 +1228,7 @@ func TestFinalizeDeletesManifestForUnrelatedHook(t *testing.T) {
 	coexist(t, root)
 	gitCommitFixture(t, root)
 	writeProjectFile(t, root, "package.json", `{"scripts":{"check":"echo ok"}}`)
-	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"prettier src; cat package.json"}]}]}}`)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"prettier src; npx eslint --plugin react .; cat package.json"}]}]}}`)
 	if _, err := finalize(t, root, false); err != nil {
 		t.Fatal(err)
 	}

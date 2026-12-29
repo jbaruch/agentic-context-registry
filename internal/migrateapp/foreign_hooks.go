@@ -164,17 +164,19 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 	}
 	type group struct{ event, raw string }
 	expected := make(map[group]bool)
+	var eol string
 	add := func(event, matcher, command string, args []string) error {
 		raw, err := preserve.RenderHookGroup(host.agent, event, matcher, command, args, content)
 		if err != nil {
 			return err
 		}
-		expected[group{event, string(raw)}] = true
-		// The last TOML line can end at EOF. Only relax the rendered
-		// terminator for matching, keeping the original splice boundaries.
-		if host.format == adapter.ConfigTOML && !bytes.HasSuffix(content, []byte("\n")) {
-			expected[group{event, strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")}] = true
+		if host.format == adapter.ConfigTOML {
+			eol = "\n"
+			if bytes.HasSuffix(raw, []byte("\r\n")) {
+				eol = "\r\n"
+			}
 		}
+		expected[group{event, string(raw)}] = true
 		return nil
 	}
 	for _, install := range installs {
@@ -215,16 +217,36 @@ func (host finalizationConfig) tesslHooks(content []byte, installs []migrate.Pac
 			}
 		}
 	}
-	return preserve.FindForeignHookGroups(host.format, host.path, content, func(event string, raw []byte) bool {
+	var duplicate string
+	selectors, err := preserve.FindForeignHookGroups(host.format, host.path, content, func(event string, raw []byte) bool {
 		if host.format == adapter.ConfigJSON {
 			var compact bytes.Buffer
 			if err := json.Compact(&compact, raw); err != nil {
 				return false
 			}
 			raw = compact.Bytes()
+		} else if !bytes.HasSuffix(raw, []byte("\n")) {
+			// Compare against the renderer's EOL without changing the splice.
+			raw = append(bytes.Clone(raw), eol...)
 		}
-		return expected[group{event, string(raw)}]
+		key := group{event, string(raw)}
+		unused, matched := expected[key]
+		if matched && !unused {
+			duplicate = event
+		}
+		if matched {
+			expected[key] = false
+		}
+		return matched
 	})
+	if err != nil {
+		return nil, err
+	}
+	if duplicate != "" {
+		return nil, &preserve.ConflictError{Code: preserve.CodeConfigConflict, Path: host.path,
+			Message: "Found duplicate entries at hooks." + duplicate + ". Review them and keep only the intended entry."}
+	}
+	return selectors, nil
 }
 
 func (host finalizationConfig) walkHookCommands(value any, visit func(field, command string, hook map[string]any) bool) bool {
@@ -287,7 +309,9 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 		}
 		possibleInput := computed && (edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/") ||
 			nativeInputPattern(raw, strings.ToLower(edit.Path), cwd))
-		if !possibleInput && !strings.Contains(command, stem) {
+		// A path to a personal script below .tessl also needs its manifest.
+		installation := edit.Path == "tessl.json" && strings.Contains(command, ".tessl/")
+		if !installation && !possibleInput && !strings.Contains(command, name) && !mentionsStem(command, stem) {
 			return false
 		}
 		if edit.LinkTarget != "" {
@@ -300,6 +324,24 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 		})
 		return true
 	})
+}
+
+// Bare filenames can occur in expressions such as 'tessl'+'.json'.
+// A hyphen belongs to the token so --plugin does not name plugin.json.
+func mentionsStem(text, stem string) bool {
+	const boundaries = " /\r\n\t=,;:|&()<>+!@#~"
+	for {
+		i := strings.Index(text, stem)
+		if i < 0 {
+			return false
+		}
+		end := i + len(stem)
+		if (i == 0 || strings.IndexByte(boundaries, text[i-1]) >= 0) &&
+			(end == len(text) || strings.IndexByte(boundaries, text[end]) >= 0) {
+			return true
+		}
+		text = text[end:]
+	}
 }
 
 // A native link is itself an input when a hook globs a file below it.
@@ -384,7 +426,8 @@ func inlineHookText(word string) string {
 
 // A rendered package script may also appear in failure diagnostics.
 // Only unquoted command boundaries end its literal argument list.
-func retainManagedArguments(plan *migrate.FinalizePlan, command, reason, cwd string) {
+func managedInputWords(plan *migrate.FinalizePlan, command, reason, cwd string) []string {
+	var inputs []string
 	start, end := -1, 0
 	for _, span := range hookWords.FindAllStringIndex(command, -1) {
 		if start >= 0 && strings.ContainsAny(command[end:span[0]], "\n;&|") {
@@ -395,11 +438,15 @@ func retainManagedArguments(plan *migrate.FinalizePlan, command, reason, cwd str
 		if start < 0 && strings.Contains(name, "/hooks/acr__") && fs.ValidPath(name) && strings.HasPrefix(name, ".") {
 			start = span[1]
 		}
+		if start >= 0 {
+			inputs = append(inputs, command[span[0]:span[1]])
+		}
 		end = span[1]
 	}
 	if start >= 0 {
 		retainHookInputs(plan, command[start:end], reason, cwd)
 	}
+	return inputs
 }
 
 // Inspect project files once. Never execute them or follow a second hop.
@@ -408,12 +455,13 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 	command = strings.ReplaceAll(command, adapter.ClaudeHookProjectPrefix, "")
 	// A recorded wrapper is ACR boilerplate. Inspect the package script and
 	// its arguments without matching words from the launcher itself.
+	var words []string
 	if generated {
-		retainManagedArguments(plan, command, reason, cwd)
+		words = managedInputWords(plan, command, reason, cwd)
 	} else {
 		retainHookInputs(plan, command, reason, cwd)
+		words = hookWords.FindAllString(command, -1)
 	}
-	words := hookWords.FindAllString(command, -1)
 	if argument && len(words) > 1 {
 		// A single argv entry can itself be a filename with spaces.
 		words = append(words, command)
@@ -421,7 +469,10 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 	// A quoted inline command (e.g. sh -c 'sh scripts/check.sh') can name
 	// a project file. Probe its words too, without following another script.
 	for _, word := range words {
-		if inner := inlineHookText(word); inner != word {
+		if inner := inlineHookText(word); inner != word && !generated {
+			if strings.ContainsAny(inner, "*?[") {
+				retainHookInputs(plan, inner, reason, cwd)
+			}
 			words = append(words, hookWords.FindAllString(inner, -1)...)
 		}
 	}
