@@ -1016,17 +1016,24 @@ func validateSourceCollisions(declarations []dependency.Declaration, mappedFrom 
 	return nil
 }
 
-func (service *Service) resolveMapping(ctx context.Context, existing dependency.State, mapping migrate.Mapping) (string, dependency.LockedDependency, *dependency.Release, bool, error) {
-	declaration, hasDeclaration := declarationBySource(existing.Project.Dependencies, mapping.Source)
-	locked, hasLock := lockBySource(existing.Lock.Dependencies, mapping.Source)
-	if mapping.Explicit || mapping.Requested == "latest" {
-		if hasDeclaration && hasLock && declaration.Requested == mapping.Requested && locked.Requested == mapping.Requested {
-			return mapping.Requested, locked, nil, true, nil
-		}
-		return mapping.Requested, dependency.LockedDependency{}, nil, false, nil
+func matchingLock(existing dependency.State, mapping migrate.Mapping) (dependency.LockedDependency, bool) {
+	declaration, declared := declarationBySource(existing.Project.Dependencies, mapping.Source)
+	locked, found := lockBySource(existing.Lock.Dependencies, mapping.Source)
+	if !declared || !found || declaration.Requested != locked.Requested {
+		return dependency.LockedDependency{}, false
 	}
-	if hasDeclaration && hasLock && declaration.Requested == locked.Requested && dependency.TagMatchesVersion(locked.Tag, mapping.TesslVersion) {
-		return declaration.Requested, locked, nil, true, nil
+	if mapping.Explicit || mapping.Requested == "latest" {
+		return locked, locked.Requested == mapping.Requested
+	}
+	return locked, dependency.TagMatchesVersion(locked.Tag, mapping.TesslVersion)
+}
+
+func (service *Service) resolveMapping(ctx context.Context, existing dependency.State, mapping migrate.Mapping) (string, dependency.LockedDependency, *dependency.Release, bool, error) {
+	if locked, ok := matchingLock(existing, mapping); ok {
+		return locked.Requested, locked, nil, true, nil
+	}
+	if mapping.Explicit || mapping.Requested == "latest" {
+		return mapping.Requested, dependency.LockedDependency{}, nil, false, nil
 	}
 	repository, err := dependency.ParseSource(mapping.Source)
 	if err != nil {

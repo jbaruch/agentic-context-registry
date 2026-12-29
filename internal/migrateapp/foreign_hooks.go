@@ -42,10 +42,16 @@ func isDispatcher(command string, args any) bool {
 	}
 	switch path.Base(hookQuoting.Replace(words[0])) {
 	case "sh", "bash", "dash", "zsh", "ksh":
-		if len(words) < 3 || !strings.HasPrefix(words[1], "-") || !strings.HasSuffix(words[1], "c") {
-			return false
+		for i := 1; i+1 < len(words); i++ {
+			flag := hookQuoting.Replace(words[i])
+			if !strings.HasPrefix(flag, "-") || flag == "--" {
+				break
+			}
+			if !strings.HasPrefix(flag, "--") && strings.Contains(flag, "c") {
+				words = hookWords.FindAllString(inlineHookText(words[i+1]), -1)
+				break
+			}
 		}
-		words = hookWords.FindAllString(inlineHookText(words[2]), -1)
 	}
 	return len(words) >= 3 && hookQuoting.Replace(path.Base(words[0])) == "tessl" &&
 		hookQuoting.Replace(words[1]) == "hook" && hookQuoting.Replace(words[2]) == "run"
@@ -178,6 +184,8 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, genera
 
 var hookWords = regexp.MustCompile(`(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>])+`)
 
+var inlineHookEscapes = strings.NewReplacer(`\\`, `\`, `\"`, `"`)
+
 // Strip just the enclosing command quotes. The inner matcher still needs
 // the script's quotes to keep filenames containing spaces together.
 func inlineHookText(word string) string {
@@ -188,7 +196,7 @@ func inlineHookText(word string) string {
 	case '\'':
 		return word[1 : len(word)-1]
 	case '"':
-		return strings.ReplaceAll(word[1:len(word)-1], `\"`, `"`)
+		return inlineHookEscapes.Replace(word[1 : len(word)-1])
 	}
 	return word
 }

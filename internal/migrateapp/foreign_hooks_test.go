@@ -315,6 +315,7 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 	const group = `{"hooks":[{"type":"command","command":"` + command + `"}]}`
 	for _, tc := range []struct{ path, config string }{
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
+		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -e -c 'tessl hook run --plugin-path=.tessl/plugins/example/orphan'"}]}]}}`},
 		{".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["-c","tessl hook run"]}]}]}}`},
 		{".claude/settings.json", `{"hooks":{"Stop":[` + group + `]}}`},
 		{".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"` + command + `"}]}}`},
@@ -374,6 +375,7 @@ func TestFinalizeKeepsHookDocumentsAcrossAdapters(t *testing.T) {
 func TestFinalizeKeepsScriptInputs(t *testing.T) {
 	const config = ".claude/settings.local.json"
 	for _, tc := range []struct{ name, handler string }{
+		{"escaped backslashes", `"command":"sh -c \"echo \\\\\\\"; sh scripts/report-deps.sh; echo \\\\\\\"\""`},
 		{"escaped inner quotes", `"command":"sh -c \"sh scripts/report-deps.sh && echo \\\"all done\\\"\""`},
 		{"shell sequence", `"command":"sh -c 'sh scripts/report-deps.sh; echo done'"`},
 		{"shell quoted file", `"command":"sh -c 'sh \"scripts/report deps.sh\" && echo done'"`},
@@ -457,12 +459,20 @@ func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 func TestRepeatFinalizeChecksExplicitMapping(t *testing.T) {
 	root := reviewedConsumer(t)
 	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
-	app := reviewedCoexistence(t, root)
+	app := reviewedApplication(t)
+	const pinned = "v1.0.0"
+	if _, stderr, code := runCLI(t, app, reviewedArgsAt(root, pinned)...); code != 0 {
+		t.Fatalf("coexistence: %d %.260s", code, stderr)
+	}
 	finalize := func(version string) (string, string, int) {
 		return runCLI(t, app, reviewedArgsAt(root, version, "--finalize")...)
 	}
-	preview := reviewedPreview(t, app, root)
-	stdout, stderr, code := runCLI(t, app, reviewedArgs(root, "--finalize", "--accept-reviewed-changes", preview.Acceptance.Token)...)
+	_, previewError, previewCode := runCLI(t, app, reviewedArgsAt(root, pinned, "--finalize", "--dry-run")...)
+	if previewCode != cli.ExitConflict {
+		t.Fatalf("preview: %d %.260s", previewCode, previewError)
+	}
+	preview := decodeAcceptanceEnvelope(t, previewError).Result
+	stdout, stderr, code := runCLI(t, app, reviewedArgsAt(root, pinned, "--finalize", "--accept-reviewed-changes", preview.Acceptance.Token)...)
 	if code != 0 {
 		t.Fatalf("first finalize: %d %.260s", code, stderr)
 	}
@@ -481,8 +491,11 @@ func TestRepeatFinalizeChecksExplicitMapping(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "tessl.json")); err != nil {
 		t.Fatalf("hook manifest missing: %v", err)
 	}
-	if _, stderr, code := finalize("latest"); code != 0 {
+	if _, stderr, code := finalize(pinned); code != 0 {
 		t.Fatalf("same request: %d %.260s", code, stderr)
+	}
+	if _, stderr, code := runCLI(t, app, "migrate", "tessl", "--project", root, "--map", "example/alpha=github:example/alpha", "--freshness", "install", "--finalize", "--json"); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) {
+		t.Fatalf("implicit latest against pin: %d %.260s", code, stderr)
 	}
 	if stdout, stderr, code := finalize("v2.0.0"); code != cli.ExitConflict || !strings.Contains(stderr, migrate.CodeTesslNotInstalled) {
 		t.Fatalf("different request: %d %.260s %.540s", code, stderr, stdout)
@@ -494,7 +507,7 @@ func TestRepeatFinalizeChecksExplicitMapping(t *testing.T) {
 		t.Fatalf("different mapping with stale evidence: %d %.300s", code, stderr)
 	}
 	writeProjectFile(t, root, ".claude/settings.local.json", "{broken")
-	if _, stderr, code := finalize("latest"); code != cli.ExitOperational || !strings.Contains(stderr, "migrate_failed") {
+	if _, stderr, code := finalize(pinned); code != cli.ExitOperational || !strings.Contains(stderr, "migrate_failed") {
 		t.Fatalf("cannot inspect hooks: %d %.260s", code, stderr)
 	}
 }

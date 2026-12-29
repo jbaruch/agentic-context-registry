@@ -208,15 +208,11 @@ func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cl
 			}
 			tiers = append(tiers, Mapping{From: pkg.TesslIdentity, Source: "tessl:" + pkg.TesslIdentity, Origin: MappingOriginManifest})
 		}
-		requested := pkg.Version
-		if installLatest || requested == "" {
-			requested = "latest"
-		}
 		selected := tiers[len(tiers)-1]
 		selected.TesslVersion = pkg.Version
-		selected.Requested = effectiveRequested(selected, requested)
+		selected.Requested = selected.EffectiveRequest(pkg.Version, installLatest)
 		for index := len(tiers) - 2; index >= 0; index-- {
-			if tiers[index].Source != selected.Source || effectiveRequested(tiers[index], requested) != selected.Requested {
+			if tiers[index].Source != selected.Source || tiers[index].EffectiveRequest(pkg.Version, installLatest) != selected.Requested {
 				selected.Overrides = append(selected.Overrides, tiers[index].Origin)
 			}
 		}
@@ -226,9 +222,13 @@ func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cl
 	return result, nil
 }
 
-func effectiveRequested(mapping Mapping, tesslVersion string) string {
+// EffectiveRequest applies the migration freshness policy to an unpinned mapping.
+func (mapping Mapping) EffectiveRequest(tesslVersion string, installLatest bool) string {
 	if mapping.Requested != "" {
 		return mapping.Requested
+	}
+	if installLatest || tesslVersion == "" {
+		return "latest"
 	}
 	return tesslVersion
 }

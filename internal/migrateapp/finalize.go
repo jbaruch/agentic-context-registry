@@ -18,6 +18,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -69,10 +70,13 @@ func completedFinalization(root *os.Root, options Options) (migrate.MigrationRep
 			sources[mapping.From] = mapping
 		}
 	}
-	for id := range versions {
+	policy, _ := freshness.Resolve(state.Project.Freshness, string(freshness.PolicyInstall), options.InstallLatest)
+	for id, version := range versions {
 		if mapping, mapped := sources[id]; mapped {
-			locked, present := lockBySource(state.Lock.Dependencies, mapping.Source)
-			if !present || !realized[mapping.Source] || mapping.Requested != "" && locked.Requested != mapping.Requested {
+			mapping.Explicit = mapping.Requested != ""
+			mapping.TesslVersion = version
+			mapping.Requested = mapping.EffectiveRequest(version, policy == freshness.PolicyInstall)
+			if _, matches := matchingLock(state, mapping); !matches || !realized[mapping.Source] {
 				return migrate.MigrationReport{}, nil
 			}
 			continue
