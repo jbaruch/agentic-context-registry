@@ -1,6 +1,7 @@
 package migrateapp
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -775,11 +776,26 @@ func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"python3 scripts/audit.pyz", "cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			if err := os.MkdirAll(filepath.Join(root, "-tools", "src"), 0755); err != nil {
 				t.Fatal(err)
+			}
+			if input == "python3 scripts/audit.pyz" {
+				var archive strings.Builder
+				writer := zip.NewWriter(&archive)
+				main, err := writer.CreateHeader(&zip.FileHeader{Name: "__main__.py", Method: zip.Store})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := main.Write([]byte("open('.claude/skills/tessl__review/SKILL.md').read()")); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatal(err)
+				}
+				writeProjectFile(t, root, "scripts/audit.pyz", archive.String())
 			}
 			encoded, err := json.Marshal(input)
 			if err != nil {

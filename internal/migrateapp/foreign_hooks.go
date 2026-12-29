@@ -303,10 +303,6 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 // Script bodies include unrelated expansions, comments and data literals.
 // Only a computed path or matching pattern provides evidence about an input.
 func retainFileInputs(plan *migrate.FinalizePlan, content, reason, cwd string) {
-	if strings.IndexByte(content, 0) >= 0 {
-		retainHookInputs(plan, "$", reason+" (binary input)", cwd)
-		return
-	}
 	computed := strings.ContainsAny(content, "$`%*?[{") &&
 		(strings.Contains(strings.ToLower(content), "tessl") || strings.Contains(content, "/$") || strings.Contains(content, "/%"))
 	matchHookInputs(plan, content, reason, cwd, computed)
@@ -314,8 +310,15 @@ func retainFileInputs(plan *migrate.FinalizePlan, content, reason, cwd string) {
 
 func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, computed bool) {
 	command := strings.ToLower(hookRoot.Replace(hookQuoting.Replace(raw)))
+	// Opaque bytes can still contain literal paths (e.g. a stored zip
+	// member). Keep the state and scan names without tokenizing the binary.
+	binary := strings.IndexByte(raw, 0) >= 0
+	if binary {
+		reason += " (binary input)"
+	}
+	glob := strings.ContainsAny(command, "*?[")
 	var patterns []string
-	if strings.ContainsAny(command, "*?[") {
+	if glob && !binary {
 		patterns = nativeInputPatterns(raw, cwd)
 	}
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
@@ -331,7 +334,11 @@ func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, comput
 		state := edit.Path == "tessl.json" || strings.HasPrefix(edit.Path, ".tessl/")
 		// A path to a personal script below .tessl also needs its manifest.
 		installation := edit.Path == "tessl.json" && strings.Contains(command, ".tessl/")
-		keep := installation || state && computed || strings.Contains(command, name) || mentionsStem(command, stem)
+		keep := installation || state && (computed || binary) || strings.Contains(command, name) || mentionsStem(command, stem)
+		if binary && glob && edit.LinkTarget != "" {
+			// Shell token boundaries in a binary cannot rule out a glob.
+			keep = true
+		}
 		if !keep && !slices.ContainsFunc(patterns, func(pattern string) bool {
 			return patternUsesPath(pattern, strings.ToLower(edit.Path))
 		}) {
@@ -352,7 +359,7 @@ func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, comput
 // Bare filenames can occur in expressions such as 'tessl'+'.json'.
 // A hyphen belongs to the token so --plugin does not name plugin.json.
 func mentionsStem(text, stem string) bool {
-	const boundaries = " ./\r\n\t=,;:|&()<>+!@#~"
+	const boundaries = "\x00 ./\r\n\t=,;:|&()<>+!@#~"
 	for {
 		i := strings.Index(text, stem)
 		if i < 0 {
