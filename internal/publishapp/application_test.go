@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
 	"net/http"
@@ -611,7 +614,7 @@ func TestAuthorRefusals(t *testing.T) {
 		parts []string
 	}{
 		{[]string{"validate", "agent-plugin.yaml", "--json"}, []string{`"code":"git_access_failed"`}},
-		{[]string{"validate", "agent-plugin.yaml"}, []string{"package directory", "acr validate ."}},
+		{[]string{"validate", "agent-plugin.yaml"}, []string{"package directory", "Nothing was written"}},
 		{[]string{"validate"}, []string{"line", "Fix", "acr validate ."}},
 	} {
 		got := run(tc.args...)
@@ -710,8 +713,33 @@ func TestAuthorRefusals(t *testing.T) {
 	}
 }
 
+func TestValidateManifestThroughSymlinkParent(t *testing.T) {
+	dir := t.TempDir()
+	nested := filepath.Join(dir, "selected", "nested")
+	if err := os.MkdirAll(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(nested, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "selected", manifest.Filename), []byte("name: ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "link") + "/../" + manifest.Filename
+	var out, diag bytes.Buffer
+	code := cli.New(&out, &diag, newApplication(nil, nil), cli.Build{Version: "test"}).Run(t.Context(), []string{"validate", path})
+	if code != cli.ExitOperational || !strings.Contains(diag.String(), "package directory") || strings.Contains(diag.String(), "Run acr validate") {
+		t.Fatalf("unsafe file-argument recovery: exit %d, %s", code, &diag)
+	}
+}
+
 func TestAuthorRecoveryCommands(t *testing.T) {
 	example, err := filepath.Abs("../../examples/minimal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites := authorRecoverySites(t)
+	shell, err := exec.LookPath("sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -740,6 +768,33 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 	if err := os.Remove(filepath.Join(project, missing, "rules/project-guidance.md")); err != nil {
 		t.Fatal(err)
 	}
+	complete := target + "/complete"
+	if err := os.CopyFS(filepath.Join(project, complete), os.DirFS(filepath.Join(filepath.Dir(example), "complete"))); err != nil {
+		t.Fatal(err)
+	}
+	general := target + "/general"
+	if err := os.CopyFS(filepath.Join(project, general), os.DirFS(filepath.Join(project, complete))); err != nil {
+		t.Fatal(err)
+	}
+	suite := filepath.Join(project, general, "checks/scenarios")
+	if err := os.Rename(filepath.Join(suite, "skills/review-change/empty-slice"), filepath.Join(suite, "general")); err != nil {
+		t.Fatal(err)
+	}
+	skills := project + "/lint fixtures"
+	skill := "broken's skill"
+	if err := os.MkdirAll(filepath.Join(skills, skill), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skills, skill, "SKILL.md"), []byte("# Missing frontmatter"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	empty := project + "/empty skill"
+	if err := os.MkdirAll(empty, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(empty, "SKILL.md"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	prepared := fixturePrepared(t)
 	client := dependency.NewGitHubClient(
 		dependency.WithHTTPClient(&http.Client{Transport: rejectedDraftTransport{}}),
@@ -749,19 +804,44 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 	remote := &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true, createErr: rejection}
 	preview := cli.ApplicationFunc(func(_ context.Context, in cli.Invocation) (cli.Result, error) { return eval.Execute(in) })
 	app := newApplication(NewService(fakePreparer{prepared: prepared}, remote), skillquality.NewApplication(preview))
-	for _, tc := range []struct{ args, want []string }{
-		{[]string{"validate", target, "--project", project}, nil},
-		{[]string{"validate", target + "/agent-plugin.yaml", "--project", project, "--json"}, []string{"validate", target, "--project", project, "--json"}},
-		{[]string{"validate", missing, "--project", project, "--json"}, nil},
-		{[]string{"eval", valid, "--project", project, "--repeats", "4"}, nil},
-		{[]string{"publish", target, "--project", project}, nil},
-		{[]string{"lint", "--project", project, "--root", target, "--max-lines", "11"}, nil},
-		{[]string{"review", "--runner", "claude", "--project", project}, nil},
-		{[]string{"eval", target, "--skill", "demo", "--runner", "claude", "--project", project, "--repeats", "3", "--json"}, []string{"eval", target, "--skill", "demo", "--runner", "claude-code", "--project", project, "--repeats", "3", "--json"}},
+	covered := make(map[string]map[string]bool)
+	// Each row names the diagnostic at the suggestion site, so reaching an earlier
+	// refusal for the same command cannot accidentally satisfy the test.
+	for _, tc := range []struct {
+		producer, diagnosis string
+		args, want          []string
+	}{
+		{"publishapp.validateAt", "YAML error in", []string{"validate", target, "--project", project}, nil},
+		{"publishapp.validateAt", "declares a missing path", []string{"validate", missing, "--project", project, "--json"}, nil},
+		{"eval.Execute", "fix the suite", []string{"eval", valid, "--project", project, "--repeats", "4"}, nil},
+		{"publishapp.Execute", "GitHub rejected draft", []string{"publish", target, "--project", project}, nil},
+		{"skillquality.executeProject", "Cannot read skills", []string{"lint", "--project", project, "--root", target, "--max-lines", "11"}, nil},
+		{"skillquality.lintSkill", "correct the reported skill lint errors", []string{"lint", skill, "--project", skills, "--root", ".", "--max-lines", "11"}, nil},
+		{"skillquality.executeProject", "correct the reported skill lint errors", []string{"lint", "--project", skills}, nil},
+		{"skillquality.executeProject", "Claude Code is unavailable", []string{"review", "--runner", "claude", "--project", skills}, nil},
+		{"skillquality.executeProject", "address the reported skill review errors", []string{"review", "--runner", "claude", "--project", empty}, nil},
+		{"eval.Execute", "This package has scenarios for", []string{"eval", complete, "--skill", "typo", "--project", project}, []string{"eval", complete, "--skill", "review-change", "--project", project}},
+		{"eval.Execute", "has no scenarios", []string{"eval", general, "--skill", "review-change", "--project", project}, []string{"eval", general, "--project", project}},
+		{"eval.Execute", "Preview all scenarios", []string{"eval", general, "--skill", "typo", "--project", project}, []string{"eval", general, "--project", project}},
+		{"skillquality.executeProject", "Cannot read skills", []string{"review", "--runner", "claude", "--project", project}, nil},
+		{"eval.Execute", "For eval, use", []string{"eval", target, "--skill", "demo", "--runner", "claude", "--project", project, "--repeats", "3", "--json"}, []string{"eval", target, "--skill", "demo", "--runner", "claude-code", "--project", project, "--repeats", "3", "--json"}},
+		{"publishapp.Execute", "To check this directory", []string{"publish", valid, "--project", project}, []string{"validate", valid, "--project", project}},
+		{"publishapp.Execute", "preview publication with", []string{"publish", valid, "--project", project}, []string{"publish", valid, "--project", project, "--dry-run"}},
 	} {
-		t.Run(tc.args[0], func(t *testing.T) {
+		if covered[tc.producer] == nil {
+			covered[tc.producer] = make(map[string]bool)
+		}
+		covered[tc.producer][tc.diagnosis] = true
+		t.Run(tc.args[0]+"/"+tc.diagnosis, func(t *testing.T) {
+			if tc.args[0] == "review" {
+				t.Setenv("PATH", t.TempDir())
+			}
+			runnerApp := app
+			if tc.args[0] == "publish" && tc.args[1] == valid {
+				runnerApp = newApplication(NewService(publish.NewBuilder("test"), nil), nil)
+			}
 			var stdout, stderr bytes.Buffer
-			if code := cli.New(&stdout, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), tc.args); code == 0 {
+			if code := cli.New(&stdout, &stderr, runnerApp, cli.Build{Version: "1.0.0"}).Run(t.Context(), tc.args); code == 0 {
 				t.Fatalf("expected failure, got %s", stdout.String())
 			}
 			message := stderr.String()
@@ -772,17 +852,21 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 				}
 				message = env.Error.Message
 			}
-			_, cmd, found := strings.Cut(message, "acr "+tc.args[0]+" ")
+			_, after, found := strings.Cut(message, tc.diagnosis)
 			if !found {
-				t.Fatalf("missing retry in %q", message)
-			}
-			args, err := exec.Command("sh", "-c", `printf '%s\0' `+strings.TrimSuffix(cmd, "\n")).Output()
-			if err != nil {
-				t.Fatalf("parse %q: %v", cmd, err)
+				t.Fatalf("missing diagnosis %q in %q", tc.diagnosis, message)
 			}
 			want := tc.want
 			if want == nil {
 				want = tc.args
+			}
+			_, cmd, found := strings.Cut(after, "acr "+want[0]+" ")
+			if !found {
+				t.Fatalf("missing retry in %q", message)
+			}
+			args, err := exec.Command(shell, "-c", `capture() { printf '%s\0' "$@"; exit; }; capture `+cmd).Output()
+			if err != nil {
+				t.Fatalf("parse %q: %v", cmd, err)
 			}
 			got := strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")
 			if !slices.Equal(got, want[1:]) {
@@ -790,4 +874,45 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 			}
 		})
 	}
+	for producer, count := range sites {
+		if got := len(covered[producer]); got != count {
+			t.Errorf("%s builds %d recovery commands, table covers %d sites", producer, count, got)
+		}
+	}
+}
+
+// Inventory calls to the shared command builder in the author applications.
+// The public Service.Publish wrapper provides an alternate entry to the same
+// publisher. Runner discovery prints a suggestion on success.
+func authorRecoverySites(t *testing.T) map[string]int {
+	t.Helper()
+	sites := map[string]int{"publishapp.Publish": -1, "skillquality.listReviewRunners": -1}
+	for _, dir := range []string{".", "../eval", "../skillquality"} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			src, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, decl := range src.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok {
+					continue
+				}
+				producer := src.Name.Name + "." + fn.Name.Name
+				for call := range ast.Preorder(fn.Body) {
+					if sel, ok := call.(*ast.SelectorExpr); ok && sel.Sel.Name == "AuthorCommand" {
+						sites[producer]++
+					}
+				}
+			}
+		}
+	}
+	return sites
 }

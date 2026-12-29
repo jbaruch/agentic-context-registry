@@ -87,7 +87,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 func publicationError(err error) error {
 	var refusal *publish.Error
 	if errors.As(err, &refusal) {
-		actionable := refusal.Code == publish.CodeReleaseExists || dependency.IsGitHubStatus(refusal, http.StatusUnprocessableEntity)
+		actionable := refusal.Actionable || refusal.Code == publish.CodeReleaseExists || dependency.IsGitHubStatus(refusal, http.StatusUnprocessableEntity)
 		return &cli.Error{ExitCode: cli.ExitOperational, Actionable: actionable, Code: refusal.Code, Message: refusal.Message, TextMessage: refusal.TextMessage, Cause: err}
 	}
 	var validation *manifest.ValidationErrors

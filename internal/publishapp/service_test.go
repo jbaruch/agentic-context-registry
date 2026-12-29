@@ -252,6 +252,8 @@ type fakeReleases struct {
 	uploadErrorAt      int
 	corruptAt          int
 	createErr          error
+	deleteErr          error
+	publishErr         error
 	assetBytes         []byte
 	assetErr           error
 	assetDownloadCalls int
@@ -298,12 +300,18 @@ func (fake *fakeReleases) UploadAsset(_ context.Context, _ dependency.Repository
 
 func (fake *fakeReleases) PublishRelease(_ context.Context, _ dependency.Repository, releaseID int64) (dependency.Release, error) {
 	fake.publishCalls++
+	if fake.publishErr != nil {
+		return dependency.Release{}, fake.publishErr
+	}
 	fake.draft = false
 	return dependency.Release{ID: releaseID, Tag: "v1.0.0", HTMLURL: "https://github.com/example/all-agents/releases/tag/v1.0.0"}, nil
 }
 
 func (fake *fakeReleases) DeleteRelease(context.Context, dependency.Repository, int64) error {
 	fake.deleteCalls++
+	if fake.deleteErr != nil {
+		return fake.deleteErr
+	}
 	fake.exists = false
 	fake.existing = dependency.Release{}
 	return nil
@@ -329,4 +337,68 @@ func fixturePrepared(t *testing.T) publish.Prepared {
 		t.Fatal(err)
 	}
 	return publish.Prepared{Manifest: value, Identity: identity, Assets: assets}
+}
+
+type incompleteUpload struct{ *fakeReleases }
+
+type truncatedAssetResponse struct{}
+
+func (truncatedAssetResponse) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{Request: req, StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader(`{"id":`))}, nil
+}
+
+func (r incompleteUpload) UploadAsset(ctx context.Context, repo dependency.Repository, id int64, name, contentType string, body []byte) (dependency.ReleaseAsset, []byte, error) {
+	client := dependency.NewGitHubClient(dependency.WithHTTPClient(&http.Client{Transport: truncatedAssetResponse{}}), dependency.WithTokenProvider(func(context.Context) string { return "fixture" }))
+	return client.UploadAsset(ctx, repo, id, name, contentType, body)
+}
+
+func TestPublishUploadWithTruncatedReceipt(t *testing.T) {
+	p := fixturePrepared(t)
+	remote := incompleteUpload{&fakeReleases{tagCommit: p.Identity.Commit, tagExists: true}}
+	_, err := NewService(fakePreparer{prepared: p}, remote).Publish(t.Context(), ".", false)
+	assertPublishCode(t, err, publish.CodeReleaseUpload)
+	for _, part := range []string{"created draft #2", p.Assets.Archive.Name, "may have been accepted", p.Manifest.Source.Repository + "/releases", "unexpected EOF"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("missing %q in %v", part, err)
+		}
+	}
+	if remote.publishCalls != 0 {
+		t.Fatal("published without an upload receipt")
+	}
+}
+
+func TestPublishMutationReceipts(t *testing.T) {
+	p := fixturePrepared(t)
+	for _, tc := range []struct {
+		operation string
+		failure   error
+		want      string
+	}{
+		{"Deletion", io.EOF, "may have been accepted"},
+		{"Draft creation", io.EOF, "may have been accepted"},
+		{"Publication", io.EOF, "may have been accepted"},
+		{"Publication", &dependency.GitHubAPIError{StatusCode: http.StatusForbidden, Message: "access denied"}, "was rejected"},
+	} {
+		t.Run(tc.operation+"/"+tc.want, func(t *testing.T) {
+			remote := &fakeReleases{tagCommit: p.Identity.Commit, tagExists: true}
+			switch tc.operation {
+			case "Deletion":
+				remote.exists = true
+				remote.existing = dependency.Release{ID: 1, Draft: true, Assets: []dependency.ReleaseAsset{{Name: publish.MetadataAssetName}}}
+				remote.assetBytes = p.Assets.Metadata.Bytes
+				remote.deleteErr = tc.failure
+			case "Draft creation":
+				remote.createErr = tc.failure
+			case "Publication":
+				remote.publishErr = tc.failure
+			}
+			_, err := NewService(fakePreparer{prepared: p}, remote).Publish(t.Context(), ".", false)
+			assertPublishCode(t, err, publish.CodeReleaseUpload)
+			for _, part := range []string{tc.operation, tc.want, tc.failure.Error(), p.Manifest.Source.Repository + "/releases"} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("missing %q in %v", part, err)
+				}
+			}
+		})
+	}
 }

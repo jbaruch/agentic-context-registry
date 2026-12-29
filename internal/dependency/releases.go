@@ -155,7 +155,7 @@ func (client *GitHubClient) CreateReleaseWithNotes(ctx context.Context, reposito
 	}
 	release := response.release()
 	if release.ID <= 0 || !release.Draft || release.Tag != tag {
-		return Release{}, diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid draft metadata for tag %q", tag), "delete the malformed release and retry")
+		return Release{}, diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid draft metadata for tag %q", tag), "inspect the draft before making changes")
 	}
 	return release, nil
 }
@@ -186,7 +186,7 @@ func (client *GitHubClient) UploadAsset(ctx context.Context, repository Reposito
 		return ReleaseAsset{}, nil, fmt.Errorf("decode uploaded release asset %q: %w", name, err)
 	}
 	if asset.ID <= 0 || asset.Name != name || asset.URL == "" {
-		return ReleaseAsset{}, nil, diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid uploaded asset metadata for %q", name), "leave the release as a draft and retry")
+		return ReleaseAsset{}, nil, diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid uploaded asset metadata for %q", name), "inspect the draft assets before making changes")
 	}
 	verified, err := client.DownloadReleaseAsset(ctx, repository, asset)
 	if err != nil {

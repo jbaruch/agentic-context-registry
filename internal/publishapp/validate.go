@@ -34,8 +34,7 @@ func validateAt(ctx context.Context, root string, in cli.Invocation) (cli.Result
 	// Git is optional here: a directory outside a work tree is walked whole, and
 	// one inside it skips what Git ignores so validate lists what publish will read.
 	if info, statErr := os.Stat(root); statErr == nil && !info.IsDir() {
-		in.ValidationPath = filepath.Dir(in.ValidationPath)
-		return cli.Result{}, cli.Error{Code: publish.CodeGitAccess, ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Pass the package directory containing agent-plugin.yaml. Nothing was written. Run %s", in.AuthorCommand())
+		return cli.Result{}, cli.Error{Code: publish.CodeGitAccess, ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Pass the package directory containing agent-plugin.yaml. Nothing was written.")
 	}
 	list, err := publish.PackageListing(ctx, root)
 	var value manifest.Manifest

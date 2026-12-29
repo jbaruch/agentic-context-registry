@@ -105,7 +105,7 @@ func (service *Service) publish(ctx context.Context, root string, dryRun bool, r
 	}()
 	if exists {
 		if err := service.releases.DeleteRelease(ctx, repository, existing.ID); err != nil {
-			return Result{}, refusal(publish.CodeReleaseUpload, "delete stale ACR draft release %s: %v", prepared.Identity.Tag, err)
+			return Result{}, mutationFailure(repository, fmt.Sprintf("Deletion of draft #%d", existing.ID), err)
 		}
 		changes = append(changes, fmt.Sprintf("ACR deleted the previous draft #%d.", existing.ID))
 	}
@@ -115,7 +115,7 @@ func (service *Service) publish(ctx context.Context, root string, dryRun bool, r
 		if errors.As(err, &api) && api.StatusCode == http.StatusUnprocessableEntity {
 			return Result{}, service.rejectedDraft(ctx, repository, prepared, retry, api)
 		}
-		return Result{}, refusal(publish.CodeReleaseUpload, "create draft release %s: %v", prepared.Identity.Tag, err)
+		return Result{}, mutationFailure(repository, fmt.Sprintf("Draft creation for %s", prepared.Identity.Tag), err)
 	}
 	changes = append(changes, fmt.Sprintf("ACR created draft #%d.", draft.ID))
 	for _, asset := range []publish.Asset{prepared.Assets.Archive, prepared.Assets.Metadata, prepared.Assets.Checksums} {
@@ -124,7 +124,10 @@ func (service *Service) publish(ctx context.Context, root string, dryRun bool, r
 			changes = append(changes, fmt.Sprintf("Uploaded %q.", asset.Name))
 		}
 		if err != nil {
-			return Result{}, refusal(publish.CodeReleaseUpload, "upload release asset %q: %v\nrelease %s remains a draft", asset.Name, err, prepared.Identity.Tag)
+			if uploaded.ID <= 0 {
+				return Result{}, mutationFailure(repository, fmt.Sprintf("Upload of %q", asset.Name), err)
+			}
+			return Result{}, refusal(publish.CodeReleaseUpload, "Could not verify uploaded asset %q: %v\nrelease %s remains a draft", asset.Name, err, prepared.Identity.Tag)
 		}
 		localDigest := sha256.Sum256(asset.Bytes)
 		remoteDigest := sha256.Sum256(remoteBytes)
@@ -144,14 +147,28 @@ func (service *Service) publish(ctx context.Context, root string, dryRun bool, r
 	}
 	published, err := service.releases.PublishRelease(ctx, repository, draft.ID)
 	if err != nil {
-		return Result{}, refusal(publish.CodeReleaseUpload, "publish verified draft release %s: %v\ncheck the release on GitHub before retrying", prepared.Identity.Tag, err)
+		return Result{}, mutationFailure(repository, fmt.Sprintf("Publication of draft #%d", draft.ID), err)
 	}
 	if published.ID != draft.ID || published.Draft || published.Prerelease {
-		return Result{}, refusal(publish.CodeReleaseUpload, "GitHub returned non-final metadata for release %s\ninspect the release before retrying", prepared.Identity.Tag)
+		return Result{}, mutationFailure(repository, fmt.Sprintf("Publication of draft #%d", draft.ID), errors.New("GitHub returned non-final release metadata"))
 	}
 	result.ReleaseID = published.ID
 	result.ReleaseURL = published.HTMLURL
 	return result, nil
+}
+
+// A missing receipt cannot establish whether a write took effect. A client
+// rejection (except a timeout) does establish that GitHub refused the request.
+func mutationFailure(repository dependency.Repository, operation string, err error) *publish.Error {
+	state := "may have been accepted"
+	var api *dependency.GitHubAPIError
+	if errors.As(err, &api) && api.StatusCode >= 400 && api.StatusCode < 500 && api.StatusCode != http.StatusRequestTimeout {
+		state = "was rejected"
+	}
+	failure := refusal(publish.CodeReleaseUpload, "%s %s: %v\nCheck https://github.com/%s/releases before retrying.", operation, state, err, repository.FullName())
+	failure.Cause = err
+	failure.Actionable = true
+	return failure
 }
 
 func publicationResult(prepared publish.Prepared, dryRun bool) Result {
