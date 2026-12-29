@@ -48,8 +48,8 @@ func TestUnavailableReviewModel(t *testing.T) {
 		t.Fatalf("missing model advice: %s", stderr)
 	}
 	_, stderr = runQuality(t, NewApplication(nil), project, 1, "review", "--runner", "claude", "--model=unavailable", "--json")
-	if !strings.Contains(stderr, "acr review --runner claude --model unavailable") {
-		t.Fatalf("missing project retry command: %s", stderr)
+	if !strings.Contains(stderr, "same project") || !strings.Contains(stderr, "--runner claude and --model unavailable") {
+		t.Fatalf("missing project retry advice: %s", stderr)
 	}
 }
 

@@ -83,9 +83,9 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 	if invocation.Command == cli.CommandLint {
 		return result, refusal(cli.ExitOperational, "skill_lint_failed", "correct the reported skill lint errors and rerun acr lint", nil)
 	}
-	retry := "address the reported skill review errors and rerun acr review with an explicit runner"
+	retry := "address the reported skill review errors and rerun the original command with the same project, --runner " + invocation.SkillReviewRunner
 	if invocation.SkillReviewModel != "" {
-		retry = "address the reported skill review errors and rerun acr review --runner claude --model " + invocation.SkillReviewModel
+		retry += " and --model " + invocation.SkillReviewModel
 	}
 	return result, refusal(cli.ExitOperational, "skill_review_failed", retry, nil)
 }
