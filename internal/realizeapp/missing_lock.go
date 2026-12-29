@@ -68,7 +68,11 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 		if err != nil {
 			return nil, err
 		}
-		if file.Hash != target.OutputHash || uint32(file.Mode.Perm()) != target.Mode || tracked[target.Path] && hasStructuredEntry(target.Entries) {
+		if tracked[target.Path] && hasStructuredEntry(target.Entries) {
+			target.Ownership = realize.OwnershipShared
+			target.Excluded = false
+		}
+		if file.Hash != target.OutputHash || uint32(file.Mode.Perm()) != target.Mode {
 			if slices.ContainsFunc(target.Entries, func(e realize.Entry) bool {
 				return e.ArtifactKind == realize.ArtifactManagedBlock && removedEntry(e, removal.source, false)
 			}) {
@@ -117,7 +121,7 @@ func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, sta
 				}
 			}
 			removal.edited = append(removal.edited, realize.Intent{Action: realize.ActionPreserve, Path: target.Path, Owner: target.Owner})
-			kept = append(kept, adapter.Notice{Code: "uninstall_kept_edit", Path: target.Path, Message: "Kept edited target."})
+			kept = append(kept, adapter.Notice{Code: "uninstall_kept_edit", Path: target.Path, Message: "Kept edited target. Back up your edits before running acr realize, install or update."})
 			continue
 		}
 		ledger.Targets = append(ledger.Targets, target)

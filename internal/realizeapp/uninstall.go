@@ -198,7 +198,7 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 func lockRebuildError(ctx context.Context, err error, state dependency.State) error {
 	reason := diagnostic.Escape(err.Error())
 	if advice := diagnostic.AdviceText(err); advice != "" {
-		reason, _, _ = strings.Cut(advice, "\n")
+		reason = advice
 	}
 	remedy := "Fix the resolution error, then run"
 	code, exit := "dependency_operation_failed", cli.ExitOperational

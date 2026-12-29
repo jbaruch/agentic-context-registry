@@ -345,3 +345,20 @@ func TestMissingLockDroppedEntryAtRetainedPath(t *testing.T) {
 		t.Fatalf("%d: %s%s", code, out, diag)
 	}
 }
+
+func TestMissingLockTrackedHookUpdatesSurvivor(t *testing.T) {
+	project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code"}, firstSource, secondSource)
+	initRepository(t, project)
+	realizeProject(t, app, project)
+	const config = ".claude/settings.json"
+	gitFixtureCommand(t, project, "add", "-f", "--", config)
+	loader.packages[secondSource].manifest.Artifacts.Hooks[0].Args = []string{"--updated"}
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	out, diag, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+	got := readProjectFile(t, project, config)
+	if code != cli.ExitSuccess || !bytes.Contains(got, []byte("--updated")) || bytes.Contains(got, []byte("acr__example__first")) {
+		t.Fatalf("%d: %s%s; config = %s", code, out, diag, got)
+	}
+}
