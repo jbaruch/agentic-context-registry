@@ -111,20 +111,20 @@ fingerprint = inputs()
 message = record.get("message")
 bound_to_inputs = outdated or "inputs" in record
 observed_inputs = record.get("inputs") if record.get("schema_version") == 3 else None
-if (outdated and observed_inputs is not None and observed_inputs != fingerprint and isinstance(message, str) and
-        message.startswith(("freshness_outdated: ", "dependency_hold_resumable: "))):
-    # The daily throttle still applies. Offer one current check without
-    # replaying package names or commands for the old project state.
-    message = f"The project changed after an update was found. Check current dependencies with `{shlex.join([acr, 'outdated', '--project', str(root)])}`."
-elif not (isinstance(message, str) and message and not busy_notice(message) and
-          (not bound_to_inputs or observed_inputs == fingerprint)):
+if not (isinstance(message, str) and message and not busy_notice(message) and
+        (not bound_to_inputs or observed_inputs == fingerprint)):
+    stale_update = (outdated and observed_inputs is not None and isinstance(message, str) and
+                    message.startswith(("freshness_outdated: ", "dependency_hold_resumable: ")))
+    previous_message = message if stale_update else None
+    # Only the runner knows whether the replacement check was throttled.
+    child_env = dict(os.environ, ACR_FRESHNESS_STALE_UPDATE="1" if stale_update else "")
     owner = {"pid": os.getpid(), "start": time.clock_gettime_ns(UPTIME_CLOCK)}
     publish(2, **owner)
     fcntl.flock(lock, fcntl.LOCK_UN)
     retry = " ".join(map(shlex.quote, args))
     failed = True
     try:
-        check = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        check = subprocess.Popen(args, env=child_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, start_new_session=True)
     except OSError as error:
         message = f"Could not run {acr}: {error.strerror}. Please install acr or set ACR_BIN to its executable path."
@@ -157,8 +157,6 @@ elif not (isinstance(message, str) and message and not busy_notice(message) and
             message = f"The update check timed out. Check now with `{shlex.join([acr, 'outdated', '--project', str(root)])}`."
         elif timed_out and failed:
             message = "The update check timed out.\n" + message
-        elif not failed and busy_notice(message):
-            message = ""
         elif failed and not message:
             message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
         if timed_out and failed and not outdated:
@@ -172,6 +170,11 @@ elif not (isinstance(message, str) and message and not busy_notice(message) and
     record = read_record()
     if record.get("pid") != owner["pid"] or record.get("start") != owner["start"]:
         sys.exit(0)
+    if not failed and busy_notice(message):
+        if previous_message:
+            publish(3, message=previous_message, inputs=observed_inputs)
+            sys.exit(0)
+        message = ""
     if not message:
         pending.unlink()
         sys.exit(0)

@@ -27,7 +27,7 @@ func TestDeferredUpdateNoticeAfterProjectChange(t *testing.T) {
 	project.run(0, "install", v1.source, "--agent", "codex", "--freshness", "outdated", "--non-interactive")
 	github.SeedRelease(v2.fullName, v2.tag, v2.commit, v2.archive)
 	bin := t.TempDir()
-	reverify2Put(t, bin, "acr", "#!/bin/sh\nexec "+adapter.SingleQuote(os.Args[0])+" -- \"$@\"\n", 0755)
+	reverify2Put(t, bin, "acr", "#!/usr/bin/env bash\nset -euo pipefail\nexec "+adapter.SingleQuote(os.Args[0])+" -- \"$@\"\n", 0755)
 	t.Setenv("ACR_BIN", filepath.Join(bin, "acr"))
 	t.Setenv(journeySubprocessEndpoint, github.Endpoint())
 	hook := nativeHookExecutable(".codex", "jbaruch/agentic-context-registry", "freshness-session-start", "session-start.sh")
@@ -59,6 +59,19 @@ func TestDeferredUpdateNoticeAfterProjectChange(t *testing.T) {
 	declaration := readProjectFile(t, project, dependency.ProjectFilename)
 	reverify2Put(t, project.root, dependency.ProjectFilename, declaration+"\n# project edit\n", 0644)
 	github.ResetRequests()
+	// A concurrent ACR operation postpones the recheck without consuming the notice.
+	store := freshness.Store{BaseDirectory: project.stateHome}
+	lock, err := store.TryLock(project.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := runSession(worker)
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if busy != "" {
+		t.Fatalf("busy session = %q", busy)
+	}
 	if out := runSession(worker); !strings.Contains(out, "outdated --project") || strings.Contains(out, "acr update ") {
 		t.Fatalf("session with a stale update notice = %q", out)
 	}

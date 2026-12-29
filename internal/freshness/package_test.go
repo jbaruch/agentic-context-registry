@@ -299,6 +299,31 @@ func TestDeferredOutdatedFailureAfterLockRepair(t *testing.T) {
 	}
 }
 
+func TestDeferredUpdateWithStateWriteFailure(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "")
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	fake := filepath.Join(root, "acr")
+	const check = `#!/usr/bin/env bash
+set -euo pipefail
+echo 'freshness_outdated: one plugin can be updated'
+echo 'freshness_state_unwritable: fix ACR_STATE_HOME permissions' >&2
+exit 1
+`
+	if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_BIN", fake)
+	deferSessionNotice(t, root, hook, "--policy", "outdated")
+	if err := os.WriteFile(filepath.Join(root, "agents.yaml"), []byte("agents: [codex]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("/bin/bash", hook, "--policy", "outdated").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "fix ACR_STATE_HOME permissions") {
+		t.Fatalf("session after state-write failure: %q, %v", out, err)
+	}
+}
+
 func TestSessionRetriesAfterBusyProject(t *testing.T) {
 	root := t.TempDir()
 	hook := installTestHook(t, root, "")
