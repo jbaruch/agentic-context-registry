@@ -156,7 +156,7 @@ func TestUnavailableReviewModel(t *testing.T) {
 		want string
 	}{
 		{"missing runner", []string{"my skill", "--model", "sonnet[1m]", "--json"}, 2,
-			"acr review --runner claude --model 'sonnet[1m]' --json --project '" + quotedProject + "' -- 'my skill'"},
+			"acr review --runner AGENT --model 'sonnet[1m]' --json --project '" + quotedProject + "' -- 'my skill'"},
 		{"single refusal", []string{"my skill", "--runner", "claude", "--model", "a;$b"}, 1,
 			"acr review --runner claude --model 'a;$b' --project '" + quotedProject + "' -- 'my skill'"},
 		{"project refusal", []string{"--runner", "claude", "--model=unavailable", "--json"}, 1,
@@ -181,6 +181,18 @@ func TestUnavailableReviewModel(t *testing.T) {
 	}
 }
 
+func TestCancelledReviewOmitsRetry(t *testing.T) {
+	project := t.TempDir()
+	writeFile(t, project+"/demo/SKILL.md", reviewSkill)
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		return nil, "", context.Canceled
+	})}
+	_, stderr := runQuality(t, app, project, 1, "review", "demo", "--runner", "codex", "--model", "sonnet")
+	if !strings.Contains(stderr, "codex review interrupted ("+context.Canceled.Error()+")") || strings.Contains(stderr, "retry") || strings.Contains(stderr, "rerun") {
+		t.Fatalf("unexpected cancellation advice: %s", stderr)
+	}
+}
+
 func TestReviewFailureEnvelopes(t *testing.T) {
 	project := t.TempDir()
 	writeFile(t, project+"/demo/SKILL.md", reviewSkill)
@@ -190,6 +202,12 @@ func TestReviewFailureEnvelopes(t *testing.T) {
 	}{
 		{"review_runner_unavailable", func(context.Context, []byte) ([]byte, string, error) {
 			return nil, "", errors.New("runner not installed")
+		}},
+		{"review_runner_unavailable", func(context.Context, []byte) ([]byte, string, error) {
+			return nil, "", context.DeadlineExceeded
+		}},
+		{"review_response_invalid", func(context.Context, []byte) ([]byte, string, error) {
+			return nil, "", errInvalidResponse
 		}},
 		{"review_response_invalid", func(context.Context, []byte) ([]byte, string, error) {
 			return []byte("secret-looking output"), "fake-model", nil
@@ -202,10 +220,14 @@ func TestReviewFailureEnvelopes(t *testing.T) {
 			calls++
 			return tc.fake(ctx, prompt)
 		})}, cli.Build{})
-		exit := cmd.Run(context.Background(), []string{"review", "demo", "--runner", "claude", "--project", project, "--json"})
+		exit := cmd.Run(context.Background(), []string{"review", "demo", "--runner", "codex", "--project", project, "--json"})
 		if exit != 1 || calls != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), `"code":"`+tc.code+`"`) ||
 			strings.Contains(stderr.String(), `"result"`) || strings.Contains(stderr.String(), "secret-looking") {
-			t.Fatalf("invalid review: %d: %q / %q", exit, &out, &stderr)
+			t.Errorf("invalid review: %d: %q / %q", exit, &out, &stderr)
+		}
+		want := "acr review --runner codex --json --project '" + project + "' -- demo"
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("missing retry %q in %s", want, &stderr)
 		}
 	}
 }

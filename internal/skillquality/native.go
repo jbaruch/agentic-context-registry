@@ -125,8 +125,18 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	if ctx.Err() != nil {
 		return nil, "", ctx.Err()
 	}
-	if waitErr != nil {
-		return nil, "", diagnostic.WithAdvice(fmt.Errorf("%s: %s (%w)", name, stderr.cause(), waitErr), "check the native account, model and CLI compatibility")
+	if waitErr != nil || err != nil {
+		cause := stderr.cause()
+		advice := "check the native account, model and CLI compatibility"
+		if cause == "unknown model" {
+			advice = "choose an available --model or omit --model to use the default"
+		}
+		if waitErr != nil {
+			return nil, "", diagnostic.WithAdvice(fmt.Errorf("%s: %s (%w)", name, cause, waitErr), advice)
+		}
+		if cause == "unknown model" {
+			return nil, "", diagnostic.WithAdvice(errors.New(name+" reported an unknown model"), advice)
+		}
 	}
 	if err != nil {
 		return nil, "", err
@@ -154,7 +164,7 @@ func (s reviewStderr) cause() string {
 	case strings.Contains(text, "not logged in"), strings.Contains(text, "authentication"), strings.Contains(text, "unauthorized"):
 		return "authentication failed"
 	default:
-		return "native review failed"
+		return "exited unsuccessfully"
 	}
 }
 

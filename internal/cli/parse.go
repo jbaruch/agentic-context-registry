@@ -333,8 +333,8 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 		invocation.SkillPackageRoot = flags.skillPackageRoot
 		invocation.SkillMaxLines = flags.skillMaxLines
 		if flags.skillReviewModel != "" && flags.skillReviewRunner == "" {
-			line.options = append([][]string{{"--runner", "claude"}}, line.options...)
-			return Invocation{}, false, usageError("--model requires --runner AGENT\nrun %s", line.recoveryCommand(command, nil))
+			line.options = append([][]string{{"--runner", "AGENT"}}, line.options...)
+			return Invocation{}, false, usageError("--model requires --runner AGENT\nchoose AGENT from acr review, then run %s", line.recoveryCommand(command, nil))
 		}
 		invocation.SkillReviewRunner = flags.skillReviewRunner
 		invocation.SkillReviewModel = flags.skillReviewModel
@@ -1001,6 +1001,10 @@ func helpFor(command Command) string {
 		builder.WriteString("  --accept-reviewed-changes TOKEN  Finalize the reviewed differences a --finalize --dry-run preview listed under that token\n")
 	}
 	builder.WriteString("  -h, --help          Show command help\n")
+	if command == CommandReview {
+		builder.WriteString("\nEach score has a reason. The review lists ambiguities (conflicting instructions)\n")
+		builder.WriteString("and highest_value_change (the most useful edit, or null).\n")
+	}
 	return builder.String()
 }
 

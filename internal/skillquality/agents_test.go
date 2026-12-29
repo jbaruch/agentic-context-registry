@@ -141,7 +141,7 @@ fi
 						t.Errorf("Cursor trust marker survived review: %v", err)
 					}
 				}
-				if scenario == "exit after init" && (!strings.Contains(stderr, "unknown model") || !strings.Contains(stderr, "exit status 29") || strings.Contains(stderr, "private model identifier")) {
+				if scenario == "exit after init" && (!strings.Contains(stderr, "unknown model") || !strings.Contains(stderr, "omit --model") || !strings.Contains(stderr, "exit status 29") || strings.Contains(stderr, "private model identifier")) {
 					t.Fatalf("lost or leaked native failure: %s", stderr)
 				}
 				if scenario == "quota" && (!strings.Contains(stderr, "quota is used up") || !strings.Contains(stderr, "another --runner") || strings.Contains(stderr, "login") || strings.Contains(stderr, "Request ID")) {

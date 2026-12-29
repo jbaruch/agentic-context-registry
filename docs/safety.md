@@ -131,5 +131,9 @@ Cursor scored the ordinary skill and the write request with the final flags.
 The requested file was absent and ACR removed the temporary trust data.
 Antigravity also scored the write request without creating the file. A Grok
 security check found that its empty tool filter alone allowed a file read.
-The added explicit denials have fixture coverage. Copilot exhausted its quota
-on both earlier inputs, so its corrected piped review remains unverified live.
+On the ordinary `examples/complete/skills/review-change` skill, Grok 1.0.122
+scored 15/16 with `grok-4.7` and the explicit denials. Antigravity 1.6.5
+scored 14/16 with strict permission enabled and reported no model.
+Whether either CLI can open an external file under these settings remains
+unverified. Copilot exhausted its quota on both earlier inputs, so its
+corrected piped review remains unverified live.

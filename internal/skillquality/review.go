@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 //go:embed rubric-v4.md
@@ -93,8 +92,7 @@ type reviewResult struct {
 var errInvalidResponse = errors.New("invalid native review response")
 
 func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root) (cli.Result, error) {
-	singleSkill := root == nil
-	if singleSkill {
+	if root == nil {
 		path, err := skillFile(invocation.ProjectDirectory, invocation.SkillPath)
 		if err != nil {
 			return cli.Result{}, skillReadError(invocation.SkillPath, err)
@@ -123,10 +121,7 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 			return cli.Result{}, invalidReview(err)
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("%s review interrupted (%s)\nrerun when the native CLI is available", invocation.SkillReviewRunner, err)
-		}
-		if singleSkill && invocation.SkillReviewModel != "" {
-			err = diagnostic.WithAdvice(err, "after resolving the error, retry: "+cli.RecoveryCommand(ctx, cli.CommandReview, nil))
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("%s review interrupted (%s)", invocation.SkillReviewRunner, err)
 		}
 		return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
 	}
