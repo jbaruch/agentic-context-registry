@@ -940,3 +940,21 @@ func TestProjectAccessDiagnostic(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionMaintenanceShowsEachAction(t *testing.T) {
+	t.Setenv("SESSION_START_MODE", "native")
+	first := Notice{Code: "shared_file_requires_commit", Message: "commit AGENTS.md"}
+	second := Notice{Code: first.Code, Message: "commit .codex/config.toml"}
+	app := ApplicationFunc(func(ctx context.Context, _ Invocation) (Result, error) {
+		ReportNotice(ctx, first)
+		return Result{Notices: []Notice{first, second}}, nil
+	})
+	var stdout, stderr bytes.Buffer
+	runner := New(&stdout, &stderr, app, Build{Version: "dev"})
+	if exit := runner.Run(t.Context(), []string{"update"}); exit != ExitSuccess {
+		t.Fatalf("exit %d: %s", exit, stderr.String())
+	}
+	if got, want := stderr.String(), first.Code+": "+first.Message+"\n"+second.Code+": "+second.Message+"\n"; got != want {
+		t.Fatalf("session notices = %q, want %q", got, want)
+	}
+}

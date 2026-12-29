@@ -20,9 +20,13 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
+import time
+
+CHECK_TIMEOUT = 60
 
 os.setsid()
 root = Path(sys.argv[1]).absolute().parents[3].resolve()
@@ -32,37 +36,93 @@ cache = (Path.home() / "Library/Caches" if sys.platform == "darwin"
          else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"))
 base = Path(os.environ.get("ACR_STATE_HOME") or cache / "acr")
 key = hashlib.sha256(os.fsencode(root) + b"\0" + b"\0".join(map(os.fsencode, sys.argv[2:]))).hexdigest()
-directory = base / "freshness" / "delivery-v1" / key
+directory = base / "freshness" / "delivery-v2" / key
 original_mask = os.umask(0o077)
 directory.mkdir(parents=True, exist_ok=True)
 os.umask(original_mask)
 lock = os.open(directory, os.O_RDONLY)
-try:
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
-    sys.exit(0)
-
 pending = directory / "notice"
-try:
-    record = json.loads(pending.read_bytes())
-except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
-    record = None
 
-if (isinstance(record, dict) and record.get("schema_version") == 1
-        and isinstance(record.get("message"), str) and record["message"]):
-    message = record["message"]
-else:
-    pending.unlink(missing_ok=True)
+def read_record():
     try:
-        check = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT)
-        message = check.stdout.decode(errors="replace").rstrip("\n")
-        if check.returncode and not message:
-            retry = " ".join(map(shlex.quote, args))
-            message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
+        record = json.loads(pending.read_bytes())
+    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return record if isinstance(record, dict) and record.get("schema_version") == 2 else {}
+
+def publish(**fields):
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as staged:
+        staged.write(json.dumps(dict(schema_version=2, **fields)).encode())
+    os.replace(staged.name, pending)
+
+def inputs():
+    result = []
+    for path in (root / "agents.yaml", root / ".agents/registry.lock"):
+        try:
+            st = path.stat()
+            result.append([st.st_size, st.st_mtime_ns])
+        except OSError as error:
+            result.append({"errno": error.errno})
+    return result
+
+def running(record, now):
+    pid, start = record.get("pid"), record.get("start")
+    if not (type(pid) is int and 0 < pid <= 2**31-1 and type(start) is int
+            and 0 <= now - start < CHECK_TIMEOUT * 1_000_000_000):
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass  # The holder exists but belongs to another uid.
+    return True
+
+# Hold the directory lock only while claiming or delivering. A replaced
+# worker must prove it still owns the claim before publishing anything.
+fcntl.flock(lock, fcntl.LOCK_EX)
+record = read_record()
+start = time.monotonic_ns()
+if running(record, start):
+    sys.exit(0)
+fingerprint = inputs()
+message = record.get("message")
+failed = "inputs" in record
+if not (isinstance(message, str) and message and
+        (not failed or record["inputs"] == fingerprint)):
+    owner = {"pid": os.getpid(), "start": start}
+    publish(**owner)
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    retry = " ".join(map(shlex.quote, args))
+    failed = True
+    try:
+        check = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
     except OSError as error:
         message = f"Could not run {acr}: {error.strerror}. Please install acr or set ACR_BIN to its executable path."
+    else:
+        try:
+            output, _ = check.communicate(timeout=CHECK_TIMEOUT)
+            failed = check.returncode != 0
+            message = output.decode(errors="replace").rstrip("\n")
+            if failed and not message:
+                message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
+        except subprocess.TimeoutExpired:
+            # The unreaped leader pins the process group, including children
+            # that may still hold the output pipe or a project lock.
+            try:
+                os.killpg(check.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # The group already exited.
+            check.stdout.close()
+            check.wait()
+            message = f"The update check timed out after {CHECK_TIMEOUT} seconds. Retry with `{retry}`."
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    record = read_record()
+    if record.get("pid") != owner["pid"] or record.get("start") != start:
+        sys.exit(0)
     if not message:
+        pending.unlink()
         sys.exit(0)
 
 payload = (json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
@@ -73,13 +133,10 @@ try:
     sys.stdout.buffer.flush()
 except BrokenPipeError:
     # The host's deadline expired. Publish the completed notice atomically.
-    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as staged:
-        staged.write(json.dumps({"schema_version": 1, "message": message}).encode())
-    os.replace(staged.name, pending)
+    publish(message=message, **({"inputs": fingerprint} if failed else {}))
     os._exit(0)
 
-if pending.exists():
-    pending.unlink()
+pending.unlink()
 PY
   then
     printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not deliver its result. Check ACR_STATE_HOME permissions and run acr freshness run directly."}}'

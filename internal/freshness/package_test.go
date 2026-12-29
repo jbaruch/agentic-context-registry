@@ -144,7 +144,57 @@ func decodeSessionStartOutput(t *testing.T, raw []byte) sessionStartOutput {
 }
 
 func TestSlowSessionCheckDeliversNextSession(t *testing.T) {
-	root := t.TempDir()
+	for _, changed := range []string{"", "agents.yaml", ".agents/registry.lock"} {
+		t.Run("changed="+changed, func(t *testing.T) {
+			root := t.TempDir()
+			path := installTestHook(t, root, "")
+			if err := os.MkdirAll(filepath.Join(root, ".agents"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			input := changed
+			if input == "" {
+				input = "agents.yaml"
+			}
+			input = filepath.Join(root, input)
+			if err := os.WriteFile(input, []byte("broken"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			t.Setenv("ACR_TEST_INPUT", input)
+			fake := filepath.Join(root, "acr")
+			const check = `#!/bin/sh
+echo run >> "$0.calls"
+if [ "$(cat "$ACR_TEST_INPUT")" = broken ]; then
+    echo 'Invalid project configuration' >&2
+    exit 1
+fi
+`
+			if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ACR_BIN", fake)
+			deferSessionNotice(t, root, path)
+			wantCalls := "run\n"
+			if changed != "" {
+				if err := os.WriteFile(input, []byte("repaired"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				wantCalls += "run\n"
+			}
+			out, err := exec.Command("/bin/bash", path).CombinedOutput()
+			if err != nil || (changed != "" && len(out) != 0) ||
+				(changed == "" && !strings.Contains(string(out), "Invalid project configuration")) {
+				t.Fatalf("next session: %q, %v", out, err)
+			}
+			if calls, err := os.ReadFile(fake + ".calls"); err != nil || string(calls) != wantCalls {
+				t.Fatalf("freshness calls = %q, %v", calls, err)
+			}
+		})
+	}
+}
+
+func installTestHook(t *testing.T, root, timeout string) string {
+	t.Helper()
 	path := filepath.Join(root, ".claude/hooks/owner/session-start.sh")
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		t.Fatal(err)
@@ -153,9 +203,17 @@ func TestSlowSessionCheckDeliversNextSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if timeout != "" {
+		body = bytes.Replace(body, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = "+timeout), 1)
+	}
 	if err := os.WriteFile(path, body, 0755); err != nil {
 		t.Fatal(err)
 	}
+	return path
+}
+
+func deferSessionNotice(t *testing.T, root, path string) {
+	t.Helper()
 	// Simulate the deadline immediately and hold the worker until its host has
 	// closed the read end. The real worker then observes EPIPE on delivery.
 	shellEnv := filepath.Join(root, "deadline.sh")
@@ -175,8 +233,6 @@ python3() {
 	if err := os.WriteFile(shellEnv, []byte(fakeDeadline), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ACR_BIN", "/bin/echo")
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	gate, release, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -203,12 +259,66 @@ python3() {
 	if _, err := io.Copy(io.Discard, done); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ACR_BIN", "/bin/false")
+}
+
+func TestStalledCheckReleasesNextSession(t *testing.T) {
+	root := t.TempDir()
+	// Use an already-expired child deadline. The baseline runs the same
+	// command to completion and delivers its output instead of a timeout.
+	path := installTestHook(t, root, "0")
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	t.Setenv("ACR_BIN", "/bin/echo")
+	deferSessionNotice(t, root, path)
+	installTestHook(t, root, "")
+	out, err := exec.Command("/bin/bash", path).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "timed out") {
+		t.Fatalf("timeout notice: %q, %v", out, err)
+	}
 	out, err = exec.Command("/bin/bash", path).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "freshness run --project") {
-		t.Fatalf("next session: %q, %v", out, err)
+		t.Fatalf("check after timeout: %q, %v", out, err)
 	}
+}
 
+func TestSessionCheckTakesOverExpiredWorker(t *testing.T) {
+	root := t.TempDir()
+	path := installTestHook(t, root, "")
+	// Both sessions use the production clock comparison, with fixed readings.
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = bytes.ReplaceAll(body, []byte("time.monotonic_ns()"), []byte(`int(os.environ["ACR_TEST_NOW"])`))
+	if err := os.WriteFile(path, body, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_TEST_NOW", "1000000000")
+	t.Setenv("ACR_TEST_HOOK", path)
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	child := filepath.Join(root, "first-check")
+	const overlappingSessions = `#!/bin/sh
+set -eu
+unset BASH_ENV
+export ACR_BIN=/bin/echo
+ACR_TEST_NOW=2000000000 bash "$ACR_TEST_HOOK" > "$0.live"
+ACR_TEST_NOW=61000000000 bash "$ACR_TEST_HOOK" > "$0.expired"
+echo 'superseded result'
+`
+	if err := os.WriteFile(child, []byte(overlappingSessions), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_BIN", child)
+	deferSessionNotice(t, root, path)
+	if out, err := os.ReadFile(child + ".live"); err != nil || len(out) != 0 {
+		t.Fatalf("session with live worker: %q, %v", out, err)
+	}
+	if out, err := os.ReadFile(child + ".expired"); err != nil || !strings.Contains(string(out), "freshness run --project") {
+		t.Fatalf("session with expired worker: %q, %v", out, err)
+	}
+	t.Setenv("ACR_BIN", "true")
+	if out, err := exec.Command("/bin/bash", path).CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("superseded worker published: %q, %v", out, err)
+	}
 }
 
 func TestFreshnessPackageNoneContributesNothing(t *testing.T) {

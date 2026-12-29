@@ -677,3 +677,28 @@ func TestConvergedUpdateOmitsRealizationNotice(t *testing.T) {
 		t.Fatalf("exit %d: %s%s", exit, stdout, stderr)
 	}
 }
+
+func TestSessionMaintenanceNotices(t *testing.T) {
+	root := t.TempDir()
+	state := dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex", "grok"}, Freshness: "outdated"},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+	}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApplication(noRemote{})
+	if _, stderr, exit := runCLI(t, app, "realize", "--project", root); exit != 0 || !strings.Contains(stderr, "adapter_hook_skipped") {
+		t.Fatalf("direct realize exit %d: %s", exit, stderr)
+	}
+	for _, mode := range []string{"native", "portable"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("SESSION_START_MODE", mode)
+			for _, command := range []string{"update", "realize"} {
+				if _, stderr, exit := runCLI(t, app, command, "--project", root); exit != 0 || stderr != "" {
+					t.Errorf("healthy session %s exit %d: %s", command, exit, stderr)
+				}
+			}
+		})
+	}
+}

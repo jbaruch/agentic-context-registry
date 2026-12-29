@@ -11,6 +11,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -155,7 +156,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
-	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(result.Notices)}, nil
+	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices)}, nil
 }
 
 // resolveThenRealize runs the dependency step, which writes agents.yaml and
@@ -216,7 +217,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
-	result.Notices = mergeNotices(result.Notices, realizationNotices(realized.Notices))
+	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices))
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
@@ -322,7 +323,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		PackageContents: result.contents,
 		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
-		Notices:         realizationNotices(result.Notices),
+		Notices:         realizationNotices(invocation, result.Notices),
 	}, nil
 }
 
@@ -385,9 +386,13 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	return message + "."
 }
 
-func realizationNotices(notices []adapter.Notice) []cli.Notice {
+func realizationNotices(invocation cli.Invocation, notices []adapter.Notice) []cli.Notice {
 	result := make([]cli.Notice, 0, len(notices))
+	session := invocation.SessionMaintenance()
 	for _, notice := range notices {
+		if session && freshness.RoutineRealizationNotice(notice) {
+			continue
+		}
 		message, text := notice.Message, notice.TextMessage
 		if notice.Path != "" {
 			message = notice.Path + ": " + message

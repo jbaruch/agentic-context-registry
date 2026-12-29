@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -68,10 +67,7 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 	for _, notice := range realized.Notices {
 		// Successful materialization verified local sources and repaired auxiliary
 		// evidence. Only changes and outstanding problems need a session notice.
-		if notice.Code == adapter.CodeHookSkipped && strings.Contains(notice.Message, freshness.Source+` hook "`+freshness.ArtifactID+`"`) {
-			continue
-		}
-		if notice.Code == "applied_evidence_unavailable" || notice.Code == cli.CodeLocalDependency {
+		if freshness.RoutineRealizationNotice(notice) {
 			continue
 		}
 		result.Notices = append(result.Notices, Notice{Code: notice.Code, Message: notice.Message})
