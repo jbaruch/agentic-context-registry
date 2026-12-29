@@ -3,9 +3,11 @@ $ acr init --agent antigravity --non-interactive
 exit 4
 stdout
 stderr
-acr init: antigravity cannot load 18 rules from jbaruch/coding-policy.
+acr init: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+  - Run acr init --agent antigravity --agent codex --non-interactive --project <project>
+  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project <project>
+  - Or run acr init --agent antigravity --agent cursor --non-interactive --project <project>
 Nothing was written.
 
 follow printed command
@@ -14,7 +16,7 @@ exit 0
 stdout
 Selected agents in agents.yaml with freshness none:
 antigravity, codex
-To load the locked plugins, run acr realize --non-interactive --project '<project>'
+To load the locked plugins, run acr realize --non-interactive --project <project>
 stderr
 shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
 
@@ -22,7 +24,10 @@ load locked packages
 $ acr realize
 exit 0
 stdout
-Applied 11 realization change(s) for antigravity, codex.
+Applied realization. Native destinations:
+antigravity: .agents/skills/, AGENTS.md
+codex: .agents/skills/, .codex/scripts/, AGENTS.md
+shared skills: .agents/skills/
 stderr
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.
@@ -32,7 +37,9 @@ $ acr init --agent antigravity --non-interactive
 exit 4
 stdout
 stderr
-acr init: antigravity cannot load 18 rules from jbaruch/coding-policy.
+acr init: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+  - Run acr init --agent antigravity --agent codex --non-interactive --project <project>
+  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project <project>
+  - Or run acr init --agent antigravity --agent cursor --non-interactive --project <project>
 Nothing was written.

@@ -18,7 +18,6 @@ const CodeUnsupportedAdapterCapability = "unsupported_adapter_capability"
 // CodeHookSkipped identifies a hook whose event has no native equivalent.
 const CodeHookSkipped = "adapter_hook_skipped"
 
-// CodeSkillLayout explains skill discovery across trees and compatibility settings.
 const CodeSkillLayout = "skill_layout"
 
 // IsBuiltinFreshnessHook distinguishes the synthetic advisory from package hooks.
@@ -53,22 +52,15 @@ type UnsupportedError struct {
 	WouldEnableSharing bool
 }
 
-func (err *UnsupportedError) Error() string       { return err.message("; ", fmt.Sprintf) }
-func (err *UnsupportedError) TextMessage() string { return err.message("\n", diagnostic.Textf) }
-func (err *UnsupportedError) message(separator string, sprintf func(string, ...any) string) string {
-	parts := make([]string, 0, len(err.Combinations))
-	for _, combination := range err.Combinations {
-		if combination.Event != "" {
-			parts = append(parts, sprintf("%s: adapter %q cannot realize %s %q event %q from %s",
-				CodeUnsupportedAdapterCapability, combination.AdapterID, combination.Kind, combination.ArtifactID, combination.Event, combination.Source))
-			continue
-		}
-		guidance := ""
-		if combination.AdapterID == "antigravity" && combination.Kind == ArtifactScript {
-			guidance = separator + "also select Claude Code, Codex or Cursor to deliver scripts"
-		}
-		parts = append(parts, sprintf("%s: adapter %q cannot realize %s %q from %s",
-			CodeUnsupportedAdapterCapability, combination.AdapterID, combination.Kind, combination.ArtifactID, combination.Source)+guidance)
+func (err *UnsupportedError) Error() string {
+	return CodeUnsupportedAdapterCapability + ": " + err.TextMessage()
+}
+func (err *UnsupportedError) TextMessage() string {
+	type group struct {
+		counts   map[ArtifactKind]int
+		sources  map[string]bool
+		events   map[manifest.HookEvent]bool
+		remedies map[ArtifactKind][]string
 	}
 	groups := map[string]*group{}
 	for _, c := range err.Combinations {
@@ -118,7 +110,7 @@ func (err *UnsupportedError) message(separator string, sprintf func(string, ...a
 				case ArtifactRule, ArtifactScript:
 					step = "Select a compatible companion agent for Antigravity."
 				case ArtifactSkill:
-					step = "Run acr realize without --agent to configure shared skills."
+					step = "Include the skill in a directory Antigravity loads."
 				}
 			}
 			if step == "" {
@@ -126,11 +118,7 @@ func (err *UnsupportedError) message(separator string, sprintf func(string, ...a
 			}
 			steps.Add(step)
 		}
-		format := "%s cannot load %s from %s."
-		if len(err.Choices) > 0 && id == "cursor" {
-			format = "%s would load %s from %s twice."
-		}
-		lines = append(lines, diagnostic.Textf(format, id, strings.Join(kinds, ", "), strings.Join(slices.Sorted(maps.Keys(g.sources)), ", ")))
+		lines = append(lines, diagnostic.Textf("%s cannot load %s from %s.", id, strings.Join(kinds, ", "), strings.Join(slices.Sorted(maps.Keys(g.sources)), ", ")))
 	}
 	if err.Skills > 0 {
 		label := "skills"

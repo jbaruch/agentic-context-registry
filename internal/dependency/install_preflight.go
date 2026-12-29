@@ -61,6 +61,10 @@ func WithPackageCleanup(primary, cleanup error) error {
 }
 
 func releaseVerified(ctx context.Context, source, digest string, pkg MaterializedPackage, cleanup func() error) error {
+	if setup, ok := ctx.Value(setupPackageKey{}).(*SetupPackage); ok && len(pkg.Manifest.Artifacts.Rules) > 0 && setup.Root == "" {
+		*setup = SetupPackage{MaterializedPackage: pkg, Source: source, release: cleanup}
+		cleanup = func() error { return nil }
+	}
 	if p, ok := ctx.Value(installPreflightKey{}).(*installPreflight); ok {
 		p.packages[manifestKey{source, digest}] = adapter.Package{Source: source, Manifest: pkg.Manifest, Root: os.DirFS(pkg.Root)}
 		p.cleanups = append(p.cleanups, cleanup)

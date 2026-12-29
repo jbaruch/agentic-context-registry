@@ -1,7 +1,6 @@
 package realizeapp
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -13,7 +12,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-func TestInstallCapabilityPreflightOwnerReport(t *testing.T) {
+func TestInstallCapabilityPreflightAcceptsAntigravityRulesAndSkills(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -32,12 +31,7 @@ func TestInstallCapabilityPreflightOwnerReport(t *testing.T) {
 	}
 	project := dependency.Project{Agents: []string{"antigravity"}, Freshness: "none"}
 	err = checkProjectCapabilities(t.Context(), root, &project, packages, cli.CommandInstall)
-	var refusal *cli.Error
-	const want = `antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
-7 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive
-Nothing was written. Then retry: acr install`
-	if !errors.As(err, &refusal) || refusal.Message != want || !project.SharedSkills {
+	if err != nil || !project.SharedSkills {
 		t.Fatalf("proposed sharedSkills=%v, error %v", project.SharedSkills, err)
 	}
 }

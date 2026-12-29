@@ -211,9 +211,8 @@ func firstInstallCLI(t *testing.T, skills bool, answer string, commands ...strin
 
 // Standalone scripts exercise the verified selection's refusal and retry
 // even though Claude, Cursor and Grok now share ordinary package skills.
-func addStandaloneScript(t *testing.T, root string) {
+func addStandaloneScript(t *testing.T, dir string) {
 	t.Helper()
-	dir := filepath.Join(root, "local package")
 	manifestPath := filepath.Join(dir, "agent-plugin.yaml")
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -230,7 +229,7 @@ func addStandaloneScript(t *testing.T, root string) {
 
 func TestVerifiedGrokExplicitRefusal(t *testing.T) {
 	runner, root, stderr := firstInstallCLI(t, true, "")
-	addStandaloneScript(t, root)
+	addStandaloneScript(t, filepath.Join(root, "local package"))
 	code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none", "--non-interactive", "--agent", "claude-code", "--agent", "cursor", "--agent", "grok"})
 	if code != cli.ExitUsage {
 		t.Errorf("refusal exit %d: %s", code, stderr)
@@ -264,7 +263,7 @@ func TestVerifiedGrokExplicitRefusal(t *testing.T) {
 
 func TestVerifiedGrokTerminalRetry(t *testing.T) {
 	runner, root, stderr := firstInstallCLI(t, true, "1 3 5\n\n", "claude", "cursor-agent", "grok")
-	addStandaloneScript(t, root)
+	addStandaloneScript(t, filepath.Join(root, "local package"))
 	code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none"})
 	if code != 0 || strings.Count(stderr.String(), "Which agents") != 2 || !strings.Contains(stderr.String(), "cannot load standalone package scripts") {
 		t.Fatalf("retry exit %d: %s", code, stderr)

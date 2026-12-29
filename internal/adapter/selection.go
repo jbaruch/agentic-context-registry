@@ -84,7 +84,10 @@ func (selection Selection) HookImporters(agent string) []string {
 // on where the project's instruction files put package rules for agents. It
 // runs the host planning realization runs, so it reads the project and writes
 // nothing. An error is a project realization cannot plan at all.
-func RuleHostConflicts(project Snapshot, agents []string, compiler SharedCompiler, source []byte, preview func() ([]byte, error)) ([]SelectionConflict, error) {
+func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
+	SharedCompiler
+	MarkdownUnmanagedFragments(string, []byte) ([][]byte, error)
+}, source []byte, preview func() ([]byte, error)) ([]SelectionConflict, error) {
 	selection := Selection{Agents: agents}
 	planned := make(map[string]bool, len(agents))
 	for _, agent := range agents {
@@ -125,8 +128,21 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler SharedCompile
 	if err != nil {
 		return nil, err
 	}
-	if VerifyAntigravityRuleContent(root.Content) != nil {
-		return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}}, nil
+	if VerifyAntigravityRuleContent(root.Content) == nil {
+		return nil, nil
+	}
+	// Package resolution can replace managed blocks. Check the bytes that
+	// must survive, keeping fragments separate when scanning for includes.
+	fragments, err := compiler.MarkdownUnmanagedFragments(AntigravityRuleFile, root.Content)
+	if err != nil {
+		return nil, err
+	}
+	size := 0
+	for _, fragment := range fragments {
+		size += len(fragment)
+		if size > AntigravityRuleFileLimit || VerifyAntigravityRuleContent(fragment) != nil {
+			return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}}, nil
+		}
 	}
 	return nil, nil
 }
@@ -140,10 +156,10 @@ var antigravityInlineInclude = regexp.MustCompile(`@\[[^\]]*\]\([^)]+\)`)
 func VerifyAntigravityRuleContent(content []byte) error {
 	if match := antigravityInlineInclude.FindIndex(content); match != nil {
 		line := bytes.Count(content[:match[0]], []byte{'\n'}) + 1
-		return fmt.Errorf("AGENTS.md:%d: ACR cannot verify Antigravity's %d-byte rule limit after expanding @[label](path). Replace the inline include with an ordinary Markdown link or move it to a separate native rule file. If the include comes from a package rule, update that package first", line, antigravityRuleFileLimit)
+		return fmt.Errorf("AGENTS.md:%d: ACR cannot verify Antigravity's %d-byte rule limit after expanding @[label](path). Replace the inline include with an ordinary Markdown link or move it to a separate native rule file. If the include comes from a package rule, update that package first", line, AntigravityRuleFileLimit)
 	}
-	if size := len(content); size > antigravityRuleFileLimit {
-		return fmt.Errorf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules", size, antigravityRuleFileLimit)
+	if size := len(content); size > AntigravityRuleFileLimit {
+		return fmt.Errorf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules", size, AntigravityRuleFileLimit)
 	}
 	return nil
 }

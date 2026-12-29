@@ -156,7 +156,7 @@ func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration
 		if err != nil {
 			return LockedDependency{}, cli.PackageContents{}, err
 		}
-		if err := releaseAfterSetup(ctx, declaration.Source, pkg, cleanup); err != nil {
+		if err := releaseVerified(ctx, declaration.Source, digest, pkg, cleanup); err != nil {
 			return LockedDependency{}, cli.PackageContents{}, err
 		}
 		return LockedDependency{
@@ -191,7 +191,7 @@ func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration
 		if err != nil {
 			return LockedDependency{}, cli.PackageContents{}, err
 		}
-		if err := releaseAfterSetup(ctx, declaration.Source, pkg, cleanup); err != nil {
+		if err := releaseVerified(ctx, declaration.Source, digest, pkg, cleanup); err != nil {
 			return LockedDependency{}, cli.PackageContents{}, err
 		}
 		return LockedDependency{Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionVersion, PackageVersion: version.Version, ContentHash: digest}, pkg.Manifest.Artifacts.LayoutContents(), nil

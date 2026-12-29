@@ -247,7 +247,18 @@ func (err *ConflictError) TextMessage() string { return err.message(true) }
 
 func (err *ConflictError) message(human bool) string {
 	var lines, edited []string
-	advised := false
+	var steps diagnostic.Steps
+	modified := 0
+	if human {
+		for _, op := range err.Operations {
+			if strings.TrimSuffix(op.Reason, "; "+op.Advice) == editedGenerated {
+				modified++
+			}
+		}
+		if modified > 1 {
+			lines = append(lines, fmt.Sprintf("%d generated files have local edits.", modified))
+		}
+	}
 	for _, op := range err.Operations {
 		if op.Advice == editedCursorAdvice {
 			edited = append(edited, diagnostic.Escape(op.Path))
@@ -258,10 +269,13 @@ func (err *ConflictError) message(human bool) string {
 			continue
 		}
 		cause := strings.TrimSuffix(op.Reason, "; "+op.Advice)
-		lines = append(lines, diagnostic.Escape(op.Path+": "+cause))
+		if modified > 1 && cause == editedGenerated {
+			lines = append(lines, "  "+diagnostic.Escape(op.Path))
+		} else {
+			lines = append(lines, diagnostic.Escape(op.Path+": "+cause))
+		}
 		if op.Advice != "" {
-			advised = true
-			lines = append(lines, diagnostic.Escape(op.Advice))
+			steps.Add(diagnostic.Escape(op.Advice))
 		}
 	}
 	if len(edited) != 0 {
@@ -270,14 +284,17 @@ func (err *ConflictError) message(human bool) string {
 			noun = "rule"
 		}
 		lines = append(lines, fmt.Sprintf("%d edited Cursor %s preserved: %s. No native files were written. %s", len(edited), noun, strings.Join(edited, ", "), editedCursorAdvice+" Then run "+commandline.Project(err.project, err.agents, "realize")+"."))
-		advised = true
 	}
-	if human && !advised {
+	if human && len(steps) == 0 && len(edited) == 0 {
 		return ""
 	}
 	separator := "; "
 	if human {
 		separator = "\n"
+		lines = append(lines, steps...)
+		if modified > 1 {
+			return strings.Join(lines, separator)
+		}
 	}
 	return "realization conflicts: " + strings.Join(lines, separator)
 }

@@ -288,8 +288,9 @@ const maxSnapshotBytes = 32 << 20
 // and special files at the leaf, rejects symlinks in parent path components,
 // and caps the content returned by ReadFile.
 type RootSnapshot struct {
-	root   *os.Root
-	agents []string
+	removedHosts []string
+	root         *os.Root
+	agents       []string
 }
 
 // NewRootSnapshot opens dir as a root-confined project Snapshot. The caller

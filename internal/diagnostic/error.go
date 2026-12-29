@@ -270,16 +270,3 @@ func (steps *Steps) Add(values ...string) {
 		}
 	}
 }
-
-// ShellQuote renders one literal POSIX shell argument.
-func ShellQuote(value string) string {
-	if value != "" && value[0] != '~' && value[0] != '#' && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {
-		return value
-	}
-	return SingleQuote(value)
-}
-
-// SingleQuote renders a literal shell word even when quoting is optional.
-func SingleQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}

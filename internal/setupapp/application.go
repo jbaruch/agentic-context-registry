@@ -3,6 +3,7 @@ package setupapp
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -42,6 +43,9 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, r
 // Execute asks whatever the invocation needs, then delegates. Eligible
 // commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (result cli.Result, err error) {
+	if application.interactive(invocation) && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
+		ctx = realizeapp.WithHostChoice(ctx, application.chooseHost)
+	}
 	if invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandInit {
 		invocation.ProjectDirectory, err = filepath.Abs(invocation.ProjectDirectory)
 		if err != nil {
@@ -69,7 +73,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		ctx = dependency.WithSetupPackage(ctx, pkg)
 		defer func() {
 			if cleanupErr := pkg.Close(); cleanupErr != nil {
-				err = errors.Join(err, cleanupErr)
+				err = dependency.WithPackageCleanup(err, cleanupErr)
 			}
 		}()
 		invocation.ChooseInstallSetup = func(contents cli.PackageContents) (*cli.InstallSetup, error) {
@@ -108,6 +112,33 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, verified, lockOnlyPackage)...)
 	}
 	return result, err
+}
+
+func (application *Application) chooseHost(ctx context.Context, kind realizeapp.Choice, options []realizeapp.SelectionOption, note string) (string, error) {
+	question := Question{ID: "delivery-agent", Prompt: "Which agent should deliver plugin scripts for Antigravity?", Kind: QuestionSingleChoice, Cancel: "cancel"}
+	if kind == realizeapp.RuleConsumer {
+		question.Prompt = "Which agent should ACR keep for these rules?"
+	}
+	if note != "" {
+		question.Prompt = note + "\n" + question.Prompt
+	}
+	for _, option := range options {
+		agent := option.Name
+		label := strings.Join(option.Agents, ", ")
+		if len(option.Agents) > 1 {
+			label = agent + " — select " + label
+		}
+		question.Options = append(question.Options, Option{Value: agent, Label: label})
+	}
+	question.Options = append(question.Options, Option{Value: "cancel", Label: "Cancel"})
+	answer, err := application.prompter.Ask(ctx, question)
+	if err != nil {
+		return "", err
+	}
+	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] == "cancel" {
+		return "", nil
+	}
+	return answer.Values[0], nil
 }
 
 // needsInstallSetup checks the first-install boundary before resolving a package.
@@ -249,6 +280,11 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		return nil, nil, err
 	}
 	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
+		return nil, nil, nil
+	}
+	if invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandRealize {
+		invocation.OfferedAgents = offer.proposed
+		invocation.OfferedAgainst = snapshot.Content
 		return nil, nil, nil
 	}
 	layout := projectLayout(ctx, invocation.ProjectDirectory, stored, nil, nil)

@@ -75,7 +75,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if readErr == nil && exists {
 			_, readErr = Rewrite(file.Content, invocation.Freshness == cli.FreshnessInstall && !invocation.Track)
 		}
-		return result, applyError(commandErr, readErr, invocation.ProjectDirectory)
+		if errors.Is(readErr, errMarkers) {
+			readErr = diagnostic.WithAdvice(readErr, "apply the repaired lockfile rule with "+commandline.Project(invocation.ProjectDirectory, nil, "init"))
+		}
+		return result, withPolicyDiagnostic(commandErr, readErr)
 	}
 	policy := after.Project.Freshness
 	stored := before.Project.Freshness != policy || before.Project.TrackRealized != after.Project.TrackRealized

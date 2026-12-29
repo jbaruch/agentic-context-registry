@@ -289,7 +289,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		*snapshot = localInstallSnapshot{root: root, locked: locked, pkg: pkg, cleanup: cleanup}
 		cleanup = func() error { return nil } // The command owns this snapshot.
 	}
-	if err := releaseAfterSetup(ctx, locked.Source, pkg, cleanup); err != nil {
+	if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 		return result, err
 	}
 	var setup *cli.InstallSetup

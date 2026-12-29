@@ -299,7 +299,7 @@ func (Adapter) Validate(_ context.Context, req adapter.ValidateRequest) error {
 		}
 		for _, name := range slices.Sorted(maps.Keys(native)) {
 			if first, second := repeatedMember(members[name], hookMembers); second != "" {
-				return adapter.NativeError(adapter.CodeDuplicateConfigEntry, "%s: hook %q repeats one member as %q and %q, and Antigravity ignores letter case. Keep one spelling, then run %s", configPath, name, first, second, adapter.RealizeCommand(req.Project, "--dry-run"))
+				return adapter.NativeError(adapter.CodeDuplicateConfigEntry, "%s: hook %q repeats one member as %q and %q, and Antigravity ignores letter case. Keep one spelling.", configPath, name, first, second)
 			}
 			if err := validateNativeHook(native[name]); err != nil {
 				return adapter.NativeError(adapter.CodeInvalidNativeEvent, "%s: Antigravity skips the entire file when hook %q is malformed: %v. Fix that hook or move it out of this file, then run %s", configPath, name, err, adapter.RealizeCommand(req.Project, "--dry-run"))

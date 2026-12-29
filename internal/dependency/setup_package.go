@@ -23,11 +23,3 @@ func (pkg *SetupPackage) Close() error {
 	}
 	return pkg.release()
 }
-
-func releaseAfterSetup(ctx context.Context, source string, pkg MaterializedPackage, cleanup func() error) error {
-	if setup, ok := ctx.Value(setupPackageKey{}).(*SetupPackage); ok && len(pkg.Manifest.Artifacts.Rules) > 0 {
-		*setup = SetupPackage{MaterializedPackage: pkg, Source: source, release: cleanup}
-		return nil
-	}
-	return cleanup()
-}

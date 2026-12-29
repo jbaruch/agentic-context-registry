@@ -267,7 +267,7 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	refused := project.run(4, "install", pin, "--non-interactive", "--json")
 	failure := journeyError(t, refused.stderr)
 	message, _ := failure["message"].(string)
-	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run 'acr realize --project "+project.root+"'") {
+	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run acr realize --non-interactive --json --project "+project.root) {
 		t.Fatalf("install over an occupied target = %q, want the realization conflict naming the written state and plain realize", refused.stderr)
 	}
 	if journeyEnvelope(t, refused.stderr)["result"].(map[string]any)["changed"] != true {
@@ -399,7 +399,10 @@ func journeyUninstallLockOnly(t *testing.T) int {
 
 func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
 	github := newJourneyGitHub(t)
-	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	files := newJourneyPackage(t, "example/alpha", "1.0.0").files
+	files[0].body += "  scripts: [{id: helper, path: helper.sh}]\n"
+	files = append(files, journeyFile{path: "helper.sh", body: "#!/bin/sh\nexit 0\n", executable: true})
+	alpha := newJourneyPackageFrom(t, "example/alpha", "1.0.0", files)
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
 	project := newJourneyProject(t, github)
 	empty := project.snapshot()
@@ -424,7 +427,7 @@ func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
 	failed := project.run(4, "install", alpha.source, "--json")
 	details := journeyError(t, failed.stderr)
 	combos, ok := details["combinations"].([]any)
-	if !ok || details["code"] != "unsupported_adapter_capability" || len(combos) != 2 || combos[0].(map[string]any)["source"] != alpha.source {
+	if !ok || details["code"] != "unsupported_adapter_capability" || len(combos) != 1 || combos[0].(map[string]any)["source"] != alpha.source || combos[0].(map[string]any)["kind"] != "script" {
 		t.Fatalf("capability JSON: %s", failed.stderr)
 	}
 	project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
@@ -443,7 +446,7 @@ func TestInitWithFullCapabilityAgentsWorksOffline(t *testing.T) {
 	project.github = nil
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	out := project.run(0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
-	if !strings.Contains(out.stdout, "acr realize --non-interactive --project '"+project.root+"'") {
+	if !strings.Contains(out.stdout, "acr realize --non-interactive --project "+project.root) {
 		t.Fatal(out.stdout)
 	}
 	if got := loadJourneyState(t, project).Project.Agents; !reflect.DeepEqual(got, []string{"cursor"}) {
@@ -510,35 +513,21 @@ func pasteRecovery(t *testing.T, dir, line string) string {
 	return stdout.String()
 }
 
-func TestInitRecoveryCommandsLoadLockedPlugins(t *testing.T) {
-	for _, keep := range []string{"Cursor", "Antigravity"} {
-		t.Run(keep, func(t *testing.T) {
-			github := newJourneyGitHub(t)
-			plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
-			github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
-			project := newJourneyProject(t, github)
-			project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
-			before := project.snapshot()
-			out := project.run(4, "init", "--agent", "antigravity", "--agent", "cursor", "--agent", "claude-code", "--non-interactive")
-			project.assertUnchanged(before, "init conflict")
-			_, remedy, ok := strings.Cut(out.stderr, "Keep "+keep+": ")
-			if !ok || !strings.Contains(out.stderr, "1 skill") || strings.Contains(out.stderr, "retry your original") {
-				t.Fatal(out.stderr)
-			}
-			command, _, _ := strings.Cut(remedy, "\n")
-			dir := t.TempDir()
-			t.Setenv(journeySubprocessEndpoint, github.Endpoint())
-			t.Setenv("ACR_TEST_BINARY", os.Args[0])
-			const fixtureCLI = `acr() { "$ACR_TEST_BINARY" -- "$@"; }; `
-			fixed := pasteRecovery(t, dir, fixtureCLI+command)
-			_, next, ok := strings.Cut(fixed, "To load the locked plugins, run ")
-			if !ok {
-				t.Fatal(fixed)
-			}
-			command, _, _ = strings.Cut(next, "\n")
-			pasteRecovery(t, dir, fixtureCLI+command)
-		})
+func TestInitFollowupLoadsLockedPlugins(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	out := project.run(0, "init", "--agent", "antigravity", "--agent", "cursor", "--agent", "claude-code", "--non-interactive")
+	_, next, ok := strings.Cut(out.stdout, "To load the locked plugins, run ")
+	if !ok {
+		t.Fatal(out.stdout)
 	}
+	t.Setenv(journeySubprocessEndpoint, github.Endpoint())
+	t.Setenv("ACR_TEST_BINARY", os.Args[0])
+	pasteRecovery(t, t.TempDir(), `acr() { "$ACR_TEST_BINARY" -- "$@"; }; `+strings.TrimSpace(next))
+	project.run(0, "check")
 }
 
 func TestAutomaticSharingPreservesProjectYAML(t *testing.T) {

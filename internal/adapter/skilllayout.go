@@ -233,6 +233,17 @@ func (layout SkillLayout) DuplicateSkills() []SelectionConflict {
 	return conflicts
 }
 
+// SingleDelivery reports whether each selected client presents exactly one
+// copy, including clients that coalesce copies across discovery directories.
+func (layout SkillLayout) SingleDelivery() bool {
+	for agent := range layout.readers {
+		if len(layout.Loaded(agent)) == 0 || len(layout.Loaded(agent)) > 1 && agent != "cursor" && agent != "copilot" {
+			return false
+		}
+	}
+	return true
+}
+
 // Loaded returns the chosen skill trees an agent discovers, in priority order.
 func (layout SkillLayout) Loaded(agent string) []string { return layout.loaded[agent] }
 

@@ -39,7 +39,7 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	response := cli.Result{Message: initMessage(result, invocation.DryRun, invocation.ProjectDirectory), Value: result}
+	response := cli.Result{Message: initMessage(ctx, result, invocation.DryRun, invocation.ProjectDirectory), Value: result}
 	if result.InstructionNotice != "" {
 		response.Notices = []cli.Notice{{Code: "instruction_migration_skipped", Message: result.InstructionNotice}}
 	}
@@ -111,7 +111,14 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 		}
 		agents, err := supportedAgents(selected)
 		if layout.Contents != nil && err == nil {
-			if conflicts := layout.Conflicts(agents); len(conflicts) > 0 {
+			conflicts := layout.Conflicts(agents)
+			if !invocation.LockOnly {
+				// Capability preflight can offer a verified script delivery agent.
+				conflicts = slices.DeleteFunc(conflicts, func(c adapter.SelectionConflict) bool {
+					return c.Kind == adapter.ConflictPackageScripts && slices.Contains(c.Agents, "antigravity")
+				})
+			}
+			if len(conflicts) > 0 {
 				reason := explain(conflicts[0]).reason
 				if len(preselected) == 0 {
 					preselected, withheld = setup.Compatible(nil, agents, layout)
@@ -589,19 +596,17 @@ func setupError(err error) error {
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: "setup_failed", Message: err.Error(), Cause: err}
 }
 
-func initMessage(result setup.Result, dryRun bool, projectDirectory string) string {
+func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectDirectory string) string {
 	if len(result.InstructionHosts) != 0 {
 		return instructionMigrationMessage(result, dryRun, projectDirectory)
 	}
-	install := commandline.Project(projectDirectory, nil, "install", "SOURCE")
 	selection := strings.Join(result.Agents, ", ")
-	followup := "To add a package, run " + cli.RecoveryCommand(ctx, cli.CommandInstall, nil) + " SOURCE"
+	followup := "To add a package, run " + commandline.Project(projectDirectory, nil, "install", "SOURCE")
 	if result.HasLockedPackages {
 		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 	}
 	if len(result.Agents) > 1 {
 		verb := "Selected agents"
-		followup := "Run '" + install + "' to add a package."
 		if dryRun && result.Changed {
 			verb = "Would select agents"
 			followup = "Rerun without --dry-run to write it."
@@ -618,18 +623,18 @@ func initMessage(result setup.Result, dryRun bool, projectDirectory string) stri
 		if dryRun && result.Changed {
 			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s.\nRerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)
 		}
-		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\nRun '%s' to add a package.", dependency.ProjectFilename, selection, result.Freshness, install)
+		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\n%s", dependency.ProjectFilename, selection, result.Freshness, followup)
 	}
 	switch {
 	case !result.Changed:
-		return fmt.Sprintf("%s already selects %s with freshness %s.\nRun '%s' to add a package.",
-			dependency.ProjectFilename, selection, result.Freshness, install)
+		return fmt.Sprintf("%s already selects %s with freshness %s.\n%s",
+			dependency.ProjectFilename, selection, result.Freshness, followup)
 	case dryRun:
 		return fmt.Sprintf("Would select %s with freshness %s in %s.\nRerun without --dry-run to write it.",
 			selection, result.Freshness, dependency.ProjectFilename)
 	default:
-		return fmt.Sprintf("Selected %s with freshness %s in %s.\nRun '%s' to add a package.",
-			selection, result.Freshness, dependency.ProjectFilename, install)
+		return fmt.Sprintf("Selected %s with freshness %s in %s.\n%s",
+			selection, result.Freshness, dependency.ProjectFilename, followup)
 	}
 }
 
