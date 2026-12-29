@@ -403,12 +403,21 @@ func nativeInputPatterns(command, cwd string) []string {
 			}
 		}
 		token := command[span[0]:span[1]]
+		command = command[span[1]:]
+		if strings.HasPrefix(token, "#") {
+			_, command, _ = strings.Cut(command, "\n")
+			continue
+		}
+		// An assignment or inline option supplies a path, not another
+		// directory command in the enclosing program.
+		if key, value, ok := strings.Cut(token, "="); ok && !directory && key != "" && !strings.ContainsAny(key, "/'\"") {
+			if strings.ContainsAny(value, "*?[") {
+				patterns = append(patterns, nativeInputPatterns(value, cwd)...)
+			}
+			continue
+		}
 		// Keep adjacent shell fragments together so a quoted program
 		// inherits earlier directory changes and a path keeps its prefix.
-		// An assignment or inline option names the operand after '='.
-		if key, value, ok := strings.Cut(token, "="); ok && key != "" && !strings.ContainsAny(key, "/'\"") {
-			token = value
-		}
 		word := inlineHookText(token)
 		if word != token && strings.ContainsAny(word, "*?[") {
 			patterns = append(patterns, nativeInputPatterns(word, cwd)...)
@@ -423,7 +432,6 @@ func nativeInputPatterns(command, cwd string) []string {
 			base, word = ".", relative
 		}
 		word = strings.ToLower(hookPWD.Replace(word))
-		command = command[span[1]:]
 		if options && strings.HasPrefix(word, "-") && word != "-" {
 			options = word != "--"
 			continue
