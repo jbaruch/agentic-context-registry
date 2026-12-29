@@ -246,11 +246,18 @@ func (layout SkillLayout) duplicateSkillRemedy(conflict SelectionConflict) strin
 		parts = append(parts, fmt.Sprintf("Cannot determine %s skill settings: %v.", agentNames[id], layout.problems[id]))
 	}
 	parts = append(parts, fmt.Sprintf("%s loads %s.", agentNames[agent], strings.Join(conflict.Trees, " and ")))
+	var switches []string
 	for _, tree := range conflict.Trees {
 		if setting := switchFor(agent, tree); setting != "" {
-			parts = append(parts, fmt.Sprintf("Disable %s to stop importing %s.", setting, tree))
-			return strings.Join(parts, " ")
+			switches = append(switches, fmt.Sprintf("%s for %s", setting, tree))
 		}
+	}
+	if len(switches) != 0 {
+		parts = append(parts, "Disable one import: "+strings.Join(switches, " or ")+".")
+		if agent == "grok" {
+			parts = append(parts, "A switch pinned in requirements.toml requires a policy change.")
+		}
+		return strings.Join(parts, " ")
 	}
 	return strings.Join(append(parts, "Remove one of the tree producers from agents.yaml."), " ")
 }

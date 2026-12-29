@@ -431,21 +431,28 @@ func TestGrokRuleHostRefusal(t *testing.T) {
 }
 
 func TestKeepCursorRecoveryDropsConflictingGrok(t *testing.T) {
-	p := newJourneyProject(t, nil)
-	dir := t.TempDir()
-	capabilityPackage(t, dir, "large", 1, 1, 2)
-	plugin := filepath.Join(dir, "large")
-	reverify2Put(t, plugin, "rules/rule-01.md", strings.Repeat("a", 24001)+"\n", 0644)
-	reverify2Put(t, plugin, "skills/skill-02/SKILL.md", "---\nname: skill-01\ndescription: Conflicting skill.\n---\nDifferent content.\n", 0644)
-	p.run(0, "install", plugin, "--agent", "cursor", "--lock-only", "--freshness", "none", "--non-interactive")
-	out := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--agent", "grok", "--non-interactive")
-	_, line, ok := strings.Cut(out.stderr, "Keep Cursor: ")
-	line, _, _ = strings.Cut(line, "\n")
-	if !ok || !strings.Contains(line, "--agent cursor") || strings.Contains(line, "--agent grok") {
-		t.Fatal(out.stderr)
+	for name, descriptor := range map[string]string{
+		"duplicate name":  "---\nname: skill-01\ndescription: Conflicting skill.\n---\nDifferent content.\n",
+		"unclosed header": "---\nname: skill-02\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newJourneyProject(t, nil)
+			dir := t.TempDir()
+			capabilityPackage(t, dir, "large", 1, 1, 2)
+			plugin := filepath.Join(dir, "large")
+			reverify2Put(t, plugin, "rules/rule-01.md", strings.Repeat("a", 24001)+"\n", 0644)
+			reverify2Put(t, plugin, "skills/skill-02/SKILL.md", descriptor, 0644)
+			p.run(0, "install", plugin, "--agent", "cursor", "--lock-only", "--freshness", "none", "--non-interactive")
+			out := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--agent", "grok", "--non-interactive")
+			_, line, ok := strings.Cut(out.stderr, "Keep Cursor: ")
+			line, _, _ = strings.Cut(line, "\n")
+			if !ok || !strings.Contains(line, "--agent cursor") || strings.Contains(line, "--agent grok") {
+				t.Fatal(out.stderr)
+			}
+			p.run(0, "init", "--agent", "cursor", "--non-interactive")
+			p.run(0, "realize")
+		})
 	}
-	p.run(0, "init", "--agent", "cursor", "--non-interactive")
-	p.run(0, "realize")
 }
 
 func TestInstallChecksGrokSkillNamesBeforeWriting(t *testing.T) {

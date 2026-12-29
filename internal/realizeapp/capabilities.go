@@ -218,7 +218,7 @@ func closestSelection(ctx context.Context, root *os.Root, project dependency.Pro
 			if skills && slices.Contains(ids, "grok") {
 				if err := planGrokSkills(slices.Clone(packages), layout); err != nil {
 					var collision *cli.Error
-					if !errors.As(err, &collision) || collision.Code != "realization_failed" {
+					if !errors.As(err, &collision) || (collision.Code != "realization_failed" && collision.Code != "realization_conflict") {
 						return nil, "", err
 					}
 					queue = append(queue, slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == "grok" }))
