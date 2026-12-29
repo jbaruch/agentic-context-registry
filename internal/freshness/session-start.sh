@@ -80,10 +80,11 @@ def busy_notice(message):
     # diagnostics that the executable returned alongside it.
     return message.startswith("freshness_busy: ") and "\n" not in message
 
-def running(record, now):
+def running(record):
     pid, start = record.get("pid"), record.get("start")
-    if not (type(pid) is int and 0 < pid <= 2**31-1 and type(start) is int
-            and 0 <= now - start < CHECK_TIMEOUT * 1_000_000_000):
+    if not (type(pid) is int and 0 < pid <= 2**31-1 and type(start) is int):
+        return False
+    if time.time_ns() - pending.stat().st_mtime_ns >= CHECK_TIMEOUT * 1_000_000_000:
         return False
     try:
         os.kill(pid, 0)
@@ -97,8 +98,7 @@ def running(record, now):
 # worker must prove it still owns the claim before publishing anything.
 fcntl.flock(lock, fcntl.LOCK_EX)
 record = read_record()
-start = time.monotonic_ns()
-if running(record, start):
+if running(record):
     sys.exit(0)
 outdated = sys.argv[2:] == ["--policy", "outdated"]
 fingerprint = inputs()
@@ -106,7 +106,7 @@ message = record.get("message")
 bound_to_inputs = outdated or "inputs" in record
 if not (isinstance(message, str) and message and not busy_notice(message) and
         (not bound_to_inputs or (record["schema_version"] == 3 and record.get("inputs") == fingerprint))):
-    owner = {"pid": os.getpid(), "start": start}
+    owner = {"pid": os.getpid(), "start": time.monotonic_ns()}
     publish(2, **owner)
     fcntl.flock(lock, fcntl.LOCK_UN)
     retry = " ".join(map(shlex.quote, args))
@@ -140,7 +140,7 @@ if not (isinstance(message, str) and message and not busy_notice(message) and
     bound_to_inputs = failed or outdated
     fcntl.flock(lock, fcntl.LOCK_EX)
     record = read_record()
-    if record.get("pid") != owner["pid"] or record.get("start") != start:
+    if record.get("pid") != owner["pid"] or record.get("start") != owner["start"]:
         sys.exit(0)
     if not message:
         pending.unlink()

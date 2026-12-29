@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -405,6 +406,36 @@ func TestStalledCheckReleasesNextSession(t *testing.T) {
 	}
 }
 
+func TestOverlappingSessionPreservesRestartNotice(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "")
+	if runtime.GOOS == "darwin" {
+		t.Setenv("PATH", "/usr/bin:"+os.Getenv("PATH"))
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	t.Setenv("ACR_TEST_HOOK", hook)
+	child := filepath.Join(root, "first-check")
+	const overlap = `#!/usr/bin/env bash
+set -euo pipefail
+unset BASH_ENV
+ACR_BIN=/bin/echo bash "$ACR_TEST_HOOK" --policy install > "$0.overlap"
+echo 'restart_required: Restart Codex.'
+`
+	if err := os.WriteFile(child, []byte(overlap), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_BIN", child)
+	deferSessionNotice(t, root, hook, "--policy", "install")
+	if out, err := os.ReadFile(child + ".overlap"); err != nil || len(out) != 0 {
+		t.Errorf("overlapping session: %q, %v", out, err)
+	}
+	t.Setenv("ACR_BIN", "true")
+	out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "restart_required: Restart Codex.") {
+		t.Fatalf("next session: %q, %v", out, err)
+	}
+}
+
 func TestSessionCheckTakesOverExpiredWorker(t *testing.T) {
 	root := t.TempDir()
 	path := installTestHook(t, root, "")
@@ -413,7 +444,8 @@ func TestSessionCheckTakesOverExpiredWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body = bytes.ReplaceAll(body, []byte("time.monotonic_ns()"), []byte(`int(os.environ["ACR_TEST_NOW"])`))
+	body = bytes.Replace(body, []byte("os.setsid()"), []byte(`time.time_ns = time.monotonic_ns = lambda: int(os.environ["ACR_TEST_NOW"])
+os.setsid()`), 1)
 	if err := os.WriteFile(path, body, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +457,10 @@ func TestSessionCheckTakesOverExpiredWorker(t *testing.T) {
 set -euo pipefail
 unset BASH_ENV
 export ACR_BIN=/bin/echo
-ACR_TEST_NOW=2000000000 bash "$ACR_TEST_HOOK" > "$0.live"
+# Stamp the live claim at one second. The next supervisor sees an earlier time.
+claim=("$ACR_STATE_HOME"/freshness/*/*/notice)
+command python3 -c 'import os, sys; os.utime(sys.argv[1], ns=(10**9, 10**9))' "${claim[0]}"
+ACR_TEST_NOW=500000000 bash "$ACR_TEST_HOOK" > "$0.live"
 ACR_TEST_NOW=61000000000 bash "$ACR_TEST_HOOK" > "$0.expired"
 echo 'superseded result'
 `
