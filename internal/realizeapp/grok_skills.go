@@ -205,11 +205,6 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 			dir := path.Dir(filename)
 			sameID := path.Dir(dir) == tree && skills[path.Base(dir)] != nil
 			name, err := grokSkillName(filename, content)
-			if err != nil && grokUnquotedDescription.Match(content) {
-				// Grok reads the declared name even when an unquoted
-				// description contains a colon followed by a space.
-				name, err = grokSkillName(filename, grokUnquotedDescription.ReplaceAll(content, []byte(`description: ""`)))
-			}
 			if err != nil {
 				return err
 			}
@@ -336,6 +331,10 @@ func grokSkillName(filename string, content []byte) (string, error) {
 	first, _, _ := bytes.Cut(content, []byte("\n"))
 	if bytes.Equal(bytes.TrimSuffix(first, []byte("\r")), []byte("---")) {
 		fields, _, err := adapter.ParseFrontmatter(content, filename)
+		if err != nil && grokUnquotedDescription.Match(content) {
+			// Grok accepts an unquoted description containing a colon and a space.
+			fields, _, err = adapter.ParseFrontmatter(grokUnquotedDescription.ReplaceAll(content, []byte(`description: ""`)), filename)
+		}
 		if err != nil {
 			return "", cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Cause: err, Actionable: true}.WithMessage("cannot verify Grok skill name: %v; correct the YAML frontmatter and retry", err)
 		}

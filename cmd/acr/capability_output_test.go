@@ -457,7 +457,7 @@ func TestKeepCursorRecoveryDropsConflictingGrok(t *testing.T) {
 
 func TestInstallChecksNestedGrokDescriptorsBeforeWriting(t *testing.T) {
 	for name, descriptor := range map[string]string{
-		"invalid":   "---\nname: nested\ndescription: Use when: reviewing\n---\n",
+		"invalid":   "---\nname: [nested\ndescription: Nested example.\n---\n",
 		"collision": "---\nname: skill-01\ndescription: Nested example.\n---\n",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -487,7 +487,7 @@ func TestInstallChecksGrokSkillNamesBeforeWriting(t *testing.T) {
 	parent := t.TempDir()
 	for _, name := range []string{"first", "second"} {
 		capabilityPackage(t, parent, name, 0, 0, 1)
-		reverify2Put(t, filepath.Join(parent, name), "skills/skill-01/SKILL.md", "---\nname: review\ndescription: Review a change.\n---\n"+name+"\n", 0644)
+		reverify2Put(t, filepath.Join(parent, name), "skills/skill-01/SKILL.md", "---\nname: review\ndescription: Use when: reviewing\n---\n"+name+"\n", 0644)
 	}
 	for _, agent := range []string{"grok", "claude-code"} {
 		t.Run(agent, func(t *testing.T) {
