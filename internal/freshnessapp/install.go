@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -120,8 +121,17 @@ func affectedAgents(result realizeapp.Result, previous realize.Ledger) []string 
 			}
 		}
 		for name, trees := range roots {
+			aliases := result.SkillAliases[name]
+			for alias, writer := range aliases {
+				if slices.Contains(trees, writer) {
+					trees = append(trees, alias)
+				}
+			}
 			for _, agent := range result.Agents {
 				for _, tree := range result.SkillLayout.SubsetTrees(agent, trees) {
+					if writer, linked := aliases[tree]; linked {
+						tree = writer
+					}
 					if loaded[tree+"/"+name] == nil {
 						loaded[tree+"/"+name] = map[string]bool{}
 					}

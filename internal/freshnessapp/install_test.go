@@ -154,6 +154,11 @@ func TestRestartUsesWinningSkillAndUnchangedRuleImport(t *testing.T) {
 			t.Fatalf("agents affected by %s: %s, want %s", path, got, want)
 		}
 	}
+	result.SkillAliases = map[string]map[string]string{"demo": {".grok/skills": ".claude/skills"}}
+	result.Plan = realize.Plan{NextLedger: previous, Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: ".claude/skills/demo/run.sh"}}}
+	if got := strings.Join(affectedAgents(result, previous), ","); got != "claude-code,cursor" {
+		t.Fatalf("winning linked skill reader omitted: %s", got)
+	}
 }
 
 func TestInstallModeReportsMovedVersions(t *testing.T) {

@@ -21,7 +21,7 @@ import (
 // A pulled root bundle can replace the committed Cursor targets before this
 // checkout retires its files. Inspect the namespace even when a rule ID changed.
 // Require both the exact former projection and the original file generation.
-func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, intents []realize.Intent) (realize.Ledger, error) {
+func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, intents []realize.Intent, cursorActive bool) (realize.Ledger, error) {
 	retire := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
 	rootRules := map[string]bool{}
 	owned := map[string]bool{}
@@ -47,10 +47,20 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 	if len(rootRules) == 0 {
 		return retire, nil
 	}
-	if inside, err := localMigrationTree(root, ".cursor/rules"); err != nil || !inside {
+	inside, err := localMigrationTree(root, ".cursor/rules")
+	if err != nil || !inside && !cursorActive {
 		return retire, err
 	}
-	files, err := fs.ReadDir(root.FS(), ".cursor/rules")
+	var files []fs.DirEntry
+	if inside {
+		files, err = fs.ReadDir(root.FS(), ".cursor/rules")
+	} else {
+		// Cursor also reads linked external rules. Inspect names only.
+		files, err = os.ReadDir(filepath.Join(root.Name(), ".cursor", "rules"))
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return retire, nil
+	}
 	if err != nil {
 		return retire, err
 	}
@@ -87,7 +97,7 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 			if !current && !strings.HasPrefix(name, prefix) && !fromPackage {
 				continue
 			}
-			if !boundFile || !file.Type().IsRegular() {
+			if !inside || !boundFile || !file.Type().IsRegular() {
 				conflicts.Operations = append(conflicts.Operations, unverifiedCursorRule(filename))
 				continue
 			}
@@ -249,14 +259,12 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 			} else if err != nil {
 				return nil, err
 			}
-			if agent == "cursor" || agent == "copilot" {
-				alias, err := sameSkillPath(root, file.Target, replacement.Path)
-				if err != nil {
-					return nil, err
-				}
-				if alias {
-					continue
-				}
+			alias, err := sameSkillPath(root, file.Target, replacement.Path)
+			if err != nil {
+				return nil, err
+			}
+			if alias {
+				continue
 			}
 			conflicts.Operations = append(conflicts.Operations, realize.Operation{
 				Kind: realize.OperationConflict, Path: file.Target, Reason: "cannot verify the former " + agent + " skill file",

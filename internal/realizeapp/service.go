@@ -116,12 +116,13 @@ func (err *MaterializationError) Unwrap() error {
 
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
-	SkillLayout     adapter.SkillLayout  `json:"-"`
-	PackageContents *cli.PackageContents `json:"-"`
-	Agents          []string             `json:"agents"`
-	Plan            realize.Plan         `json:"plan"`
-	Notices         []adapter.Notice     `json:"notices,omitempty"`
-	RolledBack      bool                 `json:"rolledBack,omitempty"`
+	SkillAliases    map[string]map[string]string `json:"-"` // skill name -> discovery tree -> written tree
+	SkillLayout     adapter.SkillLayout          `json:"-"`
+	PackageContents *cli.PackageContents         `json:"-"`
+	Agents          []string                     `json:"agents"`
+	Plan            realize.Plan                 `json:"plan"`
+	Notices         []adapter.Notice             `json:"notices,omitempty"`
+	RolledBack      bool                         `json:"rolledBack,omitempty"`
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -682,7 +683,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return err
 	}
 	if incompatible == nil {
-		legacy, err = migratedCursorRules(ctx, root, packages, committed, evidence.bound, intents)
+		legacy, err = migratedCursorRules(ctx, root, packages, committed, evidence.bound, intents, slices.Contains(projectAgents, "cursor"))
 		if err := collectConflicts(err); err != nil {
 			return Result{}, err
 		}
@@ -770,12 +771,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		intents = append(intents, shared...)
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
+	skillAliases := map[string]map[string]string{}
 	if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
 		skills, err := realizedSkillTrees(root, intents, carried)
 		if err != nil {
 			return Result{}, err
 		}
-		if err := refuseStaleSkills(ctx, root, selected, scoped, skillLayout, skills, intents); err != nil {
+		if err := refuseStaleSkills(ctx, root, selected, scoped, skillLayout, skills, intents, skillAliases); err != nil {
 			return Result{}, err
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
@@ -996,7 +998,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, SkillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
+	return Result{Agents: agentIDs, SkillAliases: skillAliases, SkillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {
@@ -1234,7 +1236,7 @@ func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize
 
 // After a lock or selection change, only an owned, untracked skill will
 // actually be retired. Report the other visible copies before applying.
-func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, layout adapter.SkillLayout, skills map[string][]string, intents []realize.Intent) error {
+func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, layout adapter.SkillLayout, skills map[string][]string, intents []realize.Intent, aliases map[string]map[string]string) error {
 	candidates, err := grokSkillCopies(root, layout.UnownedRoots("grok", nil), skills, intents)
 	if err != nil {
 		return err
@@ -1249,12 +1251,16 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 				return err
 			}
 			alias := false
-			for _, tree := range written {
-				same, err := sameSkillPath(root, filename, path.Join(tree, name, "SKILL.md"))
+			for _, writer := range written {
+				same, err := sameSkillPath(root, filename, path.Join(writer, name, "SKILL.md"))
 				if err != nil {
 					return err
 				}
 				if same {
+					if aliases[name] == nil {
+						aliases[name] = map[string]string{}
+					}
+					aliases[name][tree] = writer
 					alias = true
 					break
 				}

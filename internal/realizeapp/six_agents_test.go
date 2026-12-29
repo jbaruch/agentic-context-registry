@@ -845,6 +845,9 @@ func TestCursorLinkedSharedTreeFollowsNativeSkill(t *testing.T) {
 		if err != nil || mode == realize.ModeCheck && result.Plan.HasChanges() {
 			t.Fatalf("%s: %v, plan %+v", mode, err, result.Plan)
 		}
+		if mode == realize.ModeCheck && result.SkillAliases["acr__example__first__skill0"][".agents/skills"] != ".claude/skills" {
+			t.Fatalf("linked skill not attributed to Claude: %v", result.SkillAliases)
+		}
 	}
 }
 
@@ -858,6 +861,23 @@ func TestExternalDiscoveryDoesNotClaimLegacyFiles(t *testing.T) {
 		}
 		realizeProject(t, app, root)
 		requireExists(t, external, true, "rules/acr__example__first__guidance.mdc")
+	})
+	t.Run("active Cursor external rule", func(t *testing.T) {
+		root, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
+		external := t.TempDir()
+		const rule = "acr__example__first__guidance.mdc"
+		writeFixture(t, filepath.Join(external, rule), []byte("Personal rule\n"), 0644)
+		if err := os.MkdirAll(filepath.Join(root, ".cursor"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(external, filepath.Join(root, ".cursor/rules")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), rule) {
+			t.Fatalf("expected external legacy rule to be reported: %v", err)
+		}
+		requireExists(t, external, true, rule)
+		requireExists(t, root, false, "AGENTS.md")
 	})
 	t.Run("Cursor skill import", func(t *testing.T) {
 		root, _, service := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
@@ -877,22 +897,34 @@ func TestExternalDiscoveryDoesNotClaimLegacyFiles(t *testing.T) {
 	})
 }
 
-func TestCopilotLinkedNativeTreeFollowsClaudeSkill(t *testing.T) {
-	root, _, service := sharedSkillFixture(t, []string{"copilot", "claude-code"}, false, firstSource)
-	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, ".github"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("../.claude/skills", filepath.Join(root, ".github/skills")); err != nil {
-		t.Fatal(err)
-	}
-	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
-		result, err := service.Run(isolatedSkillContext(t), root, nil, mode)
-		if err != nil || result.Plan.HasChanges() {
-			t.Fatalf("%s: %v, plan %+v", mode, err, result.Plan)
-		}
+func TestLinkedNativeSkillFollowsReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		agents         []string
+		native, target string
+		shared         bool
+	}{
+		{[]string{"claude-code", "copilot"}, ".github", "../.claude/skills", false},
+		{[]string{"antigravity"}, ".agent", "../.agents/skills", true},
+	} {
+		t.Run(tc.native, func(t *testing.T) {
+			root, loader, service := sharedSkillFixture(t, tc.agents, tc.shared, firstSource)
+			writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("---\nname: skill0\ndescription: Linked skill.\n---\n"), 0644)
+			if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(root, tc.native), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.target, filepath.Join(root, tc.native, "skills")); err != nil {
+				t.Fatal(err)
+			}
+			for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
+				result, err := service.Run(isolatedSkillContext(t), root, nil, mode)
+				if err != nil || result.Plan.HasChanges() {
+					t.Fatalf("%s: %v, plan %+v", mode, err, result.Plan)
+				}
+			}
+		})
 	}
 }
 
