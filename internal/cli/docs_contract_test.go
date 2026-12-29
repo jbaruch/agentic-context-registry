@@ -23,8 +23,8 @@ func TestCLIReferenceMatchesCommandSurface(t *testing.T) {
 	}
 
 	expected := map[string]bool{
-		"acr version [--json]": true,
-		"acr help [COMMAND]":   true,
+		"acr version [--json]":            true,
+		"acr help [COMMAND] [SUBCOMMAND]": true,
 	}
 	for _, command := range commandOrder {
 		for _, usage := range strings.Split(commandSpecs[command].usage, "\n") {

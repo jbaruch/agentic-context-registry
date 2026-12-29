@@ -16,7 +16,7 @@ Confirm the installed version:
 $ acr version
 # fixture: bare
 # exit: 0
-<version>
+Version <version>
 ```
 
 The release workflow installs and tests the generated formula on macOS and Linux before it updates the `jbaruch/agentic-context-registry` tap in `jbaruch/homebrew-agentic-context-registry`.

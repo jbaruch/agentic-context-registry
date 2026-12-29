@@ -6,8 +6,8 @@ The executable and shell command are named `acr`. The command layer parses user 
 
 | Command | Contract | Domain implementation |
 | --- | --- | --- |
-| `acr version [--json]` | Report the release version and source commit when known; `--version` and `-v` are aliases | Available |
-| `acr help [COMMAND]` | Show root help or the exact usage and options for one command | Available |
+| `acr version [--json]` | Print labeled Version and Commit lines when the commit is known; `--version` and `-v` are aliases | Available |
+| `acr help [COMMAND] [SUBCOMMAND]` | Show help for a command or subcommand, such as `acr help freshness run` | Available |
 | `acr init [--agent NAME] [--freshness POLICY] [--track] [--non-interactive] [--dry-run]` | Initialize project agent and freshness selections | Available |
 | `acr install [SOURCE[@VERSION] \| PATH] [--hold \| --pin \| --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--lock-only] [--dry-run]` | Resolve one package, or reconcile declared dependencies when no source is supplied | Available |
 | `acr realize [--agent NAME \| --track] [--dry-run] [--non-interactive]` | Verify and reapply locked packages into selected native layouts | Available |
@@ -30,8 +30,8 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
 | `acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]` | Convert a Tessl plugin package to `agent-plugin.yaml` | Available |
-| `acr prepare-exclusion` | Roll back and record retirement in the owning linked worktree [before Git removal](realization.md#retire-a-linked-worktree-with-a-pending-exclusion-fence) | Available |
-| `acr reconcile-exclusion FENCE_DIGEST` | Retire the exact prepared fence after the linked worktree is removed | Available |
+| `acr prepare-exclusion` | Roll back an interrupted update in its linked worktree [before Git removal](realization.md#retire-a-linked-worktree-with-a-pending-exclusion-fence) | Available |
+| `acr reconcile-exclusion DIGEST` | Remove the prepared recovery record from a surviving checkout using the printed digest | Available |
 
 Domain commands outside the [bundled skill lifecycle](#bundled-agent-skill) support `--help`, `--json`, and `--project PATH`. Except for help and usage handling, their selected project must exist and permit directory read and search access before the command runs, even with an absolute package `PATH`. Mutating commands support `--dry-run` except `prepare-exclusion` and `reconcile-exclusion`, which operate on interrupted transactions. `install` accepts the mutually exclusive `--hold` and `--pin` rollback choices described under [rollback holds](#rollback-holds). `init`, `install`, `update`, `uninstall`, `realize`, and `migrate tessl` support `--non-interactive`, which selects the default answer and never stands in for an approval. `migrate tessl --finalize` accepts `--accept-reviewed-changes TOKEN`.
 

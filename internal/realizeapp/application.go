@@ -106,26 +106,30 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		authorize := func(projectDirectory string) error {
 			err := dependency.AuthorizePendingLocalRecovery(projectDirectory)
 			if local := dependency.LocalCLIError(err); local != nil {
-				local.Message = local.Code + ": local recovery authorization could not be verified. To recover, preserve the owning worktree, journal and fence. Locate or restore the verified owning project with its original Git registration and matching authorization, then retry 'acr prepare-exclusion' there. If you cannot verify the owner or authorization, leave the records intact and escalate."
+				local.Message = local.Code + ": local recovery authorization could not be verified. To recover, preserve the owning worktree, journal and recovery record. Locate or restore the verified owning project with its original Git registration and matching authorization, then retry 'acr prepare-exclusion' there. If you cannot verify the owner or authorization, leave the records intact and escalate."
 				local.Actionable = true
 				return local
 			}
 			return err
 		}
-		if err := realize.PrepareGitExclusion(ctx, invocation.ProjectDirectory, authorize); err != nil {
+		message, err := realize.PrepareExclusionRemoval(ctx, invocation.ProjectDirectory, authorize)
+		if err != nil {
 			var scoped *cli.Error
 			if errors.As(err, &scoped) {
 				return cli.Result{}, err
 			}
 			return cli.Result{}, realizationError(ctx, err, invocation.Command)
 		}
-		const message = "Prepared the owning worktree for removal. You can now remove it with Git. The shared exclusion fence remains until reconciliation from a surviving worktree."
-		return cli.Result{Message: "Prepared the owning worktree for removal.\nYou can now remove it with Git.\nThe shared exclusion fence remains until reconciliation from a surviving worktree.", Value: map[string]string{"message": message}}, nil
+		return cli.Result{Message: message, Value: map[string]string{"message": message}}, nil
 	case cli.CommandReconcileExclusion:
-		if err := realize.ReconcileGitExclusion(ctx, invocation.ProjectDirectory, invocation.ExclusionFenceHash); err != nil {
+		message := "Removed the prepared recovery record. Shared files and project output were unchanged."
+		err := realize.ReconcileGitExclusion(ctx, invocation.ProjectDirectory, invocation.ExclusionFenceHash)
+		if err == realize.ErrNoPendingExclusion {
+			message = "There is no pending recovery record here. Nothing was written. Retry the original ACR command."
+		} else if err != nil {
 			return cli.Result{}, realizationError(ctx, err, invocation.Command)
 		}
-		return cli.Result{Message: "Retired the prepared Git exclusion fence. Shared files and project outputs were left unchanged."}, nil
+		return cli.Result{Message: message, Value: map[string]string{"message": message}}, nil
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
@@ -500,7 +504,8 @@ func realizationError(ctx context.Context, err error, command cli.Command) error
 		actionable := preserveConflict != nil && diagnostic.AdviceText(err) != ""
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err, Actionable: actionable}
 	}
-	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err, Actionable: gitActionable}
+	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
 	failure.TextMessage = diagnostic.AdviceText(err)
+	failure.Actionable = gitActionable || command == cli.CommandPrepareExclusion && failure.TextMessage != ""
 	return failure
 }

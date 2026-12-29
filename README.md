@@ -81,10 +81,10 @@ acr publish
 acr migrate tessl-plugin
 acr migrate tessl
 acr prepare-exclusion
-acr reconcile-exclusion FENCE_DIGEST
+acr reconcile-exclusion DIGEST
 ```
 
-Run `acr help COMMAND` for the options of any command.
+Run `acr help COMMAND` or `acr help COMMAND SUBCOMMAND` for options.
 
 Set up and install:
 
@@ -118,7 +118,7 @@ Move off Tessl:
 - `acr migrate tessl-plugin` converts a Tessl plugin into an ACR package. `--acr-only` converts supported files deterministically and refuses the rest before any write, listing every file and reason for manual migration with your own agent. Migration does not run agents. See the [producer migration guide](docs/migration-producer.md#manual-migration).
 - `acr migrate tessl` moves a project from Tessl to ACR in stages. Tessl keeps working until `--finalize` removes it.
 
-Commands that change files take `--dry-run`, which prints the plan without writing. The exceptions are `acr prepare-exclusion` and `acr reconcile-exclusion FENCE_DIGEST`. They [retire a pending Git exclusion fence](docs/realization.md#retire-a-linked-worktree-with-a-pending-exclusion-fence) across owner preparation and Git worktree removal. Every command that reads a project takes `--json` and `--project PATH`.
+Commands that change files take `--dry-run`, which prints the plan without writing. The exceptions are `acr prepare-exclusion` and `acr reconcile-exclusion DIGEST`. Use the [recovery commands](docs/realization.md#retire-a-linked-worktree-with-a-pending-exclusion-fence) to roll back an interrupted update before removing a linked Git worktree and clear its recovery record afterward. Every command that reads a project takes `--json` and `--project PATH`.
 
 ## Session-start freshness
 

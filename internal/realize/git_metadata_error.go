@@ -30,7 +30,7 @@ const (
 	gitCommonMarker gitComponent = "commondir"
 	gitExclude      gitComponent = "info/exclude"
 	gitIndex        gitComponent = "index"
-	gitFence        gitComponent = "Git exclusion fence"
+	gitFence        gitComponent = "Git recovery record"
 	gitRegistration gitComponent = "linked-worktree registration"
 )
 
@@ -67,6 +67,8 @@ func (err *GitMetadataError) TextMessage() string { return err.message(true) }
 func (err *GitMetadataError) message(human bool) string {
 	action := "repair the worktree metadata and retry"
 	switch err.reason {
+	case gitNoWorktree:
+		return "This directory is outside a Git worktree. Run this command in a Git checkout."
 	case gitDenied:
 		action = "restore read and directory search permissions for the Git metadata and retry"
 	case gitMissing:
@@ -84,14 +86,14 @@ func (err *GitMetadataError) message(human bool) string {
 	case gitCanceled, gitDeadline, gitPipeStall:
 		action = "check for blocked Git inspection reads in this worktree and retry"
 	case gitStale:
-		action = "preserve any journal and fence and return the same checkout to its original location before retrying. Repair the Git registration only if you can verify it points to the same checkout and metadata"
+		action = "preserve any journal and recovery record and return the same checkout to its original location before retrying. Repair the Git registration only if you can verify it points to the same checkout and metadata"
 	case gitUnknown:
 		if err.operation == gitDiscoverOperation && err.component == gitCommonMarker {
 			action = "check that the linked worktree's commondir is readable, nonempty, and points to the correct common Git directory, then repair or restore the metadata before retrying"
 		} else if err.component == gitIndex {
 			action = "verify the Git worktree and inspect the index before retrying"
 		} else if err.component == gitFence {
-			action = "preserve the fence and restore access to the original record before retrying"
+			action = "preserve the recovery record and restore access to the original record before retrying"
 		} else {
 			action = "verify the Git worktree and repair the worktree metadata before retrying"
 		}

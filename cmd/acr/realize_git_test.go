@@ -26,7 +26,7 @@ func journeyCrashedExclusion(t *testing.T) (*journeyProject, string) {
 	writeProjectText(t, project.root, gitExcludePath, exclusionJourneyBefore)
 	runDocsGit(t, project.root, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "--allow-empty", "-qm", "Seed")
 	project.runBinary(binary, 0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
-	owner := filepath.Join(t.TempDir(), "owner")
+	owner := filepath.Join(t.TempDir(), "owner's checkout")
 	runDocsGit(t, project.root, "worktree", "add", "--quiet", "--detach", owner)
 	crash := exec.CommandContext(t.Context(), os.Args[0])
 	crash.Env = append(crash.Environ(), "ACR_TEST_RECONCILE_OWNER="+owner)
@@ -43,19 +43,38 @@ func journeyReconcileExclusionSuccess(t *testing.T) int {
 	owningProject := *project
 	owningProject.root = owner
 	text := owningProject.runBinary(binary, 0, "prepare-exclusion")
-	if !strings.Contains(text.stdout, "You can now remove it with Git") {
+	if !strings.Contains(text.stdout, "git worktree remove '"+strings.ReplaceAll(owner, "'", `'"'"'`)+"'") || strings.Contains(text.stdout, "fence") {
 		t.Fatalf("preparation did not report the next step: %s", text.stdout)
 	}
 	prepared := owningProject.runBinary(binary, 0, "prepare-exclusion", "--json")
 	if envelope := journeyEnvelope(t, prepared.stdout); envelope["ok"] != true || envelope["command"] != "prepare-exclusion" ||
-		!strings.Contains(prepared.stdout, "You can now remove it with Git") {
+		!strings.Contains(prepared.stdout, "Already prepared") {
 		t.Fatalf("JSON preparation did not report the next step: %s", prepared.stdout)
 	}
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(readProjectText(t, project.root, exclusionJourneyFence))))
+	if !strings.Contains(text.stdout, "acr reconcile-exclusion "+digest) || !strings.Contains(prepared.stdout, digest) {
+		t.Errorf("preparation omitted the published digest: %s, %s", text.stdout, prepared.stdout)
+	}
+	early := project.runBinary(binary, 1, "reconcile-exclusion", digest)
+	if !strings.Contains(early.stderr, "Already prepared") || !strings.Contains(early.stderr, "git worktree remove") ||
+		strings.Contains(early.stderr, "acr prepare-exclusion") || strings.Contains(early.stderr, "Report persistent") {
+		t.Errorf("wrong advice before removal: %s", early.stderr)
+	}
 	runDocsGit(t, project.root, "worktree", "remove", "--force", owner)
+	blocked := project.runBinary(binary, 1, "realize")
+	if !strings.Contains(blocked.stderr, "acr reconcile-exclusion "+digest+" --project '"+project.root+"'") {
+		t.Errorf("missing recovery command: %s", blocked.stderr)
+	}
 	result := project.runBinary(binary, 0, "reconcile-exclusion", digest, "--json")
 	if envelope := journeyEnvelope(t, result.stdout); envelope["ok"] != true || envelope["command"] != "reconcile-exclusion" {
 		t.Fatalf("reconciliation reported the wrong result: %s", result.stdout)
+	}
+	if journeyResult(t, result.stdout)["message"] != "Removed the prepared recovery record. Shared files and project output were unchanged." {
+		t.Errorf("wrong change scope: %s", result.stdout)
+	}
+	repeat := project.runBinary(binary, 0, "reconcile-exclusion", digest)
+	if !strings.Contains(repeat.stdout, "no pending recovery record") {
+		t.Errorf("wrong repeated result: %s", repeat.stdout)
 	}
 	if _, err := os.Lstat(project.path(exclusionJourneyFence)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("reconciliation did not retire the fence: %v", err)
@@ -103,9 +122,9 @@ func TestBuiltExclusionUnpreparedRemovalGuidance(t *testing.T) {
 				t.Fatalf("text lost the busy reason: %s", result.stderr)
 			}
 			for _, fragment := range []string{
-				"Git exclusion fence " + digest + ":",
+				"Git recovery record " + digest + ":",
 				"the recorded Git registration is absent and ACR has no terminal retirement proof",
-				"preserve the journal and fence",
+				"preserve the journal and recovery record",
 				"Locate the matching checkout or, if possible, restore it and its Git metadata from a trustworthy backup",
 				"Retry the interrupted mutating command only in the verified owning project",
 			} {
@@ -130,14 +149,14 @@ func TestBuiltExclusionUnpreparedRemovalGuidance(t *testing.T) {
 }
 
 func journeyReconcileExclusionRefusal(t *testing.T) int {
-	project := newGitJourneyProject(t)
+	project, _ := journeyCrashedExclusion(t)
 	before := project.snapshot()
 	result := project.runBinary(journeyBuiltBinary(t), 1, "reconcile-exclusion", "sha256:"+strings.Repeat("0", 64), "--json")
 	failure := journeyError(t, result.stderr)
-	if failure["code"] != "realization_failed" || !strings.Contains(result.stderr, "no Git exclusion fence matches the supplied digest") {
+	if failure["code"] != "transaction_busy" || !strings.Contains(result.stderr, "digest does not match") {
 		t.Fatalf("reconciliation did not refuse the unmatched digest: %s", result.stderr)
 	}
-	project.assertUnchanged(before, "reconcile-exclusion with no matching fence")
+	project.assertUnchanged(before, "reconcile-exclusion with a mismatched digest")
 	return 1
 }
 
@@ -208,13 +227,13 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 			t.Fatalf("wrong JSON refusal: %s", refusal.stderr)
 		}
 		if refusal.stdout != "" || !strings.Contains(refusal.stderr, cli.CodeLocalSourceUnauthorized) ||
-			!strings.Contains(refusal.stderr, "preserve the owning worktree, journal and fence") ||
+			!strings.Contains(refusal.stderr, "preserve the owning worktree, journal and recovery record") ||
 			!strings.Contains(refusal.stderr, "original Git registration and matching authorization") ||
 			!strings.Contains(refusal.stderr, "leave the records intact and escalate") ||
 			strings.Count(refusal.stderr, "retry 'acr prepare-exclusion'") != 1 ||
 			strings.Contains(refusal.stderr, "acr install") || strings.Contains(refusal.stderr, "acr uninstall") ||
 			strings.Contains(refusal.stderr, "retry the command") ||
-			strings.Contains(refusal.stderr, "You can now remove it with Git") {
+			strings.Contains(refusal.stderr, "git worktree remove") {
 			t.Fatalf("preparation gave the wrong refusal or removal guidance: %s", refusal.output())
 		}
 		owner.assertUnchanged(beforeOwner, "moved owner refused before rollback")
