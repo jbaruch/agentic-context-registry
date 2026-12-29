@@ -196,6 +196,8 @@ var NoticeCodes = []string{
 	CodeArchiveCacheUnavailable,
 	"restart_required",
 	"shared_file_requires_commit",
+	"shared_skills_disabled",
+	"shared_skills_enabled",
 	"stale_transaction_staging",
 	"stage_tracked_realization",
 	"tessl_not_installed",
