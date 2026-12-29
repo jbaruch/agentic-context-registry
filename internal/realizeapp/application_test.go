@@ -679,6 +679,7 @@ func TestConvergedUpdateOmitsRealizationNotice(t *testing.T) {
 }
 
 func TestSessionMaintenanceNotices(t *testing.T) {
+	t.Setenv("SESSION_START_MODE", "")
 	root := t.TempDir()
 	state := dependency.State{
 		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex", "grok"}, Freshness: "outdated"},

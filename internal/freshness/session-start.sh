@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Bound the host's wait, including executable lookup and state access. The
-# worker owns only the pipe and can finish a transactional install after EOF.
+# background check has a separate deadline after the host closes its pipe.
 run_check() {
   exec 2>/dev/null
   local python=python3
@@ -59,8 +59,8 @@ def inputs():
     result = []
     for path in (root / "agents.yaml", root / ".agents/registry.lock"):
         try:
-            st = path.stat()
-            result.append([st.st_size, st.st_mtime_ns])
+            st = path.lstat()
+            result.append([st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
         except OSError as error:
             result.append({"errno": error.errno})
     return result
@@ -85,11 +85,12 @@ record = read_record()
 start = time.monotonic_ns()
 if running(record, start):
     sys.exit(0)
+outdated = sys.argv[2:] == ["--policy", "outdated"]
 fingerprint = inputs()
 message = record.get("message")
-failed = "inputs" in record
+bound_to_inputs = outdated or "inputs" in record
 if not (isinstance(message, str) and message and
-        (not failed or record["inputs"] == fingerprint)):
+        (not bound_to_inputs or record.get("inputs") == fingerprint)):
     owner = {"pid": os.getpid(), "start": start}
     publish(**owner)
     fcntl.flock(lock, fcntl.LOCK_UN)
@@ -117,6 +118,9 @@ if not (isinstance(message, str) and message and
             check.stdout.close()
             check.wait()
             message = f"The update check timed out after {CHECK_TIMEOUT} seconds. Retry with `{retry}`."
+    # Outdated advice describes an observation. A successful install reports
+    # actions it already took, including any required restart.
+    bound_to_inputs = failed or outdated
     fcntl.flock(lock, fcntl.LOCK_EX)
     record = read_record()
     if record.get("pid") != owner["pid"] or record.get("start") != start:
@@ -133,7 +137,7 @@ try:
     sys.stdout.buffer.flush()
 except BrokenPipeError:
     # The host's deadline expired. Publish the completed notice atomically.
-    publish(message=message, **({"inputs": fingerprint} if failed else {}))
+    publish(message=message, **({"inputs": fingerprint} if bound_to_inputs else {}))
     os._exit(0)
 
 pending.unlink()

@@ -193,6 +193,56 @@ fi
 	}
 }
 
+func TestDeferredFailureAfterSymlinkRepair(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "")
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	fake := filepath.Join(root, "acr")
+	const check = "#!/bin/sh\nif test -L \"$4/agents.yaml\"; then echo 'Replace the symlink'; exit 1; fi\n"
+	if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_BIN", fake)
+	project := filepath.Join(root, "agents.yaml")
+	target := filepath.Join(root, "saved.yaml")
+	if err := os.WriteFile(target, []byte("agents: [codex]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, project); err != nil {
+		t.Fatal(err)
+	}
+	deferSessionNotice(t, root, hook, "--policy", "install")
+	// Replacing the link with its target preserves file size and mtime.
+	if err := os.Rename(target, project); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("session after symlink repair: %q, %v", out, err)
+	}
+}
+
+func TestDeferredOutdatedNoticeAfterLockUpdate(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "")
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	fake := filepath.Join(root, "acr")
+	const check = "#!/bin/sh\nif test ! -e \"$4/.agents/registry.lock\"; then echo 'Dependency is unlocked'; fi\n"
+	if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_BIN", fake)
+	deferSessionNotice(t, root, hook, "--policy", "outdated")
+	if err := os.Mkdir(filepath.Join(root, ".agents"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agents", "registry.lock"), []byte("schemaVersion: 2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/bash", hook, "--policy", "outdated").CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("session after lock update: %q, %v", out, err)
+	}
+}
+
 func installTestHook(t *testing.T, root, timeout string) string {
 	t.Helper()
 	path := filepath.Join(root, ".claude/hooks/owner/session-start.sh")
@@ -212,7 +262,7 @@ func installTestHook(t *testing.T, root, timeout string) string {
 	return path
 }
 
-func deferSessionNotice(t *testing.T, root, path string) {
+func deferSessionNotice(t *testing.T, root, path string, args ...string) {
 	t.Helper()
 	// Simulate the deadline immediately and hold the worker until its host has
 	// closed the read end. The real worker then observes EPIPE on delivery.
@@ -245,7 +295,7 @@ python3() {
 		t.Fatal(err)
 	}
 	defer done.Close()
-	hook := exec.Command("/bin/bash", path)
+	hook := exec.Command("/bin/bash", append([]string{path}, args...)...)
 	hook.Env = append(os.Environ(), "BASH_ENV="+shellEnv)
 	hook.ExtraFiles = []*os.File{gate, worker}
 	out, err := hook.CombinedOutput()
