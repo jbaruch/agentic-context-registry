@@ -446,16 +446,28 @@ func plannedSkillSpelling(name string, created map[string]bool) (string, error) 
 		if !strings.EqualFold(candidate, name) {
 			continue
 		}
-		dir := filepath.Dir(candidate)
+		dir, observed := filepath.Dir(candidate), filepath.Dir(name)
+		var parent fs.FileInfo
 		for {
-			_, err := os.Stat(dir)
+			var err error
+			parent, err = os.Stat(dir)
 			if err == nil {
 				break
 			}
 			if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(dir) == dir {
 				return "", err
 			}
-			dir = filepath.Dir(dir)
+			dir, observed = filepath.Dir(dir), filepath.Dir(observed)
+		}
+		other, err := os.Stat(observed)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && !os.SameFile(parent, other) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimPrefix(candidate, dir) == strings.TrimPrefix(name, observed) {
+			return candidate, nil
 		}
 		folds, err := skillDirectoryFoldsCase(dir)
 		if err != nil {

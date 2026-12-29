@@ -870,6 +870,25 @@ func TestCodexSubsetRetainsExistingClaudeRuleHost(t *testing.T) {
 	}
 }
 
+func TestDistinctCaseSensitiveTreesDoNotAliasPlannedSkill(t *testing.T) {
+	root := t.TempDir()
+	writer, reader := filepath.Join(root, "skills"), filepath.Join(root, "Skills")
+	if err := os.Mkdir(writer, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(reader, 0755); os.IsExist(err) {
+		t.Skip("requires distinct case-sensitive directories")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(writer, "demo", "SKILL.md")
+	visible := filepath.Join(reader, "demo", "SKILL.md")
+	got, err := plannedDiscoveryPath(visible, map[string]bool{target: false})
+	if err != nil || filepath.Clean(got) != visible {
+		t.Fatalf("planned descriptor in a distinct tree: %q, %v", got, err)
+	}
+}
+
 func TestRestoredSkillResolvesCursorDiscoveryLink(t *testing.T) {
 	adaptertest.DisableCursorImports(t)
 	root, _, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, false, firstSource)
