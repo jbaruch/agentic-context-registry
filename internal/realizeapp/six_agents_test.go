@@ -718,6 +718,26 @@ func TestPulledLockRetiresBoundCursorSkillTree(t *testing.T) {
 	}
 }
 
+func TestGrokAllowsExternalSupportFileLink(t *testing.T) {
+	root, app := grokSkillFixture(t, []string{"grok"}, false)
+	dir := filepath.Join(root, ".grok/skills/manual")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(t.TempDir(), "notes.md")
+	writeFixture(t, external, []byte("User reference\n"), 0644)
+	if err := os.Symlink(external, filepath.Join(dir, "notes.md")); err != nil {
+		t.Fatal(err)
+	}
+	realizeGrokSubset(t, app, root)
+	if err := os.Symlink(external, filepath.Join(dir, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := runCLI(t, app, "check", "--project", root); code == 0 || !strings.Contains(stderr, "outside the project") {
+		t.Fatalf("external descriptor: %d %s", code, stderr)
+	}
+}
+
 func TestPulledCursorLockCannotHideStaleCLISkill(t *testing.T) {
 	adaptertest.DisableCursorImports(t)
 	root, _, service := sharedSkillFixture(t, []string{"codex", "cursor"}, false, firstSource)

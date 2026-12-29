@@ -156,7 +156,7 @@ func grokSkillCopies(root *os.Root, roots []string, skills map[string][]string, 
 			return nil, err
 		}
 		if info != nil && info.Mode()&fs.ModeSymlink != 0 {
-			parent, err = skillLinkTarget(root, parent, planned)
+			parent, err = skillLinkTarget(root, parent, planned, false)
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
@@ -218,13 +218,16 @@ func (walk *grokSkillWalk) directory(visible, source string, ancestors map[strin
 	}
 	linked := info != nil && info.Mode()&fs.ModeSymlink != 0
 	if linked {
-		source, err = skillLinkTarget(root, source, planned)
+		source, err = skillLinkTarget(root, source, planned, !strings.EqualFold(path.Base(visible), "SKILL.md"))
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+	}
+	if linked && source == "" {
+		return nil
 	}
 	if linked || aliasedRoot {
 		if ancestors[source] {
@@ -313,7 +316,7 @@ func grokSkillName(filename string, content []byte) (string, error) {
 	return normalize(path.Base(path.Dir(filename))), nil
 }
 
-func skillLinkTarget(root *os.Root, filename string, planned map[string][]byte) (string, error) {
+func skillLinkTarget(root *os.Root, filename string, planned map[string][]byte, ignoreExternalFile bool) (string, error) {
 	project, err := filepath.EvalSymlinks(root.Name())
 	if err != nil {
 		return "", err
@@ -342,6 +345,15 @@ func skillLinkTarget(root *os.Root, filename string, planned map[string][]byte) 
 	}
 	rel, err := filepath.Rel(project, target)
 	if err != nil || !filepath.IsLocal(rel) {
+		if ignoreExternalFile {
+			info, err := os.Stat(target)
+			if err != nil {
+				return "", err
+			}
+			if info.Mode().IsRegular() {
+				return "", nil
+			}
+		}
 		return "", fmt.Errorf("cannot verify Grok skill %s outside the project; move the skill into the project and retry", filename)
 	}
 	return filepath.ToSlash(rel), nil
