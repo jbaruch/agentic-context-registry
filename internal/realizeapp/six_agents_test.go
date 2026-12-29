@@ -1120,6 +1120,19 @@ func TestExternalDiscoveryDoesNotClaimLegacyFiles(t *testing.T) {
 		if err := os.Symlink(external, filepath.Join(root, ".cursor")); err != nil {
 			t.Fatal(err)
 		}
+		link := filepath.Join(external, "skills")
+		if err := os.Symlink(filepath.Join(root, ".grok/skills"), link); err != nil {
+			t.Fatal(err)
+		}
+		before := readProjectFile(t, root, ".agents/registry.lock")
+		if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err == nil ||
+			!strings.Contains(err.Error(), ".cursor/skills outside the project") || !bytes.Equal(before, readProjectFile(t, root, ".agents/registry.lock")) {
+			t.Fatalf("expected refusal before activating external link: %v", err)
+		}
+		requireExists(t, root, false, ".grok/skills")
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 			t.Fatal(err)
 		}

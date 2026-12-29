@@ -372,11 +372,18 @@ func skillLinkTarget(root *os.Root, filename string, planned map[string][]byte, 
 	if err != nil || !filepath.IsLocal(rel) {
 		if child != "" {
 			filename = path.Join(filename, child)
-			if _, err := os.Stat(filepath.Join(target, child)); err != nil {
-				_, willCreate := created[filepath.Join(project, filename)]
-				if !errors.Is(err, fs.ErrNotExist) || !willCreate {
-					return "", err
+			external := filepath.Join(target, child)
+			_, err := os.Stat(external)
+			if errors.Is(err, fs.ErrNotExist) {
+				if _, willCreate := created[filepath.Join(project, filename)]; !willCreate {
+					remaining := 40
+					_, err = plannedSkillLink(external, created, &remaining)
+				} else {
+					err = nil
 				}
+			}
+			if err != nil {
+				return "", err
 			}
 		}
 		if ignoreExternalFile {
