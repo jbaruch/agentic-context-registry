@@ -12,12 +12,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
+
+// Reported IDs appear verbatim in the terminal, including context suffixes.
+var reportedModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$`)
 
 type claudeRunner struct {
 	executable string
@@ -177,7 +181,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 		}
 		switch {
 		case event.Type == "system" && event.Subtype == "init":
-			if model != "" || !cli.ValidReviewModel(event.Model) || event.Tools == nil || len(event.Tools) != 0 || event.MCP == nil || len(event.MCP) != 0 {
+			if model != "" || !reportedModel.MatchString(event.Model) || event.Tools == nil || len(event.Tools) != 0 || event.MCP == nil || len(event.MCP) != 0 {
 				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory"), "check restricted mode support")
 			}
 			model = event.Model

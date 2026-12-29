@@ -3,9 +3,11 @@ package skillquality
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -149,6 +151,8 @@ func TestLintJSONAndRefusals(t *testing.T) {
 		{[]string{"review", "--model", "sonnet"}, 2, "usage", "--model requires --runner claude"},
 		{[]string{"review", "--runner", "claude", "--model=--help"}, 2, "usage", "invalid --model"},
 		{[]string{"review", "--runner", "claude", "--model", "a b"}, 2, "usage", "invalid --model"},
+		{[]string{"review", "--runner", "claude", "--model", strings.Repeat("é", 51)}, 2, "usage", "invalid --model"},
+		{[]string{"review", "--runner", "claude", "--model", "a\x1b"}, 2, "usage", "invalid --model"},
 		{[]string{"lint", "--model", "sonnet"}, 2, "usage", "--model is not supported by lint"},
 		{[]string{"review", "demo", "--runner", "/bin/sh"}, 2, "usage", "unsupported review runner"},
 		{[]string{"review", "demo", "--runner", "claude", "--root", "."}, 2, "usage", "--root is not supported by review"},
@@ -193,10 +197,26 @@ func TestLintInlinePaths(t *testing.T) {
 	writeFile(t, file, body+"Run `./scripts/missing.py`.\nSee `references/guide.md`.\nSee `references/api@v2.md`.\n")
 	for _, run := range runs {
 		_, stderr := runQuality(t, application{}, project, 1, run.args...)
-		if !strings.Contains(stderr, `line 10 [error] missing_reference: "./scripts/missing.py"`) ||
+		pkg := project
+		if run.explicitRoot {
+			pkg = filepath.Join(project, "pkg")
+		}
+		checked := ` (checked skill folder "` + skill + `" and package root "` + pkg + `")`
+		if !strings.Contains(stderr, `line 10 [error] missing_reference: "./scripts/missing.py"`+checked) ||
 			strings.Contains(stderr, `line 11 [error] missing_reference: "references/guide.md"`) != run.explicitRoot ||
 			!strings.Contains(stderr, `line 12 [error] missing_reference: "references/api@v2.md"`) {
 			t.Fatalf("%v: %s", run.args, stderr)
 		}
+	}
+	_, stderr := runQuality(t, application{}, project, 1, "lint", "pkg/demo", "--root", "pkg", "--json")
+	var out struct {
+		Result lintResult `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stderr), &out); err != nil {
+		t.Fatal(err)
+	}
+	want := finding{"error", "missing_reference", "./scripts/missing.py (checked skill folder " + skill + " and package root " + filepath.Join(project, "pkg") + ")", 10}
+	if !slices.Contains(out.Result.Findings, want) {
+		t.Fatalf("missing search locations in JSON: %s", stderr)
 	}
 }

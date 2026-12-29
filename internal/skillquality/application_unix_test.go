@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,35 +22,52 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, path := fakeClaude(t, "printf '%s\\n' \"$@\" > \"$0.args\"\n/bin/cat > /dev/null\nprintf '%s\\n' '"+claudeInit+"'\n/bin/cat \"$0.result\"\n")
+	initEvent := strings.Replace(claudeInit, "fixture-model", "claude-sonnet-4-6[1m]", 1)
+	_, path := fakeClaude(t, "printf '%s\\n' \"$@\" > \"$0.args\"\n/bin/cat > /dev/null\nprintf '%s\\n' '"+initEvent+"'\n/bin/cat \"$0.result\"\n")
 	writeFile(t, path+".result", string(result))
 	app := NewApplication(nil)
-	stdout, stderr := runQuality(t, app, project, 0, "review", "--model", "sonnet", "--runner", "claude", "--json")
+	stdout, stderr := runQuality(t, app, project, 0, "review", "--model", "sonnet[1m]", "--runner", "claude", "--json")
 	args, err := os.ReadFile(path + ".args")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(args), "\n--model\nsonnet\n") {
+	if !strings.Contains(string(args), "\n--model\nsonnet[1m]\n") {
 		t.Fatalf("missing model arguments: %q", args)
 	}
 	out := decodeQuality(t, stdout)
 	if stderr != "" || !out.OK || len(out.Result.Skills) != 1 || out.Result.Skills[0].Path != "demo/SKILL.md" ||
-		!strings.Contains(stdout, `"runner":"claude"`) || !strings.Contains(stdout, `"model":"fixture-model"`) {
+		!strings.Contains(stdout, `"runner":"claude"`) || !strings.Contains(stdout, `"model":"claude-sonnet-4-6[1m]"`) {
 		t.Fatalf("explicit native review: %q / %q", stdout, stderr)
 	}
 }
 
 func TestUnavailableReviewModel(t *testing.T) {
-	project := t.TempDir()
-	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
+	project := filepath.Join(t.TempDir(), "owner's project")
+	writeFile(t, filepath.Join(project, "my skill", "SKILL.md"), reviewSkill)
 	fakeClaude(t, "/bin/cat >/dev/null\nexit 1\n")
-	_, stderr := runQuality(t, NewApplication(nil), project, 1, "review", "demo", "--runner", "claude", "--model=unavailable", "--json")
-	if !strings.Contains(stderr, `"code":"review_runner_unavailable"`) || !strings.Contains(stderr, "--model unavailable") {
-		t.Fatalf("missing model advice: %s", stderr)
-	}
-	_, stderr = runQuality(t, NewApplication(nil), project, 1, "review", "--runner", "claude", "--model=unavailable", "--json")
-	if !strings.Contains(stderr, "same project") || !strings.Contains(stderr, "--runner claude and --model unavailable") {
-		t.Fatalf("missing project retry advice: %s", stderr)
+	quotedProject := strings.ReplaceAll(project, "'", "'\"'\"'")
+	for _, tc := range []struct {
+		name string
+		args []string
+		exit int
+		want string
+	}{
+		{"missing runner", []string{"my skill", "--model", "sonnet[1m]", "--json"}, 2,
+			"acr review --runner claude --model 'sonnet[1m]' --json --project '" + quotedProject + "' -- 'my skill'"},
+		{"single refusal", []string{"my skill", "--runner", "claude", "--model", "a;$b"}, 1,
+			"acr review --runner claude --model 'a;$b' --project '" + quotedProject + "' -- 'my skill'"},
+		{"project refusal", []string{"--runner", "claude", "--model", "unavailable", "--json"}, 1,
+			"acr review --runner claude --model unavailable --json --project '" + quotedProject + "'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, stderr := runQuality(t, NewApplication(nil), project, tc.exit, append([]string{"review"}, tc.args...)...)
+			if slices.Contains(tc.args, "--json") {
+				stderr = decodeQuality(t, stderr).Error.Message
+			}
+			if !strings.HasSuffix(strings.TrimSpace(stderr), tc.want) {
+				t.Fatalf("want retry %q in %s", tc.want, stderr)
+			}
+		})
 	}
 }
 

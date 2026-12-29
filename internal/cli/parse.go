@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
@@ -257,8 +258,9 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	if err != nil {
 		return Invocation{}, false, err
 	}
+	line := commandLine{command: command, project: flags.projectDirectory, options: flags.options, operands: positionals}
 	if len(capture) != 0 {
-		*capture[0] = commandLine{command: command, project: flags.projectDirectory, options: flags.options, operands: positionals}
+		*capture[0] = line
 	}
 	if flags.help {
 		return Invocation{}, true, nil
@@ -328,7 +330,8 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 		invocation.SkillPackageRoot = flags.skillPackageRoot
 		invocation.SkillMaxLines = flags.skillMaxLines
 		if flags.skillReviewModel != "" && flags.skillReviewRunner == "" {
-			return Invocation{}, false, usageError("--model requires --runner claude")
+			line.options = append([][]string{{"--runner", "claude"}}, line.options...)
+			return Invocation{}, false, usageError("--model requires --runner claude\nrun %s", line.recoveryCommand(command, nil))
 		}
 		invocation.SkillReviewRunner = flags.skillReviewRunner
 		invocation.SkillReviewModel = flags.skillReviewModel
@@ -608,7 +611,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				flags.evalRepeats = repeats
 			case "--model":
 				if !ValidReviewModel(value) {
-					return parsedFlags{}, nil, usageError("invalid --model value\nuse a Claude Code alias or model name starting with a letter or digit and containing only letters, digits, dots, underscores or hyphens (up to 100 characters)")
+					return parsedFlags{}, nil, usageError("invalid --model value\nuse a nonempty model name of at most 100 bytes without whitespace, control characters or a leading hyphen")
 				}
 				flags.skillReviewModel = value
 			case "--runner":
@@ -838,11 +841,10 @@ func unsupportedFlagError(spec commandSpec, name string) error {
 	return usageError("%s is not supported by %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
 }
 
-var reviewModelName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
-
-// ValidReviewModel restricts requested and reported model names to a single safe token.
+// ValidReviewModel checks the single argument passed to Claude Code.
 func ValidReviewModel(name string) bool {
-	return reviewModelName.MatchString(name)
+	return name != "" && len(name) <= 100 && !strings.HasPrefix(name, "-") &&
+		strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
 }
 
 func flagValue(args []string, index int, inlineValue string, hasInlineValue bool, name string) (string, int, error) {

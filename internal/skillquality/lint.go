@@ -81,8 +81,15 @@ func lintSkill(invocation cli.Invocation, scoped, project *os.Root) (cli.Result,
 	out := lint(data, root, project, filepath.Dir(rel), filepath.Base(filepath.Dir(path)), invocation.SkillMaxLines)
 	var message strings.Builder
 	failed := false
+	skillDir := filepath.Dir(path)
+	checked := fmt.Sprintf(checkedLocations, skillDir, project.Name())
 	for _, issue := range out.Findings {
-		fmt.Fprintf(&message, "line %d [%s] %s: %s\n", issue.Line, issue.Level, issue.Code, cli.DiagnosticToken(issue.Detail))
+		detail := cli.DiagnosticToken(issue.Detail)
+		// Quote each location separately so a long path cannot hide the next one.
+		if target, ok := strings.CutSuffix(issue.Detail, checked); ok && issue.Code == "missing_reference" {
+			detail = cli.DiagnosticToken(target) + fmt.Sprintf(checkedLocations, cli.DiagnosticToken(skillDir), cli.DiagnosticToken(project.Name()))
+		}
+		fmt.Fprintf(&message, "line %d [%s] %s: %s\n", issue.Line, issue.Level, issue.Code, detail)
 		failed = failed || issue.Level == "error"
 	}
 	result := cli.Result{Value: out, Message: strings.TrimSuffix(message.String(), "\n")}
@@ -202,6 +209,8 @@ func localLink(destination string) (string, bool) {
 	return decoded, err == nil && decoded != "" && relativePath(decoded)
 }
 
+const checkedLocations = " (checked skill folder %s and package root %s)"
+
 func checkPath(root, fallback *os.Root, folder, path, kind string, line int, add func(string, string, string, int)) {
 	// Keep traversal components for Root.Stat to resolve in filesystem order,
 	// rather than collapsing a symlink followed by ".." with filepath.Join.
@@ -216,6 +225,9 @@ func checkPath(root, fallback *os.Root, folder, path, kind string, line int, add
 	}
 	switch {
 	case missingPath(err):
+		if fallback != nil {
+			path += fmt.Sprintf(checkedLocations, filepath.Join(root.Name(), folder), fallback.Name())
+		}
 		add("error", "missing_"+kind, path, line)
 	case err != nil:
 		add("not_checked", kind+"_access", path, line)

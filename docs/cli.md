@@ -388,6 +388,10 @@ The `--json` result for one skill contains `lines` and the findings, each with
 `level`, `code`, `detail`, and `line`. Any lint error or unreadable skill
 exits 1. Informational and unchecked findings alone exit 0.
 
+For missing inline paths, `detail` starts with the original path followed by
+` (checked skill folder … and package root …)`. Scripts can take the text
+before the first space to recover the path.
+
 Both commands show a table by default and print failed runs on stderr.
 With `--json`, project runs return a
 `skills` array with each skill's `path`, its `result` when available, and an
@@ -406,10 +410,11 @@ Run `acr review --runner claude` to review all project skills or
 
 Choose a model with `acr review --runner claude --model sonnet`. ACR passes
 the alias or full name to Claude Code for each selected skill. Omit `--model`
-to use Claude Code’s default. The option requires `--runner claude`. Use up to
-100 ASCII letters, digits, dots, underscores or hyphens, starting with a letter
-or digit. If the model is unavailable, check your account’s access or choose
-another model.
+to use Claude Code’s default. The option requires `--runner claude`. Quote aliases
+with brackets in your shell, for example `--model 'sonnet[1m]'`. Names must
+contain 1–100 bytes, have no whitespace or control characters, and start with
+a character other than `-`. If the model is unavailable, check your account’s
+access or choose another model.
 
 Review supplies only the [v4 rubric](../internal/skillquality/rubric-v4.md)
 and the selected skill text as evidence, plus the response schema. Claude Code
@@ -433,8 +438,16 @@ For a scripted gate, read `result.rubric_version` (currently `"v4"`) and
 `result.model` (the name Claude Code reports, which can differ from the alias).
 Check `dimensions.description.score`, `dimensions.structure.score`,
 `dimensions.concision.score` and `dimensions.clarity.score` in that result.
-For project runs, use each `result.skills[].result`. A `null` score means
-unscored. Low scores exit 0, so apply your threshold in the script.
+Each dimension includes a `score` (0–4 or `null` when unscored), a `reason`
+explaining the rating, and a one-based source `line` or `null`. For example,
+read `result.dimensions.clarity.reason` for the clarity explanation.
+
+`result.ambiguities` lists conflicting instructions, the cited lines and
+quotes, the two possible actions, and a suggested clarification. An empty
+array means the reviewer found no conflicts. `result.highest_value_change`
+gives the single most useful edit or `null` when the reviewer recommends none.
+For project runs, read these fields under each `result.skills[].result`.
+Low scores exit 0, so apply your threshold in the script.
 
 ## Package evals
 
