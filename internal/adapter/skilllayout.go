@@ -111,10 +111,14 @@ func (layout SkillLayout) Writes(agent string) bool {
 // agents reading their copy without depending on such a setting, then fewer
 // trees. The shared surface is written whenever sharedSkills is on.
 func (selection Selection) SkillLayout(ctx context.Context) SkillLayout {
+	return selection.skillLayout(ctx, "/etc/grok")
+}
+
+func (selection Selection) skillLayout(ctx context.Context, grokSystemDir string) SkillLayout {
 	agents := slices.DeleteFunc(slices.Clone(selection.Agents), func(agent string) bool { return skillReaders[agent] == nil })
 	slices.Sort(agents)
 	agents = slices.Compact(agents)
-	readers, problems := skillDiscovery(ctx, agents)
+	readers, problems := skillDiscovery(ctx, agents, grokSystemDir)
 	var best []string
 	var bestScore [4]int
 	for mask := 0; mask < 1<<len(agents); mask++ {

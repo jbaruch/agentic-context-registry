@@ -16,7 +16,7 @@ import (
 
 // skillDiscovery takes one snapshot per realization, so scoring every
 // candidate layout and rendering its notices use the same settings.
-func skillDiscovery(ctx context.Context, agents []string) (map[string][]string, map[string]error) {
+func skillDiscovery(ctx context.Context, agents []string, grokSystemDir string) (map[string][]string, map[string]error) {
 	readers := make(map[string][]string, len(agents))
 	problems := map[string]error{}
 	for _, agent := range agents {
@@ -31,7 +31,7 @@ func skillDiscovery(ctx context.Context, agents []string) (map[string][]string, 
 				disabled = skillSwitches["cursor"][0].trees
 			}
 		case "grok":
-			disabled, err = grokDisabledSkillTrees(ctx)
+			disabled, err = grokDisabledSkillTrees(ctx, grokSystemDir)
 		}
 		if err != nil {
 			problems[agent] = err
@@ -86,7 +86,7 @@ FROM ItemTable WHERE key = 'cursor/thirdPartyExtensibilityEnabled'; COMMIT`
 	}
 }
 
-func grokDisabledSkillTrees(ctx context.Context) ([]string, error) {
+func grokDisabledSkillTrees(ctx context.Context, systemDir string) ([]string, error) {
 	dir := os.Getenv("GROK_HOME")
 	if dir == "" {
 		home, err := os.UserHomeDir()
@@ -97,7 +97,7 @@ func grokDisabledSkillTrees(ctx context.Context) ([]string, error) {
 	}
 	onByHost := map[string]bool{"claude": true, "cursor": true}
 	for _, path := range []string{
-		"/etc/grok/managed_config.toml", filepath.Join(dir, "managed_config.toml"),
+		filepath.Join(systemDir, "managed_config.toml"), filepath.Join(dir, "managed_config.toml"),
 		filepath.Join(dir, "config.toml"),
 	} {
 		if err := readGrokSkillSettings(path, onByHost); err != nil {
@@ -105,7 +105,7 @@ func grokDisabledSkillTrees(ctx context.Context) ([]string, error) {
 		}
 	}
 	requirements := map[string]bool{}
-	for _, path := range []string{filepath.Join(dir, "requirements.toml"), "/etc/grok/requirements.toml"} {
+	for _, path := range []string{filepath.Join(dir, "requirements.toml"), filepath.Join(systemDir, "requirements.toml")} {
 		if err := readGrokSkillSettings(path, requirements); err != nil {
 			return nil, err
 		}
