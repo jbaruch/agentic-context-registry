@@ -325,7 +325,7 @@ func (walk *grokSkillWalk) directory(visible, source string, ancestors map[strin
 
 var grokFieldName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 var grokMappingSeparator = regexp.MustCompile(`:[ \t]`)
-var grokHintArguments = regexp.MustCompile(`^\[[^\[\]]+\](?:[ \t]+\[[^\[\]]+\])+$`)
+var grokHintArguments = regexp.MustCompile(`^\[[^\[\]]+\](?:[ \t]+\[[^\[\]]+\])+(?:[ \t]+#[^\r\n]*)?$`)
 var grokSkillSeparators = regexp.MustCompile(`[^a-z0-9]+`)
 
 // Grok accepts plain text containing mapping separators and bracketed
@@ -351,21 +351,28 @@ func grokMetadataLine(line []byte) []byte {
 	return []byte(string(key) + ": " + strconv.Quote(string(value)))
 }
 
-func grokIndependentSkillName(header []byte) (string, bool) {
-	var document bytes.Buffer
-	for line := range bytes.Lines(header) {
-		line = bytes.TrimRight(line, "\r\n")
-		if bytes.Equal(line, []byte("---")) {
-			var metadata struct {
-				Name string `yaml:"name"`
-			}
-			err := yaml.Unmarshal(document.Bytes(), &metadata)
-			return metadata.Name, err == nil
-		}
-		document.Write(grokMetadataLine(line))
-		document.WriteByte('\n')
+var grokHeaderEnd = regexp.MustCompile(`(?m)^---\r?$`)
+
+func grokMetadataName(header []byte) (string, error) {
+	end := grokHeaderEnd.FindIndex(header)
+	if end == nil {
+		return "", errors.New("frontmatter has no closing marker")
 	}
-	return "", false
+	header = header[:end[0]]
+	var metadata struct {
+		Name string `yaml:"name"`
+	}
+	if err := yaml.Unmarshal(header, &metadata); err != nil {
+		var document bytes.Buffer
+		for line := range bytes.Lines(header) {
+			document.Write(grokMetadataLine(bytes.TrimRight(line, "\r\n")))
+			document.WriteByte('\n')
+		}
+		if err := yaml.Unmarshal(document.Bytes(), &metadata); err != nil {
+			return "", err
+		}
+	}
+	return metadata.Name, nil
 }
 
 func grokSkillName(filename string, content []byte) (string, error) {
@@ -374,13 +381,9 @@ func grokSkillName(filename string, content []byte) (string, error) {
 	}
 	first, header, _ := bytes.Cut(content, []byte("\n"))
 	if bytes.Equal(bytes.TrimSuffix(first, []byte("\r")), []byte("---")) {
-		fields, _, err := adapter.ParseFrontmatter(content, filename)
-		name, _ := fields["name"].(string)
+		name, err := grokMetadataName(header)
 		if err != nil {
-			var ok bool
-			if name, ok = grokIndependentSkillName(header); !ok {
-				return "", cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Cause: err, Actionable: true}.WithMessage("cannot verify Grok skill name: %v; correct the YAML frontmatter and retry", err)
-			}
+			return "", cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Cause: err, Actionable: true}.WithMessage("cannot verify Grok skill name in %s: %v; correct the YAML frontmatter and retry", filename, err)
 		}
 		if normalized := normalize(name); normalized != "" && len(normalized) <= 64 {
 			return normalized, nil

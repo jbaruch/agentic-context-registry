@@ -1396,10 +1396,24 @@ func TestGrokReadsNameBesideUnquotedDescription(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"grok"}, false)
 	const file = ".grok/skills/notes/SKILL.md"
 	for _, name := range []string{"unrelated", "guide"} {
-		writeFixture(t, filepath.Join(root, file), []byte("---\nname: "+name+"\ndescription: .NET checks: review changes\nargument-hint: [filename] [format]\nauthor: &author Alice\nmetadata:\n  author: *author\n  name: guide\n---\n"), 0644)
+		writeFixture(t, filepath.Join(root, file), []byte("---\nname: "+name+"\ndescription: .NET checks: review changes\nargument-hint: [filename] [format] # optional\nauthor: &author Alice\nmetadata:\n  author: *author\n  name: guide\n---\n"), 0644)
 		_, stderr, code := runCLI(t, app, "realize", "--project", root)
 		if name == "unrelated" && code != cli.ExitSuccess || name == "guide" && (code == cli.ExitSuccess || !strings.Contains(stderr, file)) {
 			t.Fatalf("discovered name %q: %d %s", name, code, stderr)
+		}
+	}
+}
+
+func TestGrokNumericNameSurvivesDescriptionQuoting(t *testing.T) {
+	root, loader, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource)
+	skill := filepath.Join(loader.packages[firstSource].root, "skills/skill0")
+	writeFixture(t, filepath.Join(skill, "SKILL.md"), []byte("---\nname: \"123\"\n---\n"), 0644)
+	before := hashProjectTree(t, root)
+	for _, description := range []string{"Use when: reviewing", `"Use when: reviewing"`} {
+		writeFixture(t, filepath.Join(skill, "assets/guide/SKILL.md"), []byte("---\nname: 123\ndescription: "+description+"\n---\n"), 0644)
+		_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
+		if err == nil || !strings.Contains(err.Error(), `as "123"`) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("expected numeric skill collision for %s: %v", description, err)
 		}
 	}
 }
