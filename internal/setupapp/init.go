@@ -261,9 +261,10 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 // select agents for it.
 func projectLayout(ctx context.Context, projectDirectory string, stored setup.Selection, contents *cli.PackageContents, pkg *dependency.SetupPackage) setup.Layout {
 	return setup.Layout{Contents: contents, ProjectConflicts: func(agents []string) []adapter.SelectionConflict {
-		if contents != nil && contents.Skills && slices.Contains(agents, "grok") {
-			if duplicate := (adapter.Selection{Agents: agents, SharedSkills: stored.SharedSkills}).SkillLayout(ctx).DuplicateSkills(); len(duplicate) > 0 {
-				return duplicate
+		if contents != nil && contents.Skills {
+			layout, _ := realizeapp.ProjectSkillLayout(ctx, agents, stored.SharedSkills, true)
+			if conflicts := layout.DuplicateSkills(); len(conflicts) > 0 {
+				return conflicts
 			}
 		}
 		root, err := os.OpenRoot(projectDirectory)

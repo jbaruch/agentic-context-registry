@@ -194,7 +194,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	}
 	// An unchanged update can configure the live selection with the native
 	// files in one transaction, after any interrupted transaction recovers.
-	configureUpdate := invocation.Command == cli.CommandUpdate && !change.Changed && !state.Project.SharedSkills && slices.Contains(state.Project.Agents, "antigravity")
+	configureUpdate := invocation.Command == cli.CommandUpdate && !change.Changed && (state.Project.SharedSkills || slices.Contains(state.Project.Agents, "antigravity"))
 	if configureUpdate {
 		realized, err = application.service.run(ctx, invocation.ProjectDirectory, nil, mode, false, !invocation.DryRun, &change, &invocation)
 	} else if invocation.DryRun {

@@ -428,24 +428,66 @@ func TestGrokRuleHostRefusal(t *testing.T) {
 	}
 }
 
-func TestExplicitSharedGrokInstallRetry(t *testing.T) {
-	p := newJourneyProject(t, nil)
+func TestInstallAdjustsExplicitSharingForGrok(t *testing.T) {
 	parent := t.TempDir()
 	capabilityPackage(t, parent, "shared", 0, 0, 1)
-	reverify2Put(t, p.root, "agents.yaml", "schemaVersion: 7\nagents: [grok, claude-code]\nfreshness: none\nsharedSkills: true\n", 0644)
-	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
-	before := p.snapshot()
-	out := p.run(2, "install", filepath.Join(parent, "shared"), "--non-interactive")
-	p.assertUnchanged(before, "duplicate Grok skill")
-	message := strings.TrimSpace(out.stderr)
-	_, retry, ok := strings.Cut(message, "then run ")
-	if !ok || strings.Contains(message, "\n") || !strings.Contains(message, "GROK_CLAUDE_SKILLS_ENABLED=0") {
-		t.Fatal(message)
+	for _, setting := range []string{"0", "1"} {
+		t.Run(setting, func(t *testing.T) {
+			t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", setting)
+			p := newJourneyProject(t, nil)
+			reverify2Put(t, p.root, "agents.yaml", "schemaVersion: 7\nagents: [grok, claude-code]\nfreshness: none\nsharedSkills: true # layout\n", 0644)
+			out := p.run(0, "install", filepath.Join(parent, "shared"), "--non-interactive")
+			wantShared := setting == "0"
+			if loadJourneyState(t, p).Project.SharedSkills != wantShared || strings.Contains(out.stderr, "Changed sharedSkills from true to false") == wantShared {
+				t.Fatal(out.stderr)
+			}
+			p.run(0, "check")
+			if wantShared {
+				t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+				before := p.snapshot()
+				preview := p.run(0, "update", "--dry-run")
+				if !strings.Contains(preview.stderr, "Would change sharedSkills from true to false") {
+					t.Fatal(preview.stderr)
+				}
+				p.assertUnchanged(before, "unchanged update preview")
+				p.run(0, "update")
+				if loadJourneyState(t, p).Project.SharedSkills {
+					t.Fatal("update kept the shared copy")
+				}
+			}
+		})
 	}
-	t.Setenv("PATH", filepath.Dir(journeyBuiltBinary(t))+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "0")
-	pasteRecovery(t, t.TempDir(), retry)
-	p.run(0, "check")
+}
+
+func TestInitExpandsAntigravityToAllSix(t *testing.T) {
+	parent := t.TempDir()
+	capabilityPackage(t, parent, "shared", 0, 0, 1)
+	p := newJourneyProject(t, nil)
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	p.run(0, "install", filepath.Join(parent, "shared"), "--agent", "antigravity", "--freshness", "none", "--non-interactive")
+	if !loadJourneyState(t, p).Project.SharedSkills {
+		t.Fatal("Antigravity alone should enable sharing")
+	}
+	args := []string{"init", "--non-interactive"}
+	for _, agent := range []string{"antigravity", "grok", "claude-code", "codex", "cursor", "copilot"} {
+		args = append(args, "--agent", agent)
+	}
+	out := p.run(0, args...)
+	if strings.Count(out.stderr, "Changed sharedSkills from true to false") != 1 || loadJourneyState(t, p).Project.SharedSkills {
+		t.Fatal(out.stderr)
+	}
+	p.run(0, "realize")
+	const skill = "/skills/acr__jbaruch__shared__skill-01/SKILL.md"
+	if _, err := os.Stat(p.path(".agent" + skill)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p.path(".agents" + skill)); !os.IsNotExist(err) {
+		t.Fatalf("old shared skill: %v", err)
+	}
+	before := p.snapshot()
+	p.run(0, args...)
+	p.run(0, "realize")
+	p.assertUnchanged(before, "repeat six-agent setup")
 }
 
 func TestGrokScopedRecoveryCommands(t *testing.T) {

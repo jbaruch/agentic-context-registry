@@ -758,29 +758,29 @@ func TestCursorClaudeRuleImport(t *testing.T) {
 	}
 }
 
-func TestGrokSharedSkillConflict(t *testing.T) {
-	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
-	root, pkg, state, value := realizationFixture(t)
-	policyPackage(t, pkg, &value)
-	state.Project.Agents, state.Project.SharedSkills = sixAgents, true
-	if err := dependency.WriteState(root, state); err != nil {
-		t.Fatal(err)
-	}
-	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value})}
-	before := hashProjectTree(t, root)
-	_, stderr, status := runCLI(t, app, "realize", "--project", root)
-	if status != cli.ExitUsage || !strings.Contains(stderr, ".agents/skills") || !strings.Contains(stderr, ".claude/skills") || strings.Count(strings.TrimSpace(stderr), "\n") != 0 || strings.Count(strings.TrimPrefix(stderr, "acr realize: "), "acr realize") != 1 || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-		t.Fatalf("duplicate shared skills: %d %s", status, stderr)
-	}
-	if !strings.Contains(stderr, "GROK_CLAUDE_SKILLS_ENABLED=0") {
-		t.Fatalf("missing remedy for the shared layout: %s", stderr)
-	}
+func TestRealizeRetiresSharedSkills(t *testing.T) {
+	root, _, service := sharedSkillFixture(t, []string{"claude-code", "grok"}, true, firstSource)
+	app := &Application{service: service}
 	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "0")
-	for _, command := range []string{"realize", "check"} {
-		if _, stderr, status := runCLI(t, app, command, "--project", root); status != 0 {
-			t.Fatalf("%s after disabling the import: %d %s", command, status, stderr)
-		}
+	realizeGrokSubset(t, app, root)
+	const descriptor = ".agents/skills/acr__example__first__skill0/SKILL.md"
+	original := readProjectFile(t, root, descriptor)
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	before := hashProjectTree(t, root)
+	_, stderr, status := runCLI(t, app, "realize", "--dry-run", "--project", root)
+	if status != 0 || strings.Count(stderr, "Would change sharedSkills from true to false") != 1 || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("preview exit %d: %s", status, stderr)
 	}
+	writeFixture(t, filepath.Join(root, descriptor), []byte(string(original)+"owner edit\n"), 0644)
+	edited := hashProjectTree(t, root)
+	_, stderr, status = runCLI(t, app, "realize", "--project", root)
+	if status != cli.ExitConflict || !reflect.DeepEqual(edited, hashProjectTree(t, root)) {
+		t.Fatalf("edited shared skill exit %d: %s", status, stderr)
+	}
+	writeFixture(t, filepath.Join(root, descriptor), original, 0644)
+	realizeGrokSubset(t, app, root)
+	requireExists(t, root, false, descriptor)
+	requireExists(t, root, true, ".claude/skills/acr__example__first__skill0/SKILL.md")
 }
 
 func TestGrokRetiresOwnedSkillsAndRefusesUnowned(t *testing.T) {

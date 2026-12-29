@@ -83,8 +83,8 @@ func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *
 	}
 	before := state.Project.SharedSkills
 	err := service.resolver.CheckCapabilityPackages(ctx, root, state, p.command, p.check)
-	if err == nil && !before && state.Project.SharedSkills {
-		p.sharingNotice, err = SharedSkillsNotice(original, p.preview)
+	if err == nil && before != state.Project.SharedSkills {
+		p.sharingNotice, err = SharedSkillsNotice(original, state.Project.SharedSkills, p.preview)
 	}
 	return WithPackageCleanup(err, p.release())
 }
@@ -112,18 +112,21 @@ func (resolver *Resolver) CheckCapabilityPackages(ctx context.Context, root *os.
 	return check(ctx, root, &state.Project, packages, command)
 }
 
-// SharedSkillsNotice describes automatic enablement using the original project YAML.
-func SharedSkillsNotice(original []byte, preview bool) (cli.Notice, error) {
+// SharedSkillsNotice describes an automatic layout change using the original project YAML.
+func SharedSkillsNotice(original []byte, enabled, preview bool) (cli.Notice, error) {
 	var previous struct {
 		SharedSkills *bool `yaml:"sharedSkills"`
 	}
 	if err := yaml.Unmarshal(original, &previous); err != nil {
 		return cli.Notice{}, err
 	}
-	if previous.SharedSkills != nil {
+	if previous.SharedSkills != nil || !enabled {
 		verb := "Changed"
 		if preview {
 			verb = "Would change"
+		}
+		if !enabled {
+			return cli.Notice{Code: "shared_skills_disabled", Message: verb + " sharedSkills from true to false in agents.yaml to avoid loading plugin skills twice."}, nil
 		}
 		return cli.Notice{Code: "shared_skills_enabled", Message: verb + " sharedSkills from false to true in agents.yaml so Antigravity can load plugin skills."}, nil
 	}

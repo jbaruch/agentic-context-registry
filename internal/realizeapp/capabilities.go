@@ -52,15 +52,8 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		skills += len(pkg.Manifest.Artifacts.Skills)
 	}
 	needsSkills := skills > 0 && slices.Contains(project.Agents, "antigravity")
-	layout, shared := projectSkillLayout(ctx, project.Agents, originalSharing, needsSkills)
+	layout, shared := ProjectSkillLayout(ctx, project.Agents, originalSharing, skills > 0)
 	project.SharedSkills = shared
-	if originalSharing && skills > 0 {
-		for _, conflict := range layout.DuplicateSkills() {
-			if conflict.Agents[0] == "grok" {
-				return grokSkillRefusal(conflict, cli.RecoveryCommand(ctx, command, nil))
-			}
-		}
-	}
 	refused, err := selectionRefusal(ctx, root, *project, packages, layout, len(packages) != 0 && (command == cli.CommandInit || command == cli.CommandUpdate || needsSkills))
 	if err != nil {
 		return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
@@ -101,12 +94,12 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	return nil
 }
 
-// Prefer Antigravity's shared surface when all selected clients can use it
-// without duplicate delivery. A stored sharedSkills setting remains authoritative.
-func projectSkillLayout(ctx context.Context, agents []string, shared, preferShared bool) (adapter.SkillLayout, bool) {
+// ProjectSkillLayout selects the shared or native folders for a full project selection.
+func ProjectSkillLayout(ctx context.Context, agents []string, shared, skills bool) (adapter.SkillLayout, bool) {
+	preferShared := skills && slices.Contains(agents, "antigravity")
 	selection := adapter.Selection{Agents: agents, SharedSkills: shared || preferShared}
 	layout := selection.SkillLayout(ctx)
-	if !shared && preferShared && !layout.SingleDelivery() {
+	if (!shared && preferShared && !layout.SingleDelivery()) || (shared && skills && len(layout.DuplicateSkills()) > 0) {
 		selection.SharedSkills = false
 		layout = selection.SkillLayout(ctx)
 	}
@@ -209,7 +202,7 @@ func closestSelection(ctx context.Context, root *os.Root, project dependency.Pro
 		}
 		seen[key] = true
 		project.Agents = ids
-		layout, shared := projectSkillLayout(ctx, ids, sharing, skills && slices.Contains(ids, "antigravity"))
+		layout, shared := ProjectSkillLayout(ctx, ids, sharing, skills)
 		project.SharedSkills = shared
 		refused, err := selectionRefusal(ctx, root, project, packages, layout, true)
 		if err != nil {
@@ -253,7 +246,6 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 		return nil, err
 	}
 	var refused adapter.UnsupportedError
-	// A proposed recovery can add Claude Code to a shared Grok selection.
 	for _, conflict := range layout.DuplicateSkills() {
 		for _, pkg := range packages {
 			for _, skill := range pkg.Manifest.Artifacts.Skills {

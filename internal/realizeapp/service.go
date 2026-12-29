@@ -506,13 +506,19 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, incompatible
 	}
 	var sharingNotice cli.Notice
-	if invocation != nil && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandUpdate) && len(selected) == 0 && slices.Contains(agentIDs, "antigravity") {
+	command := cli.CommandRealize
+	if invocation != nil {
+		command = invocation.Command
+	}
+	autoAntigravity := invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate) && slices.Contains(agentIDs, "antigravity")
+	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(skillLayout.DuplicateSkills()) > 0
+	if len(selected) == 0 && expectedFiles != nil && (autoAntigravity || conflictingSharing) {
 		before := state.Project.SharedSkills
-		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, invocation.Command); err != nil {
+		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, command); err != nil {
 			return Result{}, err
 		}
-		if state.Project.SharedSkills && !before {
-			sharingNotice, err = dependency.SharedSkillsNotice(expectedFiles[0].BeforeContent, mode != realize.ModeApply)
+		if state.Project.SharedSkills != before {
+			sharingNotice, err = dependency.SharedSkillsNotice(expectedFiles[0].BeforeContent, state.Project.SharedSkills, mode != realize.ModeApply)
 			if err != nil {
 				return Result{}, err
 			}
@@ -749,13 +755,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
 			actual := skillLayout.VisibleTrees(skills[name])
-			for _, conflict := range actual.DuplicateSkills() {
-				if !slices.Equal(conflict.Trees, skillLayout.Loaded(conflict.Agents[0])) {
-					return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run %s without --agent.", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "), commandline.Project(projectDirectory, nil, "realize"))
-				}
-				if conflict.Agents[0] == "grok" {
-					return Result{}, grokSkillRefusal(conflict, commandline.Project(projectDirectory, selected, "realize"))
-				}
+			if conflicts := actual.DuplicateSkills(); len(conflicts) > 0 {
+				conflict := conflicts[0]
+				return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run %s without --agent.", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "), commandline.Project(projectDirectory, nil, "realize"))
 			}
 			for _, notice := range actual.Notices(projectDirectory) {
 				if !slices.Contains(notices, notice) {
@@ -962,14 +964,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
 	return Result{Agents: agentIDs, skillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
-}
-
-func grokSkillRefusal(conflict adapter.SelectionConflict, retry string) error {
-	setting := "GROK_CLAUDE_SKILLS_ENABLED"
-	if !slices.Contains(conflict.Trees, ".claude/skills") {
-		setting = "GROK_CURSOR_SKILLS_ENABLED"
-	}
-	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("Grok loads duplicate skills from %s. No native files were written. Set %s=0 for Grok and ACR, then run %s", strings.Join(conflict.Trees, " and "), setting, retry)
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {

@@ -90,6 +90,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
 	var sharingNotice cli.Notice
+	var sharedSkills bool
 	var checked []realize.StateFile
 	var checkedMigration instructionMigration
 	var before []realize.StateFile
@@ -116,8 +117,9 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 				if err := check(ctx, root, &state, migration.prose, migration.hosts); err != nil {
 					return dependency.State{}, Result{}, instructionMigration{}, err
 				}
-				if state.Project.SharedSkills && !project.SharedSkills {
-					sharingNotice, err = dependency.SharedSkillsNotice(files[0].BeforeContent, dryRun)
+				sharedSkills = state.Project.SharedSkills
+				if sharedSkills != project.SharedSkills {
+					sharingNotice, err = dependency.SharedSkillsNotice(files[0].BeforeContent, sharedSkills, dryRun)
 					if err != nil {
 						return dependency.State{}, Result{}, instructionMigration{}, err
 					}
@@ -172,7 +174,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	}
 	state.Project.Agents = agents
 	if sharingNotice.Code != "" {
-		state.Project.SharedSkills = true
+		state.Project.SharedSkills = sharedSkills
 		state.Project.SchemaVersion = max(state.Project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 	}
 	state.Project.Freshness = selection.Freshness

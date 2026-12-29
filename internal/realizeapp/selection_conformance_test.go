@@ -66,7 +66,8 @@ func TestSelectionPredicateMatchesRealization(t *testing.T) {
 						t.Fatal(err)
 					}
 					conflicts, err := adapter.RuleHostConflicts(snapshot, selected, preserve.NewCompiler(), nil, nil)
-					conflicts = append(conflicts, (adapter.Selection{Agents: selected, SharedSkills: shared}).SkillLayout(ctx).DuplicateSkills()...)
+					layout, _ := ProjectSkillLayout(ctx, selected, shared, true)
+					conflicts = append(conflicts, layout.DuplicateSkills()...)
 					if closeErr := snapshot.Close(); err != nil || closeErr != nil {
 						t.Fatal(err, closeErr)
 					}

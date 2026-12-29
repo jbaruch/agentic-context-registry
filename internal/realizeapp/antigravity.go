@@ -173,8 +173,7 @@ func (err *temporaryAntigravityError) TextMessage() string {
 // FirstInstallRuleRoot compiles the project and package blocks for a candidate
 // selection before setup asks the operator or commits the selection.
 func FirstInstallRuleRoot(ctx context.Context, project adapter.Snapshot, selection adapter.Selection, source []byte, pkg dependency.SetupPackage) ([]byte, error) {
-	preferShared := len(pkg.Manifest.Artifacts.Skills) > 0 && slices.Contains(selection.Agents, "antigravity")
-	layout, _ := projectSkillLayout(ctx, selection.Agents, selection.SharedSkills, preferShared)
+	layout, _ := ProjectSkillLayout(ctx, selection.Agents, selection.SharedSkills, len(pkg.Manifest.Artifacts.Skills) > 0)
 	adapters, _, err := selectAdapters(selection.Agents, layout)
 	if err != nil {
 		return nil, err
