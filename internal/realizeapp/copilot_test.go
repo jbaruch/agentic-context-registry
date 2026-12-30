@@ -320,7 +320,7 @@ func TestCopilotNativeHooks(t *testing.T) {
 	}
 }
 
-func TestCopilotReportsSkippedHooksOnFirstInstall(t *testing.T) {
+func TestCopilotReportsSkippedHooksInJSON(t *testing.T) {
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	source, err := filepath.Abs("../preserve/testdata/json-existing/package")
 	if err != nil {
@@ -335,16 +335,10 @@ func TestCopilotReportsSkippedHooksOnFirstInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := NewApplication(noRemote{})
-	for _, step := range []struct {
-		args []string
-		want int
-	}{
-		{[]string{"install", source}, 1},
-		{[]string{"update"}, 0},
-	} {
-		stdout, stderr, code := runCLI(t, app, append(step.args, "--project", root, "--json")...)
+	for _, args := range [][]string{{"install", source}, {"update"}} {
+		stdout, stderr, code := runCLI(t, app, append(args, "--project", root, "--json")...)
 		if code != cli.ExitSuccess {
-			t.Fatalf("%s exit %d: %s", step.args[0], code, stderr)
+			t.Fatalf("%s exit %d: %s", args[0], code, stderr)
 		}
 		skipped := 0
 		for _, notice := range grokNotices(t, stdout) {
@@ -352,8 +346,8 @@ func TestCopilotReportsSkippedHooksOnFirstInstall(t *testing.T) {
 				skipped++
 			}
 		}
-		if skipped != step.want || strings.Count(stderr, adapter.CodeHookSkipped+":") != step.want {
-			t.Errorf("%s: want %d skipped hooks in stderr and JSON: %s %s", step.args[0], step.want, stderr, stdout)
+		if skipped != 1 || strings.Count(stderr, adapter.CodeHookSkipped+":") != 1 {
+			t.Errorf("%s: want one skipped hook in stderr and JSON: %s %s", args[0], stderr, stdout)
 		}
 		assertCopilotAbsent(t, root, copilot.HooksConfig)
 	}
