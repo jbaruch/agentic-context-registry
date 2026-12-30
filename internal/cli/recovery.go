@@ -36,6 +36,19 @@ func RecoveryCommand(ctx context.Context, command Command, agents []string) stri
 	return line.recoveryCommand(command, agents)
 }
 
+// ApplyRecoveryCommand suggests a repair that writes even after a preview.
+func ApplyRecoveryCommand(ctx context.Context, project string, command Command, agents []string) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	if line.project == "" {
+		line.project = project
+	}
+	line.options = slices.DeleteFunc(slices.Clone(line.options), func(option []string) bool {
+		name, _, _ := strings.Cut(option[0], "=")
+		return name == "--dry-run"
+	})
+	return line.recoveryCommand(command, agents)
+}
+
 // RealizeRecoveryCommand retains the effective project and preview mode even
 // when realization is invoked by a service or as a step of another command.
 func RealizeRecoveryCommand(ctx context.Context, project string, agents []string, dryRun bool) string {

@@ -211,8 +211,8 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 			}
 			failure := dependency.LocalCLIError(err)
 			failure.Actionable = true
-			failure.TextMessage = fmt.Sprintf("%s\nUpdate checks published releases. %s\nTo refresh authorized local plugins, run %s",
-				diagnostic.Escape(advice.Diagnosis.Error()), status, cli.RecoveryCommand(ctx, cli.CommandInstall, nil))
+			failure.TextMessage = fmt.Sprintf("%s\nUpdate checks published releases. %s\nInstall writes the lock and agent files. To refresh authorized local plugins, run %s",
+				diagnostic.Escape(advice.Diagnosis.Error()), status, cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandInstall, nil))
 			return result, failure
 		}
 		var concurrent *ConcurrentStateChangeError
@@ -526,7 +526,7 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	var fileConflict *realize.FileTransactionConflictError
 	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) || errors.As(err, &duplicate) || errors.As(err, &native) || errors.As(err, &mixed) || errors.As(err, &fileConflict) {
 		if preserveConflict != nil && preserveConflict.EditedBlock != nil && invocation.Output != cli.OutputJSON {
-			retry := cli.RealizeRecoveryCommand(ctx, invocation.ProjectDirectory, invocation.Agents, false)
+			retry := cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandRealize, invocation.Agents)
 			message := fmt.Sprintf("%q contains an edit inside the %s block. Nothing was overwritten.\n%s",
 				preserveConflict.Path, diagnostic.Escape(preserveConflict.EditedBlock.Source), editRecovery(preserveConflict.Path, preserveConflict.Shared, retry))
 			return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), TextMessage: message, Cause: err, Actionable: true}

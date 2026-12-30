@@ -779,6 +779,19 @@ func TestSessionUpdateThenRealizeReportsSkippedHookOnChange(t *testing.T) {
 	}
 }
 
+func runPrintedRecovery(t *testing.T, app *Application, project, stderr string) {
+	t.Helper()
+	_, command, found := strings.Cut(stderr, "run acr ")
+	command, _, _ = strings.Cut(command, "\n")
+	args, root, scoped := strings.Cut(command, " --project ")
+	if !found || !scoped || root != "'"+project+"'" {
+		t.Fatalf("missing project recovery command: %s", stderr)
+	}
+	if _, failure, code := runCLI(t, app, append(strings.Fields(args), "--project", project)...); code != 0 {
+		t.Fatalf("acr %s exited %d: %s", command, code, failure)
+	}
+}
+
 func TestManagedEditRecovery(t *testing.T) {
 	t.Parallel()
 	project, _, app := uninstallFixture(t, []string{"codex"}, "github:example/all-agents")
@@ -807,6 +820,10 @@ func TestManagedEditRecovery(t *testing.T) {
 			t.Errorf("edited block: %s", stderr)
 		}
 	}
+	_, preview, exit := runCLI(t, app, "realize", "--dry-run", "--project", project)
+	if exit != cli.ExitConflict || !strings.Contains(preview, "move") || !bytes.Equal(readFile(t, path), edited) {
+		t.Fatalf("preview exit %d: %s", exit, preview)
+	}
 	if err := os.Rename(path, path+".saved"); err != nil {
 		t.Fatal(err)
 	}
@@ -814,8 +831,9 @@ func TestManagedEditRecovery(t *testing.T) {
 	if code != cli.ExitChanges || !strings.Contains(stderr, "missing\nRun "+retry) || strings.Contains(stderr, "move") {
 		t.Errorf("missing file exit %d: %s", code, stderr)
 	}
-	if _, stderr, code := runCLI(t, app, "realize", "--project", project); code != 0 || !bytes.Equal(readFile(t, path), original) || !bytes.Equal(readFile(t, path+".saved"), edited) {
-		t.Fatalf("recovery exit %d: %s", code, stderr)
+	runPrintedRecovery(t, app, project, preview)
+	if !bytes.Equal(readFile(t, path), original) || !bytes.Equal(readFile(t, path+".saved"), edited) {
+		t.Fatalf("recovery must regenerate the original and preserve the backup: %s", preview)
 	}
 }
 
@@ -841,10 +859,16 @@ func TestUpdateChangedLocalRecovery(t *testing.T) {
 		!strings.Contains(stderr, source) || !strings.Contains(stderr, "acr install --project '"+project+"'") {
 		t.Fatalf("update exit %d: %s%s", code, out, stderr)
 	}
-	for _, cmd := range []string{"install", "check"} {
-		if _, stderr, code := runCLI(t, app, cmd, "--project", project); code != 0 {
-			t.Fatalf("%s: %s", cmd, stderr)
-		}
+	_, preview, exit := runCLI(t, app, "update", "--dry-run", "--project", project)
+	if exit != cli.ExitOperational || !strings.Contains(preview, "No dependency changes were written") {
+		t.Fatalf("preview exit %d: %s", exit, preview)
+	}
+	runPrintedRecovery(t, app, project, preview)
+	if _, stderr, code := runCLI(t, app, "check", "--project", project); code != 0 {
+		t.Fatalf("check after recovery: %s", stderr)
+	}
+	if !strings.Contains(preview, "writes") {
+		t.Fatalf("missing write notice: %s", preview)
 	}
 }
 
