@@ -128,12 +128,12 @@ func TestUninstallOwnedDirectoriesAfterCaseOnlyParentSpellingChange(t *testing.T
 		t.Fatal(err)
 	}
 	initialAlias, err := os.Stat(alternate)
-	if errors.Is(err, os.ErrNotExist) {
-		t.Skip("fixture filesystem distinguishes case-only path spellings")
-	}
-	if err != nil || !os.SameFile(original, initialAlias) {
+	alias := err == nil
+	if alias && !os.SameFile(original, initialAlias) || err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("fixture alias does not identify the original directory: %v", err)
 	}
+	const relative = ".claude/skills/acr__example__first__review"
+	before := receiptDirectories(t, project)
 	source := filepath.Join(loader.packages[firstSource].root, "skills/review")
 	if err := os.Remove(filepath.Join(source, "references/guide.md")); err != nil {
 		t.Fatal(err)
@@ -144,14 +144,20 @@ func TestUninstallOwnedDirectoriesAfterCaseOnlyParentSpellingChange(t *testing.T
 	writeFixture(t, filepath.Join(source, "References/new.md"), []byte("# New guide\n"), 0o644)
 	realizeProject(t, app, project)
 	info, err := os.Stat(alternate)
-	if err != nil || !os.SameFile(original, info) {
-		t.Fatalf("upgrade did not reuse the original directory: %v", err)
+	if err != nil || os.SameFile(original, info) != alias {
+		t.Fatalf("upgraded directory identity: expected alias=%t, got %v, %v", alias, info, err)
+	}
+	assertNativeDirectory(t, references, alias || !before[relative+"/references"])
+	after := receiptDirectories(t, project)
+	if !alias && after[relative+"/references"] {
+		t.Fatal("receipt retained the dropped directory")
 	}
 	if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
 		t.Fatal(err)
 	}
-	assertNativeDirectory(t, alternate, false)
-	assertNativeDirectory(t, skill, false)
+	unproven := !after[relative+"/References"] && !(alias && before[relative+"/references"])
+	assertNativeDirectory(t, alternate, unproven)
+	assertNativeDirectory(t, skill, unproven || !before[relative] || !before[relative+"/references"])
 	assertNativeDirectory(t, surface, true)
 }
 

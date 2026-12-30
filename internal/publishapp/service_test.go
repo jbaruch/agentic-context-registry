@@ -706,3 +706,8 @@ func TestReleaseFailureRecovery(t *testing.T) {
 		}
 	}
 }
+
+func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (Result, error) {
+	in := cli.Invocation{Command: cli.CommandPublish, PublicationPath: root, DryRun: dryRun}
+	return service.publish(ctx, root, in)
+}

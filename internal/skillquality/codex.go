@@ -1,121 +1,65 @@
 package skillquality
 
 import (
-	"context"
 	json "encoding/json/v2"
 	"errors"
-	"fmt"
-	"io"
+	"regexp"
 
-	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
-var errCodexActivity = errors.New("Codex reported a tool, error, or unexpected activity")
+const codexActivityAdvice = "check the selected model and native CLI compatibility"
 
-type codexRunner struct {
-	input      *cli.Invocation
-	executable string
-}
+var errCodexActivity = diagnostic.WithAdvice(errors.New("Codex reported a tool, error, or unexpected activity"), codexActivityAdvice)
 
-func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
-	// exec's thread.started event omits the model. Select one explicitly and
-	// reject reroute notifications so the JSON result identifies the scorer.
-	model := r.input.SkillReviewModel
-	if model == "" {
-		// Recheck availability quarterly and when updating the supported Codex CLI.
-		model = "gpt-6.2-sol"
-	}
-	args := []string{"--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-user-config",
-		"--ignore-rules", "--skip-git-repo-check", "--web-search", "disabled",
-		"--no-read-memories", "--no-subagents", "--disable", "hooks", "--disable", "apps",
-		"--disable", "plugins", "--disable", "shell_tool", "--disable", "unified_exec",
-		"--disable", "multi_agent_v2", "--disable", "tool_suggest", "--disable", "memories",
-		"--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation",
-		"--disable", "goals", "--disable", "code_mode", "--disable", "remote_plugin",
-		"-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false",
-		"-c", `mcp_servers={}`, "-c", `default_permissions="review"`,
-		"-c", `permissions.review.filesystem={":workspace_roots"="read"}`,
-		"-c", "permissions.review.network.enabled=false", "--model", model, "--json", "-"}
-	return runNativeReview(ctx, r.input, "codex", r.executable, args, prompt, func(reader io.Reader) ([]byte, string, error) {
-		response, err := readCodexReview(reader)
-		if err != nil {
-			return nil, "", err
+// Codex can switch models by itself and says so only in this message.
+var codexReroute = regexp.MustCompile(`^model rerouted: \S+ -> (\S+)`)
+
+func (r *agentReview) codexEvent(kind string, fields map[string]any, line []byte) error {
+	switch kind {
+	case "thread.started":
+		if r.started {
+			return errInvalidResponse
 		}
-		return response, model, nil
-	})
-}
-
-func readCodexReview(reader io.Reader) ([]byte, error) {
-	lines := reviewScanner(reader)
-	var answer []byte
-	var thread, turn, done, reportedError bool
-	invalid := fmt.Errorf("%w: invalid or incomplete Codex event stream", errInvalidResponse)
-	for lines.Scan() {
-		var event struct {
-			Type string `json:"type"`
+		r.started = true
+	case "turn.started":
+		if !r.started || r.turn && (r.pending == "" || r.answered) {
+			return errInvalidResponse
+		}
+		r.turn = true
+	case "item.completed":
+		var e struct {
 			Item struct {
-				Type  string `json:"type"`
-				Text  string `json:"text"`
-				Phase string `json:"phase"`
+				Type    string `json:"type"`
+				Phase   string `json:"phase"`
+				Text    string `json:"text"`
+				Message string `json:"message"`
 			} `json:"item"`
 		}
-		if done || json.Unmarshal(lines.Bytes(), &event) != nil {
-			return nil, invalid
+		if json.Unmarshal(line, &e) != nil {
+			return errInvalidResponse
 		}
-		switch event.Type {
-		case "thread.started":
-			if thread {
-				return nil, invalid
+		if e.Item.Type == "error" {
+			if match := codexReroute.FindStringSubmatch(e.Item.Message); match != nil {
+				r.model = match[1]
 			}
-			thread = true
-		case "turn.started":
-			if !thread || turn {
-				return nil, invalid
+			return classifyNativeFailure(e.Item.Message)
+		}
+		if e.Item.Type == "agent_message" && (e.Item.Phase == "" || e.Item.Phase == "final_answer") {
+			if !r.turn || r.answered || r.done {
+				return errInvalidResponse
 			}
-			turn = true
-		case "item.started", "item.updated", "item.completed":
-			if !turn {
-				return nil, invalid
-			}
-			switch event.Item.Type {
-			case "reasoning":
-			case "agent_message":
-				if event.Type == "item.completed" && event.Item.Phase != "commentary" {
-					if answer != nil {
-						return nil, invalid
-					}
-					answer = []byte(event.Item.Text)
-				}
-			default:
-				return nil, diagnostic.WithAdvice(errCodexActivity, "check the selected model and native CLI compatibility")
-			}
-		case "turn.completed":
-			if !turn || answer == nil {
-				return nil, invalid
-			}
-			done = true
-		case "error":
-			// exec emits the same notification for a reconnect and a terminal
-			// error. turn.completed and a successful process exit confirm recovery.
-			reportedError = true
-		case "turn.failed":
-			return nil, diagnostic.WithAdvice(errors.New("Codex review failed"), "check native login and model availability")
-		default:
-			return nil, invalid
+			r.text, r.answered = e.Item.Text, true
+		}
+	case "turn.failed":
+		r.turn = false
+		detail, _ := fields["error"].(map[string]any)
+		message, _ := detail["message"].(string)
+		return classifyNativeFailure(message)
+	case "turn.completed":
+		if r.pending == "" && (!r.turn || !r.answered) {
+			return errInvalidResponse
 		}
 	}
-	if err := lines.Err(); err != nil {
-		return nil, err
-	}
-	if !done && reportedError {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex did not complete its review: %w", io.ErrUnexpectedEOF), "check native login and model availability")
-	}
-	if lines.input.N == reviewStreamLimit+1 {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex returned no review events: %w", io.ErrUnexpectedEOF), "check native login and model availability")
-	}
-	if !done {
-		return nil, fmt.Errorf("%w: %w", invalid, io.ErrUnexpectedEOF)
-	}
-	return answer, nil
+	return nil
 }

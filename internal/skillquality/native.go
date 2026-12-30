@@ -6,10 +6,10 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -27,36 +27,38 @@ func absoluteExecutable(name string) (string, error) {
 	return path, nil
 }
 
-func runNativeReview(ctx context.Context, input *cli.Invocation, name, executable string, args []string, prompt []byte, read func(io.Reader) ([]byte, string, error)) (response []byte, model string, err error) {
+func runNativeReview(ctx context.Context, input *cli.Invocation, name, executable string, args []string, prompt []byte, review *agentReview) (err error) {
+	review.runner = name
 	parent := os.TempDir()
 	if input != nil {
 		parent, err = outsideReviewTemp(parent, *input)
 		if err != nil {
-			return nil, "", err
+			return err
 		}
 	}
 	dir, err := os.MkdirTemp(parent, "acr-review-*")
 	if err != nil {
-		return nil, "", diagnostic.WithAdvice(errors.New("cannot create the temporary review working directory"), "check the temporary directory permissions")
+		return diagnostic.WithAdvice(errors.New("cannot create the temporary review working directory"), "check the temporary directory permissions")
 	}
 	defer func() {
 		if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
-			response, model, err = nil, "", errors.Join(err, diagnostic.WithAdvice(errors.New("cannot remove the temporary review working directory"), "check temporary directory permissions"))
+			err = errors.Join(err, diagnostic.WithAdvice(errors.New("cannot remove the temporary review working directory"), "check temporary directory permissions"))
 		}
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, args...)
+	configureReviewGroup(cmd)
 	cmd.Dir = dir
 	if name == "cursor" {
 		// Scope the trust marker and CLI approval settings to this session.
 		cmd.Dir = filepath.Join(dir, "workspace")
 		if err := os.Mkdir(cmd.Dir, 0700); err != nil {
-			return nil, "", diagnostic.WithAdvice(errors.New("cannot create Cursor workspace"), "check the temporary directory permissions")
+			return diagnostic.WithAdvice(errors.New("cannot create Cursor workspace"), "check the temporary directory permissions")
 		}
 		data := filepath.Join(dir, "cursor")
 		if err := copyCursorTeam(data); err != nil {
-			return nil, "", err
+			return err
 		}
 		cmd.Env = append(cmd.Environ(), "CURSOR_DATA_DIR="+data, "CURSOR_CONFIG_DIR="+data)
 	}
@@ -69,7 +71,7 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	if name == "antigravity" {
 		payload, err := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"content": message}})
 		if err != nil {
-			return nil, "", err
+			return err
 		}
 		cmd.Stdin = bytes.NewReader(append(payload, '\n'))
 	} else {
@@ -86,14 +88,14 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	if name == "copilot" {
 		cmd.Env = append(cmd.Environ(), "COPILOT_ALLOW_ALL=false", "COPILOT_ASSISTED_APPROVAL=false", "COPILOT_PLUGIN_DIR_ONLY=true")
 		if err := disableCopilotMCP(ctx, cmd); err != nil {
-			return nil, "", err
+			return err
 		}
 	}
 	cmd.WaitDelay = time.Second
 	// Own the pipe so cancellation also interrupts reads if a descendant holds stdout.
 	stdout, writer, err := os.Pipe()
 	if err != nil {
-		return nil, "", diagnostic.WithAdvice(errors.New("cannot open review output pipe"), "check available file descriptors")
+		return diagnostic.WithAdvice(errors.New("cannot open review output pipe"), "check available file descriptors")
 	}
 	defer stdout.Close()
 	stop := context.AfterFunc(ctx, func() { stdout.Close() })
@@ -105,62 +107,23 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	writer.Close()
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, "", ctx.Err()
+			return ctx.Err()
 		}
-		return nil, "", diagnostic.WithAdvice(errors.New("cannot start "+name), "check the native installation")
+		return diagnostic.WithAdvice(errors.New("cannot start "+name), "check the native installation")
 	}
-	response, model, err = read(stdout)
-	// A parser rejecting activity must stop the process immediately. At clean
-	// EOF, let Wait report the native exit status before classifying the stream.
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		ctxErr := ctx.Err()
-		cancel()
-		_ = cmd.Wait()
-		if ctxErr != nil {
-			return nil, "", ctxErr
+	review.streamErr = review.read(stdout)
+	if errors.Is(review.streamErr, errStreamLimit) || stopsReview(review.streamErr) {
+		if stopErr := cmd.Cancel(); stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {
+			review.streamErr = errors.Join(review.streamErr, stopErr)
 		}
-		return nil, "", nativeFailure(name, stderr.failure, err, nil)
 	}
-	waitErr := cmd.Wait()
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
+	review.exit = cmd.Wait()
+	review.deadline, review.stderr = ctx.Err(), stderr.diagnosis()
+	// A descendant holding stderr or a stream ACR cut short gives no native exit diagnosis.
+	if errors.Is(review.exit, exec.ErrWaitDelay) || errors.Is(review.streamErr, errStreamLimit) && cmd.ProcessState.ExitCode() < 0 {
+		review.exit = nil
 	}
-	if err == nil && errors.Is(waitErr, exec.ErrWaitDelay) {
-		// A successful runner can leave stderr open in a descendant.
-		waitErr = nil
-	}
-	if waitErr != nil || err != nil {
-		return nil, "", nativeFailure(name, stderr.failure, err, waitErr)
-	}
-	return response, model, nil
-}
-
-func nativeFailure(name, cause string, streamErr, waitErr error) error {
-	if waitErr == nil && (errors.Is(streamErr, errInvalidResponse) || errors.Is(streamErr, errCodexActivity)) {
-		return streamErr
-	}
-	if errors.Is(streamErr, errQuota) {
-		cause = "quota exhausted"
-	}
-	var advice string
-	switch cause {
-	case "quota exhausted":
-		advice = "quota is used up. Choose another --runner or wait for the quota to reset"
-	case "authentication failed":
-		advice = "sign in to the native CLI and try again"
-	case "unknown model":
-		advice = "choose an available --model or omit --model to use the default"
-	default:
-		if waitErr == nil {
-			return streamErr
-		}
-		cause = "exited unsuccessfully"
-		advice = "check the native account, model and CLI compatibility"
-	}
-	if waitErr != nil {
-		return diagnostic.WithAdvice(fmt.Errorf("%s: %s (%w)", name, cause, waitErr), advice)
-	}
-	return diagnostic.WithAdvice(errors.New(name+": "+cause), advice)
+	return nil
 }
 
 // Cursor reads cli-config.json from the first configured location. Carry only
@@ -210,31 +173,54 @@ func copyCursorTeam(destination string) error {
 	return nil
 }
 
-// Keep only the overlap needed to recognize a diagnostic across writes.
+// The agent's own MCP servers and clients have separate accounts.
+var mcpLog = regexp.MustCompile(`(?i)\bmcp (server|client)s?\b|\brmcp::`)
+
+// reviewStderr judges whole lines.
 type reviewStderr struct {
 	tail    string
-	failure string
+	failure attemptFailure
 }
 
 func (s *reviewStderr) Write(p []byte) (int, error) {
-	if s.failure == "quota exhausted" {
-		return len(p), nil
+	lines := strings.Split(s.tail+string(p), "\n")
+	last := len(lines) - 1
+	for _, line := range lines[:last] {
+		s.failure = s.after(line)
 	}
-	text := s.tail + strings.ToLower(string(p))
+	s.tail = strings.Clone(lines[last][:min(len(lines[last]), reviewStreamLimit)])
+	return len(p), nil
+}
+
+// diagnosis includes a last line that ended without a newline.
+func (s *reviewStderr) diagnosis() attemptFailure { return s.after(s.tail) }
+
+func (s *reviewStderr) after(line string) attemptFailure {
+	cause := classifyNativeFailure(line)
+	if s.failure == "quota exhausted" || cause == errAgentFailed || cause == "authentication failed" && s.failure != "" || mcpLog.MatchString(line) {
+		return s.failure
+	}
+	return cause
+}
+
+// Classify native diagnostics only. Assistant answers can quote these messages.
+func classifyNativeFailure(text string) attemptFailure {
+	text = strings.ToLower(text)
 	switch {
 	case strings.Contains(text, "quota exceeded"), strings.Contains(text, "quota exhausted"),
 		strings.Contains(text, "exceeded your quota"), strings.Contains(text, "exceeded your monthly quota"),
-		strings.Contains(text, "insufficient_quota"):
-		s.failure = "quota exhausted"
-	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"):
-		s.failure = "unknown model"
-	case s.failure == "" && (strings.Contains(text, "not logged in") || strings.Contains(text, "authentication failed") ||
-		strings.Contains(text, "authentication failure") || strings.Contains(text, "unauthorized")):
-		s.failure = "authentication failed"
+		strings.Contains(text, "insufficient_quota"), strings.Contains(text, "rate limit"), strings.Contains(text, "usage limit"),
+		strings.Contains(text, "credits required"), strings.Contains(text, "billing error"):
+		return "quota exhausted"
+	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"), strings.Contains(text, "invalid model selection"),
+		strings.Contains(text, "model is not supported"):
+		return "unknown model"
+	case strings.Contains(text, "not logged in") || strings.Contains(text, "authentication failed") ||
+		strings.Contains(text, "authentication required") || strings.Contains(text, "authentication failure") || strings.Contains(text, "unauthorized") ||
+		strings.Contains(text, "access token could not be refreshed"):
+		return "authentication failed"
 	}
-	const overlap = len("exceeded your monthly quota") - 1
-	s.tail = strings.Clone(text[max(0, len(text)-overlap):])
-	return len(p), nil
+	return errAgentFailed
 }
 
 func outsideReviewTemp(parent string, input cli.Invocation) (string, error) {

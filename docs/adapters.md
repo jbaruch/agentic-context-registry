@@ -52,6 +52,17 @@ When that placement fails, ACR puts the rules in root `AGENTS.md`. Claude Code g
 
 ACR reads local skill settings and writes the trees your agents need. With all six at their defaults, Claude Code, Codex and Antigravity use their native trees. Grok and Copilot read the Claude tree. Cursor presents one entry per skill. Turn off Cursor’s third-party imports or Grok’s Claude or Cursor skill import and run `acr realize` again. ACR installs a native copy when that agent needs it. A full realization refreshes all the required trees and retires redundant managed copies. Run `acr check` to verify the layout against the current machine settings.
 
+Each agent loads project skills from these trees.
+
+| Agent | Trees it loads, own first |
+| --- | --- |
+| Claude Code 2.1.352 | `.claude/skills` ([skills](https://code.claude.com/docs/en/skills)) |
+| Codex 0.180.0 | `.codex/skills`, `.agents/skills` ([skills](https://learn.chatgpt.com/docs/build-skills)) |
+| Copilot 1.0.129 | `.github/skills`, `.agents/skills`, `.claude/skills` ([skills](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills)) |
+| Cursor desktop | `.cursor/skills`, `.agents/skills`, and while “Include Third-Party Plugins, Skills, and Other Configs” is on (the default) `.claude/skills`, `.codex/skills` and `.grok/skills` ([skills](https://docs.grok.com/build/agents-window/skills)) |
+| Grok 1.0.116 | `.grok/skills`, `.agents/skills`, and unless `[compat.claude]` or `[compat.cursor]` `skills = false` `.claude/skills`, `.cursor/skills` ([skills](https://docs.grok.com/build/features/skills-plugins-marketplaces.md)) |
+| Antigravity 1.6.4 | `.agent/skills`, `.agents/skills` ([skills](https://antigravity.google/docs/skills)) |
+
 Cursor desktop uses the “Include Third-Party Plugins, Skills, and Other Configs” switch. Cursor CLI can still read imported trees when desktop imports are off. Grok reads `skills` under `[compat.claude]` and `[compat.cursor]` in its configuration. ACR reads these settings locally once per command. [Cursor support](https://forum.cursor.com/t/local-plugin-not-loading-commands/161008/27) · [Grok skills](https://docs.grok.com/build/features/skills-plugins-marketplaces.md)
 
 Only a full configured realization updates `.agents/skills` when `sharedSkills` is enabled. If a subset depends on another agent’s rule or skill tree, include the named owner or run `acr realize` without `--agent`.
