@@ -233,6 +233,16 @@ func TestSavedNoticeAndCurrentCheckReachSuccessiveSessions(t *testing.T) {
 	}
 }
 
+func TestSessionWithoutStandardInput(t *testing.T) {
+	hook := installTestHook(t, t.TempDir(), ".claude", PolicyInstall, "")
+	cmd := exec.Command("/bin/bash", "-c", `exec "$0" "$@" <&-`, "/bin/bash", hook, "--policy", "install")
+	cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN=/bin/echo", "GROK_HOOK_EVENT=")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "freshness run --project") {
+		t.Fatalf("session: %s, %v", out, err)
+	}
+}
+
 func TestGrokSessionKeepsSavedNotice(t *testing.T) {
 	const grokInput = `{"session_id": "current", "sessionId": "current"}`
 	for _, test := range []struct {
@@ -247,7 +257,9 @@ func TestGrokSessionKeepsSavedNotice(t *testing.T) {
 		{"Grok with Cursor's hook", ".cursor", `{"session_id": "current"}`, []string{"CLAUDECODE=", "CURSOR_VERSION=3.9"}, false, ""},
 		{"Cursor in Grok", ".cursor", `{"session_id": "other"}`, []string{"CLAUDECODE=", "CURSOR_VERSION=3.9"}, true, ""},
 		{"Claude Code in Grok", ".claude", `{"session_id": "current"}`, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, true, ""},
-		{"malformed input", ".claude", `{`, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, true, "Check the hook's JSON input."},
+		{"Codex in Grok", ".codex", `{"session_id": "other"}`, []string{"CLAUDECODE=", "CURSOR_VERSION="}, true, ""},
+		{"malformed input", ".claude", `{`, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, false, "Check the hook's JSON input."},
+		{"empty input", ".claude", "", []string{"CLAUDECODE=1", "CURSOR_VERSION="}, false, "Check the hook's JSON input."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
