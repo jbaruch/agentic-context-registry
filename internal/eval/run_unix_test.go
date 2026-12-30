@@ -176,7 +176,7 @@ func TestRunCommittedPackage(t *testing.T) {
 		t.Fatalf("results %s (%v)", data, err)
 	}
 	for _, p := range []points{file.Agents[0].Scenarios[0].points, file.Agents[0].Total} {
-		if p.Score != 0 || p.BaselineScore == nil || *p.BaselineScore != 2 || p.MaxScore != 2 {
+		if *p.Score != 0 || p.BaselineScore == nil || *p.BaselineScore != 2 || p.MaxScore != 2 {
 			t.Fatalf("expected 0 with package and 2 without out of 2: %s", data)
 		}
 	}
@@ -418,14 +418,24 @@ func TestVerdictRejectsInvalidSets(t *testing.T) {
 	}
 }
 
+func TestIncompleteScenarioStopsSpending(t *testing.T) {
+	r := runReport{Repeats: 3}
+	criteria := []criterion{{"a", 1}}
+	err := r.evaluate(t.Context(), t.TempDir(), t.TempDir(), []scenario{{ID: "first", Criteria: criteria}, {ID: "second", Criteria: criteria}},
+		func(context.Context, invocation) (invocationResult, error) {
+			return invocationResult{}, agentexec.ErrPromptLimit
+		})
+	if err == nil || !strings.Contains(err.Error(), `"first"`) || r.Invocations != 3 || len(r.Scenarios) != 1 {
+		t.Fatalf("%d calls, %d scenarios, %v", r.Invocations, len(r.Scenarios), err)
+	}
+}
+
 func TestUnstartedCallIsNotCounted(t *testing.T) {
-	for _, cause := range []error{errWorkspace, agentexec.ErrStart} {
-		r := runReport{Repeats: 3}
-		err := r.evaluate(t.Context(), t.TempDir(), t.TempDir(), []scenario{{ID: "a", Criteria: []criterion{{"a", 1}}}},
-			func(context.Context, invocation) (invocationResult, error) { return invocationResult{}, cause })
-		if err == nil || r.Invocations != 0 {
-			t.Errorf("%v: %d calls started, %v", cause, r.Invocations, err)
-		}
+	r := runReport{Repeats: 3}
+	err := r.evaluate(t.Context(), t.TempDir(), t.TempDir(), []scenario{{ID: "a", Criteria: []criterion{{"a", 1}}}},
+		func(context.Context, invocation) (invocationResult, error) { return invocationResult{}, errWorkspace })
+	if err == nil || r.Invocations != 0 {
+		t.Errorf("%d calls started, %v", r.Invocations, err)
 	}
 }
 
@@ -492,9 +502,11 @@ func TestResultsRequireBaseline(t *testing.T) {
 		scenarios []scenarioReport
 	}{
 		{"missing total baseline", `{"total":{"score":1,"max_score":1}}`, nil},
-		{"missing scenario baseline", `{"total":{"baseline_score":0},"scenarios":[{"score":1,"max_score":1}]}`, nil},
-		{"null baseline", `{"total":{"baseline_score":null}}`, nil},
-		{"missing rate", `{"total":{"baseline_score":0}}`, []scenarioReport{{Criteria: []criterionReport{{WithPackageRate: new(1.0)}}}}},
+		{"missing scenario baseline", `{"total":{"score":1,"baseline_score":0},"scenarios":[{"score":1,"max_score":1}]}`, nil},
+		{"null baseline", `{"total":{"score":1,"baseline_score":null}}`, nil},
+		{"missing total score", `{"total":{"baseline_score":0,"max_score":1}}`, nil},
+		{"null scenario score", `{"total":{"score":0,"baseline_score":0},"scenarios":[{"score":null,"baseline_score":0,"max_score":1}]}`, nil},
+		{"missing rate", `{"total":{"score":0,"baseline_score":0}}`, []scenarioReport{{Criteria: []criterionReport{{WithPackageRate: new(1.0)}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			report := &runReport{Agent: "codex", Scenarios: tc.scenarios}

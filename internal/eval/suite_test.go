@@ -59,6 +59,7 @@ func TestSuiteFiles(t *testing.T) {
 		body  string
 		valid bool
 	}{
+		{"blank", "task.md", " \n", false},
 		{"exact size", "task.md", strings.Repeat("x", 256<<10), true},
 		{"oversize", "task.md", strings.Repeat("x", 256<<10+1), false},
 		{"invalid encoding", "task.md", "a\xff", false},

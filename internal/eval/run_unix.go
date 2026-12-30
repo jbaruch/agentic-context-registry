@@ -124,7 +124,6 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sc
 	}
 	r.models = map[invocationRole]agentexec.Models{solve: {}, judge: {}}
 	defer func() { r.Model = singleModel(r.models[solve]); r.JudgeModel = singleModel(r.models[judge]) }()
-	var incomplete bool
 	for _, s := range scenarios {
 		// Keep the same request across both arms and all repeats, even when
 		// the first solve leaves the judge on its CLI default.
@@ -148,7 +147,7 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sc
 			r.Invocations++
 			out, err := invoke(ctx, in)
 			if err != nil {
-				if errors.Is(err, errWorkspace) || errors.Is(err, agentexec.ErrStart) {
+				if errors.Is(err, errWorkspace) {
 					r.Invocations-- // No agent started.
 				}
 				return out, err
@@ -210,11 +209,8 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sc
 			return fatal
 		}
 		if row.Score.Lift == nil {
-			incomplete = true
+			return failure("operation_failed", "Scenario %q has no complete pair, so this run cannot save results. Inspect repeat errors.", s.ID)
 		}
-	}
-	if incomplete {
-		return failure("operation_failed", "At least one scenario has no complete pair. Inspect repeat errors.")
 	}
 	return nil
 }

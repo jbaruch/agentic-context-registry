@@ -78,7 +78,7 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(workspace)) }()
 	pinned := filepath.Join(workspace, "source")
-	rev, err := snapshot(ctx, dir, pinned, input.EvalSkill)
+	rev, err := snapshot(ctx, dir, pinned, input.EvalSkill, true)
 	if err != nil {
 		return result, err
 	}

@@ -20,7 +20,7 @@ printf answer > hook-output
 `)
 	commitFixture(t, source)
 	parent := t.TempDir()
-	rev, err := snapshot(t.Context(), source, filepath.Join(parent, "source"), "")
+	rev, err := snapshot(t.Context(), source, filepath.Join(parent, "source"), "", true)
 	if err != nil {
 		t.Fatal(err)
 	}

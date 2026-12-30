@@ -47,6 +47,7 @@ func TestNativeFailureStopsSpending(t *testing.T) {
 {"type":"result","subtype":"error","is_error":true,"errors":["backend unavailable"]}`, "", "backend unavailable", 1},
 		{"unfinished retry", "grok", `{"type":"retry","subtype":"starting","message":"rate limit exceeded"}`, "", "account", 1},
 		{"rejected rate limit", "claude-code", `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}`, "", "account", 1},
+		{"account failure before turn limit", "claude-code", `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}` + "\n" + `{"type":"result","subtype":"error_max_turns","is_error":true}`, "", "account", 1},
 		{"account result", "claude-code", `{"type":"result","subtype":"error_max_turns","errors":["rate_limit"]}`, "", "account", 1},
 		{"unknown result", "claude-code", `{"type":"result","subtype":"error_during_execution","result":"unmapped route token=privatevalue"}`, "", "unmapped route", 1},
 		{"account event", "cursor", `{"type":"error","message":"rate limit exceeded"}`, "", "account", 1},

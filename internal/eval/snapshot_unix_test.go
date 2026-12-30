@@ -14,6 +14,9 @@ import (
 )
 
 func TestUnwritableResultsBeforeLaunch(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("file permissions do not restrict root")
+	}
 	source := checkout(t, "a")
 	commitFixture(t, source)
 	dir := filepath.Join(source, "evals")
@@ -27,7 +30,7 @@ func TestUnwritableResultsBeforeLaunch(t *testing.T) {
 	}()
 	bin := t.TempDir()
 	write(t, bin, "claude", "#!/bin/bash\nset -euo pipefail\ntouch \"$0.launched\"\nexit 1\n")
-	if code, _, diag := invoke(t, source); code != 1 || !strings.Contains(diag, "writable") {
+	if code, _, diag := invoke(t, source); code != 0 {
 		t.Errorf("preview: %d %s", code, diag)
 	}
 	input := cli.Invocation{EvalRun: true, EvalRunner: "claude-code", EvalRepeats: 3}
@@ -43,6 +46,14 @@ func TestUnwritableResultsBeforeLaunch(t *testing.T) {
 func TestDirtyPreviewBeforeSpend(t *testing.T) {
 	src := checkout(t, "a")
 	commitFixture(t, src)
+	added := filepath.Join(src, "new")
+	write(t, src, "new/agent-plugin.yaml", "")
+	if code, _, diag := invoke(t, added); code != 1 || !strings.Contains(diag, "requires committed inputs") {
+		t.Fatalf("uncommitted package: %d %s", code, diag)
+	}
+	if err := os.RemoveAll(added); err != nil {
+		t.Fatal(err)
+	}
 	task := "evals/a/task.md"
 	write(t, src, task, "staged only")
 	cmd := exec.CommandContext(t.Context(), "git", "-C", src, "add", "--", task)
@@ -53,7 +64,7 @@ func TestDirtyPreviewBeforeSpend(t *testing.T) {
 	check := func(path string) {
 		t.Helper()
 		code, _, diag := invoke(t, src)
-		if code != 1 || !strings.Contains(diag, "status --short -- "+path) || !strings.Contains(diag, "acr eval "+src) || strings.Contains(diag, "github.com") {
+		if code != 1 || !strings.Contains(diag, "status --short --ignored -- "+path) || !strings.Contains(diag, "acr eval "+src) || strings.Contains(diag, "github.com") {
 			t.Fatalf("dirty preview: %d %s", code, diag)
 		}
 	}
@@ -112,7 +123,7 @@ func TestSnapshotKeepsLiteralGitInputs(t *testing.T) {
 	write(t, source, "unrelated.txt", "unrelated repository content")
 	commitFixture(t, source)
 	dir := filepath.Join(t.TempDir(), "source")
-	if _, err := snapshot(t.Context(), source, dir, ""); err != nil {
+	if _, err := snapshot(t.Context(), source, dir, "", true); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "evals/a/task.md"))

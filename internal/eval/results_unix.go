@@ -77,19 +77,19 @@ func saveResults(ctx context.Context, dir string, rev revision, contentHash, ver
 	}
 	file.SchemaVersion, file.ContentHash, file.ScenarioHash = 1, contentHash, hash
 	a := publishedAgent{ID: r.Agent, Model: r.Model, ACRVersion: version, RunDate: date.UTC().Format(time.RFC3339)}
-	a.Total.BaselineScore = new(float64)
+	a.Total.Score, a.Total.BaselineScore = new(float64), new(float64)
 	for _, s := range r.Scenarios {
-		p := points{BaselineScore: new(float64)}
+		p := points{Score: new(float64), BaselineScore: new(float64)}
 		for _, c := range s.Criteria {
 			p.MaxScore += c.Weight
 			if c.BaselineRate == nil {
 				return errors.New("missing baseline rate; rerun eval to save results.json")
 			}
-			p.Score += float64(c.Weight) * *c.WithPackageRate
+			*p.Score += float64(c.Weight) * *c.WithPackageRate
 			*p.BaselineScore += float64(c.Weight) * *c.BaselineRate
 		}
 		a.Scenarios = append(a.Scenarios, publishedScenario{s.ID, p})
-		a.Total.Score += p.Score
+		*a.Total.Score += *p.Score
 		*a.Total.BaselineScore += *p.BaselineScore
 		a.Total.MaxScore += p.MaxScore
 	}

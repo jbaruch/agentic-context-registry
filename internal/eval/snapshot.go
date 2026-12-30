@@ -74,7 +74,7 @@ func previewSuite(ctx context.Context, input cli.Invocation, dir string) (pkg ma
 		return pkg, nil, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dest)) }()
-	rev, err := snapshot(ctx, dir, dest, input.EvalSkill)
+	rev, err := snapshot(ctx, dir, dest, input.EvalSkill, false)
 	if err != nil {
 		return pkg, nil, err
 	}
@@ -87,7 +87,7 @@ type revision struct {
 	scenarios                    []scenario
 }
 
-func snapshot(ctx context.Context, source, dest, skill string) (revision, error) {
+func snapshot(ctx context.Context, source, dest, skill string, run bool) (revision, error) {
 	for _, key := range strings.Fields("GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_SHALLOW_FILE GIT_REPLACE_REF_BASE GIT_NAMESPACE") {
 		if _, ok := os.LookupEnv(key); ok {
 			return revision{}, errors.New("Unset Git repository redirects before evaluating a checkout.")
@@ -98,7 +98,7 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 		if source != "." {
 			args = append(args, "-C", source)
 		}
-		check := diagnostic.ShellCommand(append(args, "status", "--short", "--", name)...)
+		check := diagnostic.ShellCommand(append(args, "status", "--short", "--ignored", "--", name)...)
 		return cli.Error{ExitCode: cli.ExitOperational, Code: "operation_failed", Cause: errDirty, Actionable: true}.
 			WithMessage("Eval requires committed inputs. Check %q. No calls started or results written.\n%s\nAfter resolving changes, preview with %s",
 				name, check, diagnostic.ShellCommand("acr", "eval", source))
@@ -116,7 +116,10 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 	objects := publish.GitObjects(gitOutput)
 	contents, err := objects.Blob(ctx, source, id+":./"+manifest.Filename)
 	if err != nil {
-		return revision{}, fmt.Errorf("read committed %s: %w", manifest.Filename, err)
+		if ctx.Err() != nil {
+			return revision{}, ctx.Err()
+		}
+		return revision{}, dirtyFile(manifest.Filename)
 	}
 	pkg, files, err := manifest.SelectBoundedContent(root, contents, maxEntries)
 	if err != nil {
@@ -135,6 +138,8 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 		if _, err := readResults(live); err != nil {
 			return revision{}, failure("invalid_evals", "%v", err)
 		}
+	}
+	if skill == "" && run {
 		// Publication needs a temporary sibling even when results.json exists.
 		name := ".acr-eval-" + rand.Text()
 		probe, err := live.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)

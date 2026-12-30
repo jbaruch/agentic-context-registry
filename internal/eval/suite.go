@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"bytes"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -30,7 +31,7 @@ type publishedAgent struct {
 	Total      points              `json:"total"`
 }
 type points struct {
-	Score         float64  `json:"score"`
+	Score         *float64 `json:"score"`
 	BaselineScore *float64 `json:"baseline_score"`
 	MaxScore      int      `json:"max_score"`
 }
@@ -48,12 +49,12 @@ func readResults(root *os.Root) (file resultsFile, err error) {
 		return file, errors.New("check results.json: expected eval results schema_version 1")
 	}
 	for i, agent := range file.Agents {
-		if agent.Total.BaselineScore == nil {
-			return file, fmt.Errorf("check results.json: include baseline_score in agents[%d].total", i)
+		if agent.Total.Score == nil || agent.Total.BaselineScore == nil {
+			return file, fmt.Errorf("check results.json: include score and baseline_score in agents[%d].total", i)
 		}
 		for j, scenario := range agent.Scenarios {
-			if scenario.BaselineScore == nil {
-				return file, fmt.Errorf("check results.json: include baseline_score in agents[%d].scenarios[%d]", i, j)
+			if scenario.Score == nil || scenario.BaselineScore == nil {
+				return file, fmt.Errorf("check results.json: include score and baseline_score in agents[%d].scenarios[%d]", i, j)
 			}
 		}
 	}
@@ -197,6 +198,9 @@ func loadScenario(root *os.Root, id string, skill *string) (scenario, error) {
 	task, err := readFile(root, path.Join(id, "task.md"))
 	if err != nil {
 		return scenario{}, err
+	}
+	if len(bytes.TrimSpace(task)) == 0 {
+		return scenario{}, fmt.Errorf("%s: describe the task", path.Join(id, "task.md"))
 	}
 	filename := path.Join(id, "criteria.json")
 	data, err := readFile(root, filename)

@@ -33,9 +33,11 @@ func (s *Stream) RememberFailure(err error) {
 }
 
 // Failed keeps a specific interim diagnosis when the terminal event only
-// reports a generic failure. The terminal diagnostic is otherwise authoritative.
+// reports a generic failure. An account failure also outlives a turn limit,
+// which would let the next call start. The terminal diagnostic is otherwise authoritative.
 func (s Stream) Failed(err error) error {
-	if s.Pending != nil && errors.Is(err, ErrNativeFailure) && !errors.Is(err, errUnsupportedModel) {
+	if s.Pending != nil && errors.Is(err, ErrNativeFailure) && !errors.Is(err, errUnsupportedModel) ||
+		errors.Is(s.Pending, ErrAccount) && errors.Is(err, ErrPromptLimit) {
 		return errors.Join(s.Pending, err)
 	}
 	return err

@@ -214,7 +214,7 @@ func TestPublishOnlyPublicModels(t *testing.T) {
 	path := filepath.Join(dir, "evals", "results.json")
 	private := "arn:aws:bedrock:us-west-2:123456789012:inference-profile/private"
 	public := "gpt-6.2-sol"
-	file := resultsFile{SchemaVersion: 1, ContentHash: "public-package-hash", ScenarioHash: scenarioHash(nil), Agents: []publishedAgent{{ID: "codex", Model: &public, Total: points{BaselineScore: new(0.0)}}, {ID: "unknown", Model: &private, Total: points{BaselineScore: new(0.0)}}}}
+	file := resultsFile{SchemaVersion: 1, ContentHash: "public-package-hash", ScenarioHash: scenarioHash(nil), Agents: []publishedAgent{{ID: "codex", Model: &public, Total: points{Score: new(0.0), BaselineScore: new(0.0)}}, {ID: "unknown", Model: &private, Total: points{Score: new(0.0), BaselineScore: new(0.0)}}}}
 	body, err := json.Marshal(file)
 	if err != nil {
 		t.Fatal(err)
