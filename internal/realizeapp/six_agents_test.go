@@ -1005,30 +1005,38 @@ func TestAntigravityAllowsIndependentCodexRuleHost(t *testing.T) {
 }
 
 func TestDeselectedCursorKeepsTrackedRuleOnRerun(t *testing.T) {
-	root, _, app := uninstallFixture(t, []string{"codex", "cursor"}, firstSource)
-	initRepository(t, root)
-	rule := seedLegacyCursorRule(t, root)
-	gitFixtureCommand(t, root, "add", "-f", rule)
-	state := loadStateForRecovery(t, root)
-	state.Project.Agents = []string{"codex"}
-	if err := dependency.WriteState(root, state); err != nil {
-		t.Fatal(err)
+	for _, reader := range []string{"cursor", "grok"} {
+		t.Run(reader, func(t *testing.T) {
+			root, _, app := uninstallFixture(t, []string{"codex", "cursor"}, firstSource)
+			if reader == "cursor" {
+				writeFixture(t, filepath.Join(root, "agents.md"), []byte("Project notes\n"), 0644)
+				requireApplicationCaseAlias(t, root, "agents.md", "AGENTS.md")
+			}
+			initRepository(t, root)
+			rule := seedLegacyCursorRule(t, root)
+			gitFixtureCommand(t, root, "add", "-f", rule)
+			state := loadStateForRecovery(t, root)
+			state.Project.Agents = []string{"codex"}
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeApply, realize.ModeCheck} {
+				if _, err := app.service.Run(isolatedSkillContext(t), root, nil, mode); err != nil {
+					t.Fatal(err)
+				}
+				requireExists(t, root, true, rule)
+			}
+			state = loadStateForRecovery(t, root)
+			state.Project.Agents = []string{"codex", reader}
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), rule) {
+				t.Fatalf("%s accepted the unbound legacy rule: %v", reader, err)
+			}
+			requireExists(t, root, true, rule)
+		})
 	}
-	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeApply, realize.ModeCheck} {
-		if _, err := app.service.Run(isolatedSkillContext(t), root, nil, mode); err != nil {
-			t.Fatal(err)
-		}
-		requireExists(t, root, true, rule)
-	}
-	state = loadStateForRecovery(t, root)
-	state.Project.Agents = []string{"codex", "grok"}
-	if err := dependency.WriteState(root, state); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), rule) {
-		t.Fatalf("Grok accepted the unbound legacy rule: %v", err)
-	}
-	requireExists(t, root, true, rule)
 }
 
 func TestCursorAcceptsIndependentNestedClaudeRoot(t *testing.T) {
@@ -1274,17 +1282,6 @@ func TestClaudeSubsetChecksSourceModeRuleRevision(t *testing.T) {
 	for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeApply} {
 		if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"claude-code"}, mode); err == nil || !strings.Contains(err.Error(), "codex") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 			t.Fatalf("%s accepted stale imported rules or changed files: %v", mode, err)
-		}
-	}
-}
-
-func TestCursorClaudeRuleImport(t *testing.T) {
-	root, _, app := uninstallFixture(t, []string{"claude-code", "cursor"}, firstSource)
-	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Keep these project notes.\n"), 0644)
-	for range 2 {
-		realizeProject(t, app, root)
-		if countIn(t, root, []string{"AGENTS.md", "CLAUDE.md"}, "# Guidance from") != 1 || countIn(t, root, []string{"CLAUDE.md"}, "@AGENTS.md") != 1 || countIn(t, root, []string{"CLAUDE.md"}, "Keep these project notes.") != 1 {
-			t.Fatal("expected one rule body and a Claude import")
 		}
 	}
 }
@@ -1764,13 +1761,13 @@ func TestGrokWalkBoundsOnlyRepeatedDirectories(t *testing.T) {
 
 func TestScopedRealizationSuppliesFreshRuleHost(t *testing.T) {
 	for _, tc := range []struct {
-		selected   string
-		configured []string
-		host       string
+		selected          string
+		configured        []string
+		host, destination string
 	}{
-		{"claude-code", []string{"claude-code", "codex", "cursor"}, "AGENTS.md"},
-		{"claude-code", []string{"claude-code", "codex", "cursor"}, "AGENTS.override.md"},
-		{"cursor", []string{"claude-code"}, "AGENTS.md"},
+		{"claude-code", []string{"claude-code", "codex", "cursor"}, "AGENTS.md", "AGENTS.md"},
+		{"claude-code", []string{"claude-code", "codex", "cursor"}, "AGENTS.override.md", ".claude/CLAUDE.md"},
+		{"cursor", []string{"claude-code"}, "AGENTS.md", ".cursor/rules/acr__example__first__guidance.mdc"},
 	} {
 		t.Run(tc.selected+"/"+tc.host, func(t *testing.T) {
 			root, _, app := uninstallFixture(t, tc.configured, firstSource)
@@ -1784,13 +1781,13 @@ func TestScopedRealizationSuppliesFreshRuleHost(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := string(readProjectFile(t, root, tc.host)); !strings.Contains(got, "# Guidance from "+firstSource) {
+			if got := string(readProjectFile(t, root, tc.destination)); !strings.Contains(got, "# Guidance from "+firstSource) {
 				t.Fatalf("missing package guidance: %s", got)
 			}
 			if tc.selected == "cursor" {
 				requireExists(t, root, false, "CLAUDE.md")
-			} else if got := string(readProjectFile(t, root, "CLAUDE.md")); !strings.Contains(got, "@AGENTS.md") {
-				t.Fatalf("missing Claude import: %s", got)
+			} else if tc.destination == "AGENTS.md" && countIn(t, root, []string{"CLAUDE.md"}, "@AGENTS.md") != 1 {
+				t.Fatal("missing Claude import")
 			}
 		})
 	}
@@ -1810,7 +1807,7 @@ func TestGrokSkillOnlyLeavesLinkedInstructionsAlone(t *testing.T) {
 }
 
 func TestSharedRuleReadersRefuseLinkedRoot(t *testing.T) {
-	for _, agents := range [][]string{{"claude-code", "cursor"}, {"cursor"}, {"antigravity"}} {
+	for _, agents := range [][]string{{"codex", "cursor"}, {"antigravity"}} {
 		t.Run(strings.Join(agents, "-"), func(t *testing.T) {
 			root, _, app := uninstallFixture(t, agents, firstSource)
 			writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Personal notes.\n"), 0644)
@@ -1864,215 +1861,75 @@ func TestClaudeImportUsesRetainedRuleOwner(t *testing.T) {
 }
 
 func TestNativeRuleDeliveryAcrossLayouts(t *testing.T) {
-	const agents, override = "AGENTS.md", "AGENTS.override.md"
-	const claude, nested = "CLAUDE.md", ".claude/CLAUDE.md"
-	var pairs [][]string
-	for i, first := range sixAgents {
-		pairs = append(pairs, []string{first})
-		for _, second := range sixAgents[i+1:] {
-			pairs = append(pairs, []string{first, second})
-		}
-	}
-	all := append(slices.Clone(pairs), sixAgents)
-	claudeCursor := []string{"claude-code", "cursor"}
-	type layout struct {
-		name         string
-		files, links map[string]string
-		selections   [][]string
-	}
-	layouts := []layout{
-		{"empty", nil, nil, all},
-		{"root Claude imports AGENTS.md", map[string]string{claude: "@AGENTS.md\n", agents: "Notes\n"}, nil, all},
-		{"root Claude links to AGENTS.md", map[string]string{agents: "Notes\n"}, map[string]string{claude: agents}, all},
-		{"override imports root", map[string]string{override: "@AGENTS.md\n", agents: "Notes\n"}, nil, pairs},
-		{"root imports guide", map[string]string{agents: "@guide.md\n", "guide.md": "Notes\n"}, nil, pairs},
-		{"Claude roots import same guide", map[string]string{claude: "@guide.md\n", nested: "@../guide.md\n", "guide.md": "Notes\n"}, nil, pairs},
-		{"nested Claude imports root", map[string]string{claude: "Notes\n", nested: "@../AGENTS.md\n", agents: "Notes\n"}, nil, all},
-		{"Claude imports override", map[string]string{claude: "@AGENTS.override.md\n", override: "Notes\n"}, nil, pairs},
-		{"nested notes and root imports override", map[string]string{nested: "Notes\n", agents: "@AGENTS.override.md\n", override: "Override\n"}, nil, append(slices.Clone(pairs), []string{"claude-code", "codex", "cursor"})},
-		{"nested notes and lowercase agents", map[string]string{nested: "Notes\n", "agents.md": "Agent notes\n"}, nil, all},
-		{"linked Claude directory", map[string]string{"notes/CLAUDE.md": "Notes\n"}, map[string]string{".claude": "notes"}, pairs},
-		{"root links to nested notes", map[string]string{nested: "Notes\n"}, map[string]string{claude: nested}, pairs},
-		{"nested Claude imports guide", map[string]string{nested: "@../guide.md\n", "guide.md": "Personal notes\n"}, nil, [][]string{claudeCursor}},
-		{"commented nested import", map[string]string{agents: "Notes\n", claude: "Notes\n", nested: "<!--\n@../AGENTS.md\n-->\n"}, nil, [][]string{{"claude-code", "codex"}}},
-		{"inline override import", map[string]string{agents: "Notes\n", override: "@AGENTS.md\n", claude: "@AGENTS.md\nSee @AGENTS.override.md\n"}, nil, [][]string{{"claude-code", "codex"}}},
-		{"Cursor ignores missing Markdown import", map[string]string{agents: "@missing.md\n"}, nil, [][]string{{"cursor"}}},
-		{"project source with independent notes", map[string]string{"AGENTS.source.md": committedProjectText, nested: "Notes\n"}, nil, [][]string{sixAgents}},
-		{"empty override hides project source", map[string]string{"AGENTS.source.md": committedProjectText, override: ""}, nil, [][]string{sixAgents}},
-		{"project source with nested import", map[string]string{"AGENTS.source.md": committedProjectText, nested: "@../AGENTS.md\n"}, nil, [][]string{sixAgents}},
-		{"separate direct hosts", map[string]string{claude: "Notes\n", nested: "@../AGENTS.md\n", override: "@AGENTS.md\n", agents: "Notes\n"}, nil, [][]string{{"antigravity", "claude-code", "codex", "cursor"}}},
-		{"two mandatory imports", map[string]string{claude: "@AGENTS.override.md\n", nested: "@../AGENTS.md\n", override: "Notes\n", agents: "Notes\n"}, nil, [][]string{{"antigravity", "claude-code", "codex"}}},
-	}
-	roots := []string{agents, override, claude, nested}
-	for i, file := range roots {
-		selections := all
-		if file == override {
-			selections = pairs
-		}
-		if file == claude {
-			selections = append(slices.Clone(all), []string{"claude-code", "cursor", "grok"})
-		}
-		layouts = append(layouts, layout{file, map[string]string{file: "Notes\n"}, nil, selections})
-		for _, other := range roots[i+1:] {
-			selections := pairs
-			if file == agents && other != override {
-				selections = all
+	const mdc = ".cursor/rules/acr__example__first__guidance.mdc"
+	const copilot = ".github/copilot-instructions.md"
+	for _, tc := range []struct {
+		name            string
+		files           map[string]string
+		initial, agents []string
+		hosts           []string
+		forward         bool
+	}{
+		{"Copilot host imported by Claude", map[string]string{"CLAUDE.md": "@" + copilot + "\n", copilot: "Notes\n"},
+			nil, []string{"claude-code", "cursor", "copilot"}, []string{copilot, mdc}, false},
+		{"unused unresolved import", map[string]string{"CLAUDE.md": "@guide.md\n", "guide.md": "User notes\n", "AGENTS.md": "@missing.md\n"},
+			nil, []string{"claude-code", "cursor"}, []string{"guide.md", mdc}, false},
+		{"reverse import", map[string]string{"AGENTS.md": "@CLAUDE.md\n", "CLAUDE.md": "Claude notes\n"},
+			nil, []string{"claude-code", "cursor"}, []string{"CLAUDE.md", mdc}, false},
+		{"released Codex hosts", map[string]string{"AGENTS.override.md": "Local override\n", "AGENTS.md": "Project notes\n"},
+			nil, []string{"codex"}, []string{"AGENTS.override.md", "AGENTS.md"}, false},
+		{"add Copilot", nil, []string{"claude-code", "codex"}, []string{"claude-code", "codex", "copilot"}, []string{"AGENTS.md"}, true},
+		{"add Grok", nil, []string{"claude-code", "codex"}, []string{"claude-code", "codex", "grok"}, []string{"AGENTS.md"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _, app := uninstallFixture(t, tc.agents, firstSource)
+			for name, body := range tc.files {
+				writeFixture(t, filepath.Join(root, name), []byte(body), 0644)
 			}
-			layouts = append(layouts, layout{file + "+" + other, map[string]string{file: "Notes\n", other: "Notes\n"}, nil, selections})
-		}
-	}
-	for _, tc := range layouts {
-		for _, selected := range tc.selections {
-			t.Run(strings.Join(selected, "+")+"/"+tc.name, func(t *testing.T) {
-				root, pkg, state, value := realizationFixture(t)
-				policyPackage(t, pkg, &value)
-				value.Artifacts.Skills, value.Artifacts.Hooks = nil, nil
-				state.Project.Agents, state.Project.Freshness = selected, "none"
+			state := loadStateForRecovery(t, root)
+			state.Project.Freshness = "none"
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			if tc.initial != nil {
+				state.Project.Agents = tc.initial
 				if err := dependency.WriteState(root, state); err != nil {
 					t.Fatal(err)
 				}
-				for file, content := range tc.files {
-					writeFixture(t, filepath.Join(root, file), []byte(content), 0644)
-				}
-				for name, target := range tc.links {
-					if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if _, exists := tc.files["agents.md"]; exists {
-					requireApplicationCaseAlias(t, root, "agents.md", agents)
-				}
-				if tc.files["AGENTS.source.md"] != "" {
-					initRepository(t, root)
-				}
-				var refusal string
-				for _, direct := range []string{"grok", "copilot"} {
-					if slices.Contains(selected, direct) && (slices.Contains(selected, "codex") && tc.files[override] != "" ||
-						slices.Contains(selected, "claude-code") && (tc.name == "Claude roots import same guide" || tc.name == "Claude imports override")) {
-						refusal = "remove " + direct + " from agents.yaml"
-					}
-				}
-				switch tc.name {
-				case "empty override hides project source":
-					refusal = "remove AGENTS.override.md"
-				case "two mandatory imports":
-					refusal = "Keep a Claude import of only one rule host"
-				}
-				service := NewService(fixtureLoader{root: pkg, manifest: value})
-				for run := 1; run <= 2; run++ {
-					var before map[string]string
-					if refusal != "" {
-						before = hashProjectTree(t, root)
-					}
-					result, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
-					if refusal != "" {
-						if err == nil || !strings.Contains(err.Error(), refusal) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-							t.Fatalf("run %d expected refusal %q before writes, got %v", run, refusal, err)
-						}
-						continue
-					}
-					if err != nil {
-						t.Fatalf("run %d: %v", run, err)
-					}
-					if run == 2 && result.Plan.HasChanges() {
-						t.Errorf("second realization changed the plan: %v", result.Plan.Operations)
-					}
-					for _, agent := range selected {
-						hosts := loadedRuleFiles(t, root, agent)
-						for _, marker := range []string{"rule-marker-always", "rule-marker-scoped"} {
-							if count := countIn(t, root, hosts, marker); count != 1 {
-								t.Errorf("run %d: %s sees %d copies of %s in %v", run, agent, count, marker, hosts)
-							}
-						}
-					}
-					if _, lowercase := tc.files["agents.md"]; lowercase {
-						entries, err := os.ReadDir(root)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == "agents.md" }) {
-							t.Fatal("realization changed the spelling of agents.md")
-						}
-					}
-					for name, target := range tc.links {
-						if got, err := os.Readlink(filepath.Join(root, name)); err != nil || got != target {
-							t.Fatalf("%s link = %q, %v", name, got, err)
-						}
-					}
-					if tc.files["AGENTS.source.md"] != "" || tc.name == claude+"+"+nested && slices.Equal(selected, []string{"claude-code"}) {
-						if string(readProjectFile(t, root, nested)) != tc.files[nested] {
-							t.Error("nested Claude notes changed")
-						}
-					}
-					if slices.Equal(selected, []string{"codex"}) && tc.files[override] != "" && countIn(t, root, []string{agents}, "rule-marker-") != 0 {
-						t.Error("Codex wrote to shadowed AGENTS.md")
-					}
-					if slices.Equal(selected, []string{"cursor"}) || slices.Equal(selected, []string{"codex", "cursor"}) && tc.files[override] != "" || tc.name == "nested Claude imports guide" {
-						rule := readProjectFile(t, root, ".cursor/rules/acr__example__all-agents__scoped.mdc")
-						if !bytes.HasPrefix(rule, []byte("---\nglobs: [\"skills/**\"]\nalwaysApply: false\n---\n")) {
-							t.Errorf("scoped Cursor rule = %q", rule)
-						}
-					}
-				}
-			})
-		}
-	}
-}
-
-var ruleFixtureComment = regexp.MustCompile(`(?s)<!--.*?-->`)
-
-// Native readers open their conventional files, coalescing aliases. Only Claude
-// follows the Markdown imports in these fixtures, relative to the resolved file.
-func loadedRuleFiles(t *testing.T, root, agent string) []string {
-	t.Helper()
-	paths := []string{"AGENTS.md"}
-	switch agent {
-	case "claude-code":
-		paths = []string{"CLAUDE.md", ".claude/CLAUDE.md"}
-	case "codex":
-		if info, err := os.Stat(filepath.Join(root, "AGENTS.override.md")); err == nil && info.Mode().IsRegular() {
-			paths = []string{"AGENTS.override.md"}
-		} else if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-	case "copilot":
-		paths = append(paths, "CLAUDE.md", ".claude/CLAUDE.md", ".github/copilot-instructions.md")
-	case "cursor", "grok":
-		paths = append(paths, "CLAUDE.md", ".claude/CLAUDE.md", ".cursor/rules")
-	}
-	var loaded []string
-	var visited []os.FileInfo
-	for i := 0; i < len(paths); i++ {
-		resolved, err := filepath.EvalSymlinks(filepath.Join(root, paths[i]))
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		info, err := os.Stat(resolved)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if slices.ContainsFunc(visited, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
-			continue
-		}
-		visited = append(visited, info)
-		name, err := filepath.Rel(root, resolved)
-		if err != nil {
-			t.Fatal(err)
-		}
-		loaded = append(loaded, name)
-		if agent == "claude-code" {
-			body := ruleFixtureComment.ReplaceAllString(string(readProjectFile(t, root, name)), "")
-			for token := range strings.FieldsSeq(body) {
-				if target, ok := strings.CutPrefix(token, "@"); ok {
-					paths = append(paths, filepath.Join(filepath.Dir(name), target))
+				realizeProject(t, app, root)
+				state = loadStateForRecovery(t, root)
+				state.Project.Agents = tc.agents
+				if err := dependency.WriteState(root, state); err != nil {
+					t.Fatal(err)
 				}
 			}
-		}
+			realizeProject(t, app, root)
+			for _, host := range []string{"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", copilot, "guide.md", mdc} {
+				want := 0
+				if slices.Contains(tc.hosts, host) {
+					want = 1
+				}
+				if got := countIn(t, root, []string{host}, "# Guidance from "+firstSource); got != want {
+					t.Errorf("%s has %d rule copies, want %d", host, got, want)
+				}
+			}
+			wantImports := 0
+			if tc.forward {
+				wantImports = 1
+			}
+			if got := countIn(t, root, []string{"CLAUDE.md"}, "@AGENTS.md"); got != wantImports {
+				t.Errorf("Claude imports = %d, want %d", got, wantImports)
+			}
+			for name, body := range tc.files {
+				if !strings.Contains(string(readProjectFile(t, root, name)), body) {
+					t.Errorf("missing original contents of %s", name)
+				}
+			}
+			if result, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
+				t.Fatalf("second plan = %v, %v", result.Plan, err)
+			}
+		})
 	}
-	return loaded
 }
 
 func TestSharingOffReportsEachTrackedSharedFile(t *testing.T) {

@@ -25,7 +25,19 @@ func migratedCursorRules(ctx context.Context, root *os.Root, packages []adapter.
 	retire := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
 	grokActive := slices.Contains(projectAgents, "grok")
 	readsCursorRules := grokActive || slices.Contains(projectAgents, "cursor")
-	hosts := []string{"AGENTS.md"}
+	hosts := []string{adapter.AntigravityRuleFile}
+	// Compare the stored directory entry when the planner emits a case alias.
+	alias := func(name string) bool {
+		return name != adapter.AntigravityRuleFile && strings.EqualFold(name, adapter.AntigravityRuleFile)
+	}
+	if slices.ContainsFunc(committed.Targets, func(t realize.Target) bool { return alias(t.Path) }) ||
+		slices.ContainsFunc(intents, func(i realize.Intent) bool { return alias(i.Path) }) {
+		rootHost, err := adapter.SharedRuleRoot(adapter.SnapshotFromRoot(root))
+		if err != nil {
+			return retire, err
+		}
+		hosts = []string{rootHost}
+	}
 	if grokActive && slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Rules) > 0 }) {
 		grokHosts, err := adapter.GrokInstructionHosts(adapter.SnapshotFromRoot(root))
 		if err != nil {

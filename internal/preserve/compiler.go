@@ -68,6 +68,24 @@ func (*Compiler) PackageRuleBlockIDs(filename string, content []byte, agent stri
 	return ids, nil
 }
 
+// SupplementalRuleRoot reports whether the file consists entirely of package
+// rules added for agents that did not write Markdown hosts in v0.26.0.
+func (*Compiler) SupplementalRuleRoot(name string, content []byte) (bool, error) {
+	blocks, err := parseMarkdownBlocks(name, content)
+	if err != nil || len(blocks) == 0 {
+		return false, err
+	}
+	end := 0
+	for _, block := range blocks {
+		if block.start != end || !adapter.IsPackageRulesID(block.artifactID) ||
+			(block.adapterID != "antigravity" && block.adapterID != "cursor") {
+			return false, nil
+		}
+		end = block.end
+	}
+	return end == len(content), nil
+}
+
 // CompileConfig implements adapter.SharedCompiler. Structured compilation is
 // supplied by jsondoc.go and tomldoc.go.
 func (*Compiler) CompileConfig(ctx context.Context, request adapter.ConfigCompileRequest) (adapter.SharedCompilation, error) {

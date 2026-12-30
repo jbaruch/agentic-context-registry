@@ -101,7 +101,7 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 	_, err := planRuleHosts(project, planned, compiler, sourceCandidates(source, planned), planned, agents)
 	var refused *visibleRuleHostError
 	if errors.As(err, &refused) {
-		return []SelectionConflict{{Kind: refused.kind, Agents: refused.agents}}, nil
+		return []SelectionConflict{{Kind: refused.kind, Agents: refused.agents, Detail: refused.Error()}}, nil
 	}
 	if err != nil {
 		return nil, err

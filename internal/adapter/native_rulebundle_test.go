@@ -285,7 +285,7 @@ func TestRuleBundlesRejectIncludeCycleAndAgentsDuplicateWithTypedCodes(t *testin
 	})
 	for _, tc := range []struct{ name, agents, claude, code string }{
 		{"existing duplicate in Claude", "# Rules", "@notes.md\n@notes.md\n", preserve.CodeDuplicateInclude},
-		{"managed import would create cycle", "@CLAUDE.md\n", "# Notes", preserve.CodeIncludeCycle},
+		{"cycle in selected Claude root", "@CLAUDE.md\n", "@AGENTS.md\n", preserve.CodeIncludeCycle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := t.TempDir()

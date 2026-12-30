@@ -319,7 +319,7 @@ func explain(conflict adapter.SelectionConflict) explanation {
 	case adapter.ConflictPackageScripts:
 		return explanation{reason: conflict.Agents[0] + " cannot load standalone package scripts in this selection", label: "cannot load standalone package scripts in this selection"}
 	case adapter.ConflictRootRuleHost:
-		return explanation{reason: "the selected agents need the package rules in root AGENTS.md", label: "needs a shared root AGENTS.md"}
+		return explanation{reason: conflict.Detail, label: "needs a shared root AGENTS.md"}
 	case adapter.ConflictCopilotRuleHost:
 		return explanation{reason: "this project's instruction files put package rules where copilot would miss them or see them twice", label: "does not load this project's package rule file exactly once"}
 	default: // adapter.ConflictGrokRuleHost

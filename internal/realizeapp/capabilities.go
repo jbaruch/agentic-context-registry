@@ -379,7 +379,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		remedy := ""
 		switch conflict.Kind {
 		case adapter.ConflictRootRuleHost:
-			remedy = "Configure the selected rule host to write root AGENTS.md. For Claude Code, import @AGENTS.md from CLAUDE.md."
+			remedy = conflict.Detail
 		case adapter.ConflictAntigravityRuleContent:
 			remedy = "Shorten the package rules or root instructions so the rendered AGENTS.md fits in 24,000 bytes, and replace inline includes with ordinary links."
 		default:

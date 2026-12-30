@@ -507,7 +507,7 @@ func TestInstructionSymlinkRefusalsNameTheTarget(t *testing.T) {
 		if evidence, err := ExistingEvidence(snapshot, []string{"CLAUDE.md"}, nil); err == nil || errors.Is(err, fs.ErrNotExist) || len(evidence) != 0 {
 			t.Fatalf("dangling detection evidence = %v, err = %v", evidence, err)
 		}
-		if roots, err := existingInstructionRoots(snapshot, []string{"CLAUDE.md"}, "CLAUDE.md"); err == nil || errors.Is(err, fs.ErrNotExist) || len(roots) != 0 {
+		if roots, err := existingInstructionRoots(snapshot, nil, []string{"CLAUDE.md"}, "CLAUDE.md"); err == nil || errors.Is(err, fs.ErrNotExist) || len(roots) != 0 {
 			t.Fatalf("dangling instruction roots = %v, err = %v", roots, err)
 		}
 	})
