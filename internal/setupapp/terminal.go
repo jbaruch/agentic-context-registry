@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,19 +18,21 @@ import (
 // before it is cancelled, so a stream of noise cannot loop forever.
 const maxPromptAttempts = 3
 
-// TerminalPrompter reads answers from an injected reader and writes questions
-// to an injected writer. It never touches os.Stdin, os.Stderr, or /dev/tty:
-// cmd/acr owns the one character-device probe and passes its result in, so a
-// test exercises every path without a terminal.
+// TerminalPrompter uses the injected streams for both typed and cursor input.
 type TerminalPrompter struct {
 	reader      *bufio.Reader
 	writer      io.Writer
 	interactive bool
+	picker      func(context.Context, Question) (Answer, error)
 }
 
 // NewTerminalPrompter constructs a prompter over the supplied streams.
 func NewTerminalPrompter(reader io.Reader, writer io.Writer, interactive bool) *TerminalPrompter {
-	return &TerminalPrompter{reader: bufio.NewReader(reader), writer: writer, interactive: interactive}
+	p := &TerminalPrompter{reader: bufio.NewReader(reader), writer: writer, interactive: interactive}
+	if interactive && os.Getenv("TERM") != "dumb" {
+		p.enablePicker(reader)
+	}
+	return p
 }
 
 // Interactive reports whether this prompter may ask anything at all.
@@ -49,6 +52,9 @@ func (prompter *TerminalPrompter) Interactive() bool {
 func (prompter *TerminalPrompter) Ask(ctx context.Context, question Question) (Answer, error) {
 	if !prompter.interactive {
 		return Answer{Cancelled: true}, nil
+	}
+	if prompter.picker != nil {
+		return prompter.picker(ctx, question)
 	}
 	for attempt := 0; attempt < maxPromptAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {

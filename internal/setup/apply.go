@@ -17,6 +17,7 @@ import (
 
 // Selection is the answered init selection.
 type Selection struct {
+	Expected  *Snapshot // Project settings displayed by the interactive editor.
 	Agents    []string
 	Freshness string
 	Track     bool
@@ -96,6 +97,9 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, initia
 		state, files, err := dependency.LoadRootStateFiles(root)
 		if err != nil {
 			return dependency.State{}, Result{}, instructionMigration{}, err
+		}
+		if expected := selection.Expected; expected != nil && (files[0].BeforeExists != expected.Exists || !bytes.Equal(files[0].BeforeContent, expected.Content)) {
+			return dependency.State{}, Result{}, instructionMigration{}, errors.New("agents.yaml changed while choosing agents. Retry acr init")
 		}
 		before = files
 		project := state.Project

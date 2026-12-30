@@ -79,7 +79,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandInit: {
 		command:             CommandInit,
 		usage:               "acr init [--agent NAME] [--freshness POLICY] [--track] [--shared-skills] [--non-interactive] [--dry-run]",
-		summary:             "Set up agents for a new project",
+		summary:             "Set up or change this project’s agents",
 		allowDryRun:         true,
 		allowTrack:          true,
 		allowNonInteractive: true,

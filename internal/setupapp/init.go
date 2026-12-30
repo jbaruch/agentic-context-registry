@@ -47,12 +47,21 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if result.SharingNotice.Code != "" {
 		response.Notices = append(response.Notices, result.SharingNotice)
 	}
+	if selection.Expected != nil && result.Changed && !invocation.DryRun && len(result.InstructionHosts) == 0 {
+		applied, err := application.inner.Execute(ctx, cli.Invocation{Command: cli.CommandRealize, ProjectDirectory: invocation.ProjectDirectory})
+		applied.Notices = append(response.Notices, applied.Notices...)
+		applied.Message = "Saved " + strings.Join(result.Agents, ", ") + " in agents.yaml.\n" + applied.Message
+		if err != nil {
+			applied.Notices = append(applied.Notices, application.notRealizedNotice(ctx, invocation.ProjectDirectory, result.Agents))
+		}
+		return applied, err
+	}
 	return response, nil
 }
 
 // chooseSetup answers the setup questions without writing the selection.
 func (application *Application) chooseSetup(ctx context.Context, invocation cli.Invocation, configured bool, contents *cli.PackageContents) (setup.Selection, error) {
-	stored, err := setup.Stored(invocation.ProjectDirectory)
+	stored, snapshot, err := setup.StoredSnapshot(invocation.ProjectDirectory)
 	if err != nil {
 		return setup.Selection{}, err
 	}
@@ -65,7 +74,11 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 	if err != nil {
 		return setup.Selection{}, err
 	}
-	return setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track, SharedSkills: invocation.SharedSkills}, nil
+	selection := setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track, SharedSkills: invocation.SharedSkills}
+	if p, ok := application.prompter.(*TerminalPrompter); ok && p.picker != nil && application.interactive(invocation) && invocation.Command == cli.CommandInit && len(invocation.Agents) == 0 {
+		selection.Expected = &snapshot
+	}
+	return selection, nil
 }
 
 func (application *Application) chooseAgents(ctx context.Context, invocation cli.Invocation, stored setup.Selection, layout setup.Layout, configured bool) ([]string, error) {
@@ -98,6 +111,10 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 	}
 
 	question := agentQuestion(detected, preselected, withheld, layout.Contents)
+	question.layout, question.action = layout, "continue"
+	if invocation.Command == cli.CommandInit && !invocation.DryRun && (stored.Freshness != "" || invocation.FreshnessExplicit) {
+		question.action = "save and apply"
+	}
 	for {
 		if interactive && len(selected) == 0 {
 			answer, err := application.prompter.Ask(ctx, question)
@@ -132,6 +149,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 					return nil, incompatibleInstall(invocation, reason, preselected)
 				}
 				question = agentQuestion(detected, preselected, withheld, layout.Contents)
+				question.layout, question.action = layout, "continue"
 				question.Prompt = reason + ".\n" + question.Prompt
 				selected = nil
 				continue
@@ -381,7 +399,6 @@ func agentFlags(agents []string) string {
 // unselectedOffer is what the stored selection lacks among the agents
 // installed on this machine, and how to add it.
 type unselectedOffer struct {
-	stored   setup.Selection
 	omitted  []string
 	missing  []string
 	proposed []string
@@ -433,15 +450,19 @@ func (application *Application) unselectedFrom(ctx context.Context, projectDirec
 		}
 	}
 	proposed := setup.Union(stored.Agents, missing)
-	return unselectedOffer{stored: stored, omitted: omitted, missing: missing, proposed: proposed, withheld: withheld, conflicts: layout.Conflicts(proposed)}, true
+	return unselectedOffer{omitted: omitted, missing: missing, proposed: proposed, withheld: withheld, conflicts: layout.Conflicts(proposed)}, true
 }
 
 // unselectedNotices renders the offer as the installed_agent_not_selected
 // notice.
-func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents) []cli.Notice {
+func (application *Application) unselectedNotices(ctx context.Context, invocation cli.Invocation, contents *cli.PackageContents) []cli.Notice {
+	projectDirectory, output := invocation.ProjectDirectory, invocation.Output
 	offer, ok := application.unselectedFor(ctx, projectDirectory, contents)
 	if !ok {
 		return nil
+	}
+	if application.interactive(invocation) {
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: "Optional agents: " + strings.Join(offer.omitted, ", ") + ". To change agents, run acr init."}}
 	}
 	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
 	// Adding agents is a separate opt-in write, even if a preview revealed them.

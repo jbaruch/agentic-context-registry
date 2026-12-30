@@ -134,7 +134,7 @@ func TestMalformedProjectReportsOneRepair(t *testing.T) {
 		t.Run(args[0], func(t *testing.T) {
 			root := configuredProject(t, "agents: [\n")
 			before := hashTree(t, root)
-			app := lockpolicy.NewApplication(installedApplication(realizeapp.NewApplication(nil), yesPrompter(), nil))
+			app := lockpolicy.NewApplication(installedApplication(realizeapp.NewApplication(nil), &recordingPrompter{interactive: true}, nil))
 			_, stderr, exit := runSetupCLI(t, app, append(args, "--project", root)...)
 			if exit != cli.ExitOperational || strings.Count(stderr, "agents.yaml") != 1 ||
 				strings.Count(stderr, "yaml: line") != 1 || !strings.Contains(stderr, "acr "+args[0]+" --project") ||
