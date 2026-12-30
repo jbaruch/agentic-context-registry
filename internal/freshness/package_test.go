@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
@@ -161,12 +162,33 @@ func session(t *testing.T, hook, acr string, policy Policy, env ...string) strin
 	return decodeSessionStartOutput(t, out)
 }
 
-func TestSessionReportsUnsupportedPython(t *testing.T) {
-	root := t.TempDir()
-	hook := installTestHook(t, root, ".claude", PolicyInstall, "")
-	editTestHook(t, hook, "sys.version_info < (3, 9)", "(3, 8) < (3, 9)")
-	if out := session(t, hook, "true", PolicyInstall); !strings.Contains(out, "Python 3.9 or later") {
-		t.Fatalf("unsupported interpreter notice: %q", out)
+func TestSessionPythonLauncher(t *testing.T) {
+	const remedy = "Python 3.9 or later"
+	for _, test := range []struct{ name, launcher, want string }{
+		{"old", "/usr/bin/sed 's/(3, 9)/(99, 0)/' | /usr/bin/python3 -I -", remedy},
+		{"broken", "exit 127", remedy},
+		{"broken with output", "echo Python unavailable; exit 127", remedy},
+		{"broken with its own path", `echo "$0"; exit 127`, remedy},
+		{"broken without a newline", "printf /bin/ls; exit 127", remedy},
+		{"stalled", "exec /bin/sleep 30", remedy},
+		{"unable to run the hook", `if [ "$#" -gt 2 ]; then exit 127; fi; exec /usr/bin/python3 "$@"`, "freshness run --project"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			hook := installTestHook(t, root, ".claude", PolicyInstall, "")
+			editTestHook(t, hook, " /usr/bin/python3;", ";")
+			if err := os.WriteFile(filepath.Join(root, "python3"), []byte("#!/bin/sh\n"+test.launcher+"\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			out := session(t, hook, "/bin/echo", PolicyInstall, "PATH="+root)
+			if !strings.Contains(out, test.want) {
+				t.Fatalf("session = %q, want %q", out, test.want)
+			}
+			if elapsed := time.Since(start); elapsed > 15*time.Second {
+				t.Fatalf("the launcher held the session for %s", elapsed)
+			}
+		})
 	}
 }
 
@@ -208,6 +230,50 @@ func TestSavedNoticeAndCurrentCheckReachSuccessiveSessions(t *testing.T) {
 	}
 	if out := session(t, hook, child, PolicyInstall); out != "" {
 		t.Fatalf("silent check left a notice: %s", out)
+	}
+}
+
+func TestGrokSessionKeepsSavedNotice(t *testing.T) {
+	const grokInput = `{"session_id": "current", "sessionId": "current"}`
+	for _, test := range []struct {
+		name, input string
+		env         []string
+		shown       bool
+	}{
+		{"Grok", grokInput, []string{"CLAUDECODE=", "CURSOR_VERSION="}, false},
+		{"Grok in Claude Code", grokInput, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, false},
+		{"Grok in Cursor", grokInput, []string{"CLAUDECODE=", "CURSOR_VERSION=3.9"}, false},
+		{"Claude Code in Grok", `{"session_id": "current"}`, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			hook := installTestHook(t, root, ".claude", PolicyInstall, "replay")
+			// Save a notice by closing the host's reader.
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader.Close()
+			defer writer.Close()
+			env := append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "GROK_HOOK_EVENT=")
+			save := exec.Command("/bin/bash", hook, "--policy", "install")
+			save.Env = append(env, "ACR_BIN=/bin/echo")
+			save.Stdout = writer
+			if err := save.Run(); err != nil {
+				t.Fatal(err)
+			}
+			nested := exec.Command("/bin/bash", hook, "--policy", "install")
+			nested.Env = append(append(env, "ACR_BIN=true", "GROK_HOOK_EVENT=session_start", "GROK_SESSION_ID=current"), test.env...)
+			nested.Stdin = strings.NewReader(test.input)
+			out, err := nested.Output()
+			if err != nil || strings.Contains(string(out), "freshness run --project") != test.shown {
+				t.Fatalf("session: %s, %v; want shown = %t", out, err, test.shown)
+			}
+			next := session(t, hook, "true", PolicyInstall, "GROK_HOOK_EVENT=")
+			if strings.Contains(next, "freshness run --project") == test.shown {
+				t.Fatalf("next session: %q", next)
+			}
+		})
 	}
 }
 
