@@ -342,7 +342,7 @@ func TestTimedOutSessionRecordsAttempt(t *testing.T) {
 	source := journeySessionScript(t, hook)
 	source = strings.Replace(source, "CHECK_TIMEOUT = 60", "CHECK_TIMEOUT = 0", 1)
 	// Keep only the test's registry signal across detachment.
-	source = strings.Replace(source, "os.closerange(3, done)", "os.closerange(6, done)", 1)
+	source = strings.Replace(source, "os.closerange(3, done)", "os.close(3); os.closerange(6, done)", 1)
 	source = strings.Replace(source, "start_new_session=True)", "start_new_session=True)\n        select.select([5, check.stdout], [], [])", 1)
 	command := exec.Command("/bin/bash", "-c", source, hook, "--policy", "outdated")
 	command.ExtraFiles = []*os.File{nil, nil, ready} // The hook uses 3 and 4.
