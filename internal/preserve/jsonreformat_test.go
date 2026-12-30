@@ -142,7 +142,7 @@ func TestSharedJSONEntryReindentedByAnotherToolStaysOwnedAndKeepsItsLayout(t *te
 		Target: adapter.SharedTarget{Path: "settings.json", Observed: ptrObserved("settings.json", edited), Previous: &previous},
 		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
 	})
-	if err == nil || !strings.Contains(err.Error(), string(entry.EncodedValue)) {
+	if err == nil || !strings.Contains(err.Error(), "ACR's "+entry.Owner.ArtifactID+" entry was edited") {
 		t.Fatalf("an edited owned entry after re-indent = %v, want a conflict naming the expected entry", err)
 	}
 }

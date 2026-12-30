@@ -331,7 +331,8 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one entry could be ACR's %s: remove the extra copy and retry", entry.ArtifactID))
 		}
 		if len(matches) == 0 {
-			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content%s", entry.ArtifactID, expectedEntry(desired, ownerKey)))
+			return nil, &ConflictError{Code: CodeConfigConflict, Path: target.Path, EditedBlock: &entry,
+				Message: fmt.Sprintf("ACR's %s entry was edited or removed", entry.ArtifactID)}
 		}
 		if len(matches) > 1 {
 			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one current entry matches managed hash %s", entry.ManagedHash))
@@ -559,19 +560,6 @@ func compactJSON(format adapter.ConfigFormat, raw []byte) ([]byte, bool) {
 
 // expectedEntry names where the current release would write an owner's entry
 // and what it would write, so a real conflict can be resolved by hand.
-func expectedEntry(desired []adapter.ConfigEntry, ownerKey string) string {
-	for _, entry := range desired {
-		if desiredOwnerKey(entry) == ownerKey {
-			where := "the document root"
-			if len(entry.Container) > 0 {
-				where = strings.Join(entry.Container, ".")
-			}
-			return fmt.Sprintf("; ACR would write %s in %s", entry.EncodedValue, where)
-		}
-	}
-	return ""
-}
-
 func configOwnerKey(source, artifactID, adapterID string) string {
 	return source + "\x00" + artifactID + "\x00" + adapterID
 }

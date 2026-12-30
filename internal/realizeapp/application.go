@@ -565,8 +565,12 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) || errors.As(err, &duplicate) || errors.As(err, &native) || errors.As(err, &mixed) || errors.As(err, &fileConflict) {
 		if preserveConflict != nil && preserveConflict.EditedBlock != nil && invocation.Output != cli.OutputJSON {
 			retry := cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandRealize, invocation.Agents)
-			message := fmt.Sprintf("%q contains an edit inside the %s block. Nothing was overwritten.\n%s",
-				preserveConflict.Path, diagnostic.Escape(preserveConflict.EditedBlock.Source), editRecovery(preserveConflict.Path, preserveConflict.Shared, retry))
+			what := "inside the " + diagnostic.Escape(preserveConflict.EditedBlock.Source) + " block"
+			if preserveConflict.Code == preserve.CodeConfigConflict {
+				what = "to ACR's " + diagnostic.Escape(preserveConflict.EditedBlock.ArtifactID) + " entry"
+			}
+			message := fmt.Sprintf("%q contains an edit %s. Nothing was overwritten.\n%s",
+				preserveConflict.Path, what, editRecovery(preserveConflict.Path, preserveConflict.Shared, retry))
 			return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), TextMessage: message, Cause: err, Actionable: true}
 		}
 		// A preservation refusal with its own remedy needs no generic recovery line.
