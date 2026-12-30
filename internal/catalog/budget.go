@@ -102,10 +102,15 @@ func (b *budget) plan(core, search quota) {
 	now := b.clock.Now()
 	b.remaining, b.reset = core.Remaining, time.Unix(core.Reset, 0)
 	b.used, b.quotaCurrent = core.Used, true
-	affordable := max(core.Remaining-b.limits.CoreReserve, 0)
-	b.allowed = min(affordable, b.limits.CoreCalls)
-	if b.allowed > 0 {
-		b.interval = max(b.limits.Window/time.Duration(b.allowed), max(b.reset.Sub(now), 0)/time.Duration(affordable))
+	b.allowed = min(max(core.Remaining-b.limits.CoreReserve, 0), b.limits.CoreCalls)
+	b.pace(now)
+}
+
+// pace spreads the quota left above the reserve over the time to its reset,
+// so calls slow down as anything sharing the account spends it.
+func (b *budget) pace(now time.Time) {
+	if left := b.remaining - b.limits.CoreReserve; b.allowed > 0 && left > 0 {
+		b.interval = max(b.limits.Window/time.Duration(b.allowed), b.reset.Sub(now)/time.Duration(left))
 	}
 }
 
@@ -314,6 +319,7 @@ func (b *budget) observe(header http.Header) {
 func (b *budget) observeCore(q quota) {
 	b.reset = time.Unix(q.Reset, 0)
 	b.remaining, b.used, b.quotaCurrent = q.Remaining, q.Used, true
+	b.pace(b.clock.Now())
 }
 
 // room returns how many body bytes the next read may take: what is left of
@@ -415,6 +421,13 @@ func (b *budget) report(counts map[string]int) (string, string, []string) {
 			rate = float64(b.search.Used) / max(b.searchObserved.Sub(reset.Add(-time.Minute)), time.Second).Seconds()
 		}
 		searchOut = quotaSignal(counts, "code_search", b.search.Remaining, b.search.Used, reset, b.searchObserved, rate)
+	}
+	for _, signal := range []struct{ name, at, reset string }{
+		{"core", coreOut, formatUTC(b.reset)}, {"code_search", searchOut, formatUTC(time.Unix(b.search.Reset, 0))},
+	} {
+		if signal.at != "none" && signal.at != "unavailable" {
+			alerts = append(alerts, fmt.Sprintf("%s quota may run out at %s, before its reset at %s; the estimate includes every tool on this account, so check what else is using it", signal.name, signal.at, signal.reset))
+		}
 	}
 	return coreOut, searchOut, alerts
 }

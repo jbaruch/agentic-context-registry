@@ -357,7 +357,7 @@ func TestBudgetObservesCoreHeaders(t *testing.T) {
 				}
 				counts := map[string]int{}
 				_, _, alerts := b.report(counts)
-				if counts["core.remaining"] != 4900 || len(alerts) != 0 {
+				if counts["core.remaining"] != 4900 || len(alerts) != 1 || !strings.Contains(alerts[0], "may run out") {
 					t.Errorf("counts=%v alerts=%v", counts, alerts)
 				}
 			}
@@ -424,6 +424,9 @@ func TestTransportErrorCountsOnlyTowardLocalCap(t *testing.T) {
 
 func TestBudgetQuotaSignal(t *testing.T) {
 	const reserveStop = "fetching stopped: core quota headroom; wait for the core quota to reset before retrying"
+	runOut := func(after, reset time.Duration) string {
+		return "core quota may run out at " + formatUTC(fixtureNow.Add(after)) + ", before its reset at " + formatUTC(fixtureNow.Add(reset)) + "; the estimate includes every tool on this account, so check what else is using it"
+	}
 	for name, test := range map[string]struct {
 		core     quota
 		calls    int   // crawler calls
@@ -437,7 +440,7 @@ func TestBudgetQuotaSignal(t *testing.T) {
 			quota{Remaining: 1000, Used: 600, Reset: fixtureNow.Add(40 * time.Minute).Unix()}, 0, nil,
 			map[string]int{"core.used": 600, "core.utilization_percent": 37, "core.projected_at_reset": -200, "core.per_hour": 1800},
 			formatUTC(fixtureNow.Add(33*time.Minute + 20*time.Second)),
-			nil,
+			[]string{runOut(33*time.Minute+20*time.Second, 40*time.Minute)},
 		},
 		// Nobody is calling, so the low quota lasts until its reset.
 		"idle low quota lasts": {
@@ -456,7 +459,7 @@ func TestBudgetQuotaSignal(t *testing.T) {
 			quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, 1, []int{5, 1},
 			map[string]int{"core.used": 1, "core.utilization_percent": 16, "core.per_hour": 60, "core.projected_at_reset": -55},
 			formatUTC(fixtureNow.Add(5 * time.Minute)),
-			nil,
+			[]string{runOut(5*time.Minute, time.Hour)},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -518,6 +521,22 @@ func TestRequestTimeoutExcludesPacing(t *testing.T) {
 	})
 }
 
+func TestSustainedSharedUseSlowsThePass(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	b := newBudget(clock, DefaultLimits())
+	reset := fixtureNow.Add(10 * time.Minute)
+	b.plan(quota{Remaining: 300, Used: 700, Reset: reset.Unix()}, quota{})
+	opening := b.interval
+	calls, reason := admitCore(t, b, func(calls int) {
+		// Something else spends a call every second.
+		used := calls + int(clock.now.Sub(fixtureNow)/time.Second)
+		b.observe(coreHeader(300-used, 700+used, "X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10)))
+	})
+	if calls > 40 || b.interval < 2*opening || reason != "core quota headroom" {
+		t.Fatalf("%d calls, %s apart after %s: %s", calls, b.interval, opening, reason)
+	}
+}
+
 func TestBudgetReportsFreshHeadroomAfterRollover(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	limits := DefaultLimits()
@@ -555,7 +574,7 @@ func TestBudgetReportsCodeSearchWindow(t *testing.T) {
 	b.observeSearch(header)
 	counts := map[string]int{}
 	_, _, alerts := b.report(counts)
-	if counts["code_search.used"] != 8 || counts["code_search.utilization_percent"] != 80 || counts["code_search.projected_at_reset"] != -14 || len(alerts) != 0 {
+	if counts["code_search.used"] != 8 || counts["code_search.utilization_percent"] != 80 || counts["code_search.projected_at_reset"] != -14 || !strings.Contains(strings.Join(alerts, " "), "code_search quota may run out at "+formatUTC(fixtureNow.Add(5*time.Second))) {
 		t.Fatalf("counts=%v alerts=%v", counts, alerts)
 	}
 }
@@ -586,7 +605,7 @@ func TestCodeSearchProjectionUsesIntervalsBetweenRequests(t *testing.T) {
 			}
 			counts := map[string]int{}
 			_, runOut, alerts := b.report(counts)
-			if counts["code_search.per_minute"] != test.perMinute || runOut != test.want || len(alerts) != 0 {
+			if counts["code_search.per_minute"] != test.perMinute || runOut != test.want || (len(alerts) > 0) != (test.want != "none") {
 				t.Fatalf("counts=%v runOut=%s alerts=%v", counts, runOut, alerts)
 			}
 		})

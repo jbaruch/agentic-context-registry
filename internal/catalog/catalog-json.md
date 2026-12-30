@@ -67,9 +67,10 @@ an installation token in Actions, bind `GITHUB_TOKEN` to `${{ github.token }}` s
 the crawler can reject the job token.
 
 The pass uses GitHub's latest remaining count above the reserve, subject to the
-opening allowance, the 400-call cap and the 11-minute deadline. Run-out estimates
-include other tools' activity and can overstate usage after a burst. They are
-informational and never stop a pass or trigger alerts.
+opening allowance, the 400-call cap and the 11-minute deadline. It spreads the
+remaining count over the time to the reset, so it slows down while other tools
+spend the quota. A run-out estimate raises an alert. It includes other tools'
+activity, can overstate usage after a burst and never stops a pass.
 
 The pass report's `core.used` includes account-wide usage in the current
 quota window. `requests.core` counts attempts, including transport failures.
