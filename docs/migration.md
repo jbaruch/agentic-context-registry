@@ -108,7 +108,9 @@ ACR checks the commands and arguments of hooks that stay active, including hooks
 
 If a hook keeps an installed plugin manifest, ACR keeps that package with its declared files and `tessl.json` so later inventory can still read it. Native entries can retire independently. A retained skill link must still lead to an intact skill after cleanup.
 
-ACR resolves the Claude project directory variable against the project root. When a hook changes directory, computes its inputs or names a file too large to inspect, ACR keeps possible inputs under `.tessl/` and the project manifest. Inside a referenced file, a variable or comment alone does not keep the installation. ACR looks for filename references, computed paths and matching globs. Native rules and skill links still retire unless referenced by name or by a matching path pattern. Cleanup continues with unrelated edits. The preview and final report identify the config path and event responsible for each retained input.
+ACR retires skill links only when every remaining personal hook and each project file it names contains one plain command with literal arguments. A mention of a skills directory, a glob, a directory change, shell syntax or an unreadable input keeps all candidate skill links and their installations. This includes patterns in comments and binary files. ACR skips this check for ledger-verified ACR hooks and exact Tessl entries selected for removal.
+
+The preview and final report name the hook configuration and event and give the next preview command. Review the hook and its inputs before retrying. ACR still checks other files for direct references and computed paths and completes unrelated cleanup.
 
 Finalization still stops before writing if a Tessl dispatcher remains. Duplicate dispatchers for the same event make removal ambiguous. ACR exits `4` before writing and names the file and event. Review the duplicates and keep only the intended entry. Remove any obsolete dispatcher that remains. Preview with `acr migrate tessl --finalize --dry-run`. Add `--json` to inspect the full inventory.
 

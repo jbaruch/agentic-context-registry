@@ -1283,6 +1283,9 @@ func TestFinalizeSurvivesProcessKillMidSplice(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# User\n\n## Agent Rules <!-- tessl-managed -->\n\n@.tessl/RULES.md\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
+			// A missing local hook would protect the installation and leave
+			// no removal for the transaction helper to interrupt.
+			writeProjectFile(t, root, "user-hook.sh", "echo done\n")
 			settings := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --agent=claude-code --schema-version=1"}]},{"hooks":[{"type":"command","command":"user-hook.sh"}]}]}}`)
 			if err := os.WriteFile(filepath.Join(root, ".claude/settings.json"), settings, 0o644); err != nil {
 				t.Fatal(err)

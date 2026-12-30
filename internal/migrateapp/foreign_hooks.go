@@ -303,39 +303,36 @@ var hookPWD = strings.NewReplacer("${PWD}/", "", "$PWD/", "")
 
 var hookQuoting = strings.NewReplacer("'", "", `"`, "", `\`, "")
 
-func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
+func retainHookInputs(plan *migrate.FinalizePlan, command, reason string, generated bool) {
 	computed := strings.ContainsAny(hookRoot.Replace(hookQuoting.Replace(command)), "$`%*?[{") || changesDirectory.MatchString(command)
-	matchHookInputs(plan, command, reason, cwd, computed)
+	matchHookInputs(plan, command, reason, computed, !generated && !plainHook(command))
 }
 
-// Script bodies include unrelated expansions, comments and data literals.
-// Only a computed path or matching pattern provides evidence about an input.
-func retainFileInputs(plan *migrate.FinalizePlan, content, reason, cwd string) {
+// Only one literal invocation can authorize retiring skill links. Treat
+// unfamiliar syntax as uncertainty, even in comments or non-shell files.
+var literalHook = regexp.MustCompile(`^[a-zA-Z0-9_./+-]+([ \t]+[a-zA-Z0-9_./+-]+)*$`)
+var skillOrDirectory = regexp.MustCompile(`(?i)\b(skills?\b|tessl__|(?:cd|pushd|popd)\b)`)
+
+func plainHook(input string) bool {
+	return literalHook.MatchString(strings.Trim(input, " \t")) && !skillOrDirectory.MatchString(input)
+}
+
+// Tessl state still needs evidence of a computed path. The skill check
+// applies to the entire file, including comments and data literals.
+func retainFileInputs(plan *migrate.FinalizePlan, content, reason string, generated bool) {
 	computed := strings.ContainsAny(content, "$`%*?[{") &&
 		(strings.Contains(strings.ToLower(content), ".tessl") || strings.Contains(content, "/$") || strings.Contains(content, "/%"))
-	matchHookInputs(plan, content, reason, cwd, computed)
+	line := strings.TrimSuffix(content, "\n")
+	line = strings.TrimSuffix(line, "\r")
+	matchHookInputs(plan, content, reason, computed, !generated && !plainHook(line))
 }
 
-func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, computed bool) {
+func matchHookInputs(plan *migrate.FinalizePlan, raw, reason string, computed, keepSkills bool) {
 	command := strings.ToLower(hookRoot.Replace(hookQuoting.Replace(raw)))
-	// Stored archive members can contain literal paths and globs. A NUL
-	// ends an operand, so unrelated header bytes cannot prefix its path.
+	glob := strings.ContainsAny(command, "*?[")
 	binary := strings.IndexByte(raw, 0) >= 0
 	if binary {
 		reason += " (binary input)"
-	}
-	var patterns []string
-	for segment := range strings.SplitSeq(raw, "\x00") {
-		if strings.ContainsAny(segment, "*?[") {
-			patterns = append(patterns, nativeInputPatterns(segment, cwd)...)
-		}
-	}
-	// In a file, bare wildcard punctuation also occurs in arithmetic,
-	// shell case arms and block comments. A multi-level glob is a path.
-	if !computed {
-		patterns = slices.DeleteFunc(patterns, func(pattern string) bool {
-			return strings.Trim(pattern, "*?") == ""
-		})
 	}
 	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
 		if edit.Operation != "delete" {
@@ -351,9 +348,8 @@ func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, comput
 		// A path to a personal script below .tessl also needs its manifest.
 		installation := edit.Path == "tessl.json" && strings.Contains(command, ".tessl/")
 		keep := installation || state && (computed || binary) || strings.Contains(command, name) || mentionsStem(command, stem)
-		if !keep && !slices.ContainsFunc(patterns, func(pattern string) bool {
-			return patternUsesPath(pattern, strings.ToLower(edit.Path), edit.LinkTarget != "")
-		}) {
+		keep = keep || (keepSkills && edit.LinkTarget != "") || (glob && edit.Kind == "rule")
+		if !keep {
 			return false
 		}
 		if edit.LinkTarget != "" {
@@ -390,111 +386,11 @@ func mentionsStem(text, stem string) bool {
 	return false
 }
 
-// A native link is itself an input when a hook globs a file below it.
-func nativeInputPatterns(command, cwd string) []string {
-	var patterns []string
-	original := cwd
-	directory, options := false, false
-	var parents []string
-	for {
-		span := hookWords.FindStringIndex(command)
-		if span == nil {
-			return patterns
-		}
-		// Only unquoted separators occur between words. A subshell's cd
-		// cannot change the base of a later glob in the parent.
-		for _, separator := range command[:span[0]] {
-			switch separator {
-			case '(':
-				parents = append(parents, cwd)
-			case ')':
-				if len(parents) != 0 {
-					cwd = parents[len(parents)-1]
-					parents = parents[:len(parents)-1]
-				}
-			}
-		}
-		token := command[span[0]:span[1]]
-		command = command[span[1]:]
-		// An assignment or inline option supplies a path, not another
-		// directory command in the enclosing program.
-		if key, value, ok := strings.Cut(token, "="); ok && !directory && key != "" && !strings.ContainsAny(key, "/'\"") {
-			if strings.ContainsAny(value, "*?[") {
-				patterns = append(patterns, nativeInputPatterns(value, cwd)...)
-			}
-			continue
-		}
-		// Keep adjacent shell fragments together so a quoted program
-		// inherits earlier directory changes and a path keeps its prefix.
-		word := inlineHookText(token)
-		if word != token && strings.ContainsAny(word, "*?[") {
-			patterns = append(patterns, nativeInputPatterns(word, cwd)...)
-			// A string prefix in script source is not part of the path.
-			if prefix := literalPrefix.FindString(token); prefix != "" {
-				literal := inlineHookText(token[len(prefix)-1:])
-				patterns = append(patterns, nativeInputPatterns(literal, cwd)...)
-			}
-		}
-		base := cwd
-		if relative := hookRoot.Replace(word); relative != word {
-			base, word = ".", relative
-		}
-		word = strings.ToLower(hookPWD.Replace(word))
-		if options && strings.HasPrefix(word, "-") && word != "-" {
-			options = word != "--"
-			continue
-		}
-		if !directory && (word == "cd" || word == "pushd") {
-			directory, options = true, true
-			continue
-		}
-		if !directory && word == "popd" {
-			cwd = original
-			continue
-		}
-		next := path.Join(base, word)
-		if strings.ContainsAny(word, "*?[") {
-			// A glob used as the directory operand is itself a link input.
-			patterns = append(patterns, next)
-			if cwd != original {
-				patterns = append(patterns, path.Join(original, word))
-			}
-		}
-		if directory {
-			cwd = next
-			directory, options = false, false
-		}
-	}
-}
-
-func patternUsesPath(pattern, filename string, link bool) bool {
-	for pattern != "." && pattern != "/" {
-		if matched, err := path.Match(pattern, filename); err == nil && matched {
-			return true
-		}
-		// A globstar can span zero directories, including for regular files.
-		if strings.Contains(pattern, "**/") {
-			if matched, err := path.Match(strings.ReplaceAll(pattern, "**/", ""), filename); err == nil && matched {
-				return true
-			}
-		}
-		if !link { // Only a link can be traversed to reach another file.
-			break
-		}
-		pattern = path.Dir(pattern)
-	}
-	return false
-}
-
 var changesDirectory = regexp.MustCompile(`(?:^|[\s;|&()])(?:cd|pushd|popd)(?:[\s;|&()]|$)`)
-
-var literalPrefix = regexp.MustCompile(`^(?i:r|b|u|f|br|rb|fr|rf)['"]`)
 
 const hookFragment = `'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>]`
 
 var hookWords = regexp.MustCompile("(?:" + hookFragment + ")+")
-var shellInterpreter = regexp.MustCompile(`(?:^|/)(?:ba|da|z|k|a)?sh$`)
-var shellCommentOrWord = regexp.MustCompile(`#[^\n]*|<<<|<<-?[ \t]*` + hookWords.String() + "|" + hookWords.String())
 var hookFragments = regexp.MustCompile(hookFragment)
 
 var inlineHookEscapes = strings.NewReplacer(`\\`, `\`, `\"`, `"`)
@@ -518,61 +414,9 @@ func inlineHookText(word string) string {
 	})
 }
 
-// A line beginning with # can still expand hook inputs in a here-document.
-// Copy that data verbatim without interpreting any of its substitutions.
-func shellInputText(source string) string {
-	if !strings.Contains(source, "#") {
-		return source
-	}
-	var kept strings.Builder
-	for {
-		span := shellCommentOrWord.FindStringIndex(source)
-		if span == nil {
-			return kept.String() + source
-		}
-		token := source[span[0]:span[1]]
-		kept.WriteString(source[:span[0]])
-		source = source[span[1]:]
-		if token[0] == '#' {
-			continue
-		}
-		kept.WriteString(token)
-		if token == "<<<" || !strings.HasPrefix(token, "<<") {
-			continue
-		}
-		// All documents declared on this line follow it in order.
-		header, rest, newline := strings.Cut(source, "\n")
-		if !newline {
-			return kept.String() + source
-		}
-		kept.WriteString(header + "\n")
-		source = rest
-		for _, opening := range shellCommentOrWord.FindAllString(token+header, -1) {
-			if opening == "<<<" || !strings.HasPrefix(opening, "<<") {
-				continue
-			}
-			key, stripTabs := strings.CutPrefix(opening[2:], "-")
-			delimiter := inlineHookText(strings.TrimSpace(key))
-			for source != "" {
-				line, _, _ := strings.Cut(source, "\n")
-				end := min(len(source), len(line)+1)
-				kept.WriteString(source[:end])
-				source = source[end:]
-				line = strings.TrimSuffix(line, "\r")
-				if stripTabs {
-					line = strings.TrimLeft(line, "\t")
-				}
-				if line == delimiter {
-					break
-				}
-			}
-		}
-	}
-}
-
 // A rendered package script may also appear in failure diagnostics.
 // Only unquoted command boundaries end its literal argument list.
-func managedInputWords(plan *migrate.FinalizePlan, command, reason, cwd string) []string {
+func managedInputWords(plan *migrate.FinalizePlan, command, reason string) []string {
 	// Grok passes the entire generated invocation as one shell argument.
 	if outer, wrapped := strings.CutPrefix(command, "/bin/bash -c "); wrapped {
 		if inner := inlineHookText(outer); adapter.SingleQuote(inner) == outer {
@@ -583,7 +427,7 @@ func managedInputWords(plan *migrate.FinalizePlan, command, reason, cwd string) 
 	start, end := -1, 0
 	for _, span := range hookWords.FindAllStringIndex(command, -1) {
 		if start >= 0 && strings.ContainsAny(command[end:span[0]], "\n;&|") {
-			retainHookInputs(plan, command[start:end], reason, cwd)
+			retainHookInputs(plan, command[start:end], reason, true)
 			start = -1
 		}
 		name := inlineHookText(command[span[0]:span[1]])
@@ -596,104 +440,35 @@ func managedInputWords(plan *migrate.FinalizePlan, command, reason, cwd string) 
 		end = span[1]
 	}
 	if start >= 0 {
-		retainHookInputs(plan, command[start:end], reason, cwd)
+		retainHookInputs(plan, command[start:end], reason, true)
 	}
 	return inputs
 }
 
-func shellScriptOperand(command string, program []string) string {
-	if len(program) == 0 || !shellInterpreter.MatchString(inlineHookText(program[0])) {
-		return ""
-	}
-	args := program[1:]
-	for len(args) > 0 {
-		word := inlineHookText(args[0])
-		args = args[1:]
-		switch {
-		case word == "--":
-			if len(args) > 0 {
-				return inlineHookText(args[0])
-			}
-		case !strings.HasPrefix(word, "-"):
-			return word
-		case word == "--rcfile" || word == "--init-file":
-			if len(args) > 0 {
-				args = args[1:]
-			}
-		case strings.HasPrefix(word, "--"):
-			continue
-		case strings.Contains(word, "c"):
-			return ""
-		case strings.Contains(word, "s"):
-			return hookStdinFile(command)
-		case strings.HasSuffix(word, "o") || strings.HasSuffix(word, "O"):
-			if len(args) > 0 {
-				args = args[1:]
-			}
-		}
-	}
-	return ""
-}
-
-// Only literal fd 0 redirects in this simple command supply a shell program.
-func hookStdinFile(command string) string {
-	var input, prior string
-	end := 0
-	for _, span := range hookWords.FindAllStringIndex(command, -1) {
-		between := command[end:span[0]]
-		if strings.ContainsAny(between, ";&|()\n") {
-			break
-		}
-		word := command[span[0]:span[1]]
-		otherFD := strings.HasPrefix(between, "<") && strings.Trim(prior, "0123456789") == "" && strings.Trim(prior, "0") != ""
-		if !otherFD && strings.TrimSpace(between) == "<" {
-			input = inlineHookText(word)
-		}
-		prior, end = word, span[1]
-	}
-	return input
-}
-
 // Inspect project files once. Never execute them or follow a second hop.
 func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason, cwd string, generated bool) error {
-	command = adapter.StripHookStandDown(command)
-	command = strings.ReplaceAll(command, adapter.ClaudeHookProjectPrefix, "")
 	// A recorded wrapper is ACR boilerplate. Inspect the package script and
 	// its arguments without matching words from the launcher itself.
 	var words []string
 	if generated {
-		words = managedInputWords(plan, command, reason, cwd)
+		command = adapter.StripHookStandDown(command)
+		command = strings.ReplaceAll(command, adapter.ClaudeHookProjectPrefix, "")
+		words = managedInputWords(plan, command, reason)
 	} else {
-		retainHookInputs(plan, command, reason, cwd)
+		// Probe literal names for Tessl state and more specific diagnostics.
+		// The whole command still has to pass the skill check below.
 		words = hookWords.FindAllString(command, -1)
-	}
-	// Unwrapping identifies the interpreter. The wrapper may itself be a
-	// project file, so keep the original words for the snapshot probes.
-	program := hookInvocation(words)
-	// env -S can supply additional file operands in a single original word.
-	for _, operand := range program {
-		if !slices.Contains(words, operand) {
-			words = append(words, operand)
-		}
-	}
-	script := shellScriptOperand(command, program)
-	// A quoted inline command (e.g. sh -c 'sh scripts/check.sh') can name
-	// a project file. Probe its words too, without following another script.
-	for _, word := range words {
-		if inner := inlineHookText(word); inner != word && !generated {
-			words = append(words, hookWords.FindAllString(inner, -1)...)
+		for _, word := range words {
+			if inner := inlineHookText(word); inner != word {
+				words = append(words, hookWords.FindAllString(inner, -1)...)
+			}
 		}
 	}
 	for _, word := range words {
 		name := inlineHookText(word)
-		if strings.HasPrefix(name, "-") {
-			if _, value, inline := strings.Cut(name, "="); inline {
-				name = value
-			}
-		}
-		if name == "cd" || name == "pushd" || name == "popd" {
-			retainHookInputs(plan, "$", reason+" (hook changes directory)", cwd)
-			continue
+		// Generated launchers can pass a file as --key=value.
+		if _, filename, inline := strings.Cut(name, "="); generated && inline {
+			name = filename
 		}
 		base := cwd
 		if relative := hookRoot.Replace(name); relative != name {
@@ -704,22 +479,29 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		if filepath.IsAbs(filepath.FromSlash(name)) {
 			project, ok := snapshot.(*adapter.RootSnapshot)
 			if !ok {
-				retainHookInputs(plan, "$", reason+" (unknown project root)", cwd)
+				retainHookInputs(plan, "$", reason+" (unknown project root)", generated)
 				continue
 			}
 			relative, err := filepath.Rel(project.RootPath(), filepath.FromSlash(name))
 			if err != nil || !filepath.IsLocal(relative) {
+				if !generated {
+					matchHookInputs(plan, "$", reason+" (outside project)", false, true)
+				}
 				continue
 			}
 			name, base = filepath.ToSlash(relative), "."
 		}
 		if strings.Contains("/"+name+"/", "/../") {
 			// Cleaning a/../b erases a before the snapshot can reject a link.
-			retainHookInputs(plan, "$", reason+" (unverified parent traversal)", cwd)
+			retainHookInputs(plan, "$", reason+" (unverified parent traversal)", generated)
 			continue
 		}
 		name = path.Join(base, name)
-		if !fs.ValidPath(name) || name == "." || nativepath.Validate(name, "hook input") != nil {
+		if !fs.ValidPath(name) || nativepath.Validate(name, "hook input") != nil {
+			retainHookInputs(plan, "$", reason+" (invalid file path)", generated)
+			continue
+		}
+		if name == "." {
 			continue
 		}
 		// A managed Codex launcher names agents.yaml to locate the root.
@@ -731,7 +513,11 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		var oversized *adapter.FileTooLargeError
 		var nonFile *adapter.NonRegularFileError
 		var nonDirectory *realize.NonDirectoryParentError
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) {
+		if errors.Is(err, fs.ErrNotExist) {
+			// Bare program names and arguments need not be project files.
+			if !generated && (strings.Contains(word, "/") || path.Ext(word) != "") {
+				matchHookInputs(plan, "$", reason+" (missing project file)", false, true)
+			}
 			continue
 		}
 		if errors.As(err, &nonFile) {
@@ -744,40 +530,38 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 						base := path.Base(entry.Path)
 						return base == "__main__.py" || base == "package.json" || strings.HasPrefix(base, "index.")
 					}) {
-						retainHookInputs(plan, "$", reason+" (executable directory "+migrate.DiagnosticToken(name)+")", cwd)
+						retainHookInputs(plan, "$", reason+" (executable directory "+migrate.DiagnosticToken(name)+")", generated)
 					}
 					continue
 				}
 			}
 		}
 		if errors.As(err, &oversized) || errors.As(err, &nonFile) ||
-			errors.As(err, &nonDirectory) || errors.Is(err, fs.ErrPermission) {
+			errors.As(err, &nonDirectory) || errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ENAMETOOLONG) {
 			// The project may supply inputs we cannot see. Keep all candidates
 			// and explain why, without weakening snapshot stability checks.
-			retainHookInputs(plan, "$", reason+" (cannot inspect "+migrate.DiagnosticToken(name)+")", cwd)
+			retainHookInputs(plan, "$", reason+" (cannot inspect "+migrate.DiagnosticToken(name)+")", generated)
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("inspect %s for %s: %w", migrate.DiagnosticToken(name), reason, err)
 		}
-		through := reason + " through " + migrate.DiagnosticToken(name)
+		// The inventory already names installed scripts for manual cleanup.
+		through := reason
+		if !strings.HasPrefix(name, ".tessl/") {
+			through += " through " + migrate.DiagnosticToken(name)
+		}
 		if path.Ext(name) != ".json" || !json.Valid(file.Content) {
 			runtime := generated && (strings.HasSuffix(name, "__"+freshness.ArtifactID+"/"+path.Base(freshness.SourcePath)) ||
 				strings.HasSuffix(name, "/hooks/"+adapter.HookTranslatorBasename) ||
 				strings.HasSuffix(name, "/hooks/"+adapter.WindowsHookTranslatorBasename))
 			if !runtime {
-				content := string(file.Content)
-				extension := path.Ext(name)
-				shellFile := word == script || extension == ".sh" || extension == ".bash" || extension == ".zsh" || extension == ".ksh"
-				if shellFile {
-					content = shellInputText(content)
-				}
-				retainFileInputs(plan, content, through, cwd)
+				retainFileInputs(plan, string(file.Content), through, generated)
 			}
 			continue
 		}
-		// Check decoded keys and values, including shell expansions inside
-		// scripts. Object and array delimiters are just JSON structure.
+		// Check decoded strings, including escaped shell syntax. JSON
+		// object and array delimiters are data, including in tessl.json.
 		decoder := json.NewDecoder(bytes.NewReader(file.Content))
 		decoder.UseNumber()
 		for {
@@ -789,9 +573,12 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				return fmt.Errorf("inspect JSON input %s: %w", migrate.DiagnosticToken(name), err)
 			}
 			if literal, ok := token.(string); ok {
-				retainFileInputs(plan, literal, through, cwd)
+				retainFileInputs(plan, literal, through, generated)
 			}
 		}
+	}
+	if !generated {
+		retainHookInputs(plan, command, reason, false)
 	}
 	return nil
 }
@@ -831,23 +618,33 @@ func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, con
 					cwd = strings.ReplaceAll(cwd, `\`, "/")
 				}
 				if strings.Contains("/"+cwd+"/", "/../") {
-					retainHookInputs(plan, "$", reason+" (unverified directory traversal)", cwd)
+					retainHookInputs(plan, "$", reason+" (unverified directory traversal)", generated)
 					return false
 				}
 				cwd = path.Clean(cwd)
-				if !fs.ValidPath(cwd) || nativepath.Validate(cwd, "hook directory") != nil || strings.ContainsAny(cwd, "$`%*?[{") {
-					retainHookInputs(plan, "$", reason+" (cannot resolve hook directory)", cwd)
+				if !fs.ValidPath(cwd) || nativepath.Validate(cwd, "hook directory") != nil ||
+					strings.ContainsAny(cwd, "$`%*?[{") || !generated && !plainHook(cwd) {
+					retainHookInputs(plan, "$", reason+" (cannot resolve hook directory)", generated)
 					return false
 				}
-				// Keep argv boundaries and interpreter options in the same
-				// invocation. In particular sh -c has no script-file operand.
-				args, _ := hook["args"].([]any)
+				// Preserve argv boundaries when a literal contains whitespace.
+				args, ok := hook["args"].([]any)
+				if !generated && hook["args"] != nil && !ok {
+					retainHookInputs(plan, "$", reason+" (unrecognized arguments)", false)
+					return false
+				}
 				for _, arg := range args {
 					if value, ok := arg.(string); ok {
 						if windows {
 							value = strings.ReplaceAll(value, `\`, "/")
 						}
-						command += " " + adapter.SingleQuote(value)
+						if generated || strings.ContainsAny(value, " \t\r\n") {
+							value = adapter.SingleQuote(value)
+						}
+						command += " " + value
+					} else if !generated {
+						retainHookInputs(plan, "$", reason+" (unrecognized argument)", false)
+						return false
 					}
 				}
 				err = inspectHookInputs(snapshot, plan, command, reason, cwd, generated)

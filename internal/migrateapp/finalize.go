@@ -449,8 +449,17 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 			}
 		}
 		if host.agent != "" || host.readOnlyHooks {
+			before := len(plan.Retained)
 			if err := host.checkRetainedHooks(snapshot, after, &plan, managed[host.path]); err != nil {
 				return migrate.FinalizePlan{}, nil, err
+			}
+			// One preview command covers every skill link this hook protects.
+			for i := before; i < len(plan.Retained); i++ {
+				item := &plan.Retained[i]
+				if item.Kind == "skill" {
+					item.Reason = "kept all skill links (" + item.Reason + "). Review the hook, then run " + args.command(reviewFinalization)
+					break
+				}
 			}
 		}
 		if len(removed) == 0 {

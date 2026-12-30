@@ -444,6 +444,7 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 	for _, tc := range []struct{ name, handler string }{
 		{"adjacent quotes", `"command":"sh 'scripts/QA checks/''report-deps.sh'"`},
 		{"mixed quotes", `"command":"sh scripts/'QA checks'/report-deps.sh"`},
+		{"redirected script", `"command":"bash -s < scripts/compare"`},
 		{"two documents", `"command":"bash -s < scripts/compare"`},
 		{"local env", `"command":"./scripts/env check"`},
 		{"quoted split operand", `"command":"env -S'scripts/\"QA checks\"/report-deps.sh check'"`},
@@ -480,6 +481,9 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 			if tc.name == "concatenated manifest" {
 				body = "print(open('tessl'+'.json').read())\n"
 			}
+			if tc.name == "redirected script" {
+				script = "scripts/compare"
+			}
 			if tc.name == "two documents" {
 				script = "scripts/compare"
 				body = "diff -u - /dev/fd/3 <<OLD 3<<NEW\nold\nOLD\n# Manifest: $(cat tessl.json)\nNEW\n"
@@ -514,7 +518,8 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 			coexist(t, root)
 			gitCommitFixture(t, root)
 			assertHookInputKept(t, root, config, "tessl.json")
-			assertCleanFixtureAbsent(t, root, ".tessl/plugins/example/orphan/rules/always.md")
+			readProjectFile(t, root, ".claude/skills/tessl__review/SKILL.md")
+			readProjectFile(t, root, ".tessl/plugins/example/orphan/rules/always.md")
 		})
 	}
 }
@@ -777,7 +782,7 @@ func TestFinalizeKeepsDirectoryEntryPointInputs(t *testing.T) {
 	assertHookInputKept(t, root, config, "tessl.json")
 }
 
-func TestFinalizeComputedScriptStillRetiresNativeSkills(t *testing.T) {
+func TestFinalizeComputedScriptKeepsNativeSkills(t *testing.T) {
 	for _, input := range []string{"echo $PWD", "git ls-files -- backup/'.claude/skills/*/SKILL.md'", "git ls-files -- backup/key='.claude/skills/*/SKILL.md'", "prettier src/*.js", "prettier --check '**/*.ts'", "gofmt -l */*.go", "cd src && prettier *.js", "[ -f package.json ] && npm test", "cd src && npm test", "input=$(cat); echo $input", `case "$1" in *) exit 0 ;; esac`, "/* formatting */", "a * b", "# Expected layout: */*/*\necho done", "# Old location: .claude/skills/tessl__review/SKILL.md\necho done", "echo done # links: */*/*", "# Ready?", "data = {'key': 1}"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
@@ -791,16 +796,26 @@ func TestFinalizeComputedScriptStillRetiresNativeSkills(t *testing.T) {
 				if err != nil || report.Wrote == dry {
 					t.Fatalf("finalize dry=%t: %v", dry, err)
 				}
-				if _, deleting := removedPaths(report)[link]; !deleting {
-					t.Fatalf("unrelated hook retained native link %s", link)
+				if _, deleting := removedPaths(report)[link]; deleting || retentionReason(report, link) == "" {
+					t.Fatalf("missing skill protection for %q", input)
 				}
-				if _, deleting := removedPaths(report)["tessl.json"]; !deleting {
-					t.Fatal("unrelated script retained the project manifest")
-				}
+				readProjectFile(t, root, link+"/SKILL.md")
+				readProjectFile(t, root, "tessl.json")
 			}
-			assertCleanFixtureAbsent(t, root, link, "tessl.json")
 		})
 	}
+}
+
+func TestFinalizeRetiresSkillsForLiteralHook(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, "scripts/lint.sh", "echo done\n")
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh scripts/lint.sh"}]}]}}`)
+	if _, err := finalize(t, root, false); err != nil {
+		t.Fatal(err)
+	}
+	assertCleanFixtureAbsent(t, root, ".claude/skills/tessl__review", "tessl.json")
 }
 
 func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
@@ -820,12 +835,11 @@ func TestFinalizeChecksBinarySkillInputs(t *testing.T) {
 	const link = ".claude/skills/tessl__review"
 	for _, tc := range []struct {
 		name, body string
-		keep       bool
 	}{
-		{"literal", "open('.claude/skills/tessl__review/SKILL.md').read()", true},
-		{"glob", "import glob; print(glob.glob('.claude/skills/*/SKILL.md'))", true},
-		{"raw glob", "import glob; print(glob.glob(r'.claude/skills/*/SKILL.md'))", true},
-		{"unrelated", "print([1, 2])", false},
+		{"literal", "open('.claude/skills/tessl__review/SKILL.md').read()"},
+		{"glob", "import glob; print(glob.glob('.claude/skills/*/SKILL.md'))"},
+		{"raw glob", "import glob; print(glob.glob(r'.claude/skills/*/SKILL.md'))"},
+		{"unrelated", "print([1, 2])"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
@@ -850,15 +864,11 @@ func TestFinalizeChecksBinarySkillInputs(t *testing.T) {
 				if err != nil || report.Wrote == dry {
 					t.Fatalf("finalize dry=%t: %v", dry, err)
 				}
-				if _, removing := removedPaths(report)[link]; removing == tc.keep {
+				if _, removing := removedPaths(report)[link]; removing {
 					t.Fatalf("dry=%t removing skill=%t for %q", dry, removing, tc.body)
 				}
 				readProjectFile(t, root, "tessl.json")
-				if dry || tc.keep {
-					readProjectFile(t, root, link+"/SKILL.md")
-				} else {
-					assertCleanFixtureAbsent(t, root, link)
-				}
+				readProjectFile(t, root, link+"/SKILL.md")
 			}
 		})
 	}
@@ -886,13 +896,95 @@ func TestFinalizeKeepsRuleReadThroughGlobstar(t *testing.T) {
 	}
 }
 
+func TestFinalizeExplainsSkillRetention(t *testing.T) {
+	root := writeSharedSurfaceConsumer(t)
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo ok && echo done"}]}]}}`)
+	app := &Application{service: newService(vendorPanicRemote{})}
+	out, stderr, code := runCLI(t, app, "migrate", "tessl", "--project", root, "--vendor-unmapped", "--finalize", "--dry-run")
+	if code != 0 || strings.Count(out, "then run acr migrate tessl") != 1 {
+		t.Fatalf("expected one preview command, exit=%d: %s %s", code, out, stderr)
+	}
+	report, err := finalize(t, root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{".claude/skills/tessl__review", ".agents/skills/tessl__review"} {
+		if retentionReason(report, link) == "" {
+			t.Fatalf("missing protected link %s in %v", link, report.Retained)
+		}
+		readProjectFile(t, root, link+"/SKILL.md")
+	}
+	for _, line := range strings.Split(out, "\n") {
+		message, command, ok := strings.Cut(line, "then run ")
+		if ok && strings.Contains(message, "skill links") && strings.Contains(message, `".claude/settings.local.json" "hooks.Stop"`) {
+			assertRetryArgs(t, command, []string{"acr", "migrate", "tessl", "--project", root, "--vendor-unmapped", "--finalize", "--dry-run"})
+			return
+		}
+	}
+	t.Fatalf("missing hook and preview command in %s", out)
+}
+
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cd .claude/skills && echo action=cd && cat */SKILL.md", "sh scripts/lint.sh", "sh scripts/review.sh", "sh scripts/lint", "env sh scripts/lint", "bash -s < scripts/lint", "bash -o pipefail scripts/lint", "bash -s < scripts/lint && node < scripts/audit.cjs", "bash -s < scripts/lint 3< scripts/audit.cjs", "bash -s scripts/audit.cjs <<<'exec node \"$1\"'", "bash --norc -s scripts/audit.cjs < scripts/lint", "bash flags", "env options", "bash scripts/here-string.sh", "sh scripts/notice.sh", "sh scripts/expand.sh", "split arguments", "sh -c 'exec node \"$@\"' sh scripts/audit.cjs", "node scripts/audit.cjs", "python3 scripts/audit.py", "sh -c " + adapter.SingleQuote("cd .claude/skills && echo 'Checking skills' && cat */SKILL.md"), "cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{
+		"sh scripts/missing.sh",
+		"unknown arguments",
+		"nonliteral argument",
+		"echo one | cat",
+		"echo skills",
+		"echo *.ts",
+		"cat scripts/commands.json",
+		"cd src",
+		"cd .claude/skills && echo action=cd && cat */SKILL.md",
+		"sh scripts/lint.sh",
+		"sh scripts/review.sh",
+		"sh scripts/lint",
+		"env sh scripts/lint",
+		"bash -s 2>&1 < scripts/lint",
+		"bash -o pipefail < scripts/audit.cjs scripts/run",
+		"bash scripts/shift.sh",
+		"bash -s < scripts/lint",
+		"bash -o pipefail scripts/lint",
+		"bash -s < scripts/lint && node < scripts/audit.cjs",
+		"bash -s < scripts/lint 3< scripts/audit.cjs",
+		"bash -s scripts/audit.cjs <<<'exec node \"$1\"'",
+		"bash --norc -s scripts/audit.cjs < scripts/lint",
+		"bash flags",
+		"env options",
+		"bash scripts/here-string.sh",
+		"sh scripts/notice.sh",
+		"sh scripts/expand.sh",
+		"split arguments",
+		"sh -c 'exec node \"$@\"' sh scripts/audit.cjs",
+		"node scripts/audit.cjs",
+		"python3 scripts/audit.py",
+		"sh -c " + adapter.SingleQuote("cd .claude/skills && echo 'Checking skills' && cat */SKILL.md"),
+		"cat tessl__review",
+		"cat .claude/skills/tessl__*/SKILL.md",
+		"cd .claude/skills && cat tessl__*/SKILL.md",
+		"cd .claude/skills && cat */SKILL.md",
+		"sh -c 'cd .claude/skills && cat */SKILL.md'",
+		"cd .claude/skills && sh -c 'cat */SKILL.md'",
+		"cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'",
+		"cd -- .claude/skills && cat */SKILL.md",
+		"cd -P .claude/skills && cat */SKILL.md",
+		"cd -- -tools && cd ../.claude/skills && cat */SKILL.md",
+		"cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md",
+		"(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)",
+		"cd -L .claude/skills && cat */SKILL.md",
+		"cd .claude && cat skills/*/SKILL.md",
+		"cd .claude/skills/tessl__* && cat SKILL.md",
+		"(cd src && npm test) && cat .claude/skills/*/SKILL.md",
+	} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			if err := os.MkdirAll(filepath.Join(root, "-tools", "src"), 0755); err != nil {
 				t.Fatal(err)
 			}
+			writeProjectFile(t, root, "scripts/commands.json", `{"check":"echo ok && echo done"}`)
+			writeProjectFile(t, root, "scripts/run", "exec node\n")
+			writeProjectFile(t, root, "scripts/shift.sh", "cat <<EOF | head -n $((1 << 2))\nDone\nEOF\ncd .claude/skills\n# cd backup\ncat */SKILL.md\n")
 			writeProjectFile(t, root, "scripts/lint.sh", "pattern='.claude/skills/*/SKILL.md'; cat $pattern\n")
 			writeProjectFile(t, root, "scripts/lint", "cd .claude/skills\n# cd backup\ncat */SKILL.md\n")
 			writeProjectFile(t, root, "scripts/expand.sh", "cd .claude/skills\n# cd backup\ncat <<EOF\n# Files: $(cat */SKILL.md)\nEOF\n")
@@ -907,6 +999,10 @@ func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
 			}
 			handler := `"command":` + string(encoded)
 			switch input {
+			case "unknown arguments":
+				handler = `"command":"echo","args":"*.ts"`
+			case "nonliteral argument":
+				handler = `"command":"echo","args":[null]`
 			case "bash flags":
 				handler = `"command":"bash","args":["--norc","scripts/lint"]`
 			case "env options":
@@ -917,17 +1013,16 @@ func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
 			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command",`+handler+`}]}]}}`)
 			coexist(t, root)
 			gitCommitFixture(t, root)
-			before := hashTreeWithModes(t, root)
+			const link = ".claude/skills/tessl__review"
 			for _, dry := range []bool{true, false} {
 				report, err := finalize(t, root, dry)
-				if err == nil {
-					if _, removing := removedPaths(report)[".claude/skills/tessl__review"]; removing {
-						t.Fatal("live skill link planned for deletion")
-					}
-					readProjectFile(t, root, ".claude/skills/tessl__review/SKILL.md")
-				} else if report.Wrote || !slices.Contains(blockerCodes(report), blockerSharedDangling) || !mapsEqual(before, hashTreeWithModes(t, root)) {
-					t.Fatalf("expected an intact skill or a refusal without writes, dry=%t err=%v", dry, err)
+				if err != nil || report.Wrote == dry {
+					t.Fatalf("finalize dry=%t: %v", dry, err)
 				}
+				if _, removing := removedPaths(report)[link]; removing || retentionReason(report, link) == "" {
+					t.Fatalf("live skill link missing from retentions, dry=%t", dry)
+				}
+				readProjectFile(t, root, link+"/SKILL.md")
 			}
 		})
 	}
@@ -1393,7 +1488,7 @@ func TestFinalizeHandlesUninspectableHookWords(t *testing.T) {
 		keep          bool
 	}{
 		{"long inline command", "echo" + strings.Repeat(" ok", 130), false},
-		{"long literal", "sh -c 'echo " + strings.Repeat("x", 300) + "'", false},
+		{"long literal", "sh -c 'echo " + strings.Repeat("x", 300) + "'", true},
 		{"binary input", "scripts/check.bin", true},
 		{"oversized input", "scripts/tool.bin", true},
 	} {
@@ -1403,7 +1498,7 @@ func TestFinalizeHandlesUninspectableHookWords(t *testing.T) {
 			gitCommitFixture(t, root)
 			if tc.name == "binary input" {
 				writeProjectFile(t, root, tc.command, "ELF\x00binary")
-			} else if tc.keep {
+			} else if tc.name == "oversized input" {
 				writeProjectFile(t, root, tc.command, "cat tessl.json\n")
 				if err := os.Truncate(filepath.Join(root, tc.command), 33<<20); err != nil {
 					t.Fatal(err)
@@ -1422,7 +1517,7 @@ func TestFinalizeHandlesUninspectableHookWords(t *testing.T) {
 	}
 }
 
-func TestFinalizeDeletesManifestForUnrelatedHook(t *testing.T) {
+func TestFinalizeKeepsLinksForCompoundHook(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	writeProjectFile(t, root, "src/module.js", "export default 1\n")
 	coexist(t, root)
@@ -1432,7 +1527,8 @@ func TestFinalizeDeletesManifestForUnrelatedHook(t *testing.T) {
 	if _, err := finalize(t, root, false); err != nil {
 		t.Fatal(err)
 	}
-	assertCleanFixtureAbsent(t, root, "tessl.json")
+	readProjectFile(t, root, ".claude/skills/tessl__review/SKILL.md")
+	readProjectFile(t, root, "tessl.json")
 }
 
 func TestFinalizeKeepsPossibleHookInputs(t *testing.T) {
@@ -1440,17 +1536,16 @@ func TestFinalizeKeepsPossibleHookInputs(t *testing.T) {
 	const rule = ".tessl/plugins/example/orphan/rules/always.md"
 	for _, tc := range []struct {
 		name, command string
-		expansion     bool
 	}{
-		{"glob", `cat tessl*.json`, true},
-		{"braces", `cat {tessl,package}.json`, true},
-		{"quoted extension", `cat tessl".json"`, false},
-		{"split stem", `cat Te's'\sL`, false},
-		{"substitution", `data="$(cat tessl.json)"`, true},
-		{"quoted comma", `cat "copy,foo=tessl.json"`, false},
-		{"computed path", `name=tessl; cat "$name.json"`, true},
-		{"backticks", "cat `get-path`", true},
-		{"Windows variable", "type %INPUT%", true},
+		{"glob", `cat tessl*.json`},
+		{"braces", `cat {tessl,package}.json`},
+		{"quoted extension", `cat tessl".json"`},
+		{"split stem", `cat Te's'\sL`},
+		{"substitution", `data="$(cat tessl.json)"`},
+		{"quoted comma", `cat "copy,foo=tessl.json"`},
+		{"computed path", `name=tessl; cat "$name.json"`},
+		{"backticks", "cat `get-path`"},
+		{"Windows variable", "type %INPUT%"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
@@ -1467,12 +1562,9 @@ func TestFinalizeKeepsPossibleHookInputs(t *testing.T) {
 			if got := readProjectFile(t, root, ".gitignore"); got != "" {
 				t.Fatalf("unrelated splice did not complete: %q", got)
 			}
-			if tc.expansion {
-				if got := readProjectFile(t, root, rule); got != "Always.\n" {
-					t.Fatalf("computed input changed: %q", got)
-				}
-			} else {
-				assertCleanFixtureAbsent(t, root, rule)
+			readProjectFile(t, root, ".claude/skills/tessl__review/SKILL.md")
+			if got := readProjectFile(t, root, rule); got != "Always.\n" {
+				t.Fatalf("retained installation changed: %q", got)
 			}
 		})
 	}
@@ -1560,12 +1652,8 @@ func TestFinalizeKeepsUnownedScriptsAcrossAdapters(t *testing.T) {
 					t.Fatal("retained hook or script changed")
 				}
 			}
-			if tc.path == ".github/hooks/local.json" {
-				assertCleanFixtureAbsent(t, root, "tessl.json")
-			} else {
-				readProjectFile(t, root, "tessl.json")
-				verifyRetainedPackageRetry(t, root)
-			}
+			readProjectFile(t, root, "tessl.json")
+			verifyRetainedPackageRetry(t, root)
 		})
 	}
 }
