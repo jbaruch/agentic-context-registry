@@ -314,17 +314,30 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 				ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err,
 			})
 		}
-		return cli.Result{}, uninstallError(ctx, err)
+		var response cli.Result
+		if result.Source != "" {
+			response.Value = result
+		}
+		return response, uninstallError(ctx, err)
+	}
+	exit := cli.ExitSuccess
+	if len(result.Remaining) != 0 {
+		exit = cli.ExitChanges
 	}
 	return cli.Result{
+		ExitCode:        exit,
 		PackageContents: result.contents,
-		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
+		Message:         uninstallMessage(ctx, result, invocation.DryRun, invocation.LockOnly) + remainingMessage(result.Remaining),
 		Value:           result,
 		Notices:         realizationNotices(invocation, result.Notices, false),
 	}, nil
 }
 
 func uninstallError(ctx context.Context, err error) error {
+	var classified *cli.Error
+	if errors.As(err, &classified) {
+		return classified
+	}
 	if notDeclared := dependency.NotDeclaredCLIError(err); notDeclared != nil {
 		return notDeclared
 	}
@@ -335,10 +348,21 @@ func uninstallError(ctx context.Context, err error) error {
 	return realizationError(ctx, err, cli.CommandUninstall)
 }
 
+func remainingMessage(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	message := "\nACR kept these paths because it has no record of writing the matching items. Registered hooks among them still run:"
+	for _, p := range paths {
+		message += "\n  " + diagnostic.Escape(p)
+	}
+	return message + "\nRemove the matching hook entries and managed blocks from shared files, then remove the listed generated files or directories after checking for your own edits."
+}
+
 // uninstallMessage names the removed release, how many targets were deleted
 // outright, how many kept unmanaged content, and the agents it covered. Under
 // --lock-only nothing was realized, so it names the follow-up instead.
-func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
+func uninstallMessage(ctx context.Context, result UninstallResult, dryRun, lockOnly bool) string {
 	deleted, spliced := 0, 0
 	for _, operation := range result.Plan.Operations {
 		if operation.Kind != realize.OperationRemove {
@@ -364,13 +388,8 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	if lockOnly && dryRun {
 		return fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
 	}
-	if lockOnly && len(result.unselected) != 0 {
-		// Plain realize selects nothing here; only --agent reaches the outputs.
-		return fmt.Sprintf("%s %s from %s and %s.\nRun 'acr realize --agent %s' to remove its native outputs.",
-			verb, removed, dependency.ProjectFilename, dependency.LockFilename, strings.Join(result.unselected, " --agent "))
-	}
 	if lockOnly {
-		return fmt.Sprintf("%s %s from %s and %s%s", verb, removed, dependency.ProjectFilename, dependency.LockFilename, dependency.RealizeFollowUp)
+		return fmt.Sprintf("%s %s from %s and %s.\nRun %s to remove its native outputs.", verb, removed, dependency.ProjectFilename, dependency.LockFilename, cli.RecoveryCommand(ctx, cli.CommandRealize, result.unselected))
 	}
 	effects := "Deleted %d target(s) and spliced %d shared target(s)"
 	if dryRun {

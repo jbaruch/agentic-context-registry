@@ -246,6 +246,9 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	if err != nil {
 		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix the reported problem, then run 'acr init' in the project directory."}}, nil
 	}
+	if invocation.Command == cli.CommandUninstall && !snapshot.LockExists {
+		return nil, nil, nil
+	}
 	offer, ok := application.unselectedFrom(ctx, invocation.ProjectDirectory, stored, nil)
 	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {
 		return nil, nil, nil

@@ -178,8 +178,18 @@ func TestNativeShellGuardLifecycle(t *testing.T) {
 						t.Fatalf("%s matchers = %q, want one %q", tc.file, got, step.want)
 					}
 				}
-				if _, stderr, code := runCLI(t, shell, "uninstall", state.Project.Dependencies[0].Source, "--project", project); code != cli.ExitSuccess {
-					t.Fatalf("uninstall = %d: %s", code, stderr)
+				stdout, stderr, code := runCLI(t, shell, "uninstall", state.Project.Dependencies[0].Source, "--project", project)
+				hookDir := strings.Split(tc.file, "/")[0] + "/hooks/acr__example__all-agents__guard"
+				_, err := os.Lstat(filepath.Join(project, hookDir))
+				want := cli.ExitSuccess
+				if err == nil {
+					want = cli.ExitChanges
+					assertReportedPaths(t, stdout, []string{hookDir})
+				} else if !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				if code != want {
+					t.Fatalf("uninstall = %d: %s%s", code, stdout, stderr)
 				}
 				remaining := readFile(t, filepath.Join(project, tc.file))
 				if !json.Valid(remaining) || !bytes.Contains(remaining, []byte("user-hook")) || bytes.Contains(remaining, []byte("guard.sh")) {

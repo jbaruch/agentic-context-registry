@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -338,7 +339,11 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 	run := func(args ...string) string {
 		t.Helper()
 		stdout, stderr, code := runCLI(t, application, append(args, "--project", projectRoot)...)
-		if code != cli.ExitSuccess || stderr != "" {
+		want := cli.ExitSuccess
+		if args[0] == "uninstall" {
+			want = cli.ExitChanges
+		}
+		if code != want || stderr != "" {
 			t.Fatalf("%v = %d, %q, %q", args, code, stdout, stderr)
 		}
 		return stdout
@@ -440,14 +445,14 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 	assertRootBytecodeCaches(t, projectRoot, otherRoots, true)
 	releaseRoots := skillRoots("acr__example__policy__release")
 	assertReleaseCaches := importSkillHelperCaches(t, projectRoot, releaseRoots)
-	run("uninstall", policy, "--dry-run")
+	assertReportedPaths(t, run("uninstall", policy, "--dry-run"), roots)
 	assertReleaseCaches()
 	for _, root := range releaseRoots {
 		if _, err := os.Lstat(filepath.Join(projectRoot, filepath.FromSlash(root), "SKILL.md")); err != nil {
 			t.Fatalf("dry-run removed managed skill %s: %v", root, err)
 		}
 	}
-	run("uninstall", policy)
+	assertReportedPaths(t, run("uninstall", policy), append(slices.Clone(roots), releaseRoots...))
 	for _, root := range releaseRoots {
 		assertRetiredSkill(t, projectRoot, root)
 	}
@@ -474,7 +479,8 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 		}
 	})
 	stdout, stderr, code := runCLI(t, application, "uninstall", other, "--project", projectRoot)
-	if code != cli.ExitSuccess {
+	assertReportedPaths(t, stdout, otherRoots)
+	if code != cli.ExitChanges {
 		t.Fatalf("uninstall after managed leaves disappeared = %d, %q, %q", code, stdout, stderr)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
@@ -551,6 +557,15 @@ func assertRetiredSkill(t *testing.T, projectRoot, root string) {
 	for _, relative := range []string{"SKILL.md", "run.sh", "references/notes.md", "lib/prune_result.py"} {
 		if _, err := os.Lstat(filepath.Join(projectRoot, filepath.FromSlash(root+"/"+relative))); !os.IsNotExist(err) {
 			t.Errorf("managed file %s/%s = %v, want absent", root, relative, err)
+		}
+	}
+}
+
+func assertReportedPaths(t *testing.T, stdout string, paths []string) {
+	t.Helper()
+	for _, p := range paths {
+		if !strings.Contains(stdout, "\n  "+p+"\n") {
+			t.Errorf("missing remaining path %q in %s", p, stdout)
 		}
 	}
 }
@@ -652,7 +667,8 @@ func TestRetiringSkillFilesPreservesTrackedBytecode(t *testing.T) {
 				t.Fatal("dry-run changed the project")
 			}
 			stdout, stderr, code = runCLI(t, application, args...)
-			if code != cli.ExitSuccess || stderr != "" {
+			assertReportedPaths(t, stdout, roots)
+			if code != cli.ExitChanges || stderr != "" {
 				t.Fatalf("apply = %d, %q, %q", code, stdout, stderr)
 			}
 			ledger := loadLedger(t, projectRoot)
@@ -776,7 +792,8 @@ func TestSkillRemovalPreservesUnownedBytecode(t *testing.T) {
 							t.Fatal(err)
 						}
 						stdout, stderr, code = runCLI(t, application, "uninstall", source, "--project", projectRoot)
-						if code != cli.ExitSuccess || stderr != "" {
+						assertReportedPaths(t, stdout, roots)
+						if code != cli.ExitChanges || stderr != "" {
 							t.Fatalf("retire ownership = %d, %q, %q", code, stdout, stderr)
 						}
 						assertPreserved(t)
@@ -824,7 +841,12 @@ func TestSkillRemovalPreservesUnownedBytecode(t *testing.T) {
 					}
 					assertPreserved(t)
 					stdout, stderr, code = runCLI(t, application, args...)
-					if code != cli.ExitSuccess || stderr != "" {
+					wantExit := cli.ExitSuccess
+					if action == "uninstall" {
+						wantExit = cli.ExitChanges
+						assertReportedPaths(t, stdout, roots)
+					}
+					if code != wantExit || stderr != "" {
 						t.Fatalf("skill removal = %d, %q, %q", code, stdout, stderr)
 					}
 					assertPreserved(t)
@@ -891,7 +913,7 @@ func TestUninstallLockOnlySharedSkill(t *testing.T) {
 				t.Fatal(err)
 			}
 			stdout, stderr, exit := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", root)
-			if exit != 0 || !strings.Contains(stdout, "Run 'acr realize'") {
+			if exit != 0 || !strings.Contains(stdout, "Run acr realize --project '"+root+"' to remove its native outputs") {
 				t.Fatalf("uninstall exit %d: %s %s", exit, stdout, stderr)
 			}
 			const skill = ".agents/skills/acr__example__first__skill0/SKILL.md"

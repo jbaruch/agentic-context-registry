@@ -96,6 +96,21 @@ func renderProjectCommand(words []string, root string, operands []string) string
 	return strings.Join(args, " ")
 }
 
+// UninstallRetry also serves callers that invoke the backend without a CLI runner.
+func UninstallRetry(ctx context.Context, project, source string, dryRun, lockOnly bool) string {
+	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok {
+		return line.recoveryCommand(CommandUninstall, nil)
+	}
+	args := []string{"acr", "uninstall"}
+	if dryRun {
+		args = append(args, "--dry-run")
+	}
+	if lockOnly {
+		args = append(args, "--lock-only")
+	}
+	return renderProjectCommand(args, project, []string{source})
+}
+
 // Encode control bytes in shell syntax so a path cannot insert a terminal
 // escape or another line into an otherwise copyable command.
 func recoveryWord(word string, quote bool) string {

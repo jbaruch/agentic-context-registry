@@ -140,7 +140,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
 	ctx = dependency.WithPackageCache(ctx, root, publishCache)
-	admitted, err := service.admitWindows(ctx, root, "")
+	admitted, err := service.admitWindows(ctx, root)
 	var pending *realize.PendingTransactionError
 	needsAdmission := runtime.GOOS == "windows" && mode == realize.ModeApply && errors.As(err, &pending)
 	if err != nil && !needsAdmission {
@@ -171,7 +171,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 				needsAdmission = true
 			}
 			if needsAdmission {
-				admitted, err = service.admitWindows(ctx, root, "")
+				admitted, err = service.admitWindows(ctx, root)
 				if err != nil {
 					return Result{RolledBack: rolledBack}, err
 				}
@@ -226,9 +226,8 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 }
 
 // admitWindows checks exact state and packages before claiming a clean
-// checkout, or under the claim after recovery. For uninstall, check only
-// packages that will still be rendered.
-func (service *Service) admitWindows(ctx context.Context, root *os.Root, removal string) ([]realize.StateFile, error) {
+// checkout, or under the claim after recovery.
+func (service *Service) admitWindows(ctx context.Context, root *os.Root) ([]realize.StateFile, error) {
 	if runtime.GOOS != "windows" {
 		return nil, nil
 	}
@@ -242,17 +241,15 @@ func (service *Service) admitWindows(ctx context.Context, root *os.Root, removal
 	if err := dependency.CheckWindowsProjectState(state); err != nil {
 		return nil, err
 	}
-	if removal != "" {
-		state, _, err = dependency.PruneDependency(state, removal)
-		if err != nil {
-			return nil, err
-		}
-	}
+	return before, service.checkWindowsPackages(ctx, state)
+}
+
+func (service *Service) checkWindowsPackages(ctx context.Context, state dependency.State) error {
 	resolver, ok := service.loader.(*dependency.Resolver)
 	if !ok {
-		return nil, errors.New("Windows project admission requires the GitHub package resolver")
+		return errors.New("Windows project admission requires the GitHub package resolver")
 	}
-	return before, resolver.CheckWindowsPackages(ctx, state)
+	return resolver.CheckWindowsPackages(ctx, state)
 }
 
 func (service *Service) recoverForApply(ctx context.Context, project *realize.ProjectClaim, before []realize.StateFile, proposed []dependency.LockedDependency) (bool, error) {
