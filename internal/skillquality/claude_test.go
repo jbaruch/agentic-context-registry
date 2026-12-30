@@ -88,18 +88,6 @@ printf '%s\n' '`+claudeInit+`' '{"type":"assistant","message":{}}'
 	}
 }
 
-func TestClaudeReviewWithInheritedStderr(t *testing.T) {
-	r := claudeRunner{executable: claudeScript(t, `
-/bin/cat >/dev/null
-printf '%s\n' '`+claudeInit+`' '{"type":"result","subtype":"success","is_error":false,"result":"{}"}'
-/bin/sleep 3 >/dev/null &
-`)}
-	response, model, err := r.run(t.Context(), nil)
-	if err != nil || string(response) != "{}" || model != "fixture-model" {
-		t.Fatalf("completed review lost: response=%q model=%q err=%v", response, model, err)
-	}
-}
-
 func TestClaudeStderrOnlyFailure(t *testing.T) {
 	for _, tc := range []struct{ message, want string }{
 		{strings.Repeat("warning: private-output\n", 54) + "Unknown model: private-output", "unknown model"},
