@@ -139,9 +139,11 @@ func CheckMissingLock(directory string) error {
 		return err
 	}
 	defer root.Close()
-	state, _, err := dependency.LoadRootStateFiles(root)
-	if err != nil || len(state.Lock.Realization) != 0 {
-		return err
+	// A journal may still need to recover temporarily unreadable state. Check
+	// the receipt conservatively in that case and let recovery diagnose it.
+	state, _, stateErr := dependency.LoadRootStateFiles(root)
+	if stateErr == nil && len(state.Lock.Realization) != 0 {
+		return nil
 	}
 	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
 	if err != nil || !exists {
