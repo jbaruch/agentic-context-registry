@@ -333,7 +333,9 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 	generated := make(map[string]string)
 	for _, target := range ledger.Targets {
 		for _, entry := range target.Entries {
-			managed[target.Path] = append(managed[target.Path], entry.ManagedHash)
+			if entry.ArtifactKind == realize.ArtifactStructuredEntry {
+				managed[target.Path] = append(managed[target.Path], entry.ManagedHash)
+			}
 			if target.Ownership == realize.OwnershipGenerated && entry.ArtifactKind == realize.ArtifactFile && entry.ManagedHash == target.OutputHash {
 				generated[target.Path] = target.OutputHash
 			}
@@ -356,10 +358,11 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 	canonicalMCP, mcpRetained, mcpBlockers := args.mcpRetirementDecisions(inventory)
 	plan.Retained = append(plan.Retained, mcpRetained...)
 	blockers = append(blockers, mcpBlockers...)
-	hosts, err := finalizationConfigHosts(snapshot)
+	hosts, err := finalizationConfigHosts(snapshot, plan.Edits)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
 	}
+	var keepReason string
 	for _, host := range hosts {
 		observed, readErr := snapshot.ReadFile(host.path)
 		if errors.Is(readErr, fs.ErrNotExist) {
@@ -376,6 +379,12 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 						continue
 					}
 				}
+			}
+			if strings.HasSuffix(host.path, ".md") {
+				if keepReason == "" {
+					keepReason = "cannot inspect hook frontmatter at " + migrate.DiagnosticToken(host.path)
+				}
+				continue
 			}
 			if host.readOnlyHooks {
 				return migrate.FinalizePlan{}, nil, &preserve.ConflictError{
@@ -449,17 +458,12 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 			}
 		}
 		if host.agent != "" || host.readOnlyHooks {
-			before := len(plan.Retained)
-			if err := host.checkRetainedHooks(snapshot, after, &plan, managed[host.path]); err != nil {
+			reason, err := host.checkRetainedHooks(snapshot, after, managed[host.path])
+			if err != nil {
 				return migrate.FinalizePlan{}, nil, err
 			}
-			// One preview command covers every skill link this hook protects.
-			for i := before; i < len(plan.Retained); i++ {
-				item := &plan.Retained[i]
-				if item.Kind == "skill" {
-					item.Reason = "kept all skill links (" + item.Reason + "). Review the hook, then run " + args.command(reviewFinalization)
-					break
-				}
+			if keepReason == "" {
+				keepReason = reason
 			}
 		}
 		if len(removed) == 0 {
@@ -476,6 +480,9 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 			})
 		}
 		plan.Edits = append(plan.Edits, edit)
+	}
+	if keepReason != "" {
+		args.keepHookInputs(&plan, keepReason)
 	}
 	// A live native link still needs the plugin that owns its target.
 	// Otherwise the next inventory would classify that link as an orphan.
@@ -568,13 +575,71 @@ func finalizationConfigs() []finalizationConfig {
 	}
 }
 
+// Only leading parent steps can be resolved without crossing another link.
+// Leave any other alias for the confined snapshot to flag as unreadable.
+func linkedSkillPath(root, link, target string) string {
+	dir := filepath.Dir(link)
+	if filepath.IsAbs(target) {
+		dir = "."
+		target = strings.TrimPrefix(target, filepath.ToSlash(root)+"/")
+	}
+	for dir != "." && strings.HasPrefix(target, "../") {
+		dir, target = filepath.Dir(dir), target[3:]
+	}
+	if !fs.ValidPath(target) {
+		return link
+	}
+	return filepath.ToSlash(filepath.Join(dir, target))
+}
+
 // Read-only hosts participate in hook checks but never supply removal selectors.
-func finalizationConfigHosts(snapshot adapter.DirectorySnapshot) ([]finalizationConfig, error) {
+func finalizationConfigHosts(snapshot *adapter.RootSnapshot, edits []migrate.FinalizeEdit) ([]finalizationConfig, error) {
 	hosts := finalizationConfigs()
 	for _, path := range []string{".agent/hooks.json", ".agents/hooks.json", "_agent/hooks.json", "_agents/hooks.json"} {
 		hosts = append(hosts, finalizationConfig{path: path, format: adapter.ConfigJSON, readOnlyHooks: true, antigravity: true})
 	}
-	readOnly := []string{".claude/settings.local.json"}
+	readOnly := []string{".claude/settings.local.json", ".codex/hooks.json", ".github/copilot/settings.json", ".github/copilot/settings.local.json"}
+	for _, dir := range []string{".claude/skills", ".grok/skills"} {
+		entries, err := snapshot.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			name := entry.Path
+			if entry.Mode&fs.ModeSymlink != 0 {
+				if slices.ContainsFunc(edits, func(edit migrate.FinalizeEdit) bool {
+					return edit.Path == name && edit.Operation == "delete"
+				}) {
+					continue
+				}
+				target, err := snapshot.ReadLink(name)
+				if err != nil {
+					return nil, err
+				}
+				name = linkedSkillPath(snapshot.RootPath(), name, filepath.ToSlash(target))
+			} else if !entry.Mode.IsDir() {
+				continue
+			}
+			readOnly = append(readOnly, name+"/SKILL.md")
+		}
+	}
+	for _, dir := range []string{".claude/agents", ".claude/commands", ".grok/agents", ".github/agents"} {
+		files, err := adapter.WalkSnapshot(snapshot, dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			if !file.Mode.IsDir() && strings.HasSuffix(file.Path, ".md") {
+				readOnly = append(readOnly, file.Path)
+			}
+		}
+	}
 	for _, dir := range []string{".github/hooks", ".grok/hooks"} {
 		files, err := snapshot.ReadDir(dir)
 		if errors.Is(err, fs.ErrNotExist) {

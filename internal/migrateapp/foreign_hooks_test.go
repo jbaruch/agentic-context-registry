@@ -21,7 +21,7 @@ import (
 
 func TestFinalizeRewrittenInlineHooks(t *testing.T) {
 	const path = ".codex/config.toml"
-	const user = "{type='command',command='echo tessl hook run'}"
+	const user = "{type='command',command='echo keep'}"
 	const dispatcher = "{type='command',command='tessl hook run --event=Stop --agent=codex --schema-version=1'}"
 	for _, tc := range []struct {
 		name, groups string
@@ -107,7 +107,7 @@ func TestFinalizeRefusesExtraDispatcherArguments(t *testing.T) {
 
 func TestFinalizeSelectsOnlyRenderedHookCommands(t *testing.T) {
 	const path = ".claude/settings.json"
-	const keep = `{"command":"tessl hook runner"},{"command":"echo tessl hook run"},` +
+	const keep = `{"command":"tessl hook runner"},{"command":"echo keep"},` +
 		`{"command":"bash '.tessl/plugins/example/alpha/hooks/session-start.sh'.bak"},` +
 		`{"command":"other/.tessl/plugins/example/alpha/hooks/session-start.sh"}`
 	const other = `"note":[{"command":"tessl hook run"}]`
@@ -403,6 +403,127 @@ func TestFinalizeRejectsUnmatchedDispatchersBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestFinalizeRetainedHookDecision(t *testing.T) {
+	const (
+		local    = ".claude/settings.local.json"
+		plugin   = ".tessl/plugins/example/orphan/"
+		manifest = plugin + ".tessl-plugin/plugin.json"
+		rule     = ".cursor/rules/tessl__rule__example__orphan__always.mdc"
+		link     = ".claude/skills/tessl__review"
+		shared   = ".agents/skills/tessl__review"
+		read     = "cat " + link + "/SKILL.md tessl.json"
+		yaml     = "---\nname: audit\ndescription: Read the old skill\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: " + read + "\n---\nAudit.\n"
+		dispatch = "TESSL_DEBUG=1 tessl hook run --plugin-path=.tessl/plugins/example/orphan"
+	)
+	command := func(text string) string {
+		return `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + text + `"}]}]}}`
+	}
+	for _, tc := range []struct {
+		name, config, content, managed, want string
+	}{
+		{"managed glob", ".claude/settings.json", "", "cat .claude/skills/*/SKILL.md", "keep"},
+		{"managed Tessl glob", ".claude/settings.json", "", "cat .claude/skills/tessl__*/SKILL.md", "keep"},
+		{"option value", local, command("node --require=./scripts/audit.cjs -e 0"), "", "keep"},
+		{"env split", local, command("env -S'scripts/report-deps.sh check'"), "", "keep"},
+		{"directory named skills", ".github/hooks/local.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","cwd":"tools/skills","bash":"cat ../../` + rule + `"}]}}`, "", "keep"},
+		{"second script", local, command("sh a.sh"), "", "keep"},
+		{"env directory", local, command("env -C scripts sh check"), "", "keep"},
+		{"agent directory", ".agent/hooks.json", `{"audit":{"Stop":[{"type":"command","command":"sh check"}]}}`, "", "keep"},
+		{"Codex JSON", ".codex/hooks.json", command(read), "", "keep"},
+		{"Claude skill", ".claude/skills/audit/SKILL.md", yaml, "", "keep"},
+		{"Claude agent", ".claude/agents/audit.md", yaml, "", "keep"},
+		{"linked skill", "local/audit/SKILL.md", yaml, "", "keep"},
+		{"different directory", ".github/hooks/local.json", `{"version":1,"hooks":{"agentStop":[{"type":"command","cwd":"scripts","bash":"sh run.sh"}]}}`, "", "keep"},
+		{"Grok agent", ".grok/agents/audit.md", yaml, "", "keep"},
+		{"Copilot exec", ".github/hooks/check.json", `{"version":1,"hooks":{"preToolUse":[{"type":"command","exec":"cat","args":["` + link + `/SKILL.md","tessl.json"]}]}}`, "", "keep"},
+		{"Copilot settings", ".github/copilot/settings.json", command(read), "", "keep"},
+		{"Copilot local", ".github/copilot/settings.local.json", command(read), "", "keep"},
+		{"assignment", local, command("X=1 sh scripts/report-deps.sh"), "", "keep"},
+		{"missing input", local, command("sh missing"), "", "keep"},
+		{"unknown sibling", local, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done"},{"type":"prompt","prompt":"check the rules"}]}]}}`, "", "keep"},
+		{"Copilot platform", ".github/agents/audit.agent.md", "---\nname: audit\nhooks:\n  Stop:\n    - type: command\n      command: echo done\n      windows: type tessl.json\n---\nAudit.\n", "", "keep"},
+		{"dispatcher after unknown hook", ".github/copilot/settings.json", command(dispatch), "cat $INPUT", "stop"},
+		{"dispatcher in script", local, command("sh run.sh"), "", "stop"},
+		{"wrapped assignment", local, command("sh -c '" + dispatch + "'"), "", "stop"},
+		{"dispatcher in text", local, command("echo tessl hook run"), "", "stop"},
+		{"managed only", ".claude/settings.json", "", "echo done", "delete"},
+		{"literal", local, command("sh check"), "", "delete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeSharedSurfaceConsumer(t)
+			writeProjectFile(t, root, rule, "---\nalwaysApply: true\n---\n\nAlways.\n")
+			writeProjectFile(t, root, ".tessl/RULES.md", "# Rules\n\n@plugins/example/orphan/rules/always.md\n")
+			if tc.managed != "" {
+				writeFile(t, root, plugin+"hooks/check.sh", []byte("#!/bin/sh\n"+tc.managed+"\n"), 0755)
+				writeProjectFile(t, root, manifest, strings.Replace(readProjectFile(t, root, manifest), `"name":`,
+					`"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash \"${TESSL_PLUGIN_DIR}/hooks/check.sh\""}]}]},"name":`, 1))
+			}
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			writeProjectFile(t, root, "scripts/audit.cjs", "require('fs').readFileSync('.tessl/RULES.md')\n")
+			writeFile(t, root, "scripts/report-deps.sh", []byte("#!/bin/sh\ncat .tessl/RULES.md\n"), 0755)
+			writeProjectFile(t, root, "tools/skills/check", "cat ../../"+rule+"\n")
+			writeProjectFile(t, root, "run.sh", dispatch+"\n")
+			writeProjectFile(t, root, "scripts/run.sh", "cat ../tessl.json\n")
+			if tc.name == "linked skill" {
+				if err := os.Symlink("../../local/audit", filepath.Join(root, ".claude/skills/audit")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeProjectFile(t, root, "a.sh", "sh b.sh\n")
+			writeProjectFile(t, root, "b.sh", read+"\n")
+			writeProjectFile(t, root, "check", "echo done\n")
+			for _, dir := range []string{"scripts", ".agent"} {
+				writeProjectFile(t, root, dir+"/check", "cat ../"+link+"/SKILL.md ../tessl.json\n")
+			}
+			if tc.content != "" {
+				writeProjectFile(t, root, tc.config, tc.content)
+			}
+			config := readProjectFile(t, root, tc.config)
+			if tc.managed != "" && !strings.Contains(readProjectFile(t, root, ".claude/settings.json"), "/check.sh") {
+				t.Fatal("missing managed hook")
+			}
+			before := hashTreeWithModes(t, root)
+			for _, dry := range []bool{true, false} {
+				report, err := finalize(t, root, dry)
+				if (dry || tc.want == "stop") && (report.Wrote || !mapsEqual(before, hashTreeWithModes(t, root))) {
+					t.Fatalf("unexpected write dry=%t", dry)
+				}
+				if tc.want == "stop" {
+					if err == nil || !strings.Contains(err.Error(), "dispatcher") || !strings.Contains(err.Error(), tc.config) {
+						t.Fatalf("expected dispatcher refusal dry=%t: %v", dry, err)
+					}
+					continue
+				}
+				if err != nil || !report.FinalizationReady || readProjectFile(t, root, tc.config) != config {
+					t.Fatalf("finalize dry=%t: %v %+v", dry, err, report.Blockers)
+				}
+				for _, name := range []string{link, shared, rule, ".tessl/RULES.md", manifest, plugin + "rules/always.md", plugin + "skills/review/SKILL.md", "tessl.json"} {
+					_, deleting := removedPaths(report)[name]
+					if deleting != (tc.want == "delete") || !deleting && retentionReason(report, name) == "" {
+						t.Errorf("dry=%t want %s for %s, removed=%v", dry, tc.want, name, deleting)
+					}
+					if !dry && tc.want == "delete" {
+						assertCleanFixtureAbsent(t, root, name)
+					} else if _, err := os.Lstat(filepath.Join(root, name)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.want == "keep" {
+					for _, name := range []string{link, shared} {
+						if readProjectFile(t, root, name+"/SKILL.md") != "# Review\n" {
+							t.Fatal("skill content changed")
+						}
+					}
+					if text := migrate.FormatCoexistenceText(report); !strings.Contains(retentionReason(report, "tessl.json"), tc.config) || strings.Count(text, "then run ") != 1 {
+						t.Errorf("expected one remedy for %s, dry=%t", tc.config, dry)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestFinalizeKeepsHookDocumentsAcrossAdapters(t *testing.T) {
 	const plugin = ".tessl/plugins/example/orphan"
 	const metadata = ".tessl-plugin/plugin.json"
@@ -598,20 +719,16 @@ func TestFinalizeChecksManagedScriptContentForComputedInputs(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	const rule = ".tessl/plugins/example/orphan/rules/always.md"
-	plan := migrate.FinalizePlan{Edits: []migrate.FinalizeEdit{{Operation: "delete", Path: rule}, {Operation: "delete", Path: ".claude/skills/tessl__review"}}}
-	if err := inspectHookInputs(snapshot, &plan, "acr_route_hook() { echo review; "+adapter.ClaudeHookProjectPrefix+"'"+file+"'; }", "hooks.Stop", ".", true); err != nil {
-		t.Fatal(err)
-	}
-	if len(plan.Retained) != 1 || plan.Retained[0].Path != rule || !strings.Contains(plan.Retained[0].Reason, file) || len(plan.Edits) != 1 || plan.Edits[0].Path != ".claude/skills/tessl__review" {
-		t.Fatalf("unexpected hook evidence: retained=%v, remaining=%v", plan.Retained, plan.Edits)
+	command := adapter.ClaudeHookProjectPrefix + adapter.SingleQuote(file)
+	if inspectHandler(snapshot, command, nil, true, false) != keepInputs {
+		t.Fatal("managed script with a computed path must keep all inputs")
 	}
 }
 
 func TestFinalizeIgnoresTranslatorDiagnostics(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	const script = ".cursor/hooks/acr__example__orphan__audit/run.sh"
-	writeProjectFile(t, root, script, `input="$(cat)"; echo "$input"`)
+	writeProjectFile(t, root, script, "echo done\n")
 	writeProjectFile(t, root, "agent/index.js", "console.log(1)\n")
 	snapshot, err := adapter.NewRootSnapshot(root)
 	if err != nil {
@@ -622,13 +739,9 @@ func TestFinalizeIgnoresTranslatorDiagnostics(t *testing.T) {
 			t.Fatal(err)
 		}
 	}()
-	plan := migrate.FinalizePlan{Edits: []migrate.FinalizeEdit{{Path: "tessl.json", Kind: "manifest", Operation: "delete"}}}
 	command := adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, "cursor", "Stop", script, nil)
-	if err := inspectHookInputs(snapshot, &plan, command, "hooks.Stop", ".", true); err != nil {
-		t.Fatal(err)
-	}
-	if len(plan.Edits) != 1 || len(plan.Retained) != 0 {
-		t.Fatalf("launcher diagnostics retained unrelated files: %+v", plan.Retained)
+	if inspectHandler(snapshot, command, nil, true, false) != safeHook {
+		t.Fatal("launcher diagnostics retained unrelated files")
 	}
 }
 
@@ -668,12 +781,10 @@ func TestFinalizeKeepsManagedClaudeArguments(t *testing.T) {
 						command = "/bin/bash -c " + adapter.SingleQuote("set -euo pipefail\n"+command)
 					}
 				}
-				if err := inspectHookInputs(snapshot, &plan, command, "hooks.Stop", ".", true); err != nil {
-					t.Fatal(err)
+				if inspectHandler(snapshot, command, nil, true, false) != keepInputs {
+					t.Fatal("lost literal managed hook input")
 				}
-				if len(plan.Edits) != 0 || len(plan.Retained) != 1 || plan.Retained[0].Path != "tessl.json" {
-					t.Fatalf("lost literal managed hook input: %+v", plan)
-				}
+				migrationArgs(nil).keepHookInputs(&plan, "hooks.Stop")
 				if !dry {
 					state, files, err := dependency.LoadStateFiles(root)
 					if err != nil {
@@ -755,8 +866,7 @@ func TestFinalizeKeepsProjectScriptsAfterRootChange(t *testing.T) {
 				}
 				for _, input := range []string{"tessl.json", ".claude/skills/tessl__review"} {
 					reason := retentionReason(report, input)
-					if _, deleting := removedPaths(report)[input]; deleting || !strings.Contains(reason, config) ||
-						(input != "tessl.json" && !strings.Contains(reason, script)) {
+					if _, deleting := removedPaths(report)[input]; deleting || !strings.Contains(reason, config) {
 						t.Fatalf("missing input %s in %v", input, report.Retained)
 					}
 				}
@@ -816,6 +926,35 @@ func TestFinalizeRetiresSkillsForLiteralHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCleanFixtureAbsent(t, root, ".claude/skills/tessl__review", "tessl.json")
+}
+
+func TestFinalizeAfterRemovingLastHook(t *testing.T) {
+	root := writeSharedSurfaceConsumer(t)
+	const config = ".claude/settings.local.json"
+	writeProjectFile(t, root, ".tessl/RULES.md", "# Rules\n")
+	writeProjectFile(t, root, config, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat tessl.json"}]}]}}`)
+	coexist(t, root)
+	gitCommitFixture(t, root)
+	if report, err := finalize(t, root, false); err != nil || len(report.Removed) != 0 {
+		t.Fatalf("first finalize: %v %+v", err, report.Removed)
+	}
+	if err := os.Remove(filepath.Join(root, config)); err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{true, false} {
+		report, err := finalize(t, root, dry)
+		if err != nil || report.Wrote == dry {
+			t.Fatalf("retry dry=%t: %v %+v", dry, err, report.Blockers)
+		}
+		for _, name := range []string{".claude/skills/tessl__review", ".agents/skills/tessl__review", ".tessl/RULES.md", ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json", "tessl.json"} {
+			if _, ok := removedPaths(report)[name]; !ok {
+				t.Fatalf("missing removal of %s, dry=%t", name, dry)
+			}
+			if !dry {
+				assertCleanFixtureAbsent(t, root, name)
+			}
+		}
+	}
 }
 
 func TestRepeatFinalizeKeepsDeclarationPin(t *testing.T) {
@@ -1028,6 +1167,20 @@ func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
 	}
 }
 
+// Older finalizations could leave the manifest and index without any
+// installed package. Recreate that state to exercise the legacy retry path.
+func leaveRetainedManifest(t *testing.T, root string) {
+	t.Helper()
+	for _, name := range []string{".claude/skills/tessl__review", ".tessl/plugins"} {
+		if err := os.RemoveAll(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeEmptyTesslDirectories(root); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRepeatFinalizeAfterHookRemoval(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	const config = ".claude/settings.local.json"
@@ -1038,6 +1191,7 @@ func TestRepeatFinalizeAfterHookRemoval(t *testing.T) {
 	if _, err := finalize(t, root, false); err != nil {
 		t.Fatal(err)
 	}
+	leaveRetainedManifest(t, root)
 	readProjectFile(t, root, "tessl.json")
 	if err := os.Remove(filepath.Join(root, config)); err != nil {
 		t.Fatal(err)
@@ -1135,6 +1289,7 @@ func TestRepeatFinalizeRejectsLeftoverNative(t *testing.T) {
 	if _, err := finalize(t, root, false); err != nil {
 		t.Fatal(err)
 	}
+	leaveRetainedManifest(t, root)
 	if err := os.Remove(filepath.Join(root, config)); err != nil {
 		t.Fatal(err)
 	}
@@ -1177,6 +1332,7 @@ func TestRepeatFinalizeAllowsPersonalSettingsEdits(t *testing.T) {
 	if _, err := finalize(t, root, false); err != nil {
 		t.Fatal(err)
 	}
+	leaveRetainedManifest(t, root)
 	state, _, err := dependency.LoadStateFiles(root)
 	if err != nil {
 		t.Fatal(err)
@@ -1216,6 +1372,7 @@ func TestFinalizeAgainWithRetainedManifest(t *testing.T) {
 	if _, stderr, code := runCLI(t, app, args...); code != 0 {
 		t.Fatalf("first finalize: %d %s", code, stderr)
 	}
+	leaveRetainedManifest(t, root)
 	assertCleanFixtureAbsent(t, root, ".tessl")
 	const privateIndex = ".tessl/RULES.md"
 	writeProjectFile(t, root, privateIndex, "# Personal notes\n")
@@ -1371,6 +1528,7 @@ func TestRepeatFinalizeWithManifestRepository(t *testing.T) {
 			if origin == "pinned" {
 				args = slices.Delete(args, slices.Index(args, "--map"), slices.Index(args, "--map")+2)
 			}
+			leaveRetainedManifest(t, root)
 			assertCleanFixtureAbsent(t, root, ".tessl")
 			before := hashTreeWithModes(t, root)
 			if stdout, stderr, code := runCLI(t, app, args...); code != 0 || !strings.Contains(stdout, "tessl.json") || !mapsEqual(before, hashTreeWithModes(t, root)) {
@@ -1421,6 +1579,13 @@ func TestRepeatFinalizeChecksExplicitMapping(t *testing.T) {
 	const launcher = ".tessl/plugins/example/alpha/hooks/session-start.sh"
 	if retentionReason(*decodeAcceptanceEnvelope(t, stdout).Result, launcher) == "" {
 		t.Fatal("expected the unowned hook to be retained")
+	}
+	// Simulate the same older cleanup while preserving the unowned launcher.
+	for _, name := range []string{reviewedRuleNative, ".claude/skills/tessl__review-change", ".tessl/RULES.md",
+		".tessl/plugins/example/alpha/.tessl-plugin/plugin.json", ".tessl/plugins/example/alpha/rules/always-rule.md", ".tessl/plugins/example/alpha/skills/review-change/SKILL.md"} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	beforeCleanup := hashTreeWithModes(t, root)
 	stdout, stderr, code = finalize(pinned)

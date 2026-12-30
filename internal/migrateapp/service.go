@@ -1307,11 +1307,9 @@ func (host finalizationConfig) tesslHookOwnership(content []byte, projectDirecto
 	for event, groups := range events {
 		host.walkHookCommands(groups, func(_, command string, hook map[string]any) bool {
 			args := hook["args"]
-			if isDispatcher(command, args) {
-				for _, pkg := range inventory.Packages {
-					if command == dispatcherCommand(".tessl/plugins/"+pkg.TesslIdentity, event, host.agent) {
-						dispatcher = true
-					}
+			for _, pkg := range inventory.Packages {
+				if command == dispatcherCommand(".tessl/plugins/"+pkg.TesslIdentity, event, host.agent) {
+					dispatcher = true
 				}
 			}
 			if installedPluginScript(hookScript(command, args), projectDirectory, inventory) {
@@ -1340,10 +1338,14 @@ func hookScript(command string, args any) string {
 	if strings.ContainsAny(command, "&|;<>\n\r`\\()") {
 		return ""
 	}
-	if word := hookWords.FindString(command); word != "" && strings.HasPrefix(command, word) {
-		command = inlineHookText(word)
-	} else {
-		return ""
+	if strings.HasPrefix(command, "\"") || strings.HasPrefix(command, "'") {
+		name, rest, closed := strings.Cut(command[1:], command[:1])
+		if !closed || rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+			return ""
+		}
+		command = name
+	} else if end := strings.IndexAny(command, " \t"); end >= 0 {
+		command = command[:end]
 	}
 	if strings.ContainsAny(command, "'\"") {
 		return ""
