@@ -90,7 +90,7 @@ type reviewResult struct {
 
 var errInvalidResponse = errors.New("invalid native review response")
 
-func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root) (cli.Result, error) {
+func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root, index, skillCount int, stopped error) (cli.Result, error) {
 	if root == nil {
 		path, err := skillFile(invocation.ProjectDirectory, invocation.SkillPath)
 		if err != nil {
@@ -109,24 +109,40 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 	if len(bytes.TrimSpace(data)) == 0 {
 		return cli.Result{}, skillReadError(invocation.SkillPath, errors.New("provide nonempty skill text to review"))
 	}
+	if stopped != nil {
+		return cli.Result{}, stopped
+	}
 	lines := normalizedLines(data)
 	prompt, err := reviewPrompt(lines)
 	if err != nil {
 		return cli.Result{}, skillReadError(invocation.SkillPath, err)
 	}
+	if runner == nil {
+		executable, err := reviewExecutable(ctx, invocation)
+		if err != nil {
+			return cli.Result{}, reviewRunnerError(invocation, err)
+		}
+		switch invocation.SkillReviewRunner {
+		case "codex":
+			runner = codexRunner{input: &invocation, executable: executable}
+		case "claude", "claude-code":
+			runner = claudeRunner{input: &invocation, executable: executable}
+		default:
+			runner = agentRunner{input: &invocation, executable: executable}
+		}
+	}
+	if invocation.Progress != nil {
+		display := invocation.SkillPath
+		if filepath.Base(display) != "SKILL.md" {
+			display = filepath.Join(display, "SKILL.md")
+		}
+		if err := invocation.Progress(fmt.Sprintf("Reviewing %d of %d: %s with %s…", index, skillCount, cli.DiagnosticToken(display), invocation.SkillReviewRunner)); err != nil {
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "output_failed", Cause: err, Actionable: true}.WithMessage("Cannot show review progress: %v\nCheck that stderr is writable.", err)
+		}
+	}
 	response, model, err := runner.run(ctx, prompt)
 	if err != nil {
-		if errors.Is(err, errInvalidResponse) {
-			return cli.Result{}, invalidReview(err)
-		}
-		if errors.Is(err, context.Canceled) {
-			return cli.Result{}, adviceRefusal(cli.ExitOperational, "review_runner_unavailable",
-				fmt.Sprintf("%s review interrupted (%s)", invocation.SkillReviewRunner, err), "To score this skill, run the review again.", err)
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("%s review interrupted (%s)", invocation.SkillReviewRunner, err)
-		}
-		return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
+		return cli.Result{}, reviewRunnerError(invocation, err)
 	}
 	answer, total, err := parseReview(response, lines)
 	if err != nil {
@@ -144,6 +160,20 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 		Total:       total, MaxTotal: 16, reviewAnswer: answer,
 	}
 	return cli.Result{Value: out, Message: renderReview(out)}, nil
+}
+
+func reviewRunnerError(invocation cli.Invocation, err error) error {
+	if errors.Is(err, errInvalidResponse) {
+		return invalidReview(err)
+	}
+	if errors.Is(err, context.Canceled) {
+		return adviceRefusal(cli.ExitOperational, "review_runner_unavailable",
+			fmt.Sprintf("%s review interrupted (%s)", invocation.SkillReviewRunner, err), "To score this skill, run the review again.", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("%s review interrupted (%s)", invocation.SkillReviewRunner, err)
+	}
+	return refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
 }
 
 func invalidReview(err error) error {

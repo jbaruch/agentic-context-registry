@@ -983,6 +983,45 @@ func TestProjectAccessDiagnostic(t *testing.T) {
 	}
 }
 
+func TestReviewProgressOnlyOnInteractiveText(t *testing.T) {
+	for _, tc := range []struct{ terminal, json bool }{{false, false}, {true, true}} {
+		var stdout, stderr bytes.Buffer
+		args := []string{"review", "--runner", "claude"}
+		if tc.json {
+			args = append(args, "--json")
+		}
+		app := ApplicationFunc(func(_ context.Context, input Invocation) (Result, error) {
+			if input.Progress != nil {
+				t.Errorf("progress enabled for %+v", tc)
+			}
+			return Result{Value: struct{}{}}, nil
+		})
+		if code := New(&stdout, &stderr, app, Build{Version: "test"}).WithTerminalProgress(tc.terminal).Run(t.Context(), args); code != 0 {
+			t.Fatalf("exit %d: %s", code, &stderr)
+		}
+	}
+}
+
+func TestAuthorHelpExplainsLocalAndRemoteChecks(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		details []string
+	}{
+		{"validate", []string{"[PACKAGE_DIR]"}},
+		{"publish", []string{"Git checkout", "--dry-run", "GitHub", "Nothing is uploaded"}},
+	} {
+		var out, diag bytes.Buffer
+		if code := New(&out, &diag, nil, Build{}).Run(t.Context(), []string{tc.command, "--help"}); code != 0 {
+			t.Fatalf("%d: %s", code, &diag)
+		}
+		for _, detail := range tc.details {
+			if !strings.Contains(out.String(), detail) {
+				t.Errorf("missing %q in %s", detail, &out)
+			}
+		}
+	}
+}
+
 func TestSessionMaintenanceOmitsDevelopmentBuild(t *testing.T) {
 	t.Setenv("SESSION_START_MODE", "native")
 	first := Notice{Code: "shared_file_requires_commit", Message: "commit AGENTS.md"}

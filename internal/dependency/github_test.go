@@ -716,13 +716,14 @@ func TestResolveLatestWithoutTagAdvisesPublisher(t *testing.T) {
 func TestResolveLatestOtherUnprocessableKeepsGenericDiagnostic(t *testing.T) {
 	t.Parallel()
 
+	summary := "Validation Failed " + strings.Repeat("x", 65536)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/repos/owner/plugin/releases/latest" {
 			writeTestResponse(t, writer, `{"id":42,"tag_name":"v1.2.3"}`)
 			return
 		}
 		writer.WriteHeader(http.StatusUnprocessableEntity)
-		writeTestResponse(t, writer, `{"message":"Validation Failed"}`)
+		writeTestResponse(t, writer, fmt.Sprintf(`{"message":%q,"errors":[{"field":"target_commitish","code":"custom","message":"No commit found under this repository rule"}]}`, summary))
 	}))
 	defer server.Close()
 	client := newGitHubClient(server.URL, server.Client())
@@ -732,4 +733,9 @@ func TestResolveLatestOtherUnprocessableKeepsGenericDiagnostic(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "has no matching tag") || !strings.Contains(err.Error(), "Validation Failed") {
 		t.Fatalf("Resolve(latest) error = %v, want the generic 422 diagnostic", err)
 	}
+	var api *GitHubAPIError
+	if !errors.As(err, &api) || len(api.Summary) >= len(summary) || len(err.Error()) >= len(summary) || !strings.Contains(err.Error(), "[truncated]") {
+		t.Fatal("expected bounded GitHub diagnostics with a truncation marker")
+	}
+
 }

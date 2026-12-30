@@ -18,7 +18,10 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
-type agentRunner struct{ input *cli.Invocation }
+type agentRunner struct {
+	input      *cli.Invocation
+	executable string
+}
 
 func lookupReviewExecutable(agent string) (string, error) {
 	switch agent {
@@ -53,7 +56,7 @@ func reviewExecutable(ctx context.Context, input cli.Invocation) (string, error)
 			return path, nil
 		}
 	}
-	return "", diagnostic.WithAdvice(errors.New("Cursor Agent unavailable"), "install cursor-agent or the Cursor agent CLI on PATH")
+	return "", diagnostic.WithAdvice(fmt.Errorf("Cursor Agent %w", errExecutableUnavailable), "install cursor-agent or the Cursor agent CLI and add its directory to PATH using an absolute path")
 }
 
 func isCursorAgent(ctx context.Context, parent, path string) (matches bool, err error) {
@@ -128,10 +131,6 @@ func disableCopilotMCP(ctx context.Context, cmd *exec.Cmd) error {
 
 func (r agentRunner) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
 	name := r.input.SkillReviewRunner
-	path, err := reviewExecutable(ctx, *r.input)
-	if err != nil {
-		return nil, "", err
-	}
 	var args []string
 	var parse func([]byte, *agentReview) error
 	switch name {
@@ -158,7 +157,7 @@ func (r agentRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 	if model := r.input.SkillReviewModel; model != "" {
 		args = append(args, "--model", model)
 	}
-	return runNativeReview(ctx, r.input, name, path, args, prompt, func(reader io.Reader) ([]byte, string, error) {
+	return runNativeReview(ctx, r.input, name, r.executable, args, prompt, func(reader io.Reader) ([]byte, string, error) {
 		return readAgentReview(reader, name, parse)
 	})
 }

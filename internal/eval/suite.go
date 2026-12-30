@@ -31,7 +31,7 @@ type criterion struct {
 	Weight int    `json:"weight"`
 }
 
-func discover(root *os.Root, pkg manifest.Manifest, skill string) ([]scenario, error) {
+func discover(root *os.Root, pkg manifest.Manifest) ([]scenario, error) {
 	dir, err := pkg.EvalsPath()
 	if err != nil {
 		return nil, err
@@ -100,13 +100,6 @@ func discover(root *os.Root, pkg manifest.Manifest, skill string) ([]scenario, e
 				return nil, err
 			}
 			scenarios = append(scenarios, s)
-		}
-	}
-	// Validate every scenario before narrowing the plan.
-	if skill != "" {
-		scenarios = slices.DeleteFunc(scenarios, func(s scenario) bool { return s.Skill == nil || *s.Skill != skill })
-		if len(scenarios) == 0 {
-			return nil, fmt.Errorf("no scenarios for --skill %q under %s/skills", skill, dir)
 		}
 	}
 	if len(scenarios) == 0 {

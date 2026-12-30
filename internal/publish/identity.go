@@ -24,6 +24,7 @@ const (
 
 // Error is a stable publisher refusal with a machine-readable code.
 type Error struct {
+	Actionable  bool
 	TextMessage string
 	Code        string
 	Message     string

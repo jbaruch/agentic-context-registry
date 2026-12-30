@@ -88,6 +88,9 @@ func lintSkill(invocation cli.Invocation, scoped, project *os.Root) (cli.Result,
 	checked := fmt.Sprintf(checkedLocations, skillDir, project.Name())
 	for _, issue := range out.Findings {
 		detail := cli.DiagnosticToken(issue.Detail)
+		if issue.Code == "description" {
+			detail = issue.Detail
+		}
 		// Quote each location separately so a long path cannot hide the next one.
 		if target, ok := strings.CutSuffix(issue.Detail, checked); ok && issue.Code == "missing_reference" {
 			detail = cli.DiagnosticToken(target) + fmt.Sprintf(checkedLocations, cli.DiagnosticToken(skillDir), cli.DiagnosticToken(project.Name()))
@@ -97,7 +100,11 @@ func lintSkill(invocation cli.Invocation, scoped, project *os.Root) (cli.Result,
 	}
 	result := cli.Result{Value: out, Message: strings.TrimSuffix(message.String(), "\n")}
 	if failed {
-		return result, refusal(cli.ExitOperational, "skill_lint_failed", "correct the reported skill lint errors and rerun acr lint", nil)
+		message := "correct the reported skill lint errors"
+		if scoped == nil {
+			message += " and rerun " + string(invocation.AuthorCommand())
+		}
+		return result, refusal(cli.ExitOperational, "skill_lint_failed", message, nil)
 	}
 	return result, nil
 }
@@ -179,9 +186,9 @@ func lint(data []byte, root, packageRoot *os.Root, folder, name string, maxLines
 	if field, ok := fields["script"]; ok {
 		value, isString := skillfrontmatter.String(field)
 		if !isString || strings.TrimSpace(value) == "" || !relativePath(value) {
-			add("error", "script", "expected a relative script path", 1)
+			add("error", "script", "expected a relative script path", field.Line+1)
 		} else {
-			checkPath(root, nil, folder, value, "script", 1, add)
+			checkPath(root, nil, folder, value, "script", field.Line+1, add)
 		}
 	}
 	return result

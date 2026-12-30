@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const lintableSkill = "---\nname: %s\ndescription: Demo.\n---\n"
@@ -39,7 +40,7 @@ func TestMain(m *testing.M) {
 			os.Exit(2)
 		}()
 	}
-	os.Exit(cli.New(os.Stdout, os.Stderr, NewApplication(nil), cli.Build{}).Run(ctx, os.Args[3:]))
+	os.Exit(cli.New(os.Stdout, os.Stderr, NewApplication(nil), cli.Build{}).WithTerminalProgress(os.Args[2] == "interactive").Run(ctx, os.Args[3:]))
 }
 
 func runReviewFixture(t *testing.T, bin, project, mode string, args ...string) (int, string, string) {
@@ -128,9 +129,18 @@ artifacts:
 		t.Fatalf("unexpected lint result: %s", stderr)
 	}
 	stdout, stderr = runQuality(t, application{}, project, 1, "lint")
-	if stdout != "" || !strings.Contains(stderr, "SKILL") || !strings.Contains(stderr, "STATUS") ||
+	if stdout != "" || strings.Count(stderr, "custom/zeta/SKILL.md") != 1 || !strings.Contains(stderr, "findings") ||
 		!strings.Contains(stderr, "skill_read_failed") || !strings.Contains(stderr, "missing_reference") {
-		t.Fatalf("missing lint table or findings: %q / %q", stdout, stderr)
+		t.Fatalf("missing lint summary or findings: %q / %q", stdout, stderr)
+	}
+	_, stderr = runQuality(t, application{}, project, 1, "lint", "--root", "custom/zeta")
+	if !strings.Contains(stderr, "Skills checked: 1.") {
+		t.Errorf("counted unread skills: %s", stderr)
+	}
+	for _, path := range []string{"custom/alpha/SKILL.md", "custom/absent/SKILL.md", "custom/zeta/SKILL.md"} {
+		if strings.Count(stderr, path) != 1 {
+			t.Errorf("expected one %s in mixed lint results: %s", path, stderr)
+		}
 	}
 }
 
@@ -354,5 +364,93 @@ func TestProjectReviewLimitBeforeLaunch(t *testing.T) {
 	runQuality(t, app, project, 0, "review", "100", "--runner", "claude")
 	if calls != 1 {
 		t.Fatalf("explicit skill: got %d reviews", calls)
+	}
+}
+
+func TestAuthorDiagnostics(t *testing.T) {
+	dir, bin := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(dir, "demo", "SKILL.md"), "---\nname: demo\n# a\n# b\n# c\ndescription: ''\n---\n")
+	_, errout := runQuality(t, application{}, dir, 1, "lint", "--root", ".", "--max-lines", "5")
+	if !strings.Contains(errout, string(diagnostic.ShellCommand("acr", "lint", "--project", dir, "--root", ".", "--max-lines", "5"))) {
+		t.Errorf("lint retry: %s", errout)
+	}
+	if !strings.Contains(errout, "line 6") || strings.Count(errout, "demo/SKILL.md") != 1 || !strings.Contains(errout, "when to use") {
+		t.Errorf("lint: %s", errout)
+	}
+	exit, out, diag := runFixtureCLI(t, bin, "", nil, "review", "demo", "--project", dir)
+	want := "To review only \"demo\", run acr review --runner claude-code --project " + diagnostic.SingleQuote(dir) + " -- demo"
+	if exit != 0 || !strings.Contains(out, "Install claude") || !strings.Contains(out, "PATH") || !strings.Contains(out, "No review ran") || !strings.Contains(out, want) {
+		t.Errorf("discovery: %d %s %s", exit, out, diag)
+	}
+	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), reviewSkill)
+	exit, _, diag = runFixtureCLI(t, bin, "interactive", nil, "review", "--runner", "codex", "--project", dir)
+	if exit != 1 || strings.Contains(diag, "Reviewing") || strings.Count(diag, "to PATH using an absolute path") != 1 || !strings.Contains(diag, "0 of 2") || !strings.Contains(diag, "acr review --runner codex --project "+diagnostic.SingleQuote(dir)) {
+		t.Errorf("missing runner: %d %s", exit, diag)
+	}
+	exit, _, diag = runReviewFixture(t, bin, dir, "", "--runner", "codex")
+	if exit != 1 || strings.Count(diag, "review_runner_unavailable") != 2 {
+		t.Errorf("lost rows: %d %s", exit, diag)
+	}
+	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), " \n")
+	exit, _, diag = runFixtureCLI(t, bin, "", nil, "review", "--runner", "codex", "--project", dir)
+	if exit != 1 || !strings.Contains(diag, "other/SKILL.md") || !strings.Contains(diag, "provide nonempty skill text") || strings.Count(diag, "to PATH") != 1 {
+		t.Errorf("missing file repair: %d %s", exit, diag)
+	}
+	exit, _, diag = runReviewFixture(t, bin, dir, "", "--runner", "codex")
+	rows := decodeQuality(t, diag).Result.Skills
+	if exit != 1 || len(rows) != 2 || rows[1].Path != "other/SKILL.md" || rows[1].Error == nil || rows[1].Error.Code != "skill_read_failed" || !strings.Contains(rows[1].Error.Message, "provide nonempty skill text") {
+		t.Errorf("missing file error row: %d %s", exit, diag)
+	}
+	writeFile(t, filepath.Join(dir, "alpha", "SKILL.md"), " ")
+	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), reviewSkill)
+	exit, _, diag = runFixtureCLI(t, bin, "", nil, "review", "--runner", "claude", "--project", dir)
+	if exit != 1 || !strings.Contains(diag, "alpha/SKILL.md") || !strings.Contains(diag, "provide nonempty skill text") ||
+		strings.Count(diag, "demo/SKILL.md: not reviewed") != 1 || strings.Count(diag, "other/SKILL.md: not reviewed") != 1 ||
+		strings.Count(diag, "0 of 3 skills reviewed") != 1 || strings.Count(diag, "claude unavailable") != 1 || strings.Contains(diag, "review_runner_unavailable") {
+		t.Errorf("missing runner after empty skill: %d %s", exit, diag)
+	}
+	writeFile(t, filepath.Join(dir, "agent-plugin.yaml"), "name: [\nfoo: [\n")
+	for _, args := range [][]string{{"lint"}, {"lint", "--json"}} {
+		_, errout = runQuality(t, application{}, dir, 1, args...)
+		if !strings.Contains(errout, "line") || !strings.Contains(errout, "expected") || strings.Contains(errout, "truncated") || !strings.Contains(errout, "acr lint --project") {
+			t.Errorf("manifest: %s", errout)
+		}
+	}
+}
+
+func TestReviewStartsBeforeRunnerReturns(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "demo", "SKILL.md"), reviewSkill)
+	var out, progress bytes.Buffer
+	called := false
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		called = true
+		for _, want := range []string{"Reviewing 1 of 1", "demo/SKILL.md", "with codex"} {
+			if !strings.Contains(progress.String(), want) {
+				t.Errorf("missing %q before review: %s", want, &progress)
+			}
+		}
+		return []byte(goodAnswer), "fixture-model", nil
+	})}
+	runner := cli.New(&out, &progress, app, cli.Build{Version: "test"})
+	if code := runner.WithTerminalProgress(true).Run(t.Context(), []string{"review", "--project", dir, "--runner", "codex"}); code != 0 || !called {
+		t.Fatalf("review exit %d: %s", code, &progress)
+	}
+}
+
+func TestReviewProgressWriteFailurePreventsLaunch(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "SKILL.md"), reviewSkill)
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		t.Fatal("review started after progress output failed")
+		return nil, "", nil
+	})}
+	_, err := app.Execute(t.Context(), cli.Invocation{
+		Command: cli.CommandReview, ProjectDirectory: dir, SkillPath: ".", SkillReviewRunner: "codex",
+		Progress: func(string) error { return os.ErrClosed },
+	})
+	failure, ok := errors.AsType[*cli.Error](err)
+	if !ok || failure.Code != "output_failed" || !errors.Is(err, os.ErrClosed) || !strings.Contains(failure.Message, "stderr") {
+		t.Fatalf("progress write failure: %v", err)
 	}
 }

@@ -68,7 +68,9 @@ func (systemClock) Sleep(ctx context.Context, duration time.Duration) error {
 // Report is the pass summary: aggregate counts and owner alerts only, never
 // names, paths, response bodies or raw errors.
 type Report struct {
-	Counts map[string]int
+	// PriorChecked counts prior entries with a conclusive repository identity or manifest check.
+	PriorChecked int
+	Counts       map[string]int
 	// QuotaRunOut is when the core quota runs out at the current pace: a UTC
 	// RFC 3339 time, "none" when it lasts until reset, or "unavailable"
 	// when GitHub has not confirmed usage.
@@ -86,6 +88,7 @@ func credentialError() error {
 }
 
 type crawler struct {
+	priorChecked int
 	limits       Limits
 	now          time.Time
 	day          int64
@@ -103,6 +106,9 @@ type crawler struct {
 	counts       map[string]int
 }
 
+// ErrFuturePrior indicates the previous snapshot postdates the pass.
+var ErrFuturePrior = errors.New("system clock precedes prior generated_at: check the system clock and the snapshot timestamp")
+
 // Refresh runs one pass over the validated prior snapshot, then discovers
 // new sources while verification capacity remains, and returns the next
 // snapshot. Failure to start, or a rejected credential, returns an error
@@ -117,7 +123,7 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 	now := options.Clock.Now().UTC()
 	generatedAt, _ := parseUTC(prior.GeneratedAt)
 	if now.Before(generatedAt) {
-		return Catalog{}, Report{}, errors.New("system clock precedes prior generated_at: check the clock and the snapshot timestamp")
+		return Catalog{}, Report{}, ErrFuturePrior
 	}
 	token := ""
 	if options.Token != nil {
@@ -601,6 +607,9 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 		return
 	default:
 		for _, source := range sources {
+			if _, known := c.prior[source]; known {
+				c.priorChecked++
+			}
 			c.remove(source, verdict)
 		}
 		return
@@ -610,6 +619,7 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 	id := info.ID
 	for i, source := range sources {
 		if prior, known := c.prior[source]; known && prior.RepositoryID != repositoryID(id) {
+			c.priorChecked++
 			c.remove(source, "reused")
 			continue
 		}
@@ -655,6 +665,9 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 			if err == nil {
 				exists, err = tree.regularFile(file)
 			}
+		}
+		if _, known := c.prior[source]; known && err == nil {
+			c.priorChecked++
 		}
 		switch {
 		case exists:
@@ -838,7 +851,7 @@ func (c *crawler) publish() (Catalog, Report, error) {
 		}
 	}
 	value := Catalog{SchemaVersion: SchemaVersion, GeneratedAt: generated, Partial: c.partial, Plugins: plugins}
-	return value, Report{Counts: c.counts, QuotaRunOut: runOut, SearchRunOut: searchRunOut, Alerts: alerts}, nil
+	return value, Report{PriorChecked: c.priorChecked, Counts: c.counts, QuotaRunOut: runOut, SearchRunOut: searchRunOut, Alerts: alerts}, nil
 }
 
 // repositoryCache shares immutable downloads across the selectors of one

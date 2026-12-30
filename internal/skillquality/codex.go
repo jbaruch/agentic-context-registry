@@ -14,7 +14,8 @@ import (
 var errCodexActivity = errors.New("Codex reported a tool, error, or unexpected activity")
 
 type codexRunner struct {
-	input *cli.Invocation
+	input      *cli.Invocation
+	executable string
 }
 
 func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
@@ -36,7 +37,7 @@ func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 		"-c", `mcp_servers={}`, "-c", `default_permissions="review"`,
 		"-c", `permissions.review.filesystem={":workspace_roots"="read"}`,
 		"-c", "permissions.review.network.enabled=false", "--model", model, "--json", "-"}
-	return runNativeReview(ctx, r.input, "codex", "", args, prompt, func(reader io.Reader) ([]byte, string, error) {
+	return runNativeReview(ctx, r.input, "codex", r.executable, args, prompt, func(reader io.Reader) ([]byte, string, error) {
 		response, err := readCodexReview(reader)
 		if err != nil {
 			return nil, "", err

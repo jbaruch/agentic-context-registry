@@ -25,6 +25,19 @@ func RecoveryCommand(ctx context.Context, command Command, agents []string) stri
 	return line.recoveryCommand(command, agents)
 }
 
+// ReviewSelectionCommand keeps the original scope when discovery suggests a runner.
+func ReviewSelectionCommand(ctx context.Context, runner string) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	return line.withReviewRunner(runner)
+}
+
+func (line commandLine) withReviewRunner(runner string) string {
+	if runner != "" {
+		line.options = append([][]string{{"--runner", runner}}, line.options...)
+	}
+	return line.recoveryCommand(CommandReview, nil)
+}
+
 func (line commandLine) recoveryCommand(command Command, agents []string) string {
 	args := []string{"acr", string(command)}
 	for _, agent := range agents {

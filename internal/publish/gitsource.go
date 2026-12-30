@@ -104,6 +104,11 @@ func notAGitWorkTree(err error) bool {
 	if errors.Is(err, exec.ErrNotFound) {
 		return true
 	}
+	return OutsideRepository(err)
+}
+
+// OutsideRepository identifies Git's explicit refusal outside a repository.
+func OutsideRepository(err error) bool {
 	var failure *gitError
 	return errors.As(err, &failure) && failure.exitCode == 128 && strings.HasPrefix(failure.diagnostic, "fatal: not a git repository")
 }

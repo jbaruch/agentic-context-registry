@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -38,16 +39,35 @@ func blockReview(t *testing.T, executable string) string {
 
 const interruptReview = `kill -INT "$PPID"` + "\n"
 
+func TestReviewSelectionWithCursorHint(t *testing.T) {
+	project, bin := t.TempDir(), t.TempDir()
+	for _, name := range []string{"claude", "agent"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, stderr := runFixtureCLI(t, bin, "", nil, "review", "--project", project, "my skill")
+	want := "acr review --runner claude-code --project " + diagnostic.SingleQuote(project) + " -- 'my skill'\nIf agent"
+	if code != 0 || !strings.Contains(out, want) {
+		t.Fatalf("selection: %d %s %s", code, out, stderr)
+	}
+}
+
 func TestReviewRecognizesEveryNativeCLI(t *testing.T) {
 	t.Parallel()
 	project, bin := t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
-	code, empty, stderr := runReviewFixture(t, bin, project, "")
+	code, empty, stderr := runReviewFixture(t, bin, project, "", "SKILL.md")
 	if code != 0 {
 		t.Fatalf("empty inventory: %s", stderr)
 	}
-	if runners := decodeQuality(t, empty).Result.Runners; runners == nil || len(runners) != 0 {
+	discovery := decodeQuality(t, empty).Result
+	if runners := discovery.Runners; runners == nil || len(runners) != 0 {
 		t.Fatalf("empty PATH inventory: %v", runners)
+	}
+	want := "acr review --runner claude-code --json --project " + diagnostic.SingleQuote(project) + " -- SKILL.md"
+	if !strings.Contains(discovery.Instructions, want) {
+		t.Errorf("missing review command: %s", discovery.Instructions)
 	}
 	for _, name := range []string{"claude", "codex", "cursor-agent", "agy", "grok", "copilot"} {
 		path := filepath.Join(bin, name)

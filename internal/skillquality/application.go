@@ -35,7 +35,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	case cli.CommandReview:
 		switch invocation.SkillReviewRunner {
 		case "":
-			return listReviewRunners(), nil
+			return listReviewRunners(ctx, invocation), nil
 		case "claude", "claude-code", "codex", "cursor", "antigravity", "grok", "copilot":
 		default:
 			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nchoose a runner listed by acr review")
@@ -47,7 +47,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	if invocation.SkillPath == "" {
 		return app.executeProject(ctx, invocation)
 	}
-	result, err := app.executeSkill(ctx, invocation, nil)
+	result, err := app.executeSkill(ctx, invocation, nil, 1, 1, nil)
 	if failure, ok := err.(*cli.Error); ok && invocation.Command == cli.CommandReview && !errors.Is(err, context.Canceled) {
 		retry := "after resolving the error, retry: " + cli.RecoveryCommand(ctx, cli.CommandReview, nil)
 		if failure.TextMessage == "" {
@@ -65,7 +65,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	return result, err
 }
 
-func (app application) executeSkill(ctx context.Context, invocation cli.Invocation, project *os.Root) (cli.Result, error) {
+func (app application) executeSkill(ctx context.Context, invocation cli.Invocation, project *os.Root, index, total int, stopped error) (cli.Result, error) {
 	var scoped *os.Root
 	if project != nil {
 		var err error
@@ -78,46 +78,33 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 	if invocation.Command == cli.CommandLint {
 		return lintSkill(invocation, scoped, project)
 	}
-	runner := app.runner
-	if runner == nil {
-		switch invocation.SkillReviewRunner {
-		case "codex":
-			runner = codexRunner{input: &invocation}
-		case "claude", "claude-code":
-			runner = claudeRunner{input: &invocation}
-		default:
-			runner = agentRunner{input: &invocation}
-		}
-	}
-	return reviewOne(ctx, invocation, runner, scoped)
+	return reviewOne(ctx, invocation, app.runner, scoped, index, total, stopped)
 }
 
-func listReviewRunners() cli.Result {
+func listReviewRunners(ctx context.Context, input cli.Invocation) cli.Result {
 	runners := []string{}
 	for _, agent := range setup.SupportedAgents() {
 		if _, err := lookupReviewExecutable(agent); err == nil {
 			runners = append(runners, agent)
 		}
 	}
-	example := "AGENT"
+	target := "all project skills"
+	if input.SkillPath != "" {
+		target = "only " + cli.DiagnosticToken(input.SkillPath)
+	}
+	runner, install := "claude-code", "Install claude and add its directory to PATH using an absolute path. "
+	message := "No supported runners detected. "
 	if len(runners) > 0 {
-		example = runners[0]
+		runner, install = runners[0], ""
+		message = "Detected review runners: " + strings.Join(runners, ", ") + "\n"
 	}
-	selection := "Run acr review --runner " + example + " (add PATH to review one skill)."
-	instructions := selection
-	message := "Detected review runners: " + strings.Join(runners, ", ") + "\n" + selection
-	if len(runners) == 0 {
-		instructions = "Install a native agent CLI on an absolute PATH entry. " + selection
-		message = "No supported runners detected. " + instructions
-	}
+	instructions := fmt.Sprintf("No review ran. %sTo review %s, run %s", install, target, cli.ReviewSelectionCommand(ctx, runner))
 	if !slices.Contains(runners, "cursor") {
 		if _, err := absoluteExecutable("agent"); err == nil {
-			const hint = " If agent is your Cursor CLI, select --runner cursor."
-			message += hint
-			instructions += hint
+			instructions += "\nIf agent is your Cursor CLI, select --runner cursor."
 		}
 	}
-	return cli.Result{Message: message, Value: struct {
+	return cli.Result{Message: message + instructions, Value: struct {
 		Runners      []string `json:"runners"`
 		Instructions string   `json:"instructions"`
 	}{runners, instructions}}
