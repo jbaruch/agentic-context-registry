@@ -83,3 +83,27 @@ func TestLocalMissingFileStepsConverge(t *testing.T) {
 		}
 	}
 }
+
+// A directory that never opened or loaded has no package name to print and
+// nothing to authorize, so the only step is the original command.
+func TestInstallUnusableLocalDirectory(t *testing.T) {
+	project := newJourneyProject(t, nil)
+	source := filepath.Join(t.TempDir(), "pkg")
+	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	before := project.snapshot()
+	refuse := func(cause string) {
+		t.Helper()
+		refusal := project.run(1, "install", "file:"+source, "--non-interactive").stderr
+		steps := printedCommand.FindAllStringSubmatch(refusal, -1)
+		if !strings.Contains(refusal, cause) || !strings.Contains(refusal, "Nothing was written.") || len(steps) != 1 || strings.Contains(steps[0][1], "--lock-only") {
+			t.Fatalf("want the cause %q and one step:\n%s", cause, refusal)
+		}
+	}
+	refuse("cannot open local directory")
+	if err := os.Mkdir(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reverify2Put(t, source, "agent-plugin.yaml", "x: [\n", 0o644)
+	refuse("yaml: line 2")
+	project.assertUnchanged(before, "refused local installs")
+}
