@@ -79,6 +79,17 @@ func TestNamedInstallReceipt(t *testing.T) {
 	}
 }
 
+func TestRollbackInstallReceipt(t *testing.T) {
+	t.Parallel()
+	rejected := strings.Repeat("d", 40)
+	root := latestProject(t, rejectedTag, rejected)
+	app := NewApplication(rollbackRemote(t, strings.Repeat("7", 40), rejected))
+	out, stderr, code := runApplication(t, app, "install", heldSource+"@"+heldTag, "--hold", "--project", root)
+	if code != 0 || !strings.Contains(out, "held after rolling back "+rejectedTag) || strings.Contains(out, "Held behind a rollback barrier: "+heldSource) {
+		t.Fatalf("rollback receipt: exit %d, stdout %q, stderr %q", code, out, stderr)
+	}
+}
+
 func TestLocalInstallReceipt(t *testing.T) {
 	root, source, _, remote := localFixture(t)
 	for _, flag := range []string{"--dry-run", "--lock-only"} {

@@ -399,6 +399,10 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	}
 	if invocation.Command == cli.CommandInstall && invocation.Source != "" && result.proposed != nil {
 		message = result.installReceipt(invocation) + "\n" + message
+		// The receipt already describes this source's hold. Keep any sibling holds.
+		if index := slices.Index(result.Held, invocation.Source); index >= 0 {
+			result.Held = slices.Delete(slices.Clone(result.Held), index, index+1)
+		}
 	}
 	if details := result.Details(invocation.DryRun); details != "" {
 		message += "\n" + details
