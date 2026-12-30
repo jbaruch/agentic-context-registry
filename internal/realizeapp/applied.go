@@ -210,9 +210,11 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 			if bytes.Equal(live.Content, intent.Content) {
 				continue
 			}
-			if intent.Ownership != realize.OwnershipShared || !intent.ManagedIntact {
+			if !intent.ManagedIntact {
 				blockers[path] = "differs from what ACR would write"
-				continue
+			}
+			if !intent.ManagedIntact || intent.Ownership == realize.OwnershipShared {
+				continue // A shared merge keeps every byte outside ACR's entries.
 			}
 		} else if !entry.retiring && intents != nil && entry.recorded.Ownership == realize.OwnershipGenerated {
 			blockers[path] = "no longer selected"

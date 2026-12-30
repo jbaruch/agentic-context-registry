@@ -190,11 +190,11 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 				if err := dependency.WriteState(project, state); err != nil {
 					t.Fatal(err)
 				}
-				// Restoring the saved ownership ledger lets the ordinary update
-				// verify the original files, including the renamed executable.
+				// The config entry is recognizably ACR's, but the old executable is
+				// a whole file only the saved ownership ledger can verify.
 				_, diag, exit := runCLI(t, app, "realize", "--project", project)
-				if exit != cli.ExitConflict || !strings.Contains(diag, tc.config) {
-					t.Fatalf("unrecorded config: %d %s", exit, diag)
+				if exit != cli.ExitConflict || !strings.Contains(diag, tc.root+"/hooks/acr__example__first__session/session") || strings.Contains(diag, tc.config) {
+					t.Fatalf("unrecorded executable: %d %s", exit, diag)
 				}
 				state.Lock.Realization = originalLedger
 				if err := dependency.WriteState(project, state); err != nil {
@@ -317,16 +317,6 @@ func TestLostLedgerWindowsHook(t *testing.T) {
 		if err := dependency.WriteState(project, state); err != nil {
 			t.Fatal(err)
 		}
-		if version == "new" {
-			const path = ".codex/config.toml"
-			_, diag, exit := runCLI(t, app, "realize", "--project", project)
-			if exit != cli.ExitConflict || !strings.Contains(diag, path) {
-				t.Fatal(diag)
-			}
-			if err := os.Rename(filepath.Join(project, path), filepath.Join(t.TempDir(), "saved.toml")); err != nil {
-				t.Fatal(err)
-			}
-		}
 		requireRealizedAndCurrent(t, app, project)
 	}
 	const config = ".codex/config.toml"
@@ -357,18 +347,6 @@ func TestLostLedgerAddedHook(t *testing.T) {
 	loader.packages[firstSource] = pkg
 	if err := dependency.WriteState(project, state); err != nil {
 		t.Fatal(err)
-	}
-	_, diag, exit := runCLI(t, app, "realize", "--project", project)
-	if exit != cli.ExitConflict {
-		t.Fatal(diag)
-	}
-	for _, config := range []string{".claude/settings.json", ".codex/config.toml"} {
-		if !strings.Contains(diag, config) {
-			t.Fatal(diag)
-		}
-		if err := os.Rename(filepath.Join(project, config), filepath.Join(t.TempDir(), filepath.Base(config))); err != nil {
-			t.Fatal(err)
-		}
 	}
 	requireRealizedAndCurrent(t, app, project)
 	for _, config := range []string{".claude/settings.json", ".codex/config.toml"} {

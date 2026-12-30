@@ -134,6 +134,41 @@ func TestShellToolGuardReplacesUnrestrictedHook(t *testing.T) {
 	}
 }
 
+// Without a ledger, an ACR entry a person edited is not an older release of it.
+func TestShellToolGuardRefusesEditedEntryWithoutLedger(t *testing.T) {
+	t.Parallel()
+	for name, matcher := range shellGuardMatchers {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			project, _, _, shell := shellGuardFixture(t, []string{"claude-code", "codex", "cursor"})
+			requireRealizedAndCurrent(t, shell, project)
+			committed := map[string][]byte{}
+			for file := range projectConfig {
+				committed[file] = readFile(t, filepath.Join(project, file))
+			}
+			edited := bytes.Replace(committed[name], []byte(matcher), []byte(strings.NewReplacer("Bash", "Read", "Shell", "Read").Replace(matcher)), 1)
+			if bytes.Equal(edited, committed[name]) {
+				t.Fatalf("missing matcher %q in %s", matcher, committed[name])
+			}
+			committed[name] = edited
+			project, _, _, _ = shellGuardFixture(t, []string{"claude-code", "codex", "cursor"})
+			for file, content := range committed {
+				writeFixture(t, filepath.Join(project, file), content, 0o644)
+			}
+			for _, action := range []string{"check", "realize"} {
+				if _, stderr, code := runCLI(t, shell, action, "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, "invalid_native_event") {
+					t.Fatalf("%s = %d, %s; want an invalid_native_event conflict", action, code, stderr)
+				}
+				for file, content := range committed {
+					if !bytes.Equal(content, readFile(t, filepath.Join(project, file))) {
+						t.Fatalf("%s changed %s", action, file)
+					}
+				}
+			}
+		})
+	}
+}
+
 var nativeShellGuards = []struct {
 	agent, file, matcher, unrestricted, userConfig string
 }{
