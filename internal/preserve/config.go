@@ -362,21 +362,34 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 	return previous, nil
 }
 
-// A rewritten TOML entry is ACR's only if nothing else under the same event
-// could be: a commented or split entry may be the original. JSON has neither,
-// so its duplicates are already separate matches.
+// A rewritten entry is ACR's only if no other entry under the same event could
+// be the original: one with the same value that did not match, such as a
+// commented entry, or a split TOML hook with the same matcher.
 func ambiguousRewrite(format adapter.ConfigFormat, match *configLocation, locations []*configLocation, digest string) bool {
-	if format != adapter.ConfigTOML || match.exactHash == digest {
+	if match.exactHash == digest {
 		return false
 	}
-	value := tomlEntryValue(match)
 	for _, other := range locations {
-		if other != match && slices.Equal(other.container, match.container) &&
-			(other.incompleteHook() || reflect.DeepEqual(value, tomlEntryValue(other))) {
+		if other == match || !slices.Equal(other.container, match.container) {
+			continue
+		}
+		if format == adapter.ConfigJSON {
+			if sameJSONBytes(match.raw, other.raw) {
+				return true
+			}
+			continue
+		}
+		value, candidate := tomlEntryValue(match), tomlEntryValue(other)
+		if reflect.DeepEqual(value, candidate) || other.incompleteHook() && reflect.DeepEqual(hookMatcher(value), hookMatcher(candidate)) {
 			return true
 		}
 	}
 	return false
+}
+
+func hookMatcher(value any) any {
+	hook, _ := value.(map[string]any)
+	return hook["matcher"]
 }
 
 // Alternate spellings can only match within the same format and ledger address.

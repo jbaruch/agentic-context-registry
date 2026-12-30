@@ -109,6 +109,17 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 		})
 	}
 
+	t.Run("unrelated split hook", func(t *testing.T) {
+		split := pre + "matcher = \"Read\"\n[mcp_servers.docs]\ncommand = \"docs\"\n[[hooks.PreToolUse.hooks]]\ntype = \"command\"\ncommand = \"mine\"\n"
+		uninstall := request
+		uninstall.Desired = nil
+		uninstall.Target.Observed = ptrObserved(request.Target.Path, []byte(rewrite+split))
+		result, err := NewCompiler().CompileConfig(t.Context(), uninstall)
+		if err != nil || result.Candidate == nil || !bytes.Contains(result.Candidate.Content, []byte(split)) {
+			t.Fatalf("unrelated split hook blocked uninstall: %v, %v", result.Action, err)
+		}
+	})
+
 	t.Run("uninstall keeps a copy under another event", func(t *testing.T) {
 		other := "[hooks]\nPostToolUse = [" + string(request.Desired[0].EncodedValue) + "]\n"
 		uninstall := request
@@ -169,6 +180,22 @@ func TestUninstallRejectsUnprovenJSONRewrite(t *testing.T) {
 				t.Fatalf("uninstall accepted an unproven rewrite: %v, %v", result.Action, err)
 			}
 		})
+	}
+}
+
+func TestUninstallRefusesLegacyJSONCopy(t *testing.T) {
+	t.Parallel()
+	const written = `{"hooks":[{"type":"command","command":"run","args":[]}]}`
+	entry := testConfigEntry(adapter.ConfigJSON, []string{"hooks", "Stop"}, adapter.ConfigElement, "stop", written)
+	initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
+	prev := configTarget("settings.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	content := []byte(`{"hooks":{"Stop":[{"hooks":[{"args":[],"command":"run","type":"command"}]}, {"hooks": [{"type": "command", "command": "run", "args": []}]}]}}`)
+	result, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
+		Format: adapter.ConfigJSON,
+		Target: adapter.SharedTarget{Previous: &prev, Path: prev.Path, Observed: ptrObserved(prev.Path, content)},
+	})
+	if err == nil || !strings.Contains(err.Error(), CodeDuplicateConfigEntry) || result.Candidate != nil {
+		t.Fatalf("uninstall claimed the reindented copy: %v, %v", result.Action, err)
 	}
 }
 
