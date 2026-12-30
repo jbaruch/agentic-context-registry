@@ -103,16 +103,35 @@ func walkDirectoryParents(target string, visit func(string)) {
 
 func directoryKey(name string) string { return norm.NFC.String(cases.Fold().String(name)) }
 
+// Folded spellings can identify distinct directories on a case-sensitive volume.
+type directorySpellings map[string][]string
+
+func (names directorySpellings) add(name string) {
+	key := directoryKey(name)
+	if !slices.Contains(names[key], name) {
+		names[key] = append(names[key], name)
+	}
+}
+
+func (names directorySpellings) match(root *os.Root, binding directoryBinding) string {
+	for _, name := range names[directoryKey(binding.Path)] {
+		if name == binding.Path || inspectOwnedDirectory(root, name) == binding.directoryIdentity {
+			return name
+		}
+	}
+	return ""
+}
+
 // AppliedReceiptState prepares the existing deferred receipt operation. Only
 // directories identified after successful creation add new directory evidence.
 func AppliedReceiptState(before StateFile, ledger, merged Ledger) StateFile {
 	before.Path, before.Mode = appliedReceiptPath, 0o644
 	before.Content = nil
 	before.afterApplyWithDirectories = func(root *os.Root, created []directoryBinding) ([]byte, error) {
-		needed := make(map[string]bool)
+		needed := directorySpellings{}
 		for _, target := range merged.Targets {
 			if target.Ownership == OwnershipGenerated {
-				walkDirectoryParents(target.Path, func(dir string) { needed[directoryKey(dir)] = true })
+				walkDirectoryParents(target.Path, needed.add)
 			}
 		}
 		bindings := make(map[string]directoryBinding)
@@ -124,7 +143,7 @@ func AppliedReceiptState(before StateFile, ledger, merged Ledger) StateFile {
 		}
 		var observed []directoryBinding
 		for name, binding := range bindings {
-			if needed[directoryKey(name)] && inspectOwnedDirectory(root, name) == binding.directoryIdentity {
+			if needed.match(root, binding) != "" && inspectOwnedDirectory(root, name) == binding.directoryIdentity {
 				observed = append(observed, binding)
 			}
 		}
@@ -156,37 +175,27 @@ func UnneededDirectories(root *os.Root, receipt, lock []byte, before, after Ledg
 			removed[op.Path] = true
 		}
 	}
-	candidates, needed := map[string][]string{}, map[string]bool{}
-	protect := func(dir string) { needed[directoryKey(dir)] = true }
+	candidates, needed := directorySpellings{}, directorySpellings{}
 	for _, target := range before.Targets {
 		if !removed[target.Path] {
-			walkDirectoryParents(target.Path, protect)
+			walkDirectoryParents(target.Path, needed.add)
 			continue
 		}
-		walkDirectoryParents(target.Path, func(dir string) {
-			key := directoryKey(dir)
-			if !slices.Contains(candidates[key], dir) {
-				candidates[key] = append(candidates[key], dir)
-			}
-		})
+		walkDirectoryParents(target.Path, candidates.add)
 	}
 	for _, target := range after.Targets {
 		// A future file at the same path also makes removal ambiguous.
-		protect(target.Path)
-		walkDirectoryParents(target.Path, protect)
+		needed.add(target.Path)
+		walkDirectoryParents(target.Path, needed.add)
 	}
 	cleanup := DirectoryCleanup{lock: lock}
 	for _, binding := range bindings {
-		key := directoryKey(binding.Path)
-		if needed[key] {
+		if needed.match(root, binding) != "" {
 			continue
 		}
-		for _, candidate := range candidates[key] {
-			if candidate == binding.Path || inspectOwnedDirectory(root, candidate) == binding.directoryIdentity {
-				binding.Path = candidate
-				cleanup.bindings = append(cleanup.bindings, binding)
-				break
-			}
+		if candidate := candidates.match(root, binding); candidate != "" {
+			binding.Path = candidate
+			cleanup.bindings = append(cleanup.bindings, binding)
 		}
 	}
 	slices.SortStableFunc(cleanup.bindings, func(a, b directoryBinding) int {
