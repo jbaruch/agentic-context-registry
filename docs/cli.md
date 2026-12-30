@@ -213,11 +213,11 @@ follow the [manual migration steps](preservation.md#migrate-project-instructions
 
 ## Keeping a workspace fresh from automation
 
-Check `result.recovery` in `acr list --json` and `acr outdated --json` first. ACR offers row commands only when every declaration is locked, each vendored tree has its locked content, and each local directory is present and authorized on this machine.
+Row commands appear only when every declared package has a recognized lock and local and vendored content matches it. Local directories also need authorization on this machine.
 
-When a package needs attention, the recovery section names it and explains why. Restore the reviewed lock if available. Restore any missing local directories or vendored content. Verify local package identities before running the printed authorization commands in order. Finish with the project-wide `acr install` and follow its diagnostics for any missing pins.
+When a package needs attention, both commands name each affected package and its reason. JSON includes the same guidance in a `dependency_needs_attention` notice. Restore a previously reviewed or committed lock first, then run the displayed project-wide install.
 
-Once `result.recovery` is absent, run `acr update --json` for `update` rows. A `held` row has nothing to resume yet. Run `acr resume` only for `beyond-barrier` rows using their `resumeCommand`.
+In a healthy project, run `acr update --json` for `update` rows. A `held` row has nothing to resume yet. Run `acr resume` only for `beyond-barrier` rows using their `resumeCommand`.
 
 On a nonzero exit with `ok: false`, read `error.code` on stderr. On success (exit 0, `ok: true`), `result.changed` reports whether dependency state changed (or would change with `--dry-run`). It can be `true` with no moved rows. Realization can still run when it is `false`. In the JSON report, `--lock-only` omits only `result.realization`.
 

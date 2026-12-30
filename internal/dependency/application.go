@@ -102,34 +102,32 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 		}
 		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: notices}, nil
-	case cli.CommandList:
+	case cli.CommandList, cli.CommandOutdated:
 		project := cli.RecoveryProject(ctx, invocation.ProjectDirectory)
 		list, err := loadDependencyList(project)
 		if err != nil {
 			return cli.Result{}, dependencyError(err)
 		}
 		var notices []cli.Notice
+		if list.recovery != "" {
+			if invocation.Output != cli.OutputJSON {
+				return cli.Result{Message: list.recovery}, nil
+			}
+			notices = append(notices, cli.Notice{Code: "dependency_needs_attention", Message: list.recovery, JSONOnly: true})
+		}
+		if invocation.Command == cli.CommandOutdated {
+			report, err := application.service.outdatedReport(ctx, project, list)
+			if err != nil {
+				return cli.Result{Notices: notices}, dependencyError(err)
+			}
+			return cli.Result{Message: outdatedMessage(report, project), Value: map[string]any{"outdated": report.Dependencies}, Notices: notices}, nil
+		}
 		for _, status := range list.rows {
 			if invocation.Output == cli.OutputJSON && status.LocalAuthorization != "" {
 				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: status.LocalAuthorization, TextMessage: status.localAuthorizationText})
 			}
 		}
-		value := map[string]any{"dependencies": list.rows}
-		if list.recovery != "" {
-			value["recovery"] = list.recovery
-		}
-		return cli.Result{Message: list.message(), Value: value, Notices: notices}, nil
-	case cli.CommandOutdated:
-		project := cli.RecoveryProject(ctx, invocation.ProjectDirectory)
-		report, err := application.service.OutdatedReport(ctx, invocation.ProjectDirectory)
-		if err != nil {
-			return cli.Result{}, dependencyError(err)
-		}
-		value := map[string]any{"outdated": report.Dependencies}
-		if report.recovery != "" {
-			value["recovery"] = report.recovery
-		}
-		return cli.Result{Message: outdatedMessage(report, project), Value: value}, nil
+		return cli.Result{Message: list.message(), Value: map[string]any{"dependencies": list.rows}, Notices: notices}, nil
 	case cli.CommandUpdate:
 		result, err := application.service.Update(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
 		if err != nil {
@@ -310,6 +308,9 @@ func (item *OutdatedDependency) describeResume(project string) {
 }
 
 func outdatedMessage(report OutdatedReport, project string) string {
+	if report.recovery != "" {
+		return report.recovery
+	}
 	actionable := 0
 	var vendored, local, rows []string
 	for _, item := range report.Dependencies {
@@ -331,9 +332,7 @@ func outdatedMessage(report OutdatedReport, project string) string {
 				}
 			}
 			row := fmt.Sprintf("%s %s -> %s", diagnostic.Escape(item.Source), current, latest)
-			if report.recovery == "" {
-				row += "\nRun " + cli.ProjectCommand(project, "acr", "update", item.Source)
-			}
+			row += "\nRun " + cli.ProjectCommand(project, "acr", "update", item.Source)
 			rows = append(rows, row)
 		case OutdatedHeld, OutdatedBeyondBarrier:
 			row := item.status.description() + "."
@@ -342,22 +341,16 @@ func outdatedMessage(report OutdatedReport, project string) string {
 				if item.ResumeCommand != "" {
 					row += "\nRun " + item.ResumeCommand
 				}
+			} else if item.Hold != nil && (item.LatestTag == item.Hold.Rejected || tagProvenNotNewer(item.LatestTag, item.Hold.Rejected)) {
+				row += " No newer release is available."
 			} else {
-				if item.Hold != nil && (item.LatestTag == item.Hold.Rejected || tagProvenNotNewer(item.LatestTag, item.Hold.Rejected)) {
-					row += " No newer release is available."
-				} else {
-					row += " The rollback hold still applies."
-				}
+				row += " The rollback hold still applies."
 			}
 			rows = append(rows, row)
 		case OutdatedLocal:
 			local = append(local, item.status.description())
 		case OutdatedVendored:
-			row := item.status.description()
-			if report.recovery == "" {
-				row += "\nTo track an upstream release, map this vendored package to its published repository with acr migrate tessl --map."
-			}
-			vendored = append(vendored, row)
+			vendored = append(vendored, item.status.description()+"\nTo track an upstream release, map this vendored package to its published repository with acr migrate tessl --map.")
 		}
 	}
 	message := "All dependencies tracking 'latest' are current."
@@ -383,9 +376,6 @@ func outdatedMessage(report OutdatedReport, project string) string {
 	}
 	if len(vendored) != 0 {
 		message += "\nVendored (not tracked upstream):\n" + strings.Join(vendored, "\n")
-	}
-	if report.recovery != "" {
-		message += "\n\n" + report.recovery
 	}
 	return message
 }
@@ -446,15 +436,15 @@ func (version VersionChange) String() string {
 }
 
 func (list dependencyList) message() string {
+	if list.recovery != "" {
+		return list.recovery
+	}
 	if len(list.rows) == 0 {
 		return "No dependencies declared."
 	}
 	rows := make([]string, 0, len(list.rows))
 	for _, status := range list.rows {
 		rows = append(rows, status.description())
-	}
-	if list.recovery != "" {
-		rows = append(rows, "", list.recovery)
 	}
 	return strings.Join(rows, "\n")
 }
@@ -476,28 +466,16 @@ func (status DependencyStatus) installed() string {
 func (status DependencyStatus) description() string {
 	d := status.Declaration
 	row := diagnostic.Escape(d.Source) + " "
-	installed := status.installed()
 	if d.Requested == "vendored" {
-		if status.Locked == nil {
-			return row + "vendored (not locked)"
-		}
-		return row + "vendored " + installed + " " + diagnostic.Escape(status.Locked.ContentHash)
+		return row + "vendored " + status.installed() + " " + diagnostic.Escape(status.Locked.ContentHash)
 	}
-	if status.Locked == nil {
-		installed = "(" + installed + ")"
-	}
-	row += installed
+	row += status.installed()
 	switch {
 	case d.Requested == RequestedLocal:
 		row += " from " + diagnostic.Escape(d.Path)
-		authorization := "authorized on this machine"
-		if status.localAuthErr != nil {
-			authorization = "not authorized on this machine"
-		}
-		row += " (" + authorization + "). Keep this machine-specific entry in " + ProjectFilename + " and " + LockFilename + " out of commits."
-		return row
+		return row + " (authorized on this machine). Keep this machine-specific entry in " + ProjectFilename + " and " + LockFilename + " out of commits."
 	case d.Hold != nil:
-		if status.Locked == nil || !lockMatchesReference(*status.Locked, d.Hold.Pin) {
+		if !lockMatchesReference(*status.Locked, d.Hold.Pin) {
 			return row + " (requested hold at " + diagnostic.Escape(d.Hold.Pin) + " after rolling back " + diagnostic.Escape(d.Hold.Rejected) + ")"
 		}
 		return row + " (held after rolling back " + diagnostic.Escape(d.Hold.Rejected) + ")"
@@ -514,58 +492,64 @@ func (status DependencyStatus) description() string {
 // declaration has a known lock and its machine-local prerequisites are ready.
 func describeDependencies(project string, state State) dependencyList {
 	list := dependencyList{rows: make([]DependencyStatus, len(state.Project.Dependencies))}
-	var reasons, commands []string
+	var reasons []string
 	for i, d := range state.Project.Dependencies {
 		row := &list.rows[i]
 		row.Declaration, row.Locked = d, lockFor(state, d.Source)
-		if d.Requested == RequestedLocal {
-			_, err := authorizeLocal(project, d)
-			if err != nil {
-				reason := "local directory is not authorized on this machine"
-				var local *LocalSourceError
-				if errors.As(err, &local) && local.storeUnavailable {
-					reason = diagnostic.Escape(err.Error())
-				} else if _, err := localRoot(project, d.Path); err != nil {
-					reason = "restore the missing local directory"
-				}
-				row.localAuthErr = errors.New(reason)
-				commands = append(commands, cli.ProjectCommand(project, "acr", "install", localInstallArgument(d.Path), "--lock-only"))
-			}
-			row.LocalAuthorization, row.localAuthorizationText = localNotice(d, row.Locked != nil, row.localAuthErr)
-		}
 		if reason := row.healthProblem(project); reason != "" {
 			reasons = append(reasons, diagnostic.Escape(d.Source)+": "+reason)
 		}
 	}
 	if len(reasons) != 0 {
-		steps := append(reasons, "Restore the reviewed lock ("+LockFilename+") if available.")
-		if len(commands) != 0 {
-			steps = append(steps, "Verify each local directory contains the declared package before authorizing it.")
-			steps = append(steps, commands...)
-		}
-		list.recovery = "Project recovery\n" + strings.Join(append(steps, cli.ProjectCommand(project, "acr", "install")), "\n")
+		closing := "If " + LockFilename + " was reviewed or committed, restore it first. Then run the installer, which stops at the first problem and names its fix: " + cli.ProjectCommand(project, "acr", "install")
+		list.recovery = strings.Join(append(reasons, closing), "\n")
 	}
 	return list
 }
 
-func (status DependencyStatus) healthProblem(project string) string {
-	if status.localAuthErr != nil {
-		return status.localAuthErr.Error() + " (" + diagnostic.Escape(status.Declaration.Path) + ")"
+func (status *DependencyStatus) healthProblem(project string) string {
+	d := status.Declaration
+	if d.Requested == RequestedLocal {
+		root, err := authorizeLocal(project, d)
+		var local *LocalSourceError
+		if err != nil && !(errors.As(err, &local) && local.storeUnavailable) {
+			err = errors.New("local directory is not authorized on this machine")
+		}
+		status.LocalAuthorization, status.localAuthorizationText = localNotice(d, status.Locked != nil, err)
+		if err != nil {
+			if _, pathErr := localRoot(project, d.Path); pathErr != nil {
+				return "local directory " + cli.DiagnosticToken(d.Path) + " is unavailable. Restore it or remove the dependency with " + cli.ProjectCommand(project, "acr", "uninstall", d.Source)
+			}
+			if local != nil && local.storeUnavailable {
+				return "this machine's local authorization store is unavailable"
+			}
+			return err.Error()
+		}
+		if status.Locked != nil {
+			_, actual, cleanup, err := snapshotLocal(root)
+			if err != nil {
+				return "local package files could not be read or validated"
+			}
+			if err := cleanup(); err != nil {
+				return "could not remove the temporary copy used to check local files"
+			}
+			if !status.Locked.matchesLocalContent(actual) {
+				return "local files no longer match the lock"
+			}
+			return ""
+		}
 	}
 	if status.Locked == nil {
-		if status.Declaration.Requested == "vendored" {
-			return "not locked; restore the reviewed vendored tree if missing"
-		}
 		return "not locked"
 	}
 	switch status.Locked.Kind {
-	case ResolutionRelease, ResolutionCommit, ResolutionVersion, ResolutionLocal:
+	case ResolutionRelease, ResolutionCommit, ResolutionVersion:
 		return ""
 	case ResolutionVendor:
 		if _, _, err := materializeVendor(project, *status.Locked); err == nil {
 			return ""
 		}
-		return "restore the reviewed vendored tree; its locked content is unavailable"
+		return "vendored content is missing or differs from the lock"
 	default:
 		return "unrecognized lock kind " + cli.DiagnosticToken(string(status.Locked.Kind))
 	}

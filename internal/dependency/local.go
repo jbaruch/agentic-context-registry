@@ -261,10 +261,14 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 	if err != nil {
 		return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceChanged, declaration, err)
 	}
-	if actual.Source != locked.Source || actual.PackageVersion != locked.PackageVersion || actual.ContentHash != locked.ContentHash {
+	if !locked.matchesLocalContent(actual) {
 		return MaterializedPackage{}, nil, errors.Join(localError(project, cli.CodeLocalSourceChanged, declaration, errors.New("source content no longer matches the lock")), cleanup())
 	}
 	return pkg, cleanup, nil
+}
+
+func (locked LockedDependency) matchesLocalContent(actual LockedDependency) bool {
+	return actual.Source == locked.Source && actual.PackageVersion == locked.PackageVersion && actual.ContentHash == locked.ContentHash
 }
 
 // InstallLocal authorizes the named canonical directory, then records the real

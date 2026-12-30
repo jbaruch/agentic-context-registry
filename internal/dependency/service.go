@@ -114,7 +114,6 @@ type DependencyStatus struct {
 	Locked             *LockedDependency `json:"locked,omitempty"`
 
 	localAuthorizationText string
-	localAuthErr           error
 }
 
 // OutdatedStatus classifies one reported latest declaration.
@@ -380,7 +379,7 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			refresh[declaration.Source] = true
 		} else if strings.HasPrefix(declaration.Source, "tessl:") {
 			if pin := lockFor(state, declaration.Source); pin == nil || pin.Requested != declaration.Requested {
-				return ChangeResult{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested}
+				return ChangeResult{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested, project: cli.RecoveryProject(ctx, root)}
 			}
 		}
 	}
@@ -595,11 +594,14 @@ func (service *Service) Outdated(ctx context.Context, root string) ([]OutdatedDe
 // OutdatedReport is Outdated with the declaration counts retained.
 func (service *Service) OutdatedReport(ctx context.Context, root string) (OutdatedReport, error) {
 	root = cli.RecoveryProject(ctx, root)
-	state, err := LoadState(root)
+	list, err := loadDependencyList(root)
 	if err != nil {
 		return OutdatedReport{}, err
 	}
-	list := describeDependencies(root, state)
+	return service.outdatedReport(ctx, root, list)
+}
+
+func (service *Service) outdatedReport(ctx context.Context, root string, list dependencyList) (OutdatedReport, error) {
 	report := OutdatedReport{Declared: len(list.rows), recovery: list.recovery}
 	var result []OutdatedDependency
 	for _, status := range list.rows {
@@ -793,7 +795,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 			}
 			installLatest := selection.installLatest || state.Project.Freshness == string(cli.FreshnessInstall)
 			if existing != nil || selection.ifMissing || selection.allowTesslUpdates || declaration.Requested != "latest" || !installLatest {
-				return State{}, resolveOutcome{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested}
+				return State{}, resolveOutcome{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested, project: project}
 			}
 		}
 		if declaration.Requested == RequestedLocal {

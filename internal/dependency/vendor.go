@@ -48,7 +48,7 @@ func materializeVendor(projectDirectory string, locked LockedDependency) (Materi
 	}
 	info, err := projectRoot.Lstat(relativeRoot)
 	if err != nil || !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
-		return MaterializedPackage{}, nil, fmt.Errorf("vendor_escape: %s must be a regular directory", relativeRoot)
+		return MaterializedPackage{}, nil, diagnostic.WithAdvice(fmt.Errorf("vendor_escape: %s must be a regular directory", relativeRoot), "restore the vendored tree from version control")
 	}
 	if err := verifyLockedVendorTree(root, locked); err != nil {
 		return MaterializedPackage{}, nil, err
@@ -82,7 +82,7 @@ func rebuildVendorLock(projectDirectory string, declaration Declaration) (Locked
 	root := filepath.Join(projectDirectory, ".agents", "vendor", identity.Workspace, identity.Package)
 	hash, err := HashVendorTree(root)
 	if err != nil {
-		return LockedDependency{}, fmt.Errorf("rebuild vendored lock %s: %w", declaration.Source, err)
+		return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("rebuild vendored lock %s: %w", declaration.Source, err), "restore the vendored tree from version control")
 	}
 	version, err := tesslPackageVersion(root)
 	if err != nil {
