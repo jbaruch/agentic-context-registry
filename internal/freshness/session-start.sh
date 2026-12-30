@@ -134,11 +134,14 @@ def runs_in_grok():
         return False
     if not (env("CLAUDECODE") or env("CURSOR_VERSION")):
         return True
-    # One agent started the other. Only Grok sends its own sessionId.
+    # One agent started the other. Claude Code can reuse Grok's session_id, but
+    # only Grok sends sessionId to its hooks. Cursor's hooks get session_id.
+    field = "session_id" if Path(sys.argv[1]).absolute().parents[2].name == ".cursor" else "sessionId"
     try:
         with open(4, "rb") as payload:
-            return json.load(payload)["sessionId"] == env("GROK_SESSION_ID")
-    except (OSError, ValueError, KeyError, TypeError):
+            return json.load(payload).get(field) == env("GROK_SESSION_ID")
+    except (OSError, ValueError, AttributeError) as error:
+        print(f"ACR could not identify the hook host: {error}. Check the hook's JSON input.", file=sys.stderr)
         return False
 
 def emit(message):
