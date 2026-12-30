@@ -44,6 +44,7 @@ func decodeReview(response []byte, dest any, ignored *[]string) error {
 	if len(response) > maxResponseBytes {
 		return fmt.Errorf("review too large (limit %d bytes)", maxResponseBytes)
 	}
+	response = unfence(response)
 	if _, err := jsontext.NewDecoder(bytes.NewReader(response)).ReadValue(); err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) && len(bytes.TrimSpace(response)) > 0 {
 			return errTruncatedJSON
@@ -51,11 +52,11 @@ func decodeReview(response []byte, dest any, ignored *[]string) error {
 		if syntax, ok := errors.AsType[*jsontext.SyntacticError](err); ok && errors.Is(syntax, jsontext.ErrDuplicateName) {
 			return fmt.Errorf("duplicate field %s", diagnosticField(syntax.JSONPointer.LastToken()))
 		}
-		return errors.New("review is not JSON")
+		return notJSON(response, err)
 	}
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(response))
 	if err != nil {
-		return errors.New("review is not JSON")
+		return fmt.Errorf("review is not JSON (text after the object, %d bytes in all)", len(response))
 	}
 	schema, err := compiledReviewSchema()
 	if err != nil {
@@ -80,6 +81,32 @@ func decodeReview(response []byte, dest any, ignored *[]string) error {
 		return errors.New("cannot decode validated review")
 	}
 	return nil
+}
+
+// Models sometimes wrap the object in one Markdown fence despite the prompt.
+func unfence(response []byte) []byte {
+	text := bytes.TrimSpace(response)
+	if body, ok := bytes.CutSuffix(text, []byte("```")); ok && bytes.HasPrefix(text, []byte("```")) {
+		if _, body, ok = bytes.Cut(body, []byte("\n")); ok {
+			return bytes.TrimSpace(body)
+		}
+	}
+	return text
+}
+
+// notJSON describes a rejected answer without repeating its text.
+func notJSON(response []byte, err error) error {
+	switch {
+	case len(response) == 0:
+		return errors.New("review is empty")
+	case response[0] != '{':
+		return fmt.Errorf("review is not JSON (%d bytes that start with text)", len(response))
+	}
+	at := int64(0)
+	if syntax, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
+		at = syntax.ByteOffset
+	}
+	return fmt.Errorf("review is not JSON (syntax error at byte %d of %d)", at, len(response))
 }
 
 // Only schema paths, array indexes and bounded field names belong in errors.

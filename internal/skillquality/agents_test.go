@@ -720,7 +720,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 			tests = append(tests, scenario{"inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "", "inventory", "inventory"})
 		case "copilot":
 			tests = append(tests, scenario{"session error", "malformed\n" + `{"type":"session.error","data":{"message":"service interrupted"}}` + end, "", "native review failed", crash},
-				scenario{"no answer", a.end, "not logged in", "review is not JSON", "authentication failed"})
+				scenario{"no answer", a.end, "not logged in", "review is empty", "authentication failed"})
 		}
 		for _, tc := range tests {
 			for _, status := range []string{"clean", "exit 17", "deadline"} {
