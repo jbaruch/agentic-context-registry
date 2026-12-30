@@ -32,8 +32,8 @@ func testPickerSize() unix.Winsize { return unix.Winsize{Col: 80, Row: 24} }
 func keyPrompt(keys string, out io.Writer) *TerminalPrompter {
 	p := NewTerminalPrompter(strings.NewReader(""), out, true)
 	stream := strings.NewReader(keys)
-	p.picker = func(_ context.Context, q Question) (Answer, error) {
-		return p.selectKeys(q, testPickerSize, func() error { return nil }, func(unix.Winsize) (byte, error) { return stream.ReadByte() })
+	p.ask = func(_ context.Context, q Question) (Answer, error) {
+		return p.selectKeys(q, testPickerSize, stream.ReadByte)
 	}
 	return p
 }
@@ -472,8 +472,8 @@ func TestPickerInputEndsDuringSelection(t *testing.T) {
 		var screen bytes.Buffer
 		p := keyPrompt("", &screen)
 		keys := strings.NewReader("\x1b[")
-		p.picker = func(_ context.Context, q Question) (Answer, error) {
-			return p.selectKeys(q, testPickerSize, func() error { return nil }, func(unix.Winsize) (byte, error) {
+		p.ask = func(_ context.Context, q Question) (Answer, error) {
+			return p.selectKeys(q, testPickerSize, func() (byte, error) {
 				if keys.Len() == 0 {
 					return 0, failure
 				}
@@ -684,51 +684,108 @@ func TestPickerFitsWholeQuestion(t *testing.T) {
 	}
 }
 
-func TestPickerShrinkPreservesSelection(t *testing.T) {
-	for _, q := range []Question{agentQuestion(nil, nil, nil, setup.Layout{}, false), freshnessQuestion()} {
-		t.Run(q.ID, func(t *testing.T) {
+func TestPickerGrokConflictAt60x10(t *testing.T) {
+	t.Parallel()
+	master, slave := openPickerPTY(t)
+	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: 60, Row: 10}); err != nil {
+		t.Fatal(err)
+	}
+	p := NewTerminalPrompter(slave, slave, true)
+	p.enablePicker(slave, "xterm")
+	var screen bytes.Buffer
+	p.writer = frameWriter(func(frame []byte) (int, error) {
+		screen.Write(frame)
+		switch {
+		case bytes.Contains(frame, []byte("\x1b[?1049h")):
+			_, err := master.WriteString(" \x1b[B\x1b[B \x1b[B\x1b[B \r")
+			return len(frame), err
+		case bytes.Contains(frame, []byte("type cancel")):
+			_, err := master.WriteString("1 3 5\n")
+			return len(frame), err
+		}
+		return len(frame), nil
+	})
+	q := agentQuestion(nil, nil, nil, setup.Layout{Contents: &cli.PackageContents{Skills: true}}, true)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	answer, err := p.Ask(ctx, q)
+	if err != nil || !reflect.DeepEqual(answer.Values, []string{"claude-code", "cursor", "grok"}) ||
+		strings.Contains(screen.String(), "\x1b[?1049h") || !strings.Contains(screen.String(), "type cancel") {
+		t.Fatalf("%+v, %v, screen %q", answer, err, screen.String())
+	}
+}
+
+func TestPickerShrink(t *testing.T) {
+	for _, key := range []string{"\x03", "\x04", "grow"} {
+		t.Run(fmt.Sprintf("%q", key), func(t *testing.T) {
 			master, slave := openPickerPTY(t)
-			resize := func(rows uint16) {
-				if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: 80, Row: rows}); err != nil {
-					t.Fatal(err)
-				}
+			fd := int(slave.Fd())
+			before, err := unix.IoctlGetTermios(fd, readMode)
+			if err != nil {
+				t.Fatal(err)
 			}
-			resize(24)
 			p := NewTerminalPrompter(slave, slave, true)
 			p.enablePicker(slave, "xterm")
 			var screen bytes.Buffer
-			want := "outdated"
-			marker := "> outdated"
-			keys := "\x1b[B"
-			if q.Kind == QuestionMultipleChoice {
-				want = "codex"
-				marker = "> [x] codex"
-				keys += " "
+			shrunk := false
+			keys, marker := "\x1b[B", "> outdated"
+			if key == "grow" {
+				keys, marker = keys+" ", "> [x] codex"
 			}
+			ignored := "\x1b[B \r"
 			p.writer = frameWriter(func(frame []byte) (int, error) {
 				screen.Write(frame)
 				switch {
 				case bytes.Contains(frame, []byte("\x1b[?1049h")):
 					_, err := master.WriteString(keys)
 					return len(frame), err
-				case bytes.Contains(frame, []byte(marker)):
-					resize(4)
-					if q.Kind == QuestionSingleChoice {
-						_, err := master.WriteString("\r")
+				case !shrunk && bytes.Contains(frame, []byte(marker)):
+					shrunk = true
+					if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: 40, Row: 4}); err != nil {
+						t.Fatal(err)
+					}
+					if key != "grow" {
+						_, err := master.WriteString(key)
 						return len(frame), err
 					}
-				case q.Kind == QuestionMultipleChoice && bytes.Contains(frame, []byte("type cancel")):
+				case bytes.Contains(frame, []byte("Enlarge")):
+					if strings.ContainsAny(strings.TrimPrefix(string(frame), "\x1b[H\x1b[2J"), "\r\n") {
+						t.Fatalf("overflow: %q", frame)
+					}
+					if ignored != "" {
+						_, err := master.WriteString(ignored[:1])
+						ignored = ignored[1:]
+						return len(frame), err
+					}
+					size := testPickerSize()
+					return len(frame), unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &size)
+				case shrunk && bytes.Contains(frame, []byte(" Esc")):
+					_, err := master.WriteString("\r")
+					return len(frame), err
+				case bytes.Contains(frame, []byte("type cancel")):
 					_, err := master.WriteString("\n")
 					return len(frame), err
 				}
 				return len(frame), nil
 			})
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
-			answer, err := p.Ask(ctx, q)
-			_, typed, left := strings.Cut(screen.String(), "\x1b[?1049l")
-			if err != nil || !reflect.DeepEqual(answer.Values, []string{want}) || !left || !strings.Contains(typed, "type cancel") || strings.Contains(typed, "Cancelled") {
-				t.Fatalf("%+v, %v, screen %q", answer, err, screen.String())
+			if key == "grow" {
+				answer, err := p.Ask(ctx, agentQuestion(nil, nil, nil, setup.Layout{}, false))
+				if err != nil || !reflect.DeepEqual(answer.Values, []string{"codex"}) || strings.Count(screen.String(), marker) != 2 || ignored != "" || !strings.Contains(screen.String(), "Enlarge") {
+					t.Fatalf("%+v, %v, screen %q", answer, err, screen.String())
+				}
+			} else {
+				root := t.TempDir()
+				_, stderr, exit := runSetupCLIContext(t, ctx, installedApplication(succeeding(), p, nil), "init", "--project", root, "--agent", "codex")
+				assertPickerExit(t, screen.String(), false)
+				if !shrunk || ctx.Err() != nil || exit != cli.ExitUsage || !strings.Contains(stderr, "cancelled") || len(hashTree(t, root)) != 0 {
+					t.Fatalf("exit %d: %s, screen %q, files %v", exit, stderr, screen.String(), hashTree(t, root))
+				}
+			}
+			after, err := unix.IoctlGetTermios(fd, readMode)
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("terminal before %+v after %+v: %v", before, after, err)
 			}
 		})
 	}

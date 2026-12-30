@@ -26,12 +26,13 @@ type TerminalPrompter struct {
 	reader      *bufio.Reader
 	writer      io.Writer
 	interactive bool
-	picker      func(context.Context, Question) (Answer, error)
+	ask         func(context.Context, Question) (Answer, error)
 }
 
 // NewTerminalPrompter constructs a prompter over the supplied streams.
 func NewTerminalPrompter(reader io.Reader, writer io.Writer, interactive bool) *TerminalPrompter {
 	p := &TerminalPrompter{reader: bufio.NewReader(reader), writer: writer, interactive: interactive}
+	p.ask = p.askTyped
 	p.enablePicker(reader, os.Getenv("TERM"))
 	return p
 }
@@ -53,12 +54,10 @@ func (prompter *TerminalPrompter) Ask(ctx context.Context, question Question) (A
 	if !prompter.interactive {
 		return Answer{Cancelled: true}, nil
 	}
-	if prompter.picker != nil {
-		answer, err := prompter.picker(ctx, question)
-		if err != nil || answer.Cancelled || len(answer.Values) != 0 {
-			return answer, err
-		}
-	}
+	return prompter.ask(ctx, question)
+}
+
+func (prompter *TerminalPrompter) askTyped(ctx context.Context, question Question) (Answer, error) {
 	for attempt := 0; attempt < maxPromptAttempts; {
 		if err := prompter.render(question); err != nil {
 			return Answer{}, err

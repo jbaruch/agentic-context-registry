@@ -553,7 +553,9 @@ First-time `acr init` writes `agents.yaml` and `.agents/registry.lock` and repor
 
 On Linux and macOS, use ↑ and ↓ to move, Space to toggle agents and Enter to accept the checked set. Enter on an empty set keeps the picker open. For a single choice such as the session-start policy, move to one row and press Enter. Esc or Ctrl-C cancels setup before saving.
 
-When you edit agents with the picker, `acr init` saves changed settings and runs the same application step as `acr realize`. Applying can download those packages. If it fails, fix the reported error and run the displayed `acr realize` command. If init copied project instructions, finish the printed migration steps first. With explicit agent flags or scripted input, run `acr realize` separately. When the full question, all choices, the focused explanation, feedback and controls cannot fit, answer the numbered prompt with names or numbers. Shrinking the terminal keeps your current selection as the numbered prompt’s default. Dumb terminals and redirected stderr also use numbered prompts.
+When you edit agents with the picker, `acr init` saves changed settings and runs the same application step as `acr realize`. Applying can download those packages. If it fails, fix the reported error and run the displayed `acr realize` command. If init copied project instructions, finish the printed migration steps first. With explicit agent flags or scripted input, run `acr realize` separately.
+
+ACR starts with a numbered prompt if the window is too small to show the question, all choices, the longest conflict explanation, feedback and controls. Answer with names or numbers. If the window shrinks while you’re using the picker, enlarge it to resume with your selection intact. While the resize message is visible, only Ctrl-C and Ctrl-D work. Both cancel setup. Dumb terminals and redirected stderr also use numbered prompts.
 
 Only `install` with tracking disabled ignores `.agents/registry.lock`. See [Committing the lockfile](dependencies.md#committing-the-lockfile).
 

@@ -595,6 +595,10 @@ func agentQuestion(detected, preselected []string, withheld []setup.Withheld, la
 		}
 		return options
 	}
+	// Rule-host conflicts have the longest wording and can name every other
+	// instruction host. Reserve that space even before a conflict is focused.
+	hosts := adapter.SelectionConflict{Kind: adapter.ConflictCopilotRuleHost, Agents: []string{"copilot", "claude-code", "codex", "grok"}}
+	question.longestConflict = agentConflictLabel(hosts, "copilot", layout.Contents)
 	question.Options = question.optionsFor(preselected)
 	return question
 }

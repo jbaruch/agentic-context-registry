@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -21,27 +20,35 @@ func (p *TerminalPrompter) enablePicker(reader any, term string) {
 	if !p.interactive || in == nil || out == nil || term == "dumb" {
 		return
 	}
-	size := func() unix.Winsize {
-		w, err := unix.IoctlGetWinsize(int(out.Fd()), unix.TIOCGWINSZ)
-		if err != nil {
-			return unix.Winsize{}
+	p.ask = func(ctx context.Context, q Question) (answer Answer, err error) {
+		largest := q.frame(-1, "")
+		window := func() unix.Winsize {
+			w, err := unix.IoctlGetWinsize(int(out.Fd()), unix.TIOCGWINSZ)
+			if err != nil || w.Col == 0 {
+				return unix.Winsize{}
+			}
+			cols, rows := int(w.Col), 0
+			for line := range strings.SplitSeq(largest, "\n") {
+				rows += max(1, (utf8.RuneCountInString(line)+cols-1)/cols)
+			}
+			if rows > int(w.Row) {
+				w.Row = 0
+			}
+			return *w
 		}
-		return *w
-	}
-	if size().Col == 0 {
-		return
-	}
-	p.picker = func(ctx context.Context, q Question) (answer Answer, err error) {
+		if window().Row == 0 {
+			return p.askTyped(ctx, q)
+		}
 		fd := int(in.Fd())
 		saved, err := unix.IoctlGetTermios(fd, readMode)
 		if err != nil {
 			return Answer{}, err
 		}
-		enterMode := func() error {
-			mode := *saved
-			mode.Lflag &^= unix.ICANON | unix.ECHO | unix.ISIG
-			mode.Cc[unix.VMIN], mode.Cc[unix.VTIME] = 1, 0
-			return unix.IoctlSetTermios(fd, writeMode, &mode)
+		mode := *saved
+		mode.Lflag &^= unix.ICANON | unix.ECHO | unix.ISIG
+		mode.Cc[unix.VMIN], mode.Cc[unix.VTIME] = 1, 0
+		if err := unix.IoctlSetTermios(fd, writeMode, &mode); err != nil {
+			return Answer{}, err
 		}
 		defer func() {
 			if restore := unix.IoctlSetTermios(fd, writeMode, saved); !answer.Cancelled || restore != unix.EIO && restore != unix.ENXIO {
@@ -49,11 +56,8 @@ func (p *TerminalPrompter) enablePicker(reader any, term string) {
 			}
 		}()
 		input := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-		return p.selectKeys(q, size, enterMode, func(window unix.Winsize) (byte, error) {
-			var source io.Reader = in
-			if p.reader.Buffered() > 0 {
-				source = p.reader
-			} else {
+		return p.selectKeys(q, window, func() (byte, error) {
+			if p.reader.Buffered() == 0 {
 				n, err := unix.Poll(input, 100)
 				if err == unix.EINTR || n == 0 && err == nil {
 					return 0, ctx.Err()
@@ -62,80 +66,67 @@ func (p *TerminalPrompter) enablePicker(reader any, term string) {
 					return 4, err
 				}
 			}
-			if window != size() {
-				// Retain typeahead across the return to canonical mode.
-				_, err := p.reader.Peek(1)
-				return 0, errors.Join(err, ctx.Err())
-			}
-			var key [1]byte
-			_, err := source.Read(key[:])
-			return key[0], errors.Join(err, ctx.Err())
+			key, err := p.reader.ReadByte()
+			return key, errors.Join(err, ctx.Err())
 		})
 	}
 }
 
-func (p *TerminalPrompter) selectKeys(q Question, size func() unix.Winsize, enterMode func() error, read func(unix.Winsize) (byte, error)) (answer Answer, err error) {
+// A negative cursor measures the largest frame before any key is read.
+func (q Question) frame(cursor int, feedback string) string {
+	multi := q.Kind == QuestionMultipleChoice
+	explanation := q.longestConflict
+	if cursor >= 0 {
+		explanation = q.Options[cursor].explanation
+	} else if q.optionsFor != nil {
+		q.Options = q.optionsFor(nil) // Withheld agents have their longest labels when unchecked.
+		_, feedback = q.parse("")
+	}
+	lines := []string{q.Prompt}
+	for i, o := range q.Options {
+		marker := map[bool]string{true: "> ", false: "  "}[cursor == i]
+		if multi {
+			marker += map[bool]string{false: "[ ] ", true: "[x] "}[o.Selected]
+		}
+		lines = append(lines, marker+strings.TrimSuffix(o.Label, " ("+o.explanation+")"))
+	}
+	help := "↑↓ " + map[bool]string{true: "Space toggle "}[multi] + "Enter " + cmp.Or(q.action, "choose") + " Esc"
+	return strings.Join(append(lines, explanation, feedback, help), "\n")
+}
+
+func (p *TerminalPrompter) selectKeys(q Question, size func() unix.Winsize, read func() (byte, error)) (answer Answer, err error) {
 	multi := q.Kind == QuestionMultipleChoice
 	cursor := max(0, slices.IndexFunc(q.Options, func(o Option) bool { return !multi && (o.Selected || o.Value == q.Cancel) }))
 	var feedback string
 	outcome := "Cancelled. Nothing was written.\n"
-	help := "↑↓ " + map[bool]string{true: "Space toggle "}[multi] + "Enter " + cmp.Or(q.action, "choose") + " Esc"
+	defer func() {
+		err = errors.Join(err, p.write("\x1b[?1049l"+outcome))
+	}()
 	for enter := q.Prompt + "\n\x1b[?1049h"; ; enter = "" {
 		window := size()
-		lines := []string{q.Prompt}
-		var explanation string
-		for i, o := range q.Options {
-			marker := map[bool]string{true: "> ", false: "  "}[cursor == i]
-			label := o.Label
-			if multi {
-				marker += map[bool]string{false: "[ ] ", true: "[x] "}[o.Selected]
-				label = strings.TrimSuffix(label, " ("+o.explanation+")")
-				if cursor == i {
-					explanation = o.explanation
-				}
-			}
-			lines = append(lines, marker+label)
-		}
-		frame := strings.Join(append(lines, explanation, feedback, help), "\n")
-		cols := max(1, int(window.Col))
-		rows := 0
-		for line := range strings.SplitSeq(frame, "\n") {
-			rows += max(1, (utf8.RuneCountInString(line)+cols-1)/cols)
-		}
-		if window.Col == 0 || rows > int(window.Row) {
-			if enter == "" && !multi {
-				for i := range q.Options {
-					q.Options[i].Selected = i == cursor
-				}
-			}
-			outcome = ""
-			return Answer{}, nil // Ask continues in canonical mode with these defaults.
-		}
-		if enter != "" {
-			if err := enterMode(); err != nil {
-				return Answer{}, err
-			}
-			defer func() {
-				if !answer.Cancelled && len(answer.Values) > 0 {
-					outcome = "Selected " + strings.Join(answer.Values, ", ") + ".\n"
-				}
-				err = errors.Join(err, p.write("\x1b[?1049l"+outcome))
-			}()
+		const hint = "Enlarge window"
+		frame := hint[:min(int(window.Col), len(hint))]
+		if window.Row > 0 {
+			frame = q.frame(cursor, feedback)
 		}
 		if err := p.write(enter + "\x1b[H\x1b[2J" + frame); err != nil {
 			return Answer{}, err
 		}
-		key, err := read(window)
+		key, err := read()
 		for key == 0 && err == nil && window == size() {
-			key, err = read(window)
+			key, err = read()
 		}
-		if key == 27 && err == nil {
-			if prefix, e := read(window); e == nil && (prefix == '[' || prefix == 'O') {
-				key, err = read(window)
+		active := window.Row > 0 && window == size()
+		if key == 27 && err == nil && active {
+			if prefix, e := read(); e == nil && (prefix == '[' || prefix == 'O') {
+				key, err = read()
 			}
 		}
-		if err != nil || key == 3 || key == 4 || key == 27 {
+		if err != nil || key == 3 || key == 4 || (active && key == 27) {
 			return Answer{Cancelled: true}, nil
+		}
+		if !active {
+			continue
 		}
 		switch key {
 		case 'A', 'B':
@@ -144,19 +135,23 @@ func (p *TerminalPrompter) selectKeys(q Question, size func() unix.Winsize, ente
 			if multi {
 				q.Options[cursor].Selected = !q.Options[cursor].Selected
 				if q.optionsFor != nil {
-					copy(q.Options, q.optionsFor(q.defaults()))
+					q.Options = q.optionsFor(q.defaults())
 				}
 				feedback = ""
 			}
 		case '\n', '\r':
-			values := q.defaults()
-			if !multi {
-				values = []string{q.Options[cursor].Value}
-			} else if len(values) == 0 {
-				feedback = "Choose at least one."
-				continue
+			selected := q.Options[cursor].Value
+			answer = Answer{Values: []string{selected}, Cancelled: selected == q.Cancel}
+			if multi {
+				answer, feedback = q.parse("")
+				if feedback != "" {
+					continue
+				}
 			}
-			return Answer{Values: values, Cancelled: values[0] == q.Cancel}, nil
+			if !answer.Cancelled {
+				outcome = "Selected " + strings.Join(answer.Values, ", ") + ".\n"
+			}
+			return answer, nil
 		}
 	}
 }

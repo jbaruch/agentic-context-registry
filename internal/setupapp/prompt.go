@@ -40,7 +40,8 @@ type Question struct {
 	Options []Option
 	action  string
 
-	optionsFor func([]string) []Option
+	optionsFor      func([]string) []Option
+	longestConflict string
 }
 
 // Answer is a parsed response. Cancelled reports refusal or exhausted input.
