@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -976,110 +974,5 @@ func TestVerifyJSONFileRepair(t *testing.T) {
 		if !bytes.Equal(readFile(t, path), original) {
 			t.Fatal("repair did not restore the tracked file")
 		}
-	}
-}
-
-func TestMissingLocalLockRecovery(t *testing.T) {
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	for _, tc := range []string{"unchanged", "changed", "changed rule", "unauthorized", "legacy receipt", "foreign receipt", "verify tracked"} {
-		t.Run(tc, func(t *testing.T) {
-			project, source := t.TempDir(), t.TempDir()
-			doc := "schemaVersion: 1\nname: owner/plugin\nversion: 1.0.0\nsource:\n  repository: https://github.com/owner/plugin\nartifacts:\n  rules:\n    - id: guidance\n      path: rule.md\n      activation:\n        mode: always\n"
-			writeFixture(t, filepath.Join(source, manifest.Filename), []byte(doc), 0644)
-			writeFixture(t, filepath.Join(source, "rule.md"), []byte("Local guidance.\n"), 0644)
-			app := NewApplication(noRemote{})
-			if err := dependency.WriteState(project, dependency.State{Project: dependency.Project{SchemaVersion: 2, Agents: []string{"codex"}, Freshness: "none"}, Lock: dependency.Lockfile{SchemaVersion: 2}}); err != nil {
-				t.Fatal(err)
-			}
-			if _, stderr, code := runCLI(t, app, "install", "file:"+source, "--project", project); code != 0 {
-				t.Fatal(stderr)
-			}
-			lock := filepath.Join(project, dependency.LockFilename)
-			want := readFile(t, lock)
-			if tc == "unauthorized" {
-				t.Setenv("ACR_STATE_HOME", t.TempDir())
-			}
-			if tc == "foreign receipt" {
-				file := filepath.Join(project, appliedPath)
-				writeFixture(t, file, replaceAppliedField(t, readFile(t, file), "inode", "0"), 0644)
-			}
-			if tc == "legacy receipt" {
-				file := filepath.Join(project, appliedPath)
-				var receipt realize.AppliedReceipt
-				if err := json.Unmarshal(readFile(t, file), &receipt); err != nil {
-					t.Fatal(err)
-				}
-				receipt.LocalLockHash = ""
-				receipt.SchemaVersion = 2
-				if len(receipt.Directories) > 0 {
-					receipt.SchemaVersion = 3
-				}
-				data, err := json.Marshal(receipt)
-				if err != nil {
-					t.Fatal(err)
-				}
-				writeFixture(t, file, data, 0644)
-			}
-			if tc == "verify tracked" {
-				if _, stderr, code := runCLI(t, app, "realize", "--track", "--project", project); code != 0 {
-					t.Fatal(stderr)
-				}
-			}
-			if err := os.Remove(lock); err != nil {
-				t.Fatal(err)
-			}
-			if tc == "changed" {
-				writeFixture(t, filepath.Join(source, manifest.Filename), []byte(strings.Replace(doc, "1.0.0", "1.1.0", 1)), 0644)
-			}
-			if tc == "changed rule" {
-				writeFixture(t, filepath.Join(source, "rule.md"), []byte("Updated local guidance.\n"), 0644)
-			}
-			before := hashProjectTree(t, project)
-			command := "realize"
-			if tc == "verify tracked" {
-				command = "verify"
-			}
-			if tc == "unchanged" {
-				if _, stderr, code := runCLI(t, app, "realize", "--dry-run", "--project", project); code != 0 || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
-					t.Fatalf("preview exit %d: %s", code, stderr)
-				}
-			}
-			out, stderr, code := runCLI(t, app, command, "--project", project)
-			if tc == "unchanged" {
-				if code != 0 || !strings.Contains(out, "Rebuilt "+dependency.LockFilename) || !bytes.Equal(want, readFile(t, lock)) {
-					t.Fatalf("realize exit %d: %s%s", code, out, stderr)
-				}
-				after := hashProjectTree(t, project)
-				delete(after, dependency.LockFilename)
-				if !reflect.DeepEqual(before, after) {
-					t.Fatal("lock rebuild changed other project files")
-				}
-				return
-			}
-			wantExit := cli.ExitOperational
-			if command == "verify" {
-				wantExit = cli.ExitChanges
-			}
-			if code != wantExit || !strings.Contains(stderr, dependency.LockFilename+" is missing") || strings.Contains(stderr, "retry") || strings.Contains(stderr, "/issues") || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
-				t.Fatalf("%s exit %d: %s", command, code, stderr)
-			}
-			_, repair, found := strings.Cut(stderr, "run acr ")
-			if !found {
-				t.Fatal(stderr)
-			}
-			line, _, _ := strings.Cut(repair, "\n")
-			args, err := exec.Command("sh", "-c", `acr() { printf '%s\0' "$@"; }; acr `+line).Output()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, failure, code := runCLI(t, app, strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")...); code != 0 {
-				t.Fatal(failure)
-			}
-			if command == "verify" {
-				if _, stderr, code := runCLI(t, app, "verify", "--project", project); code != 0 {
-					t.Fatal(stderr)
-				}
-			}
-		})
 	}
 }

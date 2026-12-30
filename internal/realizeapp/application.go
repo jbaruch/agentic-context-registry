@@ -157,9 +157,6 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return output, failure
 	}
 	message := realizationMessage(mode, result)
-	if result.RebuiltLock {
-		message = "Rebuilt " + dependency.LockFilename + " from verified local dependencies.\n" + message
-	}
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}

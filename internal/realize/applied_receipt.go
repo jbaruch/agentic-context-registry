@@ -15,7 +15,6 @@ type AppliedReceipt struct {
 	Ledger        Ledger             `json:"ledger"`
 	Checkout      checkoutIdentity   `json:"checkout"`
 	Files         []appliedFile      `json:"files"`
-	LocalLockHash string             `json:"local_lock_hash,omitempty"`
 	Directories   []directoryBinding `json:"directories,omitempty"`
 }
 
@@ -49,9 +48,6 @@ func DecodeAppliedReceipt(data []byte) (Ledger, error) {
 	if err := json.Unmarshal(data, &receipt); err != nil {
 		return Ledger{}, err
 	}
-	if receipt.LocalLockHash != "" && receipt.SchemaVersion != 4 {
-		return Ledger{}, fmt.Errorf("unexpected local lock hash in receipt version %d", receipt.SchemaVersion)
-	}
 	switch receipt.SchemaVersion {
 	case 2:
 		if receipt.Directories != nil {
@@ -60,10 +56,6 @@ func DecodeAppliedReceipt(data []byte) (Ledger, error) {
 	case 3:
 		if !validDirectoryBindings(receipt.Directories) {
 			return Ledger{}, fmt.Errorf("invalid or missing receipt directory bindings")
-		}
-	case 4:
-		if receipt.LocalLockHash == "" || (receipt.Directories != nil && !validDirectoryBindings(receipt.Directories)) {
-			return Ledger{}, fmt.Errorf("invalid local lock evidence or directory bindings")
 		}
 	default:
 		return Ledger{}, fmt.Errorf("unsupported or missing schema_version %d", receipt.SchemaVersion)
@@ -107,7 +99,7 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 	var fields map[string]string
 	switch shape {
 	case "receipt":
-		fields = map[string]string{"schema_version": "number", "ledger": "ledger", "checkout": "checkout", "files": "files", "directories": "directories", "local_lock_hash": "hash"}
+		fields = map[string]string{"schema_version": "number", "ledger": "ledger", "checkout": "checkout", "files": "files", "directories": "directories"}
 	case "checkout":
 		fields = map[string]string{"device": "number", "inode": "number"}
 	case "file":
@@ -139,11 +131,6 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 		}
 		_, err := decoder.Token()
 		return err
-	case "hash":
-		if value, ok := token.(string); !ok || !validHash(value) {
-			return fmt.Errorf("invalid local lock hash")
-		}
-		return nil
 	case "string":
 		if _, ok := token.(string); !ok {
 			return fmt.Errorf("receipt value must be a string")
@@ -182,7 +169,7 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 		return err
 	}
 	for name := range fields {
-		optional := (shape == "receipt" && (name == "directories" || name == "local_lock_hash")) || (shape == "ledger" && name == "targets") || (shape == "target" && (name == "owner" || name == "excluded"))
+		optional := (shape == "receipt" && name == "directories") || (shape == "ledger" && name == "targets") || (shape == "target" && (name == "owner" || name == "excluded"))
 		if !optional && !seen[name] {
 			return fmt.Errorf("missing %s key %q", shape, name)
 		}
@@ -243,34 +230,17 @@ func statAppliedFile(root *os.Root, name string) (appliedFile, bool) {
 	return file, ok
 }
 
-// MatchesAppliedLocalLock checks a reconstructed lock against the last full
-// local realization of this checkout. Directory grants are checked separately.
-func MatchesAppliedLocalLock(root *os.Root, data, lock []byte) bool {
-	if _, err := DecodeAppliedReceipt(data); err != nil {
-		return false
-	}
-	var receipt AppliedReceipt
-	if err := json.Unmarshal(data, &receipt); err != nil {
-		return false
-	}
-	checkout, ok := appliedCheckout(root)
-	return ok && receipt.Checkout == checkout && receipt.LocalLockHash == contentHash(lock)
-}
-
 // EncodeAppliedReceipt records the current bindings for matching generated targets.
 func EncodeAppliedReceipt(root *os.Root, ledger Ledger) ([]byte, error) {
-	return encodeAppliedReceipt(root, ledger, nil, nil)
+	return encodeAppliedReceipt(root, ledger, nil)
 }
 
-func encodeAppliedReceipt(root *os.Root, ledger Ledger, directories []directoryBinding, localLock []byte) ([]byte, error) {
+func encodeAppliedReceipt(root *os.Root, ledger Ledger, directories []directoryBinding) ([]byte, error) {
 	checkout, available := appliedCheckout(root)
 	receipt := AppliedReceipt{SchemaVersion: 2, Checkout: checkout, Files: []appliedFile{}}
 	if available {
 		if len(directories) != 0 {
 			receipt.SchemaVersion, receipt.Directories = 3, directories
-		}
-		if localLock != nil {
-			receipt.SchemaVersion, receipt.LocalLockHash = 4, contentHash(localLock)
 		}
 		for _, target := range ledger.Targets {
 			before, ok := statAppliedFile(root, target.Path)

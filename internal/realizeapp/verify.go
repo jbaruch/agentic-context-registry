@@ -53,10 +53,7 @@ func verify(ctx context.Context, projectDirectory string) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	if files[0].BeforeExists && !files[1].BeforeExists {
-		return cli.Result{}, verifyError(nil, "%s", dependency.MissingLockRepair(projectDirectory, state.Project))
-	}
-	if !files[0].BeforeExists || !state.Project.TrackRealized ||
+	if !files[0].BeforeExists || !files[1].BeforeExists || !state.Project.TrackRealized ||
 		state.Lock.Realization == nil || state.Lock.RealizationHash == "" {
 		const cause = "no complete tracked realization was recorded"
 		const checkout = "use a checkout containing agents.yaml, .agents/registry.lock and the realized files"
@@ -110,8 +107,4 @@ func verify(ctx context.Context, projectDirectory string) (cli.Result, error) {
 
 func verifyError(cause error, format string, args ...any) *cli.Error {
 	return cli.Error{Code: "tracked_realization_unverified", ExitCode: cli.ExitChanges, Cause: cause, Actionable: true}.WithMessage(format, args...)
-}
-
-func missingLockError(project string, declarations dependency.Project) error {
-	return cli.NewActionableError(cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: dependency.MissingLockRepair(project, declarations)})
 }

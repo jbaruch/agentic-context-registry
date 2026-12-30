@@ -123,7 +123,6 @@ type Result struct {
 	Agents          []string                     `json:"agents"`
 	Plan            realize.Plan                 `json:"plan"`
 	Notices         []adapter.Notice             `json:"notices,omitempty"`
-	RebuiltLock     bool                         `json:"rebuiltLock,omitempty"`
 	RolledBack      bool                         `json:"rolledBack,omitempty"`
 
 	dependencyRecovery string
@@ -196,16 +195,6 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		} else {
 			rolledBack, err = service.recoverForApply(ctx, project, nil, nil)
 			if err != nil {
-				// Pending recovery has its own authorization requirements. Change
-				// advice only for the live checkout with a missing lock.
-				if local := dependency.LocalCLIError(err); local != nil && invocation != nil && invocation.Command == cli.CommandRealize {
-					if _, txErr := realize.InspectRootTransactions(root); txErr == nil {
-						state, files, readErr := dependency.LoadRootStateFiles(root)
-						if readErr == nil && !files[1].BeforeExists {
-							return Result{RolledBack: rolledBack, dependencyRecovery: dependency.MissingLockRepair(projectDirectory, state.Project)}, err
-						}
-					}
-				}
 				return Result{RolledBack: rolledBack}, err
 			}
 		}
@@ -452,20 +441,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	if err := refuseRetiredSkillTrees(agentIDs, state.Project.SharedSkills && ownsShared, carried, skillLayout); err != nil {
 		return Result{}, err
-	}
-	rebuild := invocation != nil && invocation.Command == cli.CommandRealize && len(expectedFiles) == 2 && !expectedFiles[1].BeforeExists && len(state.Project.Dependencies) > 0
-	if rebuild {
-		if !state.Project.OnlyLocalDependencies() || len(selected) != 0 || tracked {
-			return Result{}, missingLockError(projectDirectory, state.Project)
-		}
-		candidate, err := dependency.ResolveLocalLock(ctx, projectDirectory, state)
-		if err != nil {
-			if local := dependency.LocalCLIError(err); local != nil {
-				return Result{dependencyRecovery: dependency.MissingLockRepair(projectDirectory, state.Project)}, err
-			}
-			return Result{}, err
-		}
-		state = candidate
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
 		return Result{}, diagnostic.WithAdvice(errUnlocked, "run '"+cli.ProjectCommand(projectDirectory, "acr", "install")+"' before realization")
@@ -1018,9 +993,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			// need not normalize the surviving lock's bytes or permissions.
 			files[1].Content, files[1].Mode = files[1].BeforeContent, files[1].BeforeMode
 		}
-		if rebuild && !realize.MatchesAppliedLocalLock(root, appliedBefore.BeforeContent, lockData) {
-			return nil, missingLockError(projectDirectory, state.Project)
-		}
 		finalLedger, finalLock = merged, files[1].Content
 		if mode != realize.ModeApply || tracked {
 			return files, nil
@@ -1029,13 +1001,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return nil, err
 		}
-		var localLock []byte
-		if state.Project.OnlyLocalDependencies() && len(selected) == 0 {
-			localLock = lockData
-		}
 		return append(files,
 			appliedIgnore(ignoreBefore, ignoreExists),
-			realize.AppliedReceiptState(appliedBefore, nextApplied, merged, localLock),
+			realize.AppliedReceiptState(appliedBefore, nextApplied, merged),
 		), nil
 	}
 	var plan realize.Plan
@@ -1074,7 +1042,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{RebuiltLock: rebuild && runErr == nil && mode == realize.ModeApply, Agents: agentIDs, SkillAliases: skillAliases, SkillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
+	return Result{Agents: agentIDs, SkillAliases: skillAliases, SkillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {
