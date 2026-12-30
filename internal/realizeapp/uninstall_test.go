@@ -998,7 +998,8 @@ func TestUninstallPrunesOnlyTheRemovedTargetFromTheGitExcludeBlock(t *testing.T)
 	patternsAfter := excludePatterns(t, projectRoot)
 	var want []string
 	for _, pattern := range patternsBefore {
-		if pattern != removed {
+		// The removed package's hook and rule both leave the block.
+		if pattern != removed && pattern != "/.cursor/rules/acr__example__first__guidance.mdc" {
 			want = append(want, pattern)
 		}
 	}

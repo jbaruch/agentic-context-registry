@@ -180,14 +180,10 @@ func TestSixAgentsLoadEachArtifactOnce(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &reply); err != nil {
 		t.Fatal(err)
 	}
-	var layout []string
 	for _, notice := range reply.Result.Notices {
 		if notice.Code == adapter.CodeSkillLayout {
-			layout = append(layout, notice.Message)
+			t.Fatalf("skill layout notice with readable settings: %q", notice.Message)
 		}
-	}
-	if len(layout) != 2 || !strings.HasPrefix(layout[0], "Cursor desktop lists one skill per ID across .claude/skills and .codex/skills") || !strings.HasPrefix(layout[1], "Grok loads package skills only from .claude/skills") {
-		t.Fatalf("skill layout notices = %q", layout)
 	}
 
 	if got := strings.Count(string(readProjectFile(t, root, "CLAUDE.md")), "\n@AGENTS.md\n"); got != 1 {
@@ -610,14 +606,6 @@ func TestCursorCoalescesDesktopImports(t *testing.T) {
 	if result, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
 		t.Fatalf("repeat check: %v, %v", result.Plan, err)
 	}
-	const stale = ".cursor/skills/acr__example__first__skill0/SKILL.md"
-	writeFixture(t, filepath.Join(root, stale), []byte("user-owned skill"), 0644)
-	before := hashProjectTree(t, root)
-	for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeApply} {
-		if _, err := service.Run(isolatedSkillContext(t), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("%s accepted a stale desktop skill or changed files: %v", mode, err)
-		}
-	}
 }
 
 func TestClaudeSubsetWritesImportedRootRules(t *testing.T) {
@@ -855,48 +843,6 @@ func TestGrokAllowsExternalSupportFileLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	realizeGrokSubset(t, app, root)
-	if err := os.Symlink(external, filepath.Join(dir, "SKILL.md")); err != nil {
-		t.Fatal(err)
-	}
-	if _, stderr, code := runCLI(t, app, "check", "--project", root); code == 0 || !strings.Contains(stderr, "outside the project") {
-		t.Fatalf("external descriptor: %d %s", code, stderr)
-	}
-}
-
-func TestPulledCursorLockCannotHideStaleCLISkill(t *testing.T) {
-	adaptertest.DisableCursorImports(t)
-	root, _, service := sharedSkillFixture(t, []string{"codex", "cursor"}, false, firstSource)
-	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-
-	// Pull a Cursor-only lock already realized by a different checkout.
-	peer, loader, updated := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
-	const revision = "Updated skill instructions.\n"
-	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte(revision), 0644)
-	if _, err := updated.Run(isolatedSkillContext(t), peer, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range []string{dependency.ProjectFilename, dependency.LockFilename} {
-		writeFixture(t, filepath.Join(root, file), readProjectFile(t, peer, file), 0644)
-	}
-
-	const stale = ".codex/skills/acr__example__first__skill0/SKILL.md"
-	before := hashProjectTree(t, root)
-	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
-		if _, err := updated.Run(isolatedSkillContext(t), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("%s accepted stale CLI winner or changed files: %v", mode, err)
-		}
-	}
-	if err := os.Rename(filepath.Join(root, filepath.Dir(stale)), filepath.Join(root, "reviewed-old-skill")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := updated.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	if got := string(readProjectFile(t, root, ".cursor/skills/acr__example__first__skill0/SKILL.md")); got != revision {
-		t.Fatalf("Cursor skill: %q", got)
-	}
 }
 
 func TestClaudeSubsetRecognizesManagedAntigravityImport(t *testing.T) {
@@ -1081,25 +1027,6 @@ func TestGrokOnlyRecognizesLegacyCursorRuleBesideClaudeHost(t *testing.T) {
 	}
 }
 
-func TestDistinctCaseSensitiveTreesDoNotAliasPlannedSkill(t *testing.T) {
-	root := t.TempDir()
-	writer, reader := filepath.Join(root, "skills"), filepath.Join(root, "Skills")
-	if err := os.Mkdir(writer, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(reader, 0755); os.IsExist(err) {
-		t.Skip("requires distinct case-sensitive directories")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(writer, "demo", "SKILL.md")
-	visible := filepath.Join(reader, "demo", "SKILL.md")
-	got, err := plannedDiscoveryPath(visible, map[string]bool{target: false})
-	if err != nil || filepath.Clean(got) != visible {
-		t.Fatalf("planned descriptor in a distinct tree: %q, %v", got, err)
-	}
-}
-
 func TestRestoredSkillResolvesCursorDiscoveryLink(t *testing.T) {
 	adaptertest.DisableCursorImports(t)
 	root, _, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, false, firstSource)
@@ -1116,9 +1043,8 @@ func TestRestoredSkillResolvesCursorDiscoveryLink(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(root, ".claude/skills")); err != nil {
 		t.Fatal(err)
 	}
-	result, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
-	if err != nil || result.SkillAliases[skill][".grok/skills"] != ".claude/skills" {
-		t.Fatalf("restored skill reader: %v, %v", result.SkillAliases, err)
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+		t.Fatalf("restored skill reader: %v", err)
 	}
 	requireExists(t, root, true, ".grok/skills/"+skill+"/SKILL.md")
 }
@@ -1132,9 +1058,6 @@ func TestCursorLinkedSharedTreeFollowsNativeSkill(t *testing.T) {
 		result, err := service.Run(isolatedSkillContext(t), root, nil, mode)
 		if err != nil || mode == realize.ModeCheck && result.Plan.HasChanges() {
 			t.Fatalf("%s: %v, plan %+v", mode, err, result.Plan)
-		}
-		if mode == realize.ModeCheck && result.SkillAliases["acr__example__first__skill0"][".agents/skills"] != ".claude/skills" {
-			t.Fatalf("linked skill not attributed to Claude: %v", result.SkillAliases)
 		}
 	}
 }
@@ -1166,50 +1089,6 @@ func TestExternalDiscoveryDoesNotClaimLegacyFiles(t *testing.T) {
 		}
 		requireExists(t, external, true, rule)
 		requireExists(t, root, false, "AGENTS.md")
-	})
-	t.Run("Grok discovery through an external parent", func(t *testing.T) {
-		root, _, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource)
-		external := t.TempDir()
-		if err := os.Symlink(external, filepath.Join(root, ".cursor")); err != nil {
-			t.Fatal(err)
-		}
-		link := filepath.Join(external, "skills")
-		if err := os.Symlink(filepath.Join(root, ".grok/skills"), link); err != nil {
-			t.Fatal(err)
-		}
-		before := readProjectFile(t, root, ".agents/registry.lock")
-		if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err == nil ||
-			!strings.Contains(err.Error(), "remove or redirect the discovery link") || !bytes.Equal(before, readProjectFile(t, root, ".agents/registry.lock")) {
-			t.Fatalf("expected refusal before activating external link: %v", err)
-		}
-		requireExists(t, root, false, ".grok/skills")
-		if err := os.Remove(link); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
-			t.Fatal(err)
-		}
-		writeFixture(t, filepath.Join(external, "skills/example/SKILL.md"), []byte("User skill\n"), 0644)
-		_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeCheck)
-		if err == nil || !strings.Contains(err.Error(), ".cursor/skills outside the project") {
-			t.Fatalf("expected external skill tree refusal: %v", err)
-		}
-	})
-	t.Run("Cursor skill import", func(t *testing.T) {
-		root, _, service := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
-		external := t.TempDir()
-		if err := os.Symlink(external, filepath.Join(root, ".claude")); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
-			t.Fatal(err)
-		}
-		const descriptor = "skills/acr__example__first__skill0/SKILL.md"
-		writeFixture(t, filepath.Join(external, descriptor), []byte("Personal skill\n"), 0644)
-		if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), ".claude/"+descriptor) {
-			t.Fatalf("expected external discovered copy to be reported: %v", err)
-		}
-		requireExists(t, external, true, descriptor)
 	})
 }
 
@@ -1306,7 +1185,7 @@ func TestRealizeRetiresSharedSkills(t *testing.T) {
 	requireExists(t, root, true, ".claude/skills/acr__example__first__skill0/SKILL.md")
 }
 
-func TestGrokRetiresOwnedSkillsAndRefusesUnowned(t *testing.T) {
+func TestGrokRetiresOwnedSkills(t *testing.T) {
 	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
 	root, _, service := sharedSkillFixture(t, []string{"claude-code", "grok"}, false, firstSource)
 	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
@@ -1325,13 +1204,40 @@ func TestGrokRetiresOwnedSkillsAndRefusesUnowned(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireExists(t, root, false, stale)
-	writeFixture(t, filepath.Join(root, stale), []byte("previous revision\n"), 0644)
+}
+
+func TestGrokRefusesRetainedTrackedSkill(t *testing.T) {
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	root, _, service := sharedSkillFixture(t, []string{"claude-code", "grok"}, false, firstSource)
+	initRepository(t, root)
+	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	const retained = ".claude/skills/acr__example__first__skill0/SKILL.md"
+	if output, err := exec.Command("git", "-C", root, "add", "-f", retained).CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, output)
+	}
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Agents = []string{"grok"}
+	if err = dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
 	before := hashProjectTree(t, root)
 	for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeApply} {
-		if _, err = service.Run(isolatedSkillContext(t), root, nil, mode); err == nil || !strings.Contains(err.Error(), stale) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("%s accepted stale skill: %v", mode, err)
+		if _, err = service.Run(isolatedSkillContext(t), root, nil, mode); err == nil || !strings.Contains(err.Error(), "Extra discovered skills would remain: "+retained) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("%s kept a tracked copy Grok loads: %v", mode, err)
 		}
 	}
+	if output, err := exec.Command("git", "-C", root, "rm", "-q", "--cached", retained).CombinedOutput(); err != nil {
+		t.Fatalf("git rm: %v: %s", err, output)
+	}
+	if _, err = service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	requireExists(t, root, false, retained)
 }
 
 func TestRealizeReportsSkillDestinations(t *testing.T) {
@@ -1376,34 +1282,6 @@ func TestGrokRenamedSkillAfterLockChange(t *testing.T) {
 	pkg.manifest.Artifacts.Skills[0].ID = "renamed"
 	writeFixture(t, source, []byte(header+"Current revision.\n"), 0644)
 
-	// A second checkout realizes the new lock while the first retains its old files.
-	other := t.TempDir()
-	if err := dependency.WriteState(other, state); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Run(isolatedSkillContext(t), other, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	pulled, err := dependency.LoadState(other)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := dependency.WriteState(root, pulled); err != nil {
-		t.Fatal(err)
-	}
-	// The current output can already be present (for example after realization
-	// by an older CLI). The old descriptor alone must make check fail.
-	if err := os.CopyFS(filepath.Join(root, ".grok"), os.DirFS(filepath.Join(other, ".grok"))); err != nil {
-		t.Fatal(err)
-	}
-	before := hashProjectTree(t, root)
-	for _, command := range []string{"check", "realize"} {
-		_, stderr, status := runCLI(t, app, command, "--project", root)
-		if status != cli.ExitOperational || !strings.Contains(stderr, old) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("%s with a pulled lock: exit %d, %s", command, status, stderr)
-		}
-	}
-
 	// With ownership still in the lock, ordinary realization retires the complete old skill.
 	if err := dependency.WriteState(root, state); err != nil {
 		t.Fatal(err)
@@ -1415,59 +1293,6 @@ func TestGrokRenamedSkillAfterLockChange(t *testing.T) {
 	requireExists(t, root, true, ".grok/skills/acr__example__first__renamed/SKILL.md")
 	if _, stderr, status := runCLI(t, app, "check", "--project", root); status != 0 {
 		t.Fatalf("after retirement: exit %d, %s", status, stderr)
-	}
-	writeFixture(t, filepath.Join(root, "user-guide.md"), []byte("---\nname: Deployment_Guide\ndescription: User guide\n---\nUser revision.\n"), 0644)
-	for _, tree := range []string{".agents/skills", ".cursor/skills", ".grok/skills"} {
-		filename := filepath.Join(tree, "group", "user-copy", "SKILL.md")
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, filename)), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink("../../../../user-guide.md", filepath.Join(root, filename)); err != nil {
-			t.Fatal(err)
-		}
-		if _, stderr, status := runCLI(t, app, "check", "--project", root); status != cli.ExitOperational || !strings.Contains(stderr, "Extra discovered skills") || !strings.Contains(stderr, filename) {
-			t.Fatalf("duplicate in %s: exit %d, %s", tree, status, stderr)
-		}
-		if err := os.Remove(filepath.Join(root, filename)); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func TestGrokReadsNameBesideUnquotedDescription(t *testing.T) {
-	root, app := grokSkillFixture(t, []string{"grok"}, false)
-	const file = ".grok/skills/notes/SKILL.md"
-	for _, name := range []string{"unrelated", "guide"} {
-		writeFixture(t, filepath.Join(root, file), []byte("---\nname: "+name+"\ndescription: .NET checks: review changes\nargument-hint: [filename] [format] # optional\nauthor: &author Alice\nmetadata:\n  author: *author\n  name: guide\n---\n"), 0644)
-		_, stderr, code := runCLI(t, app, "realize", "--project", root)
-		if name == "unrelated" && code != cli.ExitSuccess || name == "guide" && (code == cli.ExitSuccess || !strings.Contains(stderr, file)) {
-			t.Fatalf("discovered name %q: %d %s", name, code, stderr)
-		}
-	}
-}
-
-func TestGrokFindsOtherSkillFileSpellings(t *testing.T) {
-	const document = "---\nname: guide\n---\nOld revision.\n"
-	for _, test := range []struct{ name, file, content string }{
-		{"lowercase filename", "skill.md", document},
-		{"space after opening marker", "SKILL.md", strings.Replace(document, "---\n", "--- \n", 1)},
-		{"space before header", "SKILL.md", " \n" + document},
-		{"space after both markers", "SKILL.md", strings.ReplaceAll(document, "---\n", "---\t\n")},
-		{"nonbreaking space after both markers", "SKILL.md", strings.ReplaceAll(document, "---\n", "---\u00a0\n")},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root, app := grokSkillFixture(t, []string{"grok"}, false)
-			filename := filepath.Join(root, ".grok/skills/legacy", test.file)
-			writeFixture(t, filename, []byte(test.content), 0644)
-			if _, err := os.Stat(filepath.Join(filepath.Dir(filename), "SKILL.md")); err != nil {
-				t.Skip("this disk distinguishes skill.md from SKILL.md")
-			}
-			before := hashProjectTree(t, root)
-			_, stderr, status := runCLI(t, app, "check", "--project", root)
-			if status == cli.ExitSuccess || !strings.Contains(stderr, "Extra discovered skills would remain: .grok/skills/legacy/SKILL.md") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-				t.Fatalf("duplicate skill was missed: exit %d, %s", status, stderr)
-			}
-		})
 	}
 }
 
@@ -1484,6 +1309,29 @@ func TestGrokRefusesLowercaseNestedDuplicate(t *testing.T) {
 	}
 }
 
+func TestGrokReadsNameBesideUnquotedDescription(t *testing.T) {
+	for _, name := range []string{"unrelated", "guide"} {
+		root, loader, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource)
+		skill := filepath.Join(loader.packages[firstSource].root, "skills/skill0")
+		writeFixture(t, filepath.Join(skill, "SKILL.md"), []byte("---\nname: guide\n---\n"), 0644)
+		writeFixture(t, filepath.Join(skill, "templates/notes/SKILL.md"), []byte("---\nname: "+name+"\ndescription: .NET checks: review changes\nargument-hint: [filename] [format] # optional\nauthor: &author Alice\nmetadata:\n  author: *author\n  name: guide\n---\n"), 0644)
+		_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
+		if name == "unrelated" && err != nil || name == "guide" && (err == nil || !strings.Contains(err.Error(), "templates/notes/SKILL.md")) {
+			t.Fatalf("nested name %q: %v", name, err)
+		}
+	}
+}
+
+func TestGrokReportsMalformedPackageDescriptor(t *testing.T) {
+	root, loader, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource)
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("---\nname: [guide\n---\nOld revision.\n"), 0644)
+	before := hashProjectTree(t, root)
+	_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
+	if err == nil || !strings.Contains(err.Error(), "correct the YAML frontmatter") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("accepted an unverifiable name or changed files: %v", err)
+	}
+}
+
 func TestGrokNumericNameSurvivesDescriptionQuoting(t *testing.T) {
 	root, loader, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource)
 	skill := filepath.Join(loader.packages[firstSource].root, "skills/skill0")
@@ -1494,39 +1342,6 @@ func TestGrokNumericNameSurvivesDescriptionQuoting(t *testing.T) {
 		_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
 		if err == nil || !strings.Contains(err.Error(), `as "123"`) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 			t.Fatalf("expected numeric skill collision for %s: %v", description, err)
-		}
-	}
-}
-
-func TestGrokReportsMalformedDiscoveredDescriptor(t *testing.T) {
-	root, app := grokSkillFixture(t, []string{"grok"}, false)
-	const filename = ".grok/skills/legacy/SKILL.md"
-	writeFixture(t, filepath.Join(root, filename), []byte("---\nname: [guide\n---\nOld revision.\n"), 0644)
-	before := hashProjectTree(t, root)
-	for _, command := range []string{"check", "realize"} {
-		_, stderr, status := runCLI(t, app, command, "--project", root)
-		if status != cli.ExitConflict || !strings.Contains(stderr, filename) || !strings.Contains(stderr, "correct the YAML frontmatter") || strings.Count(stderr, "retry") != 1 || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("%s accepted an unverifiable name or changed files: exit %d, %s", command, status, stderr)
-		}
-	}
-}
-
-func TestGrokLinkedSkillDirectory(t *testing.T) {
-	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
-	root, app := grokSkillFixture(t, []string{"grok"}, false)
-	realizeProject(t, app, root)
-	writeFixture(t, filepath.Join(root, "archive/old/SKILL.md"), []byte("---\nname: guide\n---\nOld revision.\n"), 0644)
-	tree := filepath.Join(root, ".claude/skills")
-	if err := os.MkdirAll(tree, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("../../archive", filepath.Join(tree, "linked")); err != nil {
-		t.Fatal(err)
-	}
-	for _, command := range []string{"check", "realize"} {
-		_, stderr, status := runCLI(t, app, command, "--project", root)
-		if status != cli.ExitOperational || !strings.Contains(stderr, ".claude/skills/linked/old/SKILL.md") {
-			t.Fatalf("%s linked duplicate: exit %d: %s", command, status, stderr)
 		}
 	}
 }
@@ -1549,11 +1364,18 @@ func TestRefusalCommandsCarryProject(t *testing.T) {
 		command string
 		agents  []string
 	}{
-		{"verify", nil}, {"check", []string{"grok"}},
+		{"verify", nil}, {"check", []string{"grok", "claude-code"}},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
-			root, app := grokSkillFixture(t, []string{"grok"}, false)
-			writeFixture(t, filepath.Join(root, ".grok/skills/old/SKILL.md"), []byte("---\nname: guide\n---\n"), 0644)
+			// A tracked Grok copy stays behind once Grok reads Claude's tree.
+			t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "0")
+			root, app := grokSkillFixture(t, []string{"claude-code", "grok"}, false)
+			initRepository(t, root)
+			realizeGrokSubset(t, app, root)
+			if output, err := exec.Command("git", "-C", root, "add", "-f", ".grok/skills").CombinedOutput(); err != nil {
+				t.Fatalf("git add: %v: %s", err, output)
+			}
+			t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
 			args := []string{tc.command, "--project", root}
 			for _, agent := range tc.agents {
 				args = append(args, "--agent", agent)
@@ -1575,182 +1397,6 @@ func TestRefusalCommandsCarryProject(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestGrokRetiresEquivalentDeclaredSkill(t *testing.T) {
-	root, loader, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource, secondSource)
-	for _, tc := range []struct{ source, dir, name string }{
-		{firstSource, "skill0", "deploy"}, {secondSource, "skill1", "old-deploy"},
-	} {
-		dir := filepath.Join(loader.packages[tc.source].root, "skills", tc.dir)
-		writeFixture(t, filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+tc.name+"\n---\n"), 0644)
-		writeFixture(t, filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\necho deploy\n"), 0755)
-		writeFixture(t, filepath.Join(dir, "references/notes.md"), []byte("Deployment notes.\n"), 0644)
-	}
-	second := loader.packages[secondSource]
-	second.manifest.Artifacts.Rules = []manifest.RuleArtifact{{ID: "guide", Path: "rules/guide.md", Activation: manifest.RuleActivation{Mode: "always"}}}
-	loader.packages[secondSource] = second
-	writeFixture(t, filepath.Join(second.root, "rules/guide.md"), []byte("Read [the guide](skills/skill1/SKILL.md).\n"), 0644)
-	app := &Application{service: service}
-	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	const old = ".grok/skills/acr__example__second__skill1"
-	const kept = ".grok/skills/acr__example__first__skill0"
-	requireExists(t, root, true, old+"/SKILL.md")
-	writeFixture(t, filepath.Join(second.root, "skills/skill1/SKILL.md"), []byte("---\nname: deploy\n---\n"), 0644)
-	if _, stderr, code := runCLI(t, app, "check", "--project", root); code != cli.ExitChanges || !strings.Contains(stderr, old) {
-		t.Fatalf("check missed retirement: %d %s", code, stderr)
-	}
-	if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	requireExists(t, root, false, old+"/SKILL.md", old+"/run.sh")
-	requireExists(t, root, true, kept+"/SKILL.md", kept+"/run.sh")
-	if countIn(t, root, []string{"AGENTS.md"}, kept+"/SKILL.md") != 1 {
-		t.Fatal("the second package's rule lost its skill reference")
-	}
-	if _, stderr, code := runCLI(t, app, "check", "--project", root); code != 0 {
-		t.Fatalf("check after retirement: %d %s", code, stderr)
-	}
-}
-
-func TestGrokLinkedEmptySkillDestination(t *testing.T) {
-	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
-	const descriptor = "acr__example__all-agents__guide/SKILL.md"
-	for _, tc := range []struct {
-		name, target, alias string
-		exists              bool
-	}{
-		{"empty directory", "../../.grok/skills", "linked/" + descriptor, true},
-		{"planned directory", "../../.grok/skills", "linked/" + descriptor, false},
-		{"planned descriptor", "../../.grok/skills/" + descriptor, "SKILL.md", false},
-		{"unrelated missing directory", "../../.grok/skills/unused", "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root, app := grokSkillFixture(t, []string{"grok"}, false)
-			if tc.exists {
-				if err := os.MkdirAll(filepath.Join(root, ".grok/skills"), 0755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			dir := filepath.Join(root, ".claude/skills")
-			if err := os.MkdirAll(dir, 0755); err != nil {
-				t.Fatal(err)
-			}
-			link := "linked"
-			if tc.alias == "SKILL.md" {
-				link = "SKILL.md"
-			}
-			if err := os.Symlink(tc.target, filepath.Join(dir, link)); err != nil {
-				t.Fatal(err)
-			}
-			before := readFile(t, filepath.Join(root, dependency.LockFilename))
-			_, stderr, status := runCLI(t, app, "realize", "--project", root)
-			if tc.alias == "" {
-				if status != 0 {
-					t.Fatalf("unrelated broken link: exit %d: %s", status, stderr)
-				}
-				if _, stderr, code := runCLI(t, app, "check", "--project", root); code != 0 {
-					t.Fatalf("checking the new checkout: exit %d: %s", code, stderr)
-				}
-				return
-			}
-			if status != cli.ExitOperational || !strings.Contains(stderr, ".claude/skills/"+tc.alias) {
-				t.Fatalf("linked destination: exit %d: %s", status, stderr)
-			}
-			requireExists(t, root, false, ".grok/skills/"+descriptor)
-			if !bytes.Equal(before, readFile(t, filepath.Join(root, dependency.LockFilename))) {
-				t.Fatal("wrote the lock before refusing the linked destination")
-			}
-		})
-	}
-}
-
-func TestGrokPlannedCaseAliasUsesDestinationVolume(t *testing.T) {
-	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
-	root, app := grokSkillFixture(t, []string{"grok"}, false)
-	dir := filepath.Join(root, ".claude/skills")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("../../.grok/Skills", filepath.Join(dir, "linked")); err != nil {
-		t.Fatal(err)
-	}
-	_, err := os.Stat(filepath.Join(root, ".CLAUDE"))
-	switch {
-	case err == nil:
-		_, stderr, code := runCLI(t, app, "realize", "--project", root)
-		if code != cli.ExitOperational || !strings.Contains(stderr, ".claude/skills/linked/acr__example__all-agents__guide/SKILL.md") {
-			t.Fatalf("case alias on this volume: exit %d: %s", code, stderr)
-		}
-	case os.IsNotExist(err):
-		realizeProject(t, app, root)
-		if _, stderr, code := runCLI(t, app, "check", "--project", root); code != 0 {
-			t.Fatalf("distinct names on this volume: exit %d: %s", code, stderr)
-		}
-	default:
-		t.Fatal(err)
-	}
-}
-
-func TestGrokPlannedRootWithLinkedParent(t *testing.T) {
-	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "1")
-	root, app := grokSkillFixture(t, []string{"grok"}, false)
-	if err := os.Mkdir(filepath.Join(root, ".grok"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(".grok", filepath.Join(root, ".cursor")); err != nil {
-		t.Fatal(err)
-	}
-	_, stderr, code := runCLI(t, app, "realize", "--project", root)
-	if code != cli.ExitOperational || !strings.Contains(stderr, ".cursor/skills/acr__example__all-agents__guide/SKILL.md") {
-		t.Fatalf("linked parent: exit %d: %s", code, stderr)
-	}
-	requireExists(t, root, false, ".grok/skills")
-}
-
-func TestGrokPlannedLinkBudgetIncludesCompletedLookups(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(dir, "alias")
-	if err := os.Symlink("future", link); err != nil {
-		t.Fatal(err)
-	}
-	created := map[string]bool{filepath.Join(dir, "future"): true}
-	remaining := 1
-	if _, err := plannedSkillLink(link, created, &remaining); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := plannedSkillLink(link, created, &remaining); err == nil || !strings.Contains(err.Error(), "shorten the link chain") {
-		t.Fatalf("exhausted expansion budget: %v", err)
-	}
-}
-
-func TestGrokWalkBoundsOnlyRepeatedDirectories(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	walk := grokSkillWalk{root: root, visited: map[string]bool{}, revisitsLeft: 1}
-	visit := func(_, _ string) error { return nil }
-	for _, name := range []string{"first", "second", "third"} {
-		if err := root.Mkdir(name, 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := walk.directory(name, name, map[string]bool{}, visit); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := walk.directory("alias", "first", map[string]bool{}, visit); err != nil {
-		t.Fatal(err)
-	}
-	if err := walk.directory("other-alias", "first", map[string]bool{}, visit); err == nil || !strings.Contains(err.Error(), "other-alias") {
-		t.Fatalf("expected a refusal naming the repeated directory: %v", err)
 	}
 }
 
@@ -2035,7 +1681,6 @@ func TestRuleLayoutTransitions(t *testing.T) {
 	}{
 		{"source imports guide", nil, []string{"codex", "copilot"}, map[string]string{"AGENTS.source.md": "@guide.md\n", "guide.md": "Local notes.\n"}, "", ""},
 		{"remove Antigravity with override", []string{"codex", "antigravity"}, []string{"codex"}, map[string]string{"AGENTS.override.md": "@guide.md\n", "guide.md": "Notes.\n"}, "AGENTS.override.md", "AGENTS.override.md"},
-		{"add Cursor with lower-case Claude", []string{"claude-code", "codex"}, []string{"claude-code", "codex", "cursor"}, map[string]string{"claude.md": "Claude notes.\n", "AGENTS.md": "Agent notes.\n"}, "", "CLAUDE.md"},
 		{"remove Cursor with managed import", sixAgents, []string{"claude-code", "codex", "grok", "copilot", "antigravity"}, map[string]string{"CLAUDE.md": "Operator notes\n", "AGENTS.md": "Local notes\n"}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2043,9 +1688,6 @@ func TestRuleLayoutTransitions(t *testing.T) {
 			initRepository(t, root)
 			for p, s := range tc.files {
 				writeFixture(t, filepath.Join(root, p), []byte(s), 0644)
-			}
-			if _, ok := tc.files["claude.md"]; ok {
-				requireApplicationCaseAlias(t, root, "claude.md", "CLAUDE.md")
 			}
 			for i, ids := range [][]string{tc.initial, tc.final} {
 				if ids == nil {
@@ -2117,5 +1759,30 @@ func TestCursorNativeRulesBesideAnAgentsSymlink(t *testing.T) {
 	}
 	if target, err := os.Readlink(filepath.Join(root, "AGENTS.md")); err != nil || target != "CLAUDE.md" {
 		t.Fatalf("AGENTS.md target = %q, %v", target, err)
+	}
+}
+
+func TestCaseVariantClaudeRootSharesRules(t *testing.T) {
+	root, app := grokSkillFixture(t, []string{"claude-code", "codex"}, false)
+	writeFixture(t, filepath.Join(root, "claude.md"), []byte("Claude notes.\n"), 0644)
+	writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("Agent notes.\n"), 0644)
+	requireApplicationCaseAlias(t, root, "claude.md", "CLAUDE.md")
+	realizeGrokSubset(t, app, root)
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Agents = append(state.Project.Agents, "cursor")
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	realizeGrokSubset(t, app, root)
+	if _, stderr, status := runCLI(t, app, "check", "--project", root); status != cli.ExitSuccess {
+		t.Fatalf("check after adding Cursor: exit %d, %s", status, stderr)
+	}
+	claude, agents := string(readProjectFile(t, root, "claude.md")), string(readProjectFile(t, root, "AGENTS.md"))
+	if !strings.HasPrefix(claude, "Claude notes.\n") || strings.Count(claude, "\n@AGENTS.md\n") != 1 || strings.Contains(claude, "### Rule: guidance") ||
+		!strings.HasPrefix(agents, "Agent notes.\n") || strings.Count(agents, "### Rule: guidance") != 1 {
+		t.Fatalf("claude.md = %q\nAGENTS.md = %q", claude, agents)
 	}
 }

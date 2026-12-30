@@ -75,7 +75,7 @@ func TestCopilotRefusesAnActiveCodexOverride(t *testing.T) {
 func TestCopilotReportsRequiredSharedAndClaudeTrees(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"claude-code", "copilot"}, true)
 	stdout, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-	if code != cli.ExitSuccess || !strings.Contains(stdout, "Copilot lists one entry per skill name across .agents/skills and .claude/skills.") {
+	if code != cli.ExitSuccess || strings.Contains(stdout, "skill_layout") {
 		t.Fatalf("realize exit %d: %s %s", code, stdout, stderr)
 	}
 	assertCopilotAbsent(t, root, ".github/skills")

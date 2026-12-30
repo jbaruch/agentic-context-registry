@@ -126,7 +126,7 @@ The committed ledger determines ownership, planning paths, adapter coverage, omi
 
 ### Cursor rule migration
 
-A first realization checks old Cursor rule files before writing the replacement rules, even after the ledger is lost. After pulling a lock that already records package rules in `AGENTS.md`, a realization can retire the corresponding old `.cursor/rules` files even in a Codex subset. ACR derives each legacy filename from the locked rule, reproduces its old content, and requires an existing checkout receipt bound to that file and artifact. The transaction checks the live bytes and permissions before deletion. A conflicting or tracked file requires manual review. Move the reviewed legacy file outside Cursor’s rules directory and retry. A full realization also retires an untracked native skill file when the plan places the same package file in an imported tree and the checkout receipt and current package verify the old projection. This works after a lock is pulled or rebuilt. If ACR cannot verify the old copy, move the reported files outside the discovery tree and retry.
+When package rules move to `AGENTS.md`, ACR removes the old `.cursor/rules` files it wrote, also after a pulled lock or a lost ledger. It keeps and reports an edited or tracked file; review it, move it outside `.cursor/rules` and retry. A full realization likewise removes an untracked skill copy it wrote when another tree now serves that agent. If ACR cannot verify a copy as its own, it reports the files; move them outside the discovery tree and retry.
 
 ### Rolling back Codex and Cursor hook adapters
 

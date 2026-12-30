@@ -117,13 +117,12 @@ var errUnlocked = errors.New("not every declared dependency is locked")
 
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
-	SkillAliases    map[string]map[string]string `json:"-"` // skill name -> discovery tree -> written tree
-	SkillLayout     adapter.SkillLayout          `json:"-"`
-	PackageContents *cli.PackageContents         `json:"-"`
-	Agents          []string                     `json:"agents"`
-	Plan            realize.Plan                 `json:"plan"`
-	Notices         []adapter.Notice             `json:"notices,omitempty"`
-	RolledBack      bool                         `json:"rolledBack,omitempty"`
+	SkillLayout     adapter.SkillLayout  `json:"-"`
+	PackageContents *cli.PackageContents `json:"-"`
+	Agents          []string             `json:"agents"`
+	Plan            realize.Plan         `json:"plan"`
+	Notices         []adapter.Notice     `json:"notices,omitempty"`
+	RolledBack      bool                 `json:"rolledBack,omitempty"`
 
 	dependencyRecovery string
 }
@@ -831,13 +830,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 	}
-	skillAliases := map[string]map[string]string{}
 	if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
 		skills, err := realizedSkillTrees(root, intents, carried)
 		if err != nil {
 			return Result{}, err
 		}
-		if err := refuseStaleSkills(ctx, root, selected, scoped, state.Project.SharedSkills, skillLayout, skills, intents, skillAliases); err != nil {
+		if err := refuseStaleSkills(ctx, root, selected, scoped, state.Project.SharedSkills, skillLayout, skills); err != nil {
 			return Result{}, err
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
@@ -852,8 +850,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				}
 				return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run %s", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "), cli.RecoveryCommand(ctx, cli.CommandRealize, []string{}))
 			}
-			noticeTrees := append(slices.Clone(skills[name]), slices.Sorted(maps.Keys(skillAliases[name]))...)
-			for _, notice := range skillLayout.VisibleTrees(noticeTrees).Notices(projectDirectory) {
+			for _, notice := range skillLayout.VisibleTrees(skills[name]).Notices(projectDirectory) {
 				if !slices.Contains(notices, notice) {
 					notices = append(notices, notice)
 				}
@@ -1076,7 +1073,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, SkillAliases: skillAliases, SkillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
+	return Result{Agents: agentIDs, SkillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {
@@ -1323,118 +1320,41 @@ func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize
 	return trees, nil
 }
 
-// After a lock or selection change, check discovery trees for copies the plan cannot retire.
-// Turning sharing off reports retained tracked files from the final removal plan.
-func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, sharedSkills bool, layout adapter.SkillLayout, skills map[string][]string, intents []realize.Intent, aliases map[string]map[string]string) error {
-	candidates, err := grokSkillCopies(root, layout.UnownedRoots("grok", nil), skills, intents)
-	if err != nil {
-		return err
-	}
-	project, err := filepath.EvalSymlinks(root.Name())
-	if err != nil {
-		return err
-	}
-	planned := map[string]bool{}
-	for _, intent := range intents {
-		if intent.Action == realize.ActionEnsure {
-			file := filepath.Join(project, filepath.FromSlash(intent.Path))
-			planned[file] = false
-			for dir := filepath.Dir(file); dir != project; dir = filepath.Dir(dir) {
-				planned[dir] = true
-			}
-		}
-	}
-	for name, written := range skills {
-		for _, tree := range layout.UnownedRoots("cursor", written) {
-			filename := path.Join(tree, name, "SKILL.md")
-			// A missing descriptor can appear through a directory link when its writer repairs it.
-			_, statErr := os.Stat(filepath.Join(root.Name(), filepath.FromSlash(filename)))
-			missing := errors.Is(statErr, os.ErrNotExist)
-			if statErr != nil && !missing {
-				return statErr
-			}
-			resolved, err := plannedDiscoveryPath(filepath.Join(project, filepath.FromSlash(filename)), planned)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			alias := false
-			for _, writer := range written {
-				source, err := plannedDiscoveryPath(filepath.Join(project, filepath.FromSlash(writer), name, "SKILL.md"), planned)
-				if err != nil {
-					return err
-				}
-				if source == resolved {
-					if aliases[name] == nil {
-						aliases[name] = map[string]string{}
-					}
-					aliases[name][tree] = writer
-					alias = true
-					break
-				}
-			}
-			if alias || missing {
-				continue
-			}
-			candidates = append(candidates, filename)
-		}
-	}
-	owned := map[string]bool{}
+// Realization leaves a retired tracked skill file in place. Refuse one that
+// Grok or Cursor would still load beside the skill's current copy.
+func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, sharedSkills bool, layout adapter.SkillLayout, skills map[string][]string) error {
+	var retiring []string
 	for _, target := range scoped.Targets {
-		owned[target.Path] = target.Ownership == realize.OwnershipGenerated
-	}
-	var extra, retiring []string
-	for _, filename := range candidates {
-		if owned[filename] {
-			retiring = append(retiring, filename)
-		} else {
-			extra = append(extra, filename)
-		}
-	}
-	if len(retiring) > 0 {
-		tracked, err := realize.RootTrackedPaths(ctx, root, retiring)
-		if err != nil {
-			return err
-		}
-		for _, filename := range retiring {
-			if tracked[filename] && (sharedSkills || !strings.HasPrefix(filename, realize.SharedSurfaceRoot+"/")) {
-				extra = append(extra, filename)
-			}
-		}
-	}
-	if len(extra) == 0 {
-		return nil
-	}
-	slices.Sort(extra)
-	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Move the listed skill directories outside the discovery roots (for a linked directory, remove the discovery link), then run:\n%s", strings.Join(slices.Compact(extra), ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
-}
-
-// Resolve the nearest existing component, including a dangling discovery
-// link whose target realization is about to create.
-func plannedDiscoveryPath(file string, planned map[string]bool) (string, error) {
-	var suffix []string
-	for dir := file; ; dir = filepath.Dir(dir) {
-		info, err := os.Lstat(dir)
-		if errors.Is(err, os.ErrNotExist) && filepath.Dir(dir) != dir {
-			suffix = append(suffix, filepath.Base(dir))
+		parts := strings.SplitN(target.Path, "/", 3)
+		if len(parts) != 3 || path.Base(target.Path) != "SKILL.md" || target.Ownership != realize.OwnershipGenerated ||
+			!sharedSkills && parts[0]+"/"+parts[1] == realize.SharedSurfaceRoot {
 			continue
 		}
-		if err != nil {
-			return "", err
+		tree, written := parts[0]+"/"+parts[1], skills[path.Dir(parts[2])]
+		if written == nil || slices.Contains(written, tree) ||
+			!slices.Contains(layout.UnownedRoots("grok", nil), tree) && !slices.Contains(layout.UnownedRoots("cursor", written), tree) {
+			continue
 		}
-		target, err := filepath.EvalSymlinks(dir)
-		if errors.Is(err, os.ErrNotExist) && info.Mode()&os.ModeSymlink != 0 {
-			remaining := 40
-			target, err = plannedSkillLink(dir, planned, &remaining)
+		if _, err := root.Lstat(target.Path); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
 		}
-		if err != nil {
-			return "", err
-		}
-		slices.Reverse(suffix)
-		return plannedSkillSpelling(filepath.Join(append([]string{target}, suffix...)...), planned)
+		retiring = append(retiring, target.Path)
 	}
+	if len(retiring) == 0 {
+		return nil
+	}
+	tracked, err := realize.RootTrackedPaths(ctx, root, retiring)
+	if err != nil {
+		return err
+	}
+	retiring = slices.DeleteFunc(retiring, func(filename string) bool { return !tracked[filename] })
+	if len(retiring) == 0 {
+		return nil
+	}
+	slices.Sort(retiring)
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Remove the listed tracked copies from git or move them outside the discovery roots, then run:\n%s", strings.Join(retiring, ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
 }
 
 // A symlink to the same directory entry follows its replacement on update.

@@ -1,10 +1,8 @@
 package adapter
 
 import (
-	"encoding/base64"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -18,7 +16,6 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 		agents    []string
 		shared    bool
 		trees     map[string]string
-		notices   []string
 		conflicts []string
 	}{
 		"claude-code alone": {agents: []string{"claude-code"}, trees: map[string]string{"claude-code": ".claude/skills"}},
@@ -27,19 +24,16 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 			trees:  map[string]string{"claude-code": ".claude/skills", "copilot": ".claude/skills"},
 		},
 		"cursor reads claude-code": {
-			agents:  []string{"claude-code", "cursor"},
-			trees:   map[string]string{"claude-code": ".claude/skills", "cursor": ".claude/skills"},
-			notices: []string{`Cursor loads package skills only from .claude/skills, which it reads while Cursor's "Include Third-Party Plugins, Skills, and Other Configs" setting is on, the default.`},
+			agents: []string{"claude-code", "cursor"},
+			trees:  map[string]string{"claude-code": ".claude/skills", "cursor": ".claude/skills"},
 		},
 		"cursor reads codex": {
-			agents:  []string{"codex", "cursor"},
-			trees:   map[string]string{"codex": ".codex/skills", "cursor": ".codex/skills"},
-			notices: []string{`Cursor loads package skills only from .codex/skills, which it reads while Cursor's "Include Third-Party Plugins, Skills, and Other Configs" setting is on, the default.`},
+			agents: []string{"codex", "cursor"},
+			trees:  map[string]string{"codex": ".codex/skills", "cursor": ".codex/skills"},
 		},
 		"grok reads cursor": {
-			agents:  []string{"cursor", "grok"},
-			trees:   map[string]string{"cursor": ".cursor/skills", "grok": ".cursor/skills"},
-			notices: []string{"Grok loads package skills only from .cursor/skills, which it reads while [compat.cursor] skills (overridden by GROK_CURSOR_SKILLS_ENABLED) is on, the default."},
+			agents: []string{"cursor", "grok"},
+			trees:  map[string]string{"cursor": ".cursor/skills", "grok": ".cursor/skills"},
 		},
 		"antigravity writes its own tree beside codex": {
 			agents: []string{"antigravity", "codex"},
@@ -55,7 +49,6 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 				"antigravity": ".agent/skills", "claude-code": ".claude/skills", "codex": ".codex/skills",
 				"copilot": ".claude/skills", "cursor": ".claude/skills", "grok": ".claude/skills",
 			},
-			notices: []string{"Cursor desktop lists one skill per ID across .claude/skills and .codex/skills", "Grok loads package skills only from .claude/skills, which it reads while [compat.claude] skills (overridden by GROK_CLAUDE_SKILLS_ENABLED) is on, the default."},
 		},
 		"all six with sharedSkills": {
 			agents: []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}, shared: true,
@@ -64,7 +57,6 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 				"copilot": ".agents/skills", "cursor": ".agents/skills", "grok": ".agents/skills",
 			},
 			conflicts: []string{"grok"},
-			notices:   []string{"Copilot lists one entry per skill name across .agents/skills and .claude/skills", "Cursor desktop lists one skill per ID across .agents/skills and .claude/skills"},
 		},
 	}
 	for name, test := range tests {
@@ -85,22 +77,15 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 			if !slices.Equal(conflicted, test.conflicts) {
 				t.Fatalf("conflicted agents = %v, want %v", conflicted, test.conflicts)
 			}
-			notices := layout.Notices(".")
-			if len(notices) != len(test.notices) {
-				t.Fatalf("notices = %+v, want %d", notices, len(test.notices))
-			}
-			for index, notice := range notices {
-				if notice.Code != CodeSkillLayout || !strings.HasPrefix(notice.Message, test.notices[index]) {
-					t.Errorf("notice %d = %+v, want %q", index, notice, test.notices[index])
-				}
+			if notices := layout.Notices("."); len(notices) != 0 {
+				t.Fatalf("notices with readable settings = %+v", notices)
 			}
 		})
 	}
 }
 
 // Every selection gives each agent at least one tree it loads, and names
-// each agent left loading more than one, or loading its only copy through a
-// user setting.
+// each agent left loading more than one.
 func TestSkillLayoutServesEverySelection(t *testing.T) {
 	ctx := WithGrokSystemFiles(t.Context(), defaultSkillSettings(t))
 	agents := slices.Sorted(maps.Keys(skillReaders))
@@ -119,18 +104,11 @@ func TestSkillLayoutServesEverySelection(t *testing.T) {
 				if len(loaded) == 0 {
 					t.Fatalf("%v shared=%t: %s loads no skill tree", selected, shared, agent)
 				}
-				name := agentNames[agent]
 				named := slices.ContainsFunc(layout.DuplicateSkills(), func(c SelectionConflict) bool {
 					return c.Agents[0] == agent && slices.Equal(c.Trees, loaded)
 				})
 				if (agent != "cursor" && agent != "copilot" && len(loaded) > 1) != named {
 					t.Fatalf("%v shared=%t: %s loads %v, notices %+v", selected, shared, agent, loaded, notices)
-				}
-				gated := slices.ContainsFunc(notices, func(notice Notice) bool {
-					return strings.HasPrefix(notice.Message, name+" loads package skills only from "+loaded[0]+", which it reads while ")
-				})
-				if (len(loaded) == 1 && switchFor(agent, loaded[0]) != "") != gated {
-					t.Fatalf("%v shared=%t: %s loads only %v through a setting, notices %+v", selected, shared, agent, loaded, notices)
 				}
 			}
 		}
@@ -245,12 +223,12 @@ func TestGrokConditionalSkillSetting(t *testing.T) {
 func TestCompatibilityUsesAvailableProjectTrees(t *testing.T) {
 	ctx := WithGrokSystemFiles(t.Context(), defaultSkillSettings(t))
 	for _, tc := range []struct {
-		env            string
-		agents         []string
-		cursor, notice string
+		env    string
+		agents []string
+		cursor string
 	}{
-		{"GROK_CLAUDE_SKILLS_ENABLED", []string{"claude-code", "cursor", "grok"}, ".claude/skills", "Cursor CLI reads .grok/skills"},
-		{"GROK_CURSOR_SKILLS_ENABLED", []string{"cursor", "grok"}, ".grok/skills", "Cursor loads package skills only from .grok/skills"},
+		{"GROK_CLAUDE_SKILLS_ENABLED", []string{"claude-code", "cursor", "grok"}, ".claude/skills"},
+		{"GROK_CURSOR_SKILLS_ENABLED", []string{"cursor", "grok"}, ".grok/skills"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
 			t.Setenv(tc.env, "false")
@@ -258,39 +236,29 @@ func TestCompatibilityUsesAvailableProjectTrees(t *testing.T) {
 			if layout.Tree("cursor") != tc.cursor || layout.Tree("grok") != ".grok/skills" {
 				t.Fatalf("Cursor reads %s, Grok reads %s", layout.Tree("cursor"), layout.Tree("grok"))
 			}
-			if !slices.ContainsFunc(layout.Notices("."), func(n Notice) bool {
-				return strings.Contains(n.Message, tc.notice)
-			}) {
-				t.Fatalf("missing CLI discovery notice: %v", layout.Notices("."))
-			}
 		})
 	}
 }
 
 func TestGrokManagedRequirements(t *testing.T) {
 	if runtime.GOOS != "darwin" {
-		t.Skip("macOS preferences domain")
-	}
-	const stubDir = "ACR_TEST_GROK_PREFERENCE_BIN"
-	dir := os.Getenv(stubDir)
-	if dir == "" {
-		dir = t.TempDir()
-		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestGrokManagedRequirements$")
-		cmd.Env = append(os.Environ(), stubDir+"="+dir, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("managed preferences: %v\n%s", err, out)
-		}
-		return
+		t.Skip("macOS managed preferences")
 	}
 	systemDir := defaultSkillSettings(t)
-	for _, payload := range []string{base64.StdEncoding.EncodeToString([]byte("[compat.claude]\nskills = false\n")), "malformed!"} {
-		body := "#!/bin/sh\n[ \"$5 $6\" = 'ai.x.grok requirements_toml_base64' ] || exit 2\nprintf '%s\\n' 'base64:" + payload + "'\n"
-		if err := os.WriteFile(filepath.Join(dir, "osascript"), []byte(body), 0755); err != nil {
-			t.Fatal(err)
-		}
-		layout := Selection{Agents: []string{"claude-code", "grok"}}.SkillLayout(withSkillSettings(t.Context(), systemDir))
-		if !layout.Writes("grok") || (layout.problems["grok"] != nil) != (payload == "malformed!") {
-			t.Fatalf("payload %q: %+v", payload, layout)
-		}
+	managed := t.TempDir()
+	previous := grokManagedPreferences
+	grokManagedPreferences = managed
+	t.Cleanup(func() { grokManagedPreferences = previous })
+	agents := []string{"claude-code", "grok"}
+	if layout := (Selection{Agents: agents}).SkillLayout(withSkillSettings(t.Context(), systemDir)); layout.Writes("grok") || layout.problems["grok"] != nil {
+		t.Fatalf("without a managed preference: %+v", layout)
+	}
+	if err := os.WriteFile(filepath.Join(managed, "ai.x.grok.plist"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	// A pinned import can hide .claude/skills, so Grok gets its own copy.
+	layout := Selection{Agents: agents}.SkillLayout(withSkillSettings(t.Context(), systemDir))
+	if !layout.Writes("grok") || layout.problems["grok"] == nil {
+		t.Fatalf("with a managed preference: %+v", layout)
 	}
 }

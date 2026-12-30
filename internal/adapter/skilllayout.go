@@ -64,11 +64,10 @@ var agentNames = map[string]string{
 
 // SkillLayout is where package skills land for one agent set.
 type SkillLayout struct {
+	readers map[string][]string
 	// loaded maps each agent to the written trees it loads, its own first.
-	readers   map[string][]string
-	loaded    map[string][]string
-	problems  map[string]error
-	cursorCLI string
+	loaded   map[string][]string
+	problems map[string]error
 }
 
 // OwnSkillTree is the tree agent writes when the layout gives it one, or ""
@@ -104,12 +103,7 @@ func (layout SkillLayout) Writes(agent string) bool {
 	return layout.Tree(agent) == OwnSkillTree(agent)
 }
 
-// SkillLayout chooses the written trees so that every agent loads each
-// package skill, never writing a copy into a tree a selected agent already
-// loads another copy from when one copy can serve. Among layouts with the
-// fewest duplicate deliveries it prefers fewer discoverable copies, then
-// agents reading their copy without depending on such a setting, then fewer
-// trees. The shared surface is written whenever sharedSkills is on.
+// SkillLayout writes each agent's own tree, in a fixed order, unless a tree already written serves it.
 func (selection Selection) SkillLayout(ctx context.Context) SkillLayout {
 	agents := slices.DeleteFunc(slices.Clone(selection.Agents), func(agent string) bool { return skillReaders[agent] == nil })
 	slices.Sort(agents)
@@ -140,10 +134,6 @@ func (selection Selection) SkillLayout(ctx context.Context) SkillLayout {
 // VisibleTrees filters this settings snapshot to the trees actually present.
 func (layout SkillLayout) VisibleTrees(written []string) SkillLayout {
 	layout.loaded = make(map[string][]string)
-	layout.cursorCLI = ""
-	if layout.readers["cursor"] != nil {
-		layout.cursorCLI = cursorCLISkillTree(written)
-	}
 	for agent, reads := range layout.readers {
 		if loaded := loadedTrees(reads, written); len(loaded) > 0 {
 			layout.loaded[agent] = loaded
@@ -283,40 +273,23 @@ func switchFor(agent, tree string) string {
 	return ""
 }
 
-// Notices explains where clients find a skill and when delivery depends on
-// a setting. A required pair of trees can still expose duplicates.
+// Notices reports agents whose skill settings could not be determined.
 func (layout SkillLayout) Notices(projectDirectory string) []Notice {
 	var notices []Notice
-	for _, agent := range slices.Sorted(maps.Keys(layout.loaded)) {
-		loaded, name := layout.loaded[agent], agentNames[agent]
-		if agent == "cursor" && len(loaded) == 1 && layout.cursorCLI != "" && layout.cursorCLI != loaded[0] {
-			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("Cursor CLI uses %s while Cursor desktop uses %s. Both paths contain the same skill ID.", layout.cursorCLI, loaded[0])})
-		}
-		if err := layout.problems[agent]; err != nil {
-			tree := OwnSkillTree(agent)
-			if slices.Contains(loaded, realize.SharedSurfaceRoot) {
-				tree = realize.SharedSurfaceRoot
-			}
-			if !slices.Contains(loaded, tree) {
-				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Run %s without --agent to provide %s.", name, err, cli.ProjectCommand(projectDirectory, "acr", "realize"), tree)})
-				continue
-			}
-			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. Extra copies may be visible.", name, err, tree)})
+	for _, agent := range slices.Sorted(maps.Keys(layout.problems)) {
+		loaded, name, err := layout.loaded[agent], agentNames[agent], layout.problems[agent]
+		if len(loaded) == 0 {
 			continue
 		}
-		if agent == "cursor" && len(loaded) > 1 {
-			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("Cursor desktop lists one skill per ID across %s. Cursor CLI reads %s.", strings.Join(loaded, " and "), layout.cursorCLI)})
+		tree := OwnSkillTree(agent)
+		if slices.Contains(loaded, realize.SharedSurfaceRoot) {
+			tree = realize.SharedSurfaceRoot
+		}
+		if !slices.Contains(loaded, tree) {
+			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Run %s without --agent to provide %s.", name, err, cli.ProjectCommand(projectDirectory, "acr", "realize"), tree)})
 			continue
 		}
-		if agent == "copilot" && len(loaded) > 1 {
-			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("Copilot lists one entry per skill name across %s.", strings.Join(loaded, " and "))})
-			continue
-		}
-		if len(loaded) == 1 {
-			if setting := switchFor(agent, loaded[0]); setting != "" {
-				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s loads package skills only from %s, which it reads while %s is on, the default.", name, loaded[0], setting)})
-			}
-		}
+		notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. Extra copies may be visible.", name, err, tree)})
 	}
 	return notices
 }

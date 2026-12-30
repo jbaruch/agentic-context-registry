@@ -213,9 +213,7 @@ func checkRetainedClaudeRules(project Snapshot, sharedRoot string, carried reali
 		if !bytes.Contains(file.Content, []byte("<!-- acr:begin ")) {
 			continue
 		}
-		reader, ok := compiler.(interface {
-			PackageRuleBlockIDs(string, []byte, string) ([]string, error)
-		})
+		reader, ok := compiler.(IncludeGraphProvider)
 		if !ok {
 			return fmt.Errorf("shared preservation compiler cannot inspect package rule blocks in %s", host)
 		}

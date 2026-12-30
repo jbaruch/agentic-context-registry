@@ -184,7 +184,8 @@ func sharedRuleHosts(project Snapshot, planned map[string]bool, provider Include
 		}
 	}
 	var claude []byte
-	for _, name := range names {
+	agentsPath, claudePath := "AGENTS.md", "CLAUDE.md"
+	for i, name := range names {
 		f, err := readRuleInstructionRoot(project, name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -192,14 +193,19 @@ func sharedRuleHosts(project Snapshot, planned map[string]bool, provider Include
 		if err != nil {
 			return nil, err
 		}
-		if name == "CLAUDE.md" {
-			claude = f.Content
-		}
-		if f.Path != name || !f.Mode.IsRegular() {
+		// A case-folding disk serves a released host such as claude.md under
+		// the conventional name, so keep the spelling its ledger records.
+		if !strings.EqualFold(f.Path, name) || !f.Mode.IsRegular() {
 			return nil, refuse(owner, fmt.Sprintf("Use a regular root file named %s for the shared rules (found %s).", name, f.Path))
 		}
+		names[i] = f.Path
+		if name == "CLAUDE.md" {
+			claude, claudePath = f.Content, f.Path
+		} else {
+			agentsPath = f.Path
+		}
 	}
-	host := ruleHost{owner: owner, path: "AGENTS.md", shared: true, viaImport: planned["claude-code"]}
+	host := ruleHost{owner: owner, path: agentsPath, shared: true, viaImport: planned["claude-code"]}
 	paths := append(instructionPaths(roots), names...)
 	graph, err := provider.DiscoverIncludeGraph(project, paths, candidates)
 	if err != nil {
@@ -208,15 +214,15 @@ func sharedRuleHosts(project Snapshot, planned map[string]bool, provider Include
 	if err := graph.ValidateSelected(paths); err != nil {
 		return nil, err
 	}
-	if planned["claude-code"] && !claudeReaches(roots, graph, "AGENTS.md") {
-		if graph.Reachable("AGENTS.md", "CLAUDE.md") {
+	if planned["claude-code"] && !claudeReaches(roots, graph, agentsPath) {
+		if graph.Reachable(agentsPath, claudePath) {
 			return nil, refuse("claude-code", "Replace the import from AGENTS.md back to CLAUDE.md with an ordinary Markdown link, then run acr realize.")
 		}
 		proposed := maps.Clone(candidates)
 		if proposed == nil {
 			proposed = map[string][]byte{}
 		}
-		proposed["CLAUDE.md"] = bytes.Join([][]byte{claude, []byte("@AGENTS.md")}, []byte("\n"))
+		proposed[claudePath] = bytes.Join([][]byte{claude, []byte("@" + agentsPath)}, []byte("\n"))
 		graph, err := provider.DiscoverIncludeGraph(project, paths, proposed)
 		if err != nil {
 			return nil, err
@@ -224,7 +230,7 @@ func sharedRuleHosts(project Snapshot, planned map[string]bool, provider Include
 		if err := graph.ValidateSelected(paths); err != nil {
 			return nil, err
 		}
-		return []ruleHost{host, {owner: "claude-code", path: "CLAUDE.md", importLine: "@AGENTS.md"}}, nil
+		return []ruleHost{host, {owner: "claude-code", path: claudePath, importLine: "@" + agentsPath}}, nil
 	}
 	return []ruleHost{host}, nil
 }
@@ -236,12 +242,6 @@ func releasedInstructionFiles(project Snapshot, provider IncludeGraphProvider, n
 	if err != nil || len(files) < 2 {
 		return files, err
 	}
-	reader, ok := provider.(interface {
-		SupplementalRuleRoot(string, []byte) (bool, error)
-	})
-	if !ok {
-		return files, nil
-	}
 	for i, name := range files {
 		if !strings.EqualFold(name, AntigravityRuleFile) {
 			continue
@@ -250,7 +250,7 @@ func releasedInstructionFiles(project Snapshot, provider IncludeGraphProvider, n
 		if err != nil {
 			return nil, err
 		}
-		supplemental, err := reader.SupplementalRuleRoot(name, f.Content)
+		supplemental, err := provider.SupplementalRuleRoot(name, f.Content)
 		if err != nil {
 			return nil, err
 		}
