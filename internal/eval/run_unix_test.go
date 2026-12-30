@@ -19,7 +19,7 @@ import (
 func commitFixture(t *testing.T, dir string) {
 	t.Helper()
 	for _, args := range [][]string{{"init", "--quiet", "--template="}, {"add", "."}, {"-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "package"}} {
-		if out, err := gitCommand(t.Context(), dir, args...).CombinedOutput(); err != nil {
+		if out, err := gitOutput(t.Context(), dir, args...); err != nil {
 			t.Fatalf("git fixture: %s %v", out, err)
 		}
 	}
@@ -88,7 +88,7 @@ func TestRunCommittedPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ref := range [][]string{{"refs/replace/" + release, replacement}, {"HEAD", release}} {
-		if out, err := gitCommand(t.Context(), source, "update-ref", ref[0], ref[1]).CombinedOutput(); err != nil {
+		if out, err := gitOutput(t.Context(), source, "update-ref", ref[0], ref[1]); err != nil {
 			t.Fatalf("set fixture ref: %s %v", out, err)
 		}
 	}
@@ -98,6 +98,15 @@ func TestRunCommittedPackage(t *testing.T) {
 	input := cli.Invocation{Command: cli.CommandEval, EvalRun: true, EvalRunner: "claude-code", EvalRepeats: 3}
 	run := func() (cli.Result, error) {
 		return runInstalled(t.Context(), input, source, "acr-fixture", filepath.Join(bin, "claude"))
+	}
+	if _, err := run(); !errors.Is(err, errDirty) {
+		t.Fatalf("dirty worktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "dirs")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected solve for dirty inputs: %v", err)
+	}
+	if _, err := gitOutput(t.Context(), source, "reset", "--hard", release); err != nil {
+		t.Fatal(err)
 	}
 	result, err := run()
 	if err != nil {

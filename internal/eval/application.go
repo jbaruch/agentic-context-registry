@@ -14,11 +14,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
-// Execute handles an eval without CLI build metadata.
-func Execute(input cli.Invocation) (cli.Result, error) {
-	return ExecuteContext(context.Background(), input, "dev")
-}
-
 // ExecuteContext uses the command lifetime and build version for a native run.
 func ExecuteContext(ctx context.Context, input cli.Invocation, version string) (cli.Result, error) {
 	if input.EvalRunner == "claude" {
@@ -41,7 +36,7 @@ func ExecuteContext(ctx context.Context, input cli.Invocation, version string) (
 		}
 		return runCheckout(ctx, input, dir, version)
 	}
-	pkg, scenarios, err := loadSuite(input, dir)
+	pkg, scenarios, err := previewSuite(ctx, input, dir)
 	if err != nil {
 		return cli.Result{}, err
 	}

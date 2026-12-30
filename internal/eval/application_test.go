@@ -63,14 +63,18 @@ artifacts:
 func invoke(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, stderr bytes.Buffer
-	app := cli.ApplicationFunc(func(_ context.Context, input cli.Invocation) (cli.Result, error) { return Execute(input) })
+	app := cli.ApplicationFunc(func(ctx context.Context, input cli.Invocation) (cli.Result, error) {
+		return ExecuteContext(ctx, input, "1.0.0")
+	})
 	code := cli.New(&out, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), append([]string{"eval"}, args...))
 	return code, out.String(), stderr.String()
 }
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "eval-fixture" {
-		app := cli.ApplicationFunc(func(_ context.Context, input cli.Invocation) (cli.Result, error) { return Execute(input) })
+		app := cli.ApplicationFunc(func(ctx context.Context, input cli.Invocation) (cli.Result, error) {
+			return ExecuteContext(ctx, input, "1.0.0")
+		})
 		os.Exit(cli.New(os.Stdout, os.Stderr, app, cli.Build{Version: "1.0.0"}).Run(context.Background(), os.Args[2:]))
 	}
 	os.Exit(m.Run())
@@ -238,7 +242,9 @@ func TestInvalidSuite(t *testing.T) {
 func TestPreviewNoticesOnDevelopmentBuild(t *testing.T) {
 	dir := checkout(t, "a")
 	var out, stderr bytes.Buffer
-	app := cli.ApplicationFunc(func(_ context.Context, input cli.Invocation) (cli.Result, error) { return Execute(input) })
+	app := cli.ApplicationFunc(func(ctx context.Context, input cli.Invocation) (cli.Result, error) {
+		return ExecuteContext(ctx, input, "1.0.0")
+	})
 	code := cli.New(&out, &stderr, app, cli.Build{Version: "1.0.0-dev"}).Run(t.Context(), []string{"eval", dir, "--json"})
 	var env struct {
 		Result struct{ Notices []cli.Notice }

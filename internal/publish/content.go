@@ -42,26 +42,12 @@ func describeContent(value manifest.Manifest, files []File) (contentHash string,
 	sort.Slice(ordered, func(left, right int) bool { return ordered[left].Path < ordered[right].Path })
 	descriptions = make([]FileMetadata, 0, len(ordered))
 	for _, file := range ordered {
-		target := filepath.Join(root, filepath.FromSlash(file.Path))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return "", nil, fmt.Errorf("create content hash parent for %q: %w", file.Path, err)
-		}
-		mode := packagemode.Normalize(file.Mode)
-		output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if errors.Is(err, os.ErrExist) {
-			return "", nil, diagnostic.WithAdvice(fmt.Errorf("materialize package file %q for hashing: %w", file.Path, err), "rename the conflicting source path and update its declarations before retrying")
-		}
-		if err != nil {
-			return "", nil, diagnostic.WithAdvice(fmt.Errorf("create package file %q for hashing: %w", file.Path, err), "verify temporary storage is writable and retry")
-		}
-		_, writeErr := output.Write(file.Content)
-		modeErr := output.Chmod(mode)
-		if err := errors.Join(writeErr, modeErr, output.Close()); err != nil {
-			return "", nil, diagnostic.WithAdvice(fmt.Errorf("materialize package file %q for hashing: %w", file.Path, err), "verify temporary storage is writable and retry")
+		if err := file.Materialize(root); err != nil {
+			return "", nil, err
 		}
 		digest := sha256.Sum256(file.Content)
 		descriptions = append(descriptions, FileMetadata{
-			Path: file.Path, Mode: fmt.Sprintf("%04o", mode), Size: int64(len(file.Content)), SHA256: hex.EncodeToString(digest[:]),
+			Path: file.Path, Mode: fmt.Sprintf("%04o", packagemode.Normalize(file.Mode)), Size: int64(len(file.Content)), SHA256: hex.EncodeToString(digest[:]),
 		})
 	}
 	contentHash, err = dependency.HashPackageFiles(root, value)
@@ -69,4 +55,26 @@ func describeContent(value manifest.Manifest, files []File) (contentHash string,
 		return "", nil, fmt.Errorf("hash Git package content: %w", err)
 	}
 	return contentHash, descriptions, nil
+}
+
+// Materialize writes a validated package file into a private, fresh destination.
+func (file File) Materialize(root string) error {
+	target := filepath.Join(root, filepath.FromSlash(file.Path))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return fmt.Errorf("create package directory for %q: %w", file.Path, err)
+	}
+	mode := packagemode.Normalize(file.Mode)
+	output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return diagnostic.WithAdvice(fmt.Errorf("materialize package file %q: %w", file.Path, err), "rename the conflicting source path and update its declarations before retrying")
+	}
+	if err != nil {
+		return diagnostic.WithAdvice(fmt.Errorf("create package file %q: %w", file.Path, err), "verify temporary storage is writable and retry")
+	}
+	_, writeErr := output.Write(file.Content)
+	modeErr := output.Chmod(mode)
+	if err := errors.Join(writeErr, modeErr, output.Close()); err != nil {
+		return diagnostic.WithAdvice(fmt.Errorf("materialize package file %q: %w", file.Path, err), "verify temporary storage is writable and retry")
+	}
+	return nil
 }

@@ -3042,7 +3042,11 @@ func TestProducerModesPreserveEvals(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, err = eval.Execute(cli.Invocation{ProjectDirectory: packageDir, ValidationPath: ".", EvalRepeats: 3})
+			// The conversion fixture uses an empty .git marker. Preview the unpacked output.
+			if err := os.Remove(filepath.Join(root, ".git")); err != nil {
+				t.Fatal(err)
+			}
+			_, err = eval.ExecuteContext(t.Context(), cli.Invocation{ProjectDirectory: packageDir, ValidationPath: ".", EvalRepeats: 3}, "1.0.0")
 			if lookup == nil && err != nil {
 				t.Fatalf("preview from the output root: %v", err)
 			}

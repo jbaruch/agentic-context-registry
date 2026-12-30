@@ -26,11 +26,16 @@ func LoadPackageBounded(root *os.Root, entryLimit int, byteLimit int64) (Manifes
 	if err != nil {
 		return Manifest{}, nil, err
 	}
+	return SelectBoundedContent(root, contents, entryLimit)
+}
+
+// SelectBoundedContent inventories artifacts using the supplied manifest bytes.
+func SelectBoundedContent(root *os.Root, contents []byte, entryLimit int) (Manifest, []string, error) {
 	value, err := decodeManifest(contents, root.Name())
 	if err != nil {
 		return Manifest{}, nil, err
 	}
-	bounded := &boundedPackageFS{FS: root.FS(), limit: entryLimit, seen: make(map[string]struct{}), directories: make(map[string][]fs.DirEntry)}
+	bounded := EntryLimitedFS(root.FS(), entryLimit)
 	if err := ValidateFS(bounded, value); err != nil {
 		return Manifest{}, nil, err
 	}
@@ -39,6 +44,11 @@ func LoadPackageBounded(root *os.Root, entryLimit int, byteLimit int64) (Manifes
 		return Manifest{}, nil, err
 	}
 	return value, files, nil
+}
+
+// EntryLimitedFS bounds directory enumeration, including entries skipped by WalkDir.
+func EntryLimitedFS(source fs.FS, limit int) fs.FS {
+	return &boundedPackageFS{FS: source, limit: limit, seen: make(map[string]struct{}), directories: make(map[string][]fs.DirEntry)}
 }
 
 // fs.WalkDir reads a whole directory before its callback. ReadDir therefore

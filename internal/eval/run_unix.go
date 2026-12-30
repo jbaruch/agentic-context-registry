@@ -191,7 +191,7 @@ func gradeArm(ctx context.Context, parent, template string, skills map[string]st
 		}
 	}
 	// Give each solve an independent checkout, without user templates or hooks.
-	if err := gitCommand(ctx, dir, "init", "--quiet", "--template=").Run(); err != nil {
+	if _, err := gitOutput(ctx, dir, "init", "--quiet", "--template="); err != nil {
 		return nil, errors.Join(errWorkspace, err)
 	}
 	response, err := call(ctx, invocation{role: solve, dir: dir, prompt: s.task, skills: skills})

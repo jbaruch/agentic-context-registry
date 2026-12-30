@@ -318,16 +318,7 @@ func PortableComponentKey(name string) string {
 }
 
 func collectContentFilesFS(packageFS fs.FS, value Manifest, filename string) ([]string, error) {
-	files := map[string]struct{}{filename: {}}
-	for _, rule := range value.Artifacts.Rules {
-		files[rule.Path] = struct{}{}
-	}
-	for _, script := range value.Artifacts.Scripts {
-		files[script.Path] = struct{}{}
-	}
-	for _, hook := range value.Artifacts.Hooks {
-		files[hook.Path] = struct{}{}
-	}
+	files := value.declaredFiles(filename)
 	for _, skill := range value.Artifacts.Skills {
 		skillFiles, err := collectSkillFilesFS(packageFS, skill.Path)
 		if err != nil {
@@ -335,18 +326,12 @@ func collectContentFilesFS(packageFS fs.FS, value Manifest, filename string) ([]
 		}
 		for _, skillFile := range skillFiles {
 			if !value.Excluded(skillFile) {
-				files[skillFile] = struct{}{}
+				files = append(files, skillFile)
 			}
 		}
-		files[path.Join(skill.Path, "SKILL.md")] = struct{}{}
 	}
-
-	result := make([]string, 0, len(files))
-	for file := range files {
-		result = append(result, file)
-	}
-	sort.Strings(result)
-	return result, nil
+	slices.Sort(files)
+	return slices.Compact(files), nil
 }
 
 func collectSkillFiles(root, relative string) ([]string, error) {

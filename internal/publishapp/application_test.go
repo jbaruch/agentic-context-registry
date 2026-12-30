@@ -891,7 +891,9 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 	)
 	_, rejection := client.CreateRelease(t.Context(), dependency.Repository{Owner: "example", Name: "all-agents"}, prepared.Identity.Tag, prepared.Identity.Commit)
 	remote := &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true, createErr: rejection}
-	preview := cli.ApplicationFunc(func(_ context.Context, in cli.Invocation) (cli.Result, error) { return eval.Execute(in) })
+	preview := cli.ApplicationFunc(func(ctx context.Context, in cli.Invocation) (cli.Result, error) {
+		return eval.ExecuteContext(ctx, in, "1.0.0")
+	})
 	app := newApplication(NewService(fakePreparer{prepared: prepared}, remote), skillquality.NewApplication(preview))
 	// Each row names the diagnostic at the suggestion site, so reaching an earlier
 	// refusal for the same command cannot accidentally satisfy the test.

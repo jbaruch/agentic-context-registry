@@ -57,7 +57,11 @@ func validateExcludeShape(root *yaml.Node, version int) error {
 // DeclaredFiles lists the package files the manifest names directly: itself,
 // each rule, script and hook, and each skill's SKILL.md.
 func (value Manifest) DeclaredFiles() []string {
-	declared := []string{Filename}
+	return value.declaredFiles(Filename)
+}
+
+func (value Manifest) declaredFiles(filename string) []string {
+	declared := []string{filename}
 	for _, rule := range value.Artifacts.Rules {
 		declared = append(declared, rule.Path)
 	}

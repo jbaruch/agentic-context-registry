@@ -33,30 +33,37 @@ type criterion struct {
 	Weight int    `json:"weight"`
 }
 
+// Open each component separately so a suite cannot lead through a symlink.
+func openSuite(root *os.Root, dir string) (*os.Root, error) {
+	component, rest, more := strings.Cut(dir, "/")
+	info, err := root.Lstat(component)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("add at least one scenario under %s", dir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%q must be a directory without symlinks", dir)
+	}
+	child, err := root.OpenRoot(component)
+	if err != nil || !more {
+		return child, err
+	}
+	defer child.Close()
+	return openSuite(child, rest)
+}
+
 func discover(root *os.Root, pkg manifest.Manifest) ([]scenario, error) {
 	dir, err := pkg.EvalsPath()
 	if err != nil {
 		return nil, err
 	}
-	// Open each component separately. os.Root confines symlinks but follows them.
-	for component := range strings.SplitSeq(dir, "/") {
-		info, err := root.Lstat(component)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("add at least one scenario under %s", dir)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !info.IsDir() {
-			return nil, fmt.Errorf("%q must be a directory without symlinks", dir)
-		}
-		child, err := root.OpenRoot(component)
-		if err != nil {
-			return nil, err
-		}
-		defer child.Close()
-		root = child
+	root, err = openSuite(root, dir)
+	if err != nil {
+		return nil, err
 	}
+	defer root.Close()
 	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return nil, err
@@ -146,26 +153,37 @@ func loadScenario(root *os.Root, id string, skill *string) (scenario, error) {
 }
 
 func readFile(root *os.Root, name string) ([]byte, error) {
-	info, err := root.Lstat(name)
+	data, _, err := readRegular(root, name, maxFileBytes)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%q must be a regular file without symlinks", name)
-	}
-	f, err := root.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxFileBytes || !utf8.Valid(data) {
+	if !utf8.Valid(data) {
 		return nil, fmt.Errorf("%q must be UTF-8 and at most 256 KiB", name)
 	}
 	return data, nil
+}
+
+func readRegular(root *os.Root, name string, limit int64) ([]byte, os.FileMode, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("%q must be a regular file without symlinks", name)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, 0, err
+	}
+	if int64(len(data)) > limit {
+		return nil, 0, fmt.Errorf("%q exceeds %d bytes", name, limit)
+	}
+	return data, info.Mode(), nil
 }
 
 func decodeCriteria(data []byte) ([]criterion, error) {
