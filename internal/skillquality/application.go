@@ -9,12 +9,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 const maxSkillBytes = 256 << 10
@@ -35,9 +37,9 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 		switch invocation.SkillReviewRunner {
 		case "":
 			return listReviewRunners(invocation), nil
-		case "claude":
+		case "claude", "claude-code", "codex", "cursor", "antigravity", "grok", "copilot":
 		default:
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nuse --runner claude")
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nchoose a runner listed by acr review")
 		}
 	case cli.CommandLint:
 	default:
@@ -47,6 +49,17 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 		return app.executeProject(ctx, invocation)
 	}
 	result, err := app.executeSkill(ctx, invocation, nil)
+	if failure, ok := err.(*cli.Error); ok && invocation.Command == cli.CommandReview && !errors.Is(err, context.Canceled) {
+		retry := "after resolving the error, retry: " + cli.RecoveryCommand(ctx, cli.CommandReview, nil)
+		if failure.TextMessage == "" {
+			failure.TextMessage = diagnostic.AdviceText(failure.Cause)
+		}
+		if failure.TextMessage == "" {
+			failure.TextMessage = diagnostic.Escape(failure.Message)
+		}
+		failure.TextMessage += "\n" + retry
+		failure.Message += "; " + retry
+	}
 	if result.Value != nil {
 		result.Message = renderSkillRows([]skillRow{newSkillRow(invocation.SkillPath, result, err)})
 	}
@@ -64,31 +77,50 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 		defer scoped.Close()
 	}
 	if invocation.Command == cli.CommandLint {
-		if scoped == nil {
-			return executeLint(invocation)
-		}
-		return lintSkill(invocation, scoped)
+		return lintSkill(invocation, scoped, project)
 	}
 	runner := app.runner
 	if runner == nil {
-		runner = claudeRunner{input: &invocation}
+		switch invocation.SkillReviewRunner {
+		case "codex":
+			runner = codexRunner{input: &invocation}
+		case "claude", "claude-code":
+			runner = claudeRunner{input: &invocation}
+		default:
+			runner = agentRunner{input: &invocation}
+		}
 	}
 	return reviewOne(ctx, invocation, runner, scoped)
 }
 
 func listReviewRunners(invocation cli.Invocation) cli.Result {
-	args := []string{"--runner", "claude"}
-	if invocation.SkillPath != "" {
-		args = append(args, invocation.SkillPath)
-	}
-	selection := "Select a runner explicitly with " + commandline.Project(invocation.ProjectDirectory, nil, "review", args...) + "."
-	instructions := "No supported runners detected. Install Claude Code on an absolute PATH entry. " + selection
 	runners := []string{}
-	message := instructions
-	if _, err := newClaudeRunner(); err == nil {
-		runners = append(runners, "claude")
-		instructions = selection
-		message = "Detected review runners: claude\n" + selection
+	for _, agent := range setup.SupportedAgents() {
+		if _, err := lookupReviewExecutable(agent); err == nil {
+			runners = append(runners, agent)
+		}
+	}
+	example := "AGENT"
+	if len(runners) > 0 {
+		example = runners[0]
+	}
+	var operands []string
+	if invocation.SkillPath != "" {
+		operands = []string{invocation.SkillPath}
+	}
+	selection := "Run " + commandline.Retry(invocation.ProjectDirectory, "review", []string{"--runner", example}, operands) + "."
+	instructions := selection
+	message := "Detected review runners: " + strings.Join(runners, ", ") + "\n" + selection
+	if len(runners) == 0 {
+		instructions = "Install a native agent CLI on an absolute PATH entry. " + selection
+		message = "No supported runners detected. " + instructions
+	}
+	if !slices.Contains(runners, "cursor") {
+		if _, err := absoluteExecutable("agent"); err == nil {
+			const hint = " If agent is your Cursor CLI, select --runner cursor."
+			message += hint
+			instructions += hint
+		}
 	}
 	return cli.Result{Message: message, Value: struct {
 		Runners      []string `json:"runners"`

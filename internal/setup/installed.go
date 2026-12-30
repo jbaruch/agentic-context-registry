@@ -49,6 +49,17 @@ var installations = []installation{
 	{agent: "copilot", commands: []string{"copilot"}, homeDir: ".copilot"},
 }
 
+// InstalledExecutables lists agents with an executable on an absolute PATH entry.
+func InstalledExecutables() []string {
+	return Installed(Host{LookPath: func(name string) (string, error) {
+		path, err := exec.LookPath(name)
+		if err == nil && !filepath.IsAbs(path) {
+			return "", exec.ErrDot
+		}
+		return path, err
+	}})
+}
+
 // Installed reports which supported agents the machine has, in SupportedAgents
 // order: an agent counts when one of its CLIs resolves on PATH or its home
 // configuration directory exists. It only looks, and it cannot fail. A home

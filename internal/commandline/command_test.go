@@ -16,3 +16,9 @@ func TestProjectCommandPreservesArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestShellQuoteLeadingEquals(t *testing.T) {
+	if got := ShellQuote("=draft"); got != "'=draft'" {
+		t.Fatalf("zsh expands a leading equals sign in %q", got)
+	}
+}

@@ -111,7 +111,7 @@ test('visitors can distinguish shipped checks from upcoming features', async ({ 
   await expect(catalog.locator('..')).toContainText(/planned.*public GitHub repositories only/)
   const quality = page.locator('#quality')
   await expect(quality.getByRole('row', { name: /Lint/ })).toContainText('acr lint')
-  await expect(quality.getByRole('row', { name: /Review/ })).toContainText('acr review --runner claude')
+  await expect(quality.getByRole('row', { name: /Review/ })).toContainText('acr review --runner codex')
   await expect(quality.getByRole('row', { name: /Evals/ })).toContainText('Coming soon')
   await expect(quality.getByRole('row', { name: /Evals/ }).getByRole('link')).toHaveAttribute('href', /issues\/431$/)
   await page.getByText('Review an update or roll it back').click()

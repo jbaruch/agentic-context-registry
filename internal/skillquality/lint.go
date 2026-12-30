@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -29,11 +30,7 @@ type lintResult struct {
 	Lines    *int      `json:"lines"`
 }
 
-func executeLint(invocation cli.Invocation) (cli.Result, error) {
-	return lintSkill(invocation, nil)
-}
-
-func lintSkill(invocation cli.Invocation, scoped *os.Root) (cli.Result, error) {
+func lintSkill(invocation cli.Invocation, scoped, project *os.Root) (cli.Result, error) {
 	path := filepath.Join(invocation.ProjectDirectory, filepath.FromSlash(invocation.SkillPath))
 	var err error
 	if scoped == nil {
@@ -72,11 +69,30 @@ func lintSkill(invocation cli.Invocation, scoped *os.Root) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, skillReadError(invocation.SkillPath, err)
 	}
-	out := lint(data, root, filepath.Dir(rel), filepath.Base(filepath.Dir(path)), invocation.SkillMaxLines)
+	if invocation.SkillPackageRoot != "" {
+		project = root
+	} else if project == nil {
+		dir, err := filepath.Abs(invocation.ProjectDirectory)
+		if err == nil {
+			project, err = os.OpenRoot(dir)
+		}
+		if err != nil {
+			return cli.Result{}, inspectionRootError(invocation.ProjectDirectory, err)
+		}
+		defer project.Close()
+	}
+	out := lint(data, root, project, filepath.Dir(rel), filepath.Base(filepath.Dir(path)), invocation.SkillMaxLines)
 	var message strings.Builder
 	failed := false
+	skillDir := filepath.Dir(path)
+	checked := fmt.Sprintf(checkedLocations, skillDir, project.Name())
 	for _, issue := range out.Findings {
-		fmt.Fprintf(&message, "line %d [%s] %s: %s\n", issue.Line, issue.Level, issue.Code, cli.DiagnosticToken(issue.Detail))
+		detail := cli.DiagnosticToken(issue.Detail)
+		// Quote each location separately so a long path cannot hide the next one.
+		if target, ok := strings.CutSuffix(issue.Detail, checked); ok && issue.Code == "missing_reference" {
+			detail = cli.DiagnosticToken(target) + fmt.Sprintf(checkedLocations, cli.DiagnosticToken(skillDir), cli.DiagnosticToken(project.Name()))
+		}
+		fmt.Fprintf(&message, "line %d [%s] %s: %s\n", issue.Line, issue.Level, issue.Code, detail)
 		failed = failed || issue.Level == "error"
 	}
 	result := cli.Result{Value: out, Message: strings.TrimSuffix(message.String(), "\n")}
@@ -102,7 +118,7 @@ func normalizedLines(data []byte) []string {
 	return splitLines(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(string(data)))
 }
 
-func lint(data []byte, root *os.Root, folder, name string, maxLines int) lintResult {
+func lint(data []byte, root, packageRoot *os.Root, folder, name string, maxLines int) lintResult {
 	result := lintResult{Findings: []finding{}}
 	add := func(level, code, detail string, line int) {
 		result.Findings = append(result.Findings, finding{level, code, detail, line})
@@ -124,7 +140,7 @@ func lint(data []byte, root *os.Root, folder, name string, maxLines int) lintRes
 	}
 	body := []byte(strings.Join(lines[end+1:], "\n"))
 	document := parser.New().Parse(body)
-	// Goldmark keeps link destinations' source offsets and ignores code.
+	// Goldmark keeps source offsets for link destinations and code spans.
 	// Build the index once so a document with many links stays linear.
 	lineAt := make([]int, len(body)+1)
 	line := end + 2
@@ -137,11 +153,25 @@ func lint(data []byte, root *os.Root, folder, name string, maxLines int) lintRes
 	lineAt[len(body)] = line
 	// The visitor always returns nil and cannot cause a walk error.
 	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		link, ok := node.(*ast.Link)
-		if entering && ok && link.Reference == nil {
-			target, ok := localLink(link.Destination.Value(body))
-			if ok {
-				checkPath(root, folder, target, "reference", lineAt[link.Destination.Index().Start], add)
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch n := node.(type) {
+		case *ast.Image:
+			return ast.WalkSkipChildren, nil
+		case *ast.Link:
+			if n.Reference == nil {
+				if target, ok := localLink(n.Destination.Value(body)); ok {
+					checkPath(root, nil, folder, target, "reference", lineAt[n.Destination.Index().Start], add)
+				}
+			}
+			// A path-shaped label describes the destination, not a second file.
+			return ast.WalkSkipChildren, nil
+		case *ast.CodeSpan:
+			target := n.Value.Str(body)
+			if inlineFile.MatchString(target) && fs.ValidPath(strings.TrimPrefix(target, "./")) &&
+				!slices.Contains(strings.Split(target, "/"), "...") {
+				checkPath(root, packageRoot, folder, target, "reference", lineAt[n.Pos()], add)
 			}
 		}
 		return ast.WalkContinue, nil
@@ -151,7 +181,7 @@ func lint(data []byte, root *os.Root, folder, name string, maxLines int) lintRes
 		if !isString || strings.TrimSpace(value) == "" || !relativePath(value) {
 			add("error", "script", "expected a relative script path", 1)
 		} else {
-			checkPath(root, folder, value, "script", 1, add)
+			checkPath(root, nil, folder, value, "script", 1, add)
 		}
 	}
 	return result
@@ -159,6 +189,9 @@ func lint(data []byte, root *os.Root, folder, name string, maxLines int) lintRes
 
 var scheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 var percentEscape = regexp.MustCompile(`%[0-9a-fA-F]{2}|%`)
+
+// Match literal file names only. Commands, patterns and placeholders are examples.
+var inlineFile = regexp.MustCompile(`^(\./)?(scripts|references)/[\pL\pN_./+@-]+$`)
 
 func relativePath(path string) bool {
 	return !strings.ContainsAny(path, "\\\x00\r\n") && !strings.HasPrefix(path, "/") && !scheme.MatchString(path)
@@ -182,7 +215,9 @@ func localLink(destination string) (string, bool) {
 	return decoded, err == nil && decoded != "" && relativePath(decoded)
 }
 
-func checkPath(root *os.Root, folder, path, kind string, line int, add func(string, string, string, int)) {
+const checkedLocations = " (checked skill folder %s and package root %s)"
+
+func checkPath(root, fallback *os.Root, folder, path, kind string, line int, add func(string, string, string, int)) {
 	// Keep traversal components for Root.Stat to resolve in filesystem order,
 	// rather than collapsing a symlink followed by ".." with filepath.Join.
 	operand := folder + string(os.PathSeparator) + filepath.FromSlash(path)
@@ -191,12 +226,22 @@ func checkPath(root *os.Root, folder, path, kind string, line int, add func(stri
 		return
 	}
 	info, err := root.Stat(operand)
+	if fallback != nil && missingPath(err) {
+		info, err = fallback.Stat(filepath.FromSlash(path))
+	}
 	switch {
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+	case missingPath(err):
+		if fallback != nil {
+			path += fmt.Sprintf(checkedLocations, filepath.Join(root.Name(), folder), fallback.Name())
+		}
 		add("error", "missing_"+kind, path, line)
 	case err != nil:
 		add("not_checked", kind+"_access", path, line)
 	case kind == "script" && !info.Mode().IsRegular():
 		add("error", "missing_script", path, line)
 	}
+}
+
+func missingPath(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }

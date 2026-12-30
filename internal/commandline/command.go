@@ -62,7 +62,7 @@ func displayWord(value string) string {
 
 // ShellQuote quotes an argument for a generated POSIX shell script.
 func ShellQuote(value string) string {
-	if value != "" && value[0] != '~' && value[0] != '#' && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {
+	if value != "" && !strings.ContainsRune("~#=", rune(value[0])) && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {
 		return value
 	}
 	return SingleQuote(value)
