@@ -333,14 +333,6 @@ func migrateCLIError(err error) *cli.Error {
 	if failure, ok := errors.AsType[*cli.Error](err); ok {
 		return failure
 	}
-	if local := dependency.LocalCLIError(err); local != nil {
-		local.Actionable = true
-		local.TextMessage = diagnostic.AdviceText(err)
-		if source, ok := errors.AsType[*dependency.LocalSourceError](err); ok && source.Code == cli.CodeLocalSourceUnauthorized && source.InstallCommand != "" {
-			return local.WithMessage("Local authorization is required. Nothing was written. To authorize the directory, run\n%s", source.InstallCommand)
-		}
-		return local
-	}
 	var migrationErr *Error
 	if errors.As(err, &migrationErr) {
 		exitCode := cli.ExitOperational

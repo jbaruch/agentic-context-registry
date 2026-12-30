@@ -348,6 +348,9 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	}
 	localPaths := desired.UnlockedLocalPaths()
 	if err := dependency.NewService(service.resolver).ResolveMissingMigrationLocks(ctx, projectDirectory, &desired); err != nil {
+		if source, ok := errors.AsType[*dependency.LocalSourceError](err); ok && source.Code == cli.CodeLocalSourceUnauthorized && source.InstallCommand != "" {
+			return migrate.MigrationReport{}, recoveryError(source.Code, "Local authorization is required. Nothing was written.", "To authorize the directory, run", err, source.InstallCommand)
+		}
 		return migrate.MigrationReport{}, err
 	}
 	desired.Project.Agents = selectedAgents(inventory)
