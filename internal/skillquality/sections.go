@@ -69,7 +69,7 @@ func skillSections(lines []string) []section {
 func (c concisionChecks) rating(lines []string) (rating, error) {
 	sections := skillSections(lines)
 	if len(c.Sections) != len(sections) {
-		return rating{}, errors.New("expected one answer per supplied section")
+		return rating{}, errors.New("invalid field sections: expected one answer per supplied section")
 	}
 	remaining := make(map[int]section, len(sections))
 	total, unneeded := 0, 0
@@ -78,27 +78,30 @@ func (c concisionChecks) rating(lines []string) (rating, error) {
 		total += s.Nonblank
 	}
 	var first sectionAnswer
-	for _, a := range c.Sections {
+	for i, a := range c.Sections {
 		s, ok := remaining[a.Start]
 		if !ok {
-			return rating{}, fmt.Errorf("duplicate or unknown section at line %d", a.Start)
+			return rating{}, fmt.Errorf("invalid field sections.%d.start: duplicate or unknown section", i)
 		}
 		delete(remaining, a.Start)
 		switch a.Needed {
 		case "yes":
 		case "no":
-			if a.Line < s.Start || a.Line > s.End || strings.TrimSpace(lines[a.Line-1]) == "" || !brief(a.Reason, 480) {
-				return rating{}, fmt.Errorf("invalid advice for section at line %d", s.Start)
+			if a.Line < s.Start || a.Line > s.End || strings.TrimSpace(lines[a.Line-1]) == "" {
+				return rating{}, fmt.Errorf("invalid field sections.%d.line: expected a nonblank line in this section", i)
+			}
+			if !brief(a.Reason, 480) {
+				return rating{}, fmt.Errorf("invalid field sections.%d.reason: expected advice", i)
 			}
 			unneeded += s.Nonblank
 			if first.Start == 0 || s.Start < first.Start {
 				first = a
 			}
 		default:
-			return rating{}, fmt.Errorf("invalid needed answer at line %d", s.Start)
+			return rating{}, fmt.Errorf("invalid field sections.%d.needed", i)
 		}
 	}
-	r, err := c.checkEvidence.rate(lines, [4]string{c.Readable, c.Focused, "yes", c.Lean})
+	r, err := c.checkEvidence.rate(lines, [4]namedAnswer{{"readable", c.Readable}, {"focused", c.Focused}, {"sections", "yes"}, {"lean", c.Lean}})
 	if err != nil || string(r.Score) == "0" || string(r.Score) == "1" {
 		return r, err
 	}

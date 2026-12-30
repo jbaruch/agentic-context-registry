@@ -57,9 +57,14 @@ func (s workflowStep) questions() [3]question {
 	return [3]question{{"when", s.When}, {"action", s.Action}, {"done", s.Done}}
 }
 
-func (c check) valid(lines []string) bool {
-	return (c.Answer == "yes" || c.Answer == "no" || c.Answer == "unavailable" || c.Answer == "implied") &&
-		validLine(c.Line, lines) && strings.TrimSpace(lines[c.Line-1]) != "" && brief(c.Reason, 480)
+func (e checkEvidence) validate(lines []string) error {
+	if !validLine(e.Line, lines) || strings.TrimSpace(lines[e.Line-1]) == "" {
+		return errors.New("invalid field line: expected a nonblank source line")
+	}
+	if !brief(e.Reason, 480) {
+		return errors.New("invalid field reason: expected a brief explanation")
+	}
+	return nil
 }
 
 func measured(score int, reason string, line int) rating {
@@ -77,41 +82,29 @@ func (c check) unavailableRating() rating {
 }
 
 func (c descriptionChecks) rating(lines []string) (rating, error) {
-	return c.checkEvidence.rate(lines, [4]string{c.Related, c.Job, c.Selectable, c.Distinct})
+	return c.checkEvidence.rate(lines, [4]namedAnswer{{"related", c.Related}, {"job", c.Job}, {"selectable", c.Selectable}, {"distinct", c.Distinct}})
 }
 
-func (e checkEvidence) rate(lines []string, answers [4]string) (rating, error) {
-	if !validLine(e.Line, lines) || strings.TrimSpace(lines[e.Line-1]) == "" || !brief(e.Reason, 480) {
-		return rating{}, errors.New("invalid checklist evidence or citation")
+type namedAnswer struct{ name, answer string }
+
+func (e checkEvidence) rate(lines []string, answers [4]namedAnswer) (rating, error) {
+	if err := e.validate(lines); err != nil {
+		return rating{}, err
 	}
-	result := measured(4, e.Reason, e.Line)
-	decided := false
-	for i, answer := range answers {
-		switch answer {
-		case "yes":
-		case "no", "unavailable":
-			if !decided {
-				result = measured(i, e.Reason, e.Line)
-				if answer == "unavailable" {
-					result.Score = jsontext.Value("null")
-				}
-				decided = true
-			}
+	for i, q := range answers {
+		switch q.answer {
+		case "no":
+			return measured(i, e.Reason, e.Line), nil
+		case "unavailable":
+			return check{Line: e.Line, Reason: e.Reason}.unavailableRating(), nil
 		case "":
-			if !decided {
-				return rating{}, fmt.Errorf("missing answer for question %d", i+1)
-			}
-		default:
-			return rating{}, fmt.Errorf("invalid answer for question %d", i+1)
+			return rating{}, fmt.Errorf("missing field %s", q.name)
 		}
 	}
-	return result, nil
+	return measured(4, e.Reason, e.Line), nil
 }
 
 func scoreWorkflow(steps []workflowStep, lines []string) (rating, error) {
-	if steps == nil {
-		return rating{}, errors.New("expected workflow steps")
-	}
 	if len(steps) == 0 {
 		return measured(0, "No identifiable steps for the advertised work.", 0), nil
 	}
@@ -119,13 +112,13 @@ func scoreWorkflow(steps []workflowStep, lines []string) (rating, error) {
 	var firstNo, firstImplied, unknown check
 	for i, step := range steps {
 		if !brief(step.Step, 480) {
-			return rating{}, fmt.Errorf("invalid workflow step %d", i+1)
+			return rating{}, fmt.Errorf("invalid field workflow.%d.step", i)
 		}
 		clear := true
 		for _, q := range step.questions() {
 			c := q.check
-			if !c.valid(lines) {
-				return rating{}, fmt.Errorf("invalid %s answer or citation for step %d", q.name, i+1)
+			if err := (checkEvidence{c.Line, c.Reason}).validate(lines); err != nil {
+				return rating{}, fmt.Errorf("workflow.%d.%s: %w", i, q.name, err)
 			}
 			if c.Answer == "no" {
 				clear = false

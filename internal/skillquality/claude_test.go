@@ -118,10 +118,8 @@ func TestClaudeNativeFailures(t *testing.T) {
 		{"missing result", claudeInit, "0", false},
 		{"error result", claudeInit + "\n" + strings.Replace(success, "false", "true", 1), "0", false},
 		{"missing success flag", claudeInit + "\n" + strings.Replace(success, `"is_error":false,`, "", 1), "0", false},
-		{"non JSON review", claudeInit + "\n" + strings.Replace(success, "{}", "private-output", 1), "0", false},
 		{"malformed stream", claudeInit + "\nprivate-output", "0", false},
 		{"trailing result", claudeInit + "\n" + success + "\n" + success, "0", false},
-		{"oversized result", claudeInit + "\n" + strings.Replace(success, "{}", strings.Repeat(" ", maxResponseBytes)+"{}", 1), "0", false},
 		{"oversized event", strings.Repeat(" ", 2<<20) + claudeInit + "\n" + success, "0", false},
 		{"nonzero exit", claudeInit + "\n" + success, "3", false},
 		{"canceled before start", claudeInit + "\n" + success, "0", true},
@@ -141,6 +139,40 @@ func TestClaudeNativeFailures(t *testing.T) {
 			}
 			if err == nil || response != nil || model != "" || strings.Contains(err.Error(), "private-output") {
 				t.Fatalf("unexpected failure response: model=%q err=%v", model, err)
+			}
+		})
+	}
+}
+
+func TestClaudeInvalidReviewDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ name, response, rule string }{
+		{"not JSON", "private-output", "not JSON"},
+		{"truncated", `{"description":"private-output`, "truncated"},
+		{"too large", strings.Repeat(" ", maxResponseBytes) + "{}", "too large"},
+		{"oversized event", strings.Repeat(" ", reviewStreamLimit), "event stream too large"},
+		{"wrong root", "[]", "invalid field review: expected object"},
+		{"missing", strings.Replace(goodAnswer, `"related":"no",`, "", 1), "missing field review.description.related"},
+		{"extra", withClauses(`[{"line":2,"quote":"private-output"}]`), "extra field review.ambiguities.0.clauses.0.quote"},
+		{"unsafe extra name", withClauses(`[{"line":2,"private-output\ntext":"private-output"}]`), "extra field review.ambiguities.0.clauses.0.<redacted>"},
+		{"wrong type", strings.Replace(goodAnswer, `"line":1`, `"line":"private-output"`, 1), "invalid field review.structure.line"},
+		{"invalid enum", strings.Replace(goodAnswer, `"related":"no"`, `"related":"private-output"`, 1), "invalid field review.description.related"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			writeFile(t, filepath.Join(project, "my skill", "SKILL.md"), reviewSkill)
+			path := claudeScript(t, "/bin/cat >/dev/null\nprintf '%s\\n' '"+claudeInit+"'\n/bin/cat \"$0.events\"\n")
+			result, err := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": tc.response})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, path+".events", string(result))
+			exit, stdout, stderr := runReviewFixture(t, filepath.Dir(path), project, "", "my skill", "--runner", "claude", "--model", "fixture")
+			failure := decodeQuality(t, stderr).Error
+			retry := "acr review --json --runner claude --model fixture --project '" + project + "' -- 'my skill'"
+			if exit != 1 || stdout != "" || failure == nil || failure.Code != "review_response_invalid" ||
+				!strings.Contains(failure.Message, tc.rule) || !strings.HasSuffix(failure.Message, retry) ||
+				strings.Contains(stderr, "private-output") {
+				t.Fatalf("exit %d, want %q and retry %q, got %s", exit, tc.rule, retry, stderr)
 			}
 		})
 	}

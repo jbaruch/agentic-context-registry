@@ -147,7 +147,7 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 }
 
 func invalidReview(err error) error {
-	return cli.Error{ExitCode: cli.ExitOperational, Code: "review_response_invalid", Cause: err, Actionable: true}.WithMessage("Runner returned no usable review (%s)\ncheck CLI compatibility before rerunning", err)
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "review_response_invalid", Cause: err, Actionable: true}.WithMessage("Runner returned no usable review (%s)", err)
 }
 
 func reviewPrompt(lines []string) ([]byte, error) {
@@ -178,12 +178,6 @@ func reviewPrompt(lines []string) ([]byte, error) {
 
 func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 	var answer reviewAnswer
-	if len(response) > maxResponseBytes {
-		return answer, nil, errors.New("response exceeds size limit")
-	}
-	// v2 rejects duplicate keys and invalid UTF-8 by default, and uses exact
-	// field names. Unknown members are discarded by the typed wire structs.
-	// Do not pass decoder output through: it can echo model text.
 	var wire struct {
 		Structure    rating                             `json:"structure"`
 		Description  descriptionChecks                  `json:"description"`
@@ -192,8 +186,8 @@ func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 		Ambiguities  []ambiguityFinding[clauseCitation] `json:"ambiguities"`
 		HighestValue jsontext.Value                     `json:"highest_value_change"`
 	}
-	if err := json.Unmarshal(response, &wire); err != nil {
-		return answer, nil, errors.New("expected one JSON object matching the review schema")
+	if err := decodeReview(response, &wire); err != nil {
+		return answer, nil, err
 	}
 	answer.Dimensions.Structure, answer.HighestValue = wire.Structure, wire.HighestValue
 	answer.Checks = reviewChecks{wire.Description, wire.Concision, wire.Workflow}
@@ -210,8 +204,11 @@ func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 	sum, complete := 0, true
 	for _, field := range answer.ratings() {
 		r := field.rating
-		if !brief(r.Reason, 480) || !validRatingLine(r.Line, lines) {
-			return answer, nil, fmt.Errorf("invalid %s rating evidence", field.name)
+		if !brief(r.Reason, 480) {
+			return answer, nil, fmt.Errorf("invalid field %s.reason", field.name)
+		}
+		if !validRatingLine(r.Line, lines) {
+			return answer, nil, fmt.Errorf("invalid field %s.line", field.name)
 		}
 		switch string(r.Score) {
 		case "null":
@@ -219,22 +216,22 @@ func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 		case "0", "1", "2", "3", "4":
 			sum += int(r.Score[0] - '0')
 		default:
-			return answer, nil, fmt.Errorf("invalid %s score", field.name)
+			return answer, nil, fmt.Errorf("invalid field %s.score", field.name)
 		}
 	}
 	var change string
 	if string(answer.HighestValue) != "null" &&
 		(json.Unmarshal(answer.HighestValue, &change) != nil || !brief(change, 480)) {
-		return answer, nil, errors.New("invalid highest-value change")
+		return answer, nil, errors.New("invalid field highest_value_change")
 	}
-	if wire.Ambiguities == nil || len(wire.Ambiguities) > 16 {
-		return answer, nil, errors.New("expected an array of at most 16 ambiguity findings")
+	if len(wire.Ambiguities) > 16 {
+		return answer, nil, errors.New("invalid field ambiguities: expected at most 16 findings")
 	}
 	answer.Ambiguities = make([]ambiguity, 0, len(wire.Ambiguities))
-	for _, finding := range wire.Ambiguities {
-		resolved, ok := resolveAmbiguity(finding, lines)
-		if !ok {
-			return answer, nil, errors.New("invalid ambiguity evidence or line citation")
+	for i, finding := range wire.Ambiguities {
+		resolved, err := resolveAmbiguity(finding, lines)
+		if err != nil {
+			return answer, nil, fmt.Errorf("ambiguities.%d: %w", i, err)
 		}
 		answer.Ambiguities = append(answer.Ambiguities, resolved)
 	}
@@ -261,17 +258,20 @@ func validRatingLine(raw jsontext.Value, lines []string) bool {
 	return json.Unmarshal(raw, &line) == nil && validLine(line, lines)
 }
 
-func resolveAmbiguity(a ambiguityFinding[clauseCitation], lines []string) (ambiguity, bool) {
-	switch a.Severity {
-	case "normal-path blocking", "branch consequential", "minor":
-	default:
-		return ambiguity{}, false
+func resolveAmbiguity(a ambiguityFinding[clauseCitation], lines []string) (ambiguity, error) {
+	for _, field := range []struct{ name, text string }{
+		{"condition", a.Condition}, {"first_action", a.FirstAction},
+		{"second_action", a.SecondAction}, {"clarification", a.Clarification},
+	} {
+		if !brief(field.text, 480) {
+			return ambiguity{}, fmt.Errorf("invalid field %s", field.name)
+		}
 	}
-	if len(a.Clauses) == 0 || !brief(a.Condition, 480) ||
-		!brief(a.FirstAction, 480) || !brief(a.SecondAction, 480) ||
-		strings.EqualFold(strings.TrimSpace(a.FirstAction), strings.TrimSpace(a.SecondAction)) ||
-		!brief(a.Clarification, 480) {
-		return ambiguity{}, false
+	if len(a.Clauses) == 0 {
+		return ambiguity{}, errors.New("invalid field clauses: expected a source citation")
+	}
+	if strings.EqualFold(strings.TrimSpace(a.FirstAction), strings.TrimSpace(a.SecondAction)) {
+		return ambiguity{}, errors.New("invalid field second_action: expected a distinct action")
 	}
 	out := ambiguity{
 		Severity: a.Severity, Condition: a.Condition, FirstAction: a.FirstAction,
@@ -279,9 +279,9 @@ func resolveAmbiguity(a ambiguityFinding[clauseCitation], lines []string) (ambig
 		Clauses: make([]clause, 0, len(a.Clauses)),
 	}
 	seen := make(map[int]struct{}, len(a.Clauses))
-	for _, c := range a.Clauses {
+	for i, c := range a.Clauses {
 		if !validLine(c.Line, lines) || strings.TrimSpace(lines[c.Line-1]) == "" {
-			return ambiguity{}, false
+			return ambiguity{}, fmt.Errorf("invalid field clauses.%d.line", i)
 		}
 		if _, duplicate := seen[c.Line]; duplicate {
 			continue
@@ -289,7 +289,7 @@ func resolveAmbiguity(a ambiguityFinding[clauseCitation], lines []string) (ambig
 		seen[c.Line] = struct{}{}
 		out.Clauses = append(out.Clauses, clause{Line: c.Line, Quote: lines[c.Line-1]})
 	}
-	return out, true
+	return out, nil
 }
 
 type namedRating struct {

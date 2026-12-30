@@ -423,8 +423,10 @@ ACR then checks `agent --help` for Cursor's identity before sending the skill.
 Each skill uses one native session on your account. ACR supplies the
 [v5 rubric](../internal/skillquality/rubric-v5.md), numbered skill text,
 section ranges and response schema. Cursor, Antigravity, Grok and Copilot
-keep the review in local history. See [review isolation](safety.md#skill-review-isolation).
-
+keep the review in local history. Claude Code receives the schema in its
+prompt because its native `--json-schema` option adds a tool and can re-prompt on
+validation failure. ACR checks the response locally and gives a retry command
+when validation fails. See [Claude Code structured output](https://code.claude.com/docs/en/agent-sdk/structured-outputs#recognize-the-structuredoutput-tool-call) and [review isolation](safety.md#skill-review-isolation).
 
 Use `--model NAME` with an explicit runner. Codex defaults to `gpt-6.2-sol`.
 Other runners use their native default. Quote bracketed aliases such as
@@ -459,7 +461,6 @@ Valid low scores exit 0. Apply your own threshold. Native failures and
 five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable
 response exits 1 with `review_response_invalid`. For project runs, read
 `result.skills[].result` and check for per-skill errors.
-
 
 ## Package evals
 
