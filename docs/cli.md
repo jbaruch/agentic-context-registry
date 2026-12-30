@@ -614,7 +614,7 @@ The hook requires Python 3.9 or later. It starts a detached worker, then prints 
 
 Only one worker per project and policy runs a check at a time. After 55 seconds it asks ACR to cancel so it can finish cleanup and record the attempt. At 60 seconds it stops a stalled check. If a timeout interrupts an install transaction, run `acr realize` in the project to recover it.
 
-A late result or a notice the host could not read stays available for the next session. A newer notice replaces an undelivered one.
+A late result or a notice the host could not read stays available for the next session. Grok ignores this hook’s output, so a Grok session leaves the notice for another agent. A newer notice replaces an undelivered one.
 
 - A full disk loses that result.
 - A host that accepts the output and then crashes has received it.

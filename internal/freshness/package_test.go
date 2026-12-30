@@ -168,6 +168,7 @@ func TestSessionPythonLauncher(t *testing.T) {
 		{"old", "/usr/bin/sed 's/(3, 9)/(99, 0)/' | /usr/bin/python3 -I -", remedy},
 		{"broken", "exit 127", remedy},
 		{"broken with output", "echo Python unavailable; exit 127", remedy},
+		{"broken with its own path", `echo "$0"; exit 127`, remedy},
 		{"broken without a newline", "printf /bin/ls; exit 127", remedy},
 		{"stalled", "exec /bin/sleep 30", remedy},
 		{"unable to run the hook", `if [ "$#" -gt 2 ]; then exit 127; fi; exec /usr/bin/python3 "$@"`, "freshness run --project"},
@@ -229,6 +230,17 @@ func TestSavedNoticeAndCurrentCheckReachSuccessiveSessions(t *testing.T) {
 	}
 	if out := session(t, hook, child, PolicyInstall); out != "" {
 		t.Fatalf("silent check left a notice: %s", out)
+	}
+}
+
+func TestGrokSessionKeepsSavedNotice(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, ".claude", PolicyInstall, "replay")
+	if out := session(t, hook, "/bin/echo", PolicyInstall, "GROK_HOOK_EVENT=SessionStart", "CLAUDECODE=", "CURSOR_VERSION="); out != "" {
+		t.Fatalf("Grok session printed %q", out)
+	}
+	if out := session(t, hook, "true", PolicyInstall); !strings.Contains(out, "freshness run --project") {
+		t.Fatalf("the Grok session used up the notice: %q", out)
 	}
 }
 

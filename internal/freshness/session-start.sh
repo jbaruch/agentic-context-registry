@@ -6,7 +6,7 @@ set -euo pipefail
 interpreter=
 for python in python3 /usr/bin/python3; do
   exec 3< <(exec /bin/sh -c 'echo $$; exec "$0" -I -' "$python" 2>/dev/null \
-    <<<'import sys; print(sys.executable if sys.version_info >= (3, 9) else "")')
+    <<<'import sys; print("acr:" + sys.executable if sys.version_info >= (3, 9) else "")')
   if read -r probe <&3 && ! read -r -t 2 interpreter <&3; then
     interpreter=
     # It may exit before the signal. Report only one that is still running.
@@ -15,7 +15,8 @@ for python in python3 /usr/bin/python3; do
     fi
   fi
   exec 3<&-
-  if [[ "$interpreter" == /* && -x "$interpreter" ]]; then break; fi
+  # The prefix tells an answer from a broken launcher's output.
+  if [[ "$interpreter" == acr:/* && -x "${interpreter#acr:}" ]]; then break; fi
   interpreter=
 done
 if [[ -z "$interpreter" ]]; then
@@ -23,7 +24,7 @@ if [[ -z "$interpreter" ]]; then
   printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not run Python 3.9 or later. Check python3 on the agent PATH or run acr freshness run directly."}}'
   exit 0
 fi
-exec "$interpreter" -I - "$0" "$@" <<'PY'
+exec "${interpreter#acr:}" -I - "$0" "$@" <<'PY'
 from contextlib import suppress
 import fcntl
 import hashlib
@@ -126,6 +127,9 @@ def worker(done):
                 staged.replace(pending)
 
 attempted = False
+# Grok runs Claude Code's hook but ignores its output. Keep the notice.
+env = os.environ.get
+grok = env("GROK_HOOK_EVENT") and not (env("CLAUDECODE") or env("CURSOR_VERSION"))
 
 def emit(message):
     global attempted
@@ -163,8 +167,9 @@ try:
                 os.write(done, b"x")  # Let the waiting hook report it.
             os._exit(0)
         os.close(done)
-        deliver(earlier=True)
-    if not attempted:
+        if not grok:
+            deliver(earlier=True)
+    if not (grok or attempted):
         poll = select.poll()
         poll.register(read, select.POLLIN)
         if poll.poll(2000) and os.read(read, 1):
