@@ -25,7 +25,7 @@ const (
 type invocation struct {
 	treatment bool
 	role      invocationRole
-	model     string // Requested only for the judge of this answer.
+	model     string // Requested for every judge in this scenario.
 	dir       string
 	prompt    []byte
 }
@@ -57,7 +57,8 @@ type runReport struct {
 	Invocations  int              `json:"invocations"`
 	Scenarios    []scenarioReport `json:"scenarios"`
 
-	usedJudgeDefault     bool
+	models               map[invocationRole]agentexec.Models
+	droppedResults       string
 	activationUnverified bool
 }
 type scenarioReport struct {
@@ -100,20 +101,32 @@ type runError struct {
 
 func (r *runReport) evaluate(ctx context.Context, workspace, template string, scenarios []scenario, invoke runner) error {
 	r.Invocations = 4 * r.Repeats * len(scenarios)
-	models := map[invocationRole]agentexec.Models{solve: {}, judge: {}}
-	defer func() { r.Model = singleModel(models[solve]); r.JudgeModel = singleModel(models[judge]) }()
-	call := func(ctx context.Context, in invocation) (invocationResult, error) {
-		if in.role == judge && in.model == "" {
-			r.usedJudgeDefault = true
-		}
-		out, err := invoke(ctx, in)
-		if err == nil {
-			models[in.role][out.model] = true
-		}
-		return out, err
-	}
+	r.models = map[invocationRole]agentexec.Models{solve: {}, judge: {}}
+	defer func() { r.Model = singleModel(r.models[solve]); r.JudgeModel = singleModel(r.models[judge]) }()
 	var incomplete bool
 	for _, s := range scenarios {
+		// Keep the same request across both arms and all repeats, even when
+		// the first solve leaves the judge on its CLI default.
+		var judgeModel string
+		var chosen bool
+		call := func(ctx context.Context, in invocation) (invocationResult, error) {
+			if in.role == judge {
+				in.model = judgeModel
+			}
+			out, err := invoke(ctx, in)
+			if err != nil {
+				return out, err
+			}
+			id := out.model
+			if !agentexec.SafeIdentifier(id) {
+				id = ""
+			}
+			r.models[in.role][id] = true
+			if in.role == solve && !chosen {
+				judgeModel, chosen = id, true
+			}
+			return out, nil
+		}
 		row := scenarioReport{ID: s.ID, Skill: s.Skill}
 		for _, c := range s.Criteria {
 			row.Criteria = append(row.Criteria, criterionReport{criterion: c})
@@ -212,11 +225,7 @@ func gradeArm(ctx context.Context, parent, template string, s scenario, call run
 	if err := os.Mkdir(blind, 0700); err != nil {
 		return nil, errors.Join(errWorkspace, err)
 	}
-	request := invocation{role: judge, dir: blind, prompt: prompt}
-	if agentexec.SafeIdentifier(response.model) {
-		request.model = response.model
-	}
-	judgment, err := call(ctx, request)
+	judgment, err := call(ctx, invocation{role: judge, dir: blind, prompt: prompt})
 	if err != nil {
 		return nil, fmt.Errorf("judge failed: %w", err)
 	}
@@ -268,17 +277,25 @@ func (s *scenarioReport) aggregate() {
 	}
 }
 
-func modelLabel(id *string) string {
-	if id == nil {
-		return "unknown or mixed"
+func modelList(models agentexec.Models) string {
+	var ids []string
+	for id := range models {
+		if id == "" {
+			id = "unreported"
+		}
+		ids = append(ids, id)
 	}
-	return *id
+	if len(ids) == 0 {
+		return "unreported"
+	}
+	slices.Sort(ids)
+	return strings.Join(ids, ", ")
 }
 
-func (r runReport) text() string {
+func (r runReport) text(models string) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s %s · %s %s · %d repeats\n", r.Package, r.Version, r.Agent, r.AgentVersion, r.Repeats)
-	fmt.Fprintf(&out, "Solver model: %s, judge model: %s\n", modelLabel(r.Model), modelLabel(r.JudgeModel))
+	fmt.Fprintln(&out, models)
 	for _, s := range r.Scenarios {
 		fmt.Fprintln(&out, diagnostic.Escape(s.ID))
 		if s.Score.Lift != nil {

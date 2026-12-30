@@ -4,16 +4,28 @@ package eval
 
 import (
 	"context"
+	"crypto/sha256"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
+
+// Discovery sorts scenarios by ID. Length prefixes keep file boundaries distinct.
+func scenarioHash(scenarios []scenario) string {
+	h := sha256.New()
+	for _, s := range scenarios {
+		fmt.Fprintf(h, "%d:%s%d:%s%d:%s", len(s.ID), s.ID, len(s.task), s.task, len(s.rubric), s.rubric)
+	}
+	return fmt.Sprintf("sha256:%x", h.Sum(nil))
+}
 
 func saveResults(ctx context.Context, dir string, rev revision, contentHash, version string, date time.Time, r *runReport) (err error) {
 	current, err := head(ctx, dir)
@@ -46,9 +58,24 @@ func saveResults(ctx context.Context, dir string, rev revision, contentHash, ver
 	if err != nil {
 		return err
 	}
+	hash := scenarioHash(rev.scenarios)
+	var changes []string
 	if file.ContentHash != contentHash {
-		file = resultsFile{SchemaVersion: 1, ContentHash: contentHash}
+		changes = append(changes, "package content")
 	}
+	if file.ScenarioHash != hash {
+		changes = append(changes, "scenario definitions")
+	}
+	file.Agents = slices.DeleteFunc(file.Agents, func(old publishedAgent) bool { return old.ID == r.Agent })
+	if len(changes) > 0 && len(file.Agents) > 0 {
+		var dropped []string
+		for _, old := range file.Agents {
+			dropped = append(dropped, diagnostic.Escape(old.ID))
+		}
+		r.droppedResults = fmt.Sprintf("Dropped scores for %s because %s changed.", strings.Join(dropped, ", "), strings.Join(changes, " and "))
+		file.Agents = nil
+	}
+	file.SchemaVersion, file.ContentHash, file.ScenarioHash = 1, contentHash, hash
 	a := publishedAgent{ID: r.Agent, Model: r.Model, ACRVersion: version, RunDate: date.UTC().Format(time.RFC3339)}
 	for _, s := range r.Scenarios {
 		p := points{}
@@ -60,7 +87,6 @@ func saveResults(ctx context.Context, dir string, rev revision, contentHash, ver
 		a.Total.Score += p.Score
 		a.Total.MaxScore += p.MaxScore
 	}
-	file.Agents = slices.DeleteFunc(file.Agents, func(old publishedAgent) bool { return old.ID == a.ID })
 	file.Agents = append(file.Agents, a)
 	for i, row := range file.Agents {
 		_, _, public := native(row.ID)

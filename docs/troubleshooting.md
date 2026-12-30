@@ -228,7 +228,8 @@ The refusal code `git_access_failed` can also accompany a successful `acr init`.
 | `review_mcp_inventory_unavailable` | Copilot could not enumerate configured MCP servers. ACR disables built-in MCP and requests no model tools. Run `copilot mcp list --json` to check the native inventory. |
 | `eval_activation_unverified` | Preview runs no agents. During execution, check each package run for a missing grade, a missed target skill or an empty activation list. |
 | `eval_model_mismatch` | The solver and judge reported different models. Check model access and CLI routing. |
-| `eval_model_unverified` | At least one solver supplied no consistent usable model ID. Its judge used the CLI default. |
+| `eval_model_unverified` | The solver or judge reported mixed or missing IDs. Check the listed models and CLI routing before interpreting the scores. |
+| `eval_results_dropped` | Package content or scenario definitions changed. Rerun the listed agents to refresh their scores. |
 | `eval_runner_limits` | Check the selected runner’s model reporting, file access and effort limits. |
 | `eval_preview` | Preview describes package scope, solver restrictions and which answer files go to the judge. |
 | `adapter_hook_skipped` | Antigravity skipped an event it cannot deliver. Select a compatible adapter to deliver it. Grok skips the built-in freshness advisory and all hooks outside a Linux or macOS Git checkout. Rules and skills still realize. See [Grok](adapters.md#grok). Copilot skips every hook when the project is not the Git worktree root on Linux or macOS, and skips the built-in freshness advisory. Rules and skills still realize. See [Copilot](adapters.md#copilot). |

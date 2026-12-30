@@ -74,7 +74,7 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 	notice := func(code, message string) {
 		notices = append(notices, cli.Notice{Code: code, Message: message, JSONOnly: true})
 	}
-	notice("eval_preview", "Each solver uses the CLI default model. ACR asks the judge to use the solver’s reported model via --model. Without a consistent ID, the judge uses its CLI default. ACR reports each role’s model when available. Solvers may be read-only. The judge model sees new answer files, including hook output. Keep secrets out.")
+	notice("eval_preview", "Each solver uses the CLI default model. For both arms and every repeat of a scenario, ACR requests the first solver’s reported model via --model. Without a usable first ID, the judge uses its CLI default. ACR reports each role’s model when available. Solvers may be read-only. The judge model sees new answer files, including hook output. Keep secrets out.")
 	if input.EvalRunner != "" {
 		notice("eval_activation_unverified", "Skill activation unverified. Preview runs no agent.")
 	}

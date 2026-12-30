@@ -518,15 +518,16 @@ Preview reports whether the selected executable is available. It works with
 an absent runner. Human output groups execution risks below the plan.
 JSON preserves individual notices.
 
-Each solver uses its CLI’s configured default. For each answer, all six runners pass
-the solver’s reported model ID to the judge with `--model`. If a solve yields no
-consistent, usable ID, its judge uses the CLI default and ACR reports
-`eval_model_unverified`. A restricted judge can have a different default.
+Each solver uses its CLI’s configured default. For each scenario, ACR passes the first
+solver’s reported model ID to every judge with `--model`, across both arms and all
+repeats. If that first answer lacks a usable ID, every judge in the scenario uses
+the CLI default.
 Cursor and Antigravity report CLI constraints through `eval_runner_limits`.
 Preview leaves `model` and `judgeModel` null. A run reports the solver and judge separately
-in `model` and `judgeModel`. If the IDs differ, text flags the difference and
-JSON includes an `eval_model_mismatch` notice. A missing or inconsistent ID
-gives null for that role. If either ID is null, model equality is unverified.
+in `model` and `judgeModel`. If the two consistent IDs differ, ACR reports
+`eval_model_mismatch`. Missing or mixed IDs give null for that role and trigger
+`eval_model_unverified`. Either notice lists the IDs observed for each role and
+marks gaps as unreported. Scores still count.
 
 Each repeat plans a solve and a judge both without and with the package.
 Three scenarios at the default three repeats give 36 invocations and up to
@@ -661,9 +662,11 @@ These checks used the installed macOS binaries with networking denied. The parse
 | Grok 1.0.122 | Proven with help and offline `inspect --json`. | Proven for inspection with native sandboxing off. | Proven for the registered Stop command. | Proven for team throttling, authentication, unknown events and redacted stderr. | Proven for an omitted hidden helper. A scenario targeting one is refused before launch. |
 | Copilot 1.0.129 | Proven with `skill list` following both argument lists. | Proven for native skill inspection inside each discovery root. | Proven for the registered agentStop command. | Proven for HTTP 429, quota, an unknown exit and a redacted session error. | Proven for hidden-skill listing, directory and descriptor paths, and builtin skill activity. |
 
-These checks predate judge model selection. A live Claude Code 2.1.352 run
-observed the skill in all three package solves. Its restricted judge used a
-different default model. Fake CLIs verify the new model arguments for all six runners. Linux bubblewrap was cross-vetted only.
+A live Claude Code check used `claude-opus-5-6` for both roles. All three
+package solves used the skill. Both arms diagnosed the panic every time.
+The skill’s required label accounted for the entire difference between 2/3
+and 3/3. This example demonstrates how an eval detects a project convention.
+Fake CLIs verify the model arguments for all six runners. Linux bubblewrap was cross-vetted only.
 
 From the ACR checkout, choose one command to check its runner on the single
 `empty-slice` scenario. It scores the panic diagnosis and the project’s required
@@ -694,8 +697,10 @@ Each entry in `agents` identifies the runner, solver model, ACR version,
 and UTC run date. An unknown, mixed or private model identifier is null.
 The `scenarios` and `total` fields report with-package weighted points and
 maximum points. A filtered run returns its own report. A whole-package run replaces the selected
-agent’s row and retains other agents’ rows across commits with the same package hash.
-A changed hash starts a fresh file.
+agent’s row. The `scenario_hash` covers the sorted scenario IDs and the bytes of
+each `task.md` and `criteria.json`. ACR keeps other agents’ rows across commits
+only when both hashes match. If either hash differs or is missing, the report
+names the agents whose scores ACR dropped and explains why.
 Authors can commit the results before tagging a release. The suite is outside the package hash and release archive. See the [JSON contract](compatibility.md#eval-preview).
 
 Only execute packages you trust. Native approval settings may further restrict solver edits.

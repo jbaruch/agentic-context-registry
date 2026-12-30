@@ -104,20 +104,27 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 	if report.activationUnverified {
 		notices = append(notices, cli.Notice{Code: "eval_activation_unverified", Message: "Check skill discovery. At least one package run lacked evidence of the expected activation."})
 	}
-	message := report.text()
-	if report.usedJudgeDefault {
-		const fallback = "A solver reported no consistent model ID. Its judge used the CLI default."
-		message += "\n" + fallback
-		notices = append(notices, cli.Notice{Code: "eval_model_unverified", Message: fallback, JSONOnly: true})
+	models := "Solver model: " + modelList(report.models[solve]) + ", judge model: " + modelList(report.models[judge]) + "."
+	var notice cli.Notice
+	if report.Model == nil || report.JudgeModel == nil {
+		notice = cli.Notice{Code: "eval_model_unverified", Message: "Model consistency unverified."}
+	} else if *report.Model != *report.JudgeModel {
+		notice = cli.Notice{Code: "eval_model_mismatch", Message: "Solver and judge models differ."}
 	}
-	if report.Model != nil && report.JudgeModel != nil && *report.Model != *report.JudgeModel {
-		const mismatch = "Solver and judge models differ."
-		message += "\n" + mismatch
-		notices = append(notices, cli.Notice{Code: "eval_model_mismatch", Message: mismatch, JSONOnly: true})
+	if notice.Code != "" {
+		models += " " + notice.Message
+		notice.Message = models
+		notice.JSONOnly = true
+		notices = append(notices, notice)
 	}
+	message := report.text(models)
 	if err == nil && report.Skill == nil {
 		err = saveResults(ctx, dir, rev, contentHash, version, time.Now().UTC(), report)
 		if err == nil {
+			if report.droppedResults != "" {
+				message += "\n" + report.droppedResults
+				notices = append(notices, cli.Notice{Code: "eval_results_dropped", Message: report.droppedResults, JSONOnly: true})
+			}
 			message += "\nResults written to " + filepath.Join(rev.suite, "results.json") + "."
 		}
 	}

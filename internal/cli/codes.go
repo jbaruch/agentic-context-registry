@@ -175,6 +175,7 @@ var NoticeCodes = []string{
 	"eval_activation_unverified",
 	"eval_model_mismatch",
 	"eval_model_unverified",
+	"eval_results_dropped",
 	"eval_runner_limits",
 	"ambiguous_legacy_git_exclusion",
 	CodeLocalDependency,

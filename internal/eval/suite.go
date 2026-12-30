@@ -18,6 +18,7 @@ import (
 type resultsFile struct {
 	SchemaVersion int              `json:"schema_version"`
 	ContentHash   string           `json:"content_hash"`
+	ScenarioHash  string           `json:"scenario_hash"`
 	Agents        []publishedAgent `json:"agents"`
 }
 type publishedAgent struct {

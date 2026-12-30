@@ -57,6 +57,8 @@ Only whole-package runs update schema-1 suite results. Each agent has one total
 for the package identified by `content_hash`, the same `sha256:` digest as the release’s
 `contentHash`. To associate author scores with a release, read the suite’s `results.json`
 from the tagged checkout and compare those fields. The release archive excludes the suite.
+The separate `scenario_hash` is a `sha256:` digest of scenario IDs, tasks and rubrics.
+ACR retains other agents’ scores only when both hashes match.
 Published model IDs are limited to recognized public IDs.
 
 ## Schema evolution

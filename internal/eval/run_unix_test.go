@@ -184,6 +184,78 @@ func TestRunCommittedPackage(t *testing.T) {
 
 }
 
+func TestScenarioJudgeModel(t *testing.T) {
+	source := checkout(t, "skills/search/b")
+	commitFixture(t, source)
+	bin := t.TempDir()
+	input := cli.Invocation{EvalRun: true, EvalRunner: "claude-code", EvalRepeats: 3}
+	for _, tc := range []struct{ name, script, solver, judge string }{
+		{"mixed solvers", strings.Replace(fakeCLI, `"model":"solver"`, `"model":"other"`, 1), "other, solver", "judge"},
+		{"missing judge", strings.Replace(fakeCLI, `"model":"judge",`, "", 1), "solver", "unreported"},
+		{"mixed judges", strings.Replace(fakeCLI, `  if [[ -f "$bin/bad" ]]; then`, `  if [[ "$input" == *"hook-answer.txt"* ]]; then
+    echo '{"type":"assistant","message":{"model":"other","content":[]}}'
+  fi
+  if [[ -f "$bin/bad" ]]; then`, 1), "solver", "judge, other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, bin, "claude", tc.script)
+			result, err := runInstalled(t.Context(), input, source, "fixture", filepath.Join(bin, "claude"), prepareClaude)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var warnings []string
+			for _, n := range result.Notices {
+				if strings.HasPrefix(n.Code, "eval_model_") {
+					warnings = append(warnings, n.Message)
+				}
+			}
+			if len(warnings) != 1 || !strings.Contains(warnings[0], tc.solver) || !strings.Contains(warnings[0], tc.judge) ||
+				!strings.Contains(result.Message, warnings[0]) || *result.Value.(*runReport).Scenarios[0].Score.Lift != -1 {
+				t.Fatalf("model notices %v, report %s", warnings, result.Message)
+			}
+		})
+	}
+}
+
+func TestRubricChangeDropsOtherAgents(t *testing.T) {
+	source := checkout(t, "skills/search/b")
+	bin := t.TempDir()
+	write(t, bin, "claude", fakeCLI)
+	input := cli.Invocation{EvalRun: true, EvalRunner: "claude-code", EvalRepeats: 3}
+	run := func() (resultsFile, string) {
+		t.Helper()
+		commitFixture(t, source)
+		result, err := runInstalled(t.Context(), input, source, "fixture", filepath.Join(bin, "claude"), prepareClaude)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile(filepath.Join(source, "evals/results.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var file resultsFile
+		if err := json.Unmarshal(body, &file); err != nil {
+			t.Fatal(err)
+		}
+		return file, result.Message
+	}
+	before, _ := run()
+	before.Agents = append(before.Agents, publishedAgent{ID: "cursor"}, publishedAgent{ID: "codex"})
+	data, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, source, "evals/results.json", string(data))
+	write(t, source, "evals/skills/search/b/criteria.json", strings.Replace(rubric, `"max_score":2`, `"max_score":3`, 1))
+	after, message := run()
+	if after.ContentHash != before.ContentHash || after.ScenarioHash == before.ScenarioHash || len(after.Agents) != 1 || after.Agents[0].Total.MaxScore != 3 {
+		t.Fatalf("rubric-only change: %+v", after)
+	}
+	if !strings.Contains(message, "cursor, codex") || !strings.Contains(message, "scenario definitions changed") {
+		t.Fatal(message)
+	}
+}
+
 func TestRoutingAndFailedPair(t *testing.T) {
 	dir := t.TempDir()
 	template := t.TempDir()
@@ -192,7 +264,6 @@ func TestRoutingAndFailedPair(t *testing.T) {
 	report := &runReport{Repeats: 5}
 	n := 0
 	var dirs []string
-	var reported string
 	native := func(_ context.Context, in invocation) (invocationResult, error) {
 		if _, err := os.Stat(filepath.Join(in.dir, ".git")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("scheduler imposed Git root on fake runner")
@@ -200,12 +271,12 @@ func TestRoutingAndFailedPair(t *testing.T) {
 		dirs = append(dirs, in.dir)
 		switch in.role {
 		case judge:
-			if in.model != reported {
-				t.Fatalf("judge requested %q for solve with %q", in.model, reported)
+			if in.model != "baseline-model" {
+				t.Fatalf("expected baseline-model for every judge, got %q", in.model)
 			}
 			return invocationResult{answer: `{"criteria":[{"id":"format","met":false},{"id":"transfer","met":true}]}`}, nil
 		default:
-			reported = "baseline-model"
+			reported := "baseline-model"
 			if in.treatment {
 				reported = "package-model"
 			}
@@ -229,8 +300,8 @@ func TestRoutingAndFailedPair(t *testing.T) {
 	if err := report.evaluate(t.Context(), dir, template, []scenario{s}, native); err != nil {
 		t.Fatal(err)
 	}
-	if report.Model != nil || report.usedJudgeDefault {
-		t.Fatalf("mixed solves should each select their own judge model: %+v", report)
+	if report.Model != nil {
+		t.Fatalf("published a single solver for mixed solves: %+v", report)
 	}
 	slices.Sort(dirs)
 	if len(slices.Compact(dirs)) != 19 {
