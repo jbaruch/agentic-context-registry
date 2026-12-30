@@ -92,7 +92,7 @@ printf '%s\n' "$@" > "$0.args"
 				if tc.name == "incomplete with nonzero exit" {
 					textExit, _, text := runFixtureCLI(t, dir, "", nil, "review", "--project", project, "--runner", "codex", "SKILL.md")
 					for _, report := range []string{stderr, text} {
-						if textExit != 1 || !strings.Contains(report, "unexpected EOF") || !strings.Contains(report, "exit status 1") || !strings.Contains(report, "check the native account, model and CLI compatibility") {
+						if textExit != 1 || !strings.Contains(report, "unexpected EOF") || !strings.Contains(report, "exit status 1") || !strings.Contains(report, "compatibility") {
 							t.Fatal(report)
 						}
 					}

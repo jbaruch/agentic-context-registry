@@ -92,8 +92,4 @@ func TestReviewIgnoresClaudeBackgroundTasks(t *testing.T) {
 			t.Errorf("%s: %v", kind, err)
 		}
 	}
-	review := agentReview{runner: "claude"}
-	if err := review.consume([]byte(`{"type":"assistant","error":"rate_limit"}`)); err != nil || review.pending != attemptFailure("quota exhausted") {
-		t.Errorf("rate limit: %v, pending %v", err, review.pending)
-	}
 }

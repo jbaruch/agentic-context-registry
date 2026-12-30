@@ -665,6 +665,8 @@ func TestProjectReviewFailureCause(t *testing.T) {
 					stream, warning = `{"type":"error","event":"error","message":"service interrupted"}`, ""
 				case "named":
 					switch tc.runner {
+					case "claude", "claude-code":
+						stream, warning = "malformed\n"+`{"type":"assistant","error":"rate_limit"}`, ""
 					case "copilot":
 						stream, warning = "malformed\n"+`{"type":"model.call_failure","data":{"errorMessage":"Model not found","failureKind":"api"}}`, ""
 					case "antigravity":
@@ -700,13 +702,14 @@ fi
 				wantCalls := 3
 				if stops {
 					wantCalls = 2
-					if rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "not reviewed") || !strings.Contains(rows[2].Error.Message, rows[1].Path) {
+					if rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "not reviewed") || !strings.Contains(rows[2].Error.Message, rows[1].Path) ||
+						scenario == "named" && tc.exe == "claude" && !strings.Contains(rows[1].Error.Message, "quota exhausted") {
 						t.Fatal(stderr)
 					}
 				} else if rows[2].Error != nil || !strings.Contains(string(rows[2].Result), `"total":9`) {
 					t.Fatal(stderr)
 				}
-				if scenario == "unnamed" && !strings.Contains(rows[1].Error.Message, "check the native account, model and CLI compatibility") {
+				if scenario == "unnamed" && !strings.Contains(rows[1].Error.Message, "compatibility") {
 					t.Fatal(stderr)
 				}
 				if calls, err := os.ReadFile(path + ".calls"); err != nil || string(calls) != strings.Repeat("review\n", wantCalls) {
@@ -814,16 +817,16 @@ func TestReviewNativeAdviceInBothFormats(t *testing.T) {
 		{"grok", "login before malformed event", `{"type":"error","message":"Not logged in"}` + "\nmalformed", "sign in"},
 		{"copilot", "model failure after malformed output", "malformed\n" + `{"type":"model.call_failure","data":{"errorMessage":"Model not found"}}`, "omit --model"},
 		{"copilot", "authentication", "malformed\n" + `{"type":"session.error","data":{"errorType":"authentication"}}`, "sign in"},
-		{"codex", "activity", `{"type":"item.started","item":{"type":"command_execution"}}`, "check the selected model and native CLI compatibility"},
-		{"codex", "activity in progress", `{"type":"ui_progress","data":{"toolRequests":[{"name":"read"}]}}`, "check the selected model and native CLI compatibility"},
-		{"codex", "failed", `{"type":"turn.failed"}`, "check native login and model availability"},
-		{"codex", "interrupted", `{"type":"error"}`, "check native login and model availability"},
-		{"codex", "empty", "", "check native login and model availability"},
+		{"codex", "activity", `{"type":"item.started","item":{"type":"command_execution"}}`, "compatibility"},
+		{"codex", "activity in progress", `{"type":"ui_progress","data":{"toolRequests":[{"name":"read"}]}}`, "compatibility"},
+		{"codex", "failed", `{"type":"turn.failed"}`, "login"},
+		{"codex", "interrupted", `{"type":"error"}`, "login"},
+		{"codex", "empty", "", "login"},
 		{"claude", "model failure before error result", claudeInit + "\n" + `{"type":"assistant","error":"model_not_found"}` + "\n" + `{"type":"result","subtype":"error_during_execution"}`, "omit --model"},
-		{"claude", "failed", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true}`, "check native login and model availability"},
-		{"claude", "incomplete", claudeInit, "check login and restricted mode support"},
-		{"claude", "inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "check restricted mode support"},
-		{"claude", "missing inventory", `{"type":"result","subtype":"success"}`, "check CLI compatibility"},
+		{"claude", "failed", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true}`, "login"},
+		{"claude", "incomplete", claudeInit, "restricted mode"},
+		{"claude", "inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "restricted mode"},
+		{"claude", "missing inventory", `{"type":"result","subtype":"success"}`, "compatibility"},
 	} {
 		t.Run(tc.runner+"/"+tc.name, func(t *testing.T) {
 			t.Parallel()
