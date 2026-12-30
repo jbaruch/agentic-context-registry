@@ -232,10 +232,10 @@ func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 	for _, field := range answer.ratings() {
 		r := field.rating
 		if !brief(r.Reason, 480) {
-			return answer, nil, fmt.Errorf("invalid field %s.reason", field.name)
+			return answer, nil, fmt.Errorf("invalid field %s.reason: expected a brief explanation", field.name)
 		}
 		if !validRatingLine(r.Line, lines) {
-			return answer, nil, fmt.Errorf("invalid field %s.line", field.name)
+			return answer, nil, fmt.Errorf("invalid field %s.line: expected a nonblank source line", field.name)
 		}
 		switch string(r.Score) {
 		case "null":
@@ -243,13 +243,13 @@ func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 		case "0", "1", "2", "3", "4":
 			sum += int(r.Score[0] - '0')
 		default:
-			return answer, nil, fmt.Errorf("invalid field %s.score", field.name)
+			return answer, nil, fmt.Errorf("invalid field %s.score: expected exactly 0, 1, 2, 3, 4 or null", field.name)
 		}
 	}
 	var change string
 	if string(answer.HighestValue) != "null" &&
 		(json.Unmarshal(answer.HighestValue, &change) != nil || !brief(change, 480)) {
-		return answer, nil, errors.New("invalid field highest_value_change")
+		return answer, nil, errors.New("invalid field highest_value_change: expected brief text or null")
 	}
 	if len(wire.Ambiguities) > 16 {
 		return answer, nil, errors.New("invalid field ambiguities: expected at most 16 findings")
@@ -291,7 +291,7 @@ func resolveAmbiguity(a ambiguityFinding[clauseCitation], lines []string) (ambig
 		{"second_action", a.SecondAction}, {"clarification", a.Clarification},
 	} {
 		if !brief(field.text, 480) {
-			return ambiguity{}, fmt.Errorf("invalid field %s", field.name)
+			return ambiguity{}, fmt.Errorf("invalid field %s: expected brief text", field.name)
 		}
 	}
 	if len(a.Clauses) == 0 {
@@ -308,7 +308,7 @@ func resolveAmbiguity(a ambiguityFinding[clauseCitation], lines []string) (ambig
 	seen := make(map[int]struct{}, len(a.Clauses))
 	for i, c := range a.Clauses {
 		if !validLine(c.Line, lines) || strings.TrimSpace(lines[c.Line-1]) == "" {
-			return ambiguity{}, fmt.Errorf("invalid field clauses.%d.line", i)
+			return ambiguity{}, fmt.Errorf("invalid field clauses.%d.line: expected a nonblank source line", i)
 		}
 		if _, duplicate := seen[c.Line]; duplicate {
 			continue

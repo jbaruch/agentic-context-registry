@@ -112,7 +112,7 @@ func scoreWorkflow(steps []workflowStep, lines []string) (rating, error) {
 	var firstNo, firstImplied, unknown check
 	for i, step := range steps {
 		if !brief(step.Step, 480) {
-			return rating{}, fmt.Errorf("invalid field workflow.%d.step", i)
+			return rating{}, fmt.Errorf("invalid field workflow.%d.step: expected brief text", i)
 		}
 		clear := true
 		for _, q := range step.questions() {
