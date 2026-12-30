@@ -82,11 +82,11 @@ then, the report prints `code_search.run_out=unavailable`.
 
 ## First publication
 
-Schema 1 includes `stars` from the first published snapshot. Start the crawler
-with `-bootstrap` and publish the resulting file after the website reader is
-deployed. Use that file as `-prior` on the next pass. Discard prepublication
-test snapshots that lack counts. A missing count cannot stand in for zero
-because the page sorts and filters by the observed value.
+The Website workflow passes the snapshot from `https://context.supply/catalog.json`
+as `-prior`. Only an HTTP 404 selects `-bootstrap`. A failed fetch, invalid
+prior, failed crawl or zero-row result stops the scheduled deployment.
+Site-only deployments carry forward the published bytes. See the
+[publishing instructions](../../website/development.md#publishing).
 
 ## Lifecycle per pass
 
