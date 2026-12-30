@@ -16,6 +16,6 @@ The build job passes the tested static files to a separate catalog runner in a o
 
 At 03:17 UTC daily, and when you start the workflow by hand on `main`, the catalog runner uses `ACR_CATALOG_TOKEN` for the crawl. Create a fine-grained PAT, choose **Public repositories (read-only)**, leave additional permissions empty and save it in [Actions secrets](https://github.com/jbaruch/agentic-context-registry/settings/secrets/actions). GitHub counts quota per account, so the crawl shares it with everything else that account does. A pass allows up to 400 requests against the hourly core quota and four code-search requests against a separate minute quota, plus up to two quota probes. It slows down as headroom shrinks and reserves 100 core requests. The run log reports request counts, remaining quota and alerts. With the secret unset, the workflow carries forward the live snapshot or deploys without one before first publication.
 
-To retry a Pages failure after another publication, start a fresh Website run on `main`. It crawls again.
+To retry a Pages failure after another publication, start a fresh Website run on `main`. With the secret set, it crawls again.
 
 Keep GitHub Actions as the Pages source and manage the custom domain and HTTPS in [Pages settings](https://github.com/jbaruch/agentic-context-registry/settings/pages). Vite uses relative asset URLs so the build also works under a project path.

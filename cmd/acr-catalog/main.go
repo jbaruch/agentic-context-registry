@@ -57,7 +57,7 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: acr-catalog (-prior FILE | -bootstrap) -out FILE")
 		fmt.Fprintln(stderr, "       acr-catalog -check FILE")
-		fmt.Fprintln(stderr, "For a refresh, set ACR_CATALOG_TOKEN to a dedicated read-only crawler token.")
+		fmt.Fprintln(stderr, "For a refresh, set ACR_CATALOG_TOKEN to a read-only token for public repositories.")
 		fmt.Fprintln(stderr, "Example: acr-catalog -prior catalog.json -out next.json")
 		fmt.Fprintln(stderr, "Recheck prior entries against GitHub, discover plugins and expire stale entries. Write a local file to -out.")
 		fmt.Fprintln(stderr, "partial=true means some work was incomplete in this or an earlier pass.")
