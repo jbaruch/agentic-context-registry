@@ -153,7 +153,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
-	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices)}, nil
+	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices, mode == realize.ModeApply && !result.Plan.HasChanges())}, nil
 }
 
 // resolveThenRealize runs the dependency step, which writes agents.yaml and
@@ -214,7 +214,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
-	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices))
+	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges()))
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
@@ -320,7 +320,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		PackageContents: result.contents,
 		Message:         uninstallMessage(result, invocation.ProjectDirectory, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
-		Notices:         realizationNotices(invocation, result.Notices),
+		Notices:         realizationNotices(invocation, result.Notices, false),
 	}, nil
 }
 
@@ -380,10 +380,13 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 	return message + "."
 }
 
-func realizationNotices(invocation cli.Invocation, notices []adapter.Notice) []cli.Notice {
+func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {
 	result := make([]cli.Notice, 0, len(notices))
 	session := invocation.SessionMaintenance()
 	for _, notice := range notices {
+		if unchangedApply && invocation.Output != cli.OutputJSON && notice.Code == adapter.CodeHookSkipped {
+			continue
+		}
 		if session && freshness.RoutineRealizationNotice(notice) {
 			continue
 		}

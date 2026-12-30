@@ -351,10 +351,8 @@ is for discovery only and is not a security review. Install, update,
 verification and realization never read it, so `acr install owner/repo` works
 whether or not a plugin is listed. There is nothing to register or submit: the
 `acr-catalog` crawler finds and checks plugins itself. Its rules are in the
-[snapshot contract](../internal/catalog/catalog-json.md). The catalog's search
-will be on [context.supply](https://context.supply/). The crawler does not run
-on a schedule yet, so the catalog page is unlinked and nothing is listed until
-it does. Until then, put the install command in your README.
+[snapshot contract](../internal/catalog/catalog-json.md). The daily crawl
+publishes verified releases to the [plugin catalog](https://context.supply/catalog/).
 
 How the crawler finds a plugin:
 
@@ -394,13 +392,13 @@ Staying listed:
   renamed, or its name is reused. It is also removed when the manifest leaves
   the default branch, when the release or tag disappears, or when verification
   fails. A moved repository can be found again under its new name.
-- A successful refresh drops rows whose last full verification was at least
+- A published refresh drops rows whose last full verification was at least
   seven days ago.
 
 To withdraw a plugin, delete or move its `agent-plugin.yaml` on the default
-branch, or make the repository private. The next successful refresh that confirms the
-withdrawal or finds the row expired removes it. While refreshes fail, the
-website serves the last published snapshot.
+branch, or make the repository private. The next published refresh that
+confirms the withdrawal or finds the row expired removes it, including the last
+listing. A failed crawl leaves the last published snapshot in place.
 
 ## Diagnose concrete failures
 

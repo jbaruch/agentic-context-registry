@@ -557,14 +557,14 @@ func (client *GitHubClient) ArchiveAccessible(ctx context.Context, repository Re
 }
 
 func (client *GitHubClient) archiveHTTPClient() *http.Client {
-	return client.redirectHTTPClient("archive", client.trustedArchiveOrigins, true)
+	return client.redirectHTTPClient("archive", client.trustedArchiveOrigins)
 }
 
 func (client *GitHubClient) releaseAssetHTTPClient() *http.Client {
-	return client.redirectHTTPClient("release asset", client.trustedReleaseAssetOrigins, false)
+	return client.redirectHTTPClient("release asset", client.trustedReleaseAssetOrigins)
 }
 
-func (client *GitHubClient) redirectHTTPClient(resource string, trustedOrigins map[string]struct{}, forwardAuthorization bool) *http.Client {
+func (client *GitHubClient) redirectHTTPClient(resource string, trustedOrigins map[string]struct{}) *http.Client {
 	downloadClient := *client.httpClient
 	configuredRedirect := downloadClient.CheckRedirect
 	downloadClient.CheckRedirect = func(request *http.Request, via []*http.Request) error {
@@ -579,11 +579,9 @@ func (client *GitHubClient) redirectHTTPClient(resource string, trustedOrigins m
 				return diagnostic.OpaqueError(err)
 			}
 		}
-		if forwardAuthorization {
-			if authorization := via[0].Header.Get("Authorization"); authorization != "" {
-				request.Header.Set("Authorization", authorization)
-			}
-		} else {
+		// GitHub's download URLs carry their own access. A renamed repository
+		// redirects within the API first, and that request still needs the token.
+		if urlOrigin(request.URL) != urlOrigin(via[0].URL) {
 			request.Header.Del("Authorization")
 		}
 		return nil

@@ -795,7 +795,7 @@ func TestSessionUpdateThenRealizeReportsSkippedHookOnChange(t *testing.T) {
 				}
 				stdout, stderr, code := runCLI(t, app, args...)
 				want := 0
-				if i == 0 {
+				if i == 0 || format == "json" {
 					want = 1
 				}
 				if code != 0 || strings.Count(stderr, "adapter_hook_skipped:") != want {
