@@ -1315,6 +1315,16 @@ func TestFirstInitInstallPreview(t *testing.T) {
 	}
 }
 
+func TestInteractiveCheckExplainsEachOmission(t *testing.T) {
+	root := storedProject(t)
+	writeTestFile(t, filepath.Join(root, "CLAUDE.md"), "Local instructions")
+	app := installedApplication(succeeding(), &recordingPrompter{interactive: true}, nil, "claude", "grok")
+	_, notice, exit := runSetupCLI(t, app, "check", "--project", root)
+	if exit != 0 || !strings.Contains(notice, "installed on this machine but not selected in agents.yaml: claude-code, grok") || !strings.Contains(notice, "Not offered: grok, because grok loads") || !strings.Contains(notice, "AGENTS.md") {
+		t.Fatalf("exit %d: %s", exit, notice)
+	}
+}
+
 func TestPreviewOffersCommandsThatSaveTheOptionalAgents(t *testing.T) {
 	t.Parallel()
 	root := storedProject(t)

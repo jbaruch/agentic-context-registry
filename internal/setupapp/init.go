@@ -439,7 +439,8 @@ func (application *Application) unselectedFrom(ctx context.Context, projectDirec
 
 // unselectedNotices renders the offer as the installed_agent_not_selected
 // notice.
-func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, pkg *dependency.SetupPackage) []cli.Notice {
+func (application *Application) unselectedNotices(ctx context.Context, invocation cli.Invocation, contents *cli.PackageContents, pkg *dependency.SetupPackage) []cli.Notice {
+	projectDirectory, output := invocation.ProjectDirectory, invocation.Output
 	offer, ok := application.unselectedFor(ctx, projectDirectory, contents, pkg)
 	if !ok {
 		return nil
@@ -458,7 +459,7 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	}
 	addCommand := cli.ProjectCommand(root, append(initArgs, "--non-interactive")...)
 	realizeCommand := cli.ProjectCommand(root, realizeArgs...)
-	if output != cli.OutputJSON {
+	if output != cli.OutputJSON && !(invocation.Command == cli.CommandCheck && application.interactive(invocation)) {
 		lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
 		if len(missing) != 0 {
 			if remaining := offer.conflicts; len(remaining) != 0 {

@@ -108,7 +108,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if verified == nil {
 			verified = result.PackageContents
 		}
-		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, verified, lockOnlyPackage)...)
+		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation, verified, lockOnlyPackage)...)
 	}
 	return result, err
 }
@@ -294,7 +294,7 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	if err != nil || selected.Written {
 		return selected.Stored, nil, err
 	}
-	changed = application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, nil, nil)
+	changed = application.unselectedNotices(ctx, *invocation, nil, nil)
 	reason := dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + selectionText(selected.Stored) + "."
 	if len(selected.Conflicts) != 0 {
 		reason = "the yes was not written, because " + refusedSelection(selected.Conflicts, "")
