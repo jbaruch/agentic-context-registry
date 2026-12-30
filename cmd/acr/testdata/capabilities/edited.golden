@@ -3,8 +3,6 @@ $ acr install file:../ux-skills --non-interactive
 exit 4
 stdout
 stderr
-local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
-do not commit this local row.
 local_dependency: github:jbaruch/ux-skills is installed from local path "../ux-skills" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.
 acr install: agents.yaml and .agents/registry.lock were written. No native files changed.
