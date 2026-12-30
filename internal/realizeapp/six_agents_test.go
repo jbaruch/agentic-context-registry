@@ -1240,27 +1240,6 @@ func TestGrokRefusesRetainedTrackedSkill(t *testing.T) {
 	requireExists(t, root, false, retained)
 }
 
-func TestRealizeReportsSkillDestinations(t *testing.T) {
-	root, pkg, state, value := realizationFixture(t)
-	policyPackage(t, pkg, &value)
-	state.Project.Agents = sixAgents
-	if err := dependency.WriteState(root, state); err != nil {
-		t.Fatal(err)
-	}
-	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value})}
-	out, err, status := runCLI(t, app, "realize", "--project", root)
-	if status != 0 {
-		t.Fatalf("destinations missing: %d %s %s", status, out, err)
-	}
-	for _, agent := range sixAgents {
-		_, rest, ok := strings.Cut(out, "\n"+agent+": ")
-		line, _, _ := strings.Cut(rest, "\n")
-		if !ok || !strings.Contains(line, "/skills/") || (agent == "antigravity" && (!strings.Contains(line, ".agent/skills/") || !strings.Contains(line, "AGENTS.md"))) {
-			t.Fatalf("%s destinations: %q", agent, line)
-		}
-	}
-}
-
 func TestGrokRenamedSkillAfterLockChange(t *testing.T) {
 	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
 	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "1")

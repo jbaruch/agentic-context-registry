@@ -188,8 +188,13 @@ func TestOversizedAntigravityIsNotOfferedAgain(t *testing.T) {
 	}
 	for _, args := range [][]string{{"check"}, {"install", "--non-interactive"}} {
 		out := project.run(0, args...)
-		if !strings.Contains(out.stderr, "\nantigravity: AGENTS.md would exceed 24,000 bytes.\n") || strings.Contains(out.stderr, "--agent antigravity") {
+		if !strings.Contains(out.stderr, "installed_agent_not_selected: ") || strings.Contains(out.stderr, "--agent antigravity") {
 			t.Errorf("acr %s offered a refused agent:\n%s", args[0], out.stderr)
 		}
+	}
+	// The notice sends the reader to acr check --json for the reason.
+	reasons := project.run(0, "check", "--json")
+	if !strings.Contains(reasons.stdout, "antigravity, because AGENTS.md would exceed 24,000 bytes") || strings.Contains(reasons.stdout, "--agent antigravity") {
+		t.Errorf("acr check --json gave no refusal reason:\n%s", reasons.stdout)
 	}
 }
