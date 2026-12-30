@@ -30,12 +30,13 @@ const skillSource = "skills-sh:acme/demo#advocate"
 // returns an inert tree, an adapted manifest and a digest for that selection.
 type skillFixture struct {
 	dependency.Remote
-	t       *testing.T
-	tip     string
-	lookups int
-	reads   []string
-	onRead  func(string, string) error
-	changed bool
+	t         *testing.T
+	tip       string
+	lookups   int
+	lookupErr error
+	reads     []string
+	onRead    func(string, string) error
+	changed   bool
 }
 
 func (f *skillFixture) PublicDefaultCommit(_ context.Context, repo dependency.Repository) (string, error) {
@@ -43,7 +44,7 @@ func (f *skillFixture) PublicDefaultCommit(_ context.Context, repo dependency.Re
 		return "", fmt.Errorf("unexpected repository %s", repo.FullName())
 	}
 	f.lookups++
-	return f.tip, nil
+	return f.tip, f.lookupErr
 }
 
 func (f *skillFixture) MaterializePublicSkill(_ context.Context, locked dependency.LockedDependency) (dependency.MaterializedPackage, string, func() error, error) {
@@ -317,8 +318,16 @@ func TestSkillsSHCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := snapshotProjectTree(t, root)
+		f.lookupErr = context.DeadlineExceeded
+		offline := run(1, "freshness", "run", "--policy", "outdated")
+		if !strings.Contains(offline, "freshness_offline") || f.lookups != 1 || len(f.reads) != 0 {
+			t.Fatalf("offline missing lock: %q, lookups %d, reads %v", offline, f.lookups, f.reads)
+		}
+		// Start a fresh session outside the failure's throttle window.
+		t.Setenv("ACR_STATE_HOME", t.TempDir())
+		f.lookupErr, f.lookups = nil, 0
 		notice := run(0, "freshness", "run", "--policy", "outdated")
-		if !strings.Contains(notice, cli.ProjectCommand(root, "acr", "install")) || strings.Contains(notice, "acr update") || f.lookups != 0 || len(f.reads) != 0 {
+		if !strings.Contains(notice, cli.ProjectCommand(root, "acr", "install")) || strings.Contains(notice, "acr update") || f.lookups != 1 || len(f.reads) != 0 {
 			t.Fatalf("missing lock notice %q, lookups %d, reads %v", notice, f.lookups, f.reads)
 		}
 		if msg := run(2, "install", skillSource+"@"+f.tip); !strings.Contains(msg, "--pin") {
@@ -431,12 +440,12 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 		const parent = ".codex/skills/acr____skills-sh__acme__demo__advocate__advocate"
 		const target = parent + "/SKILL.md"
 		for _, tc := range []struct {
-			name, path string
-			directory  bool
+			name, path, reason string
+			directory          bool
 		}{
-			{"reserved skill", target, false},
-			{"directory at skill", target, true},
-			{"file at parent", parent, false},
+			{"reserved skill", target, "differs from what ACR would write", false},
+			{"directory at skill", target, "expected a regular file", true},
+			{"file at parent", parent, "expected a directory", false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				root := t.TempDir()
@@ -456,7 +465,7 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 
 				output := run(4, "freshness", "run", "--policy", "install", "--json")
 				command := "acr realize --dry-run --project " + adapter.SingleQuote(root)
-				for _, want := range []string{"freshness_conflict", `\"` + tc.path + `\"`, command} {
+				for _, want := range []string{"freshness_conflict", tc.path + ": " + tc.reason, command} {
 					if !strings.Contains(output, want) {
 						t.Fatalf("freshness omitted %q: %s", want, output)
 					}
@@ -508,7 +517,11 @@ func TestSkillsSHNumericIdentityRefusesUninstall(t *testing.T) {
 				}
 				before := snapshotProjectTree(t, root)
 				for _, args := range [][]string{{"list"}, {"uninstall", skillSource}} {
-					if out := ffaRun(t, remote, root, 1, args...); !strings.Contains(out, "requires a string") {
+					exit := cli.ExitOperational
+					if args[0] == "uninstall" && tc.requested == quoted {
+						exit = cli.ExitConflict
+					}
+					if out := ffaRun(t, remote, root, exit, args...); !strings.Contains(out, "requires a string") {
 						t.Fatal(out)
 					}
 					assertTreeUnchanged(t, before, root, args[0])

@@ -227,10 +227,12 @@ func classifyFailure(err error) *RunError {
 	if errors.As(err, &local) {
 		return &RunError{Code: CodeUpdateFailed, ExitCode: 1, Outcome: freshness.OutcomeFailed, Err: err}
 	}
+	var refusal *cli.Error
 	var engineConflict *realize.ConflictError
 	var preserveConflict *preserve.ConflictError
 	var malformed *adapter.MalformedOutputError
-	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) {
+	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) ||
+		(errors.As(err, &refusal) && refusal.ExitCode == cli.ExitConflict) {
 		return &RunError{Code: CodeConflict, ExitCode: 4, Outcome: freshness.OutcomeConflict, Err: err}
 	}
 	var remote *dependency.RemoteError
@@ -349,12 +351,16 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 		if errors.As(failure.Err, &conflict) && len(conflict.Operations) == 1 && conflict.Operations[0].Path == dependency.ProjectFilename {
 			return noticef(failure.Code, "Freshness found a conflict in agents.yaml: %s.", conflict.Operations[0].Reason)
 		}
+		inspect := fmt.Sprintf("Inspect the plan with `%s`.", cli.ProjectCommand(root, "acr", "realize", "--dry-run"))
+		if refusal, ok := errors.AsType[*cli.Error](failure.Err); ok && refusal.ExitCode == cli.ExitConflict {
+			return Notice{Code: failure.Code, Message: refusal.Message + "\n" + inspect}
+		}
 		target := ""
 		var malformed *adapter.MalformedOutputError
 		if errors.As(failure.Err, &malformed) {
 			target = fmt.Sprintf(" at %q", malformed.Target)
 		}
-		message := fmt.Sprintf("Freshness found a realization conflict%s. Inspect the plan with `%s`.", target, cli.ProjectCommand(root, "acr", "realize", "--dry-run"))
+		message := fmt.Sprintf("Freshness found a realization conflict%s. %s", target, inspect)
 		return Notice{Code: failure.Code, Message: message}
 	}
 	var replay *realizeapp.MaterializationError
