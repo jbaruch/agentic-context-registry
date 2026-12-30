@@ -167,6 +167,8 @@ func TestSessionPythonLauncher(t *testing.T) {
 	for _, test := range []struct{ name, launcher, want string }{
 		{"old", "/usr/bin/sed 's/(3, 9)/(99, 0)/' | /usr/bin/python3 -I -", remedy},
 		{"broken", "exit 127", remedy},
+		{"broken with output", "echo Python unavailable; exit 127", remedy},
+		{"broken without a newline", "printf /bin/ls; exit 127", remedy},
 		{"stalled", "exec /bin/sleep 30", remedy},
 		{"unable to run the hook", `if [ "$#" -gt 2 ]; then exit 127; fi; exec /usr/bin/python3 "$@"`, "freshness run --project"},
 	} {

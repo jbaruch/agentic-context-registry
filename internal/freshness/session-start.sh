@@ -7,13 +7,16 @@ interpreter=
 for python in python3 /usr/bin/python3; do
   exec 3< <(exec /bin/sh -c 'echo $$; exec "$0" -I -' "$python" 2>/dev/null \
     <<<'import sys; print(sys.executable if sys.version_info >= (3, 9) else "")')
-  if read -r probe <&3 && ! read -r -t 2 interpreter <&3 && kill -0 "$probe" 2>/dev/null; then
-    if ! kill "$probe"; then
+  if read -r probe <&3 && ! read -r -t 2 interpreter <&3; then
+    interpreter=
+    # It may exit before the signal. Report only one that is still running.
+    if ! kill "$probe" 2>/dev/null && kill -0 "$probe" 2>/dev/null; then
       printf 'Could not stop %s (process %s)\n' "$python" "$probe" >&2
     fi
   fi
   exec 3<&-
-  if [[ -n "$interpreter" ]]; then break; fi
+  if [[ "$interpreter" == /* && -x "$interpreter" ]]; then break; fi
+  interpreter=
 done
 if [[ -z "$interpreter" ]]; then
   trap 'exit 0' PIPE ERR
