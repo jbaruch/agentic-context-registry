@@ -85,7 +85,10 @@ func TestLintUsesSkillProjectAcrossSymlink(t *testing.T) {
 	project, team := symlinkProject(t)
 	writeFile(t, filepath.Join(team, "demo/SKILL.md"), "---\nname: demo\ndescription: Demo.\n---\n`scripts/check.sh`\n")
 	writeFile(t, filepath.Join(team, "scripts/check.sh"), "")
-	runQuality(t, application{}, project, 0, "lint", "demo")
+	exit, out, stderr := runFixtureCLI(t, t.TempDir(), "", nil, "lint", "--project", project, "demo")
+	if exit != 0 || !strings.Contains(out, "demo") || !strings.Contains(out, "ok") {
+		t.Fatalf("clean lint: %d %q %s", exit, out, stderr)
+	}
 }
 
 func TestLintDoesNotFollowExternalSymlinks(t *testing.T) {

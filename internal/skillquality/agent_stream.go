@@ -100,8 +100,11 @@ func readAgentReview(reader io.Reader, review agentReview, usage *runnerUsage) (
 		failure = fmt.Errorf("%w: could not read complete review event stream", errInvalidResponse)
 	}
 	switch {
-	case review.pending != "" && (failure == nil || review.pending != errAgentFailed):
-		return nil, "", errors.Join(review.pending, failure)
+	case review.pending != "" && failure != nil:
+		// The agent reported its own failure. A bad line is only detail.
+		return nil, "", fmt.Errorf("%w\n%v", review.pending, failure)
+	case review.pending != "":
+		return nil, "", review.pending
 	case failure != nil:
 		return nil, "", failure
 	case review.runner == "claude" && !review.done:
