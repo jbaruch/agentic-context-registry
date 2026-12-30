@@ -169,6 +169,7 @@ var RefusalCodes = []string{
 // application error.
 var NoticeCodes = []string{
 	"adapter_hook_skipped",
+	"dependency_needs_attention",
 	"eval_preview",
 	"eval_activation_unverified",
 	"ambiguous_legacy_git_exclusion",
@@ -188,6 +189,7 @@ var NoticeCodes = []string{
 	"freshness_updated",
 	"gitignored_state",
 	"installed_agent_not_selected",
+	"skill_layout",
 	"skill_path_unknown",
 	"skill_stage_kept",
 	"skill_stage_scan_failed",
@@ -200,6 +202,8 @@ var NoticeCodes = []string{
 	"restart_required",
 	"review_mcp_inventory_unavailable",
 	"shared_file_requires_commit",
+	"shared_skills_disabled",
+	"shared_skills_enabled",
 	"stale_transaction_staging",
 	"stage_tracked_realization",
 	"tessl_not_installed",

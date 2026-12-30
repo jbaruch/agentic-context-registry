@@ -209,7 +209,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			if manifestErr == nil {
 				blocker.Path = ".tessl"
 				blocker.Detail = "the .tessl installation is missing"
-				blocker.Remedy = "restore the Tessl installation if you intend to migrate it, then run 'acr migrate tessl' before finalizing"
+				blocker.Remedy = "restore the Tessl installation if you intend to migrate it, then run '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl") + "' before finalizing"
 			}
 			report.Blockers = append(report.Blockers, blocker)
 			// A remaining tessl.json is unfinished Tessl state, so refuse.
@@ -275,7 +275,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		// A supported config that does not parse cannot be realized either, so
 		// the equivalence comparison downstream would fail with a decoder
 		// message and no report. Refuse here, with the blocker and the remedy.
-		if blockers := malformedConfigBlockers(inventory); len(blockers) != 0 {
+		if blockers := malformedConfigBlockers(projectDirectory, inventory); len(blockers) != 0 {
 			report := emptyMigrationReport(options)
 			report.Blockers = blockers
 			report.Retained = malformedConfigRetentions(inventory)
@@ -347,15 +347,15 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	}
 	vendorPlans, err := service.planVendors(projectDirectory, mappings)
 	if err != nil {
-		return migrate.MigrationReport{}, classifyVendorError(err)
+		return migrate.MigrationReport{}, classifyVendorError(projectDirectory, err)
 	}
 	for _, plan := range vendorPlans {
 		if err := service.resolver.RegisterVendorPreview(plan.Source, filepath.Join(projectDirectory, ".tessl", "plugins", filepath.FromSlash(plan.Identity)), plan.Manifest); err != nil {
-			return migrate.MigrationReport{}, classifyVendorError(err)
+			return migrate.MigrationReport{}, classifyVendorError(projectDirectory, err)
 		}
 	}
 	defer service.resolver.ClearVendorPreviews()
-	desired, mappings, err := service.resolveState(ctx, base, mappings, vendorPlans)
+	desired, mappings, err := service.resolveState(ctx, projectDirectory, base, mappings, vendorPlans)
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
@@ -367,7 +367,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		// Migration selects from Tessl's native evidence, not agents.yaml or
 		// --agent. Refuse here before either compatibility or realization can
 		// suggest a recovery that cannot supply that missing evidence.
-		const remedy = "restore or generate this Tessl consumer's native output for a supported agent (for example, installed rule output under .cursor/rules or skill links under .claude/skills, .codex/skills, or .cursor/skills), then rerun 'acr migrate tessl' with the same options"
+		remedy := "restore or generate this Tessl consumer's native output for a supported agent (for example, installed rule output under .cursor/rules or skill links under .claude/skills, .codex/skills, or .cursor/skills), then rerun '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl") + "' with the same options"
 		return migrate.MigrationReport{}, recoveryError("migrate_failed", "no supported agent output detected in the Tessl inventory for claude-code, codex, or cursor", remedy, nil, "agents.yaml alone does not supply migration coverage")
 	}
 	desired.Project.SharedSkills = sharedSurfaceDeclared(existing, inventory)
@@ -381,7 +381,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
-	if err := compatibleMigrationState(existing, desired, superseded, mappings); err != nil {
+	if err := compatibleMigrationState(projectDirectory, existing, desired, superseded, mappings); err != nil {
 		return migrate.MigrationReport{}, err
 	}
 	// The detected agents are the full persisted selection, not a temporary subset.
@@ -426,7 +426,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		if err != nil {
 			return refuse(migrate.Blocker{
 				Code: blockerPlanFailed, Detail: "the reviewed-change evidence could not be computed for this project",
-				Remedy: "resolve the reported failure, then re-run 'acr migrate tessl --finalize'",
+				Remedy: "resolve the reported failure, then re-run '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize") + "'",
 			}, err)
 		}
 		if len(offered.Changes) != 0 {
@@ -447,7 +447,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		if err != nil {
 			return refuse(migrate.Blocker{
 				Code: blockerPlanFailed, Detail: "the realization ledger could not be decoded",
-				Remedy: "restore a valid .agents/registry.lock from version control or regenerate it through the ACR migration workflow, review the result, then rerun acr migrate tessl --finalize",
+				Remedy: "restore a valid .agents/registry.lock from version control or regenerate it through the ACR migration workflow, review the result, then rerun " + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize"),
 			}, err)
 		}
 		// The shared skill surface and the Tessl MCP integration are covered
@@ -459,13 +459,13 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		if err != nil {
 			return refuse(migrate.Blocker{
 				Code: blockerPlanFailed, Detail: "finalization could not build a removal plan for this project",
-				Remedy: "resolve the reported failure, then re-run 'acr migrate tessl --finalize'",
+				Remedy: "resolve the reported failure, then re-run '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize") + "'",
 			}, err)
 		}
 		finalizePlan = plan
-		report.Blockers = append(append([]migrate.Blocker{}, coverageBlockers(inventory, report.EffectiveDiffs, accepted, reviewable)...), planBlockers...)
+		report.Blockers = append(append([]migrate.Blocker{}, coverageBlockers(projectDirectory, inventory, report.EffectiveDiffs, accepted, reviewable)...), planBlockers...)
 		if staleAcceptance {
-			report.Blockers = append(report.Blockers, staleAcceptanceBlocker(offered))
+			report.Blockers = append(report.Blockers, staleAcceptanceBlocker(projectDirectory, offered))
 		}
 		report.FinalizationReady = len(report.Blockers) == 0
 		if !report.FinalizationReady {
@@ -479,12 +479,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			}
 		}
 		if preview.Plan.HasChanges() {
-			const remedy = "run 'acr migrate tessl' first, review and commit its output, then finalize"
+			remedy := "run '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl") + "' first, review and commit its output, then finalize"
 			return refuse(migrate.Blocker{
 				Code: blockerPendingCoexistence, Detail: "the coexistence realization plan is not applied", Remedy: remedy,
 			}, &Error{
 				Code:    "finalization_blocked",
-				Message: "ACR coexistence state is not current; run 'acr migrate tessl' first, review and commit its output, then finalize", TextMessage: "ACR coexistence state is not current\nrun 'acr migrate tessl' first, review and commit its output, then finalize",
+				Message: "ACR coexistence state is not current; run '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl") + "' first, review and commit its output, then finalize", TextMessage: "ACR coexistence state is not current\nrun '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl") + "' first, review and commit its output, then finalize",
 				Remedy:     remedy,
 				Actionable: true,
 			})
@@ -519,7 +519,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			return refuse(migrate.Blocker{
 				Code:   migrate.BlockerStaleReferenceScanFailed,
 				Detail: "the stale-reference scan did not complete",
-				Remedy: "resolve the reported read or stability problem, then retry 'acr migrate tessl --finalize --dry-run' with the same options",
+				Remedy: "resolve the reported read or stability problem, then retry '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize", "--dry-run") + "' with the same options",
 			}, err)
 		}
 		report.Reanchored = reanchored
@@ -560,12 +560,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			}
 			blocker := migrate.Blocker{
 				Code: blockerFinalizationFailed, Detail: migrationErr.Message,
-				Remedy: "resolve the reported failure, then re-run 'acr migrate tessl --finalize' in the owning project",
+				Remedy: "resolve the reported failure, then re-run '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize") + "' in the owning project",
 			}
 			var incomplete *realize.IncompleteRecoveryError
 			if errors.As(err, &incomplete) {
 				blocker.Code = blockerRecoveryConflict
-				blocker.Remedy = fmt.Sprintf("rollback was not confirmed; inspect the reported failure and any journal at %s, then re-run 'acr migrate tessl --finalize' in the owning project", migrate.DiagnosticToken(incomplete.JournalDir))
+				blocker.Remedy = fmt.Sprintf("rollback was not confirmed; inspect the reported failure and any journal at %s, then re-run '%s' in the owning project", migrate.DiagnosticToken(incomplete.JournalDir), cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize"))
 			}
 			if migrationErr.Remedy != "" {
 				blocker.Remedy = migrationErr.Remedy
@@ -598,7 +598,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			// vendor-only work goes through a transaction.
 			var err error
 			if vendors.Installs, err = planVendorInstalls(projectDirectory, vendorPlans); err != nil {
-				return realize.VendorTreeChanges{}, classifyVendorError(err)
+				return realize.VendorTreeChanges{}, classifyVendorError(projectDirectory, err)
 			}
 			if vendors.Retirements, legacyNotes, err = planLegacyVendorStaging(projectDirectory, copies); err != nil {
 				return realize.VendorTreeChanges{}, err
@@ -744,7 +744,7 @@ func (service *Service) validateSupersedes(ctx context.Context, projectDirectory
 			return nil, fmt.Errorf("verify %s before supersede removal: %w", oldSource, err)
 		}
 		if hash != oldLock.ContentHash {
-			remedy := fmt.Sprintf("save your edits to %s elsewhere, restore the exact vendor tree recorded in the lock, then rerun 'acr migrate tessl' with the same options", migrate.DiagnosticToken(filepath.ToSlash(destination)))
+			remedy := fmt.Sprintf("save your edits to %s elsewhere, restore the exact vendor tree recorded in the lock, then rerun '%s' with the same options", migrate.DiagnosticToken(filepath.ToSlash(destination)), cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl"))
 			return nil, recoveryError(cli.CodeVendorCollision, fmt.Sprintf("refuse to remove modified %s: expected %s, found %s", oldSource, oldLock.ContentHash, hash), remedy, nil)
 		}
 		result = append(result, supersede)
@@ -752,7 +752,7 @@ func (service *Service) validateSupersedes(ctx context.Context, projectDirectory
 	return result, nil
 }
 
-func compatibleMigrationState(existing, desired dependency.State, superseded []realize.VendorTreeRetirement, mappings []migrate.Mapping) error {
+func compatibleMigrationState(projectDirectory string, existing, desired dependency.State, superseded []realize.VendorTreeRetirement, mappings []migrate.Mapping) error {
 	if len(superseded) != 0 {
 		retiredSources := make(map[string]bool, len(superseded))
 		for _, retirement := range superseded {
@@ -765,7 +765,7 @@ func compatibleMigrationState(existing, desired dependency.State, superseded []r
 			return retiredSources[locked.Source]
 		})
 	}
-	return compatibleProjectState(existing, desired, mappings...)
+	return compatibleProjectState(projectDirectory, existing, desired, mappings...)
 }
 
 func (service *Service) planVendors(projectDirectory string, mappings []migrate.Mapping) (plans []migrate.VendorPlan, err error) {
@@ -809,7 +809,7 @@ func (service *Service) planVendors(projectDirectory string, mappings []migrate.
 func planLegacyVendorStaging(projectDirectory string, copies []realize.VendorTreeInstall) ([]realize.VendorTreeRetirement, []migrate.CoexistenceNote, error) {
 	retirements, ambiguous, err := realize.PlanLegacyVendorRetirements(projectDirectory, copies)
 	if err != nil {
-		return nil, nil, classifyVendorError(err)
+		return nil, nil, classifyVendorError(projectDirectory, err)
 	}
 	var notes []migrate.CoexistenceNote
 	for _, retirement := range retirements {
@@ -823,7 +823,7 @@ func planLegacyVendorStaging(projectDirectory string, copies []realize.VendorTre
 	return retirements, notes, nil
 }
 
-func classifyVendorError(err error) error {
+func classifyVendorError(projectDirectory string, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -837,7 +837,7 @@ func classifyVendorError(err error) error {
 	}
 	var collision *vendorCollisionError
 	if errors.As(err, &collision) {
-		remedy := "inspect the named vendor tree and move it aside to preserve its contents, then rerun 'acr migrate tessl' with the same options"
+		remedy := "inspect the named vendor tree and move it aside to preserve its contents, then rerun '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl") + "' with the same options"
 		return recoveryError(cli.CodeVendorCollision, err.Error(), remedy, err)
 	}
 	var validation *manifest.ValidationErrors
@@ -849,7 +849,7 @@ func classifyVendorError(err error) error {
 	return err
 }
 
-func (service *Service) resolveState(ctx context.Context, existing dependency.State, mappings []migrate.Mapping, vendorPlans []migrate.VendorPlan) (dependency.State, []migrate.Mapping, error) {
+func (service *Service) resolveState(ctx context.Context, projectDirectory string, existing dependency.State, mappings []migrate.Mapping, vendorPlans []migrate.VendorPlan) (dependency.State, []migrate.Mapping, error) {
 	state := dependency.State{
 		Project: dependency.Project{SchemaVersion: dependency.BaselineSchemaVersion, Freshness: existing.Project.Freshness, TrackRealized: existing.Project.TrackRealized, Extra: existing.Project.Extra},
 		Lock:    dependency.Lockfile{SchemaVersion: dependency.BaselineSchemaVersion, Realization: existing.Lock.Realization, RealizationHash: existing.Lock.RealizationHash, Extra: existing.Lock.Extra},
@@ -937,7 +937,7 @@ func (service *Service) resolveState(ctx context.Context, existing dependency.St
 		return state.Project.Dependencies[i].Source < state.Project.Dependencies[j].Source
 	})
 	sort.Slice(state.Lock.Dependencies, func(i, j int) bool { return state.Lock.Dependencies[i].Source < state.Lock.Dependencies[j].Source })
-	if err := validateSourceCollisions(state.Project.Dependencies, seenSources); err != nil {
+	if err := validateSourceCollisions(projectDirectory, state.Project.Dependencies, seenSources); err != nil {
 		return dependency.State{}, nil, err
 	}
 	return state, mappings, nil
@@ -971,7 +971,7 @@ func retainUnmappedDependencies(existing dependency.State, mappings []migrate.Ma
 	}
 }
 
-func validateSourceCollisions(declarations []dependency.Declaration, mappedFrom map[string]string) error {
+func validateSourceCollisions(projectDirectory string, declarations []dependency.Declaration, mappedFrom map[string]string) error {
 	const retryWithRevisedMapping = ", then repeat the original migration invocation with the revised mapping and all other original options, including --project and --vendor-unmapped if supplied"
 	seen := make(map[string]string)
 	for _, declaration := range declarations {
@@ -993,7 +993,7 @@ func validateSourceCollisions(declarations []dependency.Declaration, mappedFrom 
 				}
 				remedy = fmt.Sprintf("revise the mapping for Tessl package %s to use a non-conflicting target (for example with --map or --mapping-file)", migrate.DiagnosticToken(from)) + retryWithRevisedMapping
 			default:
-				remedy = fmt.Sprintf("if you intend to remove one of the existing dependencies, preview uninstalling the full source %s or %s by passing both --dry-run and --project for the migration project to acr uninstall. After removing the intended dependency from that project, repeat the original migration invocation with the same options", first, second)
+				remedy = fmt.Sprintf("if you intend to remove one of the existing dependencies, preview uninstalling the full source %s or %s with '%s', replacing SOURCE with the complete selected source. After removing the intended dependency from that project, repeat the original migration invocation with the same options", first, second, cli.ProjectCommand(projectDirectory, "acr", "uninstall", "SOURCE", "--dry-run"))
 			}
 			return recoveryError(cli.CodeVendorCollision, fmt.Sprintf("%s and %s derive the same native package name", first, second), remedy, nil)
 		}
@@ -1030,7 +1030,7 @@ func (service *Service) resolveMapping(ctx context.Context, existing dependency.
 	}
 	if plainFound && prefixedFound {
 		message := fmt.Sprintf("both %s and %s are release tags for %s", migrate.DiagnosticToken(mapping.TesslVersion), migrate.DiagnosticToken("v"+mapping.TesslVersion), migrate.DiagnosticToken(mapping.Source))
-		remedy := "select an available release tag, then rerun acr migrate tessl with a --map value for this Tessl package using the same original FROM and SOURCE values and that tag"
+		remedy := "select an available release tag, then repeat the original migration with a --map value for this Tessl package using the same original FROM and SOURCE values and that tag"
 		return "", dependency.LockedDependency{}, nil, false, recoveryError(cli.CodeAmbiguousTesslVersion, message, remedy, nil)
 	}
 	if !plainFound && !prefixedFound {
@@ -1043,11 +1043,11 @@ func (service *Service) resolveMapping(ctx context.Context, existing dependency.
 	return plain.Tag, dependency.LockedDependency{}, &plain, false, nil
 }
 
-func compatibleProjectState(existing, desired dependency.State, mappings ...migrate.Mapping) error {
+func compatibleProjectState(projectDirectory string, existing, desired dependency.State, mappings ...migrate.Mapping) error {
 	if len(existing.Project.Agents) != 0 && !reflect.DeepEqual(sortedStrings(existing.Project.Agents), sortedStrings(desired.Project.Agents)) {
 		return &Error{Code: cli.CodeProjectStateConflict, Message: "existing agents.yaml selects different agents; reconcile it before migration", TextMessage: "existing agents.yaml selects different agents\nreconcile it before migration"}
 	}
-	if err := declarationConflict(existing.Project.Dependencies, desired.Project.Dependencies, mappings); err != nil {
+	if err := declarationConflict(projectDirectory, existing.Project.Dependencies, desired.Project.Dependencies, mappings); err != nil {
 		return err
 	}
 	if !locksRetained(existing.Lock.Dependencies, desired.Lock.Dependencies) {
@@ -1580,7 +1580,7 @@ func lockBySource(values []dependency.LockedDependency, source string) (dependen
 // its first disagreement. A mapping override keeps the caller's current pin;
 // dropping a declaration requires an explicit uninstall, including for vendor
 // sources whose install/update commands do not support direct mutation.
-func declarationConflict(existing, desired []dependency.Declaration, mappings []migrate.Mapping) error {
+func declarationConflict(projectDirectory string, existing, desired []dependency.Declaration, mappings []migrate.Mapping) error {
 	for _, declaration := range existing {
 		other, ok := declarationBySource(desired, declaration.Source)
 		if ok && declaration.Requested == other.Requested {
@@ -1588,7 +1588,7 @@ func declarationConflict(existing, desired []dependency.Declaration, mappings []
 		}
 		message := fmt.Sprintf("agents.yaml declares %s with requested %s, but the Tessl mapping removes that source", migrate.DiagnosticToken(declaration.Source), migrate.DiagnosticToken(declaration.Requested))
 		extra := ""
-		remedy := "if removing this dependency is intended, run acr uninstall using the complete source value from the conflicting agents.yaml dependency, then retry the migration with the same options"
+		remedy := fmt.Sprintf("if removing this dependency is intended, preview '%s', replacing SOURCE with the complete source value from the conflicting agents.yaml dependency. After review, remove --dry-run to uninstall, then retry the migration with the same options", cli.ProjectCommand(projectDirectory, "acr", "uninstall", "SOURCE", "--dry-run"))
 		if !ok {
 			for _, mapping := range mappings {
 				if declaration.Source == "vendor:"+mapping.From {
@@ -1603,10 +1603,10 @@ func declarationConflict(existing, desired []dependency.Declaration, mappings []
 			if declaration.Hold != nil && other.Requested != "latest" {
 				remedy += " and remove its hold"
 			}
-			extra = "remove only that source's dependency entry from .agents/registry.lock, then rerun 'acr migrate tessl' with the same options"
+			extra = "remove only that source's dependency entry from .agents/registry.lock, then repeat the original migration with the same options"
 			for _, mapping := range mappings {
 				if mapping.Source == declaration.Source && strings.HasPrefix(mapping.Source, "github:") {
-					remedy = "to keep the existing request, rerun acr migrate tessl with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value"
+					remedy = "to keep the existing request, repeat the original migration with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value"
 					extra = "keep the other original migration options"
 					break
 				}
@@ -1678,10 +1678,10 @@ func (service *Service) classifyReleaseFailure(ctx context.Context, mapping migr
 		return namedError(code, message+fmt.Sprintf("; release availability could not be inspected for %s: %s", migrate.DiagnosticToken(repository.String()), diagnostic.Escape(probeErr.Error())), errors.Join(cause, probeErr))
 	}
 	if !availability.Accessible {
-		return recoveryError(code, message, "verify the repository source; if it is private, authenticate with gh auth login, then retry acr migrate tessl with the same options", cause)
+		return recoveryError(code, message, "verify the repository source; if it is private, authenticate with gh auth login, then repeat the original migration with the same options", cause)
 	}
 	if availability.Stable {
-		return recoveryError(code, message, "select an available release tag, then rerun acr migrate tessl with a --map value for this Tessl package using the same original FROM and SOURCE values and that tag", cause)
+		return recoveryError(code, message, "select an available release tag, then repeat the original migration with a --map value for this Tessl package using the same original FROM and SOURCE values and that tag", cause)
 	}
 	detail := ""
 	if requested != "latest" {
@@ -1694,7 +1694,7 @@ func (service *Service) classifyReleaseFailure(ctx context.Context, mapping migr
 	return sourceNotPublished(mapping.Source, detail, cause)
 }
 
-const sourceNotPublishedRemedy = "complete producer stage 0: run 'acr migrate tessl-plugin' in the producer repository, publish a stable release with 'acr publish', then re-run 'acr migrate tessl'"
+var sourceNotPublishedRemedy = "In the producer repository, run '" + cli.ProjectCommand(".", "acr", "migrate", "tessl-plugin") + "' and publish a stable release with '" + cli.ProjectCommand(".", "acr", "publish") + "'. Then repeat the original consumer migration with its project and mapping options."
 
 // sourceNotPublished names a readable repository that publishes no stable
 // release. Drafts and prereleases are not stable releases, so a repository

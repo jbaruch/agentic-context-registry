@@ -179,9 +179,6 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 			result.Notices = []Notice{noticef(failure.Code, "%s No new check ran. No project files changed. Check now with `%s`.", failure.Err, retry)}
 			return result, failure
 		}
-		if policy == freshness.PolicyOutdated && os.Getenv("ACR_FRESHNESS_STALE_UPDATE") == "1" {
-			result.Notices = []Notice{noticef(CodeOutdated, "The project changed after an update was found. Check current dependencies with `%s`.", checkNow(root, policy))}
-		}
 		return result, nil
 	}
 
@@ -349,6 +346,10 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 		return Notice{Code: failure.Code, Message: fmt.Sprintf("Tessl dependency %s has no content pin. Restore the reviewed lock or explicitly run `%s`.", packageRef, cli.ProjectCommand(root, "acr", "install", packageRef))}
 	}
 	if failure.Code == CodeConflict {
+		var conflict *realize.ConflictError
+		if errors.As(failure.Err, &conflict) && len(conflict.Operations) == 1 && conflict.Operations[0].Path == dependency.ProjectFilename {
+			return noticef(failure.Code, "Freshness found a conflict in agents.yaml: %s.", conflict.Operations[0].Reason)
+		}
 		target := ""
 		var malformed *adapter.MalformedOutputError
 		if errors.As(failure.Err, &malformed) {

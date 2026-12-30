@@ -2,6 +2,7 @@ package realize
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,7 +11,28 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
+
+func PrepareGitExclusion(ctx context.Context, project string, authorize func(string) error) error {
+	_, err := PrepareExclusionRemoval(ctx, project, authorize)
+	return err
+}
+
+func TestPrepareExclusionWithPendingJournalOnly(t *testing.T) {
+	project := t.TempDir()
+	initGit(t, project)
+	const id = "interrupted-update"
+	writeJournalFixture(t, project, journalManifest{SchemaVersion: journalSchemaVersion, ID: id, Entries: []journalEntry{{
+		Path: "output.md", AfterExists: true, AfterHash: contentHash([]byte("generated\n")), AfterMode: 0o644,
+	}}}, nil)
+	message, err := PrepareExclusionRemoval(t.Context(), project, nil)
+	var pending *PendingTransactionError
+	if message != "" || !errors.As(err, &pending) || pending.ID != id || !pending.Actionable() || !strings.Contains(err.Error(), "run plain 'acr realize --project "+diagnostic.SingleQuote(project)+"'") {
+		t.Fatalf("prepare with pending journal returned %q, %v", message, err)
+	}
+}
 
 func TestGitExclusionRetirement(t *testing.T) {
 	authorize := func(string) error { return nil } // No local dependencies in these fixtures.
@@ -287,7 +309,7 @@ func TestGitExclusionRetirement(t *testing.T) {
 				checkUnwitnessed := func(err error) {
 					t.Helper()
 					refuseWithoutRegistrationAdvice(err, "recorded Git registration is absent", "no terminal retirement proof",
-						"preserve the journal and fence", "Locate the matching checkout", "its Git metadata from a trustworthy backup",
+						"preserve the journal and recovery record", "Locate the matching checkout", "its Git metadata from a trustworthy backup",
 						"only in the verified owning project")
 				}
 				for _, err := range checkSiblingBusy("no terminal retirement proof") {
@@ -343,7 +365,7 @@ func TestGitExclusionRetirement(t *testing.T) {
 						t.Fatalf("vendor move parent %s was not synced: %v", parent, err)
 					}
 					if !matchesGitSnapshot(originalFence, snapshot(fenceName)) {
-						t.Fatal("vendor rollback sync failure changed the fence")
+						t.Fatal("vendor rollback sync failure changed the recovery record")
 					}
 					_, err := inspectTransactions(owner)
 					if !errors.As(err, &pending) {
@@ -370,9 +392,26 @@ func TestGitExclusionRetirement(t *testing.T) {
 				}
 				checkSiblingBusy("acr prepare-exclusion")
 				refuse(reconcile(originalFence.hash), "acr prepare-exclusion")
+				if fixture.legacyFence {
+					moved := filepath.Join(worktrees, "moved owner")
+					git("worktree", "move", owner, moved)
+					owner = moved
+					physical, err := filepath.EvalSymlinks(owner)
+					if err != nil {
+						t.Fatal(err)
+					}
+					refuse(apply(owner), "acr prepare-exclusion --project "+diagnostic.SingleQuote(physical))
+					// Later checks exercise the separately opened owner as well.
+					git("worktree", "move", owner, recorded.Project.Path)
+					owner = recorded.Project.Path
+				}
 			}
-			if err := PrepareGitExclusion(t.Context(), owner, authorize); err != nil {
+			message, err := PrepareExclusionRemoval(t.Context(), owner, authorize)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if !strings.Contains(message, "status --short --ignored") || !strings.Contains(message, "mv -i ") {
+				t.Errorf("missing inspection or lock backup command before removal: %s", message)
 			}
 			originalFence = snapshot(fenceName)
 			var proof gitExclusionFence
@@ -424,7 +463,18 @@ func TestGitExclusionRetirement(t *testing.T) {
 					t.Fatalf("mixed v3 preparation lost edits made to the retired tree: %q", got)
 				}
 			} else {
-				refuse(reconcile(originalFence.hash), "acr prepare-exclusion")
+				early := reconcile(originalFence.hash)
+				physical, err := filepath.EvalSymlinks(sibling)
+				if err != nil {
+					t.Fatal(err)
+				}
+				refuse(early, "Already prepared")
+				refuse(early, "acr reconcile-exclusion "+originalFence.hash+" --project "+diagnostic.SingleQuote(physical))
+				ownerRefusal := ReconcileGitExclusion(t.Context(), owner, originalFence.hash)
+				refuse(ownerRefusal, "acr reconcile-exclusion "+originalFence.hash)
+				if strings.Contains(ownerRefusal.Error(), "--project ") {
+					t.Fatalf("recovery points back into the worktree to be removed: %v", ownerRefusal)
+				}
 			}
 			replacement := filepath.Join(repository, ".git", "spare-registration")
 			if err := os.Mkdir(replacement, 0o700); err != nil {
@@ -437,20 +487,20 @@ func TestGitExclusionRetirement(t *testing.T) {
 				}
 			}
 			checkSiblingBusy("acr reconcile-exclusion " + originalFence.hash)
-			refuse(reconcile(contentHash([]byte("different fence"))), "no Git exclusion fence matches")
+			refuse(reconcile(contentHash([]byte("different fence"))), "digest does not match")
 			if before.exists {
 				writeFile(t, repository, gitExcludePath, "edited after preparation")
-				refuse(reconcile(originalFence.hash), "does not match the fence before-state")
-				refuse(apply(sibling), "does not match the fence before-state")
+				refuse(reconcile(originalFence.hash), "does not match the recorded original state")
+				refuse(apply(sibling), "does not match the recorded original state")
 				restore(excludePath, before)
 				if err := os.Chmod(excludePath, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				refuse(reconcile(originalFence.hash), "does not match the fence before-state")
+				refuse(reconcile(originalFence.hash), "does not match the recorded original state")
 				restore(excludePath, before)
 			} else {
 				writeFile(t, repository, gitExcludePath, "unrelated new exclusion file")
-				refuse(reconcile(originalFence.hash), "does not match the fence before-state")
+				refuse(reconcile(originalFence.hash), "does not match the recorded original state")
 				restore(excludePath, before)
 			}
 			if beforeReceipt.exists {
@@ -484,9 +534,9 @@ func TestGitExclusionRetirement(t *testing.T) {
 				data       []byte
 				diagnostic string
 			}{
-				{bytes.Replace(originalFence.content, []byte(`"receipt":`), []byte(`"unknown":`), 1), "invalid Git exclusion fence"},
+				{bytes.Replace(originalFence.content, []byte(`"receipt":`), []byte(`"unknown":`), 1), "invalid Git recovery record"},
 				{bytes.Replace(originalFence.content, []byte(`"schema_version":2`), []byte(`"schema_version":4`), 1), "use an ACR reader that supports the recorded version"},
-				{bytes.Replace(originalFence.content, []byte(`"journal":"`+pending.ID+`"`), []byte(`"journal":"different"`), 1), "invalid Git exclusion fence"},
+				{bytes.Replace(originalFence.content, []byte(`"journal":"`+pending.ID+`"`), []byte(`"journal":"different"`), 1), "invalid Git recovery record"},
 				{[]byte(`{"project":"/draft","journal":"draft","device":1,"inode":1}`), "unversioned draft"},
 			} {
 				if err := os.WriteFile(fencePath, bad.data, 0o600); err != nil {
@@ -509,7 +559,9 @@ func TestGitExclusionRetirement(t *testing.T) {
 			if err := os.Remove(fencePath); err != nil {
 				t.Fatal(err)
 			}
-			refuse(reconcile(originalFence.hash), "no Git exclusion fence matches")
+			if err := reconcile(originalFence.hash); !errors.Is(err, ErrNoPendingExclusion) {
+				t.Fatalf("absent recovery record: %v", err)
+			}
 			restore(fencePath, originalFence)
 			selected, err := os.OpenRoot(sibling)
 			if err != nil {
@@ -544,7 +596,9 @@ func TestGitExclusionRetirement(t *testing.T) {
 				!matchesGitSnapshot(reconciledReceipt, snapshot(gitExcludeReceiptPath)) || !matchesGitSnapshot(index, snapshot(indexPath)) {
 				t.Fatal("reconciliation did not retire only the verified fence")
 			}
-			refuse(reconcile(originalFence.hash), "no Git exclusion fence matches")
+			if err := reconcile(originalFence.hash); !errors.Is(err, ErrNoPendingExclusion) {
+				t.Fatalf("absent recovery record: %v", err)
+			}
 			if fixture.move {
 				if got, err := os.ReadFile(recorded.Project.Path); err != nil || string(got) != "unrelated file at original path" {
 					t.Fatalf("retirement changed the replacement: %q, %v", got, err)

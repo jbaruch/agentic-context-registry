@@ -37,7 +37,7 @@ func TestCLIRealizeDryRunAndCheckOnTempProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-	rulePath := filepath.Join(projectRoot, ".cursor", "rules", "acr__example__all-agents__always-rule.mdc")
+	rulePath := filepath.Join(projectRoot, "AGENTS.md")
 	hookPath := filepath.Join(projectRoot, ".cursor", "hooks", "acr__example__all-agents__session-start", "session-start.sh")
 
 	stdout, stderr, exitCode := runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor", "--json")

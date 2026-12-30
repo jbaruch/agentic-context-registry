@@ -59,7 +59,7 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 	}
 	fragments := markdownUnmanagedFragments(content, blocks)
 	if projectBlock != nil && (nonEmptyFragments(fragments) || target.Observed != nil && target.Previous != nil && target.Previous.Ownership == realize.OwnershipShared) {
-		return adapter.SharedCompilation{}, conflict(CodeOwnershipConflict, target.Path, "move project edits into AGENTS.source.md, remove the reviewed working copy and run acr realize")
+		return adapter.SharedCompilation{}, conflict(CodeOwnershipConflict, target.Path, "move project edits into AGENTS.source.md, remove the reviewed working copy and repeat realization")
 	}
 	ownership, promoted, err := classifyTarget(target, fragments)
 	if err != nil {
@@ -223,7 +223,9 @@ func bindMarkdownOwnership(target adapter.SharedTarget, blocks []markdownBlock, 
 			return nil, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("marker %s attribution does not match the ledger", id))
 		}
 		if hashBytes(block.raw) != entry.ManagedHash {
-			return nil, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("ledger-owned marker %s was edited", id))
+			return nil, &ConflictError{Code: CodeMarkerConflict, Path: target.Path,
+				Message:     fmt.Sprintf("ledger-owned marker %s was edited", id),
+				EditedBlock: &entry, Shared: target.Previous.Ownership == realize.OwnershipShared}
 		}
 		owned[id] = block
 	}

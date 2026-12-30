@@ -291,7 +291,7 @@ func TestCommittedVendorCleanupCLI(t *testing.T) {
 					t.Fatalf("unexpected %q in %q", part, message)
 				}
 			}
-			if strings.Count(message, "'acr realize'") != 1 || strings.Contains(message, "retry the command") ||
+			if strings.Count(message, "'acr realize --project '"+root+"''") != 1 || strings.Contains(message, "retry the command") ||
 				strings.Contains(message, "'acr prepare-exclusion'") || strings.Contains(message, "journal before-state") {
 				t.Fatalf("expected one forward-recovery command, got %q", message)
 			}
@@ -357,7 +357,7 @@ func TestCommittedVendorCleanupCLI(t *testing.T) {
 			for _, args := range [][]string{{"realize"}, {"migrate", "tessl"}} {
 				assertFailure(t, args, cli.CodeRecoveryConflict, []string{"acr install", "then retry"},
 					"independently verified committed bytes", "recorded after-hash "+afterHash,
-					"not the journal's before-image or a regenerated lock", "run 'acr realize' in the owning project", "escalate")
+					"not the journal's before-image or a regenerated lock", "run 'acr realize --project '"+root+"''", "escalate")
 				assertPreserved(t, test.contents, "Rule for alpha.\n")
 			}
 		})
@@ -370,9 +370,9 @@ func TestCommittedVendorCleanupCLI(t *testing.T) {
 		contents := "schemaVersion: not-an-integer\n" + body
 		writeVendorFixture(t, root, lock, contents, 0o644)
 		assertFailure(t, []string{"realize"}, cli.CodeRecoveryConflict, []string{"fix or remove", "acr install", "then retry"},
-			"preserve the current files, journal and any matching fence", "recorded after-hash "+afterHash,
+			"preserve the current files, journal and any matching recovery record", "recorded after-hash "+afterHash,
 			"independently verified committed bytes", "not the journal's before-image or a regenerated lock",
-			"run 'acr realize' in the owning project with a compatible CLI", "Otherwise leave the state intact and escalate")
+			"run 'acr realize --project '"+root+"'' with a compatible CLI", "Otherwise leave the state intact and escalate")
 		_, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandRealize, ProjectDirectory: root})
 		var cause *yaml.LoadErrors
 		if !errors.As(err, &cause) {
@@ -457,7 +457,7 @@ func TestCommittedVendorCleanupCLI(t *testing.T) {
 			for _, command := range []string{"check", "realize"} {
 				assertFailure(t, []string{command}, cli.CodeRecoveryConflict, []string{filepath.Join(rollbackJournal, "manifest.json"), "then retry"},
 					journal, "post-commit vendor cleanup", "preserve the current files", "verify and restore the exact committed evidence",
-					"exact original manifest and readable permissions", "run 'acr realize' in the owning project", "escalate")
+					"exact original manifest and readable permissions", "run 'acr realize --project '"+root+"''", "escalate")
 				assertStatePreserved(t, after, "Rule for alpha.\n")
 				assertVendorPathExists(t, root, rollbackJournal, false)
 				assertVendorPathExists(t, root, filepath.Dir(journal), true)

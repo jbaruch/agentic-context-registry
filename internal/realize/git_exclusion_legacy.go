@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -124,7 +125,7 @@ func (state gitContext) legacyRetirementReady(ctx context.Context, claim *gitExc
 		if err != nil {
 			return err
 		}
-		changed := diagnostic.WithAdvice(errors.New("Git worktree registrations changed during exclusion cleanup"), "retry 'acr realize'")
+		changed := diagnostic.WithAdvice(errors.New("Git worktree registrations changed during exclusion cleanup"), "retry '"+cli.ProjectCommand(state.layout.project.path, "acr", "realize")+"'")
 		if !bytes.Equal(list, current) || !registrationsMatch() {
 			return changed
 		}

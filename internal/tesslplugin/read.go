@@ -332,7 +332,7 @@ func classifyJSONError(err error, source string) error {
 		return &InputError{
 			Code:   "invalid_plugin_manifest",
 			Field:  source,
-			Remedy: "correct the JSON in .tessl-plugin/plugin.json and rerun acr migrate tessl-plugin",
+			Remedy: "correct the JSON in .tessl-plugin/plugin.json and repeat the original producer migration with the same arguments",
 			cause:  cause,
 		}
 	}

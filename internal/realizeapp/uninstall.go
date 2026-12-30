@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -33,9 +34,10 @@ type UninstallResult struct {
 	// unselected names the ledger's agents when agents.yaml selects none, so
 	// a --lock-only follow-up can name what plain realize would not select.
 	unselected []string
+	deferred   bool
 }
 
-var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original 'acr uninstall' command with the same arguments")
+var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original uninstall command with the same arguments")
 
 // RemainingPackagesError reports that re-rendering the packages surviving an
 // uninstall needs sources this run could not reach. Only the last dependency
@@ -43,6 +45,7 @@ var errUninstallRolledBack = errors.New("rolled back the interrupted transaction
 type RemainingPackagesError struct {
 	Source    string
 	Remaining int
+	retry     string
 	Err       error
 }
 
@@ -50,8 +53,8 @@ type RemainingPackagesError struct {
 func (err *RemainingPackagesError) Error() string       { return err.message(false) }
 func (err *RemainingPackagesError) TextMessage() string { return err.message(true) }
 func (err *RemainingPackagesError) message(human bool) string {
-	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nre-run 'acr uninstall %s' with access to those sources",
-		err.Remaining, err.Source, err.Err, err.Source)
+	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nwith access to those sources, run %s",
+		err.Remaining, err.Source, err.Err, err.retry)
 }
 
 // Unwrap exposes the materialization failure.
@@ -90,56 +93,75 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 		return UninstallResult{}, err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
-	admitted, err := service.admitWindows(ctx, root, source)
-	if err != nil {
-		return UninstallResult{}, err
-	}
 	var project *realize.ProjectClaim
-	if dryRun {
-		if _, err := realize.InspectRootTransactions(root); err != nil {
-			return UninstallResult{}, err
-		}
-	} else {
+	if !dryRun && runtime.GOOS != "windows" {
 		project, err = realize.ClaimRootProjectContext(ctx, root)
 		if err != nil {
 			return UninstallResult{}, err
 		}
 		defer func() { err = errors.Join(err, project.Close()) }()
-		if runtime.GOOS == "windows" {
-			if err := dependency.CheckRootStateFiles(root, admitted); err != nil {
-				return UninstallResult{}, err
-			}
-			if err := dependency.CheckWindowsProjectTransactions(root); err != nil {
-				return UninstallResult{}, err
-			}
-		} else {
-			rolledBack, err := recoverBeforeUninstall(ctx, project, scheme, lockOnly)
-			if rolledBack {
-				return UninstallResult{}, errors.Join(errUninstallRolledBack, err)
-			}
-			if err != nil {
-				return UninstallResult{}, err
-			}
+	}
+	state, before, loadErr := dependency.LoadRootStateFiles(root)
+	if loadErr != nil && !dependency.LockMatchesRollbackProject(root) {
+		state.Project, err = dependency.LoadProject(root.Name())
+		if err != nil {
+			return UninstallResult{}, loadErr
+		}
+		return UninstallResult{}, uninstallLockError(ctx, root.Name(), state.Project, source, dryRun, lockOnly, loadErr)
+	}
+	if loadErr == nil && !before[1].BeforeExists {
+		return UninstallResult{}, uninstallLockError(ctx, root.Name(), state.Project, source, dryRun, lockOnly, nil)
+	}
+	if runtime.GOOS == "windows" {
+		if err := dependency.CheckWindowsProjectTransactions(root); err != nil {
+			return UninstallResult{}, err
+		}
+	} else if dryRun {
+		if _, err := realize.InspectRootTransactions(root); err != nil {
+			return UninstallResult{}, err
+		}
+	} else {
+		rolledBack, err := recoverBeforeUninstall(ctx, project, scheme, lockOnly)
+		if rolledBack {
+			return UninstallResult{}, errors.Join(errUninstallRolledBack, err)
+		}
+		if err != nil {
+			return UninstallResult{}, err
 		}
 	}
-	state, before, err := dependency.LoadRootStateFiles(root)
-	if err != nil {
-		return UninstallResult{}, err
+	if loadErr != nil {
+		return UninstallResult{}, loadErr
 	}
-	if admitted != nil && !reflect.DeepEqual(admitted, before) {
-		return UninstallResult{}, &ConcurrentStateChangeError{}
+	if err := dependency.CheckWindowsProjectState(state); err != nil {
+		return UninstallResult{}, err
 	}
 	pruned, removed, err := dependency.PruneDependency(state, source)
 	if err != nil {
 		return UninstallResult{}, err
 	}
-	localSource := false
-	for _, declaration := range state.Project.Dependencies {
-		if declaration.Source == source && declaration.Requested == dependency.RequestedLocal {
-			localSource = true
+	localSource := slices.ContainsFunc(state.Project.Dependencies, func(d dependency.Declaration) bool {
+		return d.Source == source && d.Requested == dependency.RequestedLocal
+	})
+	removal := uninstallRecovery{source: source}
+	if runtime.GOOS == "windows" {
+		// Validate surviving packages before creating a persistent Git claim.
+		if err := service.checkWindowsPackages(ctx, pruned); err != nil {
+			return UninstallResult{}, err
+		}
+		if !dryRun {
+			project, err = realize.ClaimRootProjectContext(ctx, root)
+			if err != nil {
+				return UninstallResult{}, err
+			}
+			defer func() { err = errors.Join(err, project.Close()) }()
+			if err := dependency.CheckRootStateFiles(root, before); err != nil {
+				return UninstallResult{}, err
+			}
+			if err := dependency.CheckWindowsProjectTransactions(root); err != nil {
+				return UninstallResult{}, err
+			}
 		}
 	}
-	removal := uninstallRecovery{source: source}
 	var result UninstallResult
 	if localSource && !dryRun {
 		err = dependency.ChangeLocalRemoval(projectDirectory, source, func() error {
@@ -156,6 +178,40 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 		}
 	}
 	return result, err
+}
+
+func uninstallLockError(ctx context.Context, root string, project dependency.Project, source string, dryRun, lockOnly bool, cause error) error {
+	index := slices.IndexFunc(project.Dependencies, func(d dependency.Declaration) bool { return d.Source == source })
+	if index < 0 {
+		return &dependency.NotDeclaredError{Source: source}
+	}
+	retry := cli.UninstallRetry(ctx, root, source, dryRun, lockOnly)
+	status := "is missing"
+	if cause != nil {
+		status = "cannot be used"
+	}
+	lines := []any{"Nothing was written. The lock " + status + ". ACR can't tell which files and hooks it owns. Registered hooks can still run."}
+	if cause != nil {
+		lines = append(lines, cause.Error(), "If the lock is damaged, move it aside before rebuilding it.")
+	}
+	lines = append(lines, "Older receipts can omit registrations in shared files. Restore the original lock if versions or agents changed. Back up edits before rebuilding, especially if the local receipt is missing.")
+	if len(project.Agents) == 0 {
+		lines = append(lines, "No agents are selected. If this package had native outputs, reselect the original agents in agents.yaml before rebuilding the lock.")
+	}
+	var operand string
+	pins := dependency.MissingTesslPins(project)
+	if len(pins) > 1 {
+		lines = append(lines, "Restore the reviewed "+dependency.LockFilename+" from backup for "+strings.Join(pins, ", ")+", then retry:")
+	} else {
+		if len(pins) == 1 {
+			operand = pins[0]
+		} else if runtime.GOOS == "windows" {
+			operand = source + "@" + project.Dependencies[index].Requested
+		}
+		lines = append(lines, "Rebuild the lock, then retry:", cli.InstallForUninstall(ctx, root, operand))
+	}
+	lines = append(lines, retry)
+	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: cause}.WithMessage("%s"+strings.Repeat("\n%s", len(lines)-1), lines...)
 }
 
 func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme, lockOnly bool) (bool, error) {
@@ -188,9 +244,13 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 		if err != nil {
 			return false, err
 		}
-		agents, shared, err := coveredAgents(state)
-		if err != nil || len(agents) == 0 && !shared {
+		ledger, err := realize.DecodeLedger(state.Lock.Realization)
+		if err != nil {
 			return false, err
+		}
+		agents, shared := coveredAgents(state, ledger)
+		if len(agents) == 0 && !shared {
+			return false, nil
 		}
 	}
 	return project.Recover(ctx)
@@ -211,10 +271,18 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		vendorRemoval = &plan
 	}
-	agents, shared, err := coveredAgents(state)
+	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
 		return UninstallResult{}, err
 	}
+	receipt, _, err := realize.ReadRootStateFile(root, appliedPath)
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	if err := checkReceiptCoverage(ctx, root, receipt, ledger); err != nil {
+		return UninstallResult{}, err
+	}
+	agents, shared := coveredAgents(state, ledger)
 	var unselected []string
 	if lockOnly {
 		if len(state.Project.Agents) == 0 {
@@ -223,6 +291,11 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		agents = []string{}
 	}
 	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
+	if lockOnly {
+		result.deferred = slices.ContainsFunc(ledger.Targets, func(target realize.Target) bool {
+			return slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return removedEntry(entry, source, false) })
+		})
+	}
 	if lockOnly || len(agents) == 0 && !shared {
 		// No adapter work is needed. Publish the prune and any vendor cleanup
 		// intent without rendering, writing a receipt, or inspecting Git.
@@ -255,11 +328,11 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		mode = realize.ModeDryRun
 	}
 	removal.vendor = vendorRemoval
-	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, false, project, nil, removal, nil)
+	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, project, nil, removal, nil)
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {
-			return UninstallResult{}, &RemainingPackagesError{Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err}
+			return UninstallResult{}, &RemainingPackagesError{Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err, retry: cli.UninstallRetry(ctx, root.Name(), source, dryRun, lockOnly)}
 		}
 		return UninstallResult{}, err
 	}
@@ -367,13 +440,9 @@ func settledState(state dependency.State) dependency.State {
 }
 
 // coveredAgents includes configured agents and owners of existing outputs.
-func coveredAgents(state dependency.State) ([]string, bool, error) {
-	ledger, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil {
-		return nil, false, err
-	}
+func coveredAgents(state dependency.State, ledger realize.Ledger) ([]string, bool) {
 	agents, shared := retainedOutputs(ledger)
 	agents = append(agents, state.Project.Agents...)
 	slices.Sort(agents)
-	return slices.Compact(agents), shared, nil
+	return slices.Compact(agents), shared
 }

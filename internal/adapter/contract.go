@@ -128,9 +128,11 @@ type LinkSnapshot interface {
 
 // Package is one resolved dependency's manifest plus its declared file tree.
 type Package struct {
-	Source   string
-	Root     fs.FS
-	Manifest manifest.Manifest
+	// GrokSkillAliases maps equivalent declared IDs to their shared Grok directory.
+	GrokSkillAliases map[string]string
+	Source           string
+	Root             fs.FS
+	Manifest         manifest.Manifest
 }
 
 // DetectRequest is the input to Adapter.Detect.
@@ -286,8 +288,9 @@ const maxSnapshotBytes = 32 << 20
 // and special files at the leaf, rejects symlinks in parent path components,
 // and caps the content returned by ReadFile.
 type RootSnapshot struct {
-	root         *os.Root
 	removedHosts []string
+	root         *os.Root
+	agents       []string
 }
 
 // NewRootSnapshot opens dir as a root-confined project Snapshot. The caller
@@ -305,8 +308,8 @@ func NewRootSnapshot(dir string) (*RootSnapshot, error) {
 }
 
 // SnapshotFromRoot borrows the invocation's directory for confined snapshot reads.
-func SnapshotFromRoot(root *os.Root) Snapshot {
-	return &RootSnapshot{root: root}
+func SnapshotFromRoot(root *os.Root, agents ...string) Snapshot {
+	return &RootSnapshot{root: root, agents: agents}
 }
 
 // SnapshotAfterMigration previews the working tree after init's instructed

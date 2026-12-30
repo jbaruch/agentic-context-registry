@@ -46,7 +46,7 @@ func TestInitMigratesProjectInstructions(t *testing.T) {
 
 	run := project.run(0, "init", "--non-interactive")
 	for _, step := range []string{
-		"git rm --cached -- AGENTS.md CLAUDE.md", "rm -f -- AGENTS.md CLAUDE.md", "\n  acr install\n",
+		"git rm --cached -- AGENTS.md CLAUDE.md", "rm -f -- AGENTS.md CLAUDE.md", "\n  acr install --project '" + project.root + "'\n",
 		"git add -- agents.yaml AGENTS.source.md .agents/.gitignore .agents/registry.lock", "git commit",
 	} {
 		if !strings.Contains(run.stdout, step) {

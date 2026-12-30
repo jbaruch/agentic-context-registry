@@ -90,6 +90,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
 	var sharingNotice cli.Notice
+	var sharedSkills bool
 	var checked []realize.StateFile
 	var checkedMigration instructionMigration
 	var before []realize.StateFile
@@ -116,8 +117,9 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 				if err := check(ctx, root, &state, migration.prose, migration.hosts); err != nil {
 					return dependency.State{}, Result{}, instructionMigration{}, err
 				}
-				if state.Project.SharedSkills && !project.SharedSkills {
-					sharingNotice, err = dependency.SharedSkillsNotice(files[0].BeforeContent, dryRun)
+				sharedSkills = state.Project.SharedSkills
+				if sharedSkills != project.SharedSkills {
+					sharingNotice, err = dependency.SharedSkillsNotice(files[0].BeforeContent, sharedSkills, dryRun)
 					if err != nil {
 						return dependency.State{}, Result{}, instructionMigration{}, err
 					}
@@ -172,7 +174,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	}
 	state.Project.Agents = agents
 	if sharingNotice.Code != "" {
-		state.Project.SharedSkills = true
+		state.Project.SharedSkills = sharedSkills
 		state.Project.SchemaVersion = max(state.Project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 	}
 	state.Project.Freshness = selection.Freshness
@@ -187,8 +189,9 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 
 // Snapshot is the agents.yaml before-image a proposal was built from.
 type Snapshot struct {
-	Exists  bool
-	Content []byte
+	LockExists bool
+	Exists     bool
+	Content    []byte
 }
 
 // StoredSnapshot returns the stored selection and the exact agents.yaml
@@ -202,7 +205,9 @@ func StoredSnapshot(root string) (Selection, Snapshot, error) {
 	var snapshot Snapshot
 	for _, file := range files {
 		if file.Path == dependency.ProjectFilename {
-			snapshot = Snapshot{Exists: file.BeforeExists, Content: file.BeforeContent}
+			snapshot.Exists, snapshot.Content = file.BeforeExists, file.BeforeContent
+		} else if file.Path == dependency.LockFilename {
+			snapshot.LockExists = file.BeforeExists
 		}
 	}
 	project := state.Project
@@ -214,22 +219,27 @@ func StoredSnapshot(root string) (Selection, Snapshot, error) {
 // that stopped the write when the live instruction layout rejects the
 // selection.
 type Selected struct {
-	Stored    []string
-	Written   bool
-	Conflicts []adapter.SelectionConflict
+	LockUnavailable bool
+	Stored          []string
+	Written         bool
+	Conflicts       []adapter.SelectionConflict
 }
 
 // SelectAgents replaces only the stored agents, and only while agents.yaml
 // still holds exactly the before-image snapshot (a deleted file included) and layout accepts the selection
 // under the setup claim, so any change another acr init or an editor made
 // meanwhile is kept and a selection realization would refuse is never written.
-func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []string, layout Layout) (selected Selected, err error) {
+func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []string, layout Layout, requireLock bool) (selected Selected, err error) {
 	project, release, err := realize.ClaimSetupMutation(ctx, root, false)
 	if err != nil {
 		return Selected{}, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
 	state, before, err := dependency.LoadRootStateFiles(project)
+	if requireLock && (err != nil || !before[1].BeforeExists) {
+		// Uninstall reports the live refusal, including its recovery commands.
+		return Selected{LockUnavailable: true}, nil
+	}
 	if err != nil {
 		return Selected{}, err
 	}

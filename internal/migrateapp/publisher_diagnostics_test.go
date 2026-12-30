@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -346,20 +345,10 @@ func TestNativeTargetNamesThroughMigrate(t *testing.T) {
 	for _, test := range []struct{ name, artifacts, target string }{
 		{"skill", "  skills:\n    - id: " + id + "\n      path: skills/a\n", `read ".claude/skills/acr__example__alpha__q`},
 		{"hook", "  hooks:\n    - id: " + id + "\n      event: session-start\n      path: rules/a.md\n", `create parents for ".claude/hooks/acr__example__alpha__q`},
-		{"rule", "  rules:\n    - id: " + id + "\n      path: rules/a.md\n      activation:\n        mode: always\n", `apply create ".cursor/rules/acr__example__alpha__q`},
 	} {
 		for _, jsonOutput := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/json=%t", test.name, jsonOutput), func(t *testing.T) {
 				root := seedMappedConsumer(t, "latest")
-				if test.name == "rule" {
-					// Only Cursor gives each rule a file of its own.
-					if err := os.MkdirAll(filepath.Join(root, ".cursor/skills"), 0o755); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Symlink("../../.tessl/plugins/example/alpha/skills/review-change", filepath.Join(root, ".cursor/skills/tessl__review-change")); err != nil {
-						t.Fatal(err)
-					}
-				}
 				transport := hostileRelease(t, "v1.0.0", map[string]string{"agent-plugin.yaml": head + test.artifacts, "rules/a.md": "Always.\n", "skills/a/SKILL.md": "# A\n"}, nil)
 				message, cause, _ := runDiagnostic(t, productionMigrateApplication(t, transport), jsonOutput,
 					"migrate", "tessl", "--project", root, "--non-interactive", "--map", "example/alpha=github:example/alpha")

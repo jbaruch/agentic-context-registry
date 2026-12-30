@@ -252,3 +252,30 @@ func TestTrackedProjectSourceRetainsClaudeImport(t *testing.T) {
 		t.Fatal(body)
 	}
 }
+
+func TestCursorSubsetChecksRetainedProjectSource(t *testing.T) {
+	project, _, state, _ := realizationFixture(t)
+	state.Project.Dependencies, state.Lock.Dependencies = nil, nil
+	state.Project.Agents = []string{"codex", "cursor"}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	gitFixtureCommand(t, project, "init", "-q")
+	source := filepath.Join(project, "AGENTS.source.md")
+	writeFixture(t, source, []byte("First version.\n"), 0644)
+	app := NewApplication(nil)
+	realizeProject(t, app, project)
+	check := []string{"check", "--agent", "cursor", "--project", project}
+	if _, stderr, code := runCLI(t, app, check...); code != 0 {
+		t.Fatalf("current root: %s", stderr)
+	}
+	writeFixture(t, source, []byte("Updated instructions.\n"), 0644)
+	if _, stderr, code := runCLI(t, app, check...); code == 0 || !strings.Contains(stderr, "--agent codex") {
+		t.Fatalf("stale root: exit %d, %s", code, stderr)
+	}
+	realizeProject(t, app, project)
+	if _, stderr, code := runCLI(t, app, check...); code != 0 {
+		t.Fatalf("refreshed root: %s", stderr)
+	}
+}

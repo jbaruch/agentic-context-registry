@@ -271,7 +271,7 @@ func TestResolveStateDropsSupersededVendorSource(t *testing.T) {
 	mappings := []migrate.Mapping{{From: identity, Source: "github:" + identity, Requested: "v1.0.0", Explicit: true}}
 	github := retainedRemote(t)
 
-	desired, _, err := newService(github).resolveState(context.Background(), existing, mappings, nil)
+	desired, _, err := newService(github).resolveState(context.Background(), ".", existing, mappings, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestCompatibleProjectStateAcceptsAddedMappedDependencies(t *testing.T) {
 			{Source: "github:two/pkg", Requested: "v2.0.0", Tag: "v2.0.0"},
 		}},
 	}
-	if err := compatibleProjectState(existing, desired); err != nil {
+	if err := compatibleProjectState(".", existing, desired); err != nil {
 		t.Fatalf("adding a mapped package = %v, want acceptance", err)
 	}
 
@@ -328,7 +328,7 @@ func TestCompatibleProjectStateAcceptsAddedMappedDependencies(t *testing.T) {
 			}
 			mutate(&mutated)
 			var migrationErr *Error
-			if err := compatibleProjectState(existing, mutated); !errors.As(err, &migrationErr) || migrationErr.Code != cli.CodeProjectStateConflict {
+			if err := compatibleProjectState(".", existing, mutated); !errors.As(err, &migrationErr) || migrationErr.Code != cli.CodeProjectStateConflict {
 				t.Fatalf("error = %#v, want %s", err, cli.CodeProjectStateConflict)
 			}
 		})

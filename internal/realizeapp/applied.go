@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -22,12 +26,13 @@ type checkoutEvidence struct {
 	file       realize.StateFile
 	comparison realize.Ledger
 	eligible   realize.Ledger
+	bound      realize.Ledger
 	problem    string
 }
 
-func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.Ledger, mode realize.Mode) (checkoutEvidence, error) {
+func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.Ledger, mode realize.Mode, selected []string) (checkoutEvidence, error) {
 	evidence := checkoutEvidence{comparison: committed, eligible: realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}}
-	if err := refuseTrackedApplied(ctx, root); err != nil {
+	if err := refuseTrackedApplied(ctx, root, selected); err != nil {
 		return evidence, err
 	}
 	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
@@ -38,7 +43,7 @@ func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.
 			return evidence, err
 		}
 		if mode != realize.ModeCheck && mode != realize.ModeDryRun {
-			return evidence, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry 'acr realize'"), "preserve .agents/registry.lock")
+			return evidence, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry '"+cli.AgentProjectCommand(root.Name(), selected, "realize")+"'"), "preserve .agents/registry.lock")
 		}
 	} else if !exists {
 		evidence.problem = appliedPath + " is missing last-applied evidence"
@@ -50,7 +55,7 @@ func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.
 			var comparison, eligible realize.Ledger
 			comparison, eligible, err = realize.RootComparisonLedger(root, committed, decoded)
 			if err == nil {
-				evidence.comparison, evidence.eligible = comparison, eligible
+				evidence.comparison, evidence.eligible, evidence.bound = comparison, eligible, decoded
 				return evidence, nil
 			}
 		}
@@ -69,7 +74,7 @@ func generatedLedger(ledger realize.Ledger) realize.Ledger {
 	return generated
 }
 
-func refuseTrackedApplied(ctx context.Context, root *os.Root) error {
+func refuseTrackedApplied(ctx context.Context, root *os.Root, selected []string) error {
 	tracked, err := realize.TrackedPathAliases(ctx, root, appliedPath)
 	if err != nil {
 		return err
@@ -93,7 +98,7 @@ func refuseTrackedApplied(ctx context.Context, root *os.Root) error {
 		// A missing potential alias cannot establish that creating the reserved
 		// spelling is safe on this filesystem. Refuse without changing the index.
 		if normalized == appliedPath || alias || receiptErr != nil || err != nil {
-			return diagnostic.WithAdvice(fmt.Errorf("%s is tracked by Git", indexed), fmt.Sprintf("run 'git rm --cached -- %s' to keep last-applied evidence local, then retry 'acr realize'", indexed))
+			return diagnostic.WithAdvice(fmt.Errorf("%s is tracked by Git", indexed), fmt.Sprintf("run 'git rm --cached -- %s' to keep last-applied evidence local, then retry '%s'", indexed, cli.AgentProjectCommand(root.Name(), selected, "realize")))
 		}
 	}
 	return nil
@@ -124,4 +129,73 @@ func appliedIgnore(before realize.StateFile, exists bool) realize.StateFile {
 	}
 	before.Content, before.Mode = content, mode
 	return before
+}
+
+// CheckMissingLock rejects edits before dependency resolution can publish a replacement lock.
+// File bindings change on edit, so use recorded hashes even for unbound targets.
+func CheckMissingLock(directory string) error {
+	root, err := realize.OpenProjectRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	state, _, err := dependency.LoadRootStateFiles(root)
+	if err != nil || len(state.Lock.Realization) != 0 {
+		return err
+	}
+	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
+	if err != nil || !exists {
+		return err
+	}
+	ledger, err := realize.RecoveryLedger(file.Content)
+	conflict := cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: err}
+	if err != nil {
+		return conflict.WithMessage("Cannot verify %s: %v\nRestore the original lock from Git or a backup.", appliedPath, err)
+	}
+	configs := priorConfigOptions(ledger)
+	var edited []string
+	for _, target := range ledger.Targets {
+		live, exists, err := realize.ReadRootStateFile(root, target.Path)
+		if err != nil || exists && !preserve.MatchesOutput(target, live.Content, configs[target.Path].ConfigFormat) {
+			edited = append(edited, target.Path)
+		}
+	}
+	if len(edited) == 0 {
+		return nil
+	}
+	return conflict.WithMessage("Nothing was written. Changed or unreadable outputs: %s\nRestore %s from Git or a backup, or move your edits and any personal content elsewhere and delete the listed files. Then run the same command again.", strings.Join(edited, ", "), dependency.LockFilename)
+}
+
+// Receipt-only paths can block a rebuild, but never authorize removing a file.
+func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.StateFile, next realize.Ledger) error {
+	if !file.BeforeExists {
+		return nil
+	}
+	previous, err := realize.DecodeAppliedReceipt(file.Content)
+	if err != nil {
+		if len(next.Targets) != 0 {
+			// A usable ledger already describes these outputs. The normal
+			// realization path reports an unusable receipt.
+			return nil
+		}
+		return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: err}.WithMessage("Cannot verify prior outputs from %s: %v\nRestore the original lock from backup before retrying.", appliedPath, err)
+	}
+	covered := make(map[string]bool, len(next.Targets))
+	for _, target := range next.Targets {
+		covered[target.Path] = true
+	}
+	var paths []string
+	for _, target := range previous.Targets {
+		if covered[target.Path] {
+			continue
+		}
+		if _, err := root.Lstat(target.Path); !errors.Is(err, os.ErrNotExist) {
+			paths = append(paths, target.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	slices.Sort(paths)
+	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("The ownership lock does not cover these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents and run:\n%s", appliedPath, strings.Join(paths, ", "), cli.InstallForUninstall(ctx, root.Name(), ""))
 }

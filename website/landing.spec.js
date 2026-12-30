@@ -27,16 +27,15 @@ test('compare plugin distribution and replay the example', async ({ page }) => {
   const missingScript = demo.getByText('No doctor.py', { exact: true })
   await expect(missingScript.first()).toBeVisible()
   await expect(demo.getByText('Copy SKILL.md', { exact: true })).toBeVisible()
-  await expect(demo.locator('.file')).toHaveCount(4)
+  await expect(demo.locator('.file')).toHaveCount(3)
   await demo.getByRole('radio', { name: 'Without ACR' }).focus()
   await page.keyboard.press('ArrowRight')
   await expect(demo.locator('.file')).toHaveText([
-    'Claude Code.claude/skills/4 skills',
-    'Cursor.cursor/skills/4 skills',
-    'Codex.codex/skills/4 skills',
-    'Grok, GitHub Copilot CLI and Antigravity.agents/skills/4 skills',
+    'Claude Code, Grok and Copilot CLI.claude/skills/4 skills',
+    'Codex and Cursor CLI.codex/skills/4 skills',
+    'Antigravity.agent/skills/4 skills',
   ])
-  await expect(demo.getByText('sharedSkills: true', { exact: true })).toBeVisible()
+  await expect(demo.getByText(/Cursor desktop merges the Claude and Codex copies into one entry per skill/)).toBeVisible()
   await expect(demo.getByText('acr install jbaruch/agentic-unifi', { exact: true })).toBeVisible()
   await demo.getByRole('button', { name: 'Replay' }).click()
   await expect(missingScript.first()).toBeVisible()
@@ -107,9 +106,7 @@ test('visitors can distinguish shipped checks from upcoming features', async ({ 
     'href', 'https://github.com/jbaruch/agentic-context-registry/releases/latest')
   await page.getByText('Help people find your plugin').click()
   const catalog = page.getByRole('link', { name: 'searchable catalog' })
-  await expect(catalog).toHaveAttribute(
-    'href', 'https://github.com/jbaruch/agentic-context-registry/issues/430')
-  await expect(catalog.locator('..')).toContainText(/planned.*public GitHub repositories only/)
+  await expect(catalog).toHaveAttribute('href', './catalog/')
   const quality = page.locator('#quality')
   await expect(quality.getByRole('row', { name: /Lint/ })).toContainText('acr lint')
   await expect(quality.getByRole('row', { name: /Review/ })).toContainText('acr review --runner codex')

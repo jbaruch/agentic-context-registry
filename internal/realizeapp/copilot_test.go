@@ -84,13 +84,18 @@ func TestCopilotRefusesRuleHosts(t *testing.T) {
 	}
 }
 
-func TestCopilotRefusesTwoSkillTrees(t *testing.T) {
+func TestCopilotReportsRequiredSharedAndClaudeTrees(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"claude-code", "copilot"}, true)
 	stdout, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-	if code != cli.ExitConflict || !strings.Contains(stderr, "unsupported_adapter_capability") || !strings.Contains(stderr, ".claude/skills and .agents/skills") {
+	if code != cli.ExitSuccess || !strings.Contains(stdout, "Copilot lists one entry per skill name across .agents/skills and .claude/skills.") {
 		t.Fatalf("realize exit %d: %s %s", code, stdout, stderr)
 	}
-	assertCopilotAbsent(t, root, ".claude/skills", ".agents/skills")
+	assertCopilotAbsent(t, root, ".github/skills")
+	for _, tree := range []string{".agents/skills", ".claude/skills"} {
+		if _, err := os.Stat(filepath.Join(root, tree)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestCopilotReusesClaudePackageHooks(t *testing.T) {
@@ -138,9 +143,10 @@ func TestSubsetRefusesCopyBesideRetainedCopilot(t *testing.T) {
 		name          string
 		rules, skills bool
 		absent        string
+		detail        string
 	}{
-		{"rules only", true, false, "CLAUDE.md"},
-		{"skills only", false, true, ".claude/skills"},
+		{"rules only", true, false, "CLAUDE.md", "claude-code would add a second copy"},
+		{"skills only", false, true, ".claude/skills", "keeps the copilot skills already realized in .github/skills and would add the .claude/skills copy"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root, app := copilotRetainedFixture(t, test.rules, test.skills)
@@ -148,7 +154,7 @@ func TestSubsetRefusesCopyBesideRetainedCopilot(t *testing.T) {
 				t.Fatal(stderr)
 			}
 			_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "claude-code")
-			if code != cli.ExitUsage || !strings.Contains(stderr, "claude-code would add a second copy") {
+			if code != cli.ExitUsage || !strings.Contains(stderr, test.detail) {
 				t.Fatalf("realize exit %d: %s", code, stderr)
 			}
 			assertCopilotAbsent(t, root, test.absent)
@@ -314,7 +320,7 @@ func TestCopilotNativeHooks(t *testing.T) {
 	}
 }
 
-func TestCopilotReportsSkippedHooksOnFirstInstall(t *testing.T) {
+func TestCopilotReportsSkippedHooksInJSON(t *testing.T) {
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	source, err := filepath.Abs("../preserve/testdata/json-existing/package")
 	if err != nil {
@@ -329,16 +335,10 @@ func TestCopilotReportsSkippedHooksOnFirstInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := NewApplication(noRemote{})
-	for _, step := range []struct {
-		args []string
-		want int
-	}{
-		{[]string{"install", source}, 1},
-		{[]string{"update"}, 0},
-	} {
-		stdout, stderr, code := runCLI(t, app, append(step.args, "--project", root, "--json")...)
+	for _, args := range [][]string{{"install", source}, {"update"}} {
+		stdout, stderr, code := runCLI(t, app, append(args, "--project", root, "--json")...)
 		if code != cli.ExitSuccess {
-			t.Fatalf("%s exit %d: %s", step.args[0], code, stderr)
+			t.Fatalf("%s exit %d: %s", args[0], code, stderr)
 		}
 		skipped := 0
 		for _, notice := range grokNotices(t, stdout) {
@@ -346,8 +346,8 @@ func TestCopilotReportsSkippedHooksOnFirstInstall(t *testing.T) {
 				skipped++
 			}
 		}
-		if skipped != step.want || strings.Count(stderr, adapter.CodeHookSkipped+":") != step.want {
-			t.Errorf("%s: want %d skipped hooks in stderr and JSON: %s %s", step.args[0], step.want, stderr, stdout)
+		if skipped != 1 || strings.Count(stderr, adapter.CodeHookSkipped+":") != 1 {
+			t.Errorf("%s: want one skipped hook in stderr and JSON: %s %s", args[0], stderr, stdout)
 		}
 		assertCopilotAbsent(t, root, copilot.HooksConfig)
 	}
@@ -364,18 +364,20 @@ func TestCopilotSkipsHooksOutsideGitRoot(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root, app := copilotHookFixture(t, []string{"copilot"})
 			test.layout(t, root)
-			stdout, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-			if code != cli.ExitSuccess || stderr != "" || len(grokNotices(t, stdout)) != 0 {
+			stdout, stderr, code := runCLI(t, app, "realize", "--project", root)
+			if code != cli.ExitSuccess || strings.Contains(stderr, adapter.CodeHookSkipped) {
 				t.Fatalf("current realize exit %d: %s %s", code, stdout, stderr)
 			}
 			assertCopilotAbsent(t, root, copilot.HooksConfig)
-			stdout, stderr, code = runCLI(t, app, "check", "--project", root, "--json")
-			if code != cli.ExitSuccess || !strings.Contains(stderr, "ACR writes no Copilot hook") {
-				t.Fatalf("check exit %d: %s", code, stderr)
-			}
-			notices := grokNotices(t, stdout)
-			if len(notices) != 6 || notices[0].Code != adapter.CodeHookSkipped {
-				t.Fatalf("hook notices = %+v", notices)
+			for _, command := range []string{"realize", "check"} {
+				stdout, stderr, code = runCLI(t, app, command, "--project", root, "--json")
+				if code != cli.ExitSuccess || !strings.Contains(stderr, "ACR writes no Copilot hook") {
+					t.Fatalf("%s exit %d: %s", command, code, stderr)
+				}
+				notices := grokNotices(t, stdout)
+				if len(notices) != 6 || notices[0].Code != adapter.CodeHookSkipped {
+					t.Fatalf("%s hook notices = %+v", command, notices)
+				}
 			}
 		})
 	}

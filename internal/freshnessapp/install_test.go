@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 )
@@ -66,7 +68,7 @@ func (realizer *fakeRealizer) ApplyReconciled(context.Context, *os.Root, depende
 	return realizeapp.Result{}, errors.New("unexpected skills-sh transaction")
 }
 
-func (realizer *fakeRealizer) ApplyResolved(context.Context, string, dependency.ChangeResult, bool) (realizeapp.Result, error) {
+func (realizer *fakeRealizer) RefreshResolved(context.Context, string, dependency.ChangeResult) (realizeapp.Result, error) {
 	realizer.calls++
 	return realizer.result, realizer.err
 }
@@ -92,7 +94,7 @@ func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got := affectedAgents(test.plan, previous)
+			got := affectedAgents(realizeapp.Result{Plan: test.plan}, previous)
 			if strings.Join(got, ",") != strings.Join(test.want, ",") {
 				t.Fatalf("affectedAgents() = %#v, want %#v", got, test.want)
 			}
@@ -120,6 +122,42 @@ func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 	// Files changed without a version change, so the notice names only agents.
 	if want := "Restart affected agents to load freshness changes: claude-code."; result.Notices[0].Message != want || len(result.Versions) != 0 {
 		t.Fatalf("notice = %q, versions = %v, want %q and no versions", result.Notices[0].Message, result.Versions, want)
+	}
+}
+
+func TestRestartIncludesCursorBorrowingClaudeSkillsAndRootRules(t *testing.T) {
+	t.Setenv("CURSOR_USER_DATA_DIR", t.TempDir())
+	agents := []string{"claude-code", "cursor"}
+	result := realizeapp.Result{Agents: agents, SkillLayout: (adapter.Selection{Agents: agents}).SkillLayout(t.Context())}
+	for _, file := range []string{".claude/skills/demo/run.sh", "AGENTS.md"} {
+		result.Plan = realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: file}}}
+		previous := realize.Ledger{Targets: []realize.Target{{Path: file, Entries: []realize.Entry{{Adapter: "claude-code"}}}}}
+		previous.Targets = append(previous.Targets, realize.Target{Path: ".claude/skills/demo/SKILL.md"})
+		if got := strings.Join(affectedAgents(result, previous), ","); got != "claude-code,cursor" {
+			t.Fatalf("agents affected by %s: %s", file, got)
+		}
+	}
+}
+
+func TestRestartUsesWinningSkillAndUnchangedRuleImport(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
+	agents := []string{"claude-code", "codex", "cursor"}
+	result := realizeapp.Result{Agents: agents, SkillLayout: (adapter.Selection{Agents: agents}).SkillLayout(t.Context())}
+	previous := realize.Ledger{Targets: []realize.Target{
+		{Path: ".claude/skills/demo/SKILL.md"}, {Path: ".codex/skills/demo/SKILL.md"}, {Path: ".cursor/skills/demo/SKILL.md"},
+		{Path: "AGENTS.md", Entries: []realize.Entry{{Adapter: "codex"}}},
+		{Path: "CLAUDE.md", Entries: []realize.Entry{{Source: adapter.ProjectBlockSource, Adapter: "claude-code", ArtifactID: "shared-rule-import"}}},
+	}}
+	for path, want := range map[string]string{".claude/skills/demo/run.sh": "claude-code", "AGENTS.md": "claude-code,codex,cursor"} {
+		result.Plan = realize.Plan{NextLedger: previous, Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: path}}}
+		if got := strings.Join(affectedAgents(result, previous), ","); got != want {
+			t.Fatalf("agents affected by %s: %s, want %s", path, got, want)
+		}
+	}
+	result.SkillAliases = map[string]map[string]string{"demo": {".grok/skills": ".claude/skills"}}
+	result.Plan = realize.Plan{NextLedger: previous, Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: ".claude/skills/demo/run.sh"}}}
+	if got := strings.Join(affectedAgents(result, previous), ","); got != "claude-code,cursor" {
+		t.Fatalf("winning linked skill reader omitted: %s", got)
 	}
 }
 
@@ -183,40 +221,71 @@ func TestInstallModeReportsMovedVersions(t *testing.T) {
 	}
 }
 
+type pinnedSkillGitHub struct{ offlineGitHub }
+
+func (pinnedSkillGitHub) PublicDefaultCommit(context.Context, dependency.Repository) (string, error) {
+	return "", errors.New("unexpected lookup for pinned skill")
+}
+
+func (pinnedSkillGitHub) MaterializePublicSkill(context.Context, dependency.LockedDependency) (dependency.MaterializedPackage, string, func() error, error) {
+	pkg := dependency.MaterializedPackage{
+		Root:     "../preserve/testdata/markdown-existing/package",
+		Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Skills: []manifest.SkillArtifact{{ID: "review-change", Path: "skills/review-change"}}}},
+	}
+	return pkg, "sha256:" + strings.Repeat("b", 64), func() error { return nil }, nil
+}
+
 func TestAutomaticLocalUpdateReportsNewSkippedHookOnce(t *testing.T) {
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	project, source := t.TempDir(), t.TempDir()
-	state := dependency.State{
-		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"antigravity"}, Freshness: "install"},
-		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
-	}
-	if err := dependency.WriteState(project, state); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/json-existing/package")); err != nil {
-		t.Fatal(err)
-	}
-	now := runnerNow
-	app := NewApplication(offlineGitHub{}, WithClock(func() time.Time { return now }))
-	var stdout, stderr bytes.Buffer
-	if code := cli.New(&stdout, &stderr, app, cli.Build{}).Run(t.Context(), []string{"install", source, "--project", project}); code != 0 {
-		t.Fatalf("install exited %d: %s", code, &stderr)
-	}
-	path := filepath.Join(source, "agent-plugin.yaml")
-	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	content = append(content, []byte("    - id: end\n      path: hooks/session-start.sh\n      event: session-end\n")...)
-	if err := os.WriteFile(path, content, 0644); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []int{1, 0} {
-		_, notices, code := runFreshnessCLI(t, app, project, "install", false)
-		if code != 0 || strings.Count(notices, adapter.CodeHookSkipped+":") != want || strings.Count(notices, `hook "end" (session-end)`) != want {
-			t.Fatalf("freshness exited %d, want %d skipped end hook notices: %s", code, want, notices)
-		}
-		now = now.Add(48 * time.Hour)
+	for _, tc := range []struct {
+		name            string
+		withPinnedSkill bool
+	}{
+		{"RefreshResolved", false},
+		{"ApplyReconciled", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			project, source := t.TempDir(), t.TempDir()
+			state := dependency.State{
+				Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"antigravity"}, Freshness: "install", SharedSkills: true},
+				Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+			}
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.CopyFS(source, os.DirFS("../preserve/testdata/json-existing/package")); err != nil {
+				t.Fatal(err)
+			}
+			now := runnerNow
+			app := NewApplication(pinnedSkillGitHub{}, WithClock(func() time.Time { return now }))
+			var stdout, stderr bytes.Buffer
+			if code := cli.New(&stdout, &stderr, app, cli.Build{}).Run(t.Context(), []string{"install", source, "--project", project}); code != 0 {
+				t.Fatalf("install exited %d: %s", code, &stderr)
+			}
+			if tc.withPinnedSkill {
+				args := []string{"install", "skills-sh:example/skills#review-change@" + strings.Repeat("a", 40), "--project", project}
+				if code := cli.New(&stdout, &stderr, app, cli.Build{}).Run(t.Context(), args); code != 0 {
+					t.Fatalf("install pinned skill exited %d: %s", code, &stderr)
+				}
+			}
+			path := filepath.Join(source, "agent-plugin.yaml")
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content = append(content, []byte("    - id: end\n      path: hooks/session-start.sh\n      event: session-end\n")...)
+			if err := os.WriteFile(path, content, 0644); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []int{1, 0} {
+				_, notices, code := runFreshnessCLI(t, app, project, "install", false)
+				if code != 0 || strings.Count(notices, CodeUpdated+":") != want || strings.Contains(notices, CodeRestartRequired+":") ||
+					strings.Count(notices, adapter.CodeHookSkipped+":") != want || strings.Count(notices, `hook "end" (session-end)`) != want {
+					t.Fatalf("freshness exited %d, want %d skipped end hook notices: %s", code, want, notices)
+				}
+				now = now.Add(48 * time.Hour)
+			}
+		})
 	}
 }
 
@@ -302,7 +371,7 @@ func TestSessionStartInstallModeRespectsHolds(t *testing.T) {
 	if !strings.Contains(result.Notices[0].Message, "acr resume github:owner/plugin") {
 		t.Fatalf("notice = %q, want the resume command", result.Notices[0].Message)
 	}
-	if text := result.Notices[0].TextMessage; !strings.HasSuffix(text, "\nReview it, then run `acr resume github:owner/plugin` to resume latest.") || strings.Contains(text, "; ") {
+	if text := result.Notices[0].TextMessage; !strings.HasSuffix(text, "\nReview it, then run `acr resume github:owner/plugin --project '"+project+"'` to resume latest.") || strings.Contains(text, "; ") {
 		t.Fatalf("notice text = %q, want the cause and resume advice on separate lines", text)
 	}
 }

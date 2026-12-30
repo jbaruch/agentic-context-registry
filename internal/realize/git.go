@@ -431,7 +431,7 @@ func (state gitContext) legacyExcludeMarkers() ([]byte, []byte) {
 func (state gitContext) retainedExclusionNote(begin, end string) TransactionNote {
 	filename := filepath.Join(state.layout.info.Path, gitExcludeName)
 	return TransactionNote{Code: "ambiguous_legacy_git_exclusion", Path: gitExcludePath,
-		Message: fmt.Sprintf("Recover pending journals in their owning projects.\nRun 'acr realize' in every registered worktree and nested project that may own this block.\nOnly if no registered owner remains and no ACR command is running, delete the lines from '%s' through '%s' (inclusive) in '%s'.", begin, end, filename)}
+		Message: fmt.Sprintf("Recover pending journals in their owning projects.\nRun full realization in every registered worktree and nested project that may own this block.\nOnly if no registered owner remains and no ACR command is running, delete the lines from '%s' through '%s' (inclusive) in '%s'.", begin, end, filename)}
 }
 
 func ownedExcludeMarkers(worktreeID, prefix string) ([]byte, []byte) {

@@ -61,17 +61,17 @@ must still:
   The filter above is defence in depth, not sanitization.
 
 Set `ACR_CATALOG_TOKEN` to a read-only token for a dedicated GitHub App
-installation or a fine-grained token for a crawler-only account. Grant read
-access to public contents. Reserve the installation or account for the crawler
-across all jobs and tokens. When using an installation token in Actions, bind
-`GITHUB_TOKEN` to `${{ github.token }}` so the crawler can reject the job token.
+installation or a fine-grained token on a crawler-only account with read access to
+public contents. A separate account isolates the quota. When using an installation
+token in Actions, bind `GITHUB_TOKEN` to `${{ github.token }}` so the crawler
+can reject the job token.
 The pass report's `core.used` includes all use of that principal in the current
 quota window. `requests.core` counts attempts, including transport failures.
 After a core request without valid quota headers, the report omits usage and
 projection counts and prints `core.run_out=unavailable` until GitHub confirms
 usage again. The same report includes the independent minute-long code-search
 window under `code_search.*`. Its projection uses the last confirmed search
-reading and attributes the window’s use to the dedicated crawler principal.
+reading and includes other usage by the same account.
 The first page in each window establishes a baseline. Later pages measure
 calls per second since that observation. Before two page observations, the
 estimate uses the window average if GitHub reports multiple calls.
@@ -82,11 +82,13 @@ then, the report prints `code_search.run_out=unavailable`.
 
 ## First publication
 
-Schema 1 includes `stars` from the first published snapshot. Start the crawler
-with `-bootstrap` and publish the resulting file after the website reader is
-deployed. Use that file as `-prior` on the next pass. Discard prepublication
-test snapshots that lack counts. A missing count cannot stand in for zero
-because the page sorts and filters by the observed value.
+The Website workflow passes the snapshot from `https://context.supply/catalog.json`
+as `-prior`. Only an HTTP 404 selects `-bootstrap`. A failed fetch, invalid
+prior or failed crawl stops the scheduled deployment. An empty result replaces
+the prior. An inconclusive check keeps its row and `checked_at`, so the row still
+expires seven days after it was verified. Site-only deployments run
+`acr-catalog -check FILE` before carrying forward the published bytes. See the
+[publishing instructions](../../website/development.md#publishing).
 
 ## Lifecycle per pass
 

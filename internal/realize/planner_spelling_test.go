@@ -46,7 +46,7 @@ func TestExactTargetSpellingTrackedNames(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer root.Close()
-			got, err := exactTargetSpelling(root, tc.target, map[string]bool{tc.indexed: true})
+			got, err := ExactTargetSpelling(root, tc.target, map[string]bool{tc.indexed: true})
 			if err != nil || got {
 				t.Fatalf("exact = %t, %v; want false, nil", got, err)
 			}

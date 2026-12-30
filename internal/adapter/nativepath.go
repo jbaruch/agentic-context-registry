@@ -381,6 +381,8 @@ func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, 
 		remedy := "replace the link with a regular file"
 		if filename == claudeInstructionAlias {
 			remedy = "point project-root CLAUDE.md to a regular file inside the project"
+		} else if filename == "AGENTS.md" {
+			remedy = "preserve the target's instructions and replace the link with a regular file"
 		} else if linkedParent {
 			cause = fmt.Errorf("parent %q must be a directory inside the project or a symlink to one: %w", link, cause)
 			remedy = "point .claude to a directory inside the project with a regular CLAUDE.md"
@@ -600,6 +602,9 @@ func PackageSkillReferences(pkg Package, nativeSkillsRoot string) (SkillReferenc
 		if err != nil {
 			return SkillReferences{}, err
 		}
+		if alias := pkg.GrokSkillAliases[skill.ID]; nativeSkillsRoot == GrokSkillsRoot && alias != "" {
+			name = alias
+		}
 		references.Rebases = append(references.Rebases, SkillRebase{SourceRoot: skill.Path, NativeRoot: path.Join(nativeSkillsRoot, name)})
 	}
 	sort.SliceStable(references.Rebases, func(left, right int) bool {
@@ -648,17 +653,13 @@ func namespacedOutput(id, target string, owner OwnerRef) bool {
 	if root == "" {
 		return false
 	}
-	if id == "cursor" && owner.Kind == ArtifactRule {
-		name, err := NativeArtifactFilename(owner.Source, owner.ArtifactID, ".mdc")
-		return err == nil && target == root+"/rules/"+name
-	}
 	name, err := NativeArtifactName(owner.Source, owner.ArtifactID)
 	if err != nil {
 		return false
 	}
 	switch owner.Kind {
 	case ArtifactSkill:
-		return id != "antigravity" && strings.HasPrefix(target, root+"/skills/"+name+"/")
+		return strings.HasPrefix(target, root+"/skills/"+name+"/")
 	case ArtifactScript:
 		return id != "antigravity" && id != "grok" && id != "copilot" && target == root+"/scripts/"+name+"/"+SourceBasename(owner.SourcePath)
 	case ArtifactHook:

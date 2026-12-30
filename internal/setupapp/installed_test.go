@@ -58,10 +58,9 @@ func assertNoProjectFile(t *testing.T, root string) {
 // First-time setup keeps what the project tree shows and leaves out an agent
 // that only the machine shows when realization would refuse the pair, naming
 // it with what selecting it takes.
-func TestFirstSetupSelectsCompatibleInstalledAgents(t *testing.T) {
+func TestFirstSetupWithholdsConflictingAgentsAndNamesThem(t *testing.T) {
 	t.Parallel()
 
-	const skills = "Grok would load the same package skill"
 	tests := map[string]struct {
 		project    []string
 		commands   []string
@@ -70,35 +69,37 @@ func TestFirstSetupSelectsCompatibleInstalledAgents(t *testing.T) {
 		wantAgents []string
 		wantNotice []string
 	}{
+		"all readers share the import setup adds beside owner notes": {
+			files:      map[string]string{"CLAUDE.md": "Owner instructions.\n"},
+			commands:   []string{"claude", "codex", "cursor-agent", "grok", "copilot", "agy"},
+			wantAgents: []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"},
+		},
 		"grok beside claude-code and cursor": {
-			commands: []string{"claude", "cursor-agent", "grok"}, wantAgents: []string{"claude-code", "cursor"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", skills, "run 'acr init --agent cursor --agent grok' in the project directory, which leaves out claude-code."},
+			files:    map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project rules.\n"},
+			commands: []string{"claude", "cursor-agent", "grok"}, wantAgents: []string{"claude-code", "cursor", "grok"},
 		},
-		"project shows both skill trees and grok": {
-			project: []string{"claude-code", "cursor", "grok"}, wantAgents: []string{"claude-code", "cursor"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", skills},
+		"project grok beside installed claude-code and cursor": {
+			files:   map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project rules.\n"},
+			project: []string{"grok"}, commands: []string{"claude", "cursor-agent"}, wantAgents: []string{"claude-code", "cursor", "grok"},
 		},
-		"project grok stays beside installed claude-code and cursor": {
-			project: []string{"grok"}, commands: []string{"claude", "cursor-agent"}, wantAgents: []string{"cursor", "grok"},
-			wantNotice: []string{"detected_agent_not_selected: claude-code was detected", skills, "run 'acr init --agent claude-code --agent cursor' in the project directory, which leaves out grok."},
-		},
-		"antigravity needs sharedSkills and the command drops cursor": {
-			commands: []string{"agy", "codex", "cursor-agent"}, wantAgents: []string{"codex", "cursor"},
-			wantNotice: []string{"detected_agent_not_selected: antigravity was detected", "package skills only with 'sharedSkills: true'", "run 'acr init --agent antigravity --agent codex' in the project directory, which leaves out cursor (ACR enables shared skills when a plugin needs them)"},
+		"antigravity beside codex and cursor": {
+			commands: []string{"agy", "codex", "cursor-agent"}, wantAgents: []string{"antigravity", "codex", "cursor"},
 		},
 		"cursor beside project antigravity and codex": {
-			project: []string{"antigravity", "codex"}, commands: []string{"cursor-agent"}, wantAgents: []string{"antigravity", "codex"},
-			wantNotice: []string{"detected_agent_not_selected: cursor was detected", "would load package rules twice beside antigravity", "run 'acr init --agent codex --agent cursor' in the project directory, which leaves out antigravity."},
+			project: []string{"antigravity", "codex"}, commands: []string{"cursor-agent"}, wantAgents: []string{"antigravity", "codex", "cursor"},
+		},
+		"cursor provides root rules for antigravity": {
+			commands: []string{"agy", "cursor-agent"}, wantAgents: []string{"antigravity", "cursor"},
 		},
 		"grok where codex rules land in AGENTS.override.md": {
 			project: []string{"codex"}, commands: []string{"grok"}, files: map[string]string{"AGENTS.override.md": "Project notes.\n"}, wantAgents: []string{"codex"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok' in the project directory, which leaves out codex."},
+			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok --project PROJECT', which leaves out codex."},
 		},
 		"project codex and grok with codex also installed in an override layout": {
 			detectTree: true, commands: []string{"codex"},
 			files:      map[string]string{"AGENTS.override.md": "Project notes.\n", ".grok/config.toml": ""},
 			wantAgents: []string{"codex"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok' in the project directory, which leaves out codex."},
+			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok --project PROJECT', which leaves out codex."},
 		},
 		"refusing project antigravity keeps project grok and installed cursor": {
 			detectTree: true, commands: []string{"cursor-agent"},
@@ -142,6 +143,7 @@ func TestFirstSetupSelectsCompatibleInstalledAgents(t *testing.T) {
 				t.Fatalf("stderr = %q, want no notice", stderr)
 			}
 			for _, want := range test.wantNotice {
+				want = strings.ReplaceAll(want, "PROJECT", "'"+root+"'")
 				if !strings.Contains(stderr, want) {
 					t.Fatalf("stderr = %q, want %q", stderr, want)
 				}
@@ -150,7 +152,7 @@ func TestFirstSetupSelectsCompatibleInstalledAgents(t *testing.T) {
 	}
 }
 
-func TestFirstSetupPromptOffersWithheldGrokUnselected(t *testing.T) {
+func TestFirstSetupPromptOffersWithheldAgentsUnselected(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
@@ -162,9 +164,10 @@ func TestFirstSetupPromptOffersWithheldGrokUnselected(t *testing.T) {
 		answer     []string
 		wantNotice bool
 	}{
-		"operator accepts the default": {project: []string{"claude-code", "cursor"}, command: "grok", withheld: "grok", label: "not pre-selected", wantSelect: []string{"claude-code", "cursor"}, answer: []string{"claude-code", "cursor"}, wantNotice: true},
-		"operator adds grok":           {project: []string{"claude-code", "cursor"}, command: "grok", withheld: "grok", label: "not pre-selected", wantSelect: []string{"claude-code", "cursor"}, answer: []string{"claude-code", "cursor", "grok"}},
-		"operator adds antigravity":    {project: []string{"codex"}, command: "agy", withheld: "antigravity", label: "needs sharedSkills", wantSelect: []string{"codex"}, answer: []string{"antigravity", "codex"}},
+		"operator omits antigravity":           {project: []string{"claude-code"}, command: "agy", wantSelect: []string{"claude-code", "antigravity"}, answer: []string{"claude-code"}},
+		"operator accepts antigravity":         {project: []string{"claude-code"}, command: "agy", wantSelect: []string{"claude-code", "antigravity"}, answer: []string{"antigravity", "claude-code"}},
+		"oversized root withholds antigravity": {project: []string{"claude-code"}, command: "agy", withheld: "antigravity", label: "rule limit", wantSelect: []string{"claude-code"}, answer: []string{"claude-code"}, wantNotice: true},
+		"grok is pre-selected":                 {project: []string{"claude-code", "cursor"}, command: "grok", wantSelect: []string{"claude-code", "cursor", "grok"}, answer: []string{"claude-code", "cursor", "grok"}},
 	}
 	for name, test := range tests {
 		test := test
@@ -175,6 +178,18 @@ func TestFirstSetupPromptOffersWithheldGrokUnselected(t *testing.T) {
 				"freshness": {Values: []string{"outdated"}},
 			}}
 			root := t.TempDir()
+			if test.withheld == "antigravity" {
+				if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(strings.Repeat("a", 24_001)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.command == "grok" {
+				for name, content := range map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project rules.\n"} {
+					if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			application := installedApplication(nil, prompter, test.project, test.command)
 
 			_, stderr, exitCode := runSetupCLI(t, application, "init", "--project", root)
@@ -184,7 +199,7 @@ func TestFirstSetupPromptOffersWithheldGrokUnselected(t *testing.T) {
 			}
 			question, _ := prompter.question("agents")
 			if got := selectedOptions(question); !reflect.DeepEqual(got, test.wantSelect) {
-				t.Fatalf("pre-selected agents = %#v, want %#v", got, test.wantSelect)
+				t.Fatalf("pre-selected agents = %#v, want %v", got, test.wantSelect)
 			}
 			for _, option := range question.Options {
 				if option.Value == test.withheld && !strings.Contains(option.Label, test.label) {
@@ -201,8 +216,7 @@ func TestFirstSetupPromptOffersWithheldGrokUnselected(t *testing.T) {
 	}
 }
 
-// The stored layout decides: with sharedSkills an Antigravity that only the
-// machine shows sits beside codex, as the same explicit agent list would.
+// --agent all includes installed agents alongside the stored project selection.
 func TestAgentAllSelectsEveryDetectedAgent(t *testing.T) {
 	t.Parallel()
 
@@ -260,8 +274,8 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 			want: []string{"once a package ships a rule", "acr install github:example/team-plugins", "--agent claude-code --agent codex"},
 		},
 		"init, project conflict with no alternative": {
-			command: []string{"init"}, project: []string{"claude-code", "cursor", "grok"},
-			want:   []string{"--agent all would select claude-code, cursor, grok", "Grok would load the same package skill"},
+			command: []string{"init"}, project: []string{"antigravity"},
+			want:   []string{"--agent all would select antigravity", "24,000-byte"},
 			absent: "for example",
 		},
 	}
@@ -270,6 +284,13 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
+			if reflect.DeepEqual(test.project, []string{"antigravity"}) {
+				if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(strings.Repeat("a", 24001)), 0644); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(filepath.Join(root, "CLAUDE.md"), []byte("Separate Claude instructions.\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
 			inner := &scriptedApplication{}
 			application := installedApplication(inner, &recordingPrompter{interactive: true}, test.project, test.commands...)
 
@@ -324,13 +345,13 @@ func TestAgentAllSurfacesAFailedProjectDetection(t *testing.T) {
 	assertNoProjectFile(t, root)
 }
 
-// TestAgentAllOnCheckLeavesConflictsToRealization passes the grok
+// TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization passes the grok
 // and claude-code pair through: check knows the packages, so its
 // own refusal decides whether a hook makes the pair unusable.
-func TestAgentAllOnCheckLeavesConflictsToRealization(t *testing.T) {
+func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 	t.Parallel()
 
-	for _, command := range []string{"check"} {
+	for _, command := range []string{"realize", "check"} {
 		command := command
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
@@ -356,16 +377,14 @@ const (
 	noticeAdd           = "\nTo also save %s in agents.yaml and write their files:\nacr init %s --non-interactive --project PROJECT\nacr realize --project PROJECT"
 	noticeGrok          = "\n%s: would load duplicate package skills in Grok if a package ships skills."
 	noticeGrokRules     = "\n%s: does not load this project's package rule file exactly once."
-	noticeAgy           = "\nantigravity: needs sharedSkills and a root AGENTS.md from codex or claude-code."
 	noticeAgyContent    = "\nantigravity: root AGENTS.md exceeds or cannot verify Antigravity's rule limit."
-	noticeCursor        = "\ncursor: would load package rules twice beside antigravity."
 	sharedSkillsProject = "schemaVersion: 6\nagents:\n  - codex\nsharedSkills: true\nfreshness: outdated\n"
 	noticeHeldEnd       = "\n"
 )
 
 // Every installed agent the project omits is named. The ones one acr init can
 // add get project-scoped commands that save the selection and write the files.
-func TestCheckNamesInstalledAgentsTheProjectOmits(t *testing.T) {
+func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
@@ -384,32 +403,40 @@ func TestCheckNamesInstalledAgentsTheProjectOmits(t *testing.T) {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "cursor-agent"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, cursor", "claude-code, cursor", "--agent claude-code --agent codex --agent cursor"),
 		},
+		"offer all five missing agents": {
+			stored:     "schemaVersion: 2\nagents: [codex]\nfreshness: outdated\n",
+			commands:   []string{"agy", "claude", "codex", "copilot", "cursor", "grok"},
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity, claude-code, copilot, cursor, grok", "antigravity, claude-code, copilot, cursor, grok", "--agent antigravity --agent claude-code --agent codex --agent copilot --agent cursor --agent grok"),
+		},
 		"everything installed is selected": {stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"codex"}},
 		"nothing installed":                {stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n"},
-		"grok is named but not offered beside a selected claude-code and cursor": {
+		"grok is offered beside a selected claude-code and cursor": {
+			files:  map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project rules.\n"},
 			stored: "schemaVersion: 2\nagents:\n  - claude-code\n  - cursor\nfreshness: outdated\n", commands: []string{"claude", "cursor-agent", "grok"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeGrok+noticeHeldEnd, "grok", "grok"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "grok", "grok", "--agent claude-code --agent cursor --agent grok"),
 		},
-		"claude-code is named but not offered beside a selected grok and the offered cursor": {
+		"claude-code and cursor are offered beside a selected grok": {
+			files:  map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project rules.\n"},
 			stored: "schemaVersion: 7\nagents:\n  - grok\nfreshness: outdated\n", commands: []string{"claude", "cursor-agent", "grok"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeGrok+noticeHeldEnd, "claude-code, cursor", "cursor", "--agent cursor --agent grok", "claude-code"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, cursor", "claude-code, cursor", "--agent claude-code --agent cursor --agent grok"),
 		},
-		"missing grok and claude-code offer claude-code only": {
+		"a separate Claude host prevents offering Grok beside Codex": {
+			files:  map[string]string{"CLAUDE.md": "Separate Claude instructions.\n"},
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "grok"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeGrokRules+noticeHeldEnd, "claude-code, grok", "claude-code", "--agent claude-code --agent codex", "grok"),
 		},
-		"antigravity is named with its layout requirements": {
+		"antigravity is offered beside codex without sharedSkills": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "agy"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeAgy+noticeHeldEnd, "antigravity, claude-code", "claude-code", "--agent claude-code --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity, claude-code", "antigravity, claude-code", "--agent antigravity --agent claude-code --agent codex"),
 		},
 		"antigravity is offered where the layout has sharedSkills": {
 			stored: sharedSkillsProject, commands: []string{"agy"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "antigravity", "--agent antigravity --agent codex"),
 		},
-		"cursor is offered when the override layout withholds antigravity": {
+		"cursor supplies antigravity rules beside the codex override": {
 			stored: sharedSkillsProject, commands: []string{"agy", "cursor-agent"},
 			files:      map[string]string{"AGENTS.override.md": "Project notes.\n"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeAgy+noticeHeldEnd, "antigravity, cursor", "cursor", "--agent codex --agent cursor"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity, cursor", "antigravity, cursor", "--agent antigravity --agent codex --agent cursor"),
 		},
 		"oversized root withholds antigravity even with sharedSkills": {
 			stored: sharedSkillsProject, commands: []string{"agy"},
@@ -426,14 +453,14 @@ func TestCheckNamesInstalledAgentsTheProjectOmits(t *testing.T) {
 			files:      map[string]string{"AGENTS.md": "Project notes.\n", "guide.md": "Project guide.\n"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "antigravity", "--agent antigravity --agent codex"),
 		},
-		"cursor is not offered beside a selected antigravity and codex": {
+		"cursor is offered beside a selected antigravity and codex": {
 			stored: strings.Replace(sharedSkillsProject, "  - codex\n", "  - antigravity\n  - codex\n", 1), commands: []string{"cursor-agent"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeCursor+noticeHeldEnd, "cursor"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "cursor", "cursor", "--agent antigravity --agent codex --agent cursor"),
 		},
 		"no command is suggested where realization would refuse the whole selection": {
-			stored: "schemaVersion: 7\nagents:\n  - claude-code\n  - cursor\n  - grok\nfreshness: outdated\n", commands: []string{"claude", "cursor-agent", "grok", "codex"},
-			files:      map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project notes.\n"},
-			wantReason: "would load duplicate package skills in Grok",
+			stored: "schemaVersion: 7\nagents:\n  - antigravity\n  - claude-code\nfreshness: outdated\n", commands: []string{"agy", "claude", "codex"},
+			files:      map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": strings.Repeat("é", 12_001) + "\n"},
+			wantReason: "exceeds or cannot verify Antigravity's rule limit",
 		},
 		// Every installed agent is missing from the stored selection.
 		"an agents.yaml that selects nothing": {
@@ -443,7 +470,7 @@ func TestCheckNamesInstalledAgentsTheProjectOmits(t *testing.T) {
 	}
 	for name, test := range tests {
 		test := test
-		for _, command := range []string{"check"} {
+		for _, command := range []string{"realize", "check"} {
 			command := command
 			t.Run(name+"/"+command, func(t *testing.T) {
 				t.Parallel()
@@ -472,7 +499,11 @@ func TestCheckNamesInstalledAgentsTheProjectOmits(t *testing.T) {
 					t.Fatalf("fixture must be readable so a silent row is not a failed read: %v", err)
 				}
 
-				stdout, stderr, exitCode := runSetupCLI(t, application, command, "--project", root)
+				args := []string{command, "--project", root}
+				if command == "realize" {
+					args = append(args, "--non-interactive")
+				}
+				stdout, stderr, exitCode := runSetupCLI(t, application, args...)
 
 				if exitCode != cli.ExitSuccess || !strings.Contains(stdout, "done") {
 					t.Fatalf("%s exit = %d, stdout = %q, stderr = %q; a notice must not fail the command", command, exitCode, stdout, stderr)
@@ -520,11 +551,13 @@ func TestInstalledAgentNoticeAccompaniesCheckDrift(t *testing.T) {
 	}
 }
 
-// With nothing else detected the refusal still names the agent setup saw.
 func TestFirstSetupNamesAWithheldAntigravityWhenNothingElseIsDetected(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(strings.Repeat("a", 24001)), 0644); err != nil {
+		t.Fatal(err)
+	}
 	application := installedApplication(nil, &recordingPrompter{interactive: true}, nil, "agy")
 
 	_, stderr, exitCode := runSetupCLI(t, application, "init", "--project", root, "--non-interactive")
@@ -532,12 +565,77 @@ func TestFirstSetupNamesAWithheldAntigravityWhenNothingElseIsDetected(t *testing
 	if exitCode != cli.ExitUsage || !strings.Contains(stderr, "detected_agent_not_selected: antigravity was detected") || !strings.Contains(stderr, "no agent adapter selected") {
 		t.Fatalf("init exit = %d, stderr = %q, want the refusal and the withheld agent", exitCode, stderr)
 	}
-	// sharedSkills alone leaves antigravity without a rule host, so the
-	// notice must not print a command realization would still refuse.
-	if !strings.Contains(stderr, "No 'acr init --agent' command is suggested") || strings.Contains(stderr, "run 'acr init") {
+	// The only detected agent cannot load this root.
+	if strings.Contains(stderr, "run 'acr init") {
 		t.Fatalf("stderr = %q, want no acr init command for antigravity alone", stderr)
 	}
 	assertNoProjectFile(t, root)
+}
+
+func TestFirstSetupKeepsInstalledAntigravityWhenGrokNeedsOneRuleHost(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("Local instructions.\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := installedApplication(nil, &recordingPrompter{}, []string{"claude-code", "grok"}, "agy")
+	_, stderr, exit := runSetupCLI(t, app, "init", "--non-interactive", "--project", root)
+	if exit != cli.ExitSuccess || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"antigravity", "claude-code"}) {
+		t.Fatalf("init exit %d: %s", exit, stderr)
+	}
+}
+
+func TestFirstSetupPreselectsEveryInstalledAgent(t *testing.T) {
+	all := []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}
+	for _, command := range []string{"init", "install"} {
+		t.Run(command, func(t *testing.T) {
+			root := t.TempDir()
+			pkg := filepath.Join(root, "package")
+			if err := os.CopyFS(pkg, os.DirFS(filepath.Join("..", "..", "examples", "minimal"))); err != nil {
+				t.Fatal(err)
+			}
+			skill := filepath.Join(pkg, "skills", "demo")
+			if err := os.MkdirAll(skill, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: demo\ndescription: Example.\n---\nDemo.\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			manifest := filepath.Join(pkg, "agent-plugin.yaml")
+			content, err := os.ReadFile(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manifest, append(content, []byte("\n  skills: [{id: demo, path: skills/demo}]\n")...), 0644); err != nil {
+				t.Fatal(err)
+			}
+			prompt := &recordingPrompter{interactive: true, answers: map[string]Answer{"agents": {Values: all}, "freshness": {Values: []string{"none"}}}}
+			app := installedApplication(realizeapp.NewApplication(nil), prompt, nil, "agy", "claude", "codex", "copilot", "cursor", "grok")
+			run := func(args ...string) {
+				t.Helper()
+				if _, stderr, exit := runSetupCLI(t, app, append(args, "--project", root)...); exit != cli.ExitSuccess {
+					t.Fatal(stderr)
+				}
+			}
+			if command == "init" {
+				run("init")
+			}
+			run("install", pkg)
+			if loadedProject(t, root).SharedSkills {
+				t.Fatal("all six defaults would give Grok duplicate skills")
+			}
+			if _, err := os.Stat(filepath.Join(root, ".agent/skills/acr__example__minimal-plugin__demo/SKILL.md")); err != nil {
+				t.Fatal(err)
+			}
+			q, ok := prompt.question("agents")
+			if !ok || !reflect.DeepEqual(selectedOptions(q), setup.SupportedAgents()) || !reflect.DeepEqual(loadedProject(t, root).Agents, all) {
+				t.Fatalf("default selection: %+v", q)
+			}
+			run("realize")
+			run("check")
+		})
+	}
 }
 
 // install reads --agent only on a first install of a SOURCE. Elsewhere all is
@@ -646,9 +744,10 @@ func TestCommandsReportUnselectedAgentsOnce(t *testing.T) {
 	} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
-			root := configuredProject(t, "schemaVersion: 2\nagents: [claude-code]\nfreshness: outdated\n")
+			root := storedProject(t)
+			writeTestFile(t, filepath.Join(root, dependency.LockFilename), "schemaVersion: 2\n")
 			prompter := &recordingPrompter{interactive: true}
-			application := installedApplication(succeeding(), prompter, nil, "claude", "grok")
+			application := installedApplication(succeeding(), prompter, nil, "claude", "codex")
 			args := append(strings.Fields(command), "--project", root)
 
 			_, stderr, exitCode := runSetupCLI(t, application, args...)
@@ -659,7 +758,7 @@ func TestCommandsReportUnselectedAgentsOnce(t *testing.T) {
 			if got := strings.Count(stderr, "installed_agent_not_selected"); got != want.notices {
 				t.Fatalf("%s stderr = %q, want %d notices", command, stderr, want.notices)
 			}
-			if want.notices > 0 && !strings.Contains(stderr, "acr init --agent claude-code --agent grok") {
+			if want.notices > 0 && !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
 				t.Fatalf("%s stderr = %q, want the exact command", command, stderr)
 			}
 			_, asked := prompter.question("unselected-agents")
@@ -667,6 +766,48 @@ func TestCommandsReportUnselectedAgentsOnce(t *testing.T) {
 				t.Fatalf("%s asked = %v, want %v", command, asked, want.asks)
 			}
 		})
+	}
+}
+
+func TestMissingLockUninstallRefusesBeforeOfferingAgents(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	projectFile := filepath.Join(root, dependency.ProjectFilename)
+	before, err := os.ReadFile(projectFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: "ownership is unproven"}
+	inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: refusal}}}
+	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{"yes"}}}}
+	application := installedApplication(inner, prompter, nil, "claude", "codex")
+	_, stderr, code := runSetupCLI(t, application, "uninstall", "owner/repo", "--project", root)
+	if code != cli.ExitConflict || !strings.Contains(stderr, refusal.Message) {
+		t.Fatalf("uninstall: %d %s", code, stderr)
+	}
+	after, err := os.ReadFile(projectFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, asked := prompter.question("unselected-agents"); asked || string(after) != string(before) {
+		t.Fatalf("agent selection changed before ownership was checked: asked=%v, project=%s", asked, after)
+	}
+}
+
+func TestUninstallYesDoesNotRecreateDeletedLock(t *testing.T) {
+	root := storedProject(t)
+	lock := filepath.Join(root, dependency.LockFilename)
+	writeTestFile(t, lock, "schemaVersion: 2\n")
+	prompter := &racingPrompter{recordingPrompter: *yesPrompter(), before: func() {
+		if err := os.Remove(lock); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	app := installedApplication(realizeapp.NewApplication(nil), prompter, nil, "claude")
+	writeTestFile(t, filepath.Join(root, dependency.ProjectFilename), "schemaVersion: 2\nagents: [codex]\ndependencies: [{source: 'github:example/pkg', requested: latest}]\n")
+	_, diag, exit := runSetupCLI(t, app, "uninstall", "example/pkg", "--project", root)
+	if _, err := os.Lstat(lock); !os.IsNotExist(err) || exit != cli.ExitConflict || !strings.Contains(diag, "which files and hooks it owns") || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"codex"}) {
+		t.Fatalf("lock changed while answering yes: %d, %v, %s", exit, err, diag)
 	}
 }
 
@@ -778,13 +919,16 @@ func TestOfferIsNeverAskedForConflictsDryRunsOrFreshness(t *testing.T) {
 	if len(dryRun.asked) != 0 {
 		t.Fatalf("asked %#v on a dry run, want no prompt", dryRun.asked)
 	}
-	root := configuredProject(t, "schemaVersion: 7\nagents:\n  - claude-code\n  - cursor\n  - grok\nsharedSkills: true\nfreshness: outdated\n")
+	root := configuredProject(t, "schemaVersion: 7\nagents:\n  - antigravity\n  - codex\nfreshness: outdated\n")
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(strings.Repeat("a", 24_001)), 0644); err != nil {
+		t.Fatal(err)
+	}
 	prompter := &recordingPrompter{interactive: true}
-	_, stderr, _ := runSetupCLI(t, installedApplication(succeeding(), prompter, nil, "claude", "grok", "copilot"), "realize", "--project", root)
+	_, stderr, _ := runSetupCLI(t, installedApplication(succeeding(), prompter, nil, "copilot"), "realize", "--project", root)
 	if len(prompter.asked) != 0 {
 		t.Fatalf("asked %#v for a stored selection that already conflicts, want the notice only", prompter.asked)
 	}
-	if !strings.Contains(stderr, "copilot sees two package skill trees") || strings.Contains(stderr, "acr init --agent") {
+	if !strings.Contains(stderr, "Cannot add copilot") || strings.Contains(stderr, "acr init --agent") {
 		t.Fatalf("stderr = %q, want the conflict and no command", stderr)
 	}
 }
@@ -833,7 +977,7 @@ func TestYesKeepsASelectionChangedWhileAsking(t *testing.T) {
 	t.Parallel()
 
 	root := storedProject(t)
-	const newer = "schemaVersion: 2\nagents:\n  - codex\n  - cursor\nfreshness: none\n"
+	const newer = "schemaVersion: 7\nagents:\n  - antigravity\n  - codex\nfreshness: none\n"
 	prompter := &racingPrompter{
 		recordingPrompter: *yesPrompter(),
 		before: func() {
@@ -851,10 +995,10 @@ func TestYesKeepsASelectionChangedWhileAsking(t *testing.T) {
 		t.Fatalf("exit = %d, calls = %d, stderr = %q, want the command to run", exitCode, len(inner.calls), stderr)
 	}
 	project := loadedProject(t, root)
-	if !reflect.DeepEqual(project.Agents, []string{"codex", "cursor"}) || project.Freshness != "none" {
+	if !reflect.DeepEqual(project.Agents, []string{"antigravity", "codex"}) || project.Freshness != "none" {
 		t.Fatalf("agents = %#v, freshness = %q, want the newer selection kept", project.Agents, project.Freshness)
 	}
-	for _, want := range []string{"changed while ACR asked", "now selects codex, cursor", "acr init --agent claude-code --agent codex --agent cursor"} {
+	for _, want := range []string{"changed while ACR asked", "now selects antigravity, codex", "acr init --agent antigravity --agent claude-code --agent codex"} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr = %q, want %q", stderr, want)
 		}
@@ -927,7 +1071,7 @@ func TestYesWritesNothingWhenTheLayoutRefusesAfterAsking(t *testing.T) {
 	prompter := &racingPrompter{
 		recordingPrompter: *yesPrompter(),
 		before: func() {
-			if err := os.WriteFile(filepath.Join(root, "AGENTS.override.md"), []byte("Project notes.\n"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(strings.Repeat("a", 24_001)), 0o644); err != nil {
 				t.Error(err)
 			}
 		},
@@ -1029,7 +1173,7 @@ func TestMalformedLockAfterYesKeepsRealizeAdvice(t *testing.T) {
 	if exitCode != cli.ExitOperational || !strings.Contains(stderr, "fetch interrupted") {
 		t.Fatalf("exit = %d, stderr = %q, want the original command failure", exitCode, stderr)
 	}
-	if strings.Contains(stderr, cli.CodeSelectedAgentsChanged) || strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize'") {
+	if strings.Contains(stderr, cli.CodeSelectedAgentsChanged) || strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize --project '"+root+"''") {
 		t.Fatalf("stderr = %q, want the accepted selection and realize advice despite the malformed lock", stderr)
 	}
 }
@@ -1038,20 +1182,25 @@ func TestMalformedLockAfterYesKeepsRealizeAdvice(t *testing.T) {
 func TestFailedCommandAfterYesSaysToRealize(t *testing.T) {
 	t.Parallel()
 
-	root := storedProject(t)
-	inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed", Message: "fetch interrupted"}}}}
-	application := installedApplication(inner, yesPrompter(), nil, "claude")
+	for _, args := range [][]string{{"update"}, {"uninstall", "example/pkg"}} {
+		t.Run(args[0], func(t *testing.T) {
+			root := storedProject(t)
+			writeTestFile(t, filepath.Join(root, dependency.LockFilename), "schemaVersion: 2\n")
+			inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed", Message: "fetch interrupted"}}}}
+			application := installedApplication(inner, yesPrompter(), nil, "claude")
 
-	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
+			_, stderr, exitCode := runSetupCLI(t, application, append(args, "--project", root)...)
 
-	if exitCode == cli.ExitSuccess {
-		t.Fatalf("exit = %d, want the command's failure", exitCode)
-	}
-	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"claude-code", "codex"}) {
-		t.Fatalf("agents = %#v, want the yes kept", got)
-	}
-	if strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize'") {
-		t.Fatalf("stderr = %q, want one notice naming the selection and acr realize", stderr)
+			if exitCode == cli.ExitSuccess {
+				t.Fatalf("exit = %d, want the command's failure", exitCode)
+			}
+			if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"claude-code", "codex"}) {
+				t.Fatalf("agents = %#v, want the yes kept", got)
+			}
+			if strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize --project '"+root+"''") {
+				t.Fatalf("stderr = %q, want one notice naming the selection and acr realize", stderr)
+			}
+		})
 	}
 }
 

@@ -61,6 +61,13 @@ func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 	if doc.Content[0].Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("expected a mapping in agents.yaml")
 	}
+	// False is normally omitted during encoding. Keep the authored field
+	// and its comments when turning sharing off.
+	if old.SharedSkills && !next.SharedSkills {
+		wanted.Content[0].Content = append(wanted.Content[0].Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Value: "sharedSkills"},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"})
+	}
 	if err := e.mapping(doc.Content[0], wanted.Content[0]); err != nil {
 		return nil, err
 	}

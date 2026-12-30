@@ -46,7 +46,7 @@ func eligibleDirectory(name string) bool {
 	// Keep the native container and shared surface roots themselves. These
 	// surfaces are also used by other installers and the agents' own tools.
 	for _, surface := range []string{
-		SharedSurfaceRoot, ".grok/skills", ".agent/hooks",
+		SharedSurfaceRoot, ".grok/skills", ".agent/hooks", ".agent/skills",
 		".claude/skills", ".claude/scripts", ".claude/hooks",
 		".codex/skills", ".codex/scripts", ".codex/hooks",
 		".cursor/skills", ".cursor/scripts", ".cursor/hooks",
@@ -107,9 +107,12 @@ func AppliedReceiptState(before StateFile, ledger, merged Ledger) StateFile {
 	before.Path, before.Mode = appliedReceiptPath, 0o644
 	before.Content = nil
 	before.afterApplyWithDirectories = func(root *os.Root, created []directoryBinding) ([]byte, error) {
+		var shared []sharedHost
 		needed := make(map[string]bool)
 		for _, target := range merged.Targets {
-			if target.Ownership == OwnershipGenerated {
+			if target.Ownership == OwnershipShared {
+				shared = append(shared, sharedHost{target.Path, target.Entries})
+			} else if target.Ownership == OwnershipGenerated {
 				walkDirectoryParents(target.Path, func(dir string) { needed[directoryKey(dir)] = true })
 			}
 		}
@@ -127,7 +130,7 @@ func AppliedReceiptState(before StateFile, ledger, merged Ledger) StateFile {
 			}
 		}
 		slices.SortFunc(observed, func(a, b directoryBinding) int { return strings.Compare(a.Path, b.Path) })
-		return encodeAppliedReceipt(root, ledger, observed)
+		return encodeAppliedReceipt(root, ledger, observed, shared)
 	}
 	return before
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +18,17 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 )
+
+// Let the hook make its normal delivery decision, then wait for publication
+// before the next journey step reads the state or starts another session.
+func journeySessionScript(t *testing.T, hook string) string {
+	t.Helper()
+	body, err := os.ReadFile(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Replace(string(body), "deliver(earlier=False)", "deliver(earlier=False)\n    os.read(read, 1)", 1)
+}
 
 func TestDeferredUpdateNoticeAfterProjectChange(t *testing.T) {
 	github := newJourneyGitHub(t)
@@ -31,51 +43,48 @@ func TestDeferredUpdateNoticeAfterProjectChange(t *testing.T) {
 	t.Setenv("ACR_BIN", filepath.Join(bin, "acr"))
 	t.Setenv(journeySubprocessEndpoint, github.Endpoint())
 	hook := nativeHookExecutable(".codex", "jbaruch/agentic-context-registry", "freshness-session-start", "session-start.sh")
-	body := readProjectFile(t, project, hook)
-	// Inject the closed host pipe at publication, after the real CLI saves its attempt.
-	// Run the worker synchronously so each session observes the previous completion.
-	worker, _, ok := strings.Cut(body, "if IFS= read -r -t 2 reply")
-	if !ok {
-		t.Fatal("cannot locate session host deadline")
+	args := []string{"-c", journeySessionScript(t, project.path(hook)), project.path(hook), "--policy", "outdated"}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
 	}
-	worker += "run_check \"$@\"\n"
-	runSession := func(script string) string {
+	reader.Close()
+	defer writer.Close()
+	opening := exec.Command("/bin/bash", args...)
+	opening.Stdout = writer
+	if err := opening.Run(); err != nil {
+		t.Fatal(err)
+	}
+	runSession := func() string {
 		t.Helper()
-		reverify2Put(t, project.root, hook, script, 0755)
-		out, detail, status := runACR(t, "/bin/bash", []string{project.path(hook), "--policy", "outdated"}, os.Environ())
+		out, detail, status := runACR(t, "/bin/bash", args, os.Environ())
 		if status != 0 || detail != "" {
 			t.Fatalf("session exited %d: %s, %s", status, out, detail)
 		}
 		return out
 	}
-	if out := runSession(strings.Replace(worker, "sys.stdout.buffer.write(payload)", "raise BrokenPipeError()", 1)); out != "" {
-		t.Fatalf("opening session = %q", out)
-	}
 	throttle := project.run(0, "freshness", "run", "--policy", "outdated", "--json")
 	if result := journeyResult(t, throttle.stdout); result["throttled"] != true || result["lastOutcome"] != "ok" {
 		t.Fatalf("first session did not save a successful check: %s", throttle.output())
 	}
-	// An ordinary edit makes the earlier version list unsafe to replay.
+	// A later edit does not erase what the first check found.
 	declaration := readProjectFile(t, project, dependency.ProjectFilename)
 	reverify2Put(t, project.root, dependency.ProjectFilename, declaration+"\n# project edit\n", 0644)
 	github.ResetRequests()
-	// A concurrent ACR operation postpones the recheck without consuming the notice.
+	// Contention silences only the current check.
 	store := freshness.Store{BaseDirectory: project.stateHome}
 	lock, err := store.TryLock(project.root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	busy := runSession(worker)
+	busy := runSession()
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if busy != "" {
-		t.Fatalf("busy session = %q", busy)
+	if !strings.Contains(busy, "From an earlier session's check.") || !strings.Contains(busy, "freshness_outdated:") {
+		t.Fatalf("session with deferred update = %q", busy)
 	}
-	if out := runSession(worker); !strings.Contains(out, "outdated --project") || strings.Contains(out, "acr update ") {
-		t.Fatalf("session with a stale update notice = %q", out)
-	}
-	if out := runSession(worker); out != "" {
+	if out := runSession(); out != "" {
 		t.Fatalf("repeat session = %q", out)
 	}
 	if requests := github.Requests(); len(requests) != 0 {
@@ -159,13 +168,13 @@ func stateJourneys() []journeyCase {
 		{leaf: "update", name: "target-all-and-dry-run", kind: journeySuccess, run: journeyUpdateSuccess},
 		{leaf: "update", name: "undeclared-source", kind: journeyRefusal, run: journeyUpdateRefusals},
 		{leaf: "resume", name: "barrier-lifecycle", kind: journeySuccess, run: journeyResumeSuccess},
-		{leaf: "resume", name: "unheld-and-undeclared", kind: journeyRefusal, run: journeyResumeRefusals},
+		{leaf: "resume", name: "pinned-and-undeclared", kind: journeyRefusal, run: journeyResumeRefusals},
 		{leaf: "uninstall", name: "sibling-last-and-repeat", kind: journeySuccess, run: journeyUninstallSuccess},
 		{leaf: "uninstall", name: "repeat-and-modified-output", kind: journeyRefusal, run: journeyUninstallRefusals},
 		{leaf: "prepare-exclusion", name: "matching-owner", kind: journeySuccess, run: journeyReconcileExclusionSuccess},
 		{leaf: "prepare-exclusion", name: "non-owner", kind: journeyRefusal, run: journeyPrepareExclusionRefusal},
 		{leaf: "reconcile-exclusion", name: "removed-owner", kind: journeySuccess, run: journeyReconcileExclusionSuccess},
-		{leaf: "reconcile-exclusion", name: "missing-fence", kind: journeyRefusal, run: journeyReconcileExclusionRefusal},
+		{leaf: "reconcile-exclusion", name: "wrong-digest", kind: journeyRefusal, run: journeyReconcileExclusionRefusal},
 		{leaf: "freshness run", name: "policies-and-throttle", kind: journeySuccess, run: journeyFreshnessSuccess},
 		{leaf: "freshness run", name: "unknown-policy", kind: journeyRefusal, run: journeyFreshnessRefusals},
 	}
@@ -284,7 +293,7 @@ func journeyOutdatedSuccess(t *testing.T) int {
 
 	github.SeedRelease(alphaV2.fullName, alphaV2.tag, alphaV2.commit, alphaV2.archive)
 	newer := project.run(0, "outdated")
-	if strings.TrimSpace(newer.stdout) != "1 dependency tracking 'latest' is outdated." {
+	if !strings.Contains(newer.stdout, alphaV1.source+" "+alphaV1.tag+" -> "+alphaV2.tag+"\nRun acr update "+alphaV1.source+" --project '"+project.root+"'") {
 		t.Fatalf("acr outdated = %q, want it to report the actionable row", newer.stdout)
 	}
 	structured := project.run(0, "outdated", "--json")
@@ -465,7 +474,7 @@ func journeyResumeSuccess(t *testing.T) int {
 	}
 
 	dry := project.run(0, "resume", v1.source, "--dry-run")
-	if !strings.Contains(dry.stdout, v1.source) {
+	if !strings.Contains(dry.stdout, v1.source) || !strings.Contains(dry.stdout, "Realization would apply") {
 		t.Fatalf("acr resume --dry-run = %q", dry.stdout)
 	}
 	project.assertUnchanged(settled, "acr resume --dry-run")
@@ -481,11 +490,16 @@ func journeyResumeSuccess(t *testing.T) int {
 	if commit := lockedCommits(t, project)[beta.source]; commit != beta.commit {
 		t.Fatalf("resume moved the pinned sibling to %s", commit)
 	}
-	project.run(0, "realize")
 	assertProjectFile(t, project, nativeSkillDirectory(".codex", v3.fullName, "advocate")+"/references/guide.md",
 		v3.body(t, "skills/advocate/references/guide.md"), 0o644)
 	project.run(0, "check")
-	return 3
+	beforeRepeat := project.snapshot()
+	repeat := project.run(0, "resume", v1.source, "--json")
+	if journeyEnvelope(t, repeat.stdout)["ok"] != true {
+		t.Fatalf("repeat resume: %s", repeat.stdout)
+	}
+	project.assertUnchanged(beforeRepeat, "repeat resume")
+	return 4
 }
 
 func journeyResumeRefusals(t *testing.T) int {
@@ -494,7 +508,7 @@ func journeyResumeRefusals(t *testing.T) int {
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
 	project := newJourneyProject(t, github)
 	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
-	project.run(0, "install", alpha.source, "--non-interactive")
+	project.run(0, "install", alpha.source+"@"+alpha.tag, "--non-interactive")
 	before := project.snapshot()
 
 	undeclared := project.run(2, "resume", "github:example/absent", "--json")

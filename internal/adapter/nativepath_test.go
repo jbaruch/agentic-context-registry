@@ -400,12 +400,11 @@ func TestRebaseEmphasizedCodeReferences(t *testing.T) {
 	}
 }
 
-func TestSkillsSHNativeFilename(t *testing.T) {
+func TestSkillsSHNativeName(t *testing.T) {
 	const prefix = "acr____skills-sh__"
-	const suffix = ".md"
 	source := "skills-sh:acme/" + strings.Repeat("r", 240) + "#show-me"
-	name, err := NativeArtifactFilename(source, "show-me", suffix)
-	want := fmt.Sprintf("%s%x%s", prefix, sha256.Sum256([]byte(source+"\x00show-me")), suffix)
+	name, err := NativeArtifactName(source, "show-me")
+	want := fmt.Sprintf("%s%x", prefix, sha256.Sum256([]byte(source+"\x00show-me")))
 	if name != want || err != nil || len(name) > 255 {
 		t.Fatalf("compact name = %q, %v", name, err)
 	}

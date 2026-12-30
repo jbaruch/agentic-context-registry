@@ -131,7 +131,7 @@ func TestFinalizeLinkedWorktreeExclusionRetirement(t *testing.T) {
 		}
 		before[name] = entry
 	}
-	if err := realize.PrepareGitExclusion(t.Context(), owner, dependency.AuthorizePendingLocalRecovery); err != nil {
+	if _, err := realize.PrepareExclusionRemoval(t.Context(), owner, dependency.AuthorizePendingLocalRecovery); err != nil {
 		t.Fatal(err)
 	}
 	if after := hashTreeWithModes(t, owner); !mapsEqual(before, after) {

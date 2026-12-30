@@ -103,8 +103,8 @@ func TestRealizedSkillCommandsExecute(t *testing.T) {
 
 // TestRealizedRuleHelperExecutes covers R4: a rule that requires a bundled
 // helper is operational, so the path it names has to resolve from the project
-// directory for every host an adapter selection produces — Cursor's own
-// `.mdc`, a Claude-only host, a Codex-only host, two separate hosts, and one
+// directory for every host an adapter selection produces — Cursor's
+// root, a Claude-only host, a Codex-only host, two separate hosts, and one
 // host Claude reaches through an import.
 func TestRealizedRuleHelperExecutes(t *testing.T) {
 	// Go finishes sequential tests before releasing parallel tests, so no sibling
@@ -117,7 +117,7 @@ func TestRealizedRuleHelperExecutes(t *testing.T) {
 	}{
 		{name: "claude only", natives: []adapter.Adapter{claudecode.New()}, hosts: []string{"CLAUDE.md"}},
 		{name: "codex only", natives: []adapter.Adapter{codex.New()}, hosts: []string{"AGENTS.md"}},
-		{name: "cursor only", natives: []adapter.Adapter{cursor.New()}, hosts: []string{".cursor/rules/acr__example__coexist__measurement.mdc"}},
+		{name: "cursor only", natives: []adapter.Adapter{cursor.New()}, hosts: []string{"AGENTS.md"}},
 		{
 			name:     "separate hosts",
 			natives:  []adapter.Adapter{claudecode.New(), codex.New()},
@@ -626,14 +626,13 @@ var selectionCycle = []struct {
 	natives []adapter.Adapter
 	hosts   []string
 }{
-	{name: "all three", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md", cursorRuleHost}},
+	// Beside a root AGENTS.md host, Cursor loads it and writes no .mdc.
+	{name: "all three", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md"}},
 	{name: "claude only", natives: []adapter.Adapter{claudecode.New()}, hosts: []string{"AGENTS.md"}},
 	{name: "codex only", natives: []adapter.Adapter{codex.New()}, hosts: []string{"AGENTS.md"}},
-	{name: "cursor only", natives: []adapter.Adapter{cursor.New()}, hosts: []string{cursorRuleHost}},
-	{name: "all three again", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md", cursorRuleHost}},
+	{name: "cursor only", natives: []adapter.Adapter{cursor.New()}, hosts: []string{"AGENTS.md"}},
+	{name: "all three again", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md"}},
 }
-
-const cursorRuleHost = ".cursor/rules/acr__example__coexist__measurement.mdc"
 
 // TestSelectionCycleKeepsForeignIncludeResolvable walks the whole deselect and
 // reselect lifecycle over a host the user has added their own import and prose

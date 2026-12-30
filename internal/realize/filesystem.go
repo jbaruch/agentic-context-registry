@@ -224,6 +224,19 @@ func NativeDataMode(mode uint32) uint32 {
 	return mode
 }
 
+// FileDrift identifies a missing or modified tracked output.
+type FileDrift struct {
+	Target  Target
+	Missing bool
+}
+
+func (e *FileDrift) Error() string {
+	if e.Missing {
+		return fmt.Sprintf("realized file %q is missing", e.Target.Path)
+	}
+	return fmt.Sprintf("realized file %q differs from its recorded SHA-256", e.Target.Path)
+}
+
 // VerifyLedgerFiles checks all committed inventory entries using the same
 // bounded, rooted snapshots as the planner. Git carries the owner executable
 // bit, not the other permission bits.
@@ -248,9 +261,9 @@ func VerifyLedgerFiles(projectDirectory string, ledger Ledger) error {
 		}
 		switch {
 		case !snapshot.exists:
-			return fmt.Errorf("realized file %q is missing", target.Path)
+			return &FileDrift{Target: target, Missing: true}
 		case snapshot.hash != target.OutputHash:
-			return fmt.Errorf("realized file %q differs from its recorded SHA-256", target.Path)
+			return &FileDrift{Target: target}
 		case uint32(snapshot.mode)&0o100 != target.Mode&0o100:
 			return fmt.Errorf("realized file %q differs from its recorded executable mode", target.Path)
 		}

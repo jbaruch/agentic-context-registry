@@ -242,6 +242,38 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 	}
 }
 
+func TestRunnerRecoveryAndGettingStartedHelp(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"help"}, []string{"Start a project", "init", "Preview", "offline", "Write agent files", "Recovery:", "prepare-exclusion", "reconcile-exclusion"}},
+		{[]string{"help", "freshness", "run"}, []string{"acr freshness run", "install ", "outdated ", "none "}},
+	} {
+		var stdout, stderr bytes.Buffer
+		exit := New(&stdout, &stderr, rejectingApplication(t), Build{}).Run(t.Context(), test.args)
+		if exit != ExitSuccess || stderr.Len() != 0 {
+			t.Errorf("%v: exit %d, stderr %s", test.args, exit, stderr.String())
+		}
+		for _, want := range test.want {
+			if !strings.Contains(stdout.String(), want) {
+				t.Errorf("%v omitted %q", test.args, want)
+			}
+		}
+		if strings.Contains(stdout.String(), "fence") {
+			t.Errorf("unexplained recovery jargon in %v", test.args)
+		}
+	}
+}
+
+func TestInstallHelpShowsNamedPreview(t *testing.T) {
+	t.Parallel()
+	if !strings.Contains(helpFor(CommandInstall), "acr install jbaruch/coding-policy --dry-run") {
+		t.Fatal("install help needs a copyable preview for a registry package")
+	}
+}
+
 func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 	t.Parallel()
 
@@ -252,8 +284,8 @@ func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 	}
 	tests := []helpCase{
 		{name: "version", args: []string{"help", "version"}, wantUsage: "acr version [--json]"},
-		{name: "help", args: []string{"help", "help"}, wantUsage: "acr help [COMMAND]"},
-		{name: "help flag", args: []string{"help", "--help"}, wantUsage: "acr help [COMMAND]"},
+		{name: "help", args: []string{"help", "help"}, wantUsage: "acr help [COMMAND] [SUBCOMMAND]"},
+		{name: "help flag", args: []string{"help", "--help"}, wantUsage: "acr help [COMMAND] [SUBCOMMAND]"},
 	}
 
 	for _, command := range commandOrder {
@@ -661,7 +693,17 @@ func TestRunnerVersionTextAndJSON(t *testing.T) {
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
 		exitCode := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "1.2.3", Commit: "abc123"}).Run(context.Background(), []string{"version"})
-		if exitCode != ExitSuccess || strings.TrimSpace(stdout.String()) != "1.2.3 (abc123)" || stderr.Len() != 0 {
+		if exitCode != ExitSuccess || strings.TrimSpace(stdout.String()) != "1.2.3" || stderr.Len() != 0 {
+			t.Fatalf("Run(version) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("module release", func(t *testing.T) {
+		t.Parallel()
+
+		var stdout, stderr bytes.Buffer
+		exitCode := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "v1.2.3"}).Run(t.Context(), []string{"version"})
+		if exitCode != ExitSuccess || stdout.String() != "v1.2.3\n" || stderr.Len() != 0 {
 			t.Fatalf("Run(version) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
 		}
 	})
@@ -694,7 +736,7 @@ func TestRunnerVersionTextAndJSON(t *testing.T) {
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
 		exitCode := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "1.2.3"}).Run(context.Background(), []string{"version", "--"})
-		if exitCode != ExitSuccess || strings.TrimSpace(stdout.String()) != "1.2.3" || stderr.Len() != 0 {
+		if exitCode != ExitSuccess || stdout.String() != "1.2.3\n" || stderr.Len() != 0 {
 			t.Fatalf("Run(version --) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
 		}
 	})

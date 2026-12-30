@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -434,8 +435,8 @@ func TestAcceptedReviewedChangesFinalizeAndStayReported(t *testing.T) {
 	for _, record := range report.Removed {
 		if record.Path == ".cursor/rules/tessl__rule__example__alpha__always-rule.mdc" {
 			removedNative = true
-			if record.Replacement == "" {
-				t.Fatalf("the accepted rule's removal names no ACR replacement: %+v", record)
+			if record.Replacement != "AGENTS.md" {
+				t.Fatalf("expected the accepted rule to point to its Cursor root block: %+v", record)
 			}
 		}
 	}
@@ -596,6 +597,7 @@ func TestAcceptanceIsBoundToTheResolvedReplacement(t *testing.T) {
 // TestAcceptanceNeverClearsAnUnrelatedGate is the containment contract: a
 // valid acceptance answers the reviewed differences and nothing else.
 func TestAcceptanceNeverClearsAnUnrelatedGate(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	for name, test := range map[string]struct {
 		seed func(*testing.T, string)
 		code string

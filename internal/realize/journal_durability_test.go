@@ -500,7 +500,7 @@ func TestGitExclusionRollbackDurability(t *testing.T) {
 			exclude := filepath.Join(repo, gitExcludePath)
 			beforeExclude := readFile(t, repo, gitExcludePath)
 			requireOK(os.WriteFile(exclude, []byte("changed before-state"), 0o600))
-			refuseBusy(prepare(), "info/exclude", "does not match the fence before-state")
+			refuseBusy(prepare(), "info/exclude", "does not match the recorded original state")
 			requireOK(os.WriteFile(exclude, []byte(beforeExclude), 0o600))
 
 			unrelated := filepath.Join(txRoot, ".staging-complete-unrelated")

@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshnessapp"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -150,7 +151,8 @@ func (project *journeyProject) runContending(want int, args ...string) journeyRu
 
 func (project *journeyProject) runStdin(stdin io.Reader, want int, args ...string) journeyRun {
 	project.t.Helper()
-	return project.runContext(project.t, project.t.Context(), project.composedClient(), stdin, want, args...)
+	ctx := adapter.WithGrokSystemFiles(project.t.Context(), filepath.Join(project.stateHome, "etc", "grok"))
+	return project.runContext(project.t, ctx, project.composedClient(), stdin, want, args...)
 }
 
 func (project *journeyProject) runContext(t *testing.T, ctx context.Context, remote dependency.Remote, stdin io.Reader, want int, args ...string) journeyRun {

@@ -90,11 +90,23 @@ async function fits(page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0)
 }
 
-test('staging leaves the landing page independent of the snapshot', async ({ page }) => {
+test('visitors can open the catalog without loading its snapshot on the landing page', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 })
   const requests = await serveCatalog(page)
   await page.goto('/')
-  await expect(page.locator('a[href*="/catalog"], #catalog-app')).toHaveCount(0)
+  const link = page.getByRole('navigation').getByRole('link', { name: 'Catalog' })
+  await expect(link).toBeVisible()
   expect(requests).toEqual([])
+  await link.click()
+  await expect(page).toHaveURL(/\/catalog\/$/)
+  await expect(controls(page).titles).toHaveText(names)
+})
+
+test('the catalog fragment opens the catalog page', async ({ page }) => {
+  await serveCatalog(page)
+  await page.goto('/#catalog')
+  await expect(page).toHaveURL(/\/catalog\/$/)
+  await expect(controls(page).titles).toHaveText(names)
 })
 
 test('compact stars stay below the threshold until the row qualifies', async ({ page }) => {
@@ -281,7 +293,6 @@ for (const width of [1440, 320]) {
       const urls = await serveCatalog(page)
       await page.goto('/catalog/')
       await expect(page).toHaveTitle('Plugin catalog · ACR')
-      await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/)
       await expect(page.getByRole('link', { name: 'Catalog', exact: true })).toBeVisible()
       const { titles, rows, status } = controls(page)
       await expect(titles).toHaveText(names)

@@ -27,6 +27,9 @@ func RoutineRealizationNotice(notice adapter.Notice) bool {
 	switch notice.Code {
 	case "local_dependency", "applied_evidence_unavailable":
 		return true
+	case adapter.CodeSkillLayout:
+		// Where skills load from is routine; unreadable settings are not.
+		return !strings.Contains(notice.Message, "could not be determined")
 	case adapter.CodeHookSkipped:
 		return strings.Contains(notice.Message, Source+` hook "`+ArtifactID+`"`)
 	}

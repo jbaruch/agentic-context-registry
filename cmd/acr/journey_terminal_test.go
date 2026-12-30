@@ -82,7 +82,7 @@ func journeyInitTerminalCancel(t *testing.T) int {
 	return 1
 }
 
-func TestCapabilityHostPrompt(t *testing.T) {
+func TestAntigravitySelectsItsOwnRuleHost(t *testing.T) {
 	for _, command := range []string{"install", "init"} {
 		t.Run(command, func(t *testing.T) {
 			github := newJourneyGitHub(t)
@@ -101,7 +101,7 @@ func TestCapabilityHostPrompt(t *testing.T) {
 			}
 			result := project.runStdin(slave, 0, append(args, "--agent", "antigravity", "--freshness", "none")...)
 			state := loadJourneyState(t, project)
-			if strings.Count(result.stderr, "Which agent should write") != 1 || strings.Contains(result.stderr, "claude-code") || strings.Count(result.stderr, "Enabled shared skills") != 1 || !state.Project.SharedSkills || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity", "codex"}) {
+			if strings.Contains(result.stderr, "Which agent") || strings.Count(result.stderr, "Enabled shared skills") != 1 || !state.Project.SharedSkills || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity"}) {
 				t.Fatalf("selection: %+v\n%s", state.Project, result.stderr)
 			}
 		})
@@ -124,8 +124,8 @@ func TestInitExplainsOversizedAntigravityBeforeChoices(t *testing.T) {
 		t.Fatal(err)
 	}
 	terminal := project.runStdin(slave, 0, args...)
-	// Render the same root for Codex to measure the file Antigravity would read.
-	project.run(0, "realize", "--agent", "codex")
+	// Cursor owns the shared rule block in the proposed selection.
+	project.run(0, "realize", "--agent", "cursor")
 	size := len(readProjectFile(t, project, "AGENTS.md"))
 	want := fmt.Sprintf("Antigravity would truncate AGENTS.md (%d bytes, limit 24000 bytes).", size)
 	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Keep Cursor:"}, {terminal.stderr, "1) cursor"}} {
