@@ -78,6 +78,7 @@ func writeManifest(root *os.Root, rendered []byte, dryRun bool) (wrote bool, err
 			}
 		}
 		conflict.text += diff.String()
+		conflict.Message += diff.String()
 		return false, conflict
 	}
 	if dryRun {

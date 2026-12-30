@@ -414,6 +414,9 @@ func TestHostileEditedManifestIsRefusedNotOverwritten(t *testing.T) {
 		if preview && (!strings.Contains(conv.TextMessage(), "- version: 9.9.9") || !strings.Contains(conv.TextMessage(), "+ version:")) {
 			t.Fatalf("missing manifest comparison: %q", conv.TextMessage())
 		}
+		if preview && (!strings.Contains(conv.Message, "- version: 9.9.9") || !strings.Contains(conv.Message, "+ version: 1.0.0")) {
+			t.Fatalf("JSON error message lost the proposed version change: %q", conv.Message)
+		}
 		hostileAssertUnchanged(t, before, hostileHashTree(t, root))
 	}
 }
