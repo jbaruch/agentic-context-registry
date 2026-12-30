@@ -51,14 +51,18 @@ func journeyHelpSuccess(t *testing.T) int {
 		if occurrences := strings.Count(root.stdout, "  "+leaf.Command+" "); occurrences != 1 && leaf.Subcommand == "" {
 			t.Errorf("root help lists %q %d times, want once", leaf.Command, occurrences)
 		}
-		// help takes one command name; a subcommand's usage is reached through
-		// its parent's help and through the leaf's own --help.
 		perCommand := project.runBinaryBare(binary, 0, "help", leaf.Command)
 		if !strings.Contains(perCommand.stdout, "Usage:") || !strings.Contains(perCommand.stdout, "acr "+leaf.Command) {
 			t.Errorf("acr help %s = %q, want its usage", leaf.Command, perCommand.stdout)
 		}
 		if leaf.Subcommand != "" && !strings.Contains(perCommand.stdout, leaf.Command+" "+leaf.Subcommand) {
 			t.Errorf("acr help %s does not document the %q subcommand: %q", leaf.Command, leaf.Subcommand, perCommand.stdout)
+		}
+		if leaf.Subcommand != "" {
+			direct := project.runBinaryBare(binary, 0, append([]string{"help"}, leaf.Args()...)...)
+			if direct.stdout != perCommand.stdout {
+				t.Errorf("acr help %s differs from parent help", leaf.String())
+			}
 		}
 		flagForm := project.runBinaryBare(binary, 0, append(leaf.Args(), "--help")...)
 		if flagForm.stdout != perCommand.stdout {
@@ -84,7 +88,7 @@ func journeyHelpRefusals(t *testing.T) int {
 		names string
 	}{
 		{args: []string{"help", "missing"}, names: `unknown command "missing"`},
-		{args: []string{"help", "install", "extra"}, names: "usage: acr help [COMMAND]"},
+		{args: []string{"help", "install", "extra"}, names: "usage: acr help [COMMAND] [SUBCOMMAND]"},
 		{args: []string{"missing"}, names: `unknown command "missing"`},
 		{args: []string{"migrate"}, names: "acr migrate tessl"},
 		{args: []string{"freshness"}, names: "acr freshness run"},
@@ -113,7 +117,7 @@ func journeyVersionSuccess(t *testing.T) int {
 	before := project.snapshot()
 
 	text := project.runBinaryBare(binary, 0, "version")
-	if strings.TrimSpace(text.stdout) != "9.8.7 (c0ffee1)" || text.stderr != "" {
+	if strings.TrimSpace(text.stdout) != "9.8.7" || text.stderr != "" {
 		t.Fatalf("acr version stdout = %q, stderr = %q", text.stdout, text.stderr)
 	}
 	for _, alias := range []string{"-v", "--version"} {

@@ -42,6 +42,11 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 		!strings.Contains(stdout, `"runner":"claude"`) || !strings.Contains(stdout, `"model":"claude-sonnet-4-6[1m]"`) {
 		t.Fatalf("explicit native review: %q / %q", stdout, stderr)
 	}
+	var resultRow reviewResult
+	if err := json.Unmarshal(out.Result.Skills[0].Result, &resultRow); err != nil {
+		t.Fatal(err)
+	}
+	assertFixtureScores(t, resultRow)
 }
 
 func symlinkProject(t *testing.T) (string, string) {

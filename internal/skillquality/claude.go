@@ -32,7 +32,7 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) ([]byte, string, e
 }
 
 func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
-	lines, input := reviewScanner(stdout)
+	lines := reviewScanner(stdout)
 	var initialized bool
 	var model string
 	var response []byte
@@ -53,8 +53,8 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 			} `json:"message"`
 			Denials []jsontext.Value `json:"permission_denials"`
 		}
-		if input.N == 0 || response != nil || json.Unmarshal(lines.Bytes(), &event) != nil || event.Type == "" {
-			return nil, "", fmt.Errorf("%w: malformed or oversized Claude Code event stream", errInvalidResponse)
+		if response != nil || json.Unmarshal(lines.Bytes(), &event) != nil || event.Type == "" {
+			return nil, "", fmt.Errorf("%w: malformed Claude Code event stream", errInvalidResponse)
 		}
 		switch {
 		case event.Type == "system" && event.Subtype == "init":
@@ -86,15 +86,12 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code reported an unsuccessful review"), "check native login and model availability")
 			}
 			response = []byte(event.Result)
-			if len(response) > maxResponseBytes || !jsontext.Value(response).IsValid() || jsontext.Value(response).Kind() != '{' {
-				return nil, "", fmt.Errorf("%w: expected a bounded JSON review object", errInvalidResponse)
-			}
 		default:
 			return nil, "", fmt.Errorf("%w: unexpected Claude Code activity", errInvalidResponse)
 		}
 	}
-	if lines.Err() != nil || input.N == 0 {
-		return nil, "", fmt.Errorf("%w: incomplete or oversized Claude Code stream", errInvalidResponse)
+	if err := lines.Err(); err != nil {
+		return nil, "", err
 	}
 	if response == nil {
 		return nil, "", diagnostic.WithAdvice(fmt.Errorf("Claude Code returned no successful result: %w", io.ErrUnexpectedEOF), "check login and restricted mode support")

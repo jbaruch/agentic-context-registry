@@ -61,6 +61,27 @@ exit 29
 	}
 }
 
+func checkV5Scores(t *testing.T, data json.RawMessage) {
+	t.Helper()
+	var out struct {
+		Result reviewResult `json:"result"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	assertFixtureScores(t, out.Result)
+}
+
+func assertFixtureScores(t *testing.T, result reviewResult) {
+	t.Helper()
+	d := result.Dimensions
+	if result.RubricVersion != "v5" || result.Total == nil || *result.Total != 9 ||
+		string(d.Description.Score) != "0" || string(d.Structure.Score) != "3" ||
+		string(d.Concision.Score) != "4" || string(d.Clarity.Score) != "2" {
+		t.Fatalf("unexpected %s scores: %+v, total %v", result.RubricVersion, d, result.Total)
+	}
+}
+
 func TestAgentReviews(t *testing.T) {
 	answer, err := json.Marshal(goodAnswer)
 	if err != nil {
@@ -209,9 +230,10 @@ fi
 					}
 					return
 				}
-				if code != 0 || !strings.Contains(out, `"total":9`) {
+				if code != 0 {
 					t.Fatalf("exit %d: %s %s", code, out, stderr)
 				}
+				checkV5Scores(t, json.RawMessage(out))
 				switch scenario {
 				case "unreported model":
 					if strings.Contains(out, `"model":`) {

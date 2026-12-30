@@ -42,15 +42,15 @@ type commandSpec struct {
 var commandOrder = []Command{
 	CommandInit,
 	CommandInstall,
-	CommandRealize,
+	CommandCheck,
 	CommandVerify,
+	CommandRealize,
 	CommandList,
 	CommandOutdated,
 	CommandFreshness,
 	CommandUpdate,
 	CommandResume,
 	CommandUninstall,
-	CommandCheck,
 	CommandValidate,
 	CommandSkill,
 	CommandLint,
@@ -66,19 +66,19 @@ var commandSpecs = map[Command]commandSpec{
 	CommandPrepareExclusion: {
 		command: CommandPrepareExclusion,
 		usage:   "acr prepare-exclusion",
-		summary: "Roll back the owning linked worktree's pending transaction before Git removal",
+		summary: "Roll back an interrupted update before removing a linked Git worktree",
 	},
 	CommandReconcileExclusion: {
 		command:          CommandReconcileExclusion,
-		usage:            "acr reconcile-exclusion FENCE_DIGEST",
-		summary:          "Retire the exact fence after a prepared linked worktree is removed",
+		usage:            "acr reconcile-exclusion DIGEST",
+		summary:          "Remove the recovery record after Git removes the prepared worktree",
 		minimumArguments: 1,
 		maximumArguments: 1,
 	},
 	CommandInit: {
 		command:             CommandInit,
 		usage:               "acr init [--agent NAME] [--freshness POLICY] [--track] [--non-interactive] [--dry-run]",
-		summary:             "Initialize project agent configuration",
+		summary:             "Set up agents for a new project",
 		allowDryRun:         true,
 		allowTrack:          true,
 		allowNonInteractive: true,
@@ -88,7 +88,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandInstall: {
 		command:             CommandInstall,
 		usage:               "acr install [SOURCE[@VERSION] | PATH] [--hold | --pin | --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--lock-only] [--dry-run]",
-		summary:             "Install a package or reconcile declared dependencies",
+		summary:             "Install a package or all dependencies in agents.yaml",
 		maximumArguments:    1,
 		allowDryRun:         true,
 		allowLockOnly:       true,
@@ -100,7 +100,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandRealize: {
 		command:             CommandRealize,
 		usage:               "acr realize [--agent NAME | --track] [--dry-run] [--non-interactive]",
-		summary:             "Realize locked packages into native agent layouts",
+		summary:             "Write agent files from the lock file",
 		allowDryRun:         true,
 		allowTrack:          true,
 		allowAgents:         true,
@@ -109,7 +109,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandVerify: {
 		command: CommandVerify,
 		usage:   "acr verify",
-		summary: "Verify tracked realization files offline",
+		summary: "Compare tracked agent files with their recorded state offline",
 	},
 	CommandList: {
 		command: CommandList,
@@ -161,7 +161,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandCheck: {
 		command:     CommandCheck,
 		usage:       "acr check [--agent NAME]",
-		summary:     "Check project state without applying changes",
+		summary:     "Preview changes to agent files without writing them",
 		allowAgents: true,
 	},
 	CommandValidate: {
@@ -993,6 +993,9 @@ func helpFor(command Command) string {
 	}
 	if spec.allowPolicy {
 		builder.WriteString("  --policy POLICY     Override agents.yaml with outdated, install, or none\n")
+		builder.WriteString("    install           Install the declared dependencies and write agent files\n")
+		builder.WriteString("    outdated          Report available updates without installing them\n")
+		builder.WriteString("    none              Skip the session-start check\n")
 	}
 	if spec.allowRepository {
 		builder.WriteString("  --repository URL    Target identity in --acr-only mode; otherwise fill omitted source.repository\n")
