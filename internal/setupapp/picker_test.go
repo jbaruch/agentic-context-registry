@@ -389,7 +389,12 @@ func TestPickerRestoresTTY(t *testing.T) {
 			answer, err = p.Ask(ctx, freshnessQuestion())
 		}
 		// Poll lets Darwin process its pending canonical input after ICANON returns.
-		if _, pollErr := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0); pollErr != nil {
+		// Go's preemption signal can interrupt even a zero-timeout poll.
+		var pollErr error = unix.EINTR
+		for pollErr == unix.EINTR {
+			_, pollErr = unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
+		}
+		if pollErr != nil {
 			t.Fatal(pollErr)
 		}
 		if after := mode(); before != after || err != nil || answer.Cancelled != (key != "\r" && key != "panic") {
