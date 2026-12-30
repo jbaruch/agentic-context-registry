@@ -6,6 +6,7 @@ package setupapp
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -20,9 +21,7 @@ const (
 	QuestionMultipleChoice QuestionKind = "multiple-choice"
 )
 
-// Option is one selectable answer. Selected marks what a bare newline accepts;
-// a question with no selected option has no default, so an empty answer
-// cancels it rather than guessing.
+// Option is one selectable answer. Selected marks what a bare newline accepts.
 type Option struct {
 	Value    string
 	Label    string
@@ -65,36 +64,38 @@ func (question Question) defaults() []string {
 	return values
 }
 
-// parse interprets one answer line, reporting false when the line names
-// something the question does not offer.
-func (question Question) parse(line string) (Answer, bool) {
+// parse returns feedback for a line that needs another answer.
+func (question Question) parse(line string) (Answer, string) {
 	fields := strings.FieldsFunc(line, func(character rune) bool {
 		return character == ',' || unicode.IsSpace(character)
 	})
 	if len(fields) == 0 {
 		defaults := question.defaults()
-		if len(defaults) == 0 {
-			return Answer{Cancelled: true}, true
+		if len(defaults) == 0 && question.Kind == QuestionMultipleChoice {
+			return Answer{}, "Choose at least one."
 		}
-		return Answer{Values: defaults}, true
+		return Answer{Values: defaults, Cancelled: len(defaults) == 0}, ""
+	}
+	if len(fields) == 1 && strings.EqualFold(fields[0], "cancel") {
+		return Answer{Cancelled: true}, ""
 	}
 	if question.Kind == QuestionSingleChoice && len(fields) != 1 {
-		return Answer{}, false
+		return Answer{}, "Choose just one."
 	}
 	values := make([]string, 0, len(fields))
 	for _, field := range fields {
 		value, known := question.resolve(field)
 		if !known {
-			return Answer{}, false
+			return Answer{}, fmt.Sprintf("Unknown choice %q.", field)
 		}
 		if value == question.Cancel {
-			return Answer{Cancelled: true}, true
+			return Answer{Cancelled: true}, ""
 		}
 		if !contains(values, value) {
 			values = append(values, value)
 		}
 	}
-	return Answer{Values: values}, true
+	return Answer{Values: values}, ""
 }
 
 // resolve accepts either an option's one-based position or its value.

@@ -60,7 +60,7 @@ func (prompter *TerminalPrompter) Ask(ctx context.Context, question Question) (A
 }
 
 func (prompter *TerminalPrompter) askTyped(ctx context.Context, question Question) (Answer, error) {
-	for attempt := 0; attempt < maxPromptAttempts; attempt++ {
+	for attempt := 0; attempt < maxPromptAttempts; {
 		if err := ctx.Err(); err != nil {
 			return Answer{}, err
 		}
@@ -74,11 +74,14 @@ func (prompter *TerminalPrompter) askTyped(ctx context.Context, question Questio
 		if readErr != nil {
 			return Answer{}, diagnostic.WithAdvice(fmt.Errorf("read the answer to %q: %w", question.ID, readErr), "rerun with --non-interactive and pass the selection as flags")
 		}
-		answer, parsed := question.parse(line)
-		if parsed {
+		answer, feedback := question.parse(line)
+		if feedback == "" {
 			return answer, nil
 		}
-		if err := prompter.write("That is not one of the options.\n"); err != nil {
+		if strings.TrimSpace(line) != "" {
+			attempt++
+		}
+		if err := prompter.write(feedback + " Try 1.\n"); err != nil {
 			return Answer{}, err
 		}
 	}
@@ -107,7 +110,7 @@ func (prompter *TerminalPrompter) render(question Question) error {
 	if len(question.defaults()) != 0 {
 		builder.WriteString(", or press Enter to accept the selection")
 	}
-	builder.WriteString(": ")
+	builder.WriteString(", or type cancel to stop: ")
 	return prompter.write(builder.String())
 }
 
