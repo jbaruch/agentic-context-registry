@@ -329,11 +329,8 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	}
 	root, err := localRoot(project, localPath)
 	if err != nil {
-		if invocation != nil && invocation.ChooseInstallSetup != nil {
-			return result, cli.Error{ExitCode: cli.ExitOperational, Code: cli.CodeLocalSourceUnavailable, Cause: err, Actionable: true}.WithMessage(
-				"Cannot open local directory %q: %v\nNothing was written. Check that the path names a directory, then retry\n%s", localPath, err, cli.RecoveryCommand(ctx, cli.CommandInstall, nil))
-		}
-		return result, localError(project, cli.CodeLocalSourceUnavailable, Declaration{Path: localPath}, err)
+		missing := &LocalSourceError{Code: cli.CodeLocalSourceUnavailable, path: localPath, Err: fmt.Errorf("cannot open local directory %q: %w", localPath, err)}
+		return result, &packageRepair{diagnostic.WithAdvice(missing, "Nothing was written. Check the path")}
 	}
 	target, err := os.Stat(root)
 	if err != nil {
@@ -341,7 +338,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	}
 	pkg, locked, cleanup, err := snapshotLocal(root)
 	if err != nil {
-		return result, err
+		return result, &packageRepair{diagnostic.WithAdvice(err, "Nothing was written. Fix the local package first")}
 	}
 	locked.Path = localPath
 	if snapshot, ok := ctx.Value(localInstallSnapshotKey{}).(*localInstallSnapshot); ok {
