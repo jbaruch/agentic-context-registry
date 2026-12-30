@@ -185,7 +185,8 @@ func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 		return answer, nil, errors.New("response exceeds size limit")
 	}
 	// v2 rejects duplicate keys and invalid UTF-8 by default, and uses exact
-	// field names. Do not pass decoder output through: it can echo model text.
+	// field names. Unknown members are discarded by the typed wire structs.
+	// Do not pass decoder output through: it can echo model text.
 	var wire struct {
 		Structure    rating                             `json:"structure"`
 		Description  descriptionChecks                  `json:"description"`
@@ -194,7 +195,7 @@ func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 		Ambiguities  []ambiguityFinding[clauseCitation] `json:"ambiguities"`
 		HighestValue jsontext.Value                     `json:"highest_value_change"`
 	}
-	if err := json.Unmarshal(response, &wire, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.Unmarshal(response, &wire); err != nil {
 		return answer, nil, errors.New("expected one JSON object matching the review schema")
 	}
 	answer.Dimensions.Structure, answer.HighestValue = wire.Structure, wire.HighestValue

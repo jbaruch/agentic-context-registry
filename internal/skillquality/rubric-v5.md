@@ -31,8 +31,8 @@ Answer each named question in order with yes or no. For each dimension give one 
 
 1. **readable** — Can the reader discern the instructions through the surrounding prose?
 2. **focused** — Can the reader follow the workflow without repeatedly reading past filler, redundant explanations or misplaced material throughout?
-3. **economical** — Does each substantial passage earn its place here? Fail for a duplicated procedure or a self-contained block of detail that can be removed or deferred as a unit without losing what the reader needs to decide or act there. Identify the block and what the reader already knows or where they need it. A local sentence trim, short reminder at point of use, or length alone is insufficient.
-4. **lean** — Does even the local wording earn its place, with no specific dispensable passage?
+3. **economical** — Does every whole step and whole headed section serve a decision or action here? Answer no only if an entire step or an entire section (from its heading through its contents) can be deleted or moved without changing the reader's decisions or actions here. Identify that step or section and cite its starting line. A dispensable passage within a needed step or section passes this question regardless of length.
+4. **lean** — Does the remaining wording earn its place? Answer no if there is a trim: identify the passage and cite its line. Otherwise answer yes.
 
 ## Structure and advice
 

@@ -73,7 +73,9 @@ func TestReviewUsesOnlySkillAndCanonicalRubric(t *testing.T) {
 			json.Unmarshal(got["skill_lines"], &gotLines) != nil || !slices.Equal(gotLines, wantLines) {
 			t.Fatalf("unexpected prompt evidence: %v", err)
 		}
-		return []byte(goodAnswer), "fake-model", nil
+		raw := withClauses(`[{"line":2,"quote":"invented quote"}]`)
+		raw = strings.Replace(raw, `"readable":"yes"`, `"extra":"unused detail","readable":"yes"`, 1)
+		return []byte(raw), "fake-model", nil
 	})
 	var stdout, stderr bytes.Buffer
 	cmd := cli.New(&stdout, &stderr, application{runner: fake}, cli.Build{})
@@ -91,7 +93,8 @@ func TestReviewUsesOnlySkillAndCanonicalRubric(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := envelope.Result
-	if !envelope.OK || envelope.Command != "review" || out.Total == nil || *out.Total != 9 ||
+	if strings.Contains(stdout.String(), "unused detail") || strings.Contains(stdout.String(), "invented quote") ||
+		!envelope.OK || envelope.Command != "review" || out.Total == nil || *out.Total != 9 ||
 		out.Model != "fake-model" || out.Runner != "claude" || out.RubricVersion != "v5" || out.MaxTotal != 16 ||
 		out.InputDigest != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(reviewSkill))) ||
 		len(out.Ambiguities) != 1 || !slices.Equal(out.Ambiguities[0].Clauses, []clause{{2, "Send the result."}}) ||
@@ -118,7 +121,7 @@ func TestReviewResponseRejections(t *testing.T) {
 		{"invalid checklist answer", strings.Replace(goodAnswer, `"related":"no"`, `"related":"implied"`, 1)},
 		{"blank clause line", withClauses(`[{"line":3}]`)},
 		{"invalid line after valid duplicate", withClauses(`[{"line":2},{"line":4},{"line":5},{"line":2},{"line":99}]`)},
-		{"model quote", withClauses(`[{"line":2,"quote":"Send the result."}]`)},
+		{"extra cannot replace required answer", strings.Replace(goodAnswer, `"readable":"yes"`, `"readability":"yes"`, 1)},
 		{"invalid UTF-8", strings.Replace(goodAnswer, "result", "\xff", 1)},
 		{"oversized response", goodAnswer + strings.Repeat(" ", maxResponseBytes)},
 	} {

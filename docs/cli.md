@@ -452,7 +452,12 @@ concision, ACR counts consecutive “yes” answers from the start of the four
 ordered questions in the rubric. The first “no” decides the score. An
 unavailable answer before that leaves the dimension unscored. Read the answers in
 `result.checks.description` and `result.checks.concision`. Structure uses
-its direct navigation rating.
+a direct navigation rating for how easily a reader can find the procedure, its
+branches and their details. Description measures whether a reader can select
+the skill for the work its body actually covers. Concision measures whether
+the text earns its place. Once the workflow is readable and focused, a
+removable or misplaced whole step or headed section scores 2. A smaller trim
+scores 3. Both ratings cite the passage and explain the edit.
 
 `result.ambiguities` lists conflicting instructions, the cited lines and
 quotes, the two possible actions, and a suggested clarification. An empty
@@ -461,7 +466,9 @@ unusual branches. Their severity does not enter the score.
 `result.highest_value_change` gives the single most useful edit or `null`
 when the reviewer recommends none.
 For project runs, read these fields under each `result.skills[].result`.
-Low scores exit 0, so apply your threshold in the script.
+Low scores exit 0, so apply your threshold in the script. Near the pass mark
+of 3, repeated reviews of identical text can still land on opposite sides.
+Read the cited finding when a decision depends on that boundary.
 
 ## Package evals
 
