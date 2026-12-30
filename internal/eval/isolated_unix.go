@@ -113,8 +113,8 @@ func runIsolatedInput(ctx context.Context, sandbox sandboxCommand, executable st
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, agentexec.ErrCleanup) {
 		return out, err
 	}
-	if stderr.Failure != "" {
-		return out, fmt.Errorf("%s: %w", stderr.Failure, agentexec.ErrAccount)
+	if failure := stderr.EvalFailure(); failure != nil {
+		return out, failure
 	}
 	if in.role == judge && errors.Is(err, io.ErrUnexpectedEOF) {
 		err = errors.Join(errVerdict, err)

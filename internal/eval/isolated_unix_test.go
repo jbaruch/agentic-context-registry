@@ -32,6 +32,8 @@ type nativeFailureCase struct {
 }
 
 func TestNativeFailureStopsSpending(t *testing.T) {
+	const unsupported = "The 'x' model is not supported when using Codex with a ChatGPT account."
+	const modelAdvice = "model is not supported by this account; choose another --model"
 	const spend = "Your API project has reached its spend limit."
 	const team = "You’ve hit your team’s API rate limit. Ask a team admin to purchase more credits for higher limits, or try again later."
 	const contextLimit = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying."
@@ -47,6 +49,8 @@ func TestNativeFailureStopsSpending(t *testing.T) {
 		{"account status", "copilot", `{"type":"session.error","data":{"statusCode":429}}`, "", "account", 1},
 		{"unknown session", "copilot", `{"type":"session.error","data":{"errorType":"routing","message":"unmapped route ghp_privatevalue"}}`, "", "unmapped route", 1},
 		{"spend limit", "codex", `{"type":"turn.failed","error":{"message":"` + spend + `"}}`, "", "account", 1},
+		{"unsupported model", "codex", `{"type":"turn.failed","error":{"message":"` + unsupported + `"}}`, "", modelAdvice, 1},
+		{"unsupported model stderr", "codex", "", unsupported, modelAdvice, 1},
 		{"team rate limit", "grok", `{"type":"result","subtype":"error_during_execution","errors":["` + team + `"],"is_error":true}`, "", "account", 1},
 		{"context limit", "codex", `{"type":"turn.failed","error":{"message":"` + contextLimit + `"}}`, "", "context window", 3},
 		{"unknown turn", "codex", `{"type":"error","message":"unexpected route; Authorization: token privatevalue"}`, "", "unexpected route", 1},

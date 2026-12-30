@@ -20,7 +20,7 @@ func ReviewAccountCause(text string) string {
 		strings.Contains(text, "credits required"), strings.Contains(text, "billing error"):
 		return "quota exhausted"
 	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"), strings.Contains(text, "invalid model selection"),
-		strings.Contains(text, "model is not supported"):
+		strings.Contains(text, unsupportedModel):
 		return "unknown model"
 	case strings.Contains(text, "not logged in") || strings.Contains(text, "authentication failed") ||
 		strings.Contains(text, "authentication failure") || strings.Contains(text, "unauthorized") ||
@@ -55,6 +55,8 @@ func (s *Stderr) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+const unsupportedModel = "model is not supported"
+
 func evalAccountCause(text string) string {
 	text = strings.ToLower(text)
 	for _, term := range []string{"quota_exceeded", "usage limit", "usage_limit", "reached its spend limit", "rate_limit",
@@ -62,6 +64,9 @@ func evalAccountCause(text string) string {
 		if strings.Contains(text, term) {
 			return "quota exhausted"
 		}
+	}
+	if strings.Contains(text, unsupportedModel) {
+		return unsupportedModel
 	}
 	if cause := ReviewAccountCause(text); cause != "" {
 		return cause
@@ -77,6 +82,18 @@ func evalAccountCause(text string) string {
 var ErrNativeFailure = errors.New("native CLI failure")
 var ErrPromptLimit = errors.New("prompt exceeded its limit")
 
+var errUnsupportedModel = fmt.Errorf("%w: model is not supported by this account; choose another --model in the native CLI", ErrNativeFailure)
+
+func (s *Stderr) EvalFailure() error {
+	if s.Failure == unsupportedModel {
+		return errUnsupportedModel
+	}
+	if s.Failure != "" {
+		return fmt.Errorf("%s: %w", s.Failure, ErrAccount)
+	}
+	return nil
+}
+
 // NativeFailure classifies failed turns only. Normal stream text can mention
 // account limits without indicating a failed request.
 func NativeFailure(agent, subtype, message string) error {
@@ -84,7 +101,10 @@ func NativeFailure(agent, subtype, message string) error {
 	case "rate_limit", "authentication_failed", "billing_error", "oauth_org_not_allowed", "account_on_hold", "cloud_credential_error", "model_not_found", "authentication", "quota", "authorization", "billing":
 		return ErrAccount
 	}
-	if evalAccountCause(subtype+" "+message) != "" {
+	if cause := evalAccountCause(subtype + " " + message); cause != "" {
+		if cause == unsupportedModel {
+			return errUnsupportedModel
+		}
 		return ErrAccount
 	}
 	const contextLimit = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying."
