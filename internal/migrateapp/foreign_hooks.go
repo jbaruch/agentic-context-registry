@@ -304,7 +304,7 @@ func retainHookInputs(plan *migrate.FinalizePlan, command, reason, cwd string) {
 // Only a computed path or matching pattern provides evidence about an input.
 func retainFileInputs(plan *migrate.FinalizePlan, content, reason, cwd string) {
 	computed := strings.ContainsAny(content, "$`%*?[{") &&
-		(strings.Contains(strings.ToLower(content), "tessl") || strings.Contains(content, "/$") || strings.Contains(content, "/%"))
+		(strings.Contains(strings.ToLower(content), ".tessl") || strings.Contains(content, "/$") || strings.Contains(content, "/%"))
 	matchHookInputs(plan, content, reason, cwd, computed)
 }
 
@@ -472,6 +472,7 @@ var literalPrefix = regexp.MustCompile(`^(?i:r|b|u|f|br|rb|fr|rf)['"]`)
 const hookFragment = `'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>]`
 
 var hookWords = regexp.MustCompile("(?:" + hookFragment + ")+")
+var shellInterpreter = regexp.MustCompile(`(?:^|/)(?:ba|da|z|k|a)?sh$`)
 var shellCommentOrWord = regexp.MustCompile(`#[^\n]*|` + hookWords.String())
 var hookFragments = regexp.MustCompile(hookFragment)
 
@@ -528,7 +529,7 @@ func managedInputWords(plan *migrate.FinalizePlan, command, reason, cwd string) 
 }
 
 // Inspect project files once. Never execute them or follow a second hop.
-func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason, cwd string, generated, argument bool) error {
+func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason, cwd string, generated bool, argumentOf string) error {
 	command = adapter.StripHookStandDown(command)
 	command = strings.ReplaceAll(command, adapter.ClaudeHookProjectPrefix, "")
 	// A recorded wrapper is ACR boilerplate. Inspect the package script and
@@ -540,7 +541,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		retainHookInputs(plan, command, reason, cwd)
 		words = hookWords.FindAllString(command, -1)
 	}
-	if argument && len(words) > 1 {
+	if argumentOf != "" && len(words) > 1 {
 		// A single argv entry can itself be a filename with spaces.
 		words = append(words, command)
 	}
@@ -551,6 +552,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			words = append(words, hookWords.FindAllString(inner, -1)...)
 		}
 	}
+	shell := shellInterpreter.MatchString(argumentOf)
 	for _, word := range words {
 		word = inlineHookText(word)
 		if strings.HasPrefix(word, "-") {
@@ -559,6 +561,10 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			}
 		}
 		name := word
+		script := shell && !strings.HasPrefix(name, "-")
+		if !strings.HasPrefix(name, "-") {
+			shell = shellInterpreter.MatchString(name)
+		}
 		if name == "cd" || name == "pushd" || name == "popd" {
 			retainHookInputs(plan, "$", reason+" (hook changes directory)", cwd)
 			continue
@@ -635,10 +641,11 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				strings.HasSuffix(name, "/hooks/"+adapter.WindowsHookTranslatorBasename))
 			if !runtime {
 				content := string(file.Content)
-				switch path.Ext(name) {
-				case ".sh", ".bash", ".zsh", ".ksh":
-					// Match comments before words so quotes in a comment
-					// cannot consume operands from the next line.
+				// Without interpreting here-documents, a leading # may be
+				// live input. Keep the complete text in that case.
+				extension := path.Ext(name)
+				shellFile := script || extension == ".sh" || extension == ".bash" || extension == ".zsh" || extension == ".ksh"
+				if shellFile && !strings.Contains(content, "<<") {
 					content = shellCommentOrWord.ReplaceAllStringFunc(content, func(token string) string {
 						if strings.HasPrefix(token, "#") {
 							return ""
@@ -713,7 +720,7 @@ func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, con
 					retainHookInputs(plan, "$", reason+" (cannot resolve hook directory)", cwd)
 					return false
 				}
-				err = inspectHookInputs(snapshot, plan, command, reason, cwd, generated, false)
+				err = inspectHookInputs(snapshot, plan, command, reason, cwd, generated, "")
 				if err != nil {
 					return true
 				}
@@ -723,7 +730,7 @@ func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, con
 						if windows {
 							value = strings.ReplaceAll(value, `\`, "/")
 						}
-						if err = inspectHookInputs(snapshot, plan, value, reason, cwd, false, true); err != nil {
+						if err = inspectHookInputs(snapshot, plan, value, reason, cwd, false, command); err != nil {
 							return true
 						}
 					}
