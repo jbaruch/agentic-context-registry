@@ -181,7 +181,7 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 				t.Fatalf("notices = %#v", result.Notices)
 			}
 			if test.code == CodeOffline && (!strings.Contains(result.Notices[0].Message, "could not reach "+test.registry+".") ||
-				!strings.Contains(result.Notices[0].Message, "outdated --project "+adapter.SingleQuote(project))) {
+				!strings.Contains(result.Notices[0].Message, "outdated --json --project "+adapter.SingleQuote(project))) {
 				t.Fatalf("offline notice = %q, want registry %q and project retry", result.Notices[0].Message, test.registry)
 			}
 			if test.command != "" && (!strings.Contains(result.Notices[0].Message, test.command) || strings.Contains(result.Notices[0].Message, "acr install")) {

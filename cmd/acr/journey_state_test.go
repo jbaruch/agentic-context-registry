@@ -110,7 +110,7 @@ func TestCLIGitHubOfflineRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name, requested, timeoutPath, command, releasePath string
 	}{
-		{"latest tag lookup", "latest", commitPath, "outdated", "/releases/latest"},
+		{"latest tag lookup", "latest", commitPath, "outdated --json", "/releases/latest"},
 		{"latest archive", "latest", archivePath, "install --dry-run", "/releases/latest"},
 		{"exact tag lookup", pkg.tag, commitPath, "install --dry-run", "/releases/tags/" + pkg.tag},
 	} {
@@ -148,6 +148,9 @@ func TestCLIGitHubOfflineRetry(t *testing.T) {
 			}
 			if got := github.Requests(); status != 0 || !slices.Contains(got, api+repoPath+tc.releasePath) || !slices.Contains(got, api+commitPath) {
 				t.Fatalf("retry %q: exit %d, requests %v, stdout %q, stderr %q", retry, status, got, stdout, detail)
+			}
+			if tc.command == "outdated --json" && slices.Contains(github.Requests(), api+archivePath) {
+				t.Fatalf("metadata retry downloaded the package: %v", github.Requests())
 			}
 			project.assertUnchanged(before, "offline freshness and manual retry")
 		})
