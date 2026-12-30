@@ -20,8 +20,7 @@ type Selection struct {
 	Agents    []string
 	Freshness string
 	Track     bool
-	// SharedSkills is the stored shared skill layout. Stored reports it and
-	// Apply preserves it.
+	// SharedSkills records the stored layout or an explicit opt-in during init.
 	SharedSkills bool
 }
 
@@ -81,7 +80,7 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 
 type CapabilityCheck func(context.Context, *os.Root, *dependency.State, []byte, []string) error
 
-func apply(ctx context.Context, root string, selection Selection, dryRun, migrateInstructions bool, check CapabilityCheck) (result Result, err error) {
+func apply(ctx context.Context, root string, selection Selection, dryRun, initializing bool, check CapabilityCheck) (result Result, err error) {
 	readRoot, err := realize.OpenProjectRoot(root)
 	if err != nil {
 		return Result{}, err
@@ -101,11 +100,15 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 		before = files
 		project := state.Project
 		var migration instructionMigration
-		if migrateInstructions && !(selection.Track || project.TrackRealized) {
+		if initializing && !(selection.Track || project.TrackRealized) {
 			migration, err = planInstructionMigration(ctx, root, state)
 			if err != nil {
 				return dependency.State{}, Result{}, instructionMigration{}, err
 			}
+		}
+		if initializing && selection.SharedSkills {
+			state.Project.SharedSkills = true
+			state.Project.SchemaVersion = max(state.Project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 		}
 		if check != nil {
 			if checked == nil {
@@ -116,15 +119,15 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 				if err := check(ctx, root, &state, migration.prose, migration.hosts); err != nil {
 					return dependency.State{}, Result{}, instructionMigration{}, err
 				}
-				if state.Project.SharedSkills && !project.SharedSkills {
-					sharingNotice, err = dependency.SharedSkillsNotice(files[0].BeforeContent, dryRun)
-					if err != nil {
-						return dependency.State{}, Result{}, instructionMigration{}, err
-					}
-				}
 				agents = state.Project.Agents
 			} else if !reflect.DeepEqual(checked, files) || !reflect.DeepEqual(checkedMigration, migration) {
 				return dependency.State{}, Result{}, instructionMigration{}, errors.New("project state changed during setup preflight. Retry acr init")
+			}
+		}
+		if state.Project.SharedSkills && !project.SharedSkills {
+			sharingNotice, err = dependency.SharedSkillsNotice(files[0].BeforeContent, dryRun)
+			if err != nil {
+				return dependency.State{}, Result{}, instructionMigration{}, err
 			}
 		}
 		result := Result{

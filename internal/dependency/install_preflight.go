@@ -69,16 +69,23 @@ func releaseVerified(ctx context.Context, source, digest string, pkg Materialize
 	return cleanup()
 }
 
-func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *State, original []byte) error {
+func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *State, original []byte, invocation *cli.Invocation) error {
 	p, ok := ctx.Value(installPreflightKey{}).(*installPreflight)
-	if !ok {
-		return nil
-	}
-	if len(state.Project.Agents) == 0 {
-		return WithPackageCleanup(nil, p.release())
-	}
 	before := state.Project.SharedSkills
-	err := service.resolver.CheckCapabilityPackages(ctx, root, state, p.command, p.check)
+	var err error
+	if ok && len(state.Project.Agents) > 0 {
+		err = service.resolver.CheckCapabilityPackages(ctx, root, state, p.command, p.check)
+	}
+	if err == nil && invocation != nil && invocation.CheckInstallSetup != nil {
+		project := state.Project
+		err = invocation.CheckInstallSetup(original, cli.InstallSetup{
+			Agents: project.Agents, Freshness: project.Freshness,
+			Track: project.TrackRealized, SharedSkills: project.SharedSkills,
+		})
+	}
+	if !ok {
+		return err
+	}
 	if err == nil && !before && state.Project.SharedSkills {
 		p.sharingNotice, err = SharedSkillsNotice(original, p.preview)
 	}

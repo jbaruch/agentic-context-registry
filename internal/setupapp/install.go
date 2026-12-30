@@ -3,7 +3,10 @@ package setupapp
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+
+	"go.yaml.in/yaml/v4"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -27,14 +30,17 @@ func (application *Application) installSelection(ctx context.Context, invocation
 	combined := setup.Union(stored.Agents, requested)
 	add := len(combined) > len(stored.Agents)
 	current, _ := freshness.Resolve(stored.Freshness, "", false)
-	change := invocation.FreshnessExplicit && string(current) != string(invocation.Freshness)
+	policy, _ := freshness.Resolve(stored.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit)
+	change := current != policy
 	if !add && !change {
 		return nil
 	}
-	hasAgents := len(stored.Agents) > 0
-	changeSavedPolicy := change && stored.Freshness != ""
-	previewAdditions := invocation.DryRun && !application.interactive(*invocation)
-	if !previewAdditions && (hasAgents || changeSavedPolicy) {
+	if invocation.CheckInstallSetup != nil {
+		proposed := cli.InstallSetup{Agents: combined, Freshness: string(policy), SharedSkills: stored.SharedSkills}
+		if err := invocation.CheckInstallSetup(snapshot.Content, proposed); err != nil {
+			return err
+		}
+	} else if len(stored.Agents) > 0 || change && stored.Freshness != "" {
 		prompt := "This project uses " + selectionText(stored.Agents) + "."
 		if add {
 			prompt += " You requested " + strings.Join(requested, ", ") + "."
@@ -54,21 +60,6 @@ func (application *Application) installSelection(ctx context.Context, invocation
 
 func (application *Application) confirmInstall(ctx context.Context, invocation cli.Invocation, prompt string, requested, combined []string, add bool) ([]string, error) {
 	replace := add && len(combined) > len(requested)
-	if !application.interactive(invocation) {
-		message := prompt + " Nothing was written."
-		if add {
-			message += "\nTo add agents, run\n" + cli.RecoveryCommand(ctx, cli.CommandInit, combined)
-			if replace {
-				message += "\nTo replace the selection, run\n" + cli.RecoveryCommand(ctx, cli.CommandInit, requested)
-			}
-		} else if len(combined) == 0 {
-			message += "\nTo change the policy without selecting agents, set freshness to " + string(invocation.Freshness) + " in agents.yaml."
-		} else {
-			message += "\nTo keep the current policy, skip this step. To change it, run\n" + cli.RecoveryCommand(ctx, cli.CommandInit, combined)
-		}
-		message += "\nInstall using the saved settings\n"
-		return nil, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: message + cli.InstallAfterSetupCommand(ctx)}
-	}
 	question := Question{ID: "install-setup", Kind: QuestionSingleChoice, Cancel: "cancel", Prompt: prompt}
 	if add {
 		question.Options = []Option{{Value: "add", Label: "Add agents and use " + strings.Join(combined, ", ")}}
@@ -91,4 +82,45 @@ func (application *Application) confirmInstall(ctx context.Context, invocation c
 		return requested, nil
 	}
 	return combined, nil
+}
+
+// Compare with the transaction's original YAML. An absent setting can receive
+// its first value, including when a package capability supplies that value.
+func checkInstallSetup(ctx context.Context, original []byte, proposed cli.InstallSetup, requested []string) error {
+	var saved struct {
+		Agents       []string `yaml:"agents"`
+		Freshness    string   `yaml:"freshness"`
+		SharedSkills *bool    `yaml:"sharedSkills"`
+	}
+	if err := yaml.Unmarshal(original, &saved); err != nil {
+		return err
+	}
+	slices.Sort(saved.Agents)
+	add := len(saved.Agents) > 0 && !slices.Equal(saved.Agents, proposed.Agents)
+	change := saved.Freshness != "" && saved.Freshness != proposed.Freshness
+	share := saved.SharedSkills != nil && *saved.SharedSkills != proposed.SharedSkills
+	if !add && !change && !share {
+		return nil
+	}
+	message := "This project uses " + selectionText(saved.Agents) + "."
+	if add {
+		message += " You requested " + strings.Join(requested, ", ") + "."
+	}
+	if change {
+		message += fmt.Sprintf(" You requested a freshness change from %s to %s.", saved.Freshness, proposed.Freshness)
+	}
+	if share {
+		message += " Antigravity needs sharedSkills: true to load plugin skills, but agents.yaml sets sharedSkills: false."
+	}
+	message += " Nothing was written."
+	if add {
+		message += "\nTo add agents, run\n" + cli.InstallSetupCommand(ctx, proposed.Agents, share)
+		if len(proposed.Agents) > len(requested) {
+			message += "\nTo replace the selection, run\n" + cli.InstallSetupCommand(ctx, requested, share)
+		}
+	} else {
+		message += "\nTo change the saved settings, run\n" + cli.InstallSetupCommand(ctx, proposed.Agents, share)
+	}
+	message += "\nInstall using the saved settings\n" + cli.InstallAfterSetupCommand(ctx)
+	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: message}
 }

@@ -374,7 +374,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		// Only this explicit argument is authorized by this invocation. Other rows
 		// are retained, never adopted or refreshed as a side effect.
 		sortState(&state.Project, &state.Lock)
-		if err := service.checkInstall(ctx, opened, &state, beforeFiles[0].BeforeContent); err != nil {
+		if err := service.checkInstall(ctx, opened, &state, beforeFiles[0].BeforeContent, invocation); err != nil {
 			return err
 		}
 		result = ChangeResult{Changed: !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies, proposed: &state}

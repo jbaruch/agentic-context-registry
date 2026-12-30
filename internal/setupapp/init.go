@@ -56,7 +56,7 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 	if err != nil {
 		return setup.Selection{}, err
 	}
-	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track, contents)
+	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills || invocation.SharedSkills, stored.Track || invocation.Track, contents)
 	agents, err := application.chooseAgents(ctx, invocation, stored, layout, configured)
 	if err != nil {
 		return setup.Selection{}, err
@@ -65,7 +65,7 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 	if err != nil {
 		return setup.Selection{}, err
 	}
-	return setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track}, nil
+	return setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track, SharedSkills: invocation.SharedSkills}, nil
 }
 
 func (application *Application) chooseAgents(ctx context.Context, invocation cli.Invocation, stored setup.Selection, layout setup.Layout, configured bool) ([]string, error) {
@@ -79,6 +79,9 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 			return supportedAgents(selected)
 		}
 	} else if configured && !interactive {
+		if invocation.FreshnessExplicit && len(stored.Agents) == 0 {
+			return nil, nil
+		}
 		return refuseEmptySelection(stored.Agents)
 	} else {
 		project, installed, err := application.detectAgents(ctx, invocation.ProjectDirectory)
@@ -608,6 +611,12 @@ func setupError(err error) error {
 func initMessage(ctx context.Context, result setup.Result, dryRun bool) string {
 	if len(result.InstructionHosts) != 0 {
 		return instructionMigrationMessage(result, dryRun)
+	}
+	if len(result.Agents) == 0 {
+		if dryRun {
+			return fmt.Sprintf("Would set freshness to %s in agents.yaml without selecting agents.", result.Freshness)
+		}
+		return fmt.Sprintf("Freshness is %s in agents.yaml. No agents are selected.", result.Freshness)
 	}
 	selection := strings.Join(result.Agents, ", ")
 	followup := "To add a package, run " + cli.RecoveryCommand(ctx, cli.CommandInstall, nil) + " SOURCE"

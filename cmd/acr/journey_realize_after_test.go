@@ -563,7 +563,18 @@ func TestAutomaticSharingPreservesProjectYAML(t *testing.T) {
 					t.Fatal(preview.stderr)
 				}
 			}
-			changed := project.run(0, command, "--non-interactive")
+			var changed journeyRun
+			if command == "install" {
+				before := project.snapshot()
+				refusal := project.run(2, command, "--non-interactive")
+				project.assertUnchanged(before, "saved sharing preference")
+				if !strings.Contains(refusal.stderr, "acr init --agent antigravity --agent codex --shared-skills") {
+					t.Fatal(refusal.stderr)
+				}
+				changed = project.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--non-interactive")
+			} else {
+				changed = project.run(0, command, "--non-interactive")
+			}
 			if command == "update" && strings.Count(changed.stdout+changed.stderr, "acr realize") > 1 {
 				t.Fatalf("duplicate follow-up: %s%s", changed.stdout, changed.stderr)
 			}

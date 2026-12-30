@@ -121,6 +121,12 @@ func (application *Application) setupInstall(ctx context.Context, invocation *cl
 	if invocation.Command != cli.CommandInstall {
 		return nil, nil
 	}
+	if !application.interactive(*invocation) {
+		requested := invocation.Agents
+		invocation.CheckInstallSetup = func(original []byte, proposed cli.InstallSetup) error {
+			return checkInstallSetup(ctx, original, proposed, requested)
+		}
+	}
 	configured, err := setup.Configured(invocation.ProjectDirectory)
 	if err != nil {
 		return nil, err
