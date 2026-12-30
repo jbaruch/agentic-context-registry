@@ -174,7 +174,7 @@ func copyCursorTeam(destination string) error {
 }
 
 // The agent's own MCP servers and clients have separate accounts.
-var mcpLog = regexp.MustCompile(`(?i)\bmcp (server|client)\b|\brmcp::`)
+var mcpLog = regexp.MustCompile(`(?i)\bmcp (server|client)s?\b|\brmcp::`)
 
 // reviewStderr judges whole lines.
 type reviewStderr struct {

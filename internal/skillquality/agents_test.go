@@ -686,14 +686,14 @@ func TestProjectReviewOutcomes(t *testing.T) {
 		type scenario struct{ name, stream, warning, clean, failed string }
 		const score = "score"
 		const crash = "exited unsuccessfully"
-		const mcpWarning = "warning: authentication failed for MCP server demo: rate limited"
+		const mcpWarning = "warning: authentication failed for MCP servers demo and docs: rate limited"
 		tests := []scenario{
 			{"empty", "", mcpWarning, "unexpected EOF", crash},
 			{"malformed", "{bad", "", "invalid native review response", crash},
 			{"unterminated", unterminated, mcpWarning, "unexpected EOF", crash},
 			{"partial", prefix + fmt.Sprintf(a.answer, `"{"`) + end, mcpWarning, "truncated JSON review", "truncated JSON review"},
 			{"partial with quota", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "quota exhausted", "truncated JSON review", "quota exhausted"},
-			{"partial with model", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "unknown model: mcp-review" + strings.Repeat(".", 96<<10), "truncated JSON review", "unknown model"},
+			{"partial with model", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "unknown model: mcp-review" + strings.Repeat(".", 65<<10), "truncated JSON review", "unknown model"},
 			{"partial with login", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "authentication failed for model mcp-review", "truncated JSON review", "authentication failed"},
 			{"invalid", prefix + fmt.Sprintf(a.answer, `"{}"`) + end, "", "missing field", crash},
 			{"duplicate", prefix + frame + "\n" + frame + end, "", "invalid native review response", crash},
@@ -733,7 +733,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 						if calls == 2 {
 							events = tc.stream
 							var stderr reviewStderr
-							for part := range slices.Chunk([]byte(tc.warning), 20) {
+							for part := range slices.Chunk([]byte(tc.warning), max(20, len(tc.warning)/4)) {
 								stderr.Write(part)
 							}
 							r.stderr = stderr.diagnosis()
