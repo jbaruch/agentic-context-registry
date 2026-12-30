@@ -465,7 +465,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			}, err)
 		}
 		finalizePlan = plan
-		report.Blockers = append(append([]migrate.Blocker{}, coverageBlockers(projectDirectory, inventory, report.EffectiveDiffs, accepted, reviewable)...), planBlockers...)
+		report.Blockers = append(append([]migrate.Blocker{}, coverageBlockers(projectDirectory, inventory, report.EffectiveDiffs, accepted, reviewable, offered.Token)...), planBlockers...)
 		if staleAcceptance {
 			report.Blockers = append(report.Blockers, staleAcceptanceBlocker(projectDirectory, offered))
 		}
@@ -648,7 +648,11 @@ func blockedFinalizationMessage(blockers []migrate.Blocker, separator string) st
 		codes = append(codes, blocker.Code)
 	}
 	sort.Strings(codes)
-	return fmt.Sprintf("Tessl finalization is blocked by %d condition(s): %s%ssee blockers[] for each path and remedy", len(blockers), strings.Join(codes, ", "), separator)
+	next := "see blockers[] for each path and remedy"
+	if separator == "\n" {
+		next = "Nothing was removed. Finalization blockers lists each remedy."
+	}
+	return fmt.Sprintf("Tessl finalization is blocked by %d condition(s): %s%s%s", len(blockers), strings.Join(codes, ", "), separator, next)
 }
 
 // blockedFinalizationRemedy surfaces the first remedy verbatim; the rest are

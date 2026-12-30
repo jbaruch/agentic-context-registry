@@ -36,7 +36,7 @@ func TestCoverageRecoveryPreservesTheInstallation(t *testing.T) {
 			remedy: "resolve the reported ambiguity in the source package or its native output, reinstall or regenerate through Tessl as needed, then rerun acr migrate tessl --finalize --project '/consumer'"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			blockers := coverageBlockers("/consumer", test.inventory, nil, migrate.AcceptedSet{}, migrate.AcceptedSet{})
+			blockers := coverageBlockers("/consumer", test.inventory, nil, migrate.AcceptedSet{}, migrate.AcceptedSet{}, "")
 			if len(blockers) != 1 || blockers[0].Code != test.code || blockers[0].Remedy != test.remedy {
 				t.Fatalf("blockers=%+v want %s remedy=%q", blockers, test.code, test.remedy)
 			}

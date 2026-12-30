@@ -870,3 +870,24 @@ func TestDroppedActivationProseIsReviewable(t *testing.T) {
 		t.Fatalf("unexpected accepted-change text, exit %d, stdout bytes %d, stderr bytes %d", exit, len(stdout), len(stderr))
 	}
 }
+
+// A reviewable loss offers its real acceptance command, not a contradictory refusal.
+func TestReviewableLossOffersTheAcceptanceCommand(t *testing.T) {
+	project := reviewedConsumer(t)
+	application := reviewedCoexistence(t, project)
+	report := reviewedPreview(t, application, project)
+	accept := "--accept-reviewed-changes " + report.Acceptance.Token
+	remedies := map[string]string{}
+	for _, blocker := range report.Blockers {
+		remedies[blocker.Code+" "+blocker.ID] = blocker.Remedy
+	}
+	for _, key := range []string{"lossy-artifact example/alpha/rule/always-rule", "effective-diff example/alpha/skill/review-change"} {
+		if remedy := remedies[key]; !strings.Contains(remedy, accept) || strings.Contains(remedy, "<token>") || strings.Contains(remedy, "do not finalize") {
+			t.Errorf("%s remedy = %q, want the acceptance command", key, remedy)
+		}
+	}
+	_, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--project", project, "--map", "example/alpha=github:example/alpha@latest", "--finalize", "--dry-run")
+	if exitCode != cli.ExitConflict || strings.Contains(stderr, "blockers[]") || !strings.Contains(stderr, "Nothing was removed.") {
+		t.Fatalf("text refusal exit = %d: %s", exitCode, stderr)
+	}
+}
