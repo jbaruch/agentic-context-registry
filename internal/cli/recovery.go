@@ -45,19 +45,40 @@ func (line commandLine) recoveryCommand(command Command, agents []string) string
 	if command == CommandInit && len(agents) > 0 && !slices.Contains(args, "--non-interactive") {
 		args = append(args, "--non-interactive")
 	}
-	projectArg := -1
-	if strings.HasPrefix(line.project, "-") {
-		args = append(args, "--project="+line.project)
-	} else if line.project != "" {
-		args = append(args, "--project", line.project)
-		projectArg = len(args) - 1
+	if command != line.command {
+		line.operands = nil
 	}
-	if command == line.command && len(line.operands) > 0 {
+	return renderProjectCommand(args, line.project, line.operands)
+}
+
+// RecoveryProject returns the original project directory for a continuation.
+func RecoveryProject(ctx context.Context, fallback string) string {
+	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok && line.project != "" {
+		return line.project
+	}
+	return fallback
+}
+
+// ProjectCommand quotes a command and its project for use from a shell.
+func ProjectCommand(root string, words ...string) string {
+	return renderProjectCommand(words, root, nil)
+}
+
+func renderProjectCommand(words []string, root string, operands []string) string {
+	args := make([]string, 0, len(words)+len(operands)+3)
+	for _, word := range words {
+		args = append(args, recoveryWord(word, false))
+	}
+	if strings.HasPrefix(root, "-") {
+		args = append(args, recoveryWord("--project="+root, false))
+	} else if root != "" {
+		args = append(args, "--project", recoveryWord(root, true))
+	}
+	if len(operands) > 0 {
 		args = append(args, "--")
-		args = append(args, line.operands...)
-	}
-	for i, word := range args {
-		args[i] = recoveryWord(word, i == projectArg)
+		for _, operand := range operands {
+			args = append(args, recoveryWord(operand, false))
+		}
 	}
 	return strings.Join(args, " ")
 }

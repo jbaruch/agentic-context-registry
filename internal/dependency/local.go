@@ -36,8 +36,15 @@ func LocalCLIError(err error) *cli.Error {
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: local.Code, Message: diagnostic.Escape(err.Error()), Cause: err}
 }
 
-func localError(code string, declaration Declaration, err error) error {
-	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), fmt.Sprintf("run 'acr install %s' to authorize and refresh, 'acr install %s' to use a release, or 'acr uninstall %s'", localInstallArgument(declaration.Path), declaration.Source, declaration.Source))}
+func localError(project, code string, declaration Declaration, err error) error {
+	install := cli.ProjectCommand(project, "acr", "install", localInstallArgument(declaration.Path))
+	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`.", install)
+	if declaration.Source != "" {
+		release := cli.ProjectCommand(project, "acr", "install", declaration.Source)
+		remove := cli.ProjectCommand(project, "acr", "uninstall", declaration.Source)
+		advice += fmt.Sprintf(" To use a release, run `%s`. To remove the dependency, run `%s`.", release, remove)
+	}
+	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)}
 }
 
 func localInstallArgument(value string) string { return "file:" + value }
@@ -227,10 +234,10 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 	if preview, ok := ctx.Value(localPreviewKey{}).(*localPreview); ok && preview.source == locked.Source && preview.path == locked.Path {
 		canonical, err := localRoot(project, preview.path)
 		if err != nil {
-			return MaterializedPackage{}, nil, localError(cli.CodeLocalSourceUnavailable, declaration, err)
+			return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceUnavailable, declaration, err)
 		}
 		if canonical != preview.root {
-			return MaterializedPackage{}, nil, localError(cli.CodeLocalSourceUnauthorized, declaration, errors.New("the install path changed directories during preview"))
+			return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceUnauthorized, declaration, errors.New("the install path changed directories during preview"))
 		}
 		root = canonical
 	} else {
@@ -248,10 +255,10 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 	}
 	pkg, actual, cleanup, err := snapshotLocal(root)
 	if err != nil {
-		return MaterializedPackage{}, nil, localError(cli.CodeLocalSourceChanged, declaration, err)
+		return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceChanged, declaration, err)
 	}
 	if actual.Source != locked.Source || actual.PackageVersion != locked.PackageVersion || actual.ContentHash != locked.ContentHash {
-		return MaterializedPackage{}, nil, errors.Join(localError(cli.CodeLocalSourceChanged, declaration, errors.New("source content no longer matches the lock")), cleanup())
+		return MaterializedPackage{}, nil, errors.Join(localError(project, cli.CodeLocalSourceChanged, declaration, errors.New("source content no longer matches the lock")), cleanup())
 	}
 	return pkg, cleanup, nil
 }
@@ -273,7 +280,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	}
 	root, err := localRoot(project, localPath)
 	if err != nil {
-		return result, localError(cli.CodeLocalSourceUnavailable, Declaration{Path: localPath}, err)
+		return result, localError(project, cli.CodeLocalSourceUnavailable, Declaration{Path: localPath}, err)
 	}
 	pkg, locked, cleanup, err := snapshotLocal(root)
 	if err != nil {

@@ -108,34 +108,34 @@ func readAuthorization(filename string) (data []byte, err error) {
 func authorizeLocal(project string, declaration Declaration) (string, error) {
 	filename, identity, err := localAuthorizationPath(project, declaration.Source)
 	if err != nil {
-		return "", localError(cli.CodeLocalSourceUnauthorized, declaration, err)
+		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, err)
 	}
 	data, err := readAuthorization(filename)
 	if err != nil {
-		return "", localError(cli.CodeLocalSourceUnauthorized, declaration, err)
+		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, err)
 	}
 	var record localAuthorization
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&record); err != nil {
-		return "", localError(cli.CodeLocalSourceUnauthorized, declaration, err)
+		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, err)
 	}
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return "", localError(cli.CodeLocalSourceUnauthorized, declaration, errors.New("authorization contains trailing data"))
+		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, errors.New("authorization contains trailing data"))
 	}
 	if record.SchemaVersion != 1 || record.Pending || record.Project != identity || record.Source != declaration.Source || record.Path != declaration.Path {
-		return "", localError(cli.CodeLocalSourceUnauthorized, declaration, errors.New("no matching completed authorization on this machine"))
+		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, errors.New("no matching completed authorization on this machine"))
 	}
 	root, err := localRoot(project, declaration.Path)
 	if err != nil {
-		return "", localError(cli.CodeLocalSourceUnavailable, declaration, err)
+		return "", localError(project, cli.CodeLocalSourceUnavailable, declaration, err)
 	}
 	if withinDirectory(root, filename) {
-		return "", localError(cli.CodeLocalSourceUnauthorized, declaration, errors.New("ACR_STATE_HOME must be outside the local source tree"))
+		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, errors.New("ACR_STATE_HOME must be outside the local source tree"))
 	}
 	if record.SourceRoot != localDigest("acr-local-source-v1\x00"+root) {
-		return "", localError(cli.CodeLocalSourceUnauthorized, declaration, errors.New("authorization named a different canonical directory"))
+		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, errors.New("authorization named a different canonical directory"))
 	}
 	return root, nil
 }

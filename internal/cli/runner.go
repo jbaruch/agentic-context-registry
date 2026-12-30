@@ -100,7 +100,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	ctx = context.WithValue(ctx, commandLineKey{}, original)
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
-	if r.build.IsDevelopment() {
+	if r.build.IsDevelopment() && command != CommandFreshness && !invocation.SessionMaintenance() {
 		result.Notices = append(result.Notices, Notice{
 			Code:    developmentBuildCode,
 			Message: fmt.Sprintf("Running development build %s.", r.build.Version),

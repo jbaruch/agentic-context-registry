@@ -360,6 +360,9 @@ func LoadState(root string) (State, error) {
 	return state, err
 }
 
+// ErrMissingProjectWithLock identifies a lost declaration file beside a surviving lock.
+var ErrMissingProjectWithLock = errors.New("agents.yaml is missing beside .agents/registry.lock; restore agents.yaml from version control or backup")
+
 // LoadStateFiles returns decoded state and the exact before-images it decoded.
 // Callers attach desired bytes while retaining these transaction preconditions.
 func LoadStateFiles(root string) (State, []realize.StateFile, error) {
@@ -431,6 +434,9 @@ func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realiz
 	}
 	// Validate the persisted stamps before migration grades the in-memory state.
 	if err := validateState(project, lock); err != nil {
+		if !files[0].BeforeExists && len(lock.Dependencies) != 0 {
+			return State{}, nil, ErrMissingProjectWithLock
+		}
 		return State{}, nil, err
 	}
 	if required, agentID := requiredAdapterSchema(project.Agents); project.SchemaVersion < required {
@@ -802,13 +808,13 @@ func validateLockedDependencies(lock Lockfile, declarations map[string]Declarati
 		seenLocks[dependency.Source] = struct{}{}
 		declaration, declared := declarations[dependency.Source]
 		if !declared {
-			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q is not declared in %s", dependency.Source, ProjectFilename), fmt.Sprintf("remove the orphaned lock entry or delete %s and run 'acr install'", LockFilename))
+			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q is not declared in %s", dependency.Source, ProjectFilename), "restore the matching declaration in agents.yaml or restore the matching lock from backup")
 		}
 		if dependency.Path != declaration.Path {
 			return diagnostic.WithAdvice(fmt.Errorf("locked path for %s differs from its declaration", dependency.Source), "run explicit path install to refresh")
 		}
 		if dependency.Requested != declaration.Requested {
-			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q requests %q but %s requests %q", dependency.Source, dependency.Requested, ProjectFilename, declaration.Requested), fmt.Sprintf("delete %s and run 'acr install' to resolve the declaration", LockFilename))
+			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q requests %q but %s requests %q", dependency.Source, dependency.Requested, ProjectFilename, declaration.Requested), "restore the matching project and lock revisions, then apply the intended dependency change with acr install")
 		}
 		if scheme == SchemeSkillsSH {
 			if err := validateSkillsSHResolution(dependency); err != nil {
