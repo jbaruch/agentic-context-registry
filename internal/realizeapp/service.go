@@ -399,14 +399,18 @@ func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, proje
 func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery, invocation *cli.Invocation) (result Result, err error) {
 	projectDirectory := root.Name()
 	var recoveryHash string
-	if invocation != nil && invocation.Command == cli.CommandRealize && len(expectedFiles) == 2 && !expectedFiles[1].BeforeExists && len(state.Project.Dependencies) > 0 {
-		if len(selected) != 0 || !reflect.DeepEqual(expected.Project, state.Project) {
-			return Result{}, missingLockFailure(root, state.Project, errors.New("Recovery requires the original project selection."), false)
-		}
-		var refusal *cli.Error
-		state, recoveryHash, refusal = prepareLocalLock(ctx, root, state)
-		if refusal != nil {
-			return Result{}, refusal
+	if invocation != nil && invocation.Command == cli.CommandRealize && len(expectedFiles) == 2 {
+		if !expectedFiles[1].BeforeExists && len(state.Project.Dependencies) > 0 {
+			if len(selected) != 0 || !reflect.DeepEqual(expected.Project, state.Project) {
+				return Result{}, missingLockFailure(root, state.Project, errors.New("Recovery requires the original project selection."), false)
+			}
+			var refusal *cli.Error
+			state, recoveryHash, refusal = prepareLocalLock(ctx, root, state)
+			if refusal != nil {
+				return Result{}, refusal
+			}
+		} else if err := checkMissingLedger(root, state, expectedFiles[1].BeforeExists); err != nil {
+			return Result{}, err
 		}
 	}
 	tracked := state.Project.TrackRealized
@@ -712,7 +716,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if service.publicationLayout {
 			render = coordinator.RenderForPublication
 		}
-		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
+		options := priorConfigOptions(scoped)
+		for _, target := range evidence.bound.Targets {
+			if len(target.Entries) == 1 && target.Entries[0].ArtifactKind == realize.ArtifactFile {
+				options[target.Path] = adapter.TargetOptions{AppliedHash: target.OutputHash}
+			}
+		}
+		intents, notices, err = render(ctx, snapshot, packages, comparison, options)
 	}
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
 		return Result{}, bindingErr
@@ -1006,10 +1016,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		// An existing lock can repair stale evidence on an empty project.
 		emptyCheckout := files[1].BeforeExists && len(merged.Targets) == 0 && receiptProblem != ""
 		if len(live.Lock.Realization) == 0 && !emptyCheckout {
-			if err := checkReceiptCoverage(ctx, root, appliedBefore, merged); err != nil {
+			if err := checkReceiptCoverage(ctx, root, appliedBefore, merged, legacy.Targets...); err != nil {
 				return nil, err
 			}
-			if len(live.UnlockedLocalPaths()) != 0 {
+			if recoveryHash == "" && len(live.UnlockedLocalPaths()) != 0 {
 				if _, _, problem := inspectRecoveryReceipt(root, appliedBefore, merged); problem != nil {
 					return nil, recoveryConflict(problem)
 				}

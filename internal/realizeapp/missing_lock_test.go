@@ -91,17 +91,19 @@ artifacts:
 	return pkg
 }
 
+var recoveryAgents = []struct{ agent, config, insertAfter, personal string }{
+	{"claude-code", ".claude/settings.json", `"hooks":{`, `"Stop":[{"hooks":[{"type":"command","command":"echo user-hook"}]}],`},
+	{"codex", ".codex/config.toml", "", "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"echo user-hook\"\n"},
+	{"cursor", ".cursor/hooks.json", `"hooks":{`, `"stop":[{"command":"echo user-hook"}],`},
+	{"antigravity", ".agent/hooks.json", "{", `"user-hook":{"Stop":[{"type":"command","command":"echo user-hook"}]},`},
+	{"grok", ".grok/hooks/acr.json", `"hooks":{`, `"Stop":[{"hooks":[{"type":"command","command":"echo user-hook"}]}],`},
+	{"copilot", ".github/hooks/acr.json", `"sessionStart":[`, `{"type":"command","bash":"echo user-hook"},`},
+}
+
 func TestUninstallRebuildsLostOwnership(t *testing.T) {
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	pkg := recoveryPackage(t)
-	for _, tc := range []struct{ agent, config, insertAfter, personal string }{
-		{"claude-code", ".claude/settings.json", `"hooks":{`, `"Stop":[{"hooks":[{"type":"command","command":"echo user-hook"}]}],`},
-		{"codex", ".codex/config.toml", "", "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"echo user-hook\"\n"},
-		{"cursor", ".cursor/hooks.json", `"hooks":{`, `"stop":[{"command":"echo user-hook"}],`},
-		{"antigravity", ".agent/hooks.json", "{", `"user-hook":{"Stop":[{"type":"command","command":"echo user-hook"}]},`},
-		{"grok", ".grok/hooks/acr.json", `"hooks":{`, `"Stop":[{"hooks":[{"type":"command","command":"echo user-hook"}]}],`},
-		{"copilot", ".github/hooks/acr.json", `"sessionStart":[`, `{"type":"command","bash":"echo user-hook"},`},
-	} {
+	for _, tc := range recoveryAgents {
 		t.Run(tc.agent, func(t *testing.T) {
 			project := t.TempDir()
 			initRepository(t, project)
@@ -560,5 +562,158 @@ func TestCopiedSchemaInstallSequence(t *testing.T) {
 	state := loadStateForRecovery(t, root)
 	if state.Project.SchemaVersion != dependency.LocalSchemaVersion || len(state.Lock.Dependencies) != 2 || len(state.Project.UnavailableLocalPaths(root)) != 0 {
 		t.Fatalf("repair failed to authorize both declarations: %+v", state.Project)
+	}
+}
+
+func TestMissingLockRepair(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	pkg := recoveryPackage(t)
+	for _, tc := range recoveryAgents {
+		t.Run(tc.agent, func(t *testing.T) {
+			project := t.TempDir()
+			initRepository(t, project)
+			agents, tree := tc.agent, strings.Split(tc.config, "/")[0]
+			if tc.agent == "antigravity" {
+				agents += ", codex"
+				tree = ".agents"
+			}
+			writeFixture(t, filepath.Join(project, dependency.ProjectFilename), []byte(fmt.Sprintf("schemaVersion: 13\nagents: [%s]\nfreshness: none\n", agents)), 0644)
+			app := NewApplication(noRemote{})
+			run := func(want int, args ...string) string {
+				t.Helper()
+				out, diag, code := runCLI(t, app, append(args, "--project", project)...)
+				if code != want {
+					t.Fatalf("%v: exit %d, want %d: %s%s", args, code, want, out, diag)
+				}
+				return diag
+			}
+			remove := func(path string) {
+				t.Helper()
+				if err := os.Remove(filepath.Join(project, path)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run(0, "install", pkg)
+			run(0, "install")
+			skill := tree + "/skills/acr__example__first__guide/SKILL.md"
+			original := readProjectFile(t, project, skill)
+			remove(dependency.LockFilename)
+			extra := filepath.Dir(skill) + "/personal.txt"
+			writeFixture(t, filepath.Join(project, extra), []byte("owner notes"), 0644)
+			before := hashProjectTree(t, project)
+			diag := run(cli.ExitChanges, "verify")
+			if !strings.Contains(diag, cli.ProjectCommand(project, "acr", "realize")) || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+				t.Fatalf("expected a read-only repair suggestion: %s", diag)
+			}
+			if tc.agent != "antigravity" {
+				if !strings.Contains(diag, extra) || !strings.Contains(strings.ToLower(diag), "move") {
+					t.Errorf("missing prerequisite for realization: %s", diag)
+				}
+				if err := os.Rename(filepath.Join(project, extra), filepath.Join(t.TempDir(), "personal.txt")); err != nil {
+					t.Fatal(err)
+				}
+			} else if strings.Contains(diag, extra) {
+				t.Errorf("shared skill can recover in place: %s", diag)
+			}
+			run(0, "realize")
+
+			remove(dependency.LockFilename)
+			host := string(readProjectFile(t, project, tc.config))
+			personal := strings.Replace(host, tc.insertAfter, tc.insertAfter+tc.personal, 1)
+			writeFixture(t, filepath.Join(project, tc.config), []byte(personal), 0644)
+			for _, command := range []string{"verify", "realize"} {
+				_, diag, code := runCLI(t, app, command, "--project", project)
+				if code == 0 || !strings.Contains(diag, cli.ProjectCommand(project, "acr", "install")) || strings.Contains(strings.ToLower(diag), "move") {
+					t.Errorf("%s should keep personal hooks in place: %d %s", command, code, diag)
+				}
+			}
+			run(0, "install")
+			if personal == host || string(readProjectFile(t, project, tc.config)) != personal {
+				t.Fatal("repair changed the personal hook")
+			}
+
+			remove(dependency.LockFilename)
+			remove(appliedPath)
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			edited := append(bytes.Clone(original), []byte("my edit\n")...)
+			writeFixture(t, filepath.Join(project, skill), edited, 0644)
+			operand := "file:" + pkg
+			for _, cmd := range []string{"verify", "realize"} {
+				_, diag, code := runCLI(t, app, cmd, "--project", project)
+				if code == 0 || !strings.Contains(diag, cli.ProjectCommand(project, "acr", "install", operand)) {
+					t.Fatal(diag)
+				}
+			}
+			native := projectFiles(t, project)
+			diag = run(cli.ExitConflict, "install", operand)
+			if !strings.Contains(diag, skill) || !reflect.DeepEqual(native, projectFiles(t, project)) {
+				t.Fatalf("unrecorded edit was not protected: %s", diag)
+			}
+			if err := os.Rename(filepath.Join(project, skill), filepath.Join(t.TempDir(), "SKILL.md")); err != nil {
+				t.Fatal(err)
+			}
+			run(0, "install", operand)
+			if !bytes.Equal(readProjectFile(t, project, skill), original) || string(readProjectFile(t, project, tc.config)) != personal {
+				t.Fatal("install failed to restore the skill and retain the personal hook")
+			}
+		})
+	}
+}
+
+func TestMissingLockDeselectedAgent(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	pkg := recoveryPackage(t)
+	for _, tc := range recoveryAgents {
+		t.Run(tc.agent, func(t *testing.T) {
+			project := t.TempDir()
+			initRepository(t, project)
+			keep := "codex"
+			if tc.agent == keep {
+				keep = "claude-code"
+			}
+			declaration := filepath.Join(project, dependency.ProjectFilename)
+			writeFixture(t, declaration, []byte(fmt.Sprintf("schemaVersion: 13\nagents: [%s, %s]\nfreshness: none\n", tc.agent, keep)), 0644)
+			app := NewApplication(noRemote{})
+			if _, diag, code := runCLI(t, app, "install", pkg, "--project", project); code != 0 {
+				t.Fatal(diag)
+			}
+			saved := readFile(t, declaration)
+			state := loadStateForRecovery(t, project)
+			state.Project.Agents = []string{keep}
+			data, _, err := dependency.MarshalState(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFixture(t, declaration, data, 0644)
+			lock := filepath.Join(project, dependency.LockFilename)
+			original := readFile(t, lock)
+			if err := os.Remove(lock); err != nil {
+				t.Fatal(err)
+			}
+			staging := ".agents/.acr-transactions/.staging-interrupted/manifest.json"
+			manifest := fmt.Sprintf(`{"schemaVersion":1,"id":"interrupted","entries":[{"path":".agents/registry.lock","afterExists":true,"afterHash":"sha256:%x","afterMode":420}]}`, sha256.Sum256(original))
+			writeFixture(t, filepath.Join(project, staging), []byte(manifest), 0600)
+			before := hashProjectTree(t, project)
+			_, diag, code := runCLI(t, app, "verify", "--project", project)
+			if code != cli.ExitChanges || !strings.Contains(diag, dependency.LockFilename) || !strings.Contains(diag, "original") || !strings.Contains(diag, " agents") ||
+				!strings.Contains(diag, cli.ProjectCommand(project, "acr", "install")) || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+				t.Errorf("verify missed deselection: %d %s", code, diag)
+			}
+			_, diag, code = runCLI(t, app, "realize", "--project", project)
+			if code != cli.ExitConflict || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+				t.Errorf("refusal must keep staged recovery: %d %s", code, diag)
+			}
+			writeFixture(t, declaration, saved, 0644)
+			if _, diag, code := runCLI(t, app, "realize", "--project", project); code != 0 || !bytes.Equal(readFile(t, lock), original) {
+				t.Fatalf("restored selection: %d %s", code, diag)
+			}
+			requireExists(t, project, false, staging)
+			if err := os.Remove(lock); err != nil {
+				t.Fatal(err)
+			}
+			if _, diag, code := runCLI(t, app, "install", "--project", project); code != 0 {
+				t.Fatalf("suggested install after restoring selection: %d %s", code, diag)
+			}
+		})
 	}
 }

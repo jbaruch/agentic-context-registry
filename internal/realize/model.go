@@ -126,7 +126,7 @@ const (
 // rendered result.
 type Intent struct {
 	// RecoverGenerated authorizes replacing an unrecorded generated target
-	// whose namespace or complete managed content proves ownership.
+	// whose recorded bytes or complete managed content prove ownership.
 	RecoverGenerated bool
 	Action           IntentAction
 	Path             string

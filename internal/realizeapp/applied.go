@@ -144,18 +144,25 @@ func CheckMissingLock(directory string) error {
 	// Unreadable state belongs to transaction recovery. A failed read does
 	// not establish that the ledger is missing.
 	state, files, stateErr := dependency.LoadRootStateForEdit(root)
-	if stateErr != nil || len(state.Lock.Realization) != 0 {
+	if stateErr != nil {
+		return nil
+	}
+	return checkMissingLedger(root, state, files[1].BeforeExists)
+}
+
+func checkMissingLedger(root *os.Root, state dependency.State, lockExists bool) error {
+	if len(state.Lock.Realization) != 0 {
 		return nil
 	}
 	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
-	if err != nil && !files[1].BeforeExists {
+	if err != nil && !lockExists {
 		return missingLockFailure(root, state.Project, fmt.Errorf("cannot read %s", appliedPath), true)
 	}
 	if err != nil || !exists {
 		return err
 	}
 	_, _, problem := inspectRecoveryReceipt(root, file, realize.Ledger{})
-	if problem != nil && !files[1].BeforeExists {
+	if problem != nil && !lockExists {
 		return missingLockFailure(root, state.Project, problem, true)
 	}
 	return recoveryConflict(problem)
@@ -222,7 +229,7 @@ func recoveryConflict(problem error) error {
 }
 
 // Receipt-only paths can block a rebuild, but never authorize removing a file.
-func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.StateFile, next realize.Ledger) error {
+func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.StateFile, next realize.Ledger, retiring ...realize.Target) error {
 	if !file.BeforeExists {
 		return nil
 	}
@@ -239,6 +246,10 @@ func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.State
 	for _, target := range next.Targets {
 		covered[target.Path] = true
 	}
+	// A verified layout migration accounts for these files by retiring them.
+	for _, target := range retiring {
+		covered[target.Path] = true
+	}
 	var paths []string
 	for _, target := range previous.Targets {
 		if covered[target.Path] {
@@ -252,7 +263,7 @@ func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.State
 		return nil
 	}
 	slices.Sort(paths)
-	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("The ownership lock does not cover these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents and run:\n%s", appliedPath, strings.Join(paths, ", "), cli.InstallForUninstall(ctx, root.Name(), ""))
+	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("%s lacks ownership records for these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents before running\n%s", dependency.LockFilename, appliedPath, strings.Join(paths, ", "), cli.InstallForUninstall(ctx, root.Name(), ""))
 }
 
 func onlyLocal(project dependency.Project) bool {
@@ -335,9 +346,9 @@ func missingLockFailure(root *os.Root, project dependency.Project, reason error,
 		} else if len(pins) == 1 {
 			operand = pins[0]
 		}
-		lead := "Back up existing native files and move any edited outputs aside, then run "
+		lead := "Run "
 		if conflict && !errors.As(reason, &edits) {
-			lead = "Move the unusable local receipt and your native outputs to a backup, then run "
+			lead = "Move " + appliedPath + " to a backup, then run "
 		} else if conflict {
 			lead = "Restore the original lock from Git or a backup if available. Otherwise save your edits elsewhere and delete the listed files, then run "
 		} else if len(missing) != 0 {

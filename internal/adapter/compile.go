@@ -161,7 +161,7 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 		var notices []Notice
 		switch kind {
 		case OutputGeneratedFile:
-			intent, err = compileGeneratedFile(project, previous, target, group)
+			intent, err = compileGeneratedFile(project, previousTargetPtr, target, group, options[target])
 		case OutputMarkdownInclude:
 			intent, notices, err = compileMarkdown(ctx, project, compiler, target, group, previousTargetPtr)
 		case OutputConfigMerge:
@@ -313,7 +313,7 @@ func validateOutputShape(output Output) error {
 	return nil
 }
 
-func compileGeneratedFile(project Snapshot, previous realize.Ledger, target string, group []taggedOutput) (realize.Intent, error) {
+func compileGeneratedFile(project Snapshot, previous *realize.Target, target string, group []taggedOutput, options TargetOptions) (realize.Intent, error) {
 	if len(group) != 1 {
 		return realize.Intent{}, &MalformedOutputError{Target: target, Reason: "more than one adapter rendered a generated-file output for the same target"}
 	}
@@ -335,13 +335,15 @@ func compileGeneratedFile(project Snapshot, previous realize.Ledger, target stri
 		return realize.Intent{}, err
 	}
 	var recoverGenerated bool
-	if exists {
-		ledgerTarget, owned := findLedgerTarget(previous, target)
-		recoverGenerated = !owned && namespacedOutput(tagged.descriptor.ID, target, file.Owner)
-		adoptable := recoverGenerated || (!owned && bytes.Equal(observed.Content, file.Content))
-		if !adoptable && (!owned || ledgerTarget.Ownership != realize.OwnershipGenerated) {
-			return realize.Intent{}, malformedOutput(target, "a whole-file generated-file output can never replace shared or unproven content",
-				"render it through a markdown-include or config-merge output instead. If ACR generated this file before the checkout lost its ledger, review it, delete it, and run '"+RealizeCommand(project)+"'")
+	if exists && previous != nil && previous.Ownership != realize.OwnershipGenerated {
+		return realize.Intent{}, malformedOutput(target, "a generated file cannot replace shared content",
+			"render it through a markdown-include or config-merge output instead")
+	}
+	if exists && previous == nil && !bytes.Equal(observed.Content, file.Content) {
+		recoverGenerated = options.AppliedHash != "" && observed.Hash == options.AppliedHash && namespacedOutput(tagged.descriptor.ID, target, file.Owner)
+		if !recoverGenerated {
+			return realize.Intent{}, malformedOutput(target, "the file differs from the package and ACR cannot verify its contents",
+				"move it outside the managed directory and retry")
 		}
 	}
 
