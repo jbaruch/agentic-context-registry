@@ -8,20 +8,27 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 type agentReview struct {
 	runner, model, text           string
 	started, turn, answered, done bool
-	pending                       error // A native retry can recover before the terminal result.
+	pending                       attemptFailure
 }
 
 var (
 	errStreamLimit   = fmt.Errorf("%w: review event stream too large", errInvalidResponse)
-	errQuota         = errors.New("quota exhausted")
 	errAgentActivity = fmt.Errorf("%w: native CLI reported tool or isolated session activity", errInvalidResponse)
-	errAgentFailed   = errors.New("native review failed; check native login, quota and model access")
 )
+
+// Only a fresh, successful result clears a native failure.
+type attemptFailure string
+
+func (f attemptFailure) Error() string { return string(f) }
+
+const errAgentFailed attemptFailure = "native review failed"
 
 const reviewStreamLimit = 2 << 20
 
@@ -86,17 +93,22 @@ func readAgentReview(reader io.Reader, review agentReview, usage *runnerUsage) (
 			}
 		}
 	}
+	if input.N == 0 || errors.Is(lines.Err(), bufio.ErrTooLong) {
+		failure = errStreamLimit
+	} else if lines.Err() != nil {
+		failure = fmt.Errorf("%w: could not read complete review event stream", errInvalidResponse)
+	}
 	switch {
-	case input.N == 0 || errors.Is(lines.Err(), bufio.ErrTooLong):
-		return nil, "", errStreamLimit
-	case lines.Err() != nil:
-		return nil, "", fmt.Errorf("%w: could not read complete review event stream", errInvalidResponse)
+	case review.pending != "" && review.pending != errAgentFailed:
+		return nil, "", errors.Join(review.pending, failure)
 	case failure != nil:
 		return nil, "", failure
-	case review.pending != nil:
+	case review.pending != "":
 		return nil, "", review.pending
-	case input.N == reviewStreamLimit+1 || review.runner == "claude" && !review.done:
-		return nil, "", fmt.Errorf("%w: %w", errAgentFailed, io.ErrUnexpectedEOF)
+	case review.runner == "claude" && !review.done:
+		return nil, "", diagnostic.WithAdvice(fmt.Errorf("Claude Code returned no successful result: %w", io.ErrUnexpectedEOF), "check login and restricted mode support")
+	case input.N == reviewStreamLimit+1:
+		return nil, "", diagnostic.WithAdvice(fmt.Errorf("%s returned no review events: %w", review.runner, io.ErrUnexpectedEOF), "check native login and model availability, including quota")
 	case !review.done:
 		return nil, "", fmt.Errorf("%w: %w", errInvalidResponse, io.ErrUnexpectedEOF)
 	}
@@ -117,42 +129,59 @@ func (r *agentReview) consume(line []byte) error {
 	if r.runner == "antigravity" {
 		kind, _ = fields["event"].(string)
 	}
-	if isolatedActivity(fields) {
-		if r.runner == "codex" && strings.HasPrefix(kind, "item.") {
-			return errCodexActivity
+	if isolatedActivity(fields, r.runner == "copilot" && kind == "session.shutdown") {
+		if r.runner == "codex" {
+			if strings.HasPrefix(kind, "item.") {
+				return errCodexActivity
+			}
+			return diagnostic.WithAdvice(errAgentActivity, codexActivityAdvice)
 		}
 		return errAgentActivity
 	}
 	if kind == "" {
 		return errInvalidResponse
 	}
-	if kind == "error" {
-		r.pending = errAgentFailed
+	var err error
+	terminal := "result"
+	subtype, _ := fields["subtype"].(string)
+	switch {
+	case kind == "error":
+		message, _ := fields["message"].(string)
+		err = classifyNativeFailure(strings.ToLower(message))
+	case kind == "retry", kind == "assistant.turn_retry", kind == "model.call_failure",
+		kind == "system" && subtype == "api_retry", kind == "connection" && subtype == "reconnecting":
+		err = errAgentFailed
+	case r.runner == "codex":
+		terminal = "turn.completed"
+		if model, ok := fields["model"].(string); ok && model != "" {
+			r.model = model
+		}
+		err = r.codexEvent(kind, fields, line)
+	case r.runner == "antigravity":
+		err = r.antigravityEvent(kind, line)
+	case r.runner == "copilot":
+		err = r.copilotEvent(kind, line)
+	default:
+		err = r.messageEvent(kind, fields, line)
+	}
+	if cause, ok := err.(attemptFailure); ok {
+		// Keep the native diagnosis until a subsequent attempt completes with its own answer.
+		r.text, r.answered, r.done = "", false, false
+		if r.pending == "" || cause != errAgentFailed {
+			r.pending = cause
+		}
 		return nil
 	}
-	terminal := "result"
-	if r.runner == "codex" {
-		terminal = "turn.completed"
-	}
-	if kind == terminal {
+	if err == nil && kind == terminal {
 		if r.done {
 			return errInvalidResponse
 		}
 		r.done = true
-	}
-	switch r.runner {
-	case "codex":
-		if model, ok := fields["model"].(string); ok && model != "" {
-			r.model = model
+		if strings.TrimSpace(r.text) != "" {
+			r.pending = ""
 		}
-		return r.codexEvent(kind, line)
-	case "antigravity":
-		return r.antigravityEvent(kind, line)
-	case "copilot":
-		return r.copilotEvent(kind, line)
-	default:
-		return r.messageEvent(kind, fields, line)
 	}
+	return err
 }
 
 func (r *agentReview) antigravityEvent(kind string, line []byte) error {
@@ -177,23 +206,27 @@ func (r *agentReview) antigravityEvent(kind string, line []byte) error {
 		if e.Result.Status != "SUCCESS" {
 			return errAgentFailed
 		}
-		r.text, r.pending = e.Result.Response, nil
+		r.text = e.Result.Response
 	}
 	return nil
 }
 
 // Inspect protocol metadata, never the strings containing prompts or answers.
-func isolatedActivity(value any) bool {
+func isolatedActivity(value any, copilotShutdown bool) bool {
 	switch v := value.(type) {
 	case []any:
 		for _, child := range v {
-			if isolatedActivity(child) {
+			if isolatedActivity(child, copilotShutdown) {
 				return true
 			}
 		}
 	case map[string]any:
 		for key, child := range v {
 			switch strings.ReplaceAll(strings.ToLower(key), "_", "") {
+			case "tokendetails":
+				if copilotShutdown {
+					continue
+				}
 			case "usage", "modelusage", "tools", "mcpservers":
 				continue
 			case "toolrequests", "toolcalls", "permissiondenials":
@@ -226,7 +259,7 @@ func isolatedActivity(value any) bool {
 					return true
 				}
 			}
-			if isolatedActivity(child) {
+			if isolatedActivity(child, copilotShutdown) {
 				return true
 			}
 		}
@@ -264,7 +297,9 @@ func (r *agentReview) copilotEvent(kind string, line []byte) error {
 			NewModel    string `json:"newModel"`
 			ChosenModel string `json:"chosenModel"`
 			Content     string `json:"content"`
+			Phase       string `json:"phase"`
 			ErrorType   string `json:"errorType"`
+			Message     string `json:"message"`
 		} `json:"data"`
 		Exit *int `json:"exitCode"`
 	}
@@ -279,7 +314,7 @@ func (r *agentReview) copilotEvent(kind string, line []byte) error {
 	d := e.Data
 	switch kind {
 	case "assistant.message":
-		if d.Content != "" {
+		if d.Content != "" && (d.Phase == "" || d.Phase == "final_answer") {
 			if r.answered || r.done {
 				return errInvalidResponse
 			}
@@ -295,22 +330,19 @@ func (r *agentReview) copilotEvent(kind string, line []byte) error {
 	case "session.model_change":
 		r.model = d.NewModel
 	case "session.error":
-		r.pending = errAgentFailed
-		if d.ErrorType == "quota" {
-			r.pending = errQuota
+		switch d.ErrorType {
+		case "quota":
+			return attemptFailure("quota exhausted")
+		case "authentication":
+			return attemptFailure("authentication failed")
 		}
+		return classifyNativeFailure(strings.ToLower(d.Message))
 	case "result":
 		if e.Exit == nil {
 			return errInvalidResponse
 		}
 		if *e.Exit != 0 {
-			if r.pending != nil {
-				return r.pending
-			}
 			return errAgentFailed
-		}
-		if r.answered {
-			r.pending = nil
 		}
 	}
 	return nil

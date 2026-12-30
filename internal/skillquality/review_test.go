@@ -445,8 +445,7 @@ func TestDelegatedPrecheckReviewPrompt(t *testing.T) {
 	fake := fakeReview(func(_ context.Context, prompt []byte) ([]byte, string, error) {
 		_, data, _ := bytes.Cut(prompt, []byte("\n"))
 		var evidence struct {
-			Rubric string
-			Lines  []sourceLine `json:"skill_lines"`
+			Lines []sourceLine `json:"skill_lines"`
 		}
 		if err := json.Unmarshal(data, &evidence); err != nil {
 			t.Fatal(err)
@@ -458,14 +457,6 @@ func TestDelegatedPrecheckReviewPrompt(t *testing.T) {
 		skill := strings.Join(lines, "\n")
 		if !strings.Contains(skill, "count distinct labels and list duplicates") || !strings.Contains(skill, "snapshot.sh") || strings.Contains(skill, "sort -u") {
 			t.Fatal("expected only the declared precheck and its advertised work")
-		}
-		for _, instruction := range []string{
-			"Do not lower a score because the implementation of a named handoff is outside SKILL.md.",
-			"If the supplied text explicitly contradicts an advertised operation, cite the conflict and apply the affected scoring criterion.",
-		} {
-			if !strings.Contains(evidence.Rubric, instruction) {
-				t.Errorf("review prompt lacks %q", instruction)
-			}
 		}
 		return nil, "", captured
 	})

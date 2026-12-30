@@ -34,7 +34,7 @@ func TestNativeFailureAdvice(t *testing.T) {
 			{"not logged in", "authentication failed", "sign in"},
 			{"quota remaining: 10, unknown model", "unknown model", "omit --model"},
 		} {
-			for mode, stream := range map[string]string{"empty": "", "failed": agent.failed} {
+			for mode, stream := range map[string]string{"empty": "", "failed": agent.failed, "malformed": "{broken"} {
 				t.Run(agent.runner+"/"+tc.cause+"/"+mode, func(t *testing.T) {
 					t.Parallel()
 					bin, project := t.TempDir(), t.TempDir()
@@ -136,7 +136,7 @@ func TestAgentReviews(t *testing.T) {
 			scenarios = append(scenarios, "unknown usage")
 		}
 		if agent.name == "copilot" {
-			scenarios = append(scenarios, "unavailable inventory", "quota", "recovered", "second answer", "usage before failure")
+			scenarios = append(scenarios, "unavailable inventory", "quota", "phased answer", "shutdown accounting", "second answer", "usage before failure")
 		}
 		for _, scenario := range scenarios {
 			t.Run(agent.name+"/"+scenario, func(t *testing.T) {
@@ -197,11 +197,13 @@ fi
 				case "second answer":
 					stream = `{"type":"assistant.message","data":{"content":"first answer"}}` + "\n" + stream
 					wantError = "review_response_invalid"
-				case "recovered":
-					stream = `{"type":"session.error"}` + "\n" + `{"type":"assistant.turn_retry"}` + "\n" + stream
+				case "phased answer":
+					stream = `{"type":"assistant.message","data":{"phase":"commentary","content":"Checking"}}` + "\n" + strings.Replace(stream, `"content":`, `"phase":"final_answer","content":`, 1)
+				case "shutdown accounting":
+					stream += `{"type":"session.shutdown","data":{"tokenDetails":{"input":{"tokenCount":17}},"modelMetrics":{"reported":{"tokenDetails":{"input":{"tokenCount":17}}}}}}`
 				case "quota":
-					stream = `{"type":"session.error","data":{"errorType":"quota","statusCode":"402","message":"You have exceeded your monthly quota (Request ID: private)"}}` + "\n"
-					stream += `{"type":"result","exitCode":1,"usage":{"premiumRequests":0.5}}`
+					stream = "malformed\n" + `{"type":"session.error","data":{"errorType":"quota","statusCode":"402","message":"You have exceeded your monthly quota (Request ID: private)"}}` + "\n"
+					stream += `{"type":"assistant.turn_retry"}` + "\n" + `{"type":"result","exitCode":1,"usage":{"premiumRequests":0.5}}`
 					wantError = "review_runner_unavailable"
 				case "exit after init":
 					body += "printf '%s\\n' '" + header + "'\necho 'unknown model: private model identifier' >&2\nexit 29\n"
@@ -509,6 +511,9 @@ func TestReviewStopsBlockedGroup(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "fake")
 			block := blockReview(t, path)
+			if err := syscall.Mkfifo(path+".gate", 0600); err != nil {
+				t.Fatal(err)
+			}
 			accounting := `{"type":"usage","usage":{"tokens":7}}`
 			if tc.runner == "antigravity" {
 				accounting = `{"event":"step_update","step_update":{"step_type":"agent_response","usage":{"tokens":7}}}`
@@ -518,10 +523,12 @@ set -euo pipefail
 if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
 /bin/cat >/dev/null
 (
-  if read -r -t 2 release < "$0.block"; then exit 0; fi
+  # EOF means the leader exited. A surviving child would make the second call.
+  if read -r release < "$0.gate"; then exit 1; fi
   echo second > "$0.second"
   echo '` + tc.event + `'
 ) &
+exec 3>"$0.gate"
 echo "$$ $!" > "$0.pids"
 echo 'malformed progress'
 echo '` + accounting + `'
@@ -530,14 +537,12 @@ echo '` + tc.event + `'
 			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			var usage runnerUsage
-			start := time.Now()
 			_, _, err := runNativeReview(ctx, nil, agentReview{runner: tc.runner}, path, []string{"review"}, nil, &usage)
-			elapsed := time.Since(start)
-			if elapsed >= 2*time.Second || err == nil || !strings.Contains(err.Error(), tc.failure) || string(usage.Usage["tokens"]) != "7" {
-				t.Errorf("returned in %v with %v and usage %+v", elapsed, err, usage)
+			if err == nil || !strings.Contains(err.Error(), tc.failure) || string(usage.Usage["tokens"]) != "7" {
+				t.Errorf("returned %v and usage %+v", err, usage)
 			}
 			data, err := os.ReadFile(path + ".pids")
 			if err != nil {
@@ -555,7 +560,6 @@ echo '` + tc.event + `'
 					t.Errorf("fake group or child %d survived: %v", pid, err)
 				}
 			}
-			t.Logf("blocked review returned in %v", elapsed)
 			if _, err := os.Stat(path + ".second"); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("second tool call marker: %v", err)
 			}
@@ -637,6 +641,7 @@ if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
 echo review >> "$0.calls"
 if [[ -f "$0.seen" ]]; then
   echo 'not logged in' >&2
+  echo malformed
   /bin/cat "$0.failure"
   exit 1
 fi
@@ -663,5 +668,111 @@ fi
 				t.Fatalf("review invocations %q: %v", calls, err)
 			}
 		})
+	}
+}
+
+func TestNativeReviewAttempts(t *testing.T) {
+	const result = `{"type":"result","subtype":"success","is_error":false,"result":"ANSWER"}`
+	for _, tc := range []struct{ runner, init, answer, end, retry, failure string }{
+		{"claude", claudeInit, result, "", `{"type":"system","subtype":"api_retry"}`, `{"type":"result","subtype":"error","is_error":true}`},
+		{"cursor", "", result, "", `{"type":"connection","subtype":"reconnecting"}`, `{"type":"error"}`},
+		{"grok", "", result, "", `{"type":"retry","subtype":"starting"}`, `{"type":"result","subtype":"error"}`},
+		{"antigravity", "", `{"event":"result","result":{"status":"SUCCESS","response":"ANSWER"}}`, "", `{"event":"retry"}`, `{"event":"result","result":{"status":"ERROR"}}`},
+		{"codex", "{\"type\":\"thread.started\"}\n{\"type\":\"turn.started\"}", `{"type":"item.completed","item":{"type":"agent_message","text":"ANSWER"}}`, `{"type":"turn.completed"}`, `{"type":"error","message":"Reconnecting... 1/5"}`, `{"type":"turn.failed"}`},
+		{"copilot", "", `{"type":"assistant.message","data":{"content":"ANSWER"}}`, `{"type":"result","exitCode":0}`, `{"type":"assistant.turn_retry"}`, `{"type":"session.error"}`},
+	} {
+		for _, boundary := range []string{"retry", "error", "same attempt"} {
+			for _, fresh := range []bool{false, true} {
+				if boundary == "same attempt" && !fresh {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s/%s/fresh=%t", tc.runner, boundary, fresh), func(t *testing.T) {
+					t.Parallel()
+					events := []string{strings.Replace(tc.answer, "ANSWER", "stale", 1)}
+					if tc.init != "" {
+						events = append([]string{tc.init}, events...)
+					}
+					switch boundary {
+					case "retry":
+						events = append(events, tc.retry)
+					case "error":
+						events = append(events, tc.failure)
+						if tc.runner == "codex" && fresh {
+							events = append(events, `{"type":"turn.started"}`)
+						}
+					}
+					if fresh {
+						events = append(events, strings.Replace(tc.answer, "ANSWER", "fresh", 1))
+					}
+					if !fresh && tc.end == "" {
+						events = append(events, strings.Replace(tc.answer, "ANSWER", "  ", 1))
+					}
+					if tc.end != "" {
+						events = append(events, tc.end)
+					}
+					path := filepath.Join(t.TempDir(), "fake")
+					writeReviewEvents(t, path, strings.Join(events, "\n"))
+					answer, _, err := runNativeReview(t.Context(), nil, agentReview{runner: tc.runner}, path, []string{"review"}, nil, &runnerUsage{})
+					switch {
+					case !fresh:
+						if !errors.Is(err, errAgentFailed) {
+							t.Fatalf("stale review returned %q, %v", answer, err)
+						}
+					case boundary == "same attempt":
+						if !errors.Is(err, errInvalidResponse) {
+							t.Fatalf("conflicting answers returned %q, %v", answer, err)
+						}
+					case err != nil || string(answer) != "fresh":
+						t.Fatalf("recovery returned %q, %v", answer, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestReviewNativeAdviceInBothFormats(t *testing.T) {
+	for _, tc := range []struct{ runner, name, stream, advice string }{
+		{"codex", "model error after malformed event", "malformed\n" + `{"type":"turn.failed","error":{"message":"Model not found"}}`, "omit --model"},
+		{"grok", "login before malformed event", `{"type":"error","message":"Not logged in"}` + "\nmalformed", "sign in"},
+		{"copilot", "authentication", "malformed\n" + `{"type":"session.error","data":{"errorType":"authentication"}}`, "sign in"},
+		{"codex", "activity", `{"type":"item.started","item":{"type":"command_execution"}}`, "check the selected model and native CLI compatibility"},
+		{"codex", "activity in progress", `{"type":"ui_progress","data":{"toolRequests":[{"name":"read"}]}}`, "check the selected model and native CLI compatibility"},
+		{"codex", "failed", `{"type":"turn.failed"}`, "check native login and model availability"},
+		{"codex", "interrupted", `{"type":"error"}`, "check native login and model availability"},
+		{"codex", "empty", "", "check native login and model availability"},
+		{"claude", "failed", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true}`, "check native login and model availability"},
+		{"claude", "incomplete", claudeInit, "check login and restricted mode support"},
+		{"claude", "inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "check restricted mode support"},
+		{"claude", "missing inventory", `{"type":"result","subtype":"success"}`, "check CLI compatibility"},
+	} {
+		t.Run(tc.runner+"/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, project := t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
+			path := filepath.Join(dir, tc.runner)
+			writeReviewEvents(t, path, tc.stream)
+			for _, format := range [][]string{nil, {"--json"}} {
+				args := append([]string{"review", "--project", project, "SKILL.md", "--runner", tc.runner}, format...)
+				code, _, stderr := runFixtureCLI(t, dir, "", nil, args...)
+				if code != cli.ExitOperational || !strings.Contains(stderr, tc.advice) {
+					t.Errorf("format %v, exit %d: %s", format, code, stderr)
+				}
+			}
+		})
+	}
+}
+
+func writeReviewEvents(t *testing.T, path, stream string) {
+	t.Helper()
+	const script = `#!/bin/bash
+set -euo pipefail
+if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
+/bin/cat >/dev/null
+/bin/cat "$0.events"
+`
+	writeFile(t, path+".events", stream)
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
 	}
 }

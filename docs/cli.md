@@ -444,7 +444,8 @@ numbered lines, section starts and response schema. ACR checks the answer locall
 If the scored fields and citations pass, it returns the scores and names any ignored
 properties on one line and in the JSON array `ignored_extra_properties`.
 A missing required answer, duplicate field, invalid verdict or conflicting section
-verdicts fail validation. A successful native retry can supply the answer.
+verdicts fail validation. When the native CLI reports an error or retry, ACR
+discards the previous answer. The successful attempt must supply its own answer.
 Only an explicit rerun sends another review prompt.
 
 The native CLI controls network attempts within that session, so one ACR request

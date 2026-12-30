@@ -73,7 +73,7 @@ func (r *agentReview) messageEvent(kind string, fields map[string]any, line []by
 		if e.Subtype != "success" || (e.IsError == nil && r.runner == "claude") || (e.IsError != nil && *e.IsError) {
 			return errAgentFailed
 		}
-		r.text, r.pending = e.Result, nil
+		r.text = e.Result
 	}
 	if e.Model != "" {
 		r.model = e.Model

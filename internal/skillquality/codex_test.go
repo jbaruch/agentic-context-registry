@@ -29,12 +29,13 @@ func TestCodexNativeReview(t *testing.T) {
 		exit         int
 	}{
 		{"success", strings.Replace(start, `"thread_id"`, `"model":"native-model","thread_id"`, 1) + `{"type":"error","message":"Reconnecting... 1/5"}` + "\n" + string(message) + end, 0},
-		{"native reroute", strings.Replace(start, `"thread_id"`, `"model":"fixture-model","thread_id"`, 1) + `{"type":"item.completed","item":{"type":"error","message":"model rerouted: fixture-model -> fallback-model (HighRiskCyberActivity)"}}` + "\n" + string(message) + end, 0},
+		{"native reroute", strings.Replace(start, `"thread_id"`, `"model":"fixture-model","thread_id"`, 1) + final + "\n" + `{"type":"item.completed","item":{"type":"error","message":"model rerouted: fixture-model -> fallback-model (HighRiskCyberActivity)"}}` + "\n" + string(message) + end, 0},
 		{"unconfirmed override", start + string(message) + end, 0},
 		{"default model", start + progress + final + end + `{"type":"ui_progress"}`, 0},
 		{"two finals", start + strings.Replace(final, "Name the recipient", "Name the owner", 1) + "\n" + final + end, 0},
 		{"invalid answer", start + `{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}` + end, 0},
 		{"malformed", start + "{broken", 0},
+		{"incomplete with nonzero exit", start, 1},
 		{"missing login", "", 1},
 		{"unknown model", start + `{"type":"turn.failed","error":{"message":"private model detail"}}`, 1},
 		{"tool attempt", start + `{"type":"item.started","item":{"type":"command_execution","command":"touch marker"}}` + "\n" + string(message) + end, 0},
@@ -82,7 +83,7 @@ printf '%s\n' "$@" > "$0.args"
 				if tc.name == "invalid answer" && !strings.Contains(stderr, `"usage":{"cached_input_tokens":7}`) {
 					t.Fatal(stderr)
 				}
-				if tc.name == "malformed" || tc.name == "invalid answer" || tc.name == "two finals" {
+				if tc.name == "malformed" || tc.name == "incomplete with nonzero exit" || tc.name == "invalid answer" || tc.name == "two finals" {
 					expected = "review_response_invalid"
 				}
 				if code != cli.ExitOperational || len(stdout) != 0 || !strings.Contains(stderr, expected) || strings.Contains(stderr, "private") {

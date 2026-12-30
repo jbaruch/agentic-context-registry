@@ -6,7 +6,6 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,7 +115,9 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, review agentRev
 	if errors.Is(err, errStreamLimit) || stopsReview(err) {
 		stopErr := cmd.Cancel()
 		_ = cmd.Wait()
-		if errors.Is(err, errMissingClaudeInventory) && stderr.failure != "" {
+		if errors.Is(err, errStreamLimit) {
+			err = nativeFailure(name, stderr.failure, err, nil)
+		} else if errors.Is(err, errMissingClaudeInventory) && stderr.failure != "" {
 			// Startup failures can explain why Claude supplied no inventory.
 			err = errors.Join(err, nativeFailure(name, stderr.failure, nil, nil))
 		}
@@ -139,15 +140,14 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, review agentRev
 	return response, model, nil
 }
 
-func nativeFailure(name, cause string, streamErr, waitErr error) error {
-	if errors.Is(streamErr, errCodexActivity) || errors.Is(streamErr, errInvalidResponse) && !errors.Is(streamErr, io.ErrUnexpectedEOF) {
-		return streamErr
-	}
-	if errors.Is(streamErr, errQuota) {
-		cause = "quota exhausted"
+func nativeFailure(name string, cause attemptFailure, streamErr, waitErr error) error {
+	if confirmed, ok := errors.AsType[attemptFailure](streamErr); ok && (confirmed != errAgentFailed || cause == "") {
+		cause = confirmed
 	}
 	var advice string
 	switch cause {
+	case errAgentFailed:
+		advice = "check native login and model availability, including quota"
 	case "quota exhausted":
 		advice = "quota is used up. Choose another --runner or wait for the quota to reset"
 	case "authentication failed":
@@ -155,6 +155,9 @@ func nativeFailure(name, cause string, streamErr, waitErr error) error {
 	case "unknown model":
 		advice = "choose an available --model or omit --model to use the default"
 	default:
+		if errors.Is(streamErr, errInvalidResponse) {
+			return streamErr
+		}
 		if waitErr == nil {
 			return streamErr
 		}
@@ -164,7 +167,7 @@ func nativeFailure(name, cause string, streamErr, waitErr error) error {
 	if waitErr != nil {
 		return diagnostic.WithAdvice(fmt.Errorf("%s: %s (%w)", name, cause, waitErr), advice)
 	}
-	return diagnostic.WithAdvice(errors.New(name+": "+cause), advice)
+	return diagnostic.WithAdvice(fmt.Errorf("%s: %w", name, cause), advice)
 }
 
 // Cursor reads cli-config.json from the first configured location. Carry only
@@ -217,7 +220,7 @@ func copyCursorTeam(destination string) error {
 // Keep only the overlap needed to recognize a diagnostic across writes.
 type reviewStderr struct {
 	tail    string
-	failure string
+	failure attemptFailure
 }
 
 func (s *reviewStderr) Write(p []byte) (int, error) {
@@ -225,20 +228,28 @@ func (s *reviewStderr) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	text := s.tail + strings.ToLower(string(p))
-	switch {
-	case strings.Contains(text, "quota exceeded"), strings.Contains(text, "quota exhausted"),
-		strings.Contains(text, "exceeded your quota"), strings.Contains(text, "exceeded your monthly quota"),
-		strings.Contains(text, "insufficient_quota"):
-		s.failure = "quota exhausted"
-	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"):
-		s.failure = "unknown model"
-	case s.failure == "" && (strings.Contains(text, "not logged in") || strings.Contains(text, "authentication failed") ||
-		strings.Contains(text, "authentication failure") || strings.Contains(text, "unauthorized")):
-		s.failure = "authentication failed"
+	if cause := classifyNativeFailure(text); cause != errAgentFailed && (s.failure == "" || cause != "authentication failed") {
+		s.failure = cause
 	}
 	const overlap = len("exceeded your monthly quota") - 1
 	s.tail = strings.Clone(text[max(0, len(text)-overlap):])
 	return len(p), nil
+}
+
+// text is a lower-cased native diagnostic, never an assistant answer.
+func classifyNativeFailure(text string) attemptFailure {
+	switch {
+	case strings.Contains(text, "quota exceeded"), strings.Contains(text, "quota exhausted"),
+		strings.Contains(text, "exceeded your quota"), strings.Contains(text, "exceeded your monthly quota"),
+		strings.Contains(text, "insufficient_quota"):
+		return "quota exhausted"
+	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"):
+		return "unknown model"
+	case strings.Contains(text, "not logged in") || strings.Contains(text, "authentication failed") ||
+		strings.Contains(text, "authentication failure") || strings.Contains(text, "unauthorized"):
+		return "authentication failed"
+	}
+	return errAgentFailed
 }
 
 func outsideReviewTemp(parent string, input cli.Invocation) (string, error) {

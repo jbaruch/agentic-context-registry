@@ -5,11 +5,15 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"regexp"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
-var errCodexActivity = errors.New("Codex reported a tool, error, or unexpected activity")
+const codexActivityAdvice = "check the selected model and native CLI compatibility"
+
+var errCodexActivity = diagnostic.WithAdvice(errors.New("Codex reported a tool, error, or unexpected activity"), codexActivityAdvice)
 
 // Codex can switch models by itself and says so only in this message.
 var codexReroute = regexp.MustCompile(`^model rerouted: \S+ -> (\S+)`)
@@ -38,7 +42,7 @@ func (r codexRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage)
 	return runNativeReview(ctx, r.input, agentReview{runner: "codex"}, r.executable, args, prompt, usage)
 }
 
-func (r *agentReview) codexEvent(kind string, line []byte) error {
+func (r *agentReview) codexEvent(kind string, fields map[string]any, line []byte) error {
 	switch kind {
 	case "thread.started":
 		if r.started {
@@ -46,7 +50,7 @@ func (r *agentReview) codexEvent(kind string, line []byte) error {
 		}
 		r.started = true
 	case "turn.started":
-		if !r.started || r.turn {
+		if !r.started || r.turn && (r.pending == "" || r.answered) {
 			return errInvalidResponse
 		}
 		r.turn = true
@@ -66,6 +70,7 @@ func (r *agentReview) codexEvent(kind string, line []byte) error {
 			if match := codexReroute.FindStringSubmatch(e.Item.Message); match != nil {
 				r.model = match[1]
 			}
+			return classifyNativeFailure(strings.ToLower(e.Item.Message))
 		}
 		if e.Item.Type == "agent_message" && (e.Item.Phase == "" || e.Item.Phase == "final_answer") {
 			if !r.turn || r.answered || r.done {
@@ -74,12 +79,14 @@ func (r *agentReview) codexEvent(kind string, line []byte) error {
 			r.text, r.answered = e.Item.Text, true
 		}
 	case "turn.failed":
-		return errAgentFailed
+		r.turn = false
+		detail, _ := fields["error"].(map[string]any)
+		message, _ := detail["message"].(string)
+		return classifyNativeFailure(strings.ToLower(message))
 	case "turn.completed":
-		if !r.turn || !r.answered {
+		if r.pending == "" && (!r.turn || !r.answered) {
 			return errInvalidResponse
 		}
-		r.pending = nil
 	}
 	return nil
 }
