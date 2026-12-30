@@ -553,7 +553,7 @@ First-time `acr init` writes `agents.yaml` and `.agents/registry.lock` and repor
 
 On Linux and macOS, use ↑ and ↓ to move, Space to toggle agents and Enter to accept the checked set. Enter on an empty set keeps the picker open. For a single choice such as the session-start policy, move to one row and press Enter. Esc or Ctrl-C cancels setup before saving.
 
-When you edit agents with the picker, `acr init` saves changed settings and runs the same application step as `acr realize`. Applying can download those packages. If it fails, fix the reported error and run the displayed `acr realize` command. If init copied project instructions, finish the printed migration steps first. With explicit agent flags or scripted input, run `acr realize` separately. With `TERM=dumb` or redirected stderr, answer the numbered prompt with names or numbers.
+When you edit agents with the picker, `acr init` saves changed settings and runs the same application step as `acr realize`. Applying can download those packages. If it fails, fix the reported error and run the displayed `acr realize` command. If init copied project instructions, finish the printed migration steps first. With explicit agent flags or scripted input, run `acr realize` separately. With fewer than four terminal rows, `TERM=dumb` or redirected stderr, answer the numbered prompt with names or numbers.
 
 Only `install` with tracking disabled ignores `.agents/registry.lock`. See [Committing the lockfile](dependencies.md#committing-the-lockfile).
 

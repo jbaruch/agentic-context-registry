@@ -20,7 +20,7 @@ func (p *TerminalPrompter) enablePicker(reader any, term string) {
 	if !p.interactive || in == nil || out == nil || term == "dumb" {
 		return
 	}
-	if _, err := unix.IoctlGetTermios(int(out.Fd()), readMode); err != nil {
+	if w, err := unix.IoctlGetWinsize(int(out.Fd()), unix.TIOCGWINSZ); err != nil || w.Row > 0 && w.Row < 4 {
 		return
 	}
 	p.picker = func(ctx context.Context, q Question) (answer Answer, err error) {
@@ -56,6 +56,13 @@ func (p *TerminalPrompter) enablePicker(reader any, term string) {
 	}
 }
 
+func pickerSize(fd int) unix.Winsize {
+	if w, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ); err == nil && w.Col > 0 && w.Row > 0 {
+		return *w
+	}
+	return unix.Winsize{Col: 60, Row: 24}
+}
+
 func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, error)) (answer Answer, err error) {
 	defer func() {
 		outcome := "Cancelled. Nothing was written."
@@ -66,18 +73,13 @@ func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, err
 	}()
 	multi := q.Kind == QuestionMultipleChoice
 	cursor := max(0, slices.IndexFunc(q.Options, func(o Option) bool { return !multi && (o.Selected || o.Value == q.Cancel) }))
-	prompt := q.Prompt
+	var feedback string
 	help := "↑↓ " + map[bool]string{true: "Space toggle "}[multi] + "Enter " + cmp.Or(q.action, "choose") + " Esc"
-	size := func() unix.Winsize {
-		if w, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ); err == nil && w.Col > 0 && w.Row > 0 {
-			return *w
-		}
-		return unix.Winsize{Col: 60, Row: 24}
-	}
-	for enter := "\x1b[?1049h"; ; enter = "" {
-		window := size()
-		cols, height := int(window.Col), max(2, int(window.Row))
-		lines := []string{fmt.Sprintf("%.*s", cols, prompt)}
+	for enter := q.Prompt + "\n\x1b[?1049h"; ; enter = "" {
+		window := pickerSize(fd)
+		cols := int(window.Col)
+		room := int(window.Row) - 2 - strings.Count(q.Prompt, "\n") - (len(q.Prompt)-1)/cols
+		lines := make([]string, len(q.Options))
 		for i, o := range q.Options {
 			marker := map[bool]string{true: "> ", false: "  "}[cursor == i]
 			label, _, _ := strings.Cut(o.Label, " (detected, not pre-selected:")
@@ -85,24 +87,26 @@ func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, err
 				marker += map[bool]string{false: "[ ] ", true: "[x] "}[o.Selected]
 				label += map[string]string{"antigravity": " - skills use sharedSkills"}[o.Value]
 			}
-			lines = append(lines, fmt.Sprintf("%.*s", cols, marker+label))
+			lines[i] = fmt.Sprintf("%.*s", cols, marker+label)
 		}
-		if len(lines) >= height {
-			lines = lines[max(0, cursor+3-height) : cursor+2]
+		start := max(0, cursor+1-room)
+		if room < 1 {
+			lines = []string{fmt.Sprintf("%.*s %.*s", max(0, cols-len(feedback)-1), lines[cursor], cols-1, feedback)}
+		} else {
+			lines = append([]string{cmp.Or(feedback, q.Prompt)}, lines[start:min(len(lines), start+room)]...)
+			lines = append(lines, fmt.Sprintf("%.*s", cols, help))
 		}
-		lines = append(lines, fmt.Sprintf("%.*s", cols, help))
 		if err := p.write(enter + "\x1b[H\x1b[2J" + strings.Join(lines, "\n")); err != nil {
 			return Answer{}, err
 		}
 		key, err := read()
-		for key == 0 && err == nil && window == size() {
+		for key == 0 && err == nil && window == pickerSize(fd) {
 			key, err = read()
 		}
 		if key == 27 && err == nil {
-			if prefix, e := read(); e != nil || prefix != '[' && prefix != 'O' {
-				return Answer{Cancelled: true}, nil
+			if prefix, e := read(); e == nil && (prefix == '[' || prefix == 'O') {
+				key, err = read()
 			}
-			key, err = read()
 		}
 		if err != nil || key == 3 || key == 4 || key == 27 {
 			return Answer{Cancelled: true}, nil
@@ -113,14 +117,14 @@ func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, err
 		case ' ':
 			if multi {
 				q.Options[cursor].Selected = !q.Options[cursor].Selected
-				prompt = q.Prompt
+				feedback = ""
 			}
 		case '\n', '\r':
 			values := q.defaults()
 			if !multi {
 				values = []string{q.Options[cursor].Value}
 			} else if len(values) == 0 {
-				prompt = "Choose at least one agent."
+				feedback = "Choose at least one."
 				continue
 			}
 			return Answer{Values: values, Cancelled: values[0] == q.Cancel}, nil

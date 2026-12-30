@@ -64,7 +64,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if firstPackage != nil {
 			contents = firstPackage // A lock-only first install also verified its package.
 		}
-		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation, contents)...)
+		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, contents, application.interactive(invocation))...)
 	}
 	return result, err
 }

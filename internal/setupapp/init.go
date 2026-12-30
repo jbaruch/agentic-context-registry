@@ -459,8 +459,7 @@ func (application *Application) unselectedFrom(ctx context.Context, projectDirec
 
 // unselectedNotices renders the offer as the installed_agent_not_selected
 // notice.
-func (application *Application) unselectedNotices(ctx context.Context, invocation cli.Invocation, contents *cli.PackageContents) []cli.Notice {
-	projectDirectory, output := invocation.ProjectDirectory, invocation.Output
+func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, interactive bool) []cli.Notice {
 	offer, ok := application.unselectedFor(ctx, projectDirectory, contents)
 	if !ok {
 		return nil
@@ -468,7 +467,7 @@ func (application *Application) unselectedNotices(ctx context.Context, invocatio
 	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
 	// Adding agents is a separate opt-in write, even if a preview revealed them.
 	root := cli.RecoveryProject(ctx, projectDirectory)
-	if application.interactive(invocation) {
+	if interactive {
 		return []cli.Notice{{Code: "installed_agent_not_selected", Message: "Unselected agents: " + strings.Join(offer.omitted, ", ") + ". To change agents, run " + cli.ProjectCommand(root, "acr", "init") + "."}}
 	}
 	initArgs := []string{"acr", "init"}

@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 )
 
@@ -127,7 +128,7 @@ func TestInitAppliesLockedPluginAndExplainsFailure(t *testing.T) {
 		t.Fatalf("install %d: %s", exit, stderr)
 	}
 	out, stderr, exit := runSetupCLI(t, app, "init", "--project", root)
-	if exit != 0 || !strings.Contains(out, "cursor") || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"codex", "cursor"}) {
+	if exit != 0 || !strings.Contains(out, "cursor") || loadedProject(t, root).Freshness != "none" || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"codex", "cursor"}) {
 		t.Fatalf("exit %d: %s %s", exit, out, stderr)
 	}
 	if strings.Contains(dialog.String(), "AGENTS.md") {
@@ -301,7 +302,7 @@ func assertPickerExit(t *testing.T, screen string, accepted bool) {
 		want = "Selected install.\n"
 	}
 	body, outcome, ok := strings.Cut(screen, "\x1b[?1049l")
-	if !ok || !strings.HasPrefix(body, "\x1b[?1049h") || strings.Count(body, "\x1b[?1049h") != 1 || outcome != want {
+	if !ok || !strings.Contains(body, "\n\x1b[?1049h\x1b[H\x1b[2J") || strings.Count(body, "\x1b[?1049h") != 1 || outcome != want {
 		t.Errorf("unexpected picker transcript %q", screen)
 	}
 }
@@ -458,7 +459,7 @@ func TestPickerRedrawOnResize(t *testing.T) {
 		t.Fatalf("answer %+v, err %v, frames %q", answer, err, frames)
 	}
 	for i, frame := range frames {
-		if !strings.HasPrefix(strings.TrimPrefix(frame, "\x1b[?1049h"), "\x1b[H\x1b[2J") || strings.Count(frame, "> ") != 1 || strings.Contains(frame, "[x] claude-code") != (i < 2) {
+		if !strings.HasPrefix(strings.TrimPrefix(frame, q.Prompt+"\n\x1b[?1049h"), "\x1b[H\x1b[2J") || strings.Count(frame, "> ") != 1 || strings.Contains(frame, "[x] claude-code") != (i < 2) {
 			t.Errorf("frame %d: %q", i, frame)
 		}
 	}
@@ -466,29 +467,95 @@ func TestPickerRedrawOnResize(t *testing.T) {
 
 func TestPickerShortTerminal(t *testing.T) {
 	t.Parallel()
-	_, slave := openPickerPTY(t)
+	master, slave := openPickerPTY(t)
 	fd := int(slave.Fd())
-	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: 40, Row: 3}); err != nil {
+	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: 60, Row: 3}); err != nil {
 		t.Fatal(err)
 	}
+	p := NewTerminalPrompter(slave, slave, true)
+	p.enablePicker(slave, "xterm")
 	var screen bytes.Buffer
-	keys := strings.NewReader("\x1b[A \r")
-	answer, err := (&TerminalPrompter{writer: &screen}).selectKeys(agentQuestion(nil, nil, nil, nil), fd, keys.ReadByte)
-	if err != nil || !reflect.DeepEqual(answer.Values, []string{"copilot"}) {
-		t.Fatalf("answer %+v: %v", answer, err)
+	p.writer = &screen
+	if _, err := master.WriteString("codex\n"); err != nil {
+		t.Fatal(err)
 	}
-	frame, _, _ := strings.Cut(screen.String(), "\x1b[?1049l")
-	frame = frame[strings.LastIndex(frame, "\x1b[2J")+len("\x1b[2J"):]
-	if !strings.Contains(frame, "> [x] copilot") || !strings.Contains(frame, "Space") || !strings.Contains(frame, "Enter") || !strings.Contains(frame, "Esc") {
-		t.Fatalf("missing focus or controls: %q", frame)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	answer, err := p.Ask(ctx, agentQuestion(nil, nil, nil, nil))
+	if err != nil || !reflect.DeepEqual(answer.Values, []string{"codex"}) || !strings.Contains(screen.String(), "Answer with numbers or names") || strings.Contains(screen.String(), "\x1b[") {
+		t.Fatalf("typed answer %+v, %v: %q", answer, err, screen.String())
 	}
-	lines := strings.Split(frame, "\n")
-	if len(lines) > 3 {
-		t.Fatalf("too many rows: %q", frame)
-	}
-	for _, line := range lines {
-		if len([]rune(line)) > 40 {
-			t.Errorf("wrapped row: %q", line)
+}
+
+func TestPickerShrinkWithEmptySelection(t *testing.T) {
+	t.Parallel()
+	_, slave := openPickerPTY(t)
+	fd := int(slave.Fd())
+	resize := func(cols, rows uint16) {
+		if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: cols, Row: rows}); err != nil {
+			t.Fatal(err)
 		}
+	}
+	resize(60, 4)
+	var frames []string
+	p := TerminalPrompter{writer: frameWriter(func(frame []byte) (int, error) {
+		frames = append(frames, string(frame))
+		return len(frame), nil
+	})}
+	keys := strings.NewReader("\x1b[A\r\x00 \r")
+	answer, err := p.selectKeys(agentQuestion(nil, nil, nil, nil), fd, func() (byte, error) {
+		if keys.Len() == 3 {
+			resize(40, 1)
+		}
+		return keys.ReadByte()
+	})
+	if err != nil || !reflect.DeepEqual(answer.Values, []string{"copilot"}) || len(frames) < 5 {
+		t.Fatalf("answer %+v: %v, frames %q", answer, err, frames)
+	}
+	if !strings.Contains(frames[2], "Space toggle") || !strings.Contains(frames[2], "Enter") || !strings.Contains(frames[2], "Esc") {
+		t.Errorf("missing controls: %q", frames[2])
+	}
+	for i, rows := range map[int]int{2: 4, 3: 1} {
+		if !strings.Contains(frames[i], "> [ ] copilot") || !strings.Contains(frames[i], "Choose at least one") || strings.Count(frames[i], "\n") >= rows {
+			t.Errorf("missing focus or feedback in %d rows: %q", rows, frames[i])
+		}
+	}
+}
+
+func TestPickerInstallPolicyConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []string{"none", "install"} {
+		root := configuredProject(t, "schemaVersion: 2\nagents: [codex]\nfreshness: none\n")
+		args := []string{"install", "--project", root, "--agent", "cursor", "--lock-only"}
+		if policy == "install" {
+			args = append(args, "--freshness", policy)
+		}
+		var screen bytes.Buffer
+		app := installedApplication(dependency.NewApplication(nil), keyPrompt("\x1b[B\r", &screen), nil)
+		_, stderr, exit := runSetupCLI(t, app, args...)
+		saved := loadedProject(t, root)
+		if exit != 0 || !reflect.DeepEqual(saved.Agents, []string{"codex", "cursor"}) || saved.Freshness != policy {
+			t.Fatalf("exit %d: %s, saved %+v", exit, stderr, saved)
+		}
+		frames := strings.Split(screen.String(), "\x1b[2J")
+		if len(frames) != 3 {
+			t.Fatalf("expected confirmation and focus change, got %q", screen.String())
+		}
+		for _, frame := range frames[1:] {
+			if strings.Contains(frame, "freshness change from none to install.") != (policy == "install") || !strings.Contains(frame, "Which agents should this project use?") {
+				t.Errorf("incomplete confirmation for %s: %q", policy, frame)
+			}
+		}
+	}
+}
+
+func TestPickerKeepsMultilineExplanation(t *testing.T) {
+	t.Parallel()
+	q := freshnessQuestion()
+	q.Prompt = "This project already has a session-start hook.\n" + q.Prompt
+	var screen bytes.Buffer
+	_, err := keyPrompt("\r", &screen).Ask(t.Context(), q)
+	if err != nil || !strings.HasPrefix(screen.String(), q.Prompt+"\n\x1b[?1049h") {
+		t.Fatalf("prompt %q: %v", screen.String(), err)
 	}
 }
