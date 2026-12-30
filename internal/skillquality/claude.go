@@ -1,14 +1,12 @@
 package skillquality
 
 import (
-	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"regexp"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -18,21 +16,6 @@ var reportedModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$
 var errClaudeInventory = diagnostic.WithAdvice(errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory"), "check restricted mode support")
 
 var errMissingClaudeInventory = diagnostic.WithAdvice(errors.New("Claude Code omitted its restricted session inventory"), "check CLI compatibility")
-
-type claudeRunner struct {
-	executable string
-	input      *cli.Invocation
-}
-
-func (r claudeRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage) ([]byte, string, error) {
-	args := []string{"-p", "--restricted", "--safe-mode", "--settings", `{"disableAllHooks":true}`, "--include-hook-events", "--tools", "",
-		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "",
-		"--no-session-persistence", "--output-format", "stream-json", "--verbose"}
-	if r.input != nil && r.input.SkillReviewModel != "" {
-		args = append(args, "--model", r.input.SkillReviewModel)
-	}
-	return runNativeReview(ctx, r.input, agentReview{runner: "claude"}, r.executable, args, prompt, usage)
-}
 
 // Claude, Cursor and Grok use the same message and result envelopes.
 func (r *agentReview) messageEvent(kind string, fields map[string]any, line []byte) error {
@@ -72,7 +55,18 @@ func (r *agentReview) messageEvent(kind string, fields map[string]any, line []by
 			return errMissingClaudeInventory
 		}
 		if e.Subtype != "success" || (e.IsError == nil && r.runner == "claude") || (e.IsError != nil && *e.IsError) {
-			return classifyNativeFailure(strings.Join(e.Errors, "\n"))
+			if cause := classifyNativeFailure(strings.Join(e.Errors, "\n")); cause != errAgentFailed {
+				return cause
+			}
+			switch {
+			case fields["stop_reason"] == "refusal":
+				return errRefused
+			case e.Subtype == "error_max_turns":
+				return errTurnLimit
+			case fields["stop_reason"] == "max_tokens":
+				return errTruncated
+			}
+			return errAgentFailed
 		}
 		r.text = e.Result
 	}
