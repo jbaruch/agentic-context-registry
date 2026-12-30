@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,10 +20,31 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
+// Reported IDs appear verbatim in the terminal, including context suffixes.
+var reportedModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$`)
+
 type claudeRunner struct {
 	executable string
 	input      *cli.Invocation
 }
+
+type claudeStderr struct {
+	tail         []byte
+	unknownModel bool
+}
+
+func (s *claudeStderr) Write(data []byte) (int, error) {
+	const marker = "unknown model"
+	if !s.unknownModel {
+		// Keep only enough overlap to recognize a marker split across writes.
+		chunk := append(s.tail, bytes.ToLower(data)...)
+		s.unknownModel = bytes.Contains(chunk, []byte(marker))
+		s.tail = bytes.Clone(chunk[max(0, len(chunk)-len(marker)+1):])
+	}
+	return len(data), nil
+}
+
+var errNoResult = errors.New("Claude Code returned no successful result")
 
 // newClaudeRunner discovers the native executable without starting a session.
 func newClaudeRunner() (claudeRunner, error) {
@@ -62,11 +84,16 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 	cmd := exec.CommandContext(ctx, r.executable, "-p", "--restricted", "--tools", "",
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "",
 		"--no-session-persistence", "--output-format", "stream-json", "--verbose")
+	if r.input != nil && r.input.SkillReviewModel != "" {
+		cmd.Args = append(cmd.Args, "--model", r.input.SkillReviewModel)
+	}
 	cmd.Dir = dir
 	// Keep the schema in the prompt so the native session needs no output tool.
 	cmd.Stdin = io.MultiReader(strings.NewReader("Return one JSON object matching the following schema, without Markdown.\n"),
 		bytes.NewReader(reviewSchema), strings.NewReader("\n"), bytes.NewReader(prompt))
 	cmd.WaitDelay = time.Second
+	var stderr claudeStderr
+	cmd.Stderr = &stderr
 	// Own the pipe so cancellation also interrupts reads if a descendant holds stdout.
 	stdout, writer, err := os.Pipe()
 	if err != nil {
@@ -85,21 +112,34 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 		return nil, "", diagnostic.WithAdvice(errors.New("cannot start Claude Code"), "check the native installation")
 	}
 	response, model, err = readClaudeReview(stdout)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoResult) {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
 		cancel()
 	}
 	waitErr := cmd.Wait()
+	if errors.Is(err, errNoResult) {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		if stderr.unknownModel {
+			return nil, "", diagnostic.WithAdvice(errors.New("Claude Code reported an unknown model"), "choose an available --model or omit --model to use the default")
+		}
+		if waitErr != nil {
+			err = errors.New("Claude Code exited unsuccessfully")
+		}
+		return nil, "", diagnostic.WithAdvice(err, "check the runner configuration and CLI compatibility")
+	}
 	if err != nil {
 		return nil, "", err
 	}
 	if ctx.Err() != nil {
 		return nil, "", ctx.Err()
 	}
-	if waitErr != nil {
-		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code exited unsuccessfully"), "check the native login and restricted mode support")
+	// ErrWaitDelay means the runner exited successfully but a pipe stayed open.
+	if waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay) {
+		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code exited unsuccessfully"), "check the native login, restricted mode support and model availability")
 	}
 	return response, model, nil
 }
@@ -174,7 +214,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 		}
 		switch {
 		case event.Type == "system" && event.Subtype == "init":
-			if model != "" || !modelName.MatchString(event.Model) || event.Tools == nil || len(event.Tools) != 0 || event.MCP == nil || len(event.MCP) != 0 {
+			if model != "" || !reportedModel.MatchString(event.Model) || event.Tools == nil || len(event.Tools) != 0 || event.MCP == nil || len(event.MCP) != 0 {
 				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory"), "check restricted mode support")
 			}
 			model = event.Model
@@ -195,7 +235,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("%w: incomplete or oversized Claude Code stream", errInvalidResponse)
 	}
 	if response == nil {
-		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code returned no successful result"), "check login and restricted mode support")
+		return nil, "", errNoResult
 	}
 	return response, model, nil
 }

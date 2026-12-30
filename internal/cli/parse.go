@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
@@ -191,7 +192,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandReview: {
 		command:          CommandReview,
-		usage:            "acr review [PATH] [--runner claude] [--json]",
+		usage:            "acr review [PATH] [--runner claude [--model NAME]] [--json]",
 		summary:          "List available review runners or score project skills with an explicitly selected runner",
 		maximumArguments: 1,
 	},
@@ -246,6 +247,7 @@ type parsedFlags struct {
 	skillPackageRoot  string
 	skillMaxLines     int
 	skillReviewRunner string
+	skillReviewModel  string
 	evalSkill         string
 	evalRunner        string
 	evalRepeats       int
@@ -257,8 +259,9 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	if err != nil {
 		return Invocation{}, false, err
 	}
+	line := commandLine{command: command, project: flags.projectDirectory, options: flags.options, operands: positionals}
 	if len(capture) != 0 {
-		*capture[0] = commandLine{command: command, project: flags.projectDirectory, options: flags.options, operands: positionals}
+		*capture[0] = line
 	}
 	if flags.help {
 		return Invocation{}, true, nil
@@ -328,7 +331,12 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 		}
 		invocation.SkillPackageRoot = flags.skillPackageRoot
 		invocation.SkillMaxLines = flags.skillMaxLines
+		if flags.skillReviewModel != "" && flags.skillReviewRunner == "" {
+			line.options = append([][]string{{"--runner", "claude"}}, line.options...)
+			return Invocation{}, false, usageError("--model requires --runner claude\nrun %s", line.recoveryCommand(command, nil))
+		}
 		invocation.SkillReviewRunner = flags.skillReviewRunner
+		invocation.SkillReviewModel = flags.skillReviewModel
 	case CommandInstall:
 		if flags.ifMissing && (len(positionals) != 1 || flags.downgrade != DowngradeUnset) {
 			return Invocation{}, false, usageError("--if-missing requires one SOURCE and cannot combine with --hold or --pin")
@@ -575,9 +583,9 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			}
 			index = next
 			flags.projectDirectory = value
-		case "--root", "--max-lines", "--runner", "--skill", "--repeats":
+		case "--root", "--max-lines", "--runner", "--model", "--skill", "--repeats":
 			if !(spec.command == CommandEval && (name == "--skill" || name == "--repeats" || name == "--runner") ||
-				spec.command == CommandReview && name == "--runner" ||
+				spec.command == CommandReview && (name == "--runner" || name == "--model") ||
 				spec.command == CommandLint && (name == "--root" || name == "--max-lines")) {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
@@ -603,6 +611,11 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 					return parsedFlags{}, nil, usageError("--repeats requires 3, 4 or 5")
 				}
 				flags.evalRepeats = repeats
+			case "--model":
+				if !ValidReviewModel(value) {
+					return parsedFlags{}, nil, usageError("invalid --model value\nuse a nonempty model name of at most 100 bytes without whitespace, control characters or a leading hyphen")
+				}
+				flags.skillReviewModel = value
 			case "--runner":
 				if spec.command == CommandEval {
 					flags.evalRunner = value
@@ -834,6 +847,12 @@ func unsupportedFlagError(spec commandSpec, name string) error {
 	return usageError("%s is not supported by %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
 }
 
+// ValidReviewModel checks the single argument passed to Claude Code.
+func ValidReviewModel(name string) bool {
+	return name != "" && len(name) <= 100 && !strings.HasPrefix(name, "-") &&
+		strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
+
 func flagValue(args []string, index int, inlineValue string, hasInlineValue bool, name string) (string, int, error) {
 	if hasInlineValue {
 		if inlineValue == "" {
@@ -919,7 +938,7 @@ func helpFor(command Command) string {
 	builder.WriteString("  --project PATH      Use PATH as the project directory (default .)\n")
 	if command == CommandLint {
 		builder.WriteString("  PATH                Check one SKILL.md or skill directory (default: all project skills)\n")
-		builder.WriteString("  --root PATH         Inspect relative references within this package root\n")
+		builder.WriteString("  --root PATH         Set the package root for links and inline scripts/ or references/ paths\n")
 		builder.WriteString("  --max-lines N       Flag skills longer than N lines\n")
 	}
 	if command == CommandEval {
@@ -931,6 +950,7 @@ func helpFor(command Command) string {
 	if command == CommandReview {
 		builder.WriteString("  PATH                Review one SKILL.md or skill directory (default: all project skills)\n")
 		builder.WriteString("  --runner claude      Use the native Claude Code CLI (omit to list detected runners without running them)\n")
+		builder.WriteString("  --model NAME         Select a Claude Code model or alias with --runner claude (default: Claude Code chooses)\n")
 	}
 	if spec.allowDryRun {
 		builder.WriteString("  --dry-run           Plan without applying changes\n")
@@ -982,6 +1002,10 @@ func helpFor(command Command) string {
 		builder.WriteString("  --accept-reviewed-changes TOKEN  Finalize the reviewed differences a --finalize --dry-run preview listed under that token\n")
 	}
 	builder.WriteString("  -h, --help          Show command help\n")
+	if command == CommandReview {
+		builder.WriteString("\nEach score has a reason. The review lists ambiguities (conflicting instructions)\n")
+		builder.WriteString("and highest_value_change (the most useful edit, or null).\n")
+	}
 	return builder.String()
 }
 

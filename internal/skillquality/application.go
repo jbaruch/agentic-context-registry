@@ -46,6 +46,17 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 		return app.executeProject(ctx, invocation)
 	}
 	result, err := app.executeSkill(ctx, invocation, nil)
+	if failure, ok := err.(*cli.Error); ok && invocation.Command == cli.CommandReview && !errors.Is(err, context.Canceled) {
+		retry := "after resolving the error, retry: " + cli.RecoveryCommand(ctx, cli.CommandReview, nil)
+		if failure.TextMessage == "" {
+			failure.TextMessage = diagnostic.AdviceText(failure.Cause)
+		}
+		if failure.TextMessage == "" {
+			failure.TextMessage = diagnostic.Escape(failure.Message)
+		}
+		failure.TextMessage += "\n" + retry
+		failure.Message += "; " + retry
+	}
 	if result.Value != nil {
 		result.Message = renderSkillRows([]skillRow{newSkillRow(invocation.SkillPath, result, err)})
 	}
@@ -63,10 +74,7 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 		defer scoped.Close()
 	}
 	if invocation.Command == cli.CommandLint {
-		if scoped == nil {
-			return executeLint(invocation)
-		}
-		return lintSkill(invocation, scoped)
+		return lintSkill(invocation, scoped, project)
 	}
 	runner := app.runner
 	if runner == nil {

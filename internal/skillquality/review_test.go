@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const goodAnswer = `{
@@ -141,8 +143,60 @@ func TestAmbiguityQuoteResolution(t *testing.T) {
 	}
 }
 
-func TestReviewFailureEnvelopes(t *testing.T) {
+func TestUnavailableReviewModel(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "owner's project")
+	writeFile(t, filepath.Join(project, "my skill", "SKILL.md"), reviewSkill)
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		return nil, "", errors.New("runner not installed")
+	})}
+	quotedProject := strings.ReplaceAll(project, "'", "'\"'\"'")
+	for _, tc := range []struct {
+		name string
+		args []string
+		exit int
+		want string
+	}{
+		{"missing runner", []string{"my skill", "--model", "sonnet[1m]", "--json"}, 2,
+			"acr review --runner claude --model 'sonnet[1m]' --json --project '" + quotedProject + "' -- 'my skill'"},
+		{"single refusal", []string{"my skill", "--runner", "claude", "--model", "a;$b"}, 1,
+			"acr review --runner claude --model 'a;$b' --project '" + quotedProject + "' -- 'my skill'"},
+		{"project refusal", []string{"--runner", "claude", "--model=unavailable", "--json"}, 1,
+			"acr review --runner claude --model=unavailable --json --project '" + quotedProject + "'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, stderr := runQuality(t, app, project, tc.exit, append([]string{"review"}, tc.args...)...)
+			if tc.exit == 1 && !strings.Contains(stderr, "runner not installed") {
+				t.Fatalf("missing runner diagnostic: %s", stderr)
+			}
+			if slices.Contains(tc.args, "--json") {
+				failure := decodeQuality(t, stderr).Error
+				if failure == nil || tc.exit == 1 && failure.Code != "skill_review_failed" {
+					t.Fatalf("unexpected refusal: %s", stderr)
+				}
+				stderr = failure.Message
+			}
+			if strings.Contains(stderr, "model access") || !strings.HasSuffix(strings.TrimSpace(stderr), tc.want) {
+				t.Fatalf("want retry %q in %s", tc.want, stderr)
+			}
+		})
+	}
+}
+
+func TestCancelledReviewOmitsRetry(t *testing.T) {
 	project := t.TempDir()
+	writeFile(t, project+"/demo/SKILL.md", reviewSkill)
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		return nil, "", context.Canceled
+	})}
+	_, stderr := runQuality(t, app, project, 1, "review", "demo", "--runner", "claude", "--model", "sonnet")
+	if !strings.Contains(stderr, context.Canceled.Error()) || strings.Contains(stderr, "retry") || strings.Contains(stderr, "acr review ") ||
+		!strings.HasSuffix(strings.TrimSpace(stderr), "To score this skill, run the review again.") {
+		t.Fatalf("unexpected cancellation advice: %s", stderr)
+	}
+}
+
+func TestReviewFailureEnvelopes(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "owner's project")
 	writeFile(t, project+"/demo/SKILL.md", reviewSkill)
 	for _, tc := range []struct {
 		code string
@@ -150,6 +204,12 @@ func TestReviewFailureEnvelopes(t *testing.T) {
 	}{
 		{"review_runner_unavailable", func(context.Context, []byte) ([]byte, string, error) {
 			return nil, "", errors.New("runner not installed")
+		}},
+		{"review_runner_unavailable", func(context.Context, []byte) ([]byte, string, error) {
+			return nil, "", context.DeadlineExceeded
+		}},
+		{"review_response_invalid", func(context.Context, []byte) ([]byte, string, error) {
+			return nil, "", errInvalidResponse
 		}},
 		{"review_response_invalid", func(context.Context, []byte) ([]byte, string, error) {
 			return []byte("secret-looking output"), "fake-model", nil
@@ -165,7 +225,11 @@ func TestReviewFailureEnvelopes(t *testing.T) {
 		exit := cmd.Run(context.Background(), []string{"review", "demo", "--runner", "claude", "--project", project, "--json"})
 		if exit != 1 || calls != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), `"code":"`+tc.code+`"`) ||
 			strings.Contains(stderr.String(), `"result"`) || strings.Contains(stderr.String(), "secret-looking") {
-			t.Fatalf("invalid review: %d: %q / %q", exit, &out, &stderr)
+			t.Errorf("invalid review: %d: %q / %q", exit, &out, &stderr)
+		}
+		want := "acr review --runner claude --json --project " + diagnostic.SingleQuote(project) + " -- demo"
+		if !strings.Contains(decodeQuality(t, stderr.String()).Error.Message, want) {
+			t.Errorf("missing retry %q in %s", want, &stderr)
 		}
 	}
 }

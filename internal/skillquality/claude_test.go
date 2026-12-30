@@ -20,17 +20,22 @@ const claudeInit = `{"type":"system","subtype":"init","model":"fixture-model","t
 
 func fakeClaude(t *testing.T, body string) (claudeRunner, string) {
 	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "claude")
-	if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\n"+body), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
+	path := claudeScript(t, body)
+	t.Setenv("PATH", filepath.Dir(path))
 	r, err := newClaudeRunner()
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r, path
+}
+
+func claudeScript(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\n"+body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestClaudeNativeReview(t *testing.T) {
@@ -80,6 +85,20 @@ printf '%s\n' '`+claudeInit+`' '{"type":"assistant","message":{}}'
 	}
 	if _, err := os.Stat(string(read(".cwd"))); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("temporary working directory cleanup: %v", err)
+	}
+}
+
+func TestClaudeStderrOnlyFailure(t *testing.T) {
+	for _, tc := range []struct{ message, want string }{
+		{strings.Repeat("warning: private-output\n", 54) + "Unknown model: private-output", "unknown model"},
+		{"private-output", "exited unsuccessfully"},
+	} {
+		r := claudeRunner{executable: claudeScript(t, "echo '"+tc.message+"' >&2\nexit 1")}
+		_, _, err := r.run(t.Context(), nil)
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.want) ||
+			strings.Contains(err.Error(), "private-output") || strings.Contains(err.Error(), "login") {
+			t.Errorf("stderr-only failure: %v", err)
+		}
 	}
 }
 
