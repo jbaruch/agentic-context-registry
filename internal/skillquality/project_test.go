@@ -378,7 +378,7 @@ func TestAuthorDiagnostics(t *testing.T) {
 		t.Errorf("lint: %s", errout)
 	}
 	exit, out, diag := runFixtureCLI(t, bin, "", nil, "review", "demo", "--project", dir)
-	if exit != 0 || strings.Contains(out, "--runner") || !strings.Contains(out, "Install") || !strings.Contains(out, "claude") || !strings.Contains(out, "PATH") || !strings.Contains(out, "No review ran") {
+	if exit != 0 || strings.Contains(out, "--runner") || !strings.Contains(out, "Install") || !strings.Contains(out, "claude") || !strings.Contains(out, "PATH") || !strings.Contains(out, "No review ran") || !strings.Contains(out, "To review only \"demo\", run acr review --project "+diagnostic.SingleQuote(dir)+" -- demo") {
 		t.Errorf("discovery: %d %s %s", exit, out, diag)
 	}
 	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), reviewSkill)
