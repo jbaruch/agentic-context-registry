@@ -22,6 +22,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 func keyPrompt(keys string, out io.Writer) *TerminalPrompter {
@@ -477,6 +478,25 @@ func TestPickerRedrawOnResize(t *testing.T) {
 		if !strings.HasPrefix(strings.TrimPrefix(frame, q.Prompt+"\n\x1b[?1049h"), "\x1b[H\x1b[2J") || strings.Count(frame, "> ") != 1 || strings.Contains(frame, "[x] claude-code") != (i < 2) {
 			t.Errorf("frame %d: %q", i, frame)
 		}
+	}
+}
+
+func TestPickerShowsFocusedConflict(t *testing.T) {
+	t.Parallel()
+	_, slave := openPickerPTY(t)
+	fd := int(slave.Fd())
+	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: 40, Row: 7}); err != nil {
+		t.Fatal(err)
+	}
+	var screen bytes.Buffer
+	p := TerminalPrompter{writer: &screen}
+	keys := strings.NewReader("\x1b[B\x1b[B\r")
+	agents := []string{"antigravity", "codex", "cursor"}
+	selected, withheld := setup.Compatible(agents[:2], agents[2:], setup.Layout{SharedSkills: true})
+	_, err := p.selectKeys(agentQuestion(agents, selected, withheld, nil, false), fd, keys.ReadByte)
+	frames := strings.Split(screen.String(), "\x1b[2J")
+	if err != nil || len(frames) != 4 || !strings.Contains(frames[3], "> [ ] cursor") || !strings.Contains(frames[3], "would load package rules twice beside antigravity") {
+		t.Fatalf("conflict hidden: %v, %q", err, frames)
 	}
 }
 

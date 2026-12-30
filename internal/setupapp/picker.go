@@ -66,11 +66,18 @@ func pickerSize(fd int) unix.Winsize {
 	return unix.Winsize{Col: 60, Row: 24}
 }
 
-// Reserve the wrapped question, a feedback line and the keyboard controls.
+// Reserve the wrapped question, feedback, controls and focused checkbox overflow.
 func pickerRoom(q Question, size unix.Winsize) int {
 	room := int(size.Row) - 2
 	for line := range strings.SplitSeq(q.Prompt, "\n") {
 		room -= max(1, (len(line)+int(size.Col)-1)/int(size.Col))
+	}
+	if q.Kind == QuestionMultipleChoice {
+		width := 0
+		for _, option := range q.Options {
+			width = max(width, len("> [x] ")+len(option.Label))
+		}
+		room -= (width - 1) / int(size.Col)
 	}
 	return room
 }
@@ -94,11 +101,15 @@ func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, err
 		lines := make([]string, len(q.Options))
 		for i, o := range q.Options {
 			marker := map[bool]string{true: "> ", false: "  "}[cursor == i]
-			label, _, _ := strings.Cut(o.Label, " (detected, not pre-selected:")
 			if multi {
 				marker += map[bool]string{false: "[ ] ", true: "[x] "}[o.Selected]
 			}
-			lines[i] = fmt.Sprintf("%.*s", cols, marker+label)
+			line := marker + o.Label
+			if len(line) > cols && (!multi || cursor != i) {
+				line, _, _ = strings.Cut(line, " (detected, not pre-selected:")
+				line = fmt.Sprintf("%.*s", cols, line)
+			}
+			lines[i] = line
 		}
 		start := max(0, cursor+1-room)
 		if room < 1 {
