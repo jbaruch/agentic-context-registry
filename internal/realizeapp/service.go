@@ -47,7 +47,6 @@ type projectPackageLoader interface {
 
 // Service realizes immutable dependency locks through selected native adapters.
 type Service struct {
-	rebuildLock  func(context.Context, string, dependency.State) (dependency.State, error)
 	loader       packageLoader
 	engine       *realize.Engine
 	writeState   stateWriter
@@ -58,14 +57,10 @@ type Service struct {
 
 // NewService constructs the production realization service.
 func NewService(loader packageLoader) *Service {
-	service := &Service{
+	return &Service{
 		loader: loader, engine: realize.NewEngine(),
 		writeState: dependency.WriteRootStateFrom, marshalState: dependency.MarshalState,
 	}
-	if resolver, ok := loader.(*dependency.Resolver); ok {
-		service.rebuildLock = dependency.NewService(resolver).RebuildInstallLock
-	}
-	return service
 }
 
 // NewPublicationLayoutService rehearses apply and check in a disposable
@@ -1307,19 +1302,18 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 	return adapters, ids, nil
 }
 
-var nativeHookFormats = map[string]adapter.ConfigFormat{
-	".claude/settings.json": adapter.ConfigJSON,
-	".codex/config.toml":    adapter.ConfigTOML,
-	".cursor/hooks.json":    adapter.ConfigJSON,
-	".agent/hooks.json":     adapter.ConfigJSON,
-	grok.HooksConfig:        adapter.ConfigJSON,
-	copilot.HooksConfig:     adapter.ConfigJSON,
-}
-
 func priorConfigOptions(previous realize.Ledger) map[string]adapter.TargetOptions {
+	formats := map[string]adapter.ConfigFormat{
+		".claude/settings.json": adapter.ConfigJSON,
+		".codex/config.toml":    adapter.ConfigTOML,
+		".cursor/hooks.json":    adapter.ConfigJSON,
+		".agent/hooks.json":     adapter.ConfigJSON,
+		grok.HooksConfig:        adapter.ConfigJSON,
+		copilot.HooksConfig:     adapter.ConfigJSON,
+	}
 	options := make(map[string]adapter.TargetOptions)
 	for _, target := range previous.Targets {
-		format, known := nativeHookFormats[target.Path]
+		format, known := formats[target.Path]
 		if !known || !hasStructuredEntry(target.Entries) {
 			continue
 		}

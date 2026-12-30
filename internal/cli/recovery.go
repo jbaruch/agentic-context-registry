@@ -56,6 +56,11 @@ func RecoveryCommand(ctx context.Context, command Command, agents []string) stri
 	return strings.Join(args, " ")
 }
 
+// UninstallCommand formats a full uninstall for the selected checkout and source.
+func UninstallCommand(project, source string) string {
+	return "acr uninstall --project " + recoveryWord(project, true) + " -- " + recoveryWord(source, false)
+}
+
 // Encode control bytes in shell syntax so a path cannot insert a terminal
 // escape or another line into an otherwise copyable command.
 func recoveryWord(word string, quote bool) string {

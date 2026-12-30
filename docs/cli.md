@@ -222,7 +222,7 @@ Select rows with `changed: true` from `result.versions` (absent when empty). Eac
 
 `acr uninstall SOURCE` drops the declaration, its rollback hold, and its lock row, then runs the ordinary realization pass over the pruned state. A generated-only target the remaining packages no longer want is deleted; a target shared with another package or with operator content keeps everything else and loses only the removed package's entries, bound to the observed hash. Uninstall preserves unmanaged content, other packages' entries, unknown `agents.yaml` fields, and the machine-local freshness timer. It keeps the configured freshness policy and records the default `install` when that field was absent.
 
-If the lock is missing, uninstall resolves all declarations and previews their output on this host. It proceeds only when the installed files match that preview or eligible checkout receipts. Tracked output needs a matching receipt. An unavailable package, incompatible host, unverifiable output or unaccounted ACR hook stops removal before project files change. Follow the command in the diagnostic. A missing-lock `--lock-only` uninstall refuses when it would leave a package hook registered. Restoring the reviewed lock restores its ownership ledger; a new lock-only install records pins without that ledger.
+If `.agents/registry.lock` is missing, uninstall exits with `realization_conflict` before changing the project. The checkout receipt covers only generated files and can omit managed blocks in shared files. Restore the lock from the installed revision in version control or from a backup, then run the uninstall command in the diagnostic. A lock-only install recreates pins and cannot recover the original ownership ledger.
 
 If an interrupted transaction requires rollback before uninstall can plan, `acr uninstall` first checks recovery authorization. After confirmed rollback it exits `1` without applying the uninstall. Rerun the original command with the same arguments, including `--project` if supplied. With `--json`, the error result includes `rolledBack: true` even if later cleanup or claim release reports an error. Finishing committed vendor cleanup is not a rollback. A non-vendor, state-only uninstall leaves a pending rollback alone if it covers neither dependency state file. With `--dry-run`, a pending transaction is reported as `pending_transaction` before planning, without claiming or recovering the journal.
 
@@ -236,12 +236,12 @@ Removal keys on the declaration, never on a ledger source match. The session-sta
 
 Uninstall accepts no `--agent`. It realizes across the union of the agents `agents.yaml` selects and every agent the ownership ledger records, so a narrowed selection cannot leave another agent's outputs carrying entries for a package that is gone.
 
-With an existing lock, uninstall can remove the last dependency offline. Rebuilding a missing lock requires access to the sources needed to resolve its declarations, including the departing package. If a surviving locked package cannot be fetched for rendering, uninstall exits `1` with `remaining_packages_unavailable` before writing project files. `--dry-run` prints the same plan and writes nothing, including no state write. A second uninstall of the same source exits `2` with `dependency_not_declared` and names `acr list`.
+With an existing lock, uninstall can remove the last dependency offline. If a surviving locked package cannot be fetched for rendering, uninstall exits `1` with `remaining_packages_unavailable` before writing project files. `--dry-run` prints the same plan and writes nothing, including no state write. A second uninstall of the same source exits `2` with `dependency_not_declared` and names `acr list`.
 
 | Code | Meaning |
 | --- | --- |
 | `dependency_not_declared` | `SOURCE` names no declared dependency; also `acr resume` and `acr update` |
-| `dependency_operation_failed` | A declaration could not be resolved while rebuilding a missing lock |
+| `realization_conflict` | The lock is missing or installed ownership conflicts with the current files |
 | `remaining_packages_unavailable` | A package that survives the uninstall could not be re-rendered |
 
 Removal ownership conflicts use `realization_conflict` as listed in the [exit-4 table](#exit-4-refusal-codes).

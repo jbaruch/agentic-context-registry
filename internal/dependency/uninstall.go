@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
-	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // NotDeclaredError reports a SOURCE argument naming a dependency that
@@ -47,16 +46,4 @@ func PruneDependency(state State, source string) (State, *LockedDependency, erro
 		return State{}, nil, diagnostic.WithAdvice(fmt.Errorf("pruning %s leaves invalid dependency state: %w", source, err), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
 	}
 	return pruned, removed, nil
-}
-
-// RecoverRealization records verified ownership alongside resolved versions.
-func (lock *Lockfile) RecoverRealization(ledger realize.Ledger) error {
-	encoded, err := realize.EncodeLedger(ledger)
-	if err != nil {
-		return err
-	}
-	lock.Realization = encoded
-	lock.RealizationHash = ""
-	lock.SchemaVersion, _ = requiredLockSchema(*lock, ledger.SchemaVersion)
-	return nil
 }

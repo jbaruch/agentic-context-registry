@@ -136,20 +136,14 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 		if _, err := realize.InspectRootTransactions(root); err != nil {
 			return UninstallResult{}, missingLockRefusal(ctx, err, "Restore the reviewed lock and finish the pending transaction:", "acr realize --project "+diagnostic.SingleQuote(root.Name()))
 		}
-		if service.rebuildLock == nil {
-			return UninstallResult{}, lockRebuildError(ctx, errors.New("no dependency resolver is available"), state)
+		// The checkout receipt omits shared targets, even when every file it
+		// lists still matches. Only the installed ledger covers all agents.
+		reason := "The lock is missing, so ACR cannot tell which files to remove."
+		if pins := dependency.MissingTesslPins(state); len(pins) > 0 {
+			reason += " Missing reviewed content pins: " + strings.Join(pins, ", ") + "."
 		}
-		resolved, err := service.rebuildLock(ctx, projectDirectory, state)
-		if err != nil {
-			return UninstallResult{}, lockRebuildError(ctx, err, state)
-		}
-		state = resolved
-		if err := dependency.CheckWindowsProjectState(state); err != nil {
-			return UninstallResult{}, err
-		}
-		if err := service.rebuildOwnership(ctx, root, &state, source, lockOnly); err != nil {
-			return UninstallResult{}, err
-		}
+		return UninstallResult{}, missingLockRefusal(ctx, nil, reason+" Restore the reviewed "+dependency.LockFilename+" for this installation from version control or a backup. To remove the package and its files, run:",
+			cli.UninstallCommand(root.Name(), source))
 	}
 	pruned, removed, err := dependency.PruneDependency(state, source)
 	if err != nil {
@@ -192,24 +186,17 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 	return result, err
 }
 
-func lockRebuildError(ctx context.Context, err error, state dependency.State) error {
-	reason := diagnostic.Escape(err.Error())
-	if advice := diagnostic.AdviceText(err); advice != "" {
-		detail, _, _ := strings.Cut(advice, "\n")
-		reason = diagnostic.Escape(detail)
+func missingLockRefusal(ctx context.Context, cause error, reason, command string) error {
+	failure := cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict}
+	if cause != nil {
+		var classified *cli.Error
+		if errors.As(realizationError(ctx, cause, cli.CommandUninstall), &classified) {
+			failure = *classified
+		}
 	}
-	remedy := "Restore access to the package source, then retry"
-	code, exit := "dependency_operation_failed", cli.ExitOperational
-	var pin *dependency.TesslPinRequiredError
-	if errors.As(err, &pin) {
-		reason = "missing reviewed content pins for " + strings.Join(dependency.MissingTesslPins(state), ", ")
-		remedy = "Restore the reviewed " + dependency.LockFilename + ", then run"
-		code, exit = "realization_conflict", cli.ExitConflict
-	} else if local := dependency.LocalCLIError(err); local != nil {
-		code = local.Code
-	}
-	return cli.NewActionableError(cli.Error{ExitCode: exit, Code: code, Cause: err,
-		Message: fmt.Sprintf("Cannot rebuild %s: %s. Nothing was written. %s:\n%s", dependency.LockFilename, reason, remedy, cli.RecoveryCommand(ctx, cli.CommandUninstall, nil))})
+	failure.Cause, failure.TextMessage = cause, ""
+	failure.Message = "Nothing was written. " + reason + "\n" + command
+	return cli.NewActionableError(failure)
 }
 
 func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme, lockOnly bool) (bool, error) {
