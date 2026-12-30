@@ -419,10 +419,18 @@ func MissingProjectLock(root *os.Root) bool {
 }
 
 // MissingLockError gives the recovery command for a configured checkout.
-func MissingLockError(project string) *cli.Error {
-	return cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Actionable: true}.WithMessage(
-		"%s is missing. Restore it from a backup if you have one. Otherwise, to resolve the declared packages (latest may select newer versions), run\n%s",
-		LockFilename, cli.ProjectCommand(project, "acr", "install"))
+func MissingLockError(project, platform string) *cli.Error {
+	failure := cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Actionable: true}
+	if platform == "windows" {
+		return failure.WithMessage("%s is missing. Restore it from a backup or rebuild it on a supported Unix host.", LockFilename)
+	}
+	state, _, err := LoadStateForEdit(project)
+	if err != nil {
+		return failure.WithMessage("%s is missing. Restore it from a backup. ACR could not read the declared packages: %v", LockFilename, err)
+	}
+	commands := state.Project.SchemaUpgradeCommands(project)
+	failure.Message = LockFilename + " is missing. Restore it from a backup if you have one. Otherwise, to resolve the declared packages (latest may select newer versions), run\n" + strings.Join(commands, "\n")
+	return &failure
 }
 
 // LoadRootStateFiles reads state and its before-images from the selected checkout.

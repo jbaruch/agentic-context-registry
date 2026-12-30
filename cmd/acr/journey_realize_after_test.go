@@ -270,7 +270,7 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	refused := project.run(4, "install", pin, "--non-interactive", "--json")
 	failure := journeyError(t, refused.stderr)
 	message, _ := failure["message"].(string)
-	if failure["code"] != "realization_conflict" || !strings.Contains(message, ".agents/registry.lock was written.") || !strings.Contains(message, "run the same command again") {
+	if failure["code"] != "realization_conflict" || !strings.Contains(message, ".agents/registry.lock was written.") || !strings.Contains(message, "Move the listed files elsewhere, then run") {
 		t.Fatalf("install over an occupied target = %q, want the realization conflict naming the written state and the retry", refused.stderr)
 	}
 	if journeyEnvelope(t, refused.stderr)["result"].(map[string]any)["changed"] != true {
@@ -387,7 +387,7 @@ func TestMissingLockAfterSkillUpdate(t *testing.T) {
 			}
 			third := seed("3.0.0")
 			r := project.run(4, "install")
-			if !strings.Contains(r.stderr, "Changed or unreadable outputs: "+skill+"\n") {
+			if !strings.Contains(r.stderr, skill+": differs from what ACR would write\n") {
 				t.Fatal(r.stderr)
 			}
 			backup := filepath.Join(t.TempDir(), "SKILL.md")
@@ -525,7 +525,7 @@ func TestInstallPreservesOccupiedSharedSkill(t *testing.T) {
 			reverify2Put(t, project.root, skill, "User-owned copy\n", 0644)
 			result := project.run(4, "install", plugin.source, "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			assertProjectFile(t, project, skill, "User-owned copy\n", 0644)
-			if !strings.Contains(result.stderr, "Changed or unreadable outputs: "+skill) {
+			if !strings.Contains(result.stderr, skill+": differs from what ACR would write") {
 				t.Fatal(result.stderr)
 			}
 		})
@@ -545,7 +545,7 @@ func TestSharedSkillPreflightChecksOnlyPackageFiles(t *testing.T) {
 	args := []string{"install", plugin.source, "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive"}
 	out := project.run(4, args...)
 	assertProjectFile(t, project, guide, "My guide\n", 0644)
-	if !strings.Contains(out.stderr, "Changed or unreadable outputs: "+guide) {
+	if !strings.Contains(out.stderr, guide+": differs from what ACR would write") {
 		t.Fatal(out.stderr)
 	}
 	if err := os.Remove(project.path(guide)); err != nil {
@@ -721,5 +721,91 @@ func TestUninstallRebuildsIgnoredLockWithoutBackup(t *testing.T) {
 	project.run(0, "uninstall", pkg.source)
 	if state := loadJourneyState(t, project); len(state.Project.Dependencies) != 0 {
 		t.Fatalf("declaration survived: %+v", state.Project)
+	}
+}
+
+func TestInstallMissingGrantCommands(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex", "cursor", "grok", "copilot", "antigravity"} {
+		for _, other := range []string{"authorized local", "missing local", "release"} {
+			t.Run(agent+"/"+other, func(t *testing.T) {
+				remote := newJourneyGitHub(t)
+				project := newJourneyProject(t, remote)
+				agents := agent
+				if agent == "antigravity" {
+					agents += ", codex"
+				}
+				settings := "schemaVersion: 13\nagents: [" + agents + "]\nfreshness: none\n"
+				reverify2Put(t, project.root, "agents.yaml", settings, 0644)
+				settings += "dependencies:\n"
+				for _, name := range []string{"first", "second"} {
+					full := "example/" + name
+					files := []journeyFile{
+						{path: "agent-plugin.yaml", body: "schemaVersion: 1\nname: " + full + "\nversion: 1.0.0\nsource: {repository: https://github.com/" + full + "}\nartifacts: {rules: [{id: rule, path: rule.md, activation: {mode: always}}]}\n"},
+						{path: "rule.md", body: "# " + name + "\n"},
+					}
+					if name == "second" && other == "release" {
+						pkg := newJourneyPackageFrom(t, full, "1.0.0", files)
+						remote.SeedRelease(full, pkg.tag, pkg.commit, pkg.archive)
+						settings += "  - {source: github:" + full + ", requested: latest}\n"
+						continue
+					}
+					dir := name + "'s package"
+					for _, file := range files {
+						reverify2Put(t, project.root, filepath.Join(dir, file.path), file.body, 0644)
+					}
+					settings += "  - {source: github:" + full + ", requested: local, path: " + dir + "}\n"
+					if name == "second" && other == "authorized local" {
+						project.run(0, "install", "file:"+dir, "--lock-only")
+						if err := os.Remove(project.path(dependency.LockFilename)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				reverify2Put(t, project.root, "agents.yaml", settings, 0644)
+				reverify2Put(t, project.root, "personal.txt", "owner bytes\n", 0644)
+				before := project.snapshot()
+				diag := project.run(1, "install").stderr
+				if !strings.Contains(diag, "This machine has not authorized") || strings.Contains(diag, "Report persistent failures") {
+					t.Fatal(diag)
+				}
+				commands := func(text string) []string {
+					var lines []string
+					for line := range strings.SplitSeq(text, "\n") {
+						if strings.HasPrefix(line, "acr install ") {
+							lines = append(lines, line)
+						}
+					}
+					return lines
+				}
+				sequence := commands(diag)
+				for _, command := range []string{"check", "realize", "verify"} {
+					exit := cli.ExitOperational
+					if command == "verify" {
+						exit = cli.ExitChanges
+					}
+					got := project.run(exit, command).stderr
+					if !reflect.DeepEqual(commands(got), sequence) {
+						t.Fatalf("%s recovery differs: %s", command, got)
+					}
+				}
+				project.assertUnchanged(before, "missing-grant diagnostics")
+				for _, line := range sequence {
+					argv, err := exec.Command("sh", "-c", `acr() { printf '%s\0' "$@"; }`+"\n"+line).Output()
+					if err != nil {
+						t.Fatal(err)
+					}
+					project.runExact(0, strings.Split(strings.TrimSuffix(string(argv), "\x00"), "\x00")...)
+				}
+				want := 2
+				if other == "missing local" {
+					want++
+				}
+				if len(sequence) != want || len(loadJourneyState(t, project).Lock.Dependencies) != 2 {
+					t.Fatal(diag)
+				}
+				assertProjectFile(t, project, "personal.txt", "owner bytes\n", 0644)
+				project.run(0, "check")
+			})
+		}
 	}
 }

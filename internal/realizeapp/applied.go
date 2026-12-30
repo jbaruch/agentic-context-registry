@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -150,12 +151,12 @@ func CheckMissingLock(directory string) error {
 	if err != nil || !exists {
 		return err
 	}
-	return checkRecoveryReceipt(root, file, realize.Ledger{})
+	return checkRecoveryReceipt(root, file, realize.Ledger{}, unownedOutputs{})
 }
 
 // Old or missing receipts may lack shared hosts. When recovering local pins,
 // verify unrecorded files against the proposed output before adopting them.
-func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realize.Ledger, intents ...realize.Intent) error {
+func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realize.Ledger, blockers unownedOutputs, intents ...realize.Intent) error {
 	var ledger realize.Ledger
 	if file.BeforeExists {
 		var err error
@@ -183,7 +184,6 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 		planned[intents[i].Path] = &intents[i]
 	}
 	configs := priorConfigOptions(ledger)
-	var edited []string
 	for _, target := range ledger.Targets {
 		live, exists, err := realize.ReadRootStateFile(root, target.Path)
 		intent, covered := planned[target.Path]
@@ -191,8 +191,13 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 			continue
 		}
 		omitted := intents != nil && target.Ownership == realize.OwnershipGenerated && !covered
-		if err != nil || exists && (omitted || !preserve.MatchesOutput(target, live.Content, configs[target.Path].ConfigFormat)) {
-			edited = append(edited, target.Path)
+		switch {
+		case err != nil:
+			blockers[target.Path] = "could not be read"
+		case exists && omitted:
+			blockers[target.Path] = "no longer selected"
+		case exists && !preserve.MatchesOutput(target, live.Content, configs[target.Path].ConfigFormat):
+			blockers[target.Path] = "differs from its recorded output"
 		}
 	}
 	// A receipt can identify an edit. Only the lock establishes ownership.
@@ -201,27 +206,38 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 			continue
 		}
 		live, exists, err := realize.ReadRootStateFile(root, intent.Path)
-		if err != nil || exists && (!bytes.Equal(live.Content, intent.Content) || intent.Owner == realize.OwnerCoordinator && live.Mode != intent.Mode) {
-			edited = append(edited, intent.Path)
+		if err != nil {
+			blockers[intent.Path] = "could not be read"
+		} else if exists && (!bytes.Equal(live.Content, intent.Content) || intent.Owner == realize.OwnerCoordinator && live.Mode != intent.Mode) {
+			blockers[intent.Path] = "differs from what ACR would write"
 		}
 	}
-	if len(edited) == 0 {
+	if len(blockers) == 0 {
 		return nil
 	}
-	slices.Sort(edited)
-	return unownedOutputs(slices.Compact(edited)).failure(false)
+	return blockers.failure(false, "")
 }
 
-type unownedOutputs []string
+type unownedOutputs map[string]string
 
-func (paths unownedOutputs) Error() string { return strings.Join(paths, ", ") }
-
-func (paths unownedOutputs) failure(wroteLock bool) *cli.Error {
-	format := "Changed or unreadable outputs: %s\nMove the listed files elsewhere and run the same command again."
-	if wroteLock {
-		format = dependency.LockFilename + " was written.\n" + format
+func (paths unownedOutputs) Error() string {
+	var lines []string
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		lines = append(lines, "- "+diagnostic.Escape(path)+": "+paths[path])
 	}
-	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: paths}.WithMessage(format, paths)
+	return strings.Join(lines, "\n")
+}
+
+func (paths unownedOutputs) failure(wroteLock bool, command string) *cli.Error {
+	remedy := "Move the listed files elsewhere and run the same command again."
+	if command != "" {
+		remedy = "Move the listed files elsewhere, then run\n" + command
+	}
+	message := paths.Error() + "\n" + remedy
+	if wroteLock {
+		message = dependency.LockFilename + " was written.\n" + message
+	}
+	return &cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: paths, Message: message}
 }
 
 // Receipt-only paths can block a rebuild, but never authorize removing a file.

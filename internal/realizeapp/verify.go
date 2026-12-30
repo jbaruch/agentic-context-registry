@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -55,7 +56,7 @@ func verify(ctx context.Context, projectDirectory string) (cli.Result, error) {
 	}
 	defer root.Close()
 	if dependency.MissingProjectLock(root) {
-		failure := dependency.MissingLockError(projectDirectory)
+		failure := dependency.MissingLockError(projectDirectory, runtime.GOOS)
 		failure.Code, failure.ExitCode = "tracked_realization_unverified", cli.ExitChanges
 		return cli.Result{}, failure
 	}

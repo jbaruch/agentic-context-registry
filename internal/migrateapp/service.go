@@ -357,10 +357,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err := dependency.NewService(service.resolver).ResolveMissingPins(ctx, projectDirectory, &desired); err != nil {
 		if source, ok := errors.AsType[*dependency.LocalSourceError](err); ok && source.Code == cli.CodeLocalSourceUnauthorized && source.InstallCommand != "" {
 			commands := desired.Project.SchemaUpgradeCommands(projectDirectory)
-			if len(commands) == 1 {
-				return migrate.MigrationReport{}, recoveryError(source.Code, "Local authorization is required.", "To authorize the directory, run", err, source.InstallCommand)
-			}
-			return migrate.MigrationReport{}, recoveryError(source.Code, "Local authorization is required.", "Authorize the local directories in order:", err, commands...)
+			return migrate.MigrationReport{}, recoveryError(source.Code, "This machine has not authorized the following local directories.", "Run these commands in order:", err, commands...)
 		}
 		return migrate.MigrationReport{}, err
 	}

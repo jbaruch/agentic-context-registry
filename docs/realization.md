@@ -55,7 +55,7 @@ Generated-only output that gains unmanaged content moves through a `promote` pla
 
 ### Adopting output after a lost ledger
 
-Restore a missing lock from backup when available. Otherwise `acr install` resolves the declared packages, writes the lock and realizes the selected agents. Packages following `latest` may advance.
+Restore a missing lock from backup when available. On Unix, follow the printed install sequence to authorize local directories, resolve the declared packages, write the lock and realize the selected agents. Windows Codex can use a lock rebuilt on a supported Unix host. Packages following `latest` may advance.
 
 Install adopts identical generated files. When ACR lacks ownership evidence, install keeps differing files and lists the paths to move elsewhere before repeating the same command. This includes skills in the shared tree. Personal settings and prose in shared files are preserved during a merge.
 

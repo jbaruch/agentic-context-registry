@@ -55,13 +55,14 @@ type Service struct {
 	writeState   stateWriter
 	marshalState stateMarshaler
 
+	platform          string
 	publicationLayout bool
 }
 
 // NewService constructs the production realization service.
 func NewService(loader packageLoader) *Service {
 	return &Service{
-		loader: loader, engine: realize.NewEngine(),
+		platform: runtime.GOOS, loader: loader, engine: realize.NewEngine(),
 		writeState: dependency.WriteRootStateFrom, marshalState: dependency.MarshalState,
 	}
 }
@@ -152,7 +153,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	}
 	defer root.Close()
 	if resolved == nil && dependency.MissingProjectLock(root) {
-		return Result{}, dependency.MissingLockError(projectDirectory)
+		return Result{}, dependency.MissingLockError(projectDirectory, service.platform)
 	}
 	if track {
 		ctx = realize.WithoutGitExclusion(ctx)
@@ -226,7 +227,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		return Result{RolledBack: rolledBack}, err
 	}
 	if resolved == nil && files[0].BeforeExists && !files[1].BeforeExists {
-		return Result{RolledBack: rolledBack}, dependency.MissingLockError(projectDirectory)
+		return Result{RolledBack: rolledBack}, dependency.MissingLockError(projectDirectory, service.platform)
 	}
 	if admitted != nil && !reflect.DeepEqual(admitted, files) {
 		return Result{RolledBack: rolledBack}, &ConcurrentStateChangeError{}
@@ -609,6 +610,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
+	blockers := unownedOutputs{}
+	install, _ := ctx.Value(installCompilerKey{}).(bool)
 	var intents []realize.Intent
 	var notices []adapter.Notice
 	grokHookLayout, copilotHookLayout := false, false
@@ -702,6 +705,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			render = coordinator.RenderForPublication
 		}
 		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
+		if extra, ok := errors.AsType[*adapter.UnexpectedSkillFiles](err); ok && (install || len(committed.Targets) == 0) {
+			for _, path := range extra.Paths {
+				blockers[path] = "not in the package"
+			}
+			intents, err = extra.Intents, nil
+		}
 	}
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
 		return Result{}, bindingErr
@@ -779,17 +788,17 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, &migrationConflicts
 	}
 	if len(committed.Targets) == 0 && (len(intents) != 0 || appliedBefore.BeforeExists && receiptProblem == "") {
-		if err := checkRecoveryReceipt(root, appliedBefore, legacy, intents...); err != nil {
+		if err := checkRecoveryReceipt(root, appliedBefore, legacy, blockers, intents...); err != nil {
 			return Result{}, err
 		}
-	} else if install, _ := ctx.Value(installCompilerKey{}).(bool); install {
+	} else if install {
 		// A new package can also collide in a project that already has a ledger.
 		owned := make(map[string]bool, len(committed.Targets))
 		for _, target := range committed.Targets {
 			owned[target.Path] = true
 		}
 		unowned := slices.DeleteFunc(slices.Clone(intents), func(intent realize.Intent) bool { return owned[intent.Path] })
-		if err := checkRecoveryReceipt(root, realize.StateFile{}, realize.Ledger{}, unowned...); err != nil {
+		if err := checkRecoveryReceipt(root, realize.StateFile{}, realize.Ledger{}, blockers, unowned...); err != nil {
 			return Result{}, err
 		}
 	}
@@ -1014,7 +1023,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				return nil, err
 			}
 			if len(live.UnlockedLocalPaths()) != 0 {
-				if err := checkRecoveryReceipt(root, appliedBefore, merged); err != nil {
+				if err := checkRecoveryReceipt(root, appliedBefore, merged, unownedOutputs{}); err != nil {
 					return nil, err
 				}
 			}

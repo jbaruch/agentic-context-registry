@@ -3,6 +3,7 @@ package realizeapp
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -316,21 +317,7 @@ func TestRecoveryRefusesUncoveredCursorHook(t *testing.T) {
 			if exit != cli.ExitConflict || !strings.Contains(diag, hook) || !reflect.DeepEqual(before, projectFiles(t, project)) {
 				t.Fatalf("install changed edited outputs: %d %s", exit, diag)
 			}
-			_, listed, ok := strings.Cut(diag, "Changed or unreadable outputs: ")
-			if !ok {
-				t.Fatal(diag)
-			}
-			listed, _, _ = strings.Cut(listed, "\n")
-			saved := t.TempDir()
-			for path := range strings.SplitSeq(listed, ", ") {
-				destination := filepath.Join(saved, filepath.FromSlash(path))
-				if err := os.MkdirAll(filepath.Dir(destination), 0755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Rename(filepath.Join(project, path), destination); err != nil {
-					t.Fatal(err)
-				}
-			}
+			saved := moveListedFiles(t, project, diag)
 			if _, diag, exit := runCLI(t, app, args...); exit != 0 {
 				t.Fatal(diag)
 			}
@@ -354,14 +341,13 @@ func TestCopiedSchemaInstallSequence(t *testing.T) {
 		writeFixture(t, filepath.Join(root, path, "agent-plugin.yaml"), []byte(fmt.Sprintf(manifest, name, name)), 0644)
 		writeFixture(t, filepath.Join(root, path, "rule.md"), []byte(name+" rule\n"), 0644)
 		args := []string{"install", "file:" + path}
-		if name == "first" {
-			args = append(args, "--lock-only")
-		}
+		args = append(args, "--lock-only")
 		commands = append(commands, args)
 		if _, diag, code := runCLI(t, app, append(args, "--project", root)...); code != 0 {
 			t.Fatal(diag)
 		}
 	}
+	commands = append(commands, []string{"install"})
 	declaration := filepath.Join(root, dependency.ProjectFilename)
 	writeFixture(t, declaration, bytes.Replace(readFile(t, declaration), []byte("schemaVersion: 5"), []byte("schemaVersion: 2"), 1), 0644)
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
@@ -412,7 +398,10 @@ func TestMissingLockInstallRetry(t *testing.T) {
 			run(0, "install")
 			skill := tree + "/skills/acr__example__first__guide/SKILL.md"
 			support := filepath.Join(filepath.Dir(skill), "check.sh")
-			original := map[string][]byte{skill: readProjectFile(t, root, skill), support: readProjectFile(t, root, support)}
+			hook := strings.Split(tc.config, "/")[0] + "/hooks/acr__example__first__session/session.sh"
+			extra := filepath.Join(filepath.Dir(skill), "personal.txt")
+			writeFixture(t, filepath.Join(root, extra), []byte("owner note"), 0644)
+			original := map[string][]byte{hook: readProjectFile(t, root, hook), skill: readProjectFile(t, root, skill), support: readProjectFile(t, root, support)}
 			for path, data := range original {
 				writeFixture(t, filepath.Join(root, path), append(bytes.Clone(data), []byte("owner edit\n")...), 0644)
 			}
@@ -429,33 +418,155 @@ func TestMissingLockInstallRetry(t *testing.T) {
 					exit = cli.ExitChanges
 				}
 				diag := run(exit, cmd)
-				if !strings.Contains(diag, dependency.LockFilename+" is missing") || !strings.Contains(diag, "backup") || !strings.Contains(diag, "latest") || strings.Count(diag, "\n"+cli.ProjectCommand(root, "acr", "install")+"\n") != 1 || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+				if !strings.Contains(diag, dependency.LockFilename+" is missing") || !strings.Contains(diag, "backup") || !strings.Contains(diag, "latest") || strings.Count(diag, "\nacr install ") != 2 || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 					t.Fatalf("%s: unexpected remedy or project change\n%s", cmd, diag)
 				}
 			}
 			operand := "file:" + pkg
-			if diag := run(cli.ExitOperational, "install"); !strings.Contains(diag, cli.ProjectCommand(root, "acr", "install", operand)) {
+			if diag := run(cli.ExitOperational, "install"); !strings.Contains(diag, cli.ProjectCommand(root, "acr", "install", operand, "--lock-only")) {
 				t.Fatal(diag)
 			}
 			diag := run(cli.ExitConflict, "install", operand)
-			if !strings.Contains(diag, dependency.LockFilename+" was written.") || strings.Contains(diag, "Nothing was written") || !strings.Contains(diag, "Move the listed files elsewhere and run the same command again.") {
+			if !strings.Contains(diag, dependency.LockFilename+" was written.") || strings.Contains(diag, "Nothing was written") || !strings.Contains(diag, "Move the listed files elsewhere, then run") {
 				t.Fatal(diag)
 			}
-			backup := t.TempDir()
 			for path, data := range original {
-				if !strings.Contains(diag, path) || !bytes.Equal(readProjectFile(t, root, path), append(bytes.Clone(data), []byte("owner edit\n")...)) {
+				if !strings.Contains(diag, path+": differs from what ACR would write") || !bytes.Equal(readProjectFile(t, root, path), append(bytes.Clone(data), []byte("owner edit\n")...)) {
 					t.Fatalf("unreported or changed %s: %s", path, diag)
 				}
-				if err := os.Rename(filepath.Join(root, path), filepath.Join(backup, filepath.Base(path))); err != nil {
-					t.Fatal(err)
-				}
 			}
-			run(0, "install", operand)
+			if strings.Contains(diag, extra+": not in the package") != (tc.agent != "antigravity") {
+				t.Fatal(diag)
+			}
+			backup := moveListedFiles(t, root, diag)
+			replayCommands(t, app, diag, 1)
+			noteRoot := backup
+			if tc.agent == "antigravity" {
+				noteRoot = root
+			}
+			if string(readProjectFile(t, noteRoot, extra)) != "owner note" {
+				t.Fatal("extra file changed")
+			}
 			for path, data := range original {
-				if !bytes.Equal(readProjectFile(t, root, path), data) || !bytes.Equal(readProjectFile(t, backup, filepath.Base(path)), append(bytes.Clone(data), []byte("owner edit\n")...)) {
+				if !bytes.Equal(readProjectFile(t, root, path), data) || !bytes.Equal(readProjectFile(t, backup, path), append(bytes.Clone(data), []byte("owner edit\n")...)) {
 					t.Fatalf("retry lost %s or its backup", path)
 				}
 			}
 		})
 	}
+}
+
+// replayCommands runs the printed shell arguments through the same CLI and project.
+func replayCommands(t *testing.T, app cli.Application, diagnostic string, want int) {
+	t.Helper()
+	count := 0
+	for line := range strings.SplitSeq(diagnostic, "\n") {
+		if !strings.HasPrefix(line, "acr ") || strings.HasPrefix(line, "acr install:") {
+			continue
+		}
+		argv, err := exec.Command("sh", "-c", `acr() { printf '%s\0' "$@"; }`+"\n"+line).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := strings.Split(strings.TrimSuffix(string(argv), "\x00"), "\x00")
+		if out, diag, exit := runCLI(t, app, args...); exit != 0 {
+			t.Fatalf("%s exited %d: %s%s", line, exit, out, diag)
+		}
+		count++
+	}
+	if count != want {
+		t.Fatalf("expected %d commands, got %d: %s", want, count, diagnostic)
+	}
+}
+
+func TestWindowsMissingLockRecovery(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, filepath.Join(root, dependency.ProjectFilename), []byte("schemaVersion: 2\nagents: [codex]\nfreshness: none\n"), 0644)
+	app := NewWindowsApplication(noRemote{})
+	for _, command := range []string{"check", "realize"} {
+		_, diag, exit := runCLI(t, app, command, "--project", root)
+		if exit != cli.ExitOperational || !strings.Contains(diag, "Restore it from a backup") || strings.Contains(diag, "acr install") {
+			t.Fatal(diag)
+		}
+	}
+}
+
+func TestMissingLockDeselectedOutputs(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	pkg := recoveryPackage(t)
+	for _, tc := range recoveryAgents {
+		t.Run(tc.agent, func(t *testing.T) {
+			root := t.TempDir()
+			initRepository(t, root)
+			agents := tc.agent
+			if agents == "antigravity" {
+				agents += ", codex"
+			}
+			settings := "schemaVersion: 13\nagents: [" + agents + "]\nfreshness: none\n"
+			writeFixture(t, filepath.Join(root, dependency.ProjectFilename), []byte(settings), 0644)
+			app := NewApplication(noRemote{})
+			if _, diag, exit := runCLI(t, app, "install", pkg, "--project", root); exit != 0 {
+				t.Fatal(diag)
+			}
+			// A development v4 receipt may have a malformed obsolete checksum.
+			var receipt map[string]json.RawMessage
+			if err := json.Unmarshal(readProjectFile(t, root, appliedPath), &receipt); err != nil {
+				t.Fatal(err)
+			}
+			receipt["schema_version"] = json.RawMessage("4")
+			receipt["local_lock_hash"] = json.RawMessage(`"obsolete"`)
+			data, err := json.Marshal(receipt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFixture(t, filepath.Join(root, appliedPath), data, 0644)
+			if _, diag, exit := runCLI(t, app, "check", "--project", root); exit != 0 || strings.Contains(diag, "unusable") {
+				t.Fatal(diag)
+			}
+			state := loadStateForRecovery(t, root)
+			next := "cursor"
+			if tc.agent == "cursor" {
+				next = "codex"
+			}
+			state.Project.Agents = []string{next}
+			state.Project.SharedSkills = false
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(root, dependency.LockFilename)); err != nil {
+				t.Fatal(err)
+			}
+			hook := strings.Split(tc.config, "/")[0] + "/hooks/acr__example__first__session/session.sh"
+			want := readProjectFile(t, root, hook)
+			_, diag, exit := runCLI(t, app, "install", "--project", root)
+			if exit != cli.ExitConflict || !strings.Contains(diag, hook+": no longer selected") {
+				t.Fatal(diag)
+			}
+			backups := moveListedFiles(t, root, diag)
+			replayCommands(t, app, diag, 1)
+			if !bytes.Equal(readProjectFile(t, backups, hook), want) {
+				t.Fatal("saved hook changed")
+			}
+		})
+	}
+}
+
+func moveListedFiles(t *testing.T, root, diagnostic string) string {
+	t.Helper()
+	backup := t.TempDir()
+	for line := range strings.SplitSeq(diagnostic, "\n") {
+		path, listed := strings.CutPrefix(strings.TrimPrefix(line, "acr install: "), "- ")
+		if !listed {
+			continue
+		}
+		path, _, _ = strings.Cut(path, ": ")
+		dest := filepath.Join(backup, path)
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(root, path), dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return backup
 }

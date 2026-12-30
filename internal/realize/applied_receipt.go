@@ -92,7 +92,7 @@ func (receipt *AppliedReceipt) decode(data []byte) (Ledger, error) {
 		}
 	case 4:
 		// A development build also recorded a lock checksum. Ignore it.
-		if !validHash(legacy.Hash) || receipt.Directories != nil && !validDirectoryBindings(receipt.Directories) {
+		if receipt.Directories != nil && !validDirectoryBindings(receipt.Directories) {
 			return Ledger{}, fmt.Errorf("invalid receipt directory bindings")
 		}
 	default:

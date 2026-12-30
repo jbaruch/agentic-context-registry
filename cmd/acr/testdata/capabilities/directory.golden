@@ -7,5 +7,6 @@ shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
 local_dependency: github:jbaruch/ux-skills is installed from local path "../ux-skills" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.
 acr install: .agents/registry.lock was written.
-Changed or unreadable outputs: .agents/skills/acr__jbaruch__ux-skills__skill-01/SKILL.md
-Move the listed files elsewhere and run the same command again.
+- .agents/skills/acr__jbaruch__ux-skills__skill-01/SKILL.md: could not be read
+Move the listed files elsewhere, then run
+acr install --non-interactive --project '<project>' -- file:../ux-skills

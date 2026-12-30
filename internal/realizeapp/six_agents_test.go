@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
@@ -727,10 +726,10 @@ func TestLostLedgerRecoversNativeAntigravitySkill(t *testing.T) {
 	const native = ".agent/skills/acr__example__first__skill0/SKILL.md"
 	_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
 	paths, ok := errors.AsType[unownedOutputs](err)
-	if !ok || !slices.Contains(paths, native) {
+	if !ok || paths[native] == "" {
 		t.Fatalf("unrecorded skill: %v", err)
 	}
-	for _, path := range paths {
+	for path := range paths {
 		if err := os.Rename(filepath.Join(root, path), filepath.Join(t.TempDir(), filepath.Base(path))); err != nil {
 			t.Fatal(err)
 		}

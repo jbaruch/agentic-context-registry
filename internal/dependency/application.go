@@ -594,6 +594,9 @@ func describeDependencies(project string, state State) dependencyList {
 	}
 	if len(reasons) != 0 {
 		closing := "If " + LockFilename + " was reviewed or committed, restore it first. Then run the installer, which stops at the first problem and names its fix: " + cli.ProjectCommand(project, "acr", "install")
+		if commands := state.Project.SchemaUpgradeCommands(project); len(commands) > 1 {
+			closing = "If " + LockFilename + " was reviewed or committed, restore it first. Then run these commands in order:\n" + strings.Join(commands, "\n")
+		}
 		list.recovery = strings.Join(append(reasons, closing), "\n")
 	}
 	return list
@@ -603,11 +606,11 @@ func (status *DependencyStatus) healthProblem(project string) string {
 	d := status.Declaration
 	if d.Requested == RequestedLocal {
 		root, err := authorizeLocal(project, d)
+		status.LocalAuthorization, status.localAuthorizationText = localNotice(d, status.Locked != nil, err)
 		var local *LocalSourceError
 		if err != nil && !(errors.As(err, &local) && local.storeUnavailable) {
 			err = errors.New("local directory is not authorized on this machine")
 		}
-		status.LocalAuthorization, status.localAuthorizationText = localNotice(d, status.Locked != nil, err)
 		if err != nil {
 			if _, pathErr := localRoot(project, d.Path); pathErr != nil {
 				status.directoryMissing = true

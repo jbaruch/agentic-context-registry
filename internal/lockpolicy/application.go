@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"runtime"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -64,7 +65,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	defer root.Close()
 	if invocation.Command == cli.CommandCheck || invocation.Command == cli.CommandRealize {
 		if dependency.MissingProjectLock(root) {
-			return cli.Result{}, dependency.MissingLockError(invocation.ProjectDirectory)
+			return cli.Result{}, dependency.MissingLockError(invocation.ProjectDirectory, runtime.GOOS)
 		}
 		if invocation.Command == cli.CommandCheck {
 			return application.inner.Execute(ctx, invocation)

@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"runtime"
@@ -144,6 +145,7 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 		byPath[intent.Path] = intent
 	}
 
+	var extra UnexpectedSkillFiles
 	for _, run := range runs {
 		candidates := make([]CandidateFile, 0, len(run.plan.Items))
 		for _, item := range run.plan.Items {
@@ -156,10 +158,22 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 			})
 		}
 		if err := run.adapter.Validate(ctx, ValidateRequest{Project: project, Packages: packages, Plan: run.plan, Files: candidates, Previous: previous}); err != nil {
-			return nil, nil, fmt.Errorf("adapter %q validate: %w", run.descriptor.ID, err)
+			failure := fmt.Errorf("adapter %q validate: %w", run.descriptor.ID, err)
+			files, ok := errors.AsType[*UnexpectedSkillFiles](err)
+			if !ok {
+				return nil, nil, failure
+			}
+			if extra.error == nil {
+				extra.error = failure
+			}
+			extra.Paths = append(extra.Paths, files.Paths...)
 		}
 	}
 
+	if extra.error != nil {
+		extra.Intents = intents
+		return nil, nil, &extra
+	}
 	sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	return intents, append(notices, skipped...), nil
 }

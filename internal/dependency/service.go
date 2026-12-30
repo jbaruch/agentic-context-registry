@@ -387,13 +387,6 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 	}
 	resolved, outcome, err := service.resolveState(ctx, root, state, refresh, selection)
 	if err != nil {
-		if local, ok := errors.AsType[*LocalSourceError](err); ok && local.Code == cli.CodeLocalSourceUnauthorized && local.InstallCommand != "" {
-			commands := state.Project.SchemaUpgradeCommands(root)
-			if len(commands) > 1 {
-				return ChangeResult{}, &cli.Error{ExitCode: cli.ExitOperational, Code: local.Code, Cause: err, Actionable: true,
-					Message: "Authorize the local directories in order:\n" + strings.Join(commands, "\n")}
-			}
-		}
 		return ChangeResult{}, err
 	}
 	state = resolved

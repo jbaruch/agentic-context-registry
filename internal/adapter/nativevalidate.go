@@ -17,6 +17,16 @@ import (
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
+// UnexpectedSkillFiles identifies regular files outside the projection.
+// Intents are the compiled candidates for diagnosing other collisions only.
+type UnexpectedSkillFiles struct {
+	error
+	Paths   []string
+	Intents []realize.Intent
+}
+
+func (e *UnexpectedSkillFiles) Unwrap() error { return e.error }
+
 // ValidateFileProjection checks planned whole-file targets, executable modes,
 // and complete regular-only native skill trees before native config semantics
 // are inspected by an adapter. A __pycache__ directory of only regular *.pyc
@@ -76,6 +86,7 @@ func ValidateFileProjection(request ValidateRequest, skillPrefix string) error {
 		}
 	}
 
+	var extra UnexpectedSkillFiles
 	for root, expected := range expectedSkills {
 		if _, exists := expected[path.Join(root, "SKILL.md")]; !exists {
 			return NativeError(CodeInvalidSkillTree, "skill tree %q has no SKILL.md", root)
@@ -102,9 +113,15 @@ func ValidateFileProjection(request ValidateRequest, skillPrefix string) error {
 				continue
 			}
 			if _, exists := expected[entry.Path]; !exists && !previousFiles[entry.Path] {
-				return NativeError(CodeInvalidSkillTree, "skill tree %q contains unexpected file %q", root, entry.Path)
+				if extra.error == nil {
+					extra.error = NativeError(CodeInvalidSkillTree, "skill tree %q contains unexpected file %q", root, entry.Path)
+				}
+				extra.Paths = append(extra.Paths, entry.Path)
 			}
 		}
+	}
+	if extra.error != nil {
+		return &extra
 	}
 	return nil
 }

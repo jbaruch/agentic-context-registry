@@ -20,6 +20,8 @@ import (
 
 // LocalSourceError refuses local access before materialization or state changes.
 type LocalSourceError struct {
+	project          string
+	source           string
 	InstallCommand   string
 	Code             string
 	Err              error
@@ -35,7 +37,15 @@ func LocalCLIError(err error) *cli.Error {
 	if !errors.As(err, &local) {
 		return nil
 	}
-	return &cli.Error{ExitCode: cli.ExitOperational, Code: local.Code, Message: diagnostic.Escape(err.Error()), Cause: err}
+	if local.Code == cli.CodeLocalSourceUnauthorized && local.InstallCommand != "" {
+		if state, _, loadErr := LoadStateForEdit(local.project); loadErr == nil {
+			if commands := state.Project.SchemaUpgradeCommands(local.project); len(commands) > 1 {
+				return &cli.Error{ExitCode: cli.ExitOperational, Code: local.Code, Cause: err, Actionable: true,
+					Message: "This machine has not authorized the directory for " + diagnostic.Escape(local.source) + ". Run these commands in order:\n" + strings.Join(commands, "\n")}
+			}
+		}
+	}
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: local.Code, Message: diagnostic.Escape(err.Error()), Actionable: true, Cause: err}
 }
 
 func localError(project, code string, declaration Declaration, err error) error {
@@ -49,7 +59,7 @@ func localError(project, code string, declaration Declaration, err error) error 
 		remove := cli.ProjectCommand(project, "acr", "uninstall", declaration.Source)
 		advice += fmt.Sprintf(" To use a release, run `%s`. To remove the dependency, run `%s`.", release, remove)
 	}
-	return &LocalSourceError{Code: code, InstallCommand: install, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)}
+	return &LocalSourceError{project: project, source: declaration.Source, Code: code, InstallCommand: install, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)}
 }
 
 func localInstallArgument(value string) string { return "file:" + value }

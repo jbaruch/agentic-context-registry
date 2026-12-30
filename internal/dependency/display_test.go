@@ -514,7 +514,7 @@ func TestInstallAfterLocalReport(t *testing.T) {
 				fix = "Restore the local directory"
 			case "unauthorized":
 				t.Setenv("ACR_STATE_HOME", t.TempDir())
-				reason, fix = "not authorized", cli.ProjectCommand(project, "acr", "install", "file:"+source)
+				reason, fix = "not authorized", cli.ProjectCommand(project, "acr", "install", "file:"+source, "--lock-only")
 			case "unusable-store":
 				t.Setenv("ACR_STATE_HOME", filepath.Join(project, "state"))
 				reason, fix = "local authorization store is unavailable", "Correct the authorization store location or permissions"
@@ -606,7 +606,7 @@ func checkReportInstall(t *testing.T, project, reason, fix string) {
 	}
 	report, err := run("list")
 	lines := strings.Split(report, "\n")
-	if err != nil || len(lines) != 2 || !strings.Contains(lines[0], reason) || !strings.Contains(lines[1], "was reviewed or committed, restore it first") || !strings.HasSuffix(lines[1], cli.ProjectCommand(project, "acr", "install")) {
+	if err != nil || len(lines) < 2 || !strings.Contains(lines[0], reason) || !strings.Contains(lines[1], "was reviewed or committed, restore it first") || !strings.HasSuffix(lines[len(lines)-1], cli.ProjectCommand(project, "acr", "install")) {
 		t.Fatalf("list: %v, %s", err, report)
 	}
 	got, err := run("install")
