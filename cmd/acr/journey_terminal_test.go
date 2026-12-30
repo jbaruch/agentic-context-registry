@@ -164,8 +164,8 @@ func TestInitExplainsOversizedAntigravityBeforeChoices(t *testing.T) {
 	reverify2Put(t, probe.root, "AGENTS.md", shortNotes, 0644)
 	probe.run(0, "install", plugin.source, "--agent", "antigravity", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 	size := len(readProjectFile(t, probe, "AGENTS.md")) + len(notes) - len(shortNotes)
-	want := fmt.Sprintf("AGENTS.md with package rules comes to %d,%03d bytes; Antigravity reads 24,000.", size/1000, size%1000)
-	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Remove antigravity:"}, {terminal.stderr, "Which agents should ACR keep?"}} {
+	want := fmt.Sprintf("Antigravity reads 24,000 bytes; AGENTS.md would be %d,%03d.", size/1000, size%1000)
+	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Remove antigravity:"}, {terminal.stderr, "Continue without Antigravity?"}} {
 		before, _, found := strings.Cut(tc.output, tc.choice)
 		if !found || !strings.Contains(before, want) {
 			t.Errorf("missing size and limit before %s: %s", tc.choice, tc.output)
@@ -188,7 +188,7 @@ func TestOversizedAntigravityIsNotOfferedAgain(t *testing.T) {
 	}
 	for _, args := range [][]string{{"check"}, {"install", "--non-interactive"}} {
 		out := project.run(0, args...)
-		if !strings.Contains(out.stderr, "\nantigravity: AGENTS.md would exceed 24,000 bytes.\n") || strings.Contains(out.stderr, "--agent antigravity") {
+		if !strings.Contains(out.stderr, "Also installed here: antigravity (AGENTS.md too large).\n") || strings.Contains(out.stderr, "--agent antigravity") {
 			t.Errorf("acr %s offered a refused agent:\n%s", args[0], out.stderr)
 		}
 	}

@@ -24,21 +24,24 @@ func TestVerifyUntrackedProject(t *testing.T) {
 	project.assertUnchanged(before, "verify")
 }
 
-// Uninstall without a usable SOURCE lists what is installed.
+// Uninstall without a usable SOURCE prints a removal command per installed package.
 func TestUninstallNamesInstalledSources(t *testing.T) {
 	github := newJourneyGitHub(t)
 	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
 	project := newJourneyProject(t, github)
 	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
-	if refusal := project.run(cli.ExitUsage, "uninstall").stderr; !strings.Contains(refusal, "usage: acr uninstall SOURCE") || !strings.Contains(refusal, "No dependencies are installed.") {
+	if refusal := project.run(cli.ExitUsage, "uninstall").stderr; refusal != "acr uninstall: No dependencies are installed.\n" {
 		t.Fatalf("uninstall in an empty project: %q", refusal)
+	}
+	if refusal := project.run(cli.ExitUsage, "uninstall", "--json").stderr; !strings.Contains(refusal, "usage: acr uninstall SOURCE") || !strings.Contains(refusal, "No dependencies are installed.") {
+		t.Fatalf("JSON uninstall in an empty project: %q", refusal)
 	}
 	project.run(0, "install", alpha.source, "--non-interactive")
 	before := project.snapshot()
 	for _, args := range [][]string{{"uninstall"}, {"uninstall", "github:example/absent"}} {
 		refusal := project.run(cli.ExitUsage, args...).stderr
-		if !strings.Contains(refusal, "\nInstalled: "+alpha.source+".") {
+		if !strings.Contains(refusal, "Name the package to remove:\nacr uninstall "+alpha.source+" --project ") || strings.Contains(refusal, "Installed: ") {
 			t.Fatalf("%v refusal = %q", args, refusal)
 		}
 		if !strings.Contains(project.run(cli.ExitUsage, append(args, "--json")...).stderr, "Installed: "+alpha.source+".") {

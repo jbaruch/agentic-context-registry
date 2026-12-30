@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -258,7 +259,8 @@ func TestVerifiedGrokTerminalRetry(t *testing.T) {
 	runner, root, stderr := firstInstallCLI(t, true, "1 3 5\n\n", "claude", "cursor-agent", "grok")
 	addStandaloneScript(t, filepath.Join(root, "local package"))
 	code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none"})
-	if code != 0 || strings.Count(stderr.String(), "Which agents") != 2 || !strings.Contains(stderr.String(), "cannot load standalone package scripts") {
+	if code != 0 || strings.Count(stderr.String(), "Which agents") != 1 || !strings.Contains(stderr.String(), "\nContinue without Grok?\n") ||
+		strings.Count(stderr.String(), "(cannot load standalone package scripts in this selection)") != 2 {
 		t.Fatalf("retry exit %d: %s", code, stderr)
 	}
 	project, err := dependency.LoadProject(root)
@@ -316,6 +318,64 @@ func TestVerifiedGrokOfferInExplicitStatus(t *testing.T) {
 	if code := runner.Run(t.Context(), []string{"check", "--project", root}); code != 0 || !strings.Contains(stderr.String(), "Also installed here: grok. To choose agents, run acr init --project") {
 		t.Fatalf("explicit check exit %d: %s", code, stderr)
 	}
+}
+
+// The rule links the skill, so its rendered size depends on the skill folder
+// each candidate selection would use. The withheld notice and the refusal of
+// the same selection must still report one size.
+func TestAntigravitySizeIsReportedOnce(t *testing.T) {
+	runner, root, stderr := firstInstallCLI(t, true, "", "agy", "claude", "codex", "copilot", "cursor-agent", "grok")
+	dir := oversizedAntigravityRules(t, root)
+	size := regexp.MustCompile(`Antigravity reads 24,000 bytes; AGENTS\.md would be ([0-9,]+)\.`)
+	base := []string{"install", "file:" + dir, "--project", root, "--freshness", "none", "--non-interactive"}
+	if status := runner.Run(t.Context(), append(slices.Clone(base), "--dry-run")); status != 0 {
+		t.Fatalf("automatic preview: %d %s", status, stderr)
+	}
+	withheld := size.FindStringSubmatch(stderr.String())
+	stderr.Reset()
+	status := runner.Run(t.Context(), append(base, "--agent", "all"))
+	refused := size.FindAllStringSubmatch(stderr.String(), -1)
+	if withheld == nil || status != cli.ExitConflict || len(refused) != 1 || refused[0][1] != withheld[1] {
+		t.Fatalf("withheld size %q, refusal %d %q:\n%s", withheld, status, refused, stderr)
+	}
+	if text := stderr.String(); strings.Contains(text, "Shorten") || strings.Contains(text, "cannot load") {
+		t.Fatalf("refusal repeats the size or advises editing package rules:\n%s", text)
+	}
+}
+
+// The picker says why it leaves an installed agent unselected.
+func TestPickerNamesOversizedAntigravity(t *testing.T) {
+	runner, root, stderr := firstInstallCLI(t, true, "\n", "agy", "claude", "codex")
+	dir := oversizedAntigravityRules(t, root)
+	if status := runner.Run(t.Context(), []string{"install", "file:" + dir, "--project", root, "--freshness", "none"}); status != 0 {
+		t.Fatalf("install: %d %s", status, stderr)
+	}
+	row := regexp.MustCompile(`\n  \d\) antigravity \(AGENTS\.md too large\)[^\n]*\n`)
+	if text := stderr.String(); !row.MatchString(text) || strings.Contains(row.FindString(text), "[selected]") {
+		t.Fatalf("picker row:\n%s", text)
+	}
+}
+
+// oversizedAntigravityRules adds a rule to the local package under root that
+// makes the rendered AGENTS.md exceed Antigravity's limit, and returns the package.
+func oversizedAntigravityRules(t *testing.T, root string) string {
+	t.Helper()
+	dir := filepath.Join(root, "local package")
+	f, err := os.OpenFile(filepath.Join(dir, "agent-plugin.yaml"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.WriteString("  rules:\n    - id: links\n      path: links.md\n      activation:\n        mode: always\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	links := strings.Repeat("Read [the guide](skills/guide/SKILL.md).\n", 400)
+	if err = os.WriteFile(filepath.Join(dir, "links.md"), []byte(links), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func TestFirstInstallChecksRenderedAntigravityRoot(t *testing.T) {

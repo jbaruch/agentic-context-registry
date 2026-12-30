@@ -95,9 +95,20 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 
 func (application *Application) chooseSelection(ctx context.Context, options []realizeapp.SelectionOption, note string) (*realizeapp.SelectionOption, error) {
 	question := Question{ID: "delivery-agent", Prompt: note + "\nWhich agents should ACR keep?", Kind: QuestionSingleChoice}
-	for i, option := range options {
-		agents := strings.Join(option.Agents, "+")
-		question.Options = append(question.Options, Option{Value: agents, Label: agents, Selected: i == 0})
+	if len(options) == 1 && len(options[0].Removed) != 0 {
+		// One way forward: confirm it rather than list the agents that remain.
+		names := make([]string, len(options[0].Removed))
+		for i, agent := range options[0].Removed {
+			names[i] = agentNames[agent]
+		}
+		without := "Continue without " + strings.Join(names, " and ")
+		question.Prompt, question.Cancel = note+"\n"+without+"?", "cancel"
+		question.Options = []Option{{Value: strings.Join(options[0].Agents, "+"), Label: without, Selected: true}, {Value: "cancel", Label: "Cancel"}}
+	} else {
+		for i, option := range options {
+			agents := strings.Join(option.Agents, "+")
+			question.Options = append(question.Options, Option{Value: agents, Label: agents, Selected: i == 0})
+		}
 	}
 	answer, err := application.prompter.Ask(ctx, question)
 	if err != nil {
@@ -105,7 +116,7 @@ func (application *Application) chooseSelection(ctx context.Context, options []r
 	}
 	if !answer.Cancelled && len(answer.Values) == 1 {
 		for i, row := range question.Options {
-			if row.Value == answer.Values[0] {
+			if row.Value == answer.Values[0] && i < len(options) {
 				return &options[i], nil
 			}
 		}

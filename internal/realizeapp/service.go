@@ -127,6 +127,8 @@ type Result struct {
 
 	setupFiles         []string
 	dependencyRecovery string
+	// first reports a realization of a project the lock records no output for.
+	first bool
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -1111,7 +1113,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, SkillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents, setupFiles: setupFiles}, runErr
+	return Result{Agents: agentIDs, SkillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents, setupFiles: setupFiles, first: len(committed.Targets) == 0}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {
@@ -1739,9 +1741,20 @@ func realizationMessage(mode realize.Mode, result Result) string {
 	case realize.ModeCheck:
 		return fmt.Sprintf("Realization is current for %s.", selection)
 	default:
-		if changes == 0 {
-			return fmt.Sprintf("Realization is already current for %s.", selection)
+		files := 0
+		for _, operation := range result.Plan.Operations {
+			if agentFileChange(operation) {
+				files++
+			}
 		}
-		return fmt.Sprintf("Applied %d realization change(s) for %s.", changes, selection)
+		switch {
+		case changes == 0:
+			return fmt.Sprintf("Realization is already current for %s.", selection)
+		case files == 0:
+			return fmt.Sprintf("Agent files are already current for %s.", selection)
+		case files == 1:
+			return fmt.Sprintf("Updated 1 file for %s.", selection)
+		}
+		return fmt.Sprintf("Updated %d files for %s.", files, selection)
 	}
 }

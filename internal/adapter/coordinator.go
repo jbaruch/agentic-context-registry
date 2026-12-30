@@ -271,22 +271,51 @@ func verifyPlanRenderCorrespondence(descriptor Descriptor, plan NativePlan, outp
 	return fmt.Errorf("rendered output does not exactly match the plan; missing %d planned contribution(s), %d unplanned extra contribution(s)", len(missing), len(extra))
 }
 
+// updateCheckNotice says in plain words that agent runs no session-start
+// update check, and which companion would give it one.
+func updateCheckNotice(agent string, loadsHooks bool, companions string) string {
+	if !loadsHooks {
+		return agent + " runs no project hooks here, so it will not check for package updates at session start."
+	}
+	return agent + " checks for package updates at session start only when " + companions + " also selected."
+}
+
 // CheckCapabilities checks selected adapters without planning native outputs.
 func CheckCapabilities(adapters []Adapter, packages []Package) ([]Notice, error) {
-	claudeHooks := slices.ContainsFunc(adapters, func(candidate Adapter) bool {
-		return candidate.Descriptor().ID == "claude-code"
-	})
+	selected := func(id string) bool {
+		return slices.ContainsFunc(adapters, func(candidate Adapter) bool { return candidate.Descriptor().ID == id })
+	}
+	// An agent that runs no project hooks here cannot run a companion's copy either.
+	loadsHooks := func(id string) bool {
+		return slices.ContainsFunc(adapters, func(candidate Adapter) bool {
+			return candidate.Descriptor().ID == id && len(candidate.SupportedEvents()) != 0
+		})
+	}
+	claudeHooks := selected("claude-code")
 	var skipped []Notice
 	var combinations []UnsupportedCombination
 	for _, c := range unsupportedCombinations(adapters, packages) {
+		freshness := c.Kind == ArtifactHook && c.Source == builtinFreshnessSource && c.ArtifactID == builtinFreshnessID
 		switch {
 		case c.AdapterID == "copilot" && c.Kind == ArtifactHook:
 			if claudeHooks {
 				continue
 			}
-			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (%s): ACR writes no Copilot hook for the built-in freshness advisory or outside a Linux or macOS Git root.", c.Source, c.ArtifactID, c.Event)})
+			notice := Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (%s): ACR writes no Copilot hook for the built-in freshness advisory or outside a Linux or macOS Git root.", c.Source, c.ArtifactID, c.Event)}
+			if freshness {
+				notice.TextMessage = updateCheckNotice("Copilot", loadsHooks("copilot"), "Claude Code is")
+			}
+			skipped = append(skipped, notice)
 		case c.AdapterID == "grok" && c.Kind == ArtifactHook:
-			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook for the built-in freshness advisory or outside a POSIX Git checkout.", c.Source, c.ArtifactID, c.Event)})
+			// Grok runs Claude Code's or Cursor's copy of the update check.
+			if freshness && loadsHooks("grok") && (claudeHooks || selected("cursor")) {
+				continue
+			}
+			notice := Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook for the built-in freshness advisory or outside a POSIX Git checkout.", c.Source, c.ArtifactID, c.Event)}
+			if freshness {
+				notice.TextMessage = updateCheckNotice("Grok", loadsHooks("grok"), "Claude Code or Cursor is")
+			}
+			skipped = append(skipped, notice)
 		case c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit):
 			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Antigravity skipped %s hook %q (%s) because the event has no native equivalent.", c.Source, c.ArtifactID, c.Event)})
 		default:

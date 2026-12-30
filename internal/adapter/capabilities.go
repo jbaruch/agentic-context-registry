@@ -22,9 +22,13 @@ const CodeSkillLayout = "skill_layout"
 
 // IsBuiltinFreshnessHook distinguishes the synthetic advisory from package hooks.
 func IsBuiltinFreshnessHook(source, id, path string) bool {
-	return source == "github:jbaruch/agentic-context-registry" &&
-		id == "freshness-session-start" && path == "internal/freshness/session-start.sh"
+	return source == builtinFreshnessSource && id == builtinFreshnessID && path == "internal/freshness/session-start.sh"
 }
+
+const (
+	builtinFreshnessSource = "github:jbaruch/agentic-context-registry"
+	builtinFreshnessID     = "freshness-session-start"
+)
 
 // UnsupportedCombination names one (adapter, source, artifact, event)
 // pairing a selected adapter cannot realize. Event is empty for non-hook
@@ -56,6 +60,12 @@ func (err *UnsupportedError) Error() string {
 	return CodeUnsupportedAdapterCapability + ": " + err.TextMessage()
 }
 func (err *UnsupportedError) TextMessage() string {
+	// Only the size stops Antigravity; the per-rule count would repeat it.
+	if IsAntigravitySizeNote(err.SelectionNote) && !slices.ContainsFunc(err.Combinations, func(c UnsupportedCombination) bool {
+		return c.Code != string(ConflictAntigravityRuleContent)
+	}) {
+		return strings.Join(append([]string{err.SelectionNote}, err.Choices...), "\n")
+	}
 	type group struct {
 		counts   map[ArtifactKind]int
 		sources  map[string]bool

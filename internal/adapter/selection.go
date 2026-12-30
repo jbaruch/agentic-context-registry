@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 // Selection describes the agents and shared skill surface visible in a project.
@@ -115,7 +117,7 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 			return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}, Detail: "cannot verify proposed AGENTS.md: " + err.Error()}}, nil
 		}
 		if VerifyAntigravityRuleContent(content) != nil {
-			reason := fmt.Sprintf("proposed AGENTS.md is %d bytes (Antigravity limit 24,000 bytes)", len(content))
+			reason := strings.TrimSuffix(AntigravitySizeNote(len(content)), ".")
 			if antigravityInlineInclude.Match(content) {
 				reason = "proposed AGENTS.md contains an inline include whose expanded size cannot be verified"
 			}
@@ -154,6 +156,27 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 
 // AntigravityRuleFileLimit is the native byte limit for root instructions.
 const AntigravityRuleFileLimit = 24_000
+
+const antigravitySizePrefix = "Antigravity reads "
+
+// AntigravitySizeNote states the size of an oversized root AGENTS.md. Setup
+// and realization print this one sentence wherever they report that size.
+func AntigravitySizeNote(size int) string {
+	return fmt.Sprintf("%s%s bytes; AGENTS.md would be %s.", antigravitySizePrefix, groupDigits(AntigravityRuleFileLimit), groupDigits(size))
+}
+
+// IsAntigravitySizeNote reports whether note is an AntigravitySizeNote.
+func IsAntigravitySizeNote(note string) bool {
+	return strings.HasPrefix(note, antigravitySizePrefix)
+}
+
+func groupDigits(n int) string {
+	digits := strconv.Itoa(n)
+	for i := len(digits) - 3; i > 0; i -= 3 {
+		digits = digits[:i] + "," + digits[i:]
+	}
+	return digits
+}
 
 var antigravityInlineInclude = regexp.MustCompile(`@\[[^\]]*\]\([^)]+\)`)
 

@@ -15,7 +15,7 @@ import (
 )
 
 // realizeOutput is the line a non-dry-run realization prints for one agent.
-var realizeOutput = regexp.MustCompile(`^Applied \d+ realization change\(s\) for codex\.\n$`)
+var realizeOutput = regexp.MustCompile(`^Updated [1-9]\d* files? for codex\.\n$`)
 
 // attachNoticeHarness composes the release-notice inputs onto an existing
 // journey project, sharing its isolated state directory, so one command can
@@ -79,9 +79,6 @@ func TestReleaseNoticeSurroundsARealizationTransaction(t *testing.T) {
 	rest, found := strings.CutPrefix(combined.String(), noticeLine)
 	if !found || !realizeOutput.MatchString(rest) {
 		t.Fatalf("terminal stream = %q, want the notice followed by the realization line", combined.String())
-	}
-	if strings.HasPrefix(rest, "Applied 0 ") {
-		t.Fatalf("the first realization applied nothing: %q", rest)
 	}
 	skill := nativeSkillDirectory(".codex", alpha.fullName, "advocate")
 	assertProjectFile(t, project, skill+"/SKILL.md", alpha.body(t, "skills/advocate/SKILL.md"), 0o644)

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,9 +65,9 @@ func TestReceiptsNamePackageVersionAndDestination(t *testing.T) {
 		t.Errorf("install lists a file instead of a count:\n%s", installed)
 	}
 
-	repeated := project.run(0, "install", v1.source, "--non-interactive").output()
-	if !strings.Contains(repeated, "Already installed github:example/alpha v1.0.0 (tracks latest).") || strings.Contains(repeated, ".claude/ (") {
-		t.Errorf("repeated install receipt:\n%s", repeated)
+	repeated := project.run(0, "install", v1.source, "--non-interactive").stdout
+	if repeated != "Already installed github:example/alpha v1.0.0 (tracks latest).\n" {
+		t.Errorf("repeated install should say once that it is current:\n%s", repeated)
 	}
 
 	github.SeedRelease(v2.fullName, v2.tag, v2.commit, v2.archive)
@@ -75,7 +77,7 @@ func TestReceiptsNamePackageVersionAndDestination(t *testing.T) {
 	}
 
 	removed := project.run(0, "uninstall", v1.source, "--non-interactive").output()
-	if !strings.Contains(removed, "Removed github:example/alpha@v2.0.0 for claude-code.") || destinationLine(t, removed) != line {
+	if !strings.Contains(removed, "Removed github:example/alpha@v2.0.0 for claude-code.") || lineWithPrefix(t, removed, "Removed from: ") != "Removed from: "+line {
 		t.Errorf("uninstall receipt:\n%s", removed)
 	}
 	assertProjectAbsent(t, project, skill)
@@ -108,9 +110,27 @@ func TestRealizeNamesNoDestinations(t *testing.T) {
 	project := receiptProject(t, github)
 	project.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
 	project.run(0, "install", pkg.source, "--lock-only", "--non-interactive")
-	realized := project.run(0, "realize", "--non-interactive").output()
-	if !strings.HasPrefix(realized, "Applied ") || strings.Contains(realized, ".claude/ (") {
-		t.Errorf("realize output:\n%s", realized)
+	var preview struct {
+		Result struct {
+			Plan struct {
+				Operations []struct{ Kind, Path string } `json:"operations"`
+			} `json:"plan"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(project.run(0, "realize", "--dry-run", "--json").stdout), &preview); err != nil {
+		t.Fatal(err)
+	}
+	files := 0
+	for _, operation := range preview.Result.Plan.Operations {
+		// The git exclude, dependency state and ACR's own records are not files agents read.
+		if operation.Kind != "preserve" && operation.Path != "agents.yaml" && operation.Path != ".agents/registry.lock" &&
+			!strings.HasPrefix(operation.Path, ".git/") && !strings.HasPrefix(operation.Path, ".agents/.") {
+			files++
+		}
+	}
+	realized := project.run(0, "realize", "--non-interactive").stdout
+	if want := fmt.Sprintf("Updated %d files for claude-code.\n", files); files < 2 || realized != want {
+		t.Errorf("realize output %q, want %q: %+v", realized, want, preview.Result.Plan.Operations)
 	}
 }
 
@@ -129,7 +149,7 @@ func TestReceiptRecoveryCommandRunsFromAnotherDirectory(t *testing.T) {
 	}
 	command := strings.TrimSuffix(strings.TrimPrefix(lineWithPrefix(t, locked, "Run `acr realize"), "Run `"), "` to materialize locked artifacts.")
 	realized := runPrintedCommand(t, project, command)
-	if !strings.HasPrefix(realized, "Applied ") {
+	if !strings.HasPrefix(realized, "Updated ") {
 		t.Errorf("printed realize command did not apply the package: %s", realized)
 	}
 }
@@ -176,5 +196,86 @@ func TestReceiptSeparatesRemovedDestinations(t *testing.T) {
 		if !found || !strings.Contains(written, ".claude/ (") || strings.Contains(written, ".codex/ (") || !strings.Contains(removed, ".codex/ (") || strings.Contains(removed, ".claude/ (") {
 			t.Errorf("%v: written %q, removed %q", run.args, written, removed)
 		}
+	}
+}
+
+// Grok runs no update check of its own. The run that first realizes the
+// selection says so once, in plain words; later commands keep it in JSON
+// only, and a companion that gives Grok the check silences it.
+func TestGrokUpdateCheckNoticeOnlyAtSetup(t *testing.T) {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	beta := newJourneySmallPackage(t, "example/beta", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	github.SeedRelease(beta.fullName, beta.tag, beta.commit, beta.archive)
+	project := newJourneyProject(t, github)
+	if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	const line = "adapter_hook_skipped: Grok checks for package updates at session start only when Claude Code or Cursor is also selected.\n"
+	project.run(0, "init", "--agent", "codex", "--agent", "grok", "--freshness", "outdated", "--non-interactive")
+	setup := project.run(0, "install", alpha.source, "--non-interactive").stderr
+	if strings.Count(setup, line) != 1 || strings.Contains(setup, "agentic-context-registry") {
+		t.Errorf("the first realization should say once what Grok lacks:\n%s", setup)
+	}
+	for _, args := range [][]string{{"install", beta.source, "--non-interactive"}, {"install", alpha.source, "--non-interactive"}, {"check"}, {"realize"}, {"uninstall", beta.source, "--non-interactive"}} {
+		if out := project.run(0, args...).stderr; strings.Contains(out, "adapter_hook_skipped") {
+			t.Errorf("acr %v repeated the Grok notice:\n%s", args, out)
+		}
+	}
+	if out := project.run(0, "check", "--json").stdout; !strings.Contains(out, `"code":"adapter_hook_skipped"`) {
+		t.Errorf("check --json dropped the notice:\n%s", out)
+	}
+	project.run(0, "init", "--agent", "claude-code", "--agent", "grok", "--non-interactive")
+	if out := project.run(0, "realize", "--json").stdout; strings.Contains(out, "adapter_hook_skipped") {
+		t.Errorf("Grok runs Claude Code's update check, yet realize reported it missing:\n%s", out)
+	}
+}
+
+// A misspelled repository gets one line naming it and the two fixes. A
+// repository without that release keeps the release lookup's own error.
+func TestUnknownRepositoryIsNamed(t *testing.T) {
+	github := newJourneyGitHub(t)
+	pkg := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+	project := newJourneyProject(t, github)
+	const want = "acr install: github:example/alhpa not found. Check the name, or run 'gh auth login' if it is private.\n"
+	for _, source := range []string{"github:example/alhpa", "github:example/alhpa@v1.0.0"} {
+		if out := project.run(1, "install", source, "--agent", "codex", "--non-interactive"); out.stderr != want {
+			t.Errorf("install %s:\n%s", source, out.stderr)
+		}
+	}
+	var refusal struct {
+		Error struct{ Code, Message string } `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(project.run(1, "install", "github:example/alhpa", "--agent", "codex", "--json").stderr), &refusal); err != nil {
+		t.Fatal(err)
+	}
+	if refusal.Error.Code != "dependency_operation_failed" || !strings.HasPrefix(refusal.Error.Message, "github:example/alhpa not found.") {
+		t.Errorf("JSON refusal: %+v", refusal)
+	}
+	if out := project.run(1, "install", pkg.source+"@v9.9.9", "--agent", "codex", "--non-interactive").stderr; strings.Contains(out, "not found. Check the name") {
+		t.Errorf("a missing release was reported as a missing repository:\n%s", out)
+	}
+}
+
+// Bare uninstall names each installed package as the command that removes it.
+func TestBareUninstallPrintsRemovalCommands(t *testing.T) {
+	github := newJourneyGitHub(t)
+	pkg := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+	project := receiptProject(t, github)
+	project.run(0, "install", pkg.source, "--agent", "codex", "--freshness", "none", "--non-interactive")
+	out := project.run(2, "uninstall").stderr
+	prefix := "acr uninstall: Name the package to remove:\n"
+	if !strings.HasPrefix(out, prefix) || strings.Count(out, "\n") != 2 {
+		t.Fatalf("bare uninstall:\n%s", out)
+	}
+	if got := project.run(2, "uninstall", "--json").stderr; !strings.Contains(got, `"code":"usage"`) || !strings.Contains(got, `Installed: `) {
+		t.Errorf("JSON bare uninstall changed:\n%s", got)
+	}
+	removed := runPrintedCommand(t, project, strings.TrimSuffix(strings.TrimPrefix(out, prefix), "\n"))
+	if !strings.Contains(removed, "Removed github:example/alpha@v1.0.0") {
+		t.Errorf("printed command did not remove the package:\n%s", removed)
 	}
 }

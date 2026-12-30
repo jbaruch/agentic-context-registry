@@ -57,6 +57,13 @@ func IsFirstInstall(ctx context.Context) bool {
 	return line.firstInstall
 }
 
+// IsInit reports whether the operator ran acr init, including the
+// realization init runs after saving a changed selection.
+func IsInit(ctx context.Context) bool {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	return line.command == CommandInit
+}
+
 // AfterSetupCommand finishes the original operation after applying a setup choice.
 // First-install choices already include their own install command.
 func AfterSetupCommand(ctx context.Context, command Command) string {

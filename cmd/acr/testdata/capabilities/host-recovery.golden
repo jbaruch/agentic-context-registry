@@ -13,7 +13,7 @@ $ acr install
 exit 0
 stdout
 Dependency state is already current.
-Applied 8 realization change(s) for antigravity, codex.
+Updated 6 files for antigravity, codex.
 Wrote .agents/.gitignore and .agents/.acr-applied.json.
 .agents/ (4 items), .codex/ (1 item), AGENTS.md
 stderr
