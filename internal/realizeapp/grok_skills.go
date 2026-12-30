@@ -362,7 +362,7 @@ func grokMetadataLine(line []byte) []byte {
 	return []byte(string(key) + ": " + strconv.Quote(string(value)))
 }
 
-var grokHeaderEnd = regexp.MustCompile(`(?m)^---[ \t]*\r?$`)
+var grokHeaderEnd = regexp.MustCompile(`(?m)^---[\t\p{Zs}]*\r?$`)
 
 func grokMetadataName(header []byte) (string, error) {
 	end := grokHeaderEnd.FindIndex(header)
@@ -392,7 +392,7 @@ func grokSkillName(filename string, content []byte) (string, error) {
 	}
 	// Grok ignores space before the header and after either marker.
 	first, header, _ := bytes.Cut(bytes.TrimSpace(content), []byte("\n"))
-	if bytes.Equal(bytes.TrimRight(first, " \t\r"), []byte("---")) {
+	if bytes.Equal(bytes.TrimSpace(first), []byte("---")) {
 		name, err := grokMetadataName(header)
 		if err != nil {
 			return "", cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Cause: err, Actionable: true}.WithMessage("cannot verify Grok skill name in %s: %v; correct the YAML frontmatter and retry", filename, err)

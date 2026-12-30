@@ -1474,6 +1474,7 @@ func TestGrokFindsOtherSkillFileSpellings(t *testing.T) {
 		{"space after opening marker", "SKILL.md", strings.Replace(document, "---\n", "--- \n", 1)},
 		{"space before header", "SKILL.md", " \n" + document},
 		{"space after both markers", "SKILL.md", strings.ReplaceAll(document, "---\n", "---\t\n")},
+		{"nonbreaking space after both markers", "SKILL.md", strings.ReplaceAll(document, "---\n", "---\u00a0\n")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root, app := grokSkillFixture(t, []string{"grok"}, false)
