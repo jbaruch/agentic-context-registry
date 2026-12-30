@@ -1,38 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Bound the host's wait, including executable lookup and state access. The
-# background check has a separate deadline after the host closes its pipe.
-run_check() {
-  exec 2>/dev/null
-  local python=python3
-  if ! command -v "$python" >/dev/null; then
-    python=/usr/bin/python3
-  fi
-  if ! command -v "$python" >/dev/null; then
-    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness needs python3 on the agent PATH. Run acr freshness run directly to check this project."}}'
-    exit 0
-  fi
-  if ! "$python" -I - "$0" "$@" <<'PY'
+python=python3
+if ! command -v "$python" >/dev/null; then
+  python=/usr/bin/python3
+fi
+if ! command -v "$python" >/dev/null || ! "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
+  trap 'exit 0' PIPE ERR
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness needs Python 3.9 or later. Update python3 on the agent PATH or run acr freshness run directly."}}'
+  exit 0
+fi
+exec "$python" -I - "$0" "$@" <<'PY'
+from contextlib import suppress
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import signal
-import stat
 import subprocess
 import sys
-import tempfile
-import time
 
 CHECK_TIMEOUT = 60
 CANCEL_GRACE = 5
-# Apple Python 3.9 has a process-local monotonic origin. Read kernel uptime.
-UPTIME_CLOCK = getattr(time, "CLOCK_UPTIME_RAW", time.CLOCK_MONOTONIC)
 
-os.setsid()
 root = Path(sys.argv[1]).absolute().parents[3].resolve()
 acr = os.environ.get("ACR_BIN") or "acr"
 args = [acr, "freshness", "run", "--project", str(root), *sys.argv[2:]]
@@ -40,169 +33,118 @@ cache = (Path.home() / "Library/Caches" if sys.platform == "darwin"
          else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"))
 base = Path(os.environ.get("ACR_STATE_HOME") or cache / "acr")
 key = hashlib.sha256(os.fsencode(root) + b"\0" + b"\0".join(map(os.fsencode, sys.argv[2:]))).hexdigest()
-directory = base / "freshness" / "delivery-v2" / key
-original_mask = os.umask(0o077)
-directory.mkdir(parents=True, exist_ok=True)
-os.umask(original_mask)
-lock = os.open(directory, os.O_RDONLY)
+directory = base / "freshness" / "delivery-v4" / key
 pending = directory / "notice"
 
-def read_record():
+def check_project():
     try:
-        record = json.loads(pending.read_bytes())
-    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
-        return {}
-    return record if isinstance(record, dict) and record.get("schema_version") in (2, 3) else {}
-
-def publish(version, **fields):
-    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as staged:
-        staged.write(json.dumps(dict(schema_version=version, **fields)).encode())
-    os.replace(staged.name, pending)
-
-def entry(path):
-    try:
-        st = path.lstat()
-    except OSError as error:
-        return {"errno": error.errno}
-    return [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
-
-def inputs():
-    state = root / ".agents"
-    try:
-        mode = state.lstat().st_mode
-    except OSError as error:
-        directory_mode = {"errno": error.errno}
-        lock_entry = None
-    else:
-        directory_mode = mode
-        lock_entry = entry(state / "registry.lock") if stat.S_ISDIR(mode) else None
-    return [entry(root / "agents.yaml"), directory_mode, lock_entry]
-
-def busy_notice(message):
-    # Only the standalone CLI busy code means nothing ran. Keep any other
-    # diagnostics that the executable returned alongside it.
-    return message.startswith("freshness_busy: ") and "\n" not in message
-
-def running(record):
-    pid, start = record.get("pid"), record.get("start")
-    if not (type(pid) is int and 0 < pid <= 2**31-1 and type(start) is int):
-        return False
-    deadline_ns = CHECK_TIMEOUT * 1_000_000_000
-    if time.time_ns() - pending.stat().st_mtime_ns >= deadline_ns:
-        age = time.clock_gettime_ns(UPTIME_CLOCK) - start
-        if age < 0 or age >= deadline_ns:  # Lower uptime means a different boot.
-            return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass  # The holder exists but belongs to another uid.
-    return True
-
-# Hold the directory lock only while claiming or delivering. A replaced
-# worker must prove it still owns the claim before publishing anything.
-fcntl.flock(lock, fcntl.LOCK_EX)
-record = read_record()
-if running(record):
-    sys.exit(0)
-outdated = sys.argv[2:] == ["--policy", "outdated"]
-fingerprint = inputs()
-message = record.get("message")
-bound_to_inputs = outdated or "inputs" in record
-observed_inputs = record.get("inputs") if record.get("schema_version") == 3 else None
-if not (isinstance(message, str) and message and not busy_notice(message) and
-        (not bound_to_inputs or observed_inputs == fingerprint)):
-    stale_update = (outdated and observed_inputs is not None and isinstance(message, str) and
-                    message.startswith(("freshness_outdated: ", "dependency_hold_resumable: ")))
-    previous_message = message if stale_update else None
-    # Only the runner knows whether the replacement check was throttled.
-    child_env = dict(os.environ, ACR_FRESHNESS_STALE_UPDATE="1" if stale_update else "")
-    owner = {"pid": os.getpid(), "start": time.clock_gettime_ns(UPTIME_CLOCK)}
-    publish(2, **owner)
-    fcntl.flock(lock, fcntl.LOCK_UN)
-    retry = " ".join(map(shlex.quote, args))
-    failed = True
-    always_deliver = False
-    try:
-        check = subprocess.Popen(args, env=child_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        check = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, start_new_session=True)
     except OSError as error:
-        message = f"Could not run {acr}: {error.strerror}. Please install acr or set ACR_BIN to its executable path."
-    else:
-        timed_out = False
+        return f"Could not run {acr}: {error.strerror}. Please install acr or set ACR_BIN to its executable path."
+    timed_out = False
+    try:
+        output, _ = check.communicate(timeout=max(0, CHECK_TIMEOUT - CANCEL_GRACE))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        # Give acr time to finish its transaction and save the throttle
+        # record. The unreaped leader pins the group until cleanup ends.
+        with suppress(ProcessLookupError):  # The group may already be gone.
+            os.killpg(check.pid, signal.SIGTERM)
         try:
-            output, _ = check.communicate(timeout=max(0, CHECK_TIMEOUT - CANCEL_GRACE))
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            # Give acr time to finish its transaction and save the throttle
-            # record. The unreaped leader pins the group until cleanup ends.
-            try:
-                os.killpg(check.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass  # The group already exited.
-            try:
-                output, _ = check.communicate(timeout=CANCEL_GRACE)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(check.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass  # The group already exited.
+            output, _ = check.communicate(timeout=CANCEL_GRACE)
+        except subprocess.TimeoutExpired as timeout:
+            with suppress(ProcessLookupError):  # The group may already be gone.
+                os.killpg(check.pid, signal.SIGKILL)
+            check.wait()
+            if check.stdout.closed:
+                # communicate reached EOF before timing out on the process.
+                output, _ = check.communicate()
+            else:
+                # An escaped descendant may still hold a copy of the pipe.
+                os.set_blocking(check.stdout.fileno(), False)
+                output = (timeout.output or b"") + (check.stdout.read() or b"")
                 check.stdout.close()
-                check.wait()
-                output = b""
-        failed = check.returncode != 0
-        message = output.decode(errors="replace").rstrip("\n")
-        applied = any(line.startswith(("restart_required: ", "freshness_updated: ")) for line in message.split("\n"))
-        if timed_out and failed and not outdated and not applied:
-            message = ""  # The cause may describe inputs that have since changed.
-        if timed_out and not message:
-            failed = always_deliver = True
-            message = f"The update check timed out. Check now with `{shlex.join([acr, 'outdated', '--project', str(root)])}`."
-        elif timed_out and failed:
-            message = "The update check timed out.\n" + message
-        elif failed and not message:
-            message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
-        if timed_out and failed and not outdated:
-            message += f"\nIf an install was interrupted, recover with `{shlex.join([acr, 'realize', '--project', str(root)])}`."
-        always_deliver = not outdated and (always_deliver or applied)
-    # Changes already made and interrupted installs always need a notice. Any
-    # other result describes the inputs read when the check started.
-    bound_to_inputs = not always_deliver
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    record = read_record()
-    if record.get("pid") != owner["pid"] or record.get("start") != owner["start"]:
-        sys.exit(0)
-    if not failed and busy_notice(message):
-        if previous_message:
-            publish(3, message=previous_message, inputs=observed_inputs)
-            sys.exit(0)
-        message = ""
-    if not message:
-        pending.unlink()
-        sys.exit(0)
+    failed = check.returncode != 0
+    message = output.decode(errors="replace").rstrip("\n")
+    if timed_out and (failed or not message):
+        failed = True
+        advice = f"The update check timed out. Check now with `{shlex.join([acr, 'outdated', '--project', str(root)])}`."
+        message = "\n".join(filter(None, (advice, message)))
+    elif failed and not message:
+        message = f"The update check exited {check.returncode} without details. Retry with `{shlex.join(args)}`."
+    if timed_out and failed and sys.argv[2:] != ["--policy", "outdated"]:
+        message += f"\nIf an install was interrupted, recover with `{shlex.join([acr, 'realize', '--project', str(root)])}`."
+    if not failed and message.startswith("freshness_busy: ") and "\n" not in message:
+        return ""
+    return message
 
-payload = (json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-               "additionalContext": "Session-start status — freshness:\n" + message}}) + "\n").encode()
+def worker(done):
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+    # Only the private completion pipe survives detachment. Python opens
+    # both it and the worker lock non-inheritable by the check.
+    os.closerange(3, done)
+    # An unlimited limit does not fit closerange.
+    os.closerange(done + 1, min(os.sysconf("SC_OPEN_MAX"), 65536))
+    with (directory / "worker.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        message = check_project()
+        if message:
+            staged = directory / "notice.tmp"
+            staged.write_text(json.dumps({"schema_version": 4, "message": message}))
+            staged.replace(pending)
+
+attempted = False
+
+def emit(message):
+    global attempted
+    attempted = True
+    if sys.stdout is None:
+        raise BrokenPipeError
+    context = "Session-start status — freshness:\n" + message
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                            "additionalContext": context}}), flush=True)
+
+def deliver(earlier):
+    try:
+        with pending.open("rb") as notice:
+            record = json.loads(notice.read())
+            message = record.get("message") if isinstance(record, dict) and record.get("schema_version") == 4 else None
+            if not isinstance(message, str) or not message:
+                return
+            if earlier:
+                message = "From an earlier session's check. The project may have changed since:\n" + message
+            emit(message)
+            # A newer result replaces the file. Keep that one.
+            if os.path.samestat(os.fstat(notice.fileno()), pending.stat()):
+                pending.unlink()
+    except (OSError, ValueError, RecursionError):
+        return  # Nothing saved, or not shown: the next session reads it again.
 
 try:
-    sys.stdout.buffer.write(payload)
-    sys.stdout.buffer.flush()
-except BrokenPipeError:
-    # An undelivered notice is already on disk. Keep its original inputs on
-    # delivery retries. Only a new worker needs to replace its claim.
-    if "pid" in record:
-        publish(3, message=message, **({"inputs": fingerprint} if bound_to_inputs else {}))
-    os._exit(0)
-
-pending.unlink()
+    mask = os.umask(0o077)
+    directory.mkdir(parents=True, exist_ok=True)
+    os.umask(mask)
+    deliver(earlier=True)
+    read, done = os.pipe()
+    if os.fork() == 0:
+        worker(done)
+        os._exit(0)
+    os.close(done)
+    if not attempted:
+        poll = select.poll()
+        poll.register(read, select.POLLIN)
+        poll.poll(2000)
+        deliver(earlier=False)
+except OSError:
+    if not attempted:
+        with suppress(OSError):  # The host may also have closed its output.
+            emit("Freshness could not deliver its result. Check ACR_STATE_HOME permissions and run acr freshness run directly.")
+os._exit(0)  # Never retry a failed stdout flush during interpreter shutdown.
 PY
-  then
-    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not deliver its result. Check ACR_STATE_HOME permissions and run acr freshness run directly."}}'
-  fi
-}
-
-if IFS= read -r -t 2 reply < <(run_check "$@"); then
-  printf '%s\n' "$reply"
-fi
-exit 0
