@@ -492,13 +492,16 @@ func (resolver *Resolver) MaterializeLockedAt(ctx context.Context, projectDirect
 		resolver.previewMu.RLock()
 		preview, ok := resolver.vendorPreview[locked.Source]
 		resolver.previewMu.RUnlock()
+		var err error
 		if ok {
-			if err := verifyLockedVendorTree(preview.Root, locked); err != nil {
-				return MaterializedPackage{}, nil, err
-			}
-			return preview, func() error { return nil }, nil
+			err = verifyLockedVendorTree(preview.Root, locked)
+		} else {
+			preview, _, err = readVendor(projectDirectory, locked.Source, &locked)
 		}
-		return materializeVendor(projectDirectory, locked)
+		if err != nil {
+			return MaterializedPackage{}, nil, err
+		}
+		return preview, func() error { return nil }, nil
 	}
 	return resolver.MaterializeLocked(ctx, locked)
 }

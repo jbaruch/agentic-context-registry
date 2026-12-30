@@ -946,15 +946,18 @@ func checkPrintedLockRepair(t *testing.T, project *journeyProject, remote depend
 	if len(before.Project.Dependencies) == 1 && before.Project.Dependencies[0].Source == tesslFixtureSource && strings.Contains(report, "also updates") {
 		t.Fatal(report)
 	}
-	start := strings.Index(report, "acr install ")
-	if start < 0 {
-		t.Fatal(report)
-	}
-	command, _, _ := strings.Cut(report[start:], "\n")
-	remoteResult, code := runPrintedRepair(t, remote, command)
-	if code != 0 {
-		if output, exit := runPrintedRepair(t, remote, printedTesslInstall(t, remoteResult)); exit != 0 {
-			t.Fatal(output)
+	var command string
+	for _, line := range strings.Split(strings.TrimSpace(report), "\n") {
+		var found bool
+		if strings.Contains(line, "explicitly run `") {
+			command, found = printedTesslInstall(t, line), true
+		} else {
+			_, command, found = strings.Cut(line, "To repair, run ")
+		}
+		if found {
+			if output, exit := runPrintedRepair(t, remote, command); exit != 0 {
+				t.Fatal(output)
+			}
 		}
 	}
 	after := loadJourneyState(t, project)
@@ -1048,10 +1051,11 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 			if got := ffaRun(t, remote, project.root, 0, "outdated"); got != report {
 				t.Fatal(got)
 			}
+			advice, _, _ := strings.Cut(report, "\n\n")
 			for _, format := range []string{"list", "outdated"} {
 				out := project.run(0, format, "--json").stdout
 				notices := journeyResult(t, out)["notices"].([]any)
-				if notices[0].(map[string]any)["message"] != strings.TrimSpace(report) {
+				if notices[0].(map[string]any)["message"] != strings.TrimSpace(advice) {
 					t.Fatal(out)
 				}
 			}
@@ -1060,18 +1064,17 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 					t.Fatal(report)
 				}
 			}
-			_, command, ok := strings.Cut(strings.TrimSpace(report), "also updates packages tracking latest. To repair, run ")
+			_, command, ok := strings.Cut(strings.TrimSpace(advice), "also updates packages tracking latest. To repair, run ")
 			if !ok {
 				t.Fatal(report)
 			}
 			var authorize string
 			if authorizations > 0 {
-				out, code := runPrintedRepair(t, remote, command)
-				_, rest, found := strings.Cut(out, "To authorize and refresh this directory, run `")
-				if code != 1 || !found {
-					t.Fatal(out)
+				_, rest, found := strings.Cut(report, "To authorize and refresh this directory, run ")
+				if !found {
+					t.Fatal(report)
 				}
-				authorize, _, _ = strings.Cut(rest, "`")
+				authorize, _, _ = strings.Cut(rest, "\n")
 			}
 			if scenario == "sibling collision" {
 				alias := filepath.Join(t.TempDir(), "alias")
@@ -1100,8 +1103,8 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 					t.Fatal(out)
 				}
 				if i+1 < authorizations {
-					_, rest, found := strings.Cut(out, "Run `")
-					authorize, _, _ = strings.Cut(rest, "`")
+					_, rest, found := strings.Cut(out, "To authorize and refresh this directory, run ")
+					authorize, _, _ = strings.Cut(rest, "\n")
 					if !found || !strings.Contains(authorize, "file:second") || strings.Contains(out, "acr realize") {
 						t.Fatal(out)
 					}

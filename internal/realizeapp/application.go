@@ -141,7 +141,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		var output cli.Result
 		if result.RolledBack {
 			output = cli.Result{Message: rollbackMessage, Value: map[string]bool{"rolledBack": true}}
-			if errors.Is(err, errNoAgentsSelected) {
+			if errors.Is(err, ErrNoAgentsSelected) {
 				return output, cli.NewActionableError(cli.Error{
 					ExitCode: cli.ExitOperational, Code: "realization_failed", Cause: err,
 					Message: "Realization did not run because no agents are configured. Retry your original setup command.",
@@ -151,8 +151,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		failure := realizationError(ctx, err, invocation.Command)
 		var scoped *cli.Error
 		if result.dependencyRecovery != "" && errors.As(failure, &scoped) {
-			scoped.Message = scoped.Code + ": " + result.dependencyRecovery
-			scoped.TextMessage, scoped.Actionable = scoped.Message, true
+			scoped.TextMessage = scoped.Code + ": " + result.dependencyRecovery
+			scoped.Message, scoped.Actionable = strings.ReplaceAll(scoped.TextMessage, "\n", "; "), true
 		}
 		return output, failure
 	}
@@ -331,7 +331,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 	}
 	return cli.Result{
 		PackageContents: result.contents,
-		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly, cli.RecoveryProject(ctx, invocation.ProjectDirectory)),
+		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
 		Notices:         realizationNotices(invocation, result.Notices, false),
 	}, nil
@@ -351,7 +351,7 @@ func uninstallError(ctx context.Context, err error) error {
 // uninstallMessage names the removed release, how many targets were deleted
 // outright, how many kept unmanaged content, and the agents it covered. Under
 // --lock-only nothing was realized, so it names the follow-up instead.
-func uninstallMessage(result UninstallResult, dryRun, lockOnly bool, project string) string {
+func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	deleted, spliced := 0, 0
 	for _, operation := range result.Plan.Operations {
 		if operation.Kind != realize.OperationRemove {
@@ -374,16 +374,15 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool, project str
 	if lockOnly && dryRun && result.VendorTreeRemoval != nil {
 		return fmt.Sprintf("Would remove %s from %s and %s and delete the entire vendor tree at %s.", removed, dependency.ProjectFilename, dependency.LockFilename, result.VendorTreeRemoval.Path)
 	}
-	if lockOnly && dryRun {
-		return fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
-	}
-	if lockOnly && len(result.unselected) != 0 {
-		// Plain realize selects nothing here; only --agent reaches the outputs.
-		return fmt.Sprintf("%s %s from %s and %s.\nRun 'acr realize --agent %s' to remove its native outputs.",
-			verb, removed, dependency.ProjectFilename, dependency.LockFilename, strings.Join(result.unselected, " --agent "))
-	}
 	if lockOnly {
-		return fmt.Sprintf("%s %s from %s and %s%s", verb, removed, dependency.ProjectFilename, dependency.LockFilename, dependency.RealizeFollowUp(project))
+		message := fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
+		if result.followUp != "" {
+			message += "\n" + result.followUp
+		}
+		if !dryRun && len(result.unselected) != 0 {
+			message += "\nRun 'acr realize --agent " + strings.Join(result.unselected, " --agent ") + "' to remove its native outputs."
+		}
+		return message
 	}
 	effects := "Deleted %d target(s) and spliced %d shared target(s)"
 	if dryRun {

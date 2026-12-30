@@ -21,7 +21,7 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
 	result, err := json.Marshal(map[string]any{
-		"type": "result", "subtype": "success", "is_error": false, "result": goodAnswer,
+		"type": "result", "subtype": "success", "is_error": false, "result": withSections(`[{"start":1,"needed":"yes","end":5}]`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +47,9 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertFixtureScores(t, resultRow)
+	if !strings.Contains(stdout, `"ignored_extra_properties":["end"]`) {
+		t.Fatal(stdout)
+	}
 }
 
 func symlinkProject(t *testing.T) (string, string) {
@@ -82,7 +85,10 @@ func TestLintUsesSkillProjectAcrossSymlink(t *testing.T) {
 	project, team := symlinkProject(t)
 	writeFile(t, filepath.Join(team, "demo/SKILL.md"), "---\nname: demo\ndescription: Demo.\n---\n`scripts/check.sh`\n")
 	writeFile(t, filepath.Join(team, "scripts/check.sh"), "")
-	runQuality(t, application{}, project, 0, "lint", "demo")
+	exit, out, stderr := runFixtureCLI(t, t.TempDir(), "", nil, "lint", "--project", project, "demo")
+	if exit != 0 || !strings.Contains(out, "demo") || !strings.Contains(out, "ok") {
+		t.Fatalf("clean lint: %d %q %s", exit, out, stderr)
+	}
 }
 
 func TestLintDoesNotFollowExternalSymlinks(t *testing.T) {
@@ -140,7 +146,7 @@ printf '%s\n' '`+claudeInit+`' '{"type":"result","subtype":"success","is_error":
 		}
 		t.Error("child never opened the FIFO")
 	})
-	response, model, err := claudeRunner{executable: path}.run(t.Context(), nil)
+	response, model, err := claudeRunner{executable: path}.run(t.Context(), nil, &runnerUsage{})
 	if err != nil || string(response) != "{}" || model != "fixture-model" {
 		t.Fatalf("completed review lost: response=%q model=%q err=%v", response, model, err)
 	}
