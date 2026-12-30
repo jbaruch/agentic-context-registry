@@ -1303,3 +1303,56 @@ func TestUninstallMissingOwnershipSummary(t *testing.T) {
 		t.Fatalf("uninstall exit %d: %s%s", code, stdout, stderr)
 	}
 }
+
+func TestUninstallTrackedSkillInventory(t *testing.T) {
+	for _, tc := range []struct {
+		agents []string
+		root   string
+	}{
+		{[]string{"claude-code", "codex"}, ".claude"},
+		{[]string{"codex"}, ".codex"},
+		{[]string{"cursor"}, ".cursor"},
+		{[]string{"antigravity"}, ".agents"},
+		{[]string{"grok"}, ".grok"},
+		{[]string{"copilot"}, ".github"},
+	} {
+		t.Run(tc.agents[0], func(t *testing.T) {
+			project, loader, service := sharedSkillFixture(t, tc.agents, tc.agents[0] == "antigravity", firstSource)
+			writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("---\nname: skill0\ndescription: Example skill.\n---\n"), 0o644)
+			setFreshnessPolicy(t, project, "none")
+			app := &Application{service: service}
+			initRepository(t, project)
+			realizeProject(t, app, project)
+			const skill = "/skills/acr__example__first__skill0"
+			kept := tc.root + skill + "/SKILL.md"
+			before := readProjectFile(t, project, kept)
+			gitFixtureCommand(t, project, "add", "-f", "--", kept)
+			for _, preview := range []bool{true, false} {
+				args := []string{"uninstall", firstSource, "--project", project}
+				if preview {
+					args = append(args, "--dry-run")
+				}
+				out, stderr, code := runCLI(t, app, args...)
+				if code != cli.ExitSuccess {
+					t.Fatal(stderr)
+				}
+				removed, rest, found := strings.Cut(out, "Remaining entries: ")
+				remaining, _, _ := strings.Cut(rest, "\n")
+				if !found || !strings.Contains(remaining, "skill skill0") || !strings.Contains(remaining, tc.root+skill) ||
+					strings.Contains(removed, tc.root+skill) || !strings.Contains(out, kept) || !strings.Contains(out, "tracked") {
+					t.Errorf("uninstall preview=%t: %s", preview, out)
+				}
+				if !bytes.Equal(readProjectFile(t, project, kept), before) {
+					t.Fatal("tracked descriptor changed")
+				}
+				requireExists(t, project, preview, tc.root+skill+"/references/notes.md")
+				if len(tc.agents) == 2 {
+					if !strings.Contains(removed, ".codex"+skill) {
+						t.Errorf("missing removed Codex copy: %s", out)
+					}
+					requireExists(t, project, preview, ".codex"+skill+"/SKILL.md")
+				}
+			}
+		})
+	}
+}

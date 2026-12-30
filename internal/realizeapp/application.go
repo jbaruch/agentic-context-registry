@@ -392,24 +392,28 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 	intact := make(map[string]bool)
 	for _, op := range result.Plan.Operations {
 		if op.Kind == realize.OperationRemove && op.AfterHash != "" {
-			keptFiles = append(keptFiles, diagnostic.Escape(op.Path))
-			intact[op.Path] = op.AfterHash == op.BeforeHash
+			keptFiles = append(keptFiles, diagnostic.Escape(op.Path)+" ("+op.Reason+")")
+			intact[op.Path] = op.OwnershipBefore == realize.OwnershipGenerated && op.AfterHash == op.BeforeHash
 		}
 	}
 	removedEntries := make(map[string]bool)
 	remaining := make(map[string]bool)
 	for _, target := range result.after.Targets {
 		for _, entry := range target.Entries {
-			remaining[uninstallEntry(target.Path, entry)] = true
+			if label := uninstallEntry(target.Path, entry); label != "" {
+				remaining[label] = true
+			}
 		}
 	}
 	for _, target := range result.before.Targets {
-		if intact[target.Path] {
-			continue
-		}
 		for _, entry := range target.Entries {
 			label := uninstallEntry(target.Path, entry)
-			if entry.Source == result.Source && !remaining[label] {
+			if label == "" {
+				continue
+			}
+			if intact[target.Path] {
+				remaining[label] = true
+			} else if entry.Source == result.Source && !remaining[label] {
 				removedEntries[label] = true
 			}
 		}
@@ -439,11 +443,15 @@ func uninstallEntry(path string, entry realize.Entry) string {
 	var label string
 	switch {
 	case strings.Contains(path, "/skills/"):
-		label = "skill " + entry.ArtifactID
+		// The descriptor identifies the skill even when only its support files are removed.
+		if !strings.HasSuffix(path, "/SKILL.md") {
+			return ""
+		}
+		label = "skill " + entry.ArtifactID + " in " + path
 	case entry.Source == adapter.HookTranslatorOwner.Source && entry.SourcePath == adapter.HookTranslatorOwner.SourcePath:
 		label = "hook runner in " + path
 	case strings.Contains(path, "/hooks/"):
-		label = "hook " + entry.ArtifactID
+		label = "hook " + entry.ArtifactID + " in " + path
 	case entry.ArtifactKind == realize.ArtifactManagedBlock || strings.Contains(path, "/rules/"):
 		label = "rules in " + path
 	default:
