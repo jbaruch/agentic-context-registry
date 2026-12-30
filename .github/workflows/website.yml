@@ -94,10 +94,6 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == schedule && -n "$ACR_CATALOG_TOKEN" ]]; then
             next="$RUNNER_TEMP/next-catalog.json"
             "$RUNNER_TEMP/acr-catalog" "${input[@]}" -out "$next"
-            if ! jq -e '(.plugins | type == "array") and ((.plugins | length) > 0 or .partial == false)' "$next" > /dev/null; then
-              echo 'Crawler produced no conclusive snapshot. Inspect the pass report before retrying.' >&2
-              exit 1
-            fi
             mv "$next" website/dist/catalog.json
           else
             if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then

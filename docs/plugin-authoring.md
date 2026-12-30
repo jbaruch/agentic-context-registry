@@ -397,9 +397,8 @@ Staying listed:
 
 To withdraw a plugin, delete or move its `agent-plugin.yaml` on the default
 branch, or make the repository private. The next published refresh that
-confirms the withdrawal or finds the row expired removes it. A complete empty
-refresh removes the last listing. A failed crawl or a partial crawl with zero
-rows leaves the last published snapshot in place.
+confirms the withdrawal or finds the row expired removes it, including the last
+listing. A failed crawl leaves the last published snapshot in place.
 
 ## Diagnose concrete failures
 
