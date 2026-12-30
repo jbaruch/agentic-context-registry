@@ -328,7 +328,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 
 	}
 	if len(conflicts) == 0 && len(refused.Combinations) == 0 && (candidate || slices.Contains(ids, "antigravity")) {
-		state, _, err := dependency.LoadRootStateFiles(root)
+		state, _, err := dependency.LoadRootStateForEdit(root)
 		if err != nil {
 			return err
 		}
@@ -414,7 +414,7 @@ func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency
 // Before selecting a newly enabled shared tree, refuse an occupied destination.
 // The realization planner independently checks ownership at apply time.
 func checkNewSharedTrees(root *os.Root, packages []adapter.Package, alreadySharing bool) error {
-	state, _, err := dependency.LoadRootStateFiles(root)
+	state, _, err := dependency.LoadRootStateForEdit(root)
 	if err != nil {
 		return err
 	}

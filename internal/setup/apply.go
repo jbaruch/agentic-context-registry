@@ -55,7 +55,7 @@ func Configured(root string) (bool, error) {
 // Stored returns the selections the project already records. A project with no
 // agents.yaml reports an empty selection.
 func Stored(root string) (Selection, error) {
-	state, err := dependency.LoadState(root)
+	state, _, err := dependency.LoadStateForEdit(root)
 	if err != nil {
 		return Selection{}, err
 	}
@@ -64,8 +64,8 @@ func Stored(root string) (Selection, error) {
 
 // Apply writes selection through the ordinary dependency-state transaction, so
 // every other field — dependencies, holds, and unknown top-level keys other
-// owners add — is preserved. Re-applying the same selection reports no change
-// and writes nothing, and a dry run never writes.
+// owners add — is preserved. Re-applying the same selection also persists a pending
+// schema repair. A dry run never writes.
 func Apply(ctx context.Context, root string, selection Selection, dryRun bool) (Result, error) {
 	return apply(ctx, root, selection, dryRun, false, nil)
 }
@@ -95,7 +95,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	var checkedMigration instructionMigration
 	var before []realize.StateFile
 	plan := func(root *os.Root) (dependency.State, Result, instructionMigration, error) {
-		state, files, err := dependency.LoadRootStateFiles(root)
+		state, files, err := dependency.LoadRootStateForEdit(root)
 		if err != nil {
 			return dependency.State{}, Result{}, instructionMigration{}, err
 		}
@@ -134,7 +134,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 			InstructionNotice: migration.notice,
 			SharingNotice:     sharingNotice,
 			HasLockedPackages: len(state.Lock.Dependencies) > 0,
-			Changed:           sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
+			Changed:           state.UpgradeFrom != 0 || sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
 			Agents:            agents,
 			Freshness:         selection.Freshness,
 			TrackRealized:     selection.Track || project.TrackRealized,
@@ -198,7 +198,7 @@ type Snapshot struct {
 // before-image it was decoded from, so a proposal and the compare-and-set in
 // SelectAgents rest on one read. The error names the state file that failed.
 func StoredSnapshot(root string) (Selection, Snapshot, error) {
-	state, files, err := dependency.LoadStateFiles(root)
+	state, files, err := dependency.LoadStateForEdit(root)
 	if err != nil {
 		return Selection{}, Snapshot{}, err
 	}
@@ -235,7 +235,7 @@ func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []
 		return Selected{}, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	state, before, err := dependency.LoadRootStateFiles(project)
+	state, before, err := dependency.LoadRootStateForEdit(project)
 	if requireLock && (err != nil || !before[1].BeforeExists) {
 		// Uninstall reports the live refusal, including its recovery commands.
 		return Selected{LockUnavailable: true}, nil

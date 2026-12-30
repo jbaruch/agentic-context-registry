@@ -40,28 +40,52 @@ func NewApplication(inner cli.Application) *Application {
 // nothing changed, which makes it the way to adopt the rule in an existing
 // project and to retry after a failure here.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	preview := invocation.DryRun || invocation.Command == cli.CommandValidate
+	managePolicy := !preview
 	switch invocation.Command {
-	case cli.CommandInit, cli.CommandInstall, cli.CommandRealize, cli.CommandUninstall, cli.CommandMigrate:
+	case cli.CommandUpdate, cli.CommandResume, cli.CommandValidate:
+		managePolicy = false
+	case cli.CommandMigrate:
+		if invocation.Subcommand != "tessl" {
+			return application.inner.Execute(ctx, invocation)
+		}
+	case cli.CommandInit, cli.CommandInstall, cli.CommandRealize, cli.CommandUninstall:
 	default:
-		return application.inner.Execute(ctx, invocation)
-	}
-	// Producer conversion works on a package, not on a project's state.
-	if invocation.DryRun || invocation.Command == cli.CommandMigrate && invocation.Subcommand != "tessl" {
 		return application.inner.Execute(ctx, invocation)
 	}
 	root, err := realize.OpenProjectRoot(invocation.ProjectDirectory)
 	if err != nil {
+		if !managePolicy {
+			return application.inner.Execute(ctx, invocation)
+		}
 		result, commandErr := application.inner.Execute(ctx, invocation)
 		return result, applyError(commandErr, err, invocation.ProjectDirectory)
 	}
 	defer root.Close()
 	// State the command cannot load is the command's to refuse.
-	before, _, beforeErr := dependency.LoadRootStateFiles(root)
+	before, _, beforeErr := dependency.LoadRootStateForEdit(root)
 	result, commandErr := application.inner.Execute(ctx, invocation)
+	if preview {
+		if before.UpgradeFrom != 0 {
+			result.Notices = append(result.Notices, cli.Notice{Code: "schema_upgrade_pending",
+				Message: fmt.Sprintf("Run %s to upgrade agents.yaml from schemaVersion %d to %d.", cli.ProjectCommand(invocation.ProjectDirectory, "acr", "install"), before.UpgradeFrom, before.Project.SchemaVersion)})
+		}
+		return result, commandErr
+	}
+	if !managePolicy && before.UpgradeFrom == 0 {
+		return result, commandErr
+	}
 	if err := realize.VerifyProjectRoot(root); err != nil {
 		return result, applyError(commandErr, err, invocation.ProjectDirectory)
 	}
-	after, files, err := dependency.LoadRootStateFiles(root)
+	after, files, err := dependency.LoadRootStateForEdit(root)
+	if err == nil && before.UpgradeFrom != 0 && after.UpgradeFrom == 0 && after.Project.SchemaVersion > before.UpgradeFrom {
+		result.Notices = append(result.Notices, cli.Notice{Code: "schema_upgraded",
+			Message: fmt.Sprintf("Upgraded agents.yaml schemaVersion from %d to %d.", before.UpgradeFrom, after.Project.SchemaVersion)})
+	}
+	if !managePolicy {
+		return result, commandErr
+	}
 	if err != nil && beforeErr != nil && invocation.Command == cli.CommandUninstall && commandErr != nil && err.Error() == beforeErr.Error() {
 		// An unchanged read failure belongs to uninstall, which already supplied recovery.
 		return result, commandErr
@@ -191,7 +215,7 @@ func write(ctx context.Context, root *os.Root) (project dependency.Project, writ
 }
 
 func writeClaimed(root *os.Root) (dependency.Project, bool, error) {
-	state, _, err := dependency.LoadRootStateFiles(root)
+	state, _, err := dependency.LoadRootStateForEdit(root)
 	project := state.Project
 	if err != nil || project.Freshness == "" {
 		return project, false, err

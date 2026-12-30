@@ -288,7 +288,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			}
 		}
 	}
-	existing, beforeFiles, err := dependency.LoadStateFiles(projectDirectory)
+	existing, beforeFiles, err := dependency.LoadStateForEdit(projectDirectory)
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}

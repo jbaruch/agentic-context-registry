@@ -205,7 +205,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	defer project.Close()
-	state, beforeFiles, err := LoadRootStateFiles(project)
+	state, beforeFiles, err := LoadRootStateForEdit(project)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -271,7 +271,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
 		return ChangeResult{}, err
 	}
-	changed := !reflect.DeepEqual(before, state)
+	changed := state.UpgradeFrom != 0 || !reflect.DeepEqual(before, state)
 	if err := service.resolver.CheckWindowsPackages(ctx, state); err != nil {
 		return ChangeResult{}, err
 	}
@@ -364,7 +364,7 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 		return ChangeResult{}, err
 	}
 	defer project.Close()
-	state, beforeFiles, err := LoadRootStateFiles(project)
+	state, beforeFiles, err := LoadRootStateForEdit(project)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -392,7 +392,7 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 	if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
 		return ChangeResult{}, err
 	}
-	changed := !reflect.DeepEqual(before, state)
+	changed := state.UpgradeFrom != 0 || !reflect.DeepEqual(before, state)
 	// The lock schema also covers retained ownership after a source is removed.
 	if apply != nil && (state.Project.SchemaVersion == NPMProjectSchemaVersion || state.Lock.SchemaVersion == NPMLockSchemaVersion ||
 		state.Project.SchemaVersion == SkillsSHProjectSchemaVersion || state.Lock.SchemaVersion == SkillsSHLockSchemaVersion ||
@@ -443,7 +443,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 		return ChangeResult{}, err
 	}
 	defer project.Close()
-	state, beforeFiles, err := LoadRootStateFiles(project)
+	state, beforeFiles, err := LoadRootStateForEdit(project)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -468,7 +468,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	changed := !reflect.DeepEqual(before, state)
+	changed := state.UpgradeFrom != 0 || !reflect.DeepEqual(before, state)
 	if changed {
 		if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
 			return ChangeResult{}, err
@@ -521,7 +521,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 		return ChangeResult{}, err
 	}
 	defer project.Close()
-	state, beforeFiles, err := LoadRootStateFiles(project)
+	state, beforeFiles, err := LoadRootStateForEdit(project)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -544,7 +544,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	changed := !reflect.DeepEqual(before, state)
+	changed := state.UpgradeFrom != 0 || !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
 		if _, err := WriteRootStateFrom(ctx, project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
@@ -991,5 +991,5 @@ func cloneState(state State) State {
 	for index := range lock.Dependencies {
 		lock.Dependencies[index].Hold = cloneLockHold(lock.Dependencies[index].Hold)
 	}
-	return State{Project: project, Lock: lock}
+	return State{Project: project, Lock: lock, UpgradeFrom: state.UpgradeFrom}
 }

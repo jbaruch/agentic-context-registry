@@ -32,7 +32,10 @@ func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 	// Ordinary dependency rewrites can retire entire declarations or holds.
 	// Preserve the source for selection changes and additive installs.
 	if slices.Equal(old.Agents, next.Agents) && old.SharedSkills == next.SharedSkills && !reflect.DeepEqual(old.Dependencies, next.Dependencies) {
-		if len(next.Dependencies) <= len(old.Dependencies) && !onlyLocalPathsChanged(old.Dependencies, next.Dependencies) {
+		if len(next.Dependencies) == len(old.Dependencies) && !onlyLocalPathsChanged(old.Dependencies, next.Dependencies) {
+			return encoded, nil
+		}
+		if len(next.Dependencies) < len(old.Dependencies) && old.SchemaVersion >= next.SchemaVersion {
 			return encoded, nil
 		}
 		// A canonical input has no authored layout or comments to retain.
@@ -261,6 +264,22 @@ func (e *projectEdit) value(old, next *yaml.Node) error {
 		if len(removed) > 0 {
 			for _, n := range removed {
 				pos := e.offset(n)
+				if n.Kind == yaml.MappingNode && old.Style&yaml.FlowStyle == 0 && n.Style&yaml.FlowStyle == 0 {
+					// A block declaration spans the list marker through its last value.
+					start := strings.LastIndex(e.source[:pos], "-")
+					if start < 0 {
+						return fmt.Errorf("cannot locate dependency at agents.yaml line %d", n.Line)
+					}
+					end := e.offset(n.Content[len(n.Content)-1])
+					if newline := strings.IndexByte(e.source[end:], '\n'); newline >= 0 {
+						end += newline + 1
+					} else {
+						end = len(e.source)
+					}
+					start = strings.LastIndex(e.source[:start], "\n") + 1
+					e.edits = append(e.edits, replacement{start, end - start, ""})
+					continue
+				}
 				end := pos + len(n.Value)
 				if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
 					end += 2 // Agent IDs contain no characters that require escaping.

@@ -319,7 +319,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	var beforeFiles []realize.StateFile
 	var state State
 	plan := func() error {
-		state, beforeFiles, err = LoadRootStateFiles(opened)
+		state, beforeFiles, err = LoadRootStateForEdit(opened)
 		if err != nil {
 			return err
 		}
@@ -358,7 +358,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		if err := service.checkInstall(ctx, opened, &state, beforeFiles[0].BeforeContent); err != nil {
 			return err
 		}
-		result = ChangeResult{Changed: !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies, proposed: &state}
+		result = ChangeResult{Changed: state.UpgradeFrom != 0 || !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies, proposed: &state}
 		return nil
 	}
 	if dryRun {

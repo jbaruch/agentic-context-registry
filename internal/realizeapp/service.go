@@ -203,14 +203,18 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			var pending *realize.PendingTransactionError
 			if mode == realize.ModeDryRun && len(selected) == 0 && errors.As(err, &pending) && pending.Phase == realize.PendingRollback {
 				// The rooted loader validates both state and the realization ledger.
-				if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr == nil && len(state.Project.Agents) == 0 {
+				if state, _, loadErr := dependency.LoadRootStateForEdit(root); loadErr == nil && len(state.Project.Agents) == 0 {
 					return Result{}, errNoAgentsSelected
 				}
 			}
 			return Result{}, err
 		}
 	}
-	state, files, err := dependency.LoadRootStateFiles(root)
+	load := dependency.LoadRootStateForEdit
+	if mode == realize.ModeCheck {
+		load = dependency.LoadRootStateFiles
+	}
+	state, files, err := load(root)
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
 	}
@@ -245,7 +249,7 @@ func (service *Service) admitWindows(ctx context.Context, root *os.Root) ([]real
 	if err := dependency.CheckWindowsProjectTransactions(root); err != nil {
 		return nil, err
 	}
-	state, before, err := dependency.LoadRootStateFiles(root)
+	state, before, err := dependency.LoadRootStateForEdit(root)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +273,7 @@ func (service *Service) recoverForApply(ctx context.Context, project *realize.Pr
 	if err := dependency.AuthorizeRootRecovery(root); err != nil {
 		return false, err
 	}
-	if state, files, loadErr := dependency.LoadRootStateFiles(root); loadErr != nil {
+	if state, files, loadErr := dependency.LoadRootStateForEdit(root); loadErr != nil {
 		// Only rollback can repair unreadable state. Refuse before recovery
 		// can clean abandoned staging.
 		journal, committed, err := realize.RootRecoveryBeforeImages(root)
@@ -355,7 +359,7 @@ func (service *Service) RunState(ctx context.Context, projectDirectory string, s
 		return Result{}, err
 	}
 	defer root.Close()
-	expected, _, err := dependency.LoadRootStateFiles(root)
+	expected, _, err := dependency.LoadRootStateForEdit(root)
 	if err != nil {
 		return Result{}, err
 	}
@@ -523,7 +527,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	autoAntigravity := invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate) && slices.Contains(agentIDs, "antigravity")
 	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(skillLayout.DuplicateSkills()) > 0
 	if conflictingSharing && command == cli.CommandFreshness {
-		persisted, _, err := dependency.LoadRootStateFiles(root)
+		persisted, _, err := dependency.LoadRootStateForEdit(root)
 		if err != nil {
 			return Result{}, err
 		}
@@ -910,7 +914,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var finalLedger realize.Ledger
 	var finalLock []byte
 	finalize := func(next realize.Ledger) ([]realize.StateFile, error) {
-		live, files, err := dependency.LoadRootStateFiles(root)
+		live, files, err := dependency.LoadRootStateForEdit(root)
 		if err != nil {
 			return nil, err
 		}

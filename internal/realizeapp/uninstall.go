@@ -101,7 +101,7 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 		}
 		defer func() { err = errors.Join(err, project.Close()) }()
 	}
-	state, before, loadErr := dependency.LoadRootStateFiles(root)
+	state, before, loadErr := dependency.LoadRootStateForEdit(root)
 	if loadErr != nil && !dependency.LockMatchesRollbackProject(root) {
 		state.Project, err = dependency.LoadProject(root.Name())
 		if err != nil {
@@ -240,7 +240,7 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 		}
 		// A state-only write leaves an unrelated journal alone. Since neither
 		// state file is in the journal, it is safe to load state to select this path.
-		state, _, err := dependency.LoadRootStateFiles(root)
+		state, _, err := dependency.LoadRootStateForEdit(root)
 		if err != nil {
 			return false, err
 		}
@@ -419,6 +419,10 @@ func planUninstallRecovery(ctx context.Context, snapshot adapter.Snapshot, affec
 
 func (service *Service) uninstallStateFiles(before []realize.StateFile, live, next dependency.State) ([]realize.StateFile, error) {
 	projectData, lockData, err := service.marshalState(next)
+	if err != nil {
+		return nil, err
+	}
+	projectData, err = dependency.PreserveSelectionEdit(before[0].BeforeContent, projectData)
 	if err != nil {
 		return nil, err
 	}

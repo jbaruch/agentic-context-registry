@@ -141,7 +141,7 @@ func CheckMissingLock(directory string) error {
 	defer root.Close()
 	// Unreadable state belongs to transaction recovery. A failed read does
 	// not establish that the ledger is missing.
-	state, _, stateErr := dependency.LoadRootStateFiles(root)
+	state, _, stateErr := dependency.LoadRootStateForEdit(root)
 	if stateErr != nil || len(state.Lock.Realization) != 0 {
 		return nil
 	}
