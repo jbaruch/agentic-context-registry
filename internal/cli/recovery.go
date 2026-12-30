@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,7 +16,6 @@ type commandLineKey struct{}
 type commandLine struct {
 	command  Command
 	project  string
-	cwd      string
 	options  [][]string
 	operands []string
 	wait     func() error
@@ -101,29 +99,13 @@ func (line commandLine) recoveryCommand(command Command, agents []string) string
 	if command != line.command {
 		line.operands = nil
 	}
-	return renderProjectCommand(args, line.projectPath(), line.operands)
-}
-
-func (line commandLine) projectPath() string {
-	if line.cwd == "" {
-		return line.project
-	}
-	if line.project == "." {
-		return line.cwd
-	}
-	// A removed caller can no longer be traversed even to reach its parent.
-	if rest, ok := strings.CutPrefix(line.project, "../"); ok {
-		if _, err := os.Stat(line.cwd); errors.Is(err, os.ErrNotExist) {
-			return strings.TrimSuffix(filepath.Dir(line.cwd), "/") + "/" + rest
-		}
-	}
-	return strings.TrimSuffix(line.cwd, "/") + "/" + line.project
+	return renderProjectCommand(args, line.project, line.operands)
 }
 
 // RecoveryProject returns the original project directory for a continuation.
 func RecoveryProject(ctx context.Context, fallback string) string {
 	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok && line.project != "" {
-		return line.projectPath()
+		return line.project
 	}
 	return fallback
 }
@@ -135,34 +117,16 @@ func ProjectCommand(root string, words ...string) string {
 
 const noProjectCommand = "restore access to the working directory and retry the original command"
 
-// projectArgument keeps ".." after symlinks meaningful in a copied command.
-func projectArgument(root string) ([]string, error) {
-	if !filepath.IsAbs(root) {
-		var err error
-		if filepath.Separator == '/' && root != "" && root != "." {
-			var cwd string
-			cwd, err = os.Getwd()
-			root = strings.TrimSuffix(cwd, "/") + "/" + root
-		} else {
-			root, err = filepath.Abs(root)
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return []string{"--project", root}, nil
-}
-
 func renderProjectCommand(words []string, root string, operands []string) string {
 	args := make([]string, 0, len(words)+len(operands)+3)
 	for _, word := range words {
 		args = append(args, recoveryWord(word, false))
 	}
-	project, err := projectArgument(root)
+	project, err := filepath.Abs(root)
 	if err != nil {
 		return noProjectCommand
 	}
-	args = append(args, project[0], recoveryWord(project[1], true))
+	args = append(args, "--project", recoveryWord(project, true))
 	if len(operands) > 0 {
 		args = append(args, "--")
 		for _, operand := range operands {
@@ -176,7 +140,7 @@ func renderProjectCommand(words []string, root string, operands []string) string
 // over a preview or lock-only flag that would skip realization.
 func InstallForUninstall(ctx context.Context, project string, operand string) string {
 	if original, ok := ctx.Value(commandLineKey{}).(commandLine); ok {
-		project = original.projectPath()
+		project = original.project
 	}
 	line := commandLine{command: CommandInstall, project: project}
 	if operand != "" {

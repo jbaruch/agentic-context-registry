@@ -243,11 +243,11 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 		if len(format) != 0 && (journeyError(t, refusal.stderr)["code"] != cli.CodeLocalSourceUnauthorized || journeyEnvelope(t, refusal.stderr)["result"] != nil) {
 			t.Fatalf("wrong JSON refusal: %s", refusal.stderr)
 		}
-		if refusal.stdout != "" || !strings.Contains(refusal.stderr, cli.CodeLocalSourceUnauthorized) ||
+		if refusal.stdout != "" || !strings.Contains(refusal.stderr, "local recovery authorization could not be verified") ||
 			!strings.Contains(refusal.stderr, "preserve the owning worktree, journal and recovery record") ||
 			!strings.Contains(refusal.stderr, "original Git registration and matching authorization") ||
 			!strings.Contains(refusal.stderr, "leave the records intact and escalate") ||
-			strings.Count(refusal.stderr, "retry prepare-exclusion from that verified project") != 1 ||
+			strings.Count(refusal.stderr, "retry 'acr prepare-exclusion' there") != 1 ||
 			strings.Contains(refusal.stderr, "acr install") || strings.Contains(refusal.stderr, "acr uninstall") ||
 			strings.Contains(refusal.stderr, "retry the command") ||
 			strings.Contains(refusal.stderr, "git worktree remove") {

@@ -1348,22 +1348,17 @@ func TestInitWithDeclaredPackagesAndNoLock(t *testing.T) {
 	if err := os.CopyFS(filepath.Join(root, "package"), os.DirFS("../../examples/minimal")); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(root)
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("package", "alias"); err != nil {
-		t.Fatal(err)
-	}
 	app := installedApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, nil, "codex")
-	out, diag, exit := runSetupCLI(t, app, "init", "--agent", "codex", "--freshness", "none", "--project", "alias/..")
-	want := "acr install file:package --project '" + cwd + "/alias/..'"
-	if exit != 0 || !strings.HasSuffix(strings.TrimSpace(out), want) {
-		t.Fatalf("want %s, exit %d: %s %s", want, exit, out, diag)
+	out, diag, exit := runSetupCLI(t, app, "init", "--agent", "codex", "--freshness", "none", "--project", root)
+	grant := "acr install file:package --lock-only --project '" + root + "'"
+	install := "acr install --project '" + root + "'"
+	if exit != 0 || !strings.HasSuffix(strings.TrimSpace(out), grant+"\n"+install) {
+		t.Fatalf("init exit %d: %s %s", exit, out, diag)
 	}
-	if _, diag, exit := runSetupCLI(t, app, "install", "file:package", "--project", cwd+"/alias/.."); exit != 0 {
-		t.Fatalf("suggested install failed: %s", diag)
+	for _, args := range [][]string{{"install", "file:package", "--lock-only"}, {"install"}} {
+		if _, diag, exit := runSetupCLI(t, app, append(args, "--project", root)...); exit != 0 {
+			t.Fatalf("suggested install failed: %s", diag)
+		}
 	}
 }
 

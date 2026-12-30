@@ -605,9 +605,6 @@ func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectD
 		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 	} else if len(result.Project.Dependencies) != 0 {
 		commands := result.Project.SchemaUpgradeCommands(projectDirectory)
-		if len(commands) == 2 && len(result.Project.Dependencies) == 1 {
-			commands = []string{cli.ProjectCommand(projectDirectory, "acr", "install", "file:"+result.Project.Dependencies[0].Path)}
-		}
 		followup = "To install the declared packages, run:\n" + strings.Join(commands, "\n")
 	}
 	if len(result.Agents) > 1 {

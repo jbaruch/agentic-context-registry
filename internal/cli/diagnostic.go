@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -41,11 +42,11 @@ func (in Invocation) AuthorCommand() diagnostic.CommandLine {
 		flag("--skill", in.EvalSkill)
 		flag("--runner", in.EvalRunner)
 	}
-	project, err := projectArgument(in.ProjectDirectory)
+	project, err := filepath.Abs(in.ProjectDirectory)
 	if err != nil {
 		return noProjectCommand
 	}
-	args = append(args, project...)
+	args = append(args, "--project", project)
 	if in.Command == CommandLint {
 		flag("--root", in.SkillPackageRoot)
 		if in.SkillMaxLines > 0 {

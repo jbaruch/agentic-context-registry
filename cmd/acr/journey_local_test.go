@@ -128,7 +128,11 @@ func TestLocalBuiltCLIJourney(t *testing.T) {
 	before = project.snapshot()
 	for _, args := range [][]string{{"realize"}, {"check"}, {"install"}, {"freshness", "run", "--policy", "install"}} {
 		result := project.runBinary(binary, 1, args...)
-		if !strings.Contains(result.output(), "local_source_unauthorized") {
+		reason := "has not authorized the directory"
+		if args[0] == "check" {
+			reason = "local directory is not authorized on this machine"
+		}
+		if !strings.Contains(result.output(), reason) || !strings.Contains(result.output(), "acr install file:"+pathFromProject) {
 			t.Fatalf("implicit adoption: %s", result.output())
 		}
 		project.assertUnchanged(before, "unauthorized local source")
@@ -209,6 +213,86 @@ func TestLocalMatchesReleaseNativeOutput(t *testing.T) {
 	}
 	if !reflect.DeepEqual(local.Lock.Realization, loadJourneyState(t, project).Lock.Realization) {
 		t.Fatal("local/release ledger differs")
+	}
+}
+
+func TestProjectAcrossSymlinkParent(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("Unix traversal of .. after a symlink")
+	}
+	binary := journeyBuiltBinary(t)
+	for _, name := range []string{"init", "init from advice", "list", "install", "realize"} {
+		t.Run(name, func(t *testing.T) {
+			b := newJourneyProject(t, nil)
+			a := t.TempDir()
+			writeProjectText(t, a, "agents.yaml", "caller bytes\n")
+			writeProjectText(t, a, "future/marker", "caller bytes\n")
+			if err := os.Mkdir(b.path("child"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(b.path("child"), filepath.Join(a, "link")); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshotProjectTree(t, a)
+			t.Chdir(a)
+			const project = "link/.."
+			replay := func(command string) {
+				t.Helper()
+				cmd := exec.CommandContext(t.Context(), "sh", "-ec", `acr() { "$binary" "$@"; }`+"\n"+command)
+				cmd.Dir = t.TempDir()
+				cmd.Env = append(cmd.Environ(), "binary="+binary)
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("replay %q: %v\n%s", command, err, output)
+				}
+			}
+			switch name {
+			case "init":
+				b.runExact(0, "init", "--agent", "codex", "--freshness", "none", "--project", project)
+				if got := readProjectFile(t, b, "agents.yaml"); !strings.Contains(got, "codex") {
+					t.Fatal(got)
+				}
+			case "init from advice":
+				diag := b.runExact(2, "migrate", "tessl", "--agent", "codex", "--project", project+"/future").stderr
+				_, command, ok := strings.Cut(diag, "with acr init ")
+				if !ok {
+					t.Fatal(diag)
+				}
+				if err := os.Mkdir(b.path("future"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				replay("acr init " + strings.Replace(strings.TrimSuffix(strings.TrimSpace(command), "."), "--agent NAME", "--agent codex --freshness none --non-interactive", 1))
+				if got := readProjectText(t, b.root, "future/agents.yaml"); !strings.Contains(got, "codex") {
+					t.Fatal(got)
+				}
+			default:
+				pkg := newJourneySmallPackage(t, "local/selected", "1.0.0")
+				if err := dependency.ExtractPackageArchive(pkg.archive, b.path("pkg")); err != nil {
+					t.Fatal(err)
+				}
+				writeProjectText(t, b.root, "agents.yaml", "schemaVersion: 5\nagents: [codex]\nfreshness: none\ndependencies: [{source: github:local/selected, requested: local, path: pkg}]\n")
+				switch name {
+				case "list":
+					missing := b.runExact(0, "list", "--project", project).stdout
+					_, commands, ok := strings.Cut(missing, "run these commands in order:\n")
+					if !ok || !strings.Contains(commands, "file:pkg") {
+						t.Fatal(missing)
+					}
+					replay(commands)
+				case "install":
+					b.runExact(0, "install", "file:pkg", "--project", project)
+				case "realize":
+					b.run(0, "install", "file:pkg", "--lock-only")
+					b.runExact(0, "realize", "--project", project)
+				}
+				if got := loadJourneyState(t, b).Lock.Dependencies; len(got) != 1 || got[0].Source != pkg.source {
+					t.Fatalf("locked packages: %+v", got)
+				}
+				if got := readProjectFile(t, b, "AGENTS.md"); !strings.Contains(got, "local/selected") {
+					t.Fatal(got)
+				}
+			}
+			assertTreeUnchanged(t, before, a, name)
+		})
 	}
 }
 

@@ -260,6 +260,40 @@ type parsedFlags struct {
 	evalRepeats       int
 }
 
+// Keep the caller's spelling unless lexical cleaning would select another
+// directory. A local package path can depend on the project's symlink alias.
+func selectedProject(value string) string {
+	if filepath.Separator != '/' || !strings.Contains("/"+value+"/", "/../") {
+		return value
+	}
+	raw := value
+	if !filepath.IsAbs(raw) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return value
+		}
+		raw = cwd + "/" + raw
+	}
+	dir := strings.TrimRight(raw, "/")
+	info, err := os.Stat(dir)
+	for os.IsNotExist(err) {
+		parent, name := filepath.Split(dir)
+		if name == ".." || parent == "" {
+			return value
+		}
+		dir = strings.TrimRight(parent, "/")
+		info, err = os.Stat(dir)
+	}
+	if err == nil && info.IsDir() {
+		if clean, err := os.Stat(filepath.Clean(dir)); err != nil || !os.SameFile(info, clean) {
+			if physical, err := filepath.EvalSymlinks(dir); err == nil {
+				return physical + raw[len(dir):]
+			}
+		}
+	}
+	return value
+}
+
 func parseInvocation(command Command, args []string, capture ...*commandLine) (Invocation, bool, error) {
 	spec := commandSpecs[command]
 	flags, positionals, err := parseFlags(spec, args)
@@ -320,9 +354,9 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 				return Invocation{}, false, usageError("Run acr skill show to read the bundled skill. For setup, use --project from an existing project directory on macOS or Linux")
 			}
 			// Shell cd processes ".." logically, so give it an existing physical directory.
-			project, err := projectArgument(positionals[1])
+			dir, err := filepath.EvalSymlinks(selectedProject(positionals[1]))
 			if err == nil && positionals[1] != "" {
-				if dir, err := filepath.EvalSymlinks(project[1]); err == nil {
+				if dir, err := filepath.Abs(dir); err == nil {
 					words := []string{"acr", "skill", "setup", "--project"}
 					for _, option := range flags.options {
 						words = append(words, option...)
@@ -599,7 +633,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, err
 			}
 			index = next
-			flags.projectDirectory = value
+			flags.projectDirectory = selectedProject(value)
 		case "--root", "--max-lines", "--runner", "--model", "--skill", "--repeats":
 			if !(spec.command == CommandEval && (name == "--skill" || name == "--repeats" || name == "--runner") ||
 				spec.command == CommandReview && (name == "--runner" || name == "--model") ||

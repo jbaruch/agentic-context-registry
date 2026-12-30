@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -55,42 +54,5 @@ func TestRecoveryAfterInvokingDirectoryIsRemoved(t *testing.T) {
 	}
 	if output, err := cmd.CombinedOutput(); err != nil || string(output) != "selected project" {
 		t.Fatalf("pasting %q returned %q, %v", command, output, err)
-	}
-}
-
-func TestSetupRecoveryUsesSelectedProject(t *testing.T) {
-	project := t.TempDir()
-	t.Chdir(t.TempDir())
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	child := filepath.Join(project, "child")
-	if err := os.Mkdir(child, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(child, "alias"); err != nil {
-		t.Fatal(err)
-	}
-	app := ApplicationFunc(func(ctx context.Context, in Invocation) (Result, error) {
-		if in.ProjectDirectory != "alias/.." {
-			t.Errorf("dispatched to %q, want alias/..", in.ProjectDirectory)
-		}
-		want := "acr " + string(in.Command) + " --project '" + cwd + "/alias/..'"
-		if got := RecoveryCommand(ctx, in.Command, nil); got != want {
-			t.Errorf("got %q, want %q", got, want)
-		}
-		return Result{}, nil
-	})
-	for _, command := range []string{"check", "init", "install"} {
-		var stderr bytes.Buffer
-		if exit := New(io.Discard, &stderr, app, Build{}).Run(t.Context(), []string{command, "--project", "alias/.."}); exit != ExitSuccess {
-			t.Fatalf("%s exit %d: %s", command, exit, &stderr)
-		}
-	}
-	var stderr bytes.Buffer
-	New(io.Discard, &stderr, app, Build{}).Run(t.Context(), []string{"migrate", "tessl", "--agent", "codex", "--project", "alias/../future"})
-	if !strings.Contains(stderr.String(), "acr init --agent NAME --project '"+cwd+"/alias/../future'") {
-		t.Fatalf("missing project advice: %s", &stderr)
 	}
 }

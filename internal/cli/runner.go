@@ -82,8 +82,8 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		if err == nil {
 			err = root.Close()
 		}
-		if err == nil && filepath.Separator == '/' && !filepath.IsAbs(original.project) {
-			original.cwd, err = os.Getwd()
+		if err == nil && !filepath.IsAbs(original.project) {
+			original.project, err = filepath.Abs(original.project)
 		}
 		if err != nil {
 			const fix = "restore directory access or verify --project"
