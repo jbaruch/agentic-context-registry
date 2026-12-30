@@ -90,7 +90,7 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 			err = cli.Error{ExitCode: cli.ExitOperational, Code: "skill_operation_cancelled", Cause: ctx.Err(), Actionable: true}.WithMessage("not processed after interruption\nrerun to process this skill")
 		} else {
 			result, err = app.executeSkill(ctx, invocation, root, i+1, len(paths), stopped)
-			if i == 0 && errors.Is(err, agentexec.ErrExecutableUnavailable) {
+			if errors.Is(err, agentexec.ErrExecutableUnavailable) && !slices.ContainsFunc(rows, func(row skillRow) bool { return row.Error == nil }) {
 				firstMissing = err
 			}
 			// A single skill can time out or provoke a tool attempt on a working runner.

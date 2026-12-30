@@ -179,9 +179,6 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 			result.Notices = []Notice{noticef(failure.Code, "%s No new check ran. No project files changed. Check now with `%s`.", failure.Err, retry)}
 			return result, failure
 		}
-		if policy == freshness.PolicyOutdated && os.Getenv("ACR_FRESHNESS_STALE_UPDATE") == "1" {
-			result.Notices = []Notice{noticef(CodeOutdated, "The project changed after an update was found. Check current dependencies with `%s`.", checkNow(root, policy))}
-		}
 		return result, nil
 	}
 
@@ -209,6 +206,10 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 	var classified *RunError
 	if err != nil {
 		classified = classifyFailure(err)
+		if ctx.Err() != nil && classified.Code == CodeOffline {
+			// The caller stopped the check, so a failed request says nothing about the network.
+			classified = &RunError{Code: CodeUpdateFailed, ExitCode: 1, Outcome: freshness.OutcomeFailed, Err: ctx.Err()}
+		}
 		outcome = classified.Outcome
 		if configErr != nil {
 			result.Notices = append(result.Notices, projectStateLoadNotice(root, configErr))

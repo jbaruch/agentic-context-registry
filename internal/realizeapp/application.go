@@ -107,39 +107,36 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		authorize := func(projectDirectory string) error {
 			err := dependency.AuthorizePendingLocalRecovery(projectDirectory)
 			if local := dependency.LocalCLIError(err); local != nil {
-				local.Message = local.Code + ": local recovery authorization could not be verified. To recover, preserve the owning worktree, journal and fence. Locate or restore the verified owning project with its original Git registration and matching authorization, then retry 'acr prepare-exclusion' there. If you cannot verify the owner or authorization, leave the records intact and escalate."
+				local.Message = local.Code + ": local recovery authorization could not be verified. To recover, preserve the owning worktree, journal and recovery record. Locate or restore the verified owning project with its original Git registration and matching authorization, then retry 'acr prepare-exclusion' there. If you cannot verify the owner or authorization, leave the records intact and escalate."
 				local.Actionable = true
 				return local
 			}
 			return err
 		}
-		if err := realize.PrepareGitExclusion(ctx, invocation.ProjectDirectory, authorize); err != nil {
+		message, err := realize.PrepareExclusionRemoval(ctx, invocation.ProjectDirectory, authorize)
+		if err != nil {
 			var scoped *cli.Error
 			if errors.As(err, &scoped) {
 				return cli.Result{}, err
 			}
 			return cli.Result{}, realizationError(ctx, err, invocation.Command)
 		}
-		const message = "Prepared the owning worktree for removal. You can now remove it with Git. The shared exclusion fence remains until reconciliation from a surviving worktree."
-		return cli.Result{Message: "Prepared the owning worktree for removal.\nYou can now remove it with Git.\nThe shared exclusion fence remains until reconciliation from a surviving worktree.", Value: map[string]string{"message": message}}, nil
+		return cli.Result{Message: message, Value: map[string]string{"message": message}}, nil
 	case cli.CommandReconcileExclusion:
-		if err := realize.ReconcileGitExclusion(ctx, invocation.ProjectDirectory, invocation.ExclusionFenceHash); err != nil {
+		message := "Removed the prepared recovery record. Shared files and project output were unchanged."
+		err := realize.ReconcileGitExclusion(ctx, invocation.ProjectDirectory, invocation.ExclusionFenceHash)
+		if err == realize.ErrNoPendingExclusion {
+			message = "There is no pending recovery record here. Nothing was written. Retry the original ACR command."
+		} else if err != nil {
 			return cli.Result{}, realizationError(ctx, err, invocation.Command)
 		}
-		return cli.Result{Message: "Retired the prepared Git exclusion fence. Shared files and project outputs were left unchanged."}, nil
+		return cli.Result{Message: message, Value: map[string]string{"message": message}}, nil
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
 	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track, mode == realize.ModeApply, nil, &invocation)
 	const rollbackMessage = "Rolled back the interrupted transaction."
 	if err != nil {
-		var pending *realize.PendingTransactionError
-		if (mode == realize.ModeCheck || mode == realize.ModeDryRun) && errors.As(err, &pending) && pending.Phase == realize.PendingRollback {
-			refusal := dependency.StateTransactionCLIError(err)
-			refusal.Message += ". Recover with the appropriate mutating ACR command in the verified owning project. For interrupted setup, run plain 'acr realize' there before retrying setup."
-			refusal.Actionable = true
-			return cli.Result{}, refusal
-		}
 		var output cli.Result
 		if result.RolledBack {
 			output = cli.Result{Message: rollbackMessage, Value: map[string]bool{"rolledBack": true}}
@@ -156,7 +153,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
-	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices)}, nil
+	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices, mode == realize.ModeApply && !result.Plan.HasChanges())}, nil
 }
 
 // resolveThenRealize runs the dependency step, which writes agents.yaml and
@@ -217,7 +214,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
-	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices))
+	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges()))
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
@@ -323,7 +320,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		PackageContents: result.contents,
 		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
-		Notices:         realizationNotices(invocation, result.Notices),
+		Notices:         realizationNotices(invocation, result.Notices, false),
 	}, nil
 }
 
@@ -386,10 +383,13 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	return message + "."
 }
 
-func realizationNotices(invocation cli.Invocation, notices []adapter.Notice) []cli.Notice {
+func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {
 	result := make([]cli.Notice, 0, len(notices))
 	session := invocation.SessionMaintenance()
 	for _, notice := range notices {
+		if unchangedApply && invocation.Output != cli.OutputJSON && notice.Code == adapter.CodeHookSkipped {
+			continue
+		}
 		if session && freshness.RoutineRealizationNotice(notice) {
 			continue
 		}
@@ -507,7 +507,8 @@ func realizationError(ctx context.Context, err error, command cli.Command) error
 		actionable := preserveConflict != nil && diagnostic.AdviceText(err) != ""
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err, Actionable: actionable}
 	}
-	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err, Actionable: gitActionable}
+	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
 	failure.TextMessage = diagnostic.AdviceText(err)
+	failure.Actionable = gitActionable || command == cli.CommandPrepareExclusion && failure.TextMessage != ""
 	return failure
 }

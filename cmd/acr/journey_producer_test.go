@@ -92,7 +92,7 @@ func journeyReviewRunners(t *testing.T) int {
 	stdout, stderr, exit := runACR(t, journeyBuiltBinary(t), args, env)
 	result := journeyResult(t, stdout)
 	instructions, _ := result["instructions"].(string)
-	retry := "acr review --json --project " + diagnostic.SingleQuote(project.root)
+	retry := "acr review --runner claude-code --json --project " + diagnostic.SingleQuote(project.root)
 	if runners, ok := result["runners"].([]any); !ok || len(runners) != 0 ||
 		exit != 0 || stderr != "" || !strings.Contains(instructions, "Install") || !strings.HasSuffix(instructions, retry) {
 		t.Fatalf("runner discovery omitted the installation or scoped retry: %q / %q", stdout, stderr)

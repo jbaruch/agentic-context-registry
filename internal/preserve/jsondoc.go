@@ -3,7 +3,9 @@ package preserve
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -144,10 +146,8 @@ func (document *jsonDocument) apply(desired []adapter.ConfigEntry, previous map[
 		currentIdentity := adapter.CanonicalEntryKey(location.container, location.kind, location.key)
 		sameLocation := identity == currentIdentity || (entry.Kind == adapter.ConfigElement && location.kind == adapter.ConfigElement && sameContainer(entry.Container, location.container))
 		if sameLocation {
-			if compact, changed := compactJSON(adapter.ConfigJSON, location.raw); changed && bytes.Equal(compact, entry.EncodedValue) {
-				// The same value in another tool's layout: keep it as written rather than fight that
-				// tool's formatter, but record the compact value so any later layout still matches.
-				rawByIdentity[identity] = compact
+			if keepForeignLayout(location, entry.EncodedValue) {
+				rawByIdentity[identity] = entry.EncodedValue
 				delete(desiredByOwner, owner)
 				continue
 			}
@@ -675,4 +675,76 @@ func renderJSONBuildNode(out *bytes.Buffer, node *jsonBuildNode) {
 // field, so a whole-member removal needs no separate span.
 func (document *jsonDocument) tableSpan([]string) ([]configEdit, []*configLocation, bool) {
 	return nil, nil, false
+}
+
+// Field order shared by the JSON hook writers. Older Claude hooks have args.
+type jsonHook struct {
+	Matcher    string     `json:"matcher,omitempty"`
+	Hooks      []jsonHook `json:"hooks,omitzero"`
+	Type       string     `json:"type,omitempty"`
+	Command    string     `json:"command,omitempty"`
+	Args       []string   `json:"args,omitzero"`
+	Timeout    int        `json:"timeout,omitempty"`
+	FailClosed bool       `json:"failClosed,omitempty"`
+	Bash       string     `json:"bash,omitempty"`
+	Cwd        string     `json:"cwd,omitempty"`
+	TimeoutSec int        `json:"timeoutSec,omitempty"`
+}
+
+func renderJSONHook(location *configLocation) []byte {
+	// A lossy Unicode decode must never turn an edit into a ledger match.
+	raw := jsontext.Value(location.raw)
+	if raw.Kind() != '{' || !raw.IsValid() {
+		return nil
+	}
+	var value any
+	if location.kind == adapter.ConfigField {
+		// Antigravity writes a named map field with sorted keys at every level.
+		if len(location.container) != 0 || !decodeJSONNumbers(location.raw, &value) {
+			return nil
+		}
+	} else {
+		if len(location.container) != 2 || location.container[0] != "hooks" {
+			return nil
+		}
+		var hook jsonHook
+		if json.Unmarshal(location.raw, &hook) != nil {
+			return nil
+		}
+		value = hook
+	}
+	rendered, err := json.Marshal(value)
+	// A struct decode can drop unknown fields or fold case. Neither is an
+	// equivalent spelling of the observed entry.
+	if err != nil || !sameJSONBytes(location.raw, rendered) {
+		return nil
+	}
+	return rendered
+}
+
+// keepForeignLayout reports whether raw is ACR's value in another tool's
+// layout or key order. Literal <, > and & restore ACR's Go-escaped spelling.
+func keepForeignLayout(location *configLocation, written []byte) bool {
+	compact, _ := compactJSON(adapter.ConfigJSON, location.raw)
+	if bytes.Equal(compact, written) {
+		return true
+	}
+	escaped, _ := canonicalJSON(adapter.ConfigJSON, location.raw)
+	if bytes.Equal(escaped, written) {
+		return false
+	}
+	return bytes.Equal(renderJSONHook(location), written)
+}
+
+// sameJSONBytes compares two JSON values by content, so key order and layout
+// do not matter.
+func sameJSONBytes(a, b []byte) bool {
+	var have, want any
+	return decodeJSONNumbers(a, &have) && decodeJSONNumbers(b, &want) && reflect.DeepEqual(have, want)
+}
+
+func decodeJSONNumbers(raw []byte, value *any) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return decoder.Decode(value) == nil // the offset parser already validated the complete document
 }

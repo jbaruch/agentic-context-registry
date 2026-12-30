@@ -370,7 +370,7 @@ func TestCommittedVendorCleanupCLI(t *testing.T) {
 		contents := "schemaVersion: not-an-integer\n" + body
 		writeVendorFixture(t, root, lock, contents, 0o644)
 		assertFailure(t, []string{"realize"}, cli.CodeRecoveryConflict, []string{"fix or remove", "acr install", "then retry"},
-			"preserve the current files, journal and any matching fence", "recorded after-hash "+afterHash,
+			"preserve the current files, journal and any matching recovery record", "recorded after-hash "+afterHash,
 			"independently verified committed bytes", "not the journal's before-image or a regenerated lock",
 			"run 'acr realize' in the owning project with a compatible CLI", "Otherwise leave the state intact and escalate")
 		_, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandRealize, ProjectDirectory: root})

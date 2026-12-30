@@ -93,7 +93,7 @@ func listReviewRunners(ctx context.Context, input cli.Invocation) cli.Result {
 	if input.SkillPath != "" {
 		target = "only " + cli.DiagnosticToken(input.SkillPath)
 	}
-	runner, install := "", "Install a supported CLI such as claude and add its directory to PATH using an absolute path. "
+	runner, install := "claude-code", "Install claude and add its directory to PATH using an absolute path. "
 	message := "No supported runners detected. "
 	if len(runners) > 0 {
 		runner, install = runners[0], ""
