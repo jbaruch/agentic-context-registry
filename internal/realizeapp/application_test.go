@@ -995,7 +995,17 @@ func TestCheckMixedDependencyErrorCode(t *testing.T) {
 			if err := os.Rename(source, filepath.Join(project, "moved")); err != nil {
 				t.Fatal(err)
 			}
-			msg := operationalFailure(t, NewApplication(noRemote{}), "check", project, "json", tc.code)
+			app := NewApplication(noRemote{})
+			msg := operationalFailure(t, app, "check", project, "json", tc.code)
+			first := tc.remote
+			if tc.code == cli.CodeLocalSourceUnavailable {
+				first = "github:owner/plugin"
+			}
+			if !strings.HasPrefix(msg, "materialize "+first+": ") || strings.Contains(msg, "Restore the local directories") ||
+				!strings.Contains(msg, "; retry the command, then report the failure at ") {
+				t.Errorf("JSON must report the original first failure: %s", msg)
+			}
+			msg = operationalFailure(t, app, "check", project, "text", tc.code)
 			if !strings.Contains(msg, tc.remote) || !strings.Contains(msg, "remote must not be called") ||
 				!strings.Contains(msg, "github:owner/plugin") || !strings.Contains(msg, `local directory "local" is unavailable`) ||
 				strings.Contains(msg, "acr uninstall") || strings.Contains(msg, "acr install") {

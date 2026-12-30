@@ -17,7 +17,8 @@ import (
 
 // Planner produces a deterministic, precondition-bound realization plan.
 type Planner struct {
-	git gitInspector
+	git            gitInspector
+	previewCleanup bool
 }
 
 // NewPlanner constructs the production planner.
@@ -578,6 +579,10 @@ func (planner *Planner) planGitExclusions(ctx context.Context, root *os.Root, gi
 		}
 		if claim == nil {
 			defer opened.Close()
+			// Preview may inspect registrations without taking the apply lock.
+			if planner.previewCleanup {
+				claim = &gitExclusionClaim{root: opened, layout: gitState.layout, probeOnly: true}
+			}
 		}
 		excludeRoot, excludePath = opened, gitExcludeName
 	}

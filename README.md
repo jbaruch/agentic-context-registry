@@ -176,7 +176,7 @@ Removed github:jbaruch/ffa-acr-dogfood@v0.9.39.
 Agents: claude-code, codex, cursor
 Edited .agents/registry.lock
 …
-Edited CLAUDE.md (remove final managed entries while preserving unmanaged content)
+Edited CLAUDE.md (package content removed, rest kept)
 …
 ```
 

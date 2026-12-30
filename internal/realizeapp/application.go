@@ -335,7 +335,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		}
 		return cli.Result{}, realizationError(ctx, err, invocation)
 	}
-	result, err := application.service.uninstall(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun, invocation.LockOnly)
+	result, err := application.service.uninstall(ctx, invocation)
 	if err != nil {
 		if errors.Is(err, errUninstallRolledBack) {
 			return cli.Result{Value: map[string]bool{"rolledBack": true}}, cli.NewActionableError(cli.Error{
@@ -391,7 +391,11 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 	} else if len(result.Agents) > 0 {
 		fmt.Fprintf(&message, "\nAgents: %s", strings.Join(result.Agents, ", "))
 	}
-	for _, op := range result.Plan.Operations {
+	operations := result.Plan.Operations
+	if len(operations) == 0 {
+		operations = result.stateChanges
+	}
+	for _, op := range operations {
 		action, preview := "Edited", "Would edit"
 		reason := ""
 		switch {
@@ -404,7 +408,9 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 			if op.Kind == realize.OperationPreserve || op.BeforeHash == op.AfterHash {
 				action, preview = "Kept", "Would keep"
 			}
-			reason = " (" + diagnostic.Escape(op.Reason) + ")"
+			reason = " (" + uninstallReason(op.Reason) + ")"
+		case op.UnchangedFile():
+			continue
 		case op.Kind == realize.OperationCreate:
 			action, preview = "Created", "Would create"
 		}
@@ -413,7 +419,32 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 		}
 		fmt.Fprintf(&message, "\n%s %s%s", action, diagnostic.Escape(op.Path), reason)
 	}
+	if result.VendorTreeRemoval != nil {
+		action := "Deleted"
+		if dryRun {
+			action = "Would delete"
+		}
+		for _, path := range result.VendorTreeRemoval.FilePaths() {
+			fmt.Fprintf(&message, "\n%s %s", action, diagnostic.Escape(path))
+		}
+	}
 	return message.String()
+}
+
+func uninstallReason(reason string) string {
+	switch reason {
+	case "remove final managed entries while preserving unmanaged content":
+		return "package content removed, rest kept"
+	case "drop ownership while retaining a tracked target":
+		return "Git tracks it, ACR stops managing it"
+	case "remove managed content while retaining a tracked target":
+		return "package content removed, Git-tracked file kept"
+	case "remove managed entries while retaining newly added unmanaged content":
+		return "package content removed, your additions kept"
+	case "adapter explicitly preserved the current target":
+		return "agent leaves this file as is"
+	}
+	return diagnostic.Escape(reason)
 }
 
 func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {
@@ -549,7 +580,7 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 			return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), TextMessage: message, Cause: err, Actionable: true}
 		}
 		// A preservation refusal with its own remedy needs no generic recovery line.
-		actionable := (engineConflict != nil || preserveConflict != nil) && diagnostic.AdviceText(err) != ""
+		actionable := (preserveConflict != nil || engineConflict != nil && invocation.Output != cli.OutputJSON) && diagnostic.AdviceText(err) != ""
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err, Actionable: actionable}
 	}
 	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
