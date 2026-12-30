@@ -85,6 +85,8 @@ printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt"
 func TestClaudeStderrOnlyFailure(t *testing.T) {
 	for _, tc := range []struct{ message, want string }{
 		{strings.Repeat("warning: private-output\n", 540) + "Unknown model: private-output", "unknown model"},
+		{"authentication successful", "exited unsuccessfully"},
+		{"authentication failed", "sign in"},
 		{"private-output", "exited unsuccessfully"},
 	} {
 		r := claudeRunner{executable: claudeScript(t, "echo '"+tc.message+"' >&2\nexit 1")}

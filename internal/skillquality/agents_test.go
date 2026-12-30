@@ -41,13 +41,16 @@ set -euo pipefail
 if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
 /bin/cat >/dev/null
 echo 'private: %s' >&2
-echo '%s'
+printf '%%s' '%s'
 exit 29
 `
 					if err := os.WriteFile(filepath.Join(bin, agent.exe), []byte(fmt.Sprintf(script, tc.message, stream)), 0700); err != nil {
 						t.Fatal(err)
 					}
 					code, out, stderr := runReviewFixture(t, bin, project, "", "SKILL.md", "--runner", agent.runner)
+					if mode == "empty" && !strings.Contains(stderr, "exit status 29") {
+						t.Fatalf("lost native exit status: %s", stderr)
+					}
 					if code != cli.ExitOperational || out != "" || !strings.Contains(stderr, "review_runner_unavailable") ||
 						!strings.Contains(stderr, tc.cause) || !strings.Contains(stderr, tc.advice) || strings.Contains(stderr, "private") {
 						t.Fatalf("exit %d, stdout %s, stderr %s", code, out, stderr)
@@ -417,6 +420,49 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":` 
 			}
 			if original, err := os.ReadFile(path); err != nil || string(original) != config {
 				t.Fatalf("source config changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestProjectContinuesAfterToolWarning(t *testing.T) {
+	const assistantTool = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write"}]}}`
+	for _, tc := range []struct{ runner, exe, stream string }{
+		{"claude", "claude", claudeInit + "\n" + assistantTool},
+		{"claude-code", "claude", claudeInit + "\n" + assistantTool},
+		{"codex", "codex", `{"type":"thread.started"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"type":"command_execution"}}`},
+		{"cursor", "cursor-agent", `{"type":"tool_call","subtype":"started"}`},
+		{"grok", "grok", `{"type":"tool_call"}`},
+		{"antigravity", "agy", `{"event":"step_update","step_update":{"step_type":"tool"}}`},
+		{"copilot", "copilot", `{"type":"assistant.message","data":{"toolRequests":[{"name":"write"}]}}`},
+	} {
+		t.Run(tc.runner, func(t *testing.T) {
+			t.Parallel()
+			bin, project := t.TempDir(), t.TempDir()
+			for _, dir := range []string{"first", "second"} {
+				writeFile(t, filepath.Join(project, dir, "SKILL.md"), reviewSkill)
+			}
+			script := `#!/bin/bash
+set -euo pipefail
+if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
+/bin/cat >/dev/null
+echo 'warning: MCP authentication failed' >&2
+echo '` + tc.stream + `'
+`
+			if err := os.WriteFile(filepath.Join(bin, tc.exe), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			exit, _, stderr := runReviewFixture(t, bin, project, "", "--runner", tc.runner)
+			rows := decodeQuality(t, stderr).Result.Skills
+			if exit != cli.ExitOperational || len(rows) != 2 {
+				t.Fatalf("exit %d: %s", exit, stderr)
+			}
+			for _, row := range rows {
+				if row.Error == nil || !strings.Contains(row.Error.Message, "tool") {
+					t.Fatalf("lost tool rejection: %s", stderr)
+				}
 			}
 		})
 	}

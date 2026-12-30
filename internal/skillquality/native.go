@@ -140,6 +140,9 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 }
 
 func nativeFailure(name, cause string, streamErr, waitErr error) error {
+	if waitErr == nil && (errors.Is(streamErr, errInvalidResponse) || errors.Is(streamErr, errCodexActivity)) {
+		return streamErr
+	}
 	if errors.Is(streamErr, errQuota) {
 		cause = "quota exhausted"
 	}
@@ -229,7 +232,8 @@ func (s *reviewStderr) Write(p []byte) (int, error) {
 		s.failure = "quota exhausted"
 	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"):
 		s.failure = "unknown model"
-	case s.failure == "" && (strings.Contains(text, "not logged in") || strings.Contains(text, "authentication") || strings.Contains(text, "unauthorized")):
+	case s.failure == "" && (strings.Contains(text, "not logged in") || strings.Contains(text, "authentication failed") ||
+		strings.Contains(text, "authentication failure") || strings.Contains(text, "unauthorized")):
 		s.failure = "authentication failed"
 	}
 	const overlap = len("exceeded your monthly quota") - 1
