@@ -23,7 +23,7 @@ const claudeInit = `{"type":"system","subtype":"init","model":"fixture-model","t
 func claudeScript(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "claude")
-	if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\n"+body), 0700); err != nil {
+	if err := writeExecutable(path, []byte("#!/bin/bash\nset -euo pipefail\n"+body)); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -170,7 +170,7 @@ func TestInvalidReviewDiagnostics(t *testing.T) {
 			project := t.TempDir()
 			writeFile(t, filepath.Join(project, "my skill", "SKILL.md"), reviewSkill)
 			path := filepath.Join(t.TempDir(), "codex")
-			if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\n/bin/cat >/dev/null\n/bin/cat \"$0.events\"\n"), 0700); err != nil {
+			if err := writeExecutable(path, []byte("#!/bin/bash\nset -euo pipefail\n/bin/cat >/dev/null\n/bin/cat \"$0.events\"\n")); err != nil {
 				t.Fatal(err)
 			}
 			answer, err := json.Marshal(tc.response)
@@ -228,7 +228,7 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 func TestClaudeReviewInterruption(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "claude")
-	if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\n"+interruptReview+blockReview(t, path)), 0700); err != nil {
+	if err := writeExecutable(path, []byte("#!/bin/bash\nset -euo pipefail\n"+interruptReview+blockReview(t, path))); err != nil {
 		t.Fatal(err)
 	}
 	project := t.TempDir()

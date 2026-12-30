@@ -51,7 +51,7 @@ echo 'private: %s' >&2
 printf '%%s' '%s'
 exit 29
 `
-					if err := os.WriteFile(filepath.Join(bin, agent.exe), []byte(fmt.Sprintf(script, tc.message, stream)), 0700); err != nil {
+					if err := writeExecutable(filepath.Join(bin, agent.exe), []byte(fmt.Sprintf(script, tc.message, stream))); err != nil {
 						t.Fatal(err)
 					}
 					code, out, stderr := runReviewFixture(t, bin, project, "", "SKILL.md", "--runner", agent.runner)
@@ -240,7 +240,7 @@ fi
 					wantError = "review_response_invalid"
 				}
 				writeFile(t, exe+".events", stream)
-				if err := os.WriteFile(exe, []byte(body+"/bin/cat \"$0.events\"\n"), 0700); err != nil {
+				if err := writeExecutable(exe, []byte(body+"/bin/cat \"$0.events\"\n")); err != nil {
 					t.Fatal(err)
 				}
 				code, out, stderr := runReviewFixture(t, bin, project, mode, opts...)
@@ -362,7 +362,7 @@ func TestAmbiguousAgentExecutable(t *testing.T) {
 			writeFile(t, filepath.Join(project, "second/SKILL.md"), reviewSkill)
 			exe := filepath.Join(bin, "agent")
 			body := "#!/bin/bash\nset -euo pipefail\nif [[ $1 == --help ]]; then\necho help >> \"$0.probes\"\necho '" + tc.help + "'\nelse\necho started > \"$0.started\"\nexit 12\nfi\n"
-			if err := os.WriteFile(exe, []byte(body), 0700); err != nil {
+			if err := writeExecutable(exe, []byte(body)); err != nil {
 				t.Fatal(err)
 			}
 			code, out, stderr := runReviewFixture(t, bin, project, "")
@@ -418,7 +418,7 @@ func TestCursorProbeErrors(t *testing.T) {
 			case "probe timeout":
 				script += blockReview(t, exe)
 			}
-			if err := os.WriteFile(exe, []byte("#!/bin/bash\nset -euo pipefail\n"+script), 0700); err != nil {
+			if err := writeExecutable(exe, []byte("#!/bin/bash\nset -euo pipefail\n"+script)); err != nil {
 				t.Fatal(err)
 			}
 			exit, _, stderr := runFixtureCLI(t, bin, mode, []string{"TMPDIR=" + parent}, args...)
@@ -475,7 +475,7 @@ echo started > "$0.started"
 /bin/cat "$CURSOR_CONFIG_DIR/cli-config.json" > "$0.config"
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":` + strconv.Quote(goodAnswer) + `}'
 `
-			if err := os.WriteFile(exe, []byte(script), 0700); err != nil {
+			if err := writeExecutable(exe, []byte(script)); err != nil {
 				t.Fatal(err)
 			}
 			exit, out, stderr := runFixtureCLI(t, bin, "", env, "review", "--project", project, "--runner", "cursor", "--json", "SKILL.md")
@@ -544,7 +544,7 @@ echo 'malformed progress'
 echo '` + accounting + `'
 echo '` + tc.event + `'
 ` + block
-			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+			if err := writeExecutable(path, []byte(script)); err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -805,7 +805,7 @@ set -euo pipefail
 echo '{"type":"result","subtype":"success","result":` + string(answer) + `}'
 /bin/rm "$0"
 `
-	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+	if err := writeExecutable(path, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	exit, _, stderr := runReviewFixture(t, bin, project, "", "--runner", "cursor")
@@ -916,6 +916,14 @@ func TestReviewNativeAdviceInBothFormats(t *testing.T) {
 	}
 }
 
+// A parallel test can fork while the file is open for writing, and Linux then
+// refuses to start it (ETXTBSY). Forks wait for this lock.
+func writeExecutable(path string, data []byte) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	return os.WriteFile(path, data, 0700)
+}
+
 func writeReviewEvents(t *testing.T, path, stream string) {
 	t.Helper()
 	const script = `#!/bin/bash
@@ -925,7 +933,7 @@ if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
 /bin/cat "$0.events"
 `
 	writeFile(t, path+".events", stream)
-	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+	if err := writeExecutable(path, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 }
