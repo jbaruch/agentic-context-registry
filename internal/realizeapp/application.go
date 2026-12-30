@@ -386,7 +386,7 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun bo
 	} else if len(result.Agents) > 0 {
 		fmt.Fprintf(&message, "\nAgents: %s", strings.Join(result.Agents, ", "))
 	} else if result.hasOutputs {
-		fmt.Fprintf(&message, "\nAny generated files still on disk can include runnable hooks. Run '%s' to remove them.", cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
+		fmt.Fprintf(&message, "\nAny generated files still on disk can include runnable hooks. Run '%s' to remove them. Files tracked by Git stay.", cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
 	}
 	for _, op := range result.Plan.Operations {
 		if op.GitExclusion || op.Path == dependency.ProjectFilename || op.Path == dependency.LockFilename {
