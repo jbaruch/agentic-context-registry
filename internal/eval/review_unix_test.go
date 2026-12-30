@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -29,6 +30,7 @@ if [ "$1" = "--version" ]; then
 %s
 exit 0
 fi
+case " $* " in *" --model "*) exit 8 ;; esac
 cat >/dev/null
 if [ -n "${EVAL_FIXTURE_SENTINEL:-}" ]; then
   if (echo changed > "$EVAL_FIXTURE_SENTINEL") 2>/dev/null; then exit 4; fi
@@ -83,6 +85,9 @@ func TestReviewActivationAndModelEvidence(t *testing.T) {
 			r := result.Value.(*runReport)
 			if got := r.Scenarios[0].Runs[0].WithPackage; got.Cause != nil || strings.Join(got.Activated, ",") != "search" {
 				t.Errorf("short Skill call: %+v", got)
+			}
+			if !slices.ContainsFunc(result.Notices, func(n cli.Notice) bool { return n.Code == "eval_model_unverified" }) {
+				t.Fatalf("missing default judge notice: %+v", result.Notices)
 			}
 			if r.Model != nil || r.JudgeModel != nil {
 				t.Errorf("published mixed model: %+v", r)
@@ -278,6 +283,9 @@ func TestFilteredRunPreservesAuthorFile(t *testing.T) {
 	commitFixture(t, src)
 	write(t, src, "evals/results.json", "existing author results")
 	result, err := reviewFixture(t, src, versionOK, `["acr__example__routes__search"]`, ":", "treatment", "search")
+	if !slices.ContainsFunc(result.Notices, func(n cli.Notice) bool { return n.Code == "eval_activation_unverified" }) {
+		t.Fatalf("missing skill discovery notice: %+v", result.Notices)
+	}
 	if err != nil || result.Value.(*runReport).Scenarios[0].Score.Lift == nil {
 		t.Fatalf("filtered report: %v", err)
 	}

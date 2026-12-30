@@ -161,7 +161,7 @@ func TestOfflinePreview(t *testing.T) {
 	}
 	code, out, stderr := invokeWithEnv(t, env, dir, "--runner", "grok")
 	out += stderr
-	for _, part := range []string{"36 invocations", "270 minutes", "check (stop)", "host code", "judge model", "even if a child never detaches itself", "read-only", "activation unverified", "your own login", "3 scenarios", "(1 criterion)"} {
+	for _, part := range []string{"36 invocations", "270 minutes", "check (stop)", "host code", "judge model", "solver’s reported model", "judge uses its CLI default", "even if a child never detaches itself", "read-only", "activation unverified", "your own login", "3 scenarios", "(1 criterion)"} {
 		if code != 0 || !strings.Contains(strings.ToLower(out), strings.ToLower(part)) {
 			t.Errorf("missing %q: %s %s", part, out, stderr)
 		}

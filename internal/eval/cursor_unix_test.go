@@ -5,7 +5,11 @@ package eval
 import "testing"
 
 const fakeCursor = `if [[ "$1" == --version ]]; then echo 2026.12.23-045d656; exit; fi
-if [[ "$*" == *--model* ]]; then exit 8; fi
+if [[ "$*" == *"--mode ask"* ]]; then
+  [[ " $* " == *" --model gpt-5 "* ]] || exit 8
+else
+  [[ "$*" != *--model* ]]
+fi
 echo "$PWD" > "$HOME/launched"
 [[ "$CURSOR_CONFIG_DIR" == "$HOME/cursor" && "$CURSOR_DATA_DIR" == "$HOME/cursor" ]]
 [[ "$*" == *"--workspace $PWD"* && "$*" == *"--sandbox disabled"* ]]

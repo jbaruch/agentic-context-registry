@@ -49,7 +49,7 @@ func prepareClaude(ctx context.Context, executable, dir string, rev revision, re
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
 		return runClaude(ctx, executable, skills, in)
 	}
-	return run, []cli.Notice{{Code: "eval_activation_unverified", Message: "Confirm native skill discovery on this CLI version."}}, nil
+	return run, nil, nil
 }
 
 func (rev revision) installClaude(ctx context.Context, dir string) (claudeSkills, error) {
@@ -100,6 +100,7 @@ func runClaude(ctx context.Context, executable string, skills claudeSkills, in i
 		}
 	case judge:
 		args = append(agentexec.RestrictedClaudeArgs(), "--effort", "low", "--max-turns", "1")
+		args = in.withModel(args)
 	default:
 		return invocationResult{}, errors.New("select a solve or judge invocation")
 	}

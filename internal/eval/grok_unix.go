@@ -79,6 +79,7 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 			"--deny", "Bash", "--deny", "Edit", "--deny", "Write", "--deny", "MCPTool"}
 		if in.role == judge {
 			args = append(args, "--disallowed-tools", grokJudgeExcluded, "--max-turns", "1")
+			args = in.withModel(args)
 		} else {
 			args = append(args, "--disallowed-tools", "search_tool,use_tool", "--trust", "--tools", "read_file,grep,list_dir,skill", "--max-turns", "10")
 		}
@@ -88,7 +89,7 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 			return readGrok(r, skills, in)
 		})
 	}
-	return run, []cli.Notice{{Code: "eval_activation_unverified", Message: "Check Grok project trust and skill discovery on this CLI version."}}, nil
+	return run, nil, nil
 }
 
 func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationResult, error) {

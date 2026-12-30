@@ -40,7 +40,7 @@ func prepareCopilot(ctx context.Context, executable, dir string, rev revision, r
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
 		return runCopilot(ctx, executable, skills, in)
 	}
-	return run, []cli.Notice{{Code: "eval_activation_unverified", Message: "Check Copilot skill discovery and JSONL events on this CLI version."}}, nil
+	return run, nil, nil
 }
 
 // A fresh home for every prompt keeps sessions, personal skills and settings
@@ -59,6 +59,7 @@ func runCopilot(ctx context.Context, executable string, skills map[string]string
 		"--disable-builtin-mcps", "--no-ask-user", "--disallow-temp-dir", "--no-auto-update"}
 	if in.role == judge {
 		args = append(args, "--available-tools=", "--no-custom-instructions", "--deny-tool=shell,write,read,memory,url")
+		args = in.withModel(args)
 	} else {
 		args = append(args, "--trust-folder", "--available-tools=view,glob,grep,skill,edit,create,apply_patch",
 			"--allow-tool=read,write", "--deny-tool=shell,memory,url,write(AGENTS.md)")

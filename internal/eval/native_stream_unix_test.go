@@ -110,6 +110,9 @@ func testStreamRunner(t *testing.T, id, script, model string) {
 				t.Fatalf("unsafe or missing diagnostic: %v", err)
 			}
 			if want > 1 {
+				if slices.ContainsFunc(run.Notices, func(n cli.Notice) bool { return n.Code == "eval_activation_unverified" }) {
+					t.Fatalf("observed skill read flagged as unverified: %+v", run.Notices)
+				}
 				report := run.Value.(*runReport)
 				pair := report.Scenarios[0].Runs[2]
 				if report.Model == nil || *report.Model != model || report.JudgeModel == nil || *report.JudgeModel != model || pair.WithPackage.Score != 1 || !slices.Equal(pair.WithPackage.Activated, []string{"search"}) {

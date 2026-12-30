@@ -25,9 +25,18 @@ const (
 type invocation struct {
 	treatment bool
 	role      invocationRole
+	model     string // Requested only for the judge of this answer.
 	dir       string
 	prompt    []byte
 }
+
+func (in invocation) withModel(args []string) []string {
+	if in.model != "" {
+		return append(args, "--model", in.model)
+	}
+	return args
+}
+
 type invocationResult struct {
 	answer, model string
 	activated     []string
@@ -47,6 +56,9 @@ type runReport struct {
 	Run          bool             `json:"run"`
 	Invocations  int              `json:"invocations"`
 	Scenarios    []scenarioReport `json:"scenarios"`
+
+	usedJudgeDefault     bool
+	activationUnverified bool
 }
 type scenarioReport struct {
 	ID       string            `json:"id"`
@@ -91,6 +103,9 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sc
 	models := map[invocationRole]agentexec.Models{solve: {}, judge: {}}
 	defer func() { r.Model = singleModel(models[solve]); r.JudgeModel = singleModel(models[judge]) }()
 	call := func(ctx context.Context, in invocation) (invocationResult, error) {
+		if in.role == judge && in.model == "" {
+			r.usedJudgeDefault = true
+		}
 		out, err := invoke(ctx, in)
 		if err == nil {
 			models[in.role][out.model] = true
@@ -114,6 +129,9 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sc
 			if err == nil {
 				stage = "with-package"
 				pair.WithPackage, err = gradeArm(ctx, workspace, template, s, call)
+				if p := pair.WithPackage; p == nil || len(p.Activated) == 0 || p.Cause != nil {
+					r.activationUnverified = true
+				}
 			}
 			if err != nil {
 				code := "operation_failed"
@@ -194,7 +212,11 @@ func gradeArm(ctx context.Context, parent, template string, s scenario, call run
 	if err := os.Mkdir(blind, 0700); err != nil {
 		return nil, errors.Join(errWorkspace, err)
 	}
-	judgment, err := call(ctx, invocation{role: judge, dir: blind, prompt: prompt})
+	request := invocation{role: judge, dir: blind, prompt: prompt}
+	if agentexec.SafeIdentifier(response.model) {
+		request.model = response.model
+	}
+	judgment, err := call(ctx, request)
 	if err != nil {
 		return nil, fmt.Errorf("judge failed: %w", err)
 	}

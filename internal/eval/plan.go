@@ -15,7 +15,7 @@ import (
 
 const antigravityNotice = "Antigravity uses GEMINI_API_KEY in a private home. The model is null when agy omits it from initialization. Unclassified failures stop all remaining calls."
 
-const cursorNotice = "Cursor uses its configured model and cannot pin reasoning effort. Supply CURSOR_API_KEY. Its Ask judge can read files, and host writes are limited to the invocation directory."
+const cursorNotice = "The Cursor solver uses its configured model and cannot pin reasoning effort. Supply CURSOR_API_KEY. Its Ask judge can read files, and host writes are limited to the invocation directory."
 
 type preview struct {
 	Run             bool       `json:"run"`
@@ -74,9 +74,9 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 	notice := func(code, message string) {
 		notices = append(notices, cli.Notice{Code: code, Message: message, JSONOnly: true})
 	}
-	notice("eval_preview", "Both roles use the CLI default model. ACR reports each role’s model when available. Solvers may be read-only. The judge model sees new answer files, including hook output. Keep secrets out.")
+	notice("eval_preview", "Each solver uses the CLI default model. ACR asks the judge to use the solver’s reported model via --model. Without a consistent ID, the judge uses its CLI default. ACR reports each role’s model when available. Solvers may be read-only. The judge model sees new answer files, including hook output. Keep secrets out.")
 	if input.EvalRunner != "" {
-		notice("eval_activation_unverified", "Activation unverified: preview skips version checks.")
+		notice("eval_activation_unverified", "Skill activation unverified. Preview runs no agent.")
 	}
 	if input.EvalRunner == "copilot" {
 		notice("eval_preview", "Copilot uses an isolated home. Supply a Copilot token through COPILOT_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN.")

@@ -113,6 +113,7 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 			}
 		}
 		args := agentexec.CodexIsolationArgs(prefix, in.role == judge)
+		args = in.withModel(args)
 		args = append(args, "-c", "shell_environment_policy.inherit='none'",
 			"-c", "default_permissions='eval'", "-c", codexNetwork, "-c", reads, "--json", "-")
 		env := []string{"CODEX_HOME=" + home, "CODEX_API_KEY=" + os.Getenv("CODEX_API_KEY")}
@@ -120,7 +121,7 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 			return readCodex(r, paths, in)
 		})
 	}
-	return run, []cli.Notice{{Code: "eval_activation_unverified", Message: "Codex reports command activity. Only successful reads of package skill descriptors count as activation."}}, nil
+	return run, nil, nil
 }
 
 // Trusted hooks run outside Codex's tool sandbox. Apply Seatbelt directly

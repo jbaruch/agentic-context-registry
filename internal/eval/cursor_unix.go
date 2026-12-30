@@ -41,6 +41,7 @@ func prepareCursor(ctx context.Context, executable, dir string, rev revision, re
 				return invocationResult{}, errors.Join(errWorkspace, err)
 			}
 			args = append(args, "--mode", "ask")
+			args = in.withModel(args)
 		}
 		args = append(args, "--workspace", workspace)
 		out := invocationResult{activated: []string{}}
@@ -111,5 +112,5 @@ func prepareCursor(ctx context.Context, executable, dir string, rev revision, re
 			return out, err
 		})
 	}
-	return run, []cli.Notice{{Code: "eval_activation_unverified", Message: cursorNotice + " Only observed skill file reads count as activation."}}, nil
+	return run, []cli.Notice{{Code: "eval_runner_limits", Message: cursorNotice}}, nil
 }

@@ -31,7 +31,11 @@ set -euo pipefail
 if [[ "$1" == --version ]]; then echo '2.1.314 (Claude Code)'; exit 0; fi
 bin="${0%/*}"
 args=" $* "
-if [[ "$args" == *--model* ]]; then exit 8; fi
+if [[ "$*" == *"--restricted"* ]]; then
+  [[ " $* " == *" --model solver "* ]] || exit 8
+else
+  [[ "$*" != *--model* ]]
+fi
 [[ "$args" == *' --effort low '* && "$CLAUDE_CODE_EFFORT_LEVEL" == low ]]
 [[ "$args" == *' --strict-mcp-config '* ]]
 [[ "$args" != *'acceptEdits'* && "$args" != *'bypassPermissions'* ]]
@@ -125,6 +129,9 @@ func TestRunCommittedPackage(t *testing.T) {
 	if report.Invocations != 12 || *report.Model != "solver" || *report.JudgeModel != "judge" || report.AgentVersion != "2.1.314" {
 		t.Fatalf("%+v", report)
 	}
+	if slices.ContainsFunc(result.Notices, func(n cli.Notice) bool { return n.Code == "eval_activation_unverified" }) {
+		t.Fatalf("confirmed activation flagged as unverified: %+v", result.Notices)
+	}
 	if !slices.ContainsFunc(result.Notices, func(n cli.Notice) bool { return n.Code == "eval_model_mismatch" }) {
 		t.Fatalf("missing model mismatch in JSON notices: %+v", result.Notices)
 	}
@@ -185,6 +192,7 @@ func TestRoutingAndFailedPair(t *testing.T) {
 	report := &runReport{Repeats: 5}
 	n := 0
 	var dirs []string
+	var reported string
 	native := func(_ context.Context, in invocation) (invocationResult, error) {
 		if _, err := os.Stat(filepath.Join(in.dir, ".git")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("scheduler imposed Git root on fake runner")
@@ -192,9 +200,16 @@ func TestRoutingAndFailedPair(t *testing.T) {
 		dirs = append(dirs, in.dir)
 		switch in.role {
 		case judge:
+			if in.model != reported {
+				t.Fatalf("judge requested %q for solve with %q", in.model, reported)
+			}
 			return invocationResult{answer: `{"criteria":[{"id":"format","met":false},{"id":"transfer","met":true}]}`}, nil
 		default:
-			out := invocationResult{answer: "answer", activated: []string{}}
+			reported = "baseline-model"
+			if in.treatment {
+				reported = "package-model"
+			}
+			out := invocationResult{answer: "answer", model: reported, activated: []string{}}
 			if in.treatment {
 				n++
 				switch n {
@@ -213,6 +228,9 @@ func TestRoutingAndFailedPair(t *testing.T) {
 	}
 	if err := report.evaluate(t.Context(), dir, template, []scenario{s}, native); err != nil {
 		t.Fatal(err)
+	}
+	if report.Model != nil || report.usedJudgeDefault {
+		t.Fatalf("mixed solves should each select their own judge model: %+v", report)
 	}
 	slices.Sort(dirs)
 	if len(slices.Compact(dirs)) != 19 {

@@ -101,7 +101,15 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 		return result, err
 	}
 	err = report.evaluate(ctx, workspace, template, rev.scenarios, run)
+	if report.activationUnverified {
+		notices = append(notices, cli.Notice{Code: "eval_activation_unverified", Message: "Check skill discovery. At least one package run lacked evidence of the expected activation."})
+	}
 	message := report.text()
+	if report.usedJudgeDefault {
+		const fallback = "A solver reported no consistent model ID. Its judge used the CLI default."
+		message += "\n" + fallback
+		notices = append(notices, cli.Notice{Code: "eval_model_unverified", Message: fallback, JSONOnly: true})
+	}
 	if report.Model != nil && report.JudgeModel != nil && *report.Model != *report.JudgeModel {
 		const mismatch = "Solver and judge models differ."
 		message += "\n" + mismatch

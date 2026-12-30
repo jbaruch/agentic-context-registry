@@ -22,7 +22,6 @@ if [[ "$1" == --version ]]; then echo 'GitHub Copilot CLI 1.0.129.'; exit 0; fi
 if (echo leak > "${0%/*}/outside") 2>/dev/null; then exit 9; fi
 input=$(/bin/cat)
 [[ "$HOME" == "$PWD/.tmp" && "$COPILOT_HOME" == "$HOME/.copilot" && "$TMPDIR" == "$HOME" ]]
-if [[ "$*" == *--model* ]]; then echo "unexpected model override" >&2; exit 8; fi
 [[ "$*" == *--output-format=json* ]]
 case "$input" in
   *quota*) echo '{"type":"session.error","data":{"errorType":"quota"}}'; exit 1 ;;
@@ -36,9 +35,11 @@ if [[ "$*" != *'--no-custom-instructions'* ]]; then
   echo '{"type":"skill.invoked","data":{"path":"/builtin/helper/SKILL.md"}}'
 fi
 if [[ "$*" == *'--available-tools= '* ]]; then
+  [[ " $* " == *" --model actual "* ]] || exit 8
   [[ -d .git && ! -e agents.yaml && ! -e .github && "$input" == *'names a station'* && "$input" != *'acr__example'* ]]
   echo '{"type":"assistant.message","data":{"content":"{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}"}}'
 else
+  [[ "$*" != *--model* ]]
   echo '{"type":"assistant.usage","data":{"model":"actual"}}'
   [[ -d .git && "$input" == *'Find a route.'* && "$*" == *--trust-folder* ]]
   if [[ -d .github ]]; then

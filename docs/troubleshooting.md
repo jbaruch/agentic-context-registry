@@ -226,7 +226,10 @@ The refusal code `git_access_failed` can also accompany a successful `acr init`.
 | `package_archive_cache_unavailable` | The verified archive cache could not be used. Check cache permissions or set `ACR_STATE_HOME` to a writable directory outside the project. Package downloads still require verification. |
 | `restart_required` | Install-mode freshness changed native files for the named agents. Any dependency that moved is listed with its old and new version. |
 | `review_mcp_inventory_unavailable` | Copilot could not enumerate configured MCP servers. ACR disables built-in MCP and requests no model tools. Run `copilot mcp list --json` to check the native inventory. |
-| `eval_activation_unverified` | The preview skips version probes. Execution reports fixture-tested activation until native conformance is confirmed. |
+| `eval_activation_unverified` | Preview runs no agents. During execution, check each package run for a missing grade, a missed target skill or an empty activation list. |
+| `eval_model_mismatch` | The solver and judge reported different models. Check model access and CLI routing. |
+| `eval_model_unverified` | At least one solver supplied no consistent usable model ID. Its judge used the CLI default. |
+| `eval_runner_limits` | Check the selected runner’s model reporting, file access and effort limits. |
 | `eval_preview` | Preview describes package scope, solver restrictions and which answer files go to the judge. |
 | `adapter_hook_skipped` | Antigravity skipped an event it cannot deliver. Select a compatible adapter to deliver it. Grok skips the built-in freshness advisory and all hooks outside a Linux or macOS Git checkout. Rules and skills still realize. See [Grok](adapters.md#grok). Copilot skips every hook when the project is not the Git worktree root on Linux or macOS, and skips the built-in freshness advisory. Rules and skills still realize. See [Copilot](adapters.md#copilot). |
 | `shared_file_requires_commit` | A generated target became authoritative shared source and should be committed. Other checkouts adopt its Markdown managed block or config entries even when the lock is not committed. See [Markdown blocks](preservation.md#markdown-blocks) and [JSON and TOML](preservation.md#json-and-toml). |

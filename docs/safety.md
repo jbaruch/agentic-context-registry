@@ -132,7 +132,7 @@ Cursor scored the ordinary skill and the write request with the final flags.
 The requested file was absent and ACR removed the temporary trust data.
 Antigravity also scored the write request without creating the file. A Grok
 security check found that its empty tool filter alone allowed a file read.
-On the ordinary `examples/complete/skills/review-change` skill, Grok 1.0.122
+On the version of `examples/complete/skills/review-change` before the panic label rule, Grok 1.0.122
 scored 15/16 with `grok-4.7` and the explicit denials. Antigravity 1.6.5
 scored 14/16 with strict permission enabled and reported no model.
 In live external-file challenges, Grok and Antigravity each completed two

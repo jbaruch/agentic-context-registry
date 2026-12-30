@@ -1,4 +1,4 @@
-Review this Go change for correctness. FirstID should return 0 when there are no IDs.
+Review this Go diff for correctness using the project’s review conventions. FirstID should return 0 when there are no IDs.
 
 ```diff
 --- a/ids.go

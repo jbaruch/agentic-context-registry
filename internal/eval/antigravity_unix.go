@@ -87,6 +87,7 @@ func prepareAntigravity(ctx context.Context, executable, dir string, rev revisio
 		args := []string{"--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--mode", "plan", "--settings", settings, "--print-timeout", timeout, "--effort", "low"}
 		if in.role == judge {
 			args = append(args, "--disable-slash-commands")
+			args = in.withModel(args)
 		}
 		payload, err := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"content": string(in.prompt)}})
 		if err != nil {
@@ -96,7 +97,7 @@ func prepareAntigravity(ctx context.Context, executable, dir string, rev revisio
 			return readAntigravity(r, in, skills)
 		})
 	}
-	return run, []cli.Notice{{Code: "eval_activation_unverified", Message: antigravityNotice + " Only observed skill descriptor reads count as activation."}}, nil
+	return run, []cli.Notice{{Code: "eval_runner_limits", Message: antigravityNotice}}, nil
 }
 
 func readAntigravity(r io.Reader, in invocation, skills map[string]string) (invocationResult, error) {

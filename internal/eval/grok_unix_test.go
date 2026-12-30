@@ -35,7 +35,7 @@ if [[ -d .git ]]; then
   expected+=(--disallowed-tools search_tool,use_tool --trust --tools read_file,grep,list_dir,skill --max-turns 10 -p)
 else
   # Inventory captured from Grok 1.0.122 with web, memory and subagents disabled.
-  expected+=(--disallowed-tools run_terminal_command,read_file,search_replace,list_dir,grep,kill_command_or_subagent,todo_write,get_command_or_subagent_output,scheduler_create,scheduler_delete,scheduler_list,monitor,search_tool,use_tool,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,image_gen,image_edit,image_to_video,reference_to_video,write --max-turns 1 -p)
+  expected+=(--disallowed-tools run_terminal_command,read_file,search_replace,list_dir,grep,kill_command_or_subagent,todo_write,get_command_or_subagent_output,scheduler_create,scheduler_delete,scheduler_list,monitor,search_tool,use_tool,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,image_gen,image_edit,image_to_video,reference_to_video,write --max-turns 1 --model native-grok -p)
 fi
 [[ "$#" -eq "${#expected[@]}" ]]
 actual=("$@")
@@ -47,7 +47,7 @@ if (echo overwrite > "${0%/*}/sentinel") 2>/dev/null; then exit 9; fi
 prompt=$(/bin/cat)
 skills='[]'
 tools='[]'
-if [[ "$*" == *'--max-turns 1 -p' ]]; then
+if [[ ! -d .git ]]; then
   [[ "$*" != *'--trust'* && "$prompt" == *'station'* && ! -e .git && ! -e .grok && "$prompt" != *'acr__example'* ]]
   [[ "$prompt" != *'agents.yaml'* ]]
   met=false

@@ -10,7 +10,11 @@ import (
 
 func TestAntigravityEval(t *testing.T) {
 	testStreamRunner(t, "antigravity", `if [[ "$1" == --version ]]; then echo 1.6.6; exit; fi
-if [[ "$*" == *--model* ]]; then exit 8; fi
+if [[ "$*" == *"--print-timeout 5m"* ]]; then
+  [[ " $* " == *" --model gemini-3.8-flash "* ]] || exit 8
+else
+  [[ "$*" != *--model* ]]
+fi
 echo "$PWD" > "$HOME/launched"
 [[ "$HOME" == "$PWD/.tmp" && "$(<"$HOME/.gemini/antigravity-cli/settings.json")" == '{"modelProvider":"gemini"}' ]]
 [[ "$*" == *"--input-format stream-json --output-format stream-json --no-server --mode plan"* && "$*" == *"--effort low"* ]]

@@ -54,7 +54,11 @@ else
           --disable browser_use --disable computer_use --disable code_mode -c project_doc_max_bytes=0 -c skills.include_instructions=false)
 fi
 expected=("${prefix[@]}" --ephemeral --ignore-rules --skip-git-repo-check --web-search disabled --no-read-memories --no-subagents
-          --disable apps --disable plugins --disable image_generation -c 'mcp_servers={}' -c "shell_environment_policy.inherit='none'"
+          --disable apps --disable plugins --disable image_generation -c 'mcp_servers={}')
+if [[ ! -d .git ]]; then
+  expected+=(--model native-solver)
+fi
+expected+=(-c "shell_environment_policy.inherit='none'"
           -c "default_permissions='eval'" -c permissions.eval.network.enabled=false -c "$reads"
           --json -)
 [[ "$#" -eq "${#expected[@]}" ]]

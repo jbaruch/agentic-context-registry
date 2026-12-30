@@ -518,8 +518,12 @@ Preview reports whether the selected executable is available. It works with
 an absent runner. Human output groups execution risks below the plan.
 JSON preserves individual notices.
 
-All six runners use the installed CLI default for both roles. Preview leaves
-`model` and `judgeModel` null. A run reports the solver and judge separately
+Each solver uses its CLI’s configured default. For each answer, all six runners pass
+the solver’s reported model ID to the judge with `--model`. If a solve yields no
+consistent, usable ID, its judge uses the CLI default and ACR reports
+`eval_model_unverified`. A restricted judge can have a different default.
+Cursor and Antigravity report CLI constraints through `eval_runner_limits`.
+Preview leaves `model` and `judgeModel` null. A run reports the solver and judge separately
 in `model` and `judgeModel`. If the IDs differ, text flags the difference and
 JSON includes an `eval_model_mismatch` notice. A missing or inconsistent ID
 gives null for that role. If either ID is null, model equality is unverified.
@@ -608,8 +612,8 @@ The CLI parser preserves the judge’s empty tool allowlist. ACR rejects reporte
 judge tool requests or executions. Copilot’s final model-visible inventory
 has not been observed offline. ACR stops if Copilot fails to confirm the package skills.
 
-For Cursor, select `--runner cursor` and export `CURSOR_API_KEY`. Both roles use the CLI's
-model in a private home. Cursor exposes no effort flag. The Ask judge receives the same
+For Cursor, select `--runner cursor` and export `CURSOR_API_KEY`. The solver uses the CLI's
+configured model in a private home. Cursor exposes no effort flag. The Ask judge receives the same
 evidence once on stdin in an empty workspace. It can read files.
 Cursor runs with its native sandbox disabled under the host write limit. Its judge can
 read outside the evidence workspace. An evidence-only host read policy would also
@@ -617,7 +621,7 @@ have to admit the installed launcher, its Node runtime, modules and system files
 Activation requires a completed successful read of a package skill descriptor.
 
 For Antigravity, select `--runner antigravity` and export `GEMINI_API_KEY`. ACR enables
-the Gemini provider inside each temporary CLI home. Both roles use the CLI default model
+the Gemini provider inside each temporary CLI home. Both roles run
 with low effort and an embedded server. The solver can read package files. The judge denies
 file, command, URL and MCP actions through its permission settings and rejects reported tool or subagent activity. Its parser accepts those settings, but does not report the effective tool inventory. [Antigravity CLI permissions](https://antigravity.google/docs/permissions/?tab=cli). A native
 `WAITING` result excludes that pair. An unclassified failure stops the suite on that call.
@@ -629,7 +633,9 @@ A fresh judge grades each final answer and its new text files
 using only the task and rubric. Keep secrets out of answers. Each scenario reports
 weighted scores, signed criterion lift and which package skills activated. A
 handoff reaching the expected skill counts as activation. A routing miss annotates
-the grade. Failed pairs are excluded from both rates. An invalid judge verdict
+the grade. ACR emits `eval_activation_unverified` when a package run lacks
+evidence of the target skill, or of any package skill for an untargeted scenario.
+Failed pairs are excluded from both rates. An invalid judge verdict
 stops the command and the JSON error includes the partial report. Calibrate the
 judge against human grades before using scores for curation.
 
@@ -655,10 +661,14 @@ These checks used the installed macOS binaries with networking denied. The parse
 | Grok 1.0.122 | Proven with help and offline `inspect --json`. | Proven for inspection with native sandboxing off. | Proven for the registered Stop command. | Proven for team throttling, authentication, unknown events and redacted stderr. | Proven for an omitted hidden helper. A scenario targeting one is refused before launch. |
 | Copilot 1.0.129 | Proven with `skill list` following both argument lists. | Proven for native skill inspection inside each discovery root. | Proven for the registered agentStop command. | Proven for HTTP 429, quota, an unknown exit and a redacted session error. | Proven for hidden-skill listing, directory and descriptor paths, and builtin skill activity. |
 
-Live model access, the events emitted during inference and the CLI's scheduling of registered hooks remain unproven for all six agents. Linux bubblewrap was cross-vetted only.
+These checks predate judge model selection. A live Claude Code 2.1.352 run
+observed the skill in all three package solves. Its restricted judge used a
+different default model. Fake CLIs verify the new model arguments for all six runners. Linux bubblewrap was cross-vetted only.
 
 From the ACR checkout, choose one command to check its runner on the single
-`empty-slice` scenario.
+`empty-slice` scenario. It scores the panic diagnosis and the project’s required
+review label separately. The task omits the label so the second criterion tests
+whether the reviewer applied the skill’s house rule. Lift can vary.
 
 | Runner | Smallest paid check | Planned CLI calls |
 | --- | --- | --- |
