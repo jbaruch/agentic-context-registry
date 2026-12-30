@@ -83,7 +83,7 @@ func assertFixtureScores(t *testing.T, result reviewResult) {
 }
 
 func TestAgentReviews(t *testing.T) {
-	answer, err := json.Marshal(goodAnswer)
+	answer, err := json.Marshal(withSections(`[{"start":1,"needed":"yes","end":5}]`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,8 @@ func TestAgentReviews(t *testing.T) {
 	}{
 		{
 			name: "cursor", exe: "cursor-agent",
-			header: `{"type":"system","subtype":"init","model":"reported"}
+			header: `{"type":"system","subtype":"ui_invalidate"}
+{"type":"system","subtype":"init","model":"reported"}
 {"type":"connection","subtype":"reconnecting","attempt":1}
 {"type":"retry","subtype":"starting","attempt":1}
 {"type":"usage","subtype":"model_call"}
@@ -104,15 +105,16 @@ func TestAgentReviews(t *testing.T) {
 		},
 		{
 			name: "grok", exe: "grok",
-			header: `{"type":"system","subtype":"init","model":"reported"}`, finish: `{"type":"result","subtype":"success","structured_output":%s,"usage":{"input_tokens":17}}`,
+			header: `{"type":"system","subtype":"ui_invalidate"}
+{"type":"system","subtype":"init","model":"reported"}`, finish: result,
 			tool: `{"type":"tool_call"}`, failed: `{"type":"result","subtype":"error","is_error":true}`,
-			flags: []string{"--json-schema\n" + string(reviewSchema), "--tools\n", "--deny\nMCPTool", "--deny\nBash", "--deny\nRead", "--deny\nGrep", "--deny\nEdit", "--deny\nWebFetch", "--deny\nWebSearch", "--sandbox\nstrict", "--no-memory", "--no-subagents"},
+			flags: []string{"--tools\n", "--deny\nMCPTool", "--deny\nBash", "--deny\nRead", "--deny\nGrep", "--deny\nEdit", "--deny\nWebFetch", "--deny\nWebSearch", "--sandbox\nstrict", "--no-memory", "--no-subagents"},
 		},
 		{
 			name: "antigravity", exe: "agy", header: `{"event":"init","init":{"model":"reported"}}`,
-			finish: `{"event":"result","result":{"status":"SUCCESS","structured_output":%s,"usage":{"input_tokens":17}}}`,
+			finish: `{"event":"result","result":{"status":"SUCCESS","response":%s,"usage":{"input_tokens":17}}}`,
 			tool:   `{"event":"step_update","step_update":{"step_type":"tool"}}`, failed: `{"event":"result","result":{"status":"ERROR"}}`,
-			flags: []string{"--json-schema\n" + string(reviewSchema), "--mode\nplan", "--sandbox", "--settings", "--no-server"},
+			flags: []string{"--mode\nplan", "--sandbox", "--settings", "--no-server"},
 		},
 		{
 			name: "copilot", exe: "copilot",
@@ -147,15 +149,7 @@ func TestAgentReviews(t *testing.T) {
 				if scenario == "requested model" || scenario == "unreported model" {
 					header = strings.ReplaceAll(header, `"reported"`, `""`)
 				}
-				payload := answer
-				if agent.name == "grok" || agent.name == "antigravity" {
-					var err error
-					payload, err = json.Marshal(json.RawMessage(goodAnswer))
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-				stream := header + "\n" + fmt.Sprintf(agent.finish, payload) + "\n"
+				stream := header + "\n" + fmt.Sprintf(agent.finish, answer) + "\n"
 				body := `#!/bin/bash
 set -euo pipefail
 shopt -s dotglob nullglob
@@ -200,11 +194,7 @@ fi
 					stream = agent.failed + "\n"
 					wantError = "review_runner_unavailable"
 				case "invalid answer":
-					bad := `"{}"`
-					if agent.name == "grok" || agent.name == "antigravity" {
-						bad = "{}"
-					}
-					stream = header + "\n" + fmt.Sprintf(agent.finish, bad)
+					stream = header + "\n" + fmt.Sprintf(agent.finish, `"{}"`)
 					wantError = "review_response_invalid"
 				case "malformed":
 					stream = "{broken\n"
@@ -259,6 +249,9 @@ fi
 					t.Fatalf("exit %d: %s %s", code, out, stderr)
 				}
 				checkFixtureScores(t, json.RawMessage(out))
+				if !strings.Contains(out, `"ignored_extra_properties":["end"]`) {
+					t.Fatal(out)
+				}
 				switch scenario {
 				case "unreported model":
 					if strings.Contains(out, `"model":`) {
@@ -276,6 +269,9 @@ fi
 				args, err := os.ReadFile(exe + ".args")
 				if err != nil {
 					t.Fatal(err)
+				}
+				if slices.Contains(strings.Split(string(args), "\n"), "--json-schema") {
+					t.Fatal("native schema validation enabled")
 				}
 				if agent.name == "cursor" {
 					for arg := range strings.SplitSeq(string(args), "\n") {
@@ -521,18 +517,13 @@ func TestProjectStopsWhenRunnerUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := fmt.Sprintf(`{"type":"result","subtype":"success","is_error":false,"result":%s}`, answer)
-	compact, err := json.Marshal(json.RawMessage(goodAnswer))
-	if err != nil {
-		t.Fatal(err)
-	}
-	structured := `{"type":"result","subtype":"success","is_error":false,"structured_output":` + string(compact) + `}`
 	for _, tc := range []struct{ runner, exe, success, failure string }{
-		{"claude", "claude", claudeInit + "\n" + structured, `{"type":"result","subtype":"error","is_error":true}`},
-		{"claude-code", "claude", claudeInit + "\n" + structured, `{"type":"result","subtype":"error","is_error":true}`},
+		{"claude", "claude", claudeInit + "\n" + result, `{"type":"result","subtype":"error","is_error":true}`},
+		{"claude-code", "claude", claudeInit + "\n" + result, `{"type":"result","subtype":"error","is_error":true}`},
 		{"codex", "codex", fmt.Sprintf("{\"type\":\"thread.started\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":%s}}\n{\"type\":\"turn.completed\"}", answer), `{"type":"turn.failed"}`},
 		{"copilot", "copilot", fmt.Sprintf("{\"type\":\"assistant.message\",\"data\":{\"content\":%s}}\n{\"type\":\"result\",\"exitCode\":0}", answer), `{"type":"session.error","data":{"errorType":"quota"}}`},
-		{"grok", "grok", structured, `{"type":"system","subtype":"init"}`},
-		{"antigravity", "agy", `{"event":"result","result":{"status":"SUCCESS","structured_output":` + string(compact) + `}}`, `{"event":"result","result":{"status":"ERROR"}}`},
+		{"grok", "grok", result, `{"type":"system","subtype":"init"}`},
+		{"antigravity", "agy", fmt.Sprintf(`{"event":"result","result":{"status":"SUCCESS","response":%s}}`, answer), `{"event":"result","result":{"status":"ERROR"}}`},
 		{"cursor", "cursor-agent", result, ""},
 	} {
 		t.Run(tc.runner, func(t *testing.T) {

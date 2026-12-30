@@ -52,36 +52,20 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = dir
-	if name == "cursor" || name == "codex" {
+	if name == "cursor" {
+		// Scope the trust marker and CLI approval settings to this session.
 		cmd.Dir = filepath.Join(dir, "workspace")
 		if err := os.Mkdir(cmd.Dir, 0700); err != nil {
-			return nil, "", diagnostic.WithAdvice(errors.New("cannot create review workspace"), "check the temporary directory permissions")
+			return nil, "", diagnostic.WithAdvice(errors.New("cannot create Cursor workspace"), "check the temporary directory permissions")
 		}
-	}
-	if name == "cursor" {
 		data := filepath.Join(dir, "cursor")
 		if err := copyCursorTeam(data); err != nil {
 			return nil, "", err
 		}
 		cmd.Env = append(cmd.Environ(), "CURSOR_DATA_DIR="+data, "CURSOR_CONFIG_DIR="+data)
 	}
-	message := string(prompt)
-	switch name {
-	case "claude":
-		cmd.Env = append(cmd.Environ(), "MAX_STRUCTURED_OUTPUT_RETRIES=1")
-	case "cursor", "copilot":
-		message = "Return one JSON object matching the following schema, without Markdown.\n" + string(reviewSchema) + "\n" + message
-	case "codex":
-		path := filepath.Join(dir, "schema.json")
-		schema, err := codexOutputSchema()
-		if err != nil {
-			return nil, "", fmt.Errorf("prepare Codex review schema: %w", err)
-		}
-		if err := os.WriteFile(path, schema, 0600); err != nil {
-			return nil, "", diagnostic.WithAdvice(errors.New("cannot write Codex review schema"), "check temporary directory permissions")
-		}
-		cmd.Args = append(cmd.Args, "--output-schema", path)
-	}
+	// Keep the schema in the prompt so the native session needs no output tool.
+	message := "Return one JSON object matching the following schema, without Markdown.\n" + string(reviewSchema) + "\n" + string(prompt)
 	if name == "copilot" {
 		// Encode file mentions inside JSON strings before Copilot expands @paths.
 		message = strings.ReplaceAll(message, "@", `\u0040`)

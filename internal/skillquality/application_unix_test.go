@@ -21,7 +21,7 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
 	result, err := json.Marshal(map[string]any{
-		"type": "result", "subtype": "success", "is_error": false, "structured_output": json.RawMessage(goodAnswer),
+		"type": "result", "subtype": "success", "is_error": false, "result": withSections(`[{"start":1,"needed":"yes","end":5}]`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +47,9 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertFixtureScores(t, resultRow)
+	if !strings.Contains(stdout, `"ignored_extra_properties":["end"]`) {
+		t.Fatal(stdout)
+	}
 }
 
 func symlinkProject(t *testing.T) (string, string) {
@@ -117,7 +120,7 @@ func TestLintDoesNotFollowExternalSymlinks(t *testing.T) {
 func TestClaudeReviewWithInheritedStderr(t *testing.T) {
 	path := claudeScript(t, `
 /bin/cat >/dev/null
-printf '%s\n' '`+claudeInit+`' '{"type":"result","subtype":"success","is_error":false,"structured_output":{}}'
+printf '%s\n' '`+claudeInit+`' '{"type":"result","subtype":"success","is_error":false,"result":"{}"}'
 /bin/cat "$0.fifo" >/dev/null &
 `)
 	fifo := path + ".fifo"

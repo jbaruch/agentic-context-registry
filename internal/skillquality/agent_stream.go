@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 type agentReview struct {
@@ -74,6 +75,15 @@ func readAgentReview(reader io.Reader, runner string, parse func([]byte, *agentR
 	return []byte(review.text), review.model, nil
 }
 
+// These system notifications report actions in the native session.
+func systemActivity(subtype string) bool {
+	switch subtype {
+	case "files_persisted", "local_command_output", "permission_denied", "plugin_install", "background_tasks_changed":
+		return true
+	}
+	return strings.HasPrefix(subtype, "hook_") || strings.HasPrefix(subtype, "task_") || strings.HasPrefix(subtype, "tool_")
+}
+
 func cursorOrGrokEvent(line []byte, review *agentReview) error {
 	var e struct {
 		runnerUsage
@@ -86,17 +96,19 @@ func cursorOrGrokEvent(line []byte, review *agentReview) error {
 				Type string `json:"type"`
 			} `json:"content"`
 		} `json:"message"`
-		Result string         `json:"result"`
-		Output jsontext.Value `json:"structured_output"`
-		Error  bool           `json:"is_error"`
+		Result string `json:"result"`
+		Error  bool   `json:"is_error"`
 	}
 	if json.Unmarshal(line, &e) != nil || e.Type == "" {
 		return errInvalidResponse
 	}
 	switch e.Type {
 	case "system":
-		if e.Subtype != "init" {
+		if systemActivity(e.Subtype) {
 			return errAgentActivity
+		}
+		if e.Subtype != "init" {
+			return nil
 		}
 	case "user", "assistant":
 		for _, c := range e.Message.Content {
@@ -118,16 +130,10 @@ func cursorOrGrokEvent(line []byte, review *agentReview) error {
 	case "thinking", "retry":
 	case "result":
 		*review.usage = e.runnerUsage
-		if review.runner == "grok" && e.Subtype == "error_max_structured_output_retries" {
-			return fmt.Errorf("%w: Grok could not produce the structured answer", errInvalidResponse)
-		}
 		if e.Error || e.Subtype != "success" {
 			return errAgentFailed
 		}
 		review.text, review.done = e.Result, true
-		if review.runner == "grok" {
-			review.text = string(e.Output)
-		}
 	case "error":
 		return errAgentFailed
 	default:
@@ -156,8 +162,8 @@ func antigravityEvent(line []byte, review *agentReview) error {
 		} `json:"step_update"`
 		Result struct {
 			runnerUsage
-			Status string         `json:"status"`
-			Output jsontext.Value `json:"structured_output"`
+			Status   string `json:"status"`
+			Response string `json:"response"`
 		} `json:"result"`
 	}
 	if json.Unmarshal(line, &e) != nil || e.Event == "" {
@@ -180,7 +186,7 @@ func antigravityEvent(line []byte, review *agentReview) error {
 		if e.Result.Status != "SUCCESS" {
 			return errAgentFailed
 		}
-		review.text, review.done = string(e.Result.Output), true
+		review.text, review.done = e.Result.Response, true
 	default:
 		return errAgentActivity
 	}

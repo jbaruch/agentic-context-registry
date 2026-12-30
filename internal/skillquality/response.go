@@ -38,21 +38,21 @@ func diagnosticField(name string) string {
 	return "<redacted>"
 }
 
-func decodeReview(response []byte, dest any, allowExtra bool, ignored *bool) error {
+func decodeReview(response []byte, dest any, ignored *[]string) error {
 	if len(response) > maxResponseBytes {
 		return fmt.Errorf("review too large (limit %d bytes)", maxResponseBytes)
 	}
-	var value any
-	if err := json.Unmarshal(response, &value); err != nil {
+	if _, err := jsontext.NewDecoder(bytes.NewReader(response)).ReadValue(); err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) && len(bytes.TrimSpace(response)) > 0 {
 			return errors.New("truncated JSON review")
 		}
 		if syntax, ok := errors.AsType[*jsontext.SyntacticError](err); ok && errors.Is(syntax, jsontext.ErrDuplicateName) {
 			return fmt.Errorf("duplicate field %s", diagnosticField(syntax.JSONPointer.LastToken()))
 		}
-		if semantic, ok := errors.AsType[*json.SemanticError](err); ok {
-			return fmt.Errorf("invalid numeric value in field %s", diagnosticField(semantic.JSONPointer.LastToken()))
-		}
+		return errors.New("review is not JSON")
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(response))
+	if err != nil {
 		return errors.New("review is not JSON")
 	}
 	schema, err := compiledReviewSchema()
@@ -61,10 +61,11 @@ func decodeReview(response []byte, dest any, allowExtra bool, ignored *bool) err
 	}
 	if err := schema.Validate(value); err != nil {
 		if issue, ok := errors.AsType[*jsonschema.ValidationError](err); ok {
-			if !allowExtra || !onlyAdditionalProperties(issue) {
-				return errors.New(schemaFailure(issue))
+			if problem := schemaFailure(issue, ignored); problem != "" {
+				return errors.New(problem)
 			}
-			*ignored = true
+			slices.Sort(*ignored)
+			*ignored = slices.Compact(*ignored)
 		} else {
 			return errors.New("cannot validate review object")
 		}
@@ -81,11 +82,13 @@ func decodeReview(response []byte, dest any, allowExtra bool, ignored *bool) err
 
 // Only schema paths, array indexes and bounded field names belong in errors.
 // Choose a stable diagnostic if several fields fail in an unordered object.
-func schemaFailure(issue *jsonschema.ValidationError) string {
+func schemaFailure(issue *jsonschema.ValidationError, ignored *[]string) string {
 	if len(issue.Causes) > 0 {
-		first := schemaFailure(issue.Causes[0])
-		for _, cause := range issue.Causes[1:] {
-			first = min(first, schemaFailure(cause))
+		first := ""
+		for _, cause := range issue.Causes {
+			if msg := schemaFailure(cause, ignored); msg != "" && (first == "" || msg < first) {
+				first = msg
+			}
 		}
 		return first
 	}
@@ -97,7 +100,8 @@ func schemaFailure(issue *jsonschema.ValidationError) string {
 	case *kind.Required:
 		return "missing field " + path + "." + slices.Min(k.Missing)
 	case *kind.AdditionalProperties:
-		return "extra field " + path + "." + diagnosticField(slices.Min(k.Properties))
+		*ignored = append(*ignored, k.Properties...)
+		return ""
 	case *kind.Type:
 		return "invalid field " + path + ": expected " + strings.Join(k.Want, " or ") + " (wrong type)"
 	case *kind.Enum:
@@ -112,19 +116,4 @@ func schemaFailure(issue *jsonschema.ValidationError) string {
 		return "invalid field " + path + ": must be at least " + k.Want.RatString()
 	}
 	return "invalid field " + path
-}
-
-// Unknown members are discarded by the typed decoder. Every other schema
-// failure, including a misspelling that leaves a required member absent, binds.
-func onlyAdditionalProperties(issue *jsonschema.ValidationError) bool {
-	if len(issue.Causes) == 0 {
-		_, ok := issue.ErrorKind.(*kind.AdditionalProperties)
-		return ok
-	}
-	for _, cause := range issue.Causes {
-		if !onlyAdditionalProperties(cause) {
-			return false
-		}
-	}
-	return true
 }

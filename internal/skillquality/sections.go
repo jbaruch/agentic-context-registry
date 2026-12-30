@@ -12,9 +12,9 @@ import (
 )
 
 type section struct {
-	Start    int `json:"start"`
-	End      int `json:"end"`
-	Nonblank int `json:"nonblank"`
+	Start    int
+	End      int
+	Nonblank int
 }
 
 type sectionAnswer struct {
