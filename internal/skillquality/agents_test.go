@@ -650,7 +650,6 @@ func TestProjectReviewOutcomes(t *testing.T) {
 	}
 	for _, a := range []struct{ name, init, answer, end, named, tool, diagnosis string }{
 		{"claude", claudeInit, result, "", `{"type":"assistant","error":"rate_limit"}`, assistantTool, "quota exhausted"},
-		{"claude-code", claudeInit, result, "", `{"type":"assistant","error":"rate_limit"}`, assistantTool, "quota exhausted"},
 		{"cursor", "", result, "", `{"type":"error","message":"Authentication required"}`, `{"type":"tool_call","subtype":"started"}`, "authentication failed"},
 		{"grok", "", result, "", quota, `{"type":"tool_call"}`, "quota exhausted"},
 		{"antigravity", `{"event":"init"}`, `{"event":"result","result":{"status":"SUCCESS","response":%s}}`, "", `{"event":"result","result":{"status":"ERROR","error":"invalid model selection"}}`, `{"event":"step_update","step_update":{"step_type":"tool"}}`, "unknown model"},
@@ -693,6 +692,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 			{"malformed", "{bad", "", "invalid native review response", crash},
 			{"unterminated", unterminated, "", "unexpected EOF", crash},
 			{"partial", prefix + fmt.Sprintf(a.answer, `"{"`) + end, mcpWarning, "truncated JSON review", "truncated JSON review"},
+			{"partial with quota", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "quota exhausted", "truncated JSON review", "quota exhausted"},
 			{"invalid", prefix + fmt.Sprintf(a.answer, `"{}"`) + end, "", "missing field", crash},
 			{"duplicate", prefix + frame + "\n" + frame + end, "", "invalid native review response", crash},
 			{"full", full, mcpWarning, score, score},
@@ -714,7 +714,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 			} {
 				tests = append(tests, scenario{local.reason, fmt.Sprintf(`{"type":"result","subtype":%q,"stop_reason":%q,"is_error":true}`, local.subtype, local.reason), mcpWarning, local.message, local.message})
 			}
-		case "claude", "claude-code":
+		case "claude":
 			tests = append(tests, scenario{"inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "", "inventory", "inventory"})
 		case "copilot":
 			tests = append(tests, scenario{"session error", "malformed\n" + `{"type":"session.error","data":{"message":"service interrupted"}}` + end, "", "native review failed", crash})
@@ -726,9 +726,6 @@ func TestProjectReviewOutcomes(t *testing.T) {
 					app := application{runner: matrixRunner(func(r *agentReview) {
 						calls++
 						r.runner = a.name
-						if r.runner == "claude-code" {
-							r.runner = "claude"
-						}
 						events := full
 						if calls == 2 {
 							events = tc.stream
@@ -761,7 +758,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 						t.Fatal(out, stderr)
 					}
 					middle := rows[1]
-					stop := want == crash || want == a.diagnosis || want == "inventory"
+					stop := want == crash || want == a.diagnosis || want == "quota exhausted" || want == "inventory"
 					if stop {
 						if calls != 2 || rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "middle/SKILL.md") {
 							t.Fatal(stderr)
