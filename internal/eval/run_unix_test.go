@@ -75,7 +75,23 @@ fi
 func TestRunCommittedPackage(t *testing.T) {
 	source := checkout(t, "skills/search/b")
 	commitFixture(t, source)
-	// Dirty task text must never be reported as evidence for the release commit.
+	// A local replacement and a dirty worktree must not change what the
+	// recorded release commit means to a consumer.
+	release, err := head(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, source, "evals/skills/search/b/task.md", "local replacement")
+	commitFixture(t, source)
+	replacement, err := head(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range [][]string{{"refs/replace/" + release, replacement}, {"HEAD", release}} {
+		if out, err := gitCommand(t.Context(), source, "update-ref", ref[0], ref[1]).CombinedOutput(); err != nil {
+			t.Fatalf("set fixture ref: %s %v", out, err)
+		}
+	}
 	write(t, source, "evals/skills/search/b/task.md", "dirty working tree")
 	bin := t.TempDir()
 	write(t, bin, "claude", fakeCLI)
