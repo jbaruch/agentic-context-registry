@@ -26,7 +26,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
 | `acr review [PATH] [--runner AGENT [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
-| `acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Preview a package suite or run a native comparison | Claude Code, Codex and Grok execution |
+| `acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Preview a package suite or run a native comparison | All six native agents |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
 | `acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]` | Convert a Tessl plugin package to `agent-plugin.yaml` | Available |
@@ -504,7 +504,7 @@ Three scenarios at the default three repeats give 36 invocations and up to
 270 minutes of agent time, allowing ten minutes per solve and five per judge
 plus separate setup and cleanup. `--repeats` accepts 3, 4 or 5. Agent use
 draws on your own login. Package code may incur additional costs.
-Run `acr eval PATH --run --runner claude-code` with an installed acr binary outside
+Run `acr eval PATH --run --runner AGENT` with an installed acr binary outside
 temporary directories and the Go build cache. Claude Code 2.1.314 or later supports
 the required [working-directory write restriction](https://code.claude.com/docs/en/permissions#block-file-tool-reads-and-writes-outside-the-working-directories).
 
@@ -545,13 +545,21 @@ For GitHub Copilot, use `acr eval PATH --run --runner copilot` with Copilot CLI
 1.0.129 or later and a token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`.
 Each prompt gets a fresh home. Both solves and judges request `gpt-5.4`.
 ACR stops if Copilot omits model evidence or fails to confirm the package skills.
+
 For Cursor, select `--runner cursor` and export `CURSOR_API_KEY`. Both roles use the CLI's
 model in a private home. Cursor exposes no effort flag. The Ask judge receives the same
 evidence as the other judges in a fresh evidence-only workspace. It can read files.
 The host sandbox confines writes to the invocation directory but permits reads outside it.
 Activation requires a completed successful read of a package skill descriptor.
 
-Antigravity preview explains its execution limit and shows zero calls.
+For Antigravity, select `--runner antigravity` and export `GEMINI_API_KEY`. ACR enables
+the Gemini provider inside each temporary CLI home. Both roles use the CLI default model
+with low effort and an embedded server. The solver can read package files. The judge denies
+file, command, URL and MCP tools and rejects reported tool or subagent activity. A native
+`WAITING` result excludes that pair. An unclassified failure stops the suite on that call.
+The partial report includes bounded CLI error text with the supplied key and recognizable
+credentials removed. [Antigravity headless protocol](https://antigravity.google/docs/cli/headless/)
+and [API-key authentication](https://antigravity.google/docs/install/).
 
 A fresh judge grades each final answer and its new text files
 using only the task and rubric. Keep secrets out of answers. Each scenario reports
@@ -560,6 +568,34 @@ handoff reaching the expected skill counts as activation. A routing miss annotat
 the grade. Failed pairs are excluded from both rates. An invalid judge verdict
 stops the command and the JSON error includes the partial report. Calibrate the
 judge against human grades before using scores for curation.
+
+| Runner | Model and activation reported by ACR | What a paid run can establish for the installed CLI |
+| --- | --- | --- |
+| `claude-code` | Assistant model or session fallback. Completed native `Skill` calls. | Login, discovered skills and the skill call emitted for this task. |
+| `codex` | Requested `gpt-6.2-sol`. A completed direct read of the installed descriptor. | Model access, project trust and whether a real solve emits the recognized read. |
+| `cursor` | Consistent model from init or assistant events. Completed successful `readToolCall` on the descriptor. | Account model, native discovery, read-event shape and an Ask verdict on the supplied evidence. |
+| `antigravity` | Model from init when present, otherwise null. Completed successful descriptor read in the shared tree or the companion tree used by root rules. | Gemini key access, model-field presence, skill read steps and a verdict with judge tools denied. |
+| `grok` | Confirmed assistant model. A successful skill invocation or descriptor read. | Project trust, model access and the skill inventory that the installed CLI emits. |
+| `copilot` | Consistent model from assistant or usage events. Native invocation of a loaded package skill. | Token access and which model, skill inventory and invocation events reach CLI JSONL. |
+
+From the ACR checkout, choose one command to check its runner on the single
+`empty-slice` scenario.
+
+| Runner | Smallest paid check |
+| --- | --- |
+| `claude-code` | `acr eval examples/complete --skill review-change --runner claude-code --repeats 3 --run --json` |
+| `codex` | `acr eval examples/complete --skill review-change --runner codex --repeats 3 --run --json` |
+| `cursor` | `acr eval examples/complete --skill review-change --runner cursor --repeats 3 --run --json` |
+| `antigravity` | `acr eval examples/complete --skill review-change --runner antigravity --repeats 3 --run --json` |
+| `grok` | `acr eval examples/complete --skill review-change --runner grok --repeats 3 --run --json` |
+| `copilot` | `acr eval examples/complete --skill review-change --runner copilot --repeats 3 --run --json` |
+
+A complete run launches **12 paid CLI invocations** (three repeats × two arms × solve and judge).
+The six runs together launch 72. Check for three complete pairs, both role model fields,
+and `review-change` in the treatment activation evidence when the CLI observes it.
+A successful grade alone does not establish skill activation. The filtered check
+returns the report without publishing a results file. Provider request counts inside
+each CLI invocation can vary. A successful run cannot reproduce every account failure.
 
 After a graded whole-package run, ACR writes author-reported scores to `results.json` in the
 suite directory (default `evals/results.json`). Preview and execution check the suite path and whole-package results file before any agent starts.

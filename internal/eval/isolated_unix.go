@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,10 +31,14 @@ func evalVersion(ctx context.Context, executable, template, name string) (string
 	if err := os.Mkdir(filepath.Join(probe, ".tmp"), 0700); err != nil {
 		return "", err
 	}
-	if name == "" && (filepath.Base(executable) == "cursor" || filepath.Base(executable) == "agent") {
+	if alias := filepath.Base(executable); name == "" && slices.Contains([]string{"cursor", "agent", "antigravity"}, alias) {
 		exe, args := scratchCommand(probe, executable, []string{"--help"})
 		help, err := agentexec.Capture(ctx, probe, exe, isolatedEnv(probe), 1<<20, args...)
-		if err != nil || !bytes.Contains(help, []byte("Start the Cursor Agent")) {
+		if alias == "antigravity" {
+			if err != nil || !bytes.Contains(help, []byte("--input-format")) || !bytes.Contains(help, []byte("--no-server")) {
+				return "", failure("eval_runner_unavailable", "Install agy or verify that antigravity --help lists the headless CLI options.")
+			}
+		} else if err != nil || !bytes.Contains(help, []byte("Start the Cursor Agent")) {
 			return "", failure("eval_runner_unavailable", "Install cursor-agent or verify that agent --help identifies Cursor Agent.")
 		}
 	}

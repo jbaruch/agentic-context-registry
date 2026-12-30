@@ -234,26 +234,23 @@ func TestVerdictRejectsInvalidSets(t *testing.T) {
 	}
 }
 
-func TestUnsupportedEvalBeforeLaunch(t *testing.T) {
-	for _, tc := range []struct {
-		agent, command, reason string
-	}{
-		{"antigravity", "agy", "account or quota"},
-	} {
+func TestStreamEvalPreflightBeforeLaunch(t *testing.T) {
+	for _, id := range []string{"cursor", "antigravity"} {
 		bin := t.TempDir()
-		write(t, bin, tc.command, "#!/bin/bash\nset -euo pipefail\necho start >> \"$0.log\"\n")
+		command, _, _ := native(id)
+		write(t, bin, command, "#!/bin/sh\necho start >> \"$0.log\"\n")
 		env := []string{"PATH=" + bin}
-		src := checkout(t, "a")
-		code, out, diag := invokeWithEnv(t, env, src, "--runner", tc.agent, "--json")
-		if code != 0 || !strings.Contains(out, tc.reason) || !strings.Contains(out, `"invocations":0`) {
-			t.Errorf("preview: %d %s %s", code, out, diag)
+		source := checkout(t, "a")
+		code, out, diag := invokeWithEnv(t, env, source, "--runner", id, "--json")
+		if code != 0 || !strings.Contains(out, `"invocations":12`) {
+			t.Fatalf("preview %d %s %s", code, out, diag)
 		}
-		code, _, diag = invokeWithEnv(t, env, src, "--run", "--runner", tc.agent, "--json")
-		if code != 1 || !strings.Contains(diag, "eval_runner_unavailable") || !strings.Contains(diag, tc.reason) {
-			t.Errorf("run: %d %s", code, diag)
+		code, _, diag = invokeWithEnv(t, env, source, "--run", "--runner", id, "--json")
+		if code != 1 || !strings.Contains(diag, "install acr outside temporary directories") {
+			t.Fatalf("run %d %s", code, diag)
 		}
-		if _, err := os.Stat(filepath.Join(bin, tc.command+".log")); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("unexpected %s launch: %v", tc.agent, err)
+		if _, err := os.Stat(filepath.Join(bin, command+".log")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected launch for %s: %v", id, err)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/antigravity"
 	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -23,6 +24,8 @@ type prepareRunner func(context.Context, string, string, revision, *runReport) (
 
 func native(id string) (command string, prepare prepareRunner, public []string) {
 	switch id {
+	case "antigravity":
+		return "agy", prepareAntigravity, []string{"gemini-3.8-flash", "gemini-4-hydrogen-medium"}
 	case "cursor":
 		return "cursor-agent", prepareCursor, []string{"gpt-5", "sonnet-4-thinking"}
 	case "copilot":
@@ -38,14 +41,14 @@ func native(id string) (command string, prepare prepareRunner, public []string) 
 }
 
 func runCheckout(ctx context.Context, input cli.Invocation, dir, version string) (result cli.Result, err error) {
-	if reason := evalRefusal(input.EvalRunner); reason != "" {
-		return result, failure("eval_runner_unavailable", reason)
-	}
 	command, prepare, _ := native(input.EvalRunner)
 	if command == "" {
 		return result, failure("eval_runner_unavailable", "Eval execution for %s is not available yet.", input.EvalRunner)
 	}
 	executable, err := agentexec.AbsoluteExecutable(command)
+	if err != nil && input.EvalRunner == "antigravity" {
+		executable, err = agentexec.AbsoluteExecutable("antigravity")
+	}
 	if err != nil && input.EvalRunner == "cursor" {
 		for _, alias := range []string{"agent", "cursor"} {
 			if path, lookup := agentexec.AbsoluteExecutable(alias); lookup == nil {
@@ -152,6 +155,12 @@ func (rev revision) install(ctx context.Context, dir string, target adapter.Adap
 	intents, messages, err := coordinator.RealizeWithNotices(ctx, adapter.SnapshotFromRoot(root), []adapter.Package{image}, previous)
 	if err != nil {
 		return err
+	}
+	if _, ok := target.(antigravity.Adapter); ok {
+		intents, err = antigravitySurfaces(ctx, adapter.SnapshotFromRoot(root), image, intents)
+		if err != nil {
+			return err
+		}
 	}
 	// The workspace owns this fresh tree. Exclusive creation rejects duplicate
 	// outputs and cancellation discards the whole template.

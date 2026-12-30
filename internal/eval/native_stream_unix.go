@@ -16,7 +16,10 @@ import (
 )
 
 var errOrdinaryTurn = errors.New("native turn did not finish")
-var credentials = regexp.MustCompile(`(?i)(?:bearer|basic)\s+[^\s,;"]+|(?:[\w.-]*(?:api[_-]?key|token|secret|password|authorization))["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|(?:bearer|basic)\s+[^\s,;&]+|[^\s,;&]+)|AIza[\w-]{30,}|(?:sk-|key_|ghp_|github_pat_|ya29\.)[\w.-]+`)
+
+// Omit the remainder of a credential-bearing header or assignment, including
+// quoted values and authorization schemes. Keep unrelated diagnostic lines.
+var credentials = regexp.MustCompile(`(?i)[\w.-]*(?:api[_-]?key|token|secret|password|authorization|cookie)["']?\s*[:=][^\r\n]*|(?:bearer|basic)\s+[^\s,;"]+|AIza[\w-]{30,}|(?:sk-|key_|ghp_|github_pat_|ya29\.)[\w.-]+`)
 
 // Keep a bounded diagnostic. Discard overflow instead of printing a partial credential.
 type nativeDiagnostic struct {
