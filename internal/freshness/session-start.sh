@@ -1,17 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-missing="Session-start status — Freshness needs Python 3.9 or later. Check python3 on the agent PATH or run acr freshness run directly."
-python=python3
-if ! command -v "$python" >/dev/null; then
-  python=/usr/bin/python3
-fi
-if ! command -v "$python" >/dev/null; then
+# A launcher on PATH can be missing, old, broken or stalled. Ask it for its
+# interpreter and run that directly.
+interpreter=
+for python in python3 /usr/bin/python3; do
+  exec 3< <(exec /bin/sh -c 'echo $$; exec "$0" -I -' "$python" 2>/dev/null \
+    <<<'import sys; print("acr:" + sys.executable if sys.version_info >= (3, 9) else "")')
+  if read -r probe <&3 && ! read -r -t 2 interpreter <&3; then
+    interpreter=
+    # It may exit before the signal. Report only one that is still running.
+    if ! kill "$probe" 2>/dev/null && kill -0 "$probe" 2>/dev/null; then
+      printf 'Could not stop %s (process %s)\n' "$python" "$probe" >&2
+    fi
+  fi
+  exec 3<&-
+  # The prefix tells an answer from a broken launcher's output.
+  if [[ "$interpreter" == acr:/* && -x "${interpreter#acr:}" ]]; then break; fi
+  interpreter=
+done
+if [[ -z "$interpreter" ]]; then
   trap 'exit 0' PIPE ERR
-  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"'"$missing"'"}}'
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not run Python 3.9 or later. Check python3 on the agent PATH or run acr freshness run directly."}}'
   exit 0
 fi
-exec "$python" -I - "$0" "$missing" "$@" <<'PY'
+exec "${interpreter#acr:}" -I - "$0" "$@" 4<&0 <<'PY'
 from contextlib import suppress
 import fcntl
 import hashlib
@@ -23,11 +36,6 @@ import shlex
 import signal
 import subprocess
 import sys
-
-missing = sys.argv.pop(2)
-if sys.version_info < (3, 9):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": missing}}))
-    sys.exit()
 
 HOOK_TIMEOUT = 3
 CHECK_TIMEOUT = 60
@@ -120,6 +128,19 @@ def worker(done):
 
 attempted = False
 
+def runs_in_grok():
+    env = os.environ.get
+    if not env("GROK_HOOK_EVENT"):
+        return False
+    if not (env("CLAUDECODE") or env("CURSOR_VERSION")):
+        return True
+    # One agent started the other. Only Grok sends its own sessionId.
+    try:
+        with open(4, "rb") as payload:
+            return json.load(payload)["sessionId"] == env("GROK_SESSION_ID")
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
 def emit(message):
     global attempted
     attempted = True
@@ -156,8 +177,11 @@ try:
                 os.write(done, b"x")  # Let the waiting hook report it.
             os._exit(0)
         os.close(done)
-        deliver(earlier=True)
-    if not attempted:
+        # Grok runs Claude Code's hook but ignores its output. Keep the notice.
+        grok = runs_in_grok()
+        if not grok:
+            deliver(earlier=True)
+    if not (grok or attempted):
         poll = select.poll()
         poll.register(read, select.POLLIN)
         if poll.poll(2000) and os.read(read, 1):
