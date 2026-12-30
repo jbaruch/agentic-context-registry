@@ -59,10 +59,8 @@ func isDispatcher(command string, args any) bool {
 	return dispatcherInvocation(words)
 }
 
-func dispatcherInvocation(words []string) bool {
-	if len(words) < 2 {
-		return false
-	}
+// Unwrap only literal command prefixes shared by both hook checks.
+func hookInvocation(words []string) []string {
 	for len(words) > 1 {
 		wrapper := path.Base(hookQuoting.Replace(words[0]))
 		switch wrapper {
@@ -79,7 +77,7 @@ func dispatcherInvocation(words []string) bool {
 				}
 				if wrapper == "exec" && strings.TrimLeft(strings.TrimPrefix(flag, "-"), "cl") == "a" {
 					if len(words) < 3 {
-						return false
+						return nil
 					}
 					words = words[1:]
 				}
@@ -89,13 +87,13 @@ func dispatcherInvocation(words []string) bool {
 		case "env":
 			words = words[1:]
 		default:
-			goto invocation
+			return words
 		}
 		for len(words) > 1 {
 			flag := words[0]
 			if flag == "-u" || flag == "--unset" || flag == "-C" || flag == "--chdir" {
 				if len(words) < 3 {
-					return false
+					return nil
 				}
 				words = words[2:]
 				continue
@@ -108,7 +106,7 @@ func dispatcherInvocation(words []string) bool {
 				}
 				words = append(hookWords.FindAllString(inlineHookText(split), -1), words[1:]...)
 				if len(words) == 0 {
-					return false
+					return nil
 				}
 				continue
 			}
@@ -122,7 +120,14 @@ func dispatcherInvocation(words []string) bool {
 			words = words[1:]
 		}
 	}
-invocation:
+	return words
+}
+
+func dispatcherInvocation(words []string) bool {
+	words = hookInvocation(words)
+	if len(words) < 2 {
+		return false
+	}
 	switch path.Base(hookQuoting.Replace(words[0])) {
 	case "sh", "bash", "dash", "zsh", "ksh":
 		inline := false
@@ -372,7 +377,7 @@ func mentionsStem(text, stem string) bool {
 		end := i + len(stem)
 		// The dash in a shell default such as ${base:-tessl} is an
 		// operator even though it is normally part of a flag or filename.
-		fallback := i >= 2 && text[i-2:i] == ":-"
+		fallback := i > 0 && text[i-1] == '-' && strings.LastIndex(text[:i], "${") > strings.LastIndexByte(text[:i], '}')
 		if (i == 0 || fallback || strings.IndexByte(boundaries, text[i-1]) >= 0) &&
 			(end == len(text) || strings.IndexByte(boundaries, text[end]) >= 0) {
 			return true
@@ -476,7 +481,7 @@ const hookFragment = `'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>]`
 
 var hookWords = regexp.MustCompile("(?:" + hookFragment + ")+")
 var shellInterpreter = regexp.MustCompile(`(?:^|/)(?:ba|da|z|k|a)?sh$`)
-var shellCommentOrWord = regexp.MustCompile(`#[^\n]*|` + hookWords.String())
+var shellCommentOrWord = regexp.MustCompile(`#[^\n]*|<<-?[ \t]*(?:'[^'\n]+'|"[^"\n]+"|[a-zA-Z0-9_]+)|` + hookWords.String())
 var hookFragments = regexp.MustCompile(hookFragment)
 
 var inlineHookEscapes = strings.NewReplacer(`\\`, `\`, `\"`, `"`)
@@ -498,6 +503,41 @@ func inlineHookText(word string) string {
 		}
 		return fragment
 	})
+}
+
+// A line beginning with # can still expand hook inputs in a here-document.
+// Copy that data verbatim without interpreting any of its substitutions.
+func shellInputText(source string) string {
+	if !strings.Contains(source, "#") {
+		return source
+	}
+	var kept strings.Builder
+	for {
+		span := shellCommentOrWord.FindStringIndex(source)
+		if span == nil {
+			return kept.String() + source
+		}
+		token := source[span[0]:span[1]]
+		kept.WriteString(source[:span[0]])
+		source = source[span[1]:]
+		if token[0] == '#' {
+			continue
+		}
+		kept.WriteString(token)
+		if !strings.HasPrefix(token, "<<") {
+			continue
+		}
+		delimiter := inlineHookText(strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(token, "<<"), "-")))
+		for source != "" {
+			line, _, _ := strings.Cut(source, "\n")
+			end := min(len(source), len(line)+1)
+			kept.WriteString(source[:end])
+			source = source[end:]
+			if strings.TrimLeft(strings.TrimSuffix(line, "\r"), "\t") == delimiter {
+				break
+			}
+		}
+	}
 }
 
 // A rendered package script may also appear in failure diagnostics.
@@ -532,7 +572,7 @@ func managedInputWords(plan *migrate.FinalizePlan, command, reason, cwd string) 
 }
 
 // Inspect project files once. Never execute them or follow a second hop.
-func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason, cwd string, generated bool, argumentOf string) error {
+func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason, cwd string, generated bool) error {
 	command = adapter.StripHookStandDown(command)
 	command = strings.ReplaceAll(command, adapter.ClaudeHookProjectPrefix, "")
 	// A recorded wrapper is ACR boilerplate. Inspect the package script and
@@ -544,9 +584,8 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		retainHookInputs(plan, command, reason, cwd)
 		words = hookWords.FindAllString(command, -1)
 	}
-	if argumentOf != "" && len(words) > 1 {
-		// A single argv entry can itself be a filename with spaces.
-		words = append(words, command)
+	if !generated {
+		words = hookInvocation(words)
 	}
 	// A quoted inline command (e.g. sh -c 'sh scripts/check.sh') can name
 	// a project file. Probe its words too, without following another script.
@@ -557,7 +596,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 	}
 	// Only the first script operand belongs to the interpreter. Arguments
 	// after sh -c include a caller-chosen $0 which may also be named sh.
-	executable := argumentOf
+	executable := ""
 	for i, word := range words {
 		word = inlineHookText(word)
 		if strings.HasPrefix(word, "-") {
@@ -568,7 +607,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		name := word
 		operand := executable
 		switch {
-		case i == 0 && argumentOf == "":
+		case i == 0:
 			executable = name
 		case strings.HasPrefix(word, "-"):
 			if strings.Contains(strings.TrimPrefix(word, "-"), "c") && shellInterpreter.MatchString(executable) {
@@ -656,18 +695,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				extension := path.Ext(name)
 				shellFile := shellInterpreter.MatchString(operand) || extension == ".sh" || extension == ".bash" || extension == ".zsh" || extension == ".ksh"
 				if shellFile {
-					// A here-document can expand substitutions on lines
-					// beginning with #. Keep that evidence as well as the
-					// directory context of the comment-free script.
-					if strings.Contains(content, "<<") {
-						retainFileInputs(plan, content, through, cwd)
-					}
-					content = shellCommentOrWord.ReplaceAllStringFunc(content, func(token string) string {
-						if strings.HasPrefix(token, "#") {
-							return ""
-						}
-						return token
-					})
+					content = shellInputText(content)
 				}
 				retainFileInputs(plan, content, through, cwd)
 			}
@@ -736,22 +764,19 @@ func (host finalizationConfig) checkRetainedHooks(snapshot adapter.Snapshot, con
 					retainHookInputs(plan, "$", reason+" (cannot resolve hook directory)", cwd)
 					return false
 				}
-				err = inspectHookInputs(snapshot, plan, command, reason, cwd, generated, "")
-				if err != nil {
-					return true
-				}
+				// Keep argv boundaries and interpreter options in the same
+				// invocation. In particular sh -c has no script-file operand.
 				args, _ := hook["args"].([]any)
 				for _, arg := range args {
 					if value, ok := arg.(string); ok {
 						if windows {
 							value = strings.ReplaceAll(value, `\`, "/")
 						}
-						if err = inspectHookInputs(snapshot, plan, value, reason, cwd, false, command); err != nil {
-							return true
-						}
+						command += " " + adapter.SingleQuote(value)
 					}
 				}
-				return false
+				err = inspectHookInputs(snapshot, plan, command, reason, cwd, generated)
+				return err != nil
 			})
 			if err != nil {
 				return err
