@@ -8,8 +8,6 @@ import (
 	"context"
 	"strings"
 	"unicode"
-
-	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 // QuestionKind selects how many options one answer may name.
@@ -39,7 +37,6 @@ type Question struct {
 	Kind    QuestionKind
 	Cancel  string
 	Options []Option
-	layout  setup.Layout
 	action  string
 }
 

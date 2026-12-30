@@ -3,6 +3,7 @@
 package setupapp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,116 +11,118 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 func (p *TerminalPrompter) enablePicker(reader io.Reader) {
-	input, inTTY := reader.(*os.File)
-	output, outTTY := p.writer.(*os.File)
-	if inTTY && outTTY {
-		if _, err := unix.IoctlGetTermios(int(output.Fd()), readMode); err == nil {
-			p.picker = func(ctx context.Context, q Question) (Answer, error) { return p.pick(ctx, q, int(input.Fd())) }
-		}
+	in, inTTY := reader.(*os.File)
+	out, outTTY := p.writer.(*os.File)
+	if !inTTY || !outTTY {
+		return
 	}
-}
-
-func (p *TerminalPrompter) pick(ctx context.Context, q Question, fd int) (answer Answer, err error) {
-	saved, err := unix.IoctlGetTermios(fd, readMode)
-	if err != nil {
-		return Answer{}, err
+	fd, output := int(in.Fd()), int(out.Fd())
+	if _, err := unix.IoctlGetTermios(output, readMode); err != nil {
+		return
 	}
-	mode := *saved
-	mode.Lflag &^= unix.ICANON | unix.ECHO | unix.ISIG
-	mode.Cc[unix.VMIN], mode.Cc[unix.VTIME] = 0, 1
-	if err = unix.IoctlSetTermios(fd, writeMode, &mode); err != nil {
-		return Answer{}, err
-	}
-	defer func() { err = errors.Join(err, unix.IoctlSetTermios(fd, writeMode, saved)) }()
-	// VTIME bounds a lone Escape and lets signal cancellation stop an idle read.
-	return p.selectKeys(q, func() (byte, error) {
-		var key [1]byte
-		_, err := unix.Read(fd, key[:])
-		return key[0], errors.Join(err, ctx.Err())
-	})
-}
-
-func (p *TerminalPrompter) selectKeys(q Question, read func() (byte, error)) (Answer, error) {
-	multi := q.Kind == QuestionMultipleChoice
-	cursor := max(0, slices.IndexFunc(q.Options, func(o Option) bool { return !multi && (o.Selected || o.Value == q.Cancel) }))
-	help := "↑/↓ move   Enter choose   Esc cancel"
-	if multi {
-		help = "↑/↓ move   Space toggle   Enter " + q.action + "   Esc cancel"
-	} else if q.ID == "freshness" {
-		help = "↑/↓ move   Enter save selection   Esc cancel"
-	}
-	redraw := q.Prompt + "\n"
-	for {
-		var lines []string
-		values := q.defaults()
-		for i, o := range q.Options {
-			marker, label := "  ", o.Label
-			if cursor == i {
-				marker = "> "
-			}
-			if multi {
-				marker += map[bool]string{false: "[ ] ", true: "[x] "}[o.Selected]
-				label, _, _ = strings.Cut(label, " (detected, not pre-selected:")
-				for _, conflict := range q.layout.Conflicts(setup.Union(values, []string{o.Value})) {
-					if contains(conflict.Agents, o.Value) {
-						label = o.Value + " - " + explain(conflict, q.layout.Contents).label
-						break
-					}
-				}
-			}
-			for len(label) > 52 && strings.Contains(label[:52], " ") {
-				at := strings.LastIndexByte(label[:52], ' ')
-				lines = append(lines, marker+label[:at])
-				marker, label = "      ", label[at+1:]
-			}
-			lines = append(lines, marker+label)
-		}
-		if err := p.write(redraw + strings.Join(lines, "\n") + "\n" + help + "\n"); err != nil {
-			return Answer{}, err
-		}
-		redraw = fmt.Sprintf("\x1b[%dA\r\x1b[J", len(lines)+1)
-		key, err := read()
-		for key == 0 && err == nil {
-			key, err = read()
-		}
-		if key == 27 && err == nil {
-			key, err = read()
-			if key == '[' || key == 'O' {
-				key, err = read()
-			} else {
-				key = 27
-			}
-		}
+	p.picker = func(ctx context.Context, q Question) (answer Answer, err error) {
+		saved, err := unix.IoctlGetTermios(fd, readMode)
 		if err != nil {
 			return Answer{}, err
 		}
-		switch key {
-		case 3, 4, 27:
+		mode := *saved
+		mode.Lflag &^= unix.ICANON | unix.ECHO | unix.ISIG
+		mode.Cc[unix.VMIN], mode.Cc[unix.VTIME] = 1, 0
+		if err = unix.IoctlSetTermios(fd, writeMode, &mode); err != nil {
+			return Answer{}, err
+		}
+		defer func() {
+			if restore := unix.IoctlSetTermios(fd, writeMode, saved); !answer.Cancelled || restore != unix.EIO && restore != unix.ENXIO {
+				err = errors.Join(err, restore)
+			}
+		}()
+		input := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		return p.selectKeys(q, output, func() (byte, error) {
+			n, err := unix.Poll(input, 100)
+			if err == unix.EINTR || n == 0 && err == nil {
+				return 0, ctx.Err()
+			}
+			if err != nil || input[0].Revents != unix.POLLIN {
+				return 0, io.EOF
+			}
+			var key [1]byte
+			_, err = in.Read(key[:])
+			return key[0], errors.Join(err, ctx.Err())
+		})
+	}
+}
+
+func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, error)) (Answer, error) {
+	multi := q.Kind == QuestionMultipleChoice
+	cursor := max(0, slices.IndexFunc(q.Options, func(o Option) bool { return !multi && (o.Selected || o.Value == q.Cancel) }))
+	help := "↑/↓ move   " + map[bool]string{true: "Space toggle   "}[multi] + "Enter " + cmp.Or(q.action, "choose") + "   Esc cancel"
+	warning := ""
+	width := func() int {
+		if size, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ); err == nil && size.Col > 0 {
+			return int(size.Col)
+		}
+		return 60
+	}
+	for {
+		cols := width()
+		lines := []string{q.Prompt}
+		values := q.defaults()
+		for i, o := range q.Options {
+			marker := map[bool]string{true: "> ", false: "  "}[cursor == i]
+			label, _, _ := strings.Cut(o.Label, " (detected, not pre-selected:")
+			if multi {
+				marker += map[bool]string{false: "[ ] ", true: "[x] "}[o.Selected]
+				if o.Value == "antigravity" {
+					label += " - skills use sharedSkills"
+				}
+			}
+			lines = append(lines, marker+label)
+		}
+		frame := strings.Join(lines, "\n") + "\n" + warning + help
+		// Wait at the prompt's top so a resize cannot invalidate a pending cursor-up.
+		rows := strings.Count(frame, "\n")
+		for line := range strings.SplitSeq(frame, "\n") {
+			rows += max(0, utf8.RuneCountInString(line)-1) / cols
+		}
+		if err := p.write(fmt.Sprintf("\r\x1b[J%s\r\x1b[%dA", frame, rows)); err != nil {
+			return Answer{}, err
+		}
+		key, err := read()
+		for key == 0 && err == nil && cols == width() {
+			key, err = read()
+		}
+		if key == 27 && err == nil {
+			if prefix, e := read(); e != nil || prefix != '[' && prefix != 'O' {
+				return Answer{Cancelled: true}, nil
+			}
+			key, err = read()
+		}
+		if err != nil || key == 3 || key == 4 || key == 27 {
 			return Answer{Cancelled: true}, nil
-		case 'A':
-			cursor = (cursor + len(q.Options) - 1) % len(q.Options)
-		case 'B':
-			cursor = (cursor + 1) % len(q.Options)
+		}
+		switch key {
+		case 'A', 'B':
+			cursor = (cursor + len(q.Options) + map[byte]int{'A': -1, 'B': 1}[key]) % len(q.Options)
 		case ' ':
 			if multi {
 				q.Options[cursor].Selected = !q.Options[cursor].Selected
+				warning = ""
 			}
 		case '\n', '\r':
+			if multi && len(values) == 0 {
+				warning = "Choose at least one agent.\n"
+				continue
+			}
 			if !multi {
-				choice := q.Options[cursor].Value
-				return Answer{Values: []string{choice}, Cancelled: choice == q.Cancel}, nil
+				values = []string{q.Options[cursor].Value}
 			}
-			if len(values) > 0 {
-				return Answer{Values: values}, nil
-			}
-			help = "Choose at least one agent, or Esc to cancel."
+			return Answer{Values: values, Cancelled: values[0] == q.Cancel}, p.write(fmt.Sprintf("\x1b[%dB\r\n", rows))
 		}
 	}
 }

@@ -2,6 +2,4 @@
 
 package setupapp
 
-import "io"
-
-func (*TerminalPrompter) enablePicker(io.Reader) {}
+func (*TerminalPrompter) enablePicker(any) {}

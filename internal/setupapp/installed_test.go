@@ -736,7 +736,7 @@ func TestRoutineCommandsKeepSavedAgents(t *testing.T) {
 			_, stderr, exit := runSetupCLI(t, app, append(strings.Fields(command), "--project", root)...)
 			want := ""
 			if command == "check" {
-				want = "installed_agent_not_selected: Optional agents: claude-code. To change agents, run acr init.\n"
+				want = "installed_agent_not_selected: Unselected agents: claude-code. To change agents, run acr init --project '" + root + "'.\n"
 			}
 			if exit != 0 || len(prompt.asked) != 0 || stderr != want || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"codex"}) {
 				t.Fatalf("exit %d, questions %+v, stderr %q", exit, prompt.asked, stderr)

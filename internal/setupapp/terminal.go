@@ -18,7 +18,9 @@ import (
 // before it is cancelled, so a stream of noise cannot loop forever.
 const maxPromptAttempts = 3
 
-// TerminalPrompter uses the injected streams for both typed and cursor input.
+// TerminalPrompter reads answers from an injected reader and writes questions
+// to an injected writer. It never touches os.Stdin, os.Stderr, or /dev/tty:
+// the picker checks the supplied files for terminal support.
 type TerminalPrompter struct {
 	reader      *bufio.Reader
 	writer      io.Writer

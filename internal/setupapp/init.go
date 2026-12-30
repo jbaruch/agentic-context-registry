@@ -111,11 +111,12 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 	}
 
 	question := agentQuestion(detected, preselected, withheld, layout.Contents)
-	question.layout, question.action = layout, "continue"
-	if invocation.Command == cli.CommandInit && !invocation.DryRun && (stored.Freshness != "" || invocation.FreshnessExplicit) {
-		question.action = "save and apply"
+	action := map[bool]string{true: "preview", false: "continue"}[invocation.DryRun]
+	if !invocation.DryRun && invocation.Command == cli.CommandInit && (stored.Freshness != "" || invocation.FreshnessExplicit) {
+		action = "save and apply"
 	}
 	for {
+		question.action = action
 		if interactive && len(selected) == 0 {
 			answer, err := application.prompter.Ask(ctx, question)
 			if err != nil {
@@ -149,7 +150,6 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 					return nil, incompatibleInstall(invocation, reason, preselected)
 				}
 				question = agentQuestion(detected, preselected, withheld, layout.Contents)
-				question.layout, question.action = layout, "continue"
 				question.Prompt = reason + ".\n" + question.Prompt
 				selected = nil
 				continue
@@ -461,12 +461,12 @@ func (application *Application) unselectedNotices(ctx context.Context, invocatio
 	if !ok {
 		return nil
 	}
-	if application.interactive(invocation) {
-		return []cli.Notice{{Code: "installed_agent_not_selected", Message: "Optional agents: " + strings.Join(offer.omitted, ", ") + ". To change agents, run acr init."}}
-	}
 	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
 	// Adding agents is a separate opt-in write, even if a preview revealed them.
 	root := cli.RecoveryProject(ctx, projectDirectory)
+	if application.interactive(invocation) {
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: "Unselected agents: " + strings.Join(offer.omitted, ", ") + ". To change agents, run " + cli.ProjectCommand(root, "acr", "init") + "."}}
+	}
 	initArgs := []string{"acr", "init"}
 	for _, agent := range proposed {
 		initArgs = append(initArgs, "--agent", agent)
@@ -532,7 +532,9 @@ func (application *Application) chooseFreshness(ctx context.Context, invocation 
 	if invocation.FreshnessExplicit || stored.Freshness != "" || !application.interactive(invocation) {
 		return policy, nil
 	}
-	answer, err := application.prompter.Ask(ctx, freshnessQuestion())
+	question := freshnessQuestion()
+	question.action = map[bool]string{true: "preview", false: "continue"}[invocation.DryRun]
+	answer, err := application.prompter.Ask(ctx, question)
 	if err != nil {
 		return "", err
 	}
@@ -605,7 +607,7 @@ func supportedAgents(values []string) ([]string, error) {
 // names the flags that answer the same questions without a terminal.
 func cancelledSetup() error {
 	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled"}.WithMessage("setup cancelled\nnothing was written to " + dependency.ProjectFilename +
-		"\nrerun 'acr init' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none")
+		"\nrerun the same command and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none")
 }
 
 // refuseEmptySelection rejects a selection of nothing in every mode: an

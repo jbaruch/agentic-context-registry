@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -24,7 +26,9 @@ import (
 func keyPrompt(keys string, out io.Writer) *TerminalPrompter {
 	p := NewTerminalPrompter(strings.NewReader(""), out, true)
 	stream := strings.NewReader(keys)
-	p.picker = func(_ context.Context, q Question) (Answer, error) { return p.selectKeys(q, stream.ReadByte) }
+	p.picker = func(_ context.Context, q Question) (Answer, error) {
+		return p.selectKeys(q, -1, stream.ReadByte)
+	}
 	return p
 }
 
@@ -45,13 +49,13 @@ func TestEditSavedAgentsWithKeys(t *testing.T) {
 		inner := succeeding()
 		app := installedApplication(inner, p, nil, "cursor-agent")
 		_, stderr, exit := runSetupCLI(t, app, "init", "--project", root)
-		if exit != 0 || !reflect.DeepEqual(loadedProject(t, root).Agents, test.want) || !strings.Contains(out.String(), test.message) || !strings.Contains(out.String(), "[ ] cursor (detected)") || !strings.Contains(out.String(), "needs sharedSkills") {
+		if exit != 0 || !reflect.DeepEqual(loadedProject(t, root).Agents, test.want) || !strings.Contains(out.String(), test.message) || !strings.Contains(out.String(), "[ ] cursor (detected)") || !strings.Contains(out.String(), "sharedSkills") {
 			t.Fatalf("exit %d: %s\n%s", exit, stderr, out.String())
 		}
 		if len(test.want) == 1 && test.want[0] == "codex" && len(inner.calls) != 0 {
 			t.Fatalf("confirming the unchanged set applied %+v", inner.calls)
 		}
-		for _, line := range strings.Split(out.String(), "\n") {
+		for _, line := range strings.FieldsFunc(out.String(), func(r rune) bool { return r == '\r' || r == '\n' }) {
 			if utf8.RuneCountInString(line) > 60 {
 				t.Errorf("wide line %q", line)
 			}
@@ -109,13 +113,17 @@ func TestInitAppliesLockedPluginAndExplainsFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	app := installedApplication(realizeapp.NewApplication(nil), keyPrompt("\x1b[B\x1b[B \r", io.Discard), nil)
+	var dialog bytes.Buffer
+	app := installedApplication(realizeapp.NewApplication(nil), keyPrompt("\x1b[B\x1b[B \r", &dialog), nil)
 	if _, stderr, exit := runSetupCLI(t, app, "install", "file:"+source, "--project", root, "--agent", "codex", "--freshness", "none", "--non-interactive"); exit != 0 {
 		t.Fatalf("install %d: %s", exit, stderr)
 	}
 	out, stderr, exit := runSetupCLI(t, app, "init", "--project", root)
 	if exit != 0 || !strings.Contains(out, "cursor") || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"codex", "cursor"}) {
 		t.Fatalf("exit %d: %s %s", exit, out, stderr)
+	}
+	if strings.Contains(dialog.String(), "AGENTS.md") {
+		t.Fatalf("skill-only plugin prompted for an instruction host: %s", dialog.String())
 	}
 	if _, stderr, exit = runSetupCLI(t, app, "check", "--project", root); exit != 0 {
 		t.Fatalf("check %d: %s", exit, stderr)
@@ -133,16 +141,7 @@ func TestInitAppliesLockedPluginAndExplainsFailure(t *testing.T) {
 // The first frame proves mode switching finished before injecting each input.
 func TestPickerRestoresTTY(t *testing.T) {
 	t.Parallel()
-	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer master.Close()
-	slave, err := os.OpenFile(unlockSlave(t, master), os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer slave.Close()
+	master, slave := openPickerPTY(t)
 	var typed bytes.Buffer
 	if _, err := master.WriteString("codex,cursor\n"); err != nil {
 		t.Fatal(err)
@@ -164,6 +163,9 @@ func TestPickerRestoresTTY(t *testing.T) {
 		p := NewTerminalPrompter(slave, slave, true)
 		p.enablePicker(slave)
 		p.writer = frameWriter(func(frame []byte) (int, error) {
+			if !bytes.Contains(frame, []byte("Esc cancel")) {
+				return len(frame), nil
+			}
 			if raw := mode(); raw.Lflag&(unix.ICANON|unix.ECHO|unix.ISIG) != 0 {
 				t.Fatalf("terminal still processing lines during picker: %v", raw)
 			}
@@ -197,6 +199,148 @@ func TestPickerRequiresExplicitRollback(t *testing.T) {
 		answer, err := keyPrompt(keys, io.Discard).Ask(t.Context(), rollbackQuestion())
 		if err != nil || answer.Cancelled != (want == "cancel") || !reflect.DeepEqual(answer.Values, []string{want}) {
 			t.Fatalf("choice %+v %v", answer, err)
+		}
+	}
+}
+
+func openPickerPTY(t *testing.T) (*os.File, *os.File) {
+	t.Helper()
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { master.Close() })
+	slave, err := os.OpenFile(unlockSlave(t, master), os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { slave.Close() })
+	return master, slave
+}
+
+func TestPickerHangup(t *testing.T) {
+	t.Parallel()
+	master, slave := openPickerPTY(t)
+	p := NewTerminalPrompter(slave, slave, true)
+	p.enablePicker(slave)
+	p.writer = frameWriter(func(frame []byte) (int, error) {
+		return len(frame), master.Close()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	_, stderr, exit := runSetupCLIContext(t, ctx, installedApplication(succeeding(), p, nil), "init", "--project", root)
+	if ctx.Err() != nil || exit != cli.ExitUsage || !strings.Contains(stderr, "cancelled") || len(hashTree(t, root)) != 0 {
+		t.Fatalf("context %v, exit %d: %s, files %v", ctx.Err(), exit, stderr, hashTree(t, root))
+	}
+}
+
+func TestPickerInputEndsDuringSelection(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []error{io.EOF, unix.EIO} {
+		p := keyPrompt("", io.Discard)
+		keys := strings.NewReader(" \r\x1b[")
+		p.picker = func(_ context.Context, q Question) (Answer, error) {
+			return p.selectKeys(q, -1, func() (byte, error) {
+				if keys.Len() == 0 {
+					return 0, failure
+				}
+				return keys.ReadByte()
+			})
+		}
+		root := t.TempDir()
+		_, stderr, exit := runSetupCLI(t, installedApplication(succeeding(), p, nil), "init", "--project", root)
+		if exit != cli.ExitUsage || !strings.Contains(stderr, "cancelled") || len(hashTree(t, root)) != 0 {
+			t.Fatalf("%v: exit %d: %s, files %v", failure, exit, stderr, hashTree(t, root))
+		}
+	}
+}
+
+func TestEmptyEnterKeepsControls(t *testing.T) {
+	t.Parallel()
+	var frames []string
+	out := frameWriter(func(frame []byte) (int, error) {
+		if bytes.Contains(frame, []byte("[ ]")) || bytes.Contains(frame, []byte("[x]")) {
+			frames = append(frames, string(frame))
+		}
+		return len(frame), nil
+	})
+	_, err := keyPrompt("\r \r", out).Ask(t.Context(), agentQuestion(nil, nil, nil, nil))
+	if err != nil || len(frames) < 3 || !strings.Contains(frames[1], "Choose at least one") || !strings.Contains(frames[1], "Space toggle") || !strings.Contains(frames[1], "Enter") || strings.Contains(frames[2], "Choose at least one") {
+		t.Fatalf("frames %q: %v", frames, err)
+	}
+}
+
+func TestPickerActions(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ command, keys, action string }{
+		{"init", " \r\r", "preview"},
+		{"install", " \r\x03", "continue"},
+	} {
+		root := t.TempDir()
+		var frames bytes.Buffer
+		app := installedApplication(succeeding(), keyPrompt(test.keys, &frames), nil)
+		args := []string{test.command, "--project", root}
+		if test.command == "init" {
+			args = append(args, "--dry-run")
+		} else {
+			args = append(args, "file:"+t.TempDir())
+		}
+		_, stderr, exit := runSetupCLI(t, app, args...)
+		if strings.Count(frames.String(), "Enter "+test.action) != 3 || strings.Contains(frames.String(), "Enter save") || len(hashTree(t, root)) != 0 {
+			t.Errorf("%s exit %d: %s, frames %s", test.command, exit, stderr, frames.String())
+		}
+	}
+}
+
+func TestPickerRedrawOnResize(t *testing.T) {
+	t.Parallel()
+	master, slave := openPickerPTY(t)
+	resize := func(width uint16) {
+		if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: width, Row: 36}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resize(80)
+	p := NewTerminalPrompter(slave, slave, true)
+	p.enablePicker(slave)
+	var frames []string
+	p.writer = frameWriter(func(frame []byte) (int, error) {
+		if !bytes.Contains(frame, []byte("Esc cancel")) {
+			return len(frame), nil
+		}
+		frames = append(frames, string(frame))
+		switch len(frames) {
+		case 1:
+			resize(40)
+		case 2:
+			_, err := master.WriteString(" ")
+			return len(frame), err
+		case 3:
+			resize(60)
+		default:
+			_, err := master.WriteString("\x03")
+			return len(frame), err
+		}
+		return len(frame), nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	q := agentQuestion(nil, []string{"claude-code"}, nil, nil)
+	q.action = "save and apply"
+	answer, err := p.Ask(ctx, q)
+	if err != nil || !answer.Cancelled || len(frames) != 4 {
+		t.Fatalf("answer %+v, err %v, frames %q", answer, err, frames)
+	}
+	for i, width := range []int{80, 40, 40, 60} {
+		_, frame, _ := strings.Cut(frames[i], "\x1b[J")
+		body, _, _ := strings.Cut(frame, "\x1b[")
+		rows := 0
+		for _, line := range strings.Split(body, "\n") {
+			rows += max(1, (utf8.RuneCountInString(line)+width-1)/width)
+		}
+		if !strings.HasPrefix(body, q.Prompt) || !strings.Contains(frame, fmt.Sprintf("\x1b[%dA", rows-1)) || strings.Count(body, "> ") != 1 || strings.Contains(body, "[x] claude-code") != (i < 2) {
+			t.Errorf("width %d: frame %q", width, frames[i])
 		}
 	}
 }
