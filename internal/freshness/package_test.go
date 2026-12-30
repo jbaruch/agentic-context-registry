@@ -353,3 +353,16 @@ func TestFreshnessPackageNoneContributesNothing(t *testing.T) {
 		t.Fatal("HookPackage(none) returned a package")
 	}
 }
+
+func TestSessionCheckWithUnlimitedOpenFiles(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "codex", PolicyOutdated, "")
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	t.Setenv("ACR_BIN", "/bin/echo")
+	// Hosts that forbid raising the limit still exercise the default one.
+	command := exec.Command("/bin/bash", "-c", `ulimit -n unlimited 2>/dev/null || true; exec /bin/bash "$0"`, hook)
+	out, err := command.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "freshness run --project") {
+		t.Fatalf("session check: %q, %v", out, err)
+	}
+}

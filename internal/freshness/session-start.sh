@@ -88,7 +88,8 @@ def worker(done):
     # Only the private completion pipe survives detachment. Python opens
     # both it and the worker lock non-inheritable by the check.
     os.closerange(3, done)
-    os.closerange(done + 1, os.sysconf("SC_OPEN_MAX"))
+    # An unlimited limit does not fit closerange.
+    os.closerange(done + 1, min(os.sysconf("SC_OPEN_MAX"), 65536))
     with (directory / "worker.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
