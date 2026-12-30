@@ -24,7 +24,7 @@ if [[ -z "$interpreter" ]]; then
   printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not run Python 3.9 or later. Check python3 on the agent PATH or run acr freshness run directly."}}'
   exit 0
 fi
-exec "${interpreter#acr:}" -I - "$0" "$@" <<'PY'
+exec "${interpreter#acr:}" -I - "$0" "$@" 4<&0 <<'PY'
 from contextlib import suppress
 import fcntl
 import hashlib
@@ -127,9 +127,19 @@ def worker(done):
                 staged.replace(pending)
 
 attempted = False
-# Grok runs Claude Code's hook but ignores its output. Keep the notice.
-env = os.environ.get
-grok = env("GROK_HOOK_EVENT") and not (env("CLAUDECODE") or env("CURSOR_VERSION"))
+
+def runs_in_grok():
+    env = os.environ.get
+    if not env("GROK_HOOK_EVENT"):
+        return False
+    if not (env("CLAUDECODE") or env("CURSOR_VERSION")):
+        return True
+    # One agent started the other. Only Grok sends its own sessionId.
+    try:
+        with open(4, "rb") as payload:
+            return json.load(payload)["sessionId"] == env("GROK_SESSION_ID")
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 def emit(message):
     global attempted
@@ -167,6 +177,8 @@ try:
                 os.write(done, b"x")  # Let the waiting hook report it.
             os._exit(0)
         os.close(done)
+        # Grok runs Claude Code's hook but ignores its output. Keep the notice.
+        grok = runs_in_grok()
         if not grok:
             deliver(earlier=True)
     if not (grok or attempted):
