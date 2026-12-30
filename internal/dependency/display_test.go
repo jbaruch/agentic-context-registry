@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
@@ -126,7 +127,15 @@ func TestHoldJSONStdoutDistinctFromTextNotices(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 
-	exitCode := cli.New(&stdout, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(context.Background(), []string{"outdated", "--project", root, "--json"})
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(cwd, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitCode := cli.New(&stdout, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(context.Background(), []string{"outdated", "--project", relative, "--json"})
 
 	if exitCode != cli.ExitSuccess || stderr.Len() != 0 {
 		t.Fatalf("Run(outdated --json) exit = %d, stderr = %q", exitCode, stderr.String())
@@ -182,7 +191,7 @@ func TestDependencyCommandsQuoteProjectAndSource(t *testing.T) {
 		t.Fatalf("outdated = %q", output)
 	}
 	rows := []DependencyStatus{{Declaration: Declaration{Source: heldSource, Requested: "latest"}}}
-	if got := listMessage(rows, "My Project"); strings.Contains(got, "\n") || !strings.Contains(got, "Run acr install --project 'My Project'") {
+	if got := (dependencyList{rows: rows}).message("My Project"); strings.Contains(got, "\n") || !strings.Contains(got, "Run acr install --project 'My Project'") {
 		t.Fatalf("list = %q", got)
 	}
 }
@@ -346,7 +355,7 @@ func TestUnlockedDescriptions(t *testing.T) {
 		{"vendor:owner/plugin", "vendored", "vendored (not locked)"},
 	} {
 		row := DependencyStatus{Declaration: Declaration{Source: tc.source, Requested: tc.request}}
-		got := listMessage([]DependencyStatus{row}, "-demo")
+		got := (dependencyList{rows: []DependencyStatus{row}}).message("-demo")
 		if !strings.Contains(got, tc.want) || !strings.Contains(got, "--project=-demo") {
 			t.Errorf("%s: %s", tc.source, got)
 		}
@@ -356,7 +365,7 @@ func TestUnlockedDescriptions(t *testing.T) {
 func TestProjectControlCharactersInRecovery(t *testing.T) {
 	t.Parallel()
 	row := DependencyStatus{Declaration: Declaration{Source: heldSource, Requested: "latest"}}
-	got := listMessage([]DependencyStatus{row}, "-bad\nproj")
+	got := (dependencyList{rows: []DependencyStatus{row}}).message("-bad\nproj")
 	if strings.Contains(got, "\n") || !strings.Contains(got, "--project=") || !strings.Contains(got, `\012`) {
 		t.Fatal(got)
 	}
@@ -453,7 +462,7 @@ func TestLocalReportsShareInstalledAndRecoveryDetails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := listMessage(statuses, project); !strings.Contains(got, "local_source_unavailable") || !strings.Contains(got, "Restore the local directory") {
+	if got := (dependencyList{rows: statuses}).message(project); !strings.Contains(got, "local_source_unavailable") || !strings.Contains(got, "Restore the local directory") {
 		t.Errorf("moved directory: %s", got)
 	}
 	if err := os.Rename(named+".moved", named); err != nil {
@@ -464,7 +473,7 @@ func TestLocalReportsShareInstalledAndRecoveryDetails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := listMessage(statuses, project); !strings.Contains(got, "ACR_STATE_HOME must be outside the project") || strings.Contains(got, "acr install") {
+	if got := (dependencyList{rows: statuses}).message(project); !strings.Contains(got, "ACR_STATE_HOME must be outside the project") || strings.Contains(got, "acr install") {
 		t.Errorf("unusable store: %s", got)
 	}
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
@@ -484,6 +493,85 @@ func TestLocalReportsShareInstalledAndRecoveryDetails(t *testing.T) {
 					t.Errorf("%s: missing %q in %q", cmd, want, out.String())
 				}
 			}
+		}
+	}
+}
+
+func TestRecoveryForTwoExactTesslPins(t *testing.T) {
+	t.Parallel()
+	project := t.TempDir()
+	state := State{Project: Project{SchemaVersion: CurrentSchemaVersion, Freshness: "install", Dependencies: []Declaration{
+		{Source: "tessl:owner/one", Requested: "1.0.0"},
+		{Source: "tessl:owner/two", Requested: "2.0.0"},
+	}}, Lock: Lockfile{SchemaVersion: CurrentSchemaVersion}}
+	if err := WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(project, LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if exit := cli.New(&out, &stderr, NewApplication(nil), cli.Build{}).Run(t.Context(), []string{"list", "--project", project}); exit != 0 {
+		t.Fatal(stderr.String())
+	}
+	if got := out.String(); strings.Contains(got, "acr install ") || strings.Count(got, LockFilename) != 1 ||
+		!strings.Contains(got, "1.0.0") || !strings.Contains(got, "2.0.0") {
+		t.Fatalf("missing project-wide lock recovery: %s", got)
+	}
+}
+
+func TestRecoveryForTwoUnauthorizedLocals(t *testing.T) {
+	project, first, service, remote := localFixture(t)
+	if err := os.WriteFile(filepath.Join(project, ProjectFilename), []byte("schemaVersion: 1\nagents: [codex]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second := t.TempDir()
+	if err := ExtractPackageArchive(packageArchiveFor(t, "owner/sibling", "2.0.0", "sibling"), second); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{first, second} {
+		if _, err := service.InstallLocal(t.Context(), project, path, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	var out, stderr bytes.Buffer
+	check := func(context.Context, *os.Root, *Project, []adapter.Package, cli.Command) error { return nil }
+	runner := cli.New(&out, &stderr, NewApplicationWithPreflight(remote, check), cli.Build{})
+	firstStep := cli.ProjectCommand(project, cli.CommandInstall, "file:"+first, "--lock-only")
+	secondStep := cli.ProjectCommand(project, cli.CommandInstall, "file:"+second)
+	for _, command := range []string{"list", "outdated"} {
+		out.Reset()
+		if exit := runner.Run(t.Context(), []string{command, "--project", project}); exit != 0 {
+			t.Fatal(stderr.String())
+		}
+		if got := out.String(); !strings.Contains(got, firstStep+"\n"+secondStep) || strings.Count(got, "acr install ") != 2 || strings.Contains(got, "acr uninstall") || strings.Count(got, "local_source_unauthorized") != 2 {
+			t.Fatalf("%s recovery: %s", command, got)
+		}
+		out.Reset()
+		if exit := runner.Run(t.Context(), []string{command, "--project", project, "--json"}); exit != 0 {
+			t.Fatal(stderr.String())
+		}
+		var envelope struct{ Result struct{ Recovery string } }
+		if err := json.Unmarshal(out.Bytes(), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(envelope.Result.Recovery, firstStep+"\n"+secondStep) || strings.Count(out.String(), "acr install ") != 2 {
+			t.Fatalf("%s JSON recovery: %s", command, out.String())
+		}
+	}
+	for _, args := range [][]string{{"install", "file:" + first, "--lock-only"}, {"install", "file:" + second}} {
+		if exit := runner.Run(t.Context(), append(args, "--project", project)); exit != 0 {
+			t.Fatal(stderr.String())
+		}
+	}
+	statuses, err := service.List(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range statuses {
+		if status.localAuthErr != nil || status.Locked == nil {
+			t.Fatalf("recovery left %s unresolved: %v", status.Declaration.Source, status.localAuthErr)
 		}
 	}
 }

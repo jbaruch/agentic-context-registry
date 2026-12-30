@@ -194,7 +194,7 @@ func TestOutdatedReportsVendoredAsNonActionable(t *testing.T) {
 		t.Fatalf("outdated = %#v", rows)
 	}
 	message := outdatedMessage(report, ".")
-	if !strings.Contains(message, "Vendored (not tracked upstream):") || strings.Contains(message, "<ws>") || !strings.Contains(message, "published repository") {
+	if !strings.Contains(message, "Vendored (not tracked upstream):") || strings.Contains(message, "<ws>") || !strings.Contains(message, "published repository") || !strings.Contains(message, "acr migrate tessl --map") {
 		t.Fatalf("message = %q", message)
 	}
 }
@@ -207,7 +207,7 @@ func TestListRendersVendorRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := listMessage(rows, ".")
+	message := (dependencyList{rows: rows}).message(".")
 	if !strings.Contains(message, "vendored legacy sha256:") || bytes.Contains([]byte(message), []byte(" -> \n")) {
 		t.Fatalf("list = %q", message)
 	}

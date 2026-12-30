@@ -212,6 +212,8 @@ follow the [manual migration steps](preservation.md#migrate-project-instructions
 
 ## Keeping a workspace fresh from automation
 
+When several declarations need recovery, `acr list --json` and `acr outdated --json` include the project-wide instructions in `result.recovery`. Complete those steps before acting on individual rows.
+
 Check `acr outdated --json` without writing. For `update` rows, run `acr update --json`. A `held` row has nothing to resume yet. Run `acr resume` only for `beyond-barrier` rows using their `resumeCommand`.
 
 On a nonzero exit with `ok: false`, read `error.code` on stderr. On success (exit 0, `ok: true`), `result.changed` reports whether dependency state changed (or would change with `--dry-run`). It can be `true` with no moved rows. Realization can still run when it is `false`. In the JSON report, `--lock-only` omits only `result.realization`.

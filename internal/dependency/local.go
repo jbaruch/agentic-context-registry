@@ -22,6 +22,8 @@ import (
 type LocalSourceError struct {
 	Code string
 	Err  error
+	// cause excludes single-package recovery choices when several rows need repair.
+	cause error
 }
 
 func (err *LocalSourceError) Error() string { return err.Code + ": " + err.Err.Error() }
@@ -41,12 +43,13 @@ func localError(project, code string, declaration Declaration, err error) error 
 	if code == cli.CodeLocalSourceUnavailable {
 		advice = "Restore the local directory first. " + advice
 	}
-	cause := diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)
+	detail := fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)
+	cause := diagnostic.WithAdvice(detail, advice)
 	if declaration.Source != "" {
 		cause = diagnostic.WithAdvice(cause, "To use a release, run "+cli.ProjectCommand(project, cli.CommandInstall, declaration.Source))
 		cause = diagnostic.WithAdvice(cause, "To remove the declaration, run "+cli.ProjectCommand(project, cli.CommandUninstall, declaration.Source))
 	}
-	return &LocalSourceError{Code: code, Err: cause}
+	return &LocalSourceError{Code: code, Err: cause, cause: detail}
 }
 
 func localInstallArgument(value string) string { return "file:" + value }

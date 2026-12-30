@@ -52,6 +52,15 @@ func (line commandLine) recoveryCommand(command Command, agents []string) string
 	return formatRecovery(args, line.project, operands)
 }
 
+// RecoveryProject returns the project resolved by the runner before dispatch.
+// Direct application callers supply their own project directory.
+func RecoveryProject(ctx context.Context, project string) string {
+	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok && line.project != "" {
+		return line.project
+	}
+	return project
+}
+
 // ProjectCommand formats a suggested operation for one selected project.
 func ProjectCommand(project string, command Command, operands ...string) string {
 	return formatRecovery(append([]string{"acr", string(command)}, operands...), project, nil)
