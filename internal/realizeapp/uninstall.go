@@ -29,12 +29,12 @@ type UninstallResult struct {
 	Agents            []string                       `json:"agents"`
 	Plan              realize.Plan                   `json:"plan"`
 	VendorTreeRemoval *realize.VendorTreeRemovalPlan `json:"vendorTreeRemoval,omitempty"`
-	Remaining         []string                       `json:"remaining,omitempty"`
 	Notices           []adapter.Notice               `json:"notices,omitempty"`
 
 	// unselected names the ledger's agents when agents.yaml selects none, so
 	// a --lock-only follow-up can name what plain realize would not select.
 	unselected []string
+	deferred   bool
 }
 
 var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original 'acr uninstall' command with the same arguments")
@@ -94,6 +94,24 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 	var project *realize.ProjectClaim
+	if !dryRun && runtime.GOOS != "windows" {
+		project, err = realize.ClaimRootProjectContext(ctx, root)
+		if err != nil {
+			return UninstallResult{}, err
+		}
+		defer func() { err = errors.Join(err, project.Close()) }()
+	}
+	state, before, loadErr := dependency.LoadRootStateFiles(root)
+	if loadErr != nil && !dependency.LockMatchesRollbackProject(root) {
+		state.Project, err = dependency.LoadProject(root.Name())
+		if err != nil {
+			return UninstallResult{}, loadErr
+		}
+		return UninstallResult{}, uninstallLockError(ctx, root.Name(), state.Project, source, dryRun, lockOnly, loadErr)
+	}
+	if loadErr == nil && !before[1].BeforeExists {
+		return UninstallResult{}, uninstallLockError(ctx, root.Name(), state.Project, source, dryRun, lockOnly, nil)
+	}
 	if runtime.GOOS == "windows" {
 		if err := dependency.CheckWindowsProjectTransactions(root); err != nil {
 			return UninstallResult{}, err
@@ -103,44 +121,28 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 			return UninstallResult{}, err
 		}
 	} else {
-		project, err = realize.ClaimRootProjectContext(ctx, root)
+		rolledBack, err := recoverBeforeUninstall(ctx, project, scheme, lockOnly)
+		if rolledBack {
+			return UninstallResult{}, errors.Join(errUninstallRolledBack, err)
+		}
 		if err != nil {
 			return UninstallResult{}, err
 		}
-		defer func() { err = errors.Join(err, project.Close()) }()
-		if _, err := root.Lstat(dependency.LockFilename); !errors.Is(err, os.ErrNotExist) {
-			if err != nil {
-				return UninstallResult{}, err
-			}
-			rolledBack, err := recoverBeforeUninstall(ctx, project, scheme, lockOnly)
-			if rolledBack {
-				return UninstallResult{}, errors.Join(errUninstallRolledBack, err)
-			}
-			if err != nil {
-				return UninstallResult{}, err
-			}
-		}
 	}
-	state, before, err := dependency.LoadRootStateFiles(root)
-	if err != nil {
-		return UninstallResult{}, err
+	if loadErr != nil {
+		return UninstallResult{}, loadErr
 	}
 	if err := dependency.CheckWindowsProjectState(state); err != nil {
 		return UninstallResult{}, err
-	}
-	index := slices.IndexFunc(state.Project.Dependencies, func(d dependency.Declaration) bool { return d.Source == source })
-	if index < 0 {
-		return UninstallResult{}, &dependency.NotDeclaredError{Source: source}
-	}
-	localSource := state.Project.Dependencies[index].Requested == dependency.RequestedLocal
-	removal := uninstallRecovery{source: source}
-	if !before[1].BeforeExists {
-		return missingLockUninstall(ctx, root, state, state.Project.Dependencies[index], dryRun, lockOnly)
 	}
 	pruned, removed, err := dependency.PruneDependency(state, source)
 	if err != nil {
 		return UninstallResult{}, err
 	}
+	localSource := slices.ContainsFunc(state.Project.Dependencies, func(d dependency.Declaration) bool {
+		return d.Source == source && d.Requested == dependency.RequestedLocal
+	})
+	removal := uninstallRecovery{source: source}
 	if runtime.GOOS == "windows" {
 		// Validate surviving packages before creating a persistent Git claim.
 		if err := service.checkWindowsPackages(ctx, pruned); err != nil {
@@ -175,64 +177,39 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 			result.Notices = append(result.Notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
 	}
-	if err == nil {
-		deferred := result.Plan.NextLedger
-		if lockOnly || dryRun {
-			deferred, err = realize.DecodeLedger(state.Lock.Realization)
-		}
-		if err == nil {
-			result.Remaining, err = remainingOutputs(root, source, deferred)
-		}
-		if err != nil {
-			status := "Uninstall updated the dependency files."
-			if dryRun {
-				status = "Nothing was written."
-			}
-			err = fmt.Errorf("%s Could not check for remaining native output: %w", status, err)
-		}
-	}
 	return result, err
 }
 
-func missingLockUninstall(ctx context.Context, root *os.Root, state dependency.State, declaration dependency.Declaration, dryRun, lockOnly bool) (UninstallResult, error) {
-	source := declaration.Source
-	result := UninstallResult{Source: source}
-	var err error
-	result.Remaining, err = remainingOutputs(root, source, realize.Ledger{})
-	if err != nil {
-		return result, fmt.Errorf("nothing was written; the lock is missing and ACR could not inspect native outputs: %w", err)
+func uninstallLockError(ctx context.Context, root string, project dependency.Project, source string, dryRun, lockOnly bool, cause error) error {
+	index := slices.IndexFunc(project.Dependencies, func(d dependency.Declaration) bool { return d.Source == source })
+	if index < 0 {
+		return &dependency.NotDeclaredError{Source: source}
 	}
-	project := cli.RecoveryProject(ctx, root.Name())
-	message := "Nothing was written. The lock is missing." + remainingMessage(result.Remaining)
-	if _, cause := realize.InspectRootTransactions(root); cause != nil {
-		failure := dependency.StateTransactionCLIError(cause)
-		if failure == nil {
-			return result, fmt.Errorf("%s\n%w", message, cause)
-		}
-		failure.Message = message + "\n" + failure.Message
-		var pending *realize.PendingTransactionError
-		if errors.As(cause, &pending) {
-			failure.Message += "\nRestore the reviewed lock before finishing the pending transaction:\n" + cli.ProjectCommand(project, "acr", "realize")
-		}
-		failure.TextMessage = failure.Message
-		return result, failure
+	retry := cli.UninstallRetry(ctx, root, source, dryRun, lockOnly)
+	status := "is missing"
+	if cause != nil {
+		status = "cannot be used"
 	}
-	retry := cli.UninstallRetry(ctx, root.Name(), source, dryRun, lockOnly)
-	pins := dependency.MissingTesslPins(state)
+	message := "Nothing was written. The lock " + status + ". ACR can't tell which files and hooks it owns. Registered hooks can still run."
+	if cause != nil {
+		message += "\n" + diagnostic.Escape(cause.Error()) + "\nIf the lock is damaged, move it aside before rebuilding it."
+	}
+	if len(project.Agents) == 0 {
+		message += "\nNo agents are selected. If this package had native outputs, reselect the original agents in agents.yaml before rebuilding the lock."
+	}
+	var operand string
+	pins := dependency.MissingTesslPins(project)
 	if len(pins) > 1 {
-		message += "\nInstallation cannot rebuild multiple missing reviewed Tessl pins in one pass: " + strings.Join(pins, ", ") + ". Restore the reviewed " + dependency.LockFilename + " from a backup, then run:\n" + retry
+		message += "\nRestore the reviewed " + dependency.LockFilename + " from backup for " + strings.Join(pins, ", ") + ", then retry:\n" + retry
 	} else {
-		install := []string{"acr", "install"}
 		if len(pins) == 1 {
-			install = append(install, pins[0])
+			operand = pins[0]
 		} else if runtime.GOOS == "windows" {
-			install = append(install, source+"@"+declaration.Requested)
+			operand = source + "@" + project.Dependencies[index].Requested
 		}
-		message += "\nRebuild the lock, then retry:\n" + cli.ProjectCommand(project, install...) + "\n" + retry
-		message += "\nHave a backup? Restore the reviewed " + dependency.LockFilename + " instead, then retry."
+		message += "\nRebuild the lock, then retry:\n" + cli.InstallForUninstall(ctx, root, operand) + "\n" + retry
 	}
-	message += "\nIf installation is blocked (offline, missing package, or conflicting files) and no backup is available, remove the declaration from agents.yaml and clean up the matching native items manually."
-	return result, cli.NewActionableError(cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Message: message})
+	return cli.NewActionableError(cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Message: message, Cause: cause})
 }
 
 func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme, lockOnly bool) (bool, error) {
@@ -300,6 +277,15 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		agents = []string{}
 	}
 	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
+	if lockOnly {
+		ledger, err := realize.DecodeLedger(state.Lock.Realization)
+		if err != nil {
+			return UninstallResult{}, err
+		}
+		result.deferred = slices.ContainsFunc(ledger.Targets, func(target realize.Target) bool {
+			return slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return entry.Source == source })
+		})
+	}
 	if lockOnly || len(agents) == 0 && !shared {
 		// No adapter work is needed. Publish the prune and any vendor cleanup
 		// intent without rendering, writing a receipt, or inspecting Git.

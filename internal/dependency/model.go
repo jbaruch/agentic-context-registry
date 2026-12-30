@@ -109,6 +109,9 @@ type Lockfile struct {
 // UnmarshalYAML rejects a digest under an older on-disk stamp before migration
 // can normalize the version. An explicit blank or null is not an omitted key.
 func (lock *Lockfile) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.MappingNode && len(node.Content) > 0 {
+		lock.SchemaVersion = BaselineSchemaVersion
+	}
 	type wireLock Lockfile
 	if err := node.Decode((*wireLock)(lock)); err != nil {
 		return err
@@ -387,16 +390,27 @@ func LoadProject(root string) (Project, error) {
 		return Project{}, err
 	}
 	defer projectRoot.Close()
-	state, _, err := loadRootStateFiles(projectRoot, false)
+	state, _, err := loadRootStateFiles(projectRoot, false, nil)
 	return state.Project, err
 }
 
 // LoadRootStateFiles reads state and its before-images from the selected checkout.
 func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error) {
-	return loadRootStateFiles(projectRoot, true)
+	return loadRootStateFiles(projectRoot, true, nil)
 }
 
-func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realize.StateFile, error) {
+// LockMatchesRollbackProject reports whether a verified agents.yaml before-image
+// and the live lock still form a usable pair in an interrupted state write.
+func LockMatchesRollbackProject(root *os.Root) bool {
+	images, _, err := realize.RootRecoveryBeforeImages(root, ProjectFilename)
+	if err != nil || images[ProjectFilename] == nil {
+		return false
+	}
+	_, files, err := loadRootStateFiles(root, true, images[ProjectFilename])
+	return err == nil && files[1].BeforeExists
+}
+
+func loadRootStateFiles(projectRoot *os.Root, includeLock bool, projectImage []byte) (State, []realize.StateFile, error) {
 	project := Project{SchemaVersion: BaselineSchemaVersion}
 	lock := Lockfile{SchemaVersion: BaselineSchemaVersion}
 	var files []realize.StateFile
@@ -416,8 +430,19 @@ func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realiz
 				return State{}, nil, fmt.Errorf("load %s: %w", LockFilename, err)
 			}
 		}
-		before, err := snapshotFile(projectRoot, item.path)
+		var before fileSnapshot
+		var err error
+		if item.path == ProjectFilename && projectImage != nil {
+			before = fileSnapshot{exists: true, contents: projectImage}
+		} else {
+			before, err = snapshotFile(projectRoot, item.path)
+		}
 		if err == nil && before.exists {
+			if item.path == LockFilename {
+				// YAML skips the decoder for null and absent documents. Only a
+				// decoded lock mapping may supply the legacy default version.
+				lock.SchemaVersion = 0
+			}
 			err = yaml.Unmarshal(before.contents, item.target)
 			if err != nil && item.path == LockFilename {
 				err = &LockDecodeError{Contents: before.contents, Err: err}

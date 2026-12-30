@@ -52,13 +52,10 @@ func tesslDrift(lock LockedDependency) error {
 
 // MissingTesslPins lists declarations that require an explicit install to
 // establish a reviewed content pin.
-func MissingTesslPins(state State) []string {
+func MissingTesslPins(project Project) []string {
 	var pins []string
-	for _, d := range state.Project.Dependencies {
-		if !strings.HasPrefix(d.Source, "tessl:") || d.Requested == "latest" && state.Project.Freshness == string(cli.FreshnessInstall) {
-			continue
-		}
-		if row := lockFor(state, d.Source); row != nil && row.Requested == d.Requested {
+	for _, d := range project.Dependencies {
+		if !strings.HasPrefix(d.Source, "tessl:") || d.Requested == "latest" && project.Freshness == string(cli.FreshnessInstall) {
 			continue
 		}
 		pins = append(pins, d.Source+"@"+d.Requested)

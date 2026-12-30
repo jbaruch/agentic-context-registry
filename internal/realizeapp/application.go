@@ -311,30 +311,17 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 				ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err,
 			})
 		}
-		var response cli.Result
-		if result.Source != "" {
-			response.Value = result
-		}
-		return response, uninstallError(ctx, err)
-	}
-	exit := cli.ExitSuccess
-	if len(result.Remaining) != 0 {
-		exit = cli.ExitChanges
+		return cli.Result{}, uninstallError(ctx, err)
 	}
 	return cli.Result{
-		ExitCode:        exit,
 		PackageContents: result.contents,
-		Message:         uninstallMessage(ctx, result, invocation.DryRun, invocation.LockOnly) + remainingMessage(result.Remaining),
+		Message:         uninstallMessage(ctx, result, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
 		Notices:         realizationNotices(result.Notices),
 	}, nil
 }
 
 func uninstallError(ctx context.Context, err error) error {
-	var classified *cli.Error
-	if errors.As(err, &classified) {
-		return classified
-	}
 	if notDeclared := dependency.NotDeclaredCLIError(err); notDeclared != nil {
 		return notDeclared
 	}
@@ -343,17 +330,6 @@ func uninstallError(ctx context.Context, err error) error {
 		return &cli.Error{ExitCode: cli.ExitOperational, Code: "remaining_packages_unavailable", Message: err.Error(), Cause: err}
 	}
 	return realizationError(ctx, err, cli.CommandUninstall)
-}
-
-func remainingMessage(paths []string) string {
-	if len(paths) == 0 {
-		return ""
-	}
-	message := "\nACR kept these paths because it has no record of writing the matching items. Registered hooks among them still run:"
-	for _, p := range paths {
-		message += "\n  " + diagnostic.Escape(p)
-	}
-	return message + "\nRemove the matching hook entries and managed blocks from shared files, then remove the listed generated files or directories after checking for your own edits."
 }
 
 // uninstallMessage names the removed release, how many targets were deleted
@@ -382,7 +358,7 @@ func uninstallMessage(ctx context.Context, result UninstallResult, dryRun, lockO
 	if lockOnly && dryRun && result.VendorTreeRemoval != nil {
 		return fmt.Sprintf("Would remove %s from %s and %s and delete the entire vendor tree at %s.", removed, dependency.ProjectFilename, dependency.LockFilename, result.VendorTreeRemoval.Path)
 	}
-	if lockOnly && dryRun {
+	if lockOnly && (dryRun || !result.deferred) {
 		return fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
 	}
 	if lockOnly {

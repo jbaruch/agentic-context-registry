@@ -697,6 +697,23 @@ func TestMissingLockUninstallRefusesBeforeOfferingAgents(t *testing.T) {
 	}
 }
 
+func TestUninstallYesDoesNotRecreateDeletedLock(t *testing.T) {
+	root := storedProject(t)
+	lock := filepath.Join(root, dependency.LockFilename)
+	writeTestFile(t, lock, "schemaVersion: 2\n")
+	prompter := &racingPrompter{recordingPrompter: *yesPrompter(), before: func() {
+		if err := os.Remove(lock); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	app := installedApplication(realizeapp.NewApplication(nil), prompter, nil, "claude")
+	writeTestFile(t, filepath.Join(root, dependency.ProjectFilename), "schemaVersion: 2\nagents: [codex]\ndependencies: [{source: 'github:example/pkg', requested: latest}]\n")
+	_, diag, exit := runSetupCLI(t, app, "uninstall", "example/pkg", "--project", root)
+	if _, err := os.Lstat(lock); !os.IsNotExist(err) || exit != cli.ExitConflict || !strings.Contains(diag, "which files and hooks it owns") || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"codex"}) {
+		t.Fatalf("lock changed while answering yes: %d, %v, %s", exit, err, diag)
+	}
+}
+
 // An interactive terminal with --non-interactive reports the notice and the
 // command, and never asks.
 func TestInteractiveNonInteractiveFlagReportsWithoutAsking(t *testing.T) {

@@ -156,7 +156,7 @@ func TestSelectAgentsWritesNothingWhenTheLayoutRefuses(t *testing.T) {
 	refusal := adapter.SelectionConflict{Kind: adapter.ConflictAntigravityRuleHost, Agents: []string{"antigravity"}}
 	layout := Layout{RuleHosts: func([]string) []adapter.SelectionConflict { return []adapter.SelectionConflict{refusal} }}
 
-	selected, err := SelectAgents(t.Context(), root, Snapshot{Exists: true, Content: []byte(body)}, []string{"claude-code", "codex"}, layout)
+	selected, err := SelectAgents(t.Context(), root, Snapshot{Exists: true, Content: []byte(body)}, []string{"claude-code", "codex"}, layout, false)
 
 	if err != nil || selected.Written || !reflect.DeepEqual(selected.Conflicts, []adapter.SelectionConflict{refusal}) {
 		t.Fatalf("selected = %#v, err = %v, want the refusal and no write", selected, err)
@@ -164,7 +164,7 @@ func TestSelectAgentsWritesNothingWhenTheLayoutRefuses(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(root, dependency.ProjectFilename)); string(got) != body {
 		t.Fatalf("agents.yaml = %q, want it untouched", got)
 	}
-	selected, err = SelectAgents(t.Context(), root, Snapshot{Exists: true, Content: []byte(body)}, []string{"claude-code", "codex"}, Layout{})
+	selected, err = SelectAgents(t.Context(), root, Snapshot{Exists: true, Content: []byte(body)}, []string{"claude-code", "codex"}, Layout{}, false)
 	if err != nil || !selected.Written {
 		t.Fatalf("selected = %#v, err = %v, want the write once the layout accepts", selected, err)
 	}
@@ -188,7 +188,7 @@ func TestSelectAgentsVoidsTheYesWhenAgentsYAMLWasDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	selected, err := SelectAgents(t.Context(), root, snapshot, []string{"claude-code", "codex"}, Layout{})
+	selected, err := SelectAgents(t.Context(), root, snapshot, []string{"claude-code", "codex"}, Layout{}, false)
 
 	if err != nil || selected.Written || len(selected.Stored) != 0 {
 		t.Fatalf("selected = %#v, err = %v, want no write and no error", selected, err)

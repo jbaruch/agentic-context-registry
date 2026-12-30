@@ -217,22 +217,27 @@ func StoredSnapshot(root string) (Selection, Snapshot, error) {
 // that stopped the write when the live instruction layout rejects the
 // selection.
 type Selected struct {
-	Stored    []string
-	Written   bool
-	Conflicts []adapter.SelectionConflict
+	LockUnavailable bool
+	Stored          []string
+	Written         bool
+	Conflicts       []adapter.SelectionConflict
 }
 
 // SelectAgents replaces only the stored agents, and only while agents.yaml
 // still holds exactly the before-image snapshot (a deleted file included) and layout accepts the selection
 // under the setup claim, so any change another acr init or an editor made
 // meanwhile is kept and a selection realization would refuse is never written.
-func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []string, layout Layout) (selected Selected, err error) {
+func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []string, layout Layout, requireLock bool) (selected Selected, err error) {
 	project, release, err := realize.ClaimSetupMutation(ctx, root, false)
 	if err != nil {
 		return Selected{}, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
 	state, before, err := dependency.LoadRootStateFiles(project)
+	if requireLock && (err != nil || !before[1].BeforeExists) {
+		// Uninstall reports the live refusal, including its recovery commands.
+		return Selected{LockUnavailable: true}, nil
+	}
 	if err != nil {
 		return Selected{}, err
 	}

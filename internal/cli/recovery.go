@@ -45,57 +45,48 @@ func (line commandLine) recoveryCommand(command Command, agents []string) string
 	if command == CommandInit && len(agents) > 0 && !slices.Contains(args, "--non-interactive") {
 		args = append(args, "--non-interactive")
 	}
-	if command != line.command {
-		line.operands = nil
+	projectArg := -1
+	if strings.HasPrefix(line.project, "-") {
+		args = append(args, "--project="+line.project)
+	} else if line.project != "" {
+		args = append(args, "--project", line.project)
+		projectArg = len(args) - 1
 	}
-	return renderProjectCommand(args, line.project, line.operands)
-}
-
-// RecoveryProject returns the original project directory for a continuation.
-func RecoveryProject(ctx context.Context, fallback string) string {
-	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok && line.project != "" {
-		return line.project
-	}
-	return fallback
-}
-
-// ProjectCommand quotes a command and its project for use from a shell.
-func ProjectCommand(root string, words ...string) string {
-	return renderProjectCommand(words, root, nil)
-}
-
-func renderProjectCommand(words []string, root string, operands []string) string {
-	args := make([]string, 0, len(words)+len(operands)+3)
-	for _, word := range words {
-		args = append(args, recoveryWord(word, false))
-	}
-	if strings.HasPrefix(root, "-") {
-		args = append(args, recoveryWord("--project="+root, false))
-	} else if root != "" {
-		args = append(args, "--project", recoveryWord(root, true))
-	}
-	if len(operands) > 0 {
+	if command == line.command && len(line.operands) > 0 {
 		args = append(args, "--")
-		for _, operand := range operands {
-			args = append(args, recoveryWord(operand, false))
-		}
+		args = append(args, line.operands...)
+	}
+	for i, word := range args {
+		args[i] = recoveryWord(word, i == projectArg)
 	}
 	return strings.Join(args, " ")
 }
 
-// UninstallRetry also serves callers that invoke the backend without a CLI runner.
+// InstallForUninstall rebuilds ownership for the same project without carrying
+// over a preview or lock-only flag that would skip realization.
+func InstallForUninstall(ctx context.Context, project string, operand string) string {
+	if original, ok := ctx.Value(commandLineKey{}).(commandLine); ok {
+		project = original.project
+	}
+	line := commandLine{command: CommandInstall, project: project}
+	if operand != "" {
+		line.operands = []string{operand}
+	}
+	return line.recoveryCommand(CommandInstall, nil)
+}
+
 func UninstallRetry(ctx context.Context, project, source string, dryRun, lockOnly bool) string {
 	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok {
 		return line.recoveryCommand(CommandUninstall, nil)
 	}
-	args := []string{"acr", "uninstall"}
+	line := commandLine{command: CommandUninstall, project: project, operands: []string{source}}
 	if dryRun {
-		args = append(args, "--dry-run")
+		line.options = append(line.options, []string{"--dry-run"})
 	}
 	if lockOnly {
-		args = append(args, "--lock-only")
+		line.options = append(line.options, []string{"--lock-only"})
 	}
-	return renderProjectCommand(args, project, []string{source})
+	return line.recoveryCommand(CommandUninstall, nil)
 }
 
 // Encode control bytes in shell syntax so a path cannot insert a terminal
