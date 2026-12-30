@@ -526,8 +526,8 @@ Cursor and Antigravity report CLI constraints through `eval_runner_limits`.
 Preview leaves `model` and `judgeModel` null. A run reports the solver and judge separately
 in `model` and `judgeModel`. If the two consistent IDs differ, ACR reports
 `eval_model_mismatch`. Missing or mixed IDs give null for that role and trigger
-`eval_model_unverified`. Either notice lists the IDs observed for each role and
-marks gaps as unreported. Scores still count.
+`eval_model_unverified`. Either notice lists one ID per role and call, or
+`unreported` when a call gave none or several. Scores still count.
 
 Each repeat plans a solve and a judge both without and with the package.
 Three scenarios at the default three repeats give 36 invocations and up to
