@@ -2,12 +2,14 @@ package setupapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
@@ -122,7 +124,7 @@ func (application *Application) checkInstallSetup(ctx context.Context, invocatio
 	if !add && !change && !share {
 		return nil
 	}
-	requested := invocation.Agents
+	requested := setup.Union(invocation.Agents)
 	message := "This project uses " + selectionText(saved.Agents) + "."
 	if add {
 		message += " You requested " + strings.Join(requested, ", ") + "."
@@ -134,14 +136,34 @@ func (application *Application) checkInstallSetup(ctx context.Context, invocatio
 		message += " Antigravity needs sharedSkills: true to load plugin skills, but agents.yaml sets sharedSkills: false."
 	}
 	message += " Nothing was written."
+	valid := false
+	suggest := func(label string, agents []string) {
+		selection := setup.Selection{Agents: agents, Freshness: proposed.Freshness, SharedSkills: share, Track: invocation.Track}
+		_, err := setup.Initialize(ctx, invocation.ProjectDirectory, selection, true, application.check)
+		if err != nil {
+			reason := err.Error()
+			var conflict *adapter.UnsupportedError
+			if errors.As(err, &conflict) {
+				// The preflight also renders commands for its own context. Only
+				// the conflict belongs here, where install owns the next step.
+				reason, _, _ = strings.Cut(conflict.TextMessage(), "\n")
+			}
+			message += "\nCannot select " + selectionText(agents) + ": " + reason
+			return
+		}
+		valid = true
+		message += "\n" + label + ", run\n" + cli.InstallSetupCommand(ctx, agents, share)
+	}
 	if add {
-		message += "\nTo add agents, run\n" + cli.InstallSetupCommand(ctx, proposed.Agents, share)
-		if len(proposed.Agents) > len(requested) {
-			message += "\nTo replace the selection, run\n" + cli.InstallSetupCommand(ctx, requested, share)
+		suggest("To add agents", proposed.Agents)
+		if !slices.Equal(proposed.Agents, requested) {
+			suggest("To replace the selection", requested)
 		}
 	} else {
-		message += "\nTo change the saved settings, run\n" + cli.InstallSetupCommand(ctx, proposed.Agents, share)
+		suggest("To change the saved settings", proposed.Agents)
 	}
-	message += "\nInstall using the saved settings\n" + cli.InstallAfterSetupCommand(ctx)
+	if valid {
+		message += "\nAfter setup, install using the saved settings\n" + cli.InstallAfterSetupCommand(ctx)
+	}
 	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: message}
 }

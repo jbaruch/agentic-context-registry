@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -577,6 +578,10 @@ func TestInstallConfirmsOneAddition(t *testing.T) {
 	_, stderr, code := runSetupCLI(t, app, append(args, "--non-interactive")...)
 	if code != cli.ExitUsage || strings.Count(stderr, "acr init ") != 1 || !strings.Contains(stderr, "acr init --agent codex --agent cursor") {
 		t.Errorf("recovery: %d %s", code, stderr)
+	}
+	_, stderr, code = runSetupCLI(t, app, "install", "--project", root, "--non-interactive", "--agent", "cursor", "--agent", "cursor")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "acr init --agent cursor --non-interactive") {
+		t.Errorf("repeated agent hid the replacement: %d %s", code, stderr)
 	}
 	_, stderr, code = runSetupCLI(t, app, args...)
 	q, ok := prompt.question("install-setup")
@@ -1326,5 +1331,39 @@ func TestInstallAsksBeforeSharingSkills(t *testing.T) {
 	_, stderr, code = runSetupCLI(t, app, args...)
 	if code != 0 || !loadedProject(t, root).SharedSkills {
 		t.Fatalf("approved sharing: exit %d: %s", code, stderr)
+	}
+}
+
+func TestInstallSuggestsCompatibleSelections(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := configuredProject(t, "schemaVersion: 6\nagents: [antigravity, codex]\nfreshness: none\n")
+	source := filepath.Join(t.TempDir(), "rules")
+	if err := os.CopyFS(source, os.DirFS("../../examples/minimal")); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, machineWith(), unreachableGitHub{})
+	if _, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--lock-only", "file:"+source); code != 0 {
+		t.Fatal(stderr)
+	}
+	before := hashTree(t, root)
+	args := []string{"install", "--project", root, "--non-interactive", "--agent", "cursor", "--agent", "cursor"}
+	_, stderr, code := runSetupCLI(t, app, args...)
+	replacement := []string{"init", "--agent", "cursor", "--non-interactive"}
+	command := cli.ProjectCommand(root, append([]string{"acr"}, replacement...)...)
+	if code != cli.ExitUsage || strings.Count(stderr, "acr init ") != 1 || !slices.Contains(strings.Split(stderr, "\n"), command) {
+		t.Errorf("replacement: exit %d: %s", code, stderr)
+	}
+	_, stderr, code = runSetupCLI(t, app, append(args, "--agent", "antigravity")...)
+	if code != cli.ExitUsage || strings.Contains(stderr, "acr init ") || strings.Contains(stderr, "\nacr install ") || !strings.Contains(stderr, "twice") {
+		t.Errorf("conflicting selections: exit %d: %s", code, stderr)
+	}
+	if !reflect.DeepEqual(hashTree(t, root), before) {
+		t.Fatal("checking recovery commands changed the project")
+	}
+	if _, stderr, code := runSetupCLI(t, app, append(replacement, "--project", root)...); code != 0 {
+		t.Fatalf("replacement failed: %d: %s", code, stderr)
 	}
 }
