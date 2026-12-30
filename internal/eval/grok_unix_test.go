@@ -18,6 +18,12 @@ import (
 
 func TestGrokEval(t *testing.T) {
 	source := checkout(t, "a")
+	manifest, err := os.ReadFile(filepath.Join(source, "agent-plugin.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, source, "agent-plugin.yaml", strings.Replace(string(manifest), "  skills:\n", "  skills:\n    - id: helper\n      path: skills/helper\n", 1))
+	write(t, source, "skills/helper/SKILL.md", "---\nname: helper\ndescription: Internal helper.\nuser-invocable: false\n---\n")
 	commitFixture(t, source)
 	bin := t.TempDir()
 	name, prepare, _ := native("grok")
@@ -54,6 +60,7 @@ else
   [[ "$prompt" == 'Find a route.' && -d .git && "$*" == *'--trust --tools read_file,grep,list_dir,skill --max-turns 10'* ]]
   tools='["Read","Skill"]'
   if [[ -d .grok ]]; then
+    [[ -f .grok/skills/acr__example__routes__helper/SKILL.md ]]
     [[ -f .grok/skills/acr__example__routes__search/SKILL.md && -s .grok/hooks/acr.json ]]
     command=$(python3 -c 'import json; print(json.load(open(".grok/hooks/acr.json"))["hooks"]["Stop"][0]["hooks"][0]["command"])')
     printf '{"hookEventName":"stop","cwd":"%s","workspaceRoot":"%s","sessionId":"fixture"}' "$PWD" "$PWD" |
@@ -169,5 +176,18 @@ exec /bin/sleep 30
 	})
 	if !errors.Is(err, context.Canceled) || errors.Is(err, agentexec.ErrCleanup) {
 		t.Fatalf("cancel: %v", err)
+	}
+}
+
+func TestGrokHiddenScenarioBeforeSpend(t *testing.T) {
+	source := checkout(t, "a", "skills/search/b")
+	write(t, source, "skills/search/SKILL.md", "---\nname: search\ndescription: Internal helper.\nuser-invocable: false\n---\n")
+	commitFixture(t, source)
+	for _, skill := range []string{"", "search"} {
+		input := cli.Invocation{EvalRun: true, EvalRunner: "grok", EvalSkill: skill, EvalRepeats: 3}
+		_, err := runInstalled(t.Context(), input, source, "fixture", filepath.Join(t.TempDir(), "missing-grok"), prepareGrok)
+		if err == nil || !strings.Contains(err.Error(), "search") || !strings.Contains(err.Error(), "user-invocable") {
+			t.Errorf("skill %q: expected hidden target diagnosis before CLI probe, got %v", skill, err)
+		}
 	}
 }

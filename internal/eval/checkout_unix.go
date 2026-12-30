@@ -63,7 +63,7 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 	if err != nil {
 		return result, err
 	}
-	_, scenarios, err := loadSuite(input, pinned, rev.pkg)
+	_, rev.scenarios, err = loadSuite(input, pinned, rev.pkg)
 	if err != nil {
 		return result, err
 	}
@@ -76,7 +76,7 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 	if err != nil {
 		return result, err
 	}
-	err = report.evaluate(ctx, workspace, template, scenarios, run)
+	err = report.evaluate(ctx, workspace, template, rev.scenarios, run)
 	message := report.text()
 	if err == nil && report.Skill == nil {
 		err = saveResults(ctx, dir, rev.suite, rev.commit, version, time.Now().UTC(), report)

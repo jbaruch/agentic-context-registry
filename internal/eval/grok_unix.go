@@ -29,11 +29,6 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 	if err := rev.install(ctx, dir, target); err != nil {
 		return nil, nil, err
 	}
-	version, err := evalVersion(ctx, executable, dir, "grok")
-	if err != nil {
-		return nil, nil, err
-	}
-	report.AgentVersion = version
 	skills := map[string]string{}
 	for _, s := range rev.pkg.Artifacts.Skills {
 		if rev.skill != "" && s.ID != rev.skill {
@@ -51,6 +46,12 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 		if err != nil {
 			return nil, nil, err
 		}
+		if visible, set := meta["user-invocable"]; set && fmt.Sprint(visible) != "true" {
+			if slices.ContainsFunc(rev.scenarios, func(sc scenario) bool { return sc.Skill != nil && *sc.Skill == s.ID }) {
+				return nil, nil, failure("eval_runner_unavailable", "Grok hides skill %s. Set user-invocable to true to evaluate its activation.", s.ID)
+			}
+			continue
+		}
 		alias, _ := meta["name"].(string)
 		for _, key := range []string{name, alias} {
 			if key == "" {
@@ -62,6 +63,11 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 			skills[key] = s.ID
 		}
 	}
+	version, err := evalVersion(ctx, executable, dir, "grok")
+	if err != nil {
+		return nil, nil, err
+	}
+	report.AgentVersion = version
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
 		args := []string{"--model", grokModel, "--output-format", "stream-json", "--permission-mode", "dontAsk",
 			"--sandbox", "off", "--no-memory", "--no-subagents", "--disable-web-search", "--verbatim",

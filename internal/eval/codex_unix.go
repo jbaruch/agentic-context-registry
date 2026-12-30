@@ -119,6 +119,10 @@ func readCodex(r io.Reader, rev revision, in invocation) (invocationResult, erro
 					return invocationResult{}, agentexec.ErrAccount
 				}
 				return invocationResult{}, errors.New("Codex reported an error item; check the repeat and retry")
+			case "todo_list":
+				if in.role == judge {
+					return invocationResult{}, errRunnerPolicy
+				}
 			case "reasoning":
 			case "agent_message":
 				if e.Type == "item.completed" && e.Item.Phase != "commentary" {

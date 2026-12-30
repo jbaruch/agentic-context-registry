@@ -48,6 +48,9 @@ if [[ "$*" == *"shell_tool"* ]]; then
   echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}"}}'
 else
   [[ "$input" == 'Find a route.' && -d .git ]]
+  for lifecycle in started updated completed; do
+    printf '{"type":"item.%s","item":{"type":"todo_list","items":[{"text":"find routes","completed":true}]}}\n' "$lifecycle"
+  done
   if [[ -d .codex ]]; then
     [[ -f .codex/skills/acr__example__routes__search/SKILL.md && -s .codex/config.toml ]]
     echo '{"type":"item.completed","item":{"type":"command_execution","command":"cat .codex/skills/acr__example__routes__search/SKILL.md","status":"completed","exit_code":0}}'
@@ -83,6 +86,7 @@ func TestCodexFailures(t *testing.T) {
 	}{
 		{`{"type":"turn.failed","error":{"message":"usage limit reached"}}`, agentexec.ErrAccount},
 		{`{"type":"item.started","item":{"type":"command_execution"}}`, errRunnerPolicy},
+		{`{"type":"item.started","item":{"type":"todo_list"}}`, errRunnerPolicy},
 		{`{"type":"item.completed","item":{"type":"error","message":"model rerouted: a -> b"}}`, errRunnerPolicy},
 	} {
 		_, err := readCodex(strings.NewReader(start+tc.event), revision{}, invocation{role: judge})

@@ -523,7 +523,10 @@ temporary Git project, uses a fresh Grok home and allows up to ten turns of
 read-only tools. The one-turn judge starts without package files or tools.
 ACR checks the reported skill names, tool inventory, MCP servers and model.
 It counts a successful skill invocation or descriptor read as activation.
-Check the installed Grok version and project trust if discovery fails.
+Grok omits skills with `user-invocable: false` from its inventory. A package
+can include hidden helpers. A scenario targeting a hidden skill stops before
+the first solve. Check the installed Grok version and project trust if a
+visible skill is missing.
 
 Both runners use the same ten-minute solve and five-minute judge deadlines as
 Claude Code. Each invocation uses the host write restriction described below.
