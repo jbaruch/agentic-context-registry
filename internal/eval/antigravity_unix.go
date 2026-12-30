@@ -132,6 +132,9 @@ func readAntigravity(r io.Reader, in invocation, skills map[string]string) (invo
 		if err := json.Unmarshal(line, &e); err != nil {
 			return false, errors.New("invalid agy JSON; check --output-format stream-json")
 		}
+		if in.role == judge && !agentexec.ActivityFree(line) {
+			return false, errRunnerPolicy
+		}
 		switch e.Event {
 		case "init":
 			if init {

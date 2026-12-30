@@ -13,7 +13,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
@@ -101,7 +100,7 @@ func listReviewRunners(ctx context.Context, input cli.Invocation) cli.Result {
 	}
 	instructions := fmt.Sprintf("No review ran. %sTo review %s, run %s", install, target, cli.ReviewSelectionCommand(ctx, runner))
 	if !slices.Contains(runners, "cursor") {
-		if _, err := agentexec.AbsoluteExecutable("agent"); err == nil {
+		if _, err := absoluteExecutable("agent"); err == nil {
 			instructions += "\nIf agent is your Cursor CLI, select --runner cursor."
 		}
 	}

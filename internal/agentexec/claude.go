@@ -78,6 +78,9 @@ func ReadClaude(stdout io.Reader, invalid error, observe func(ClaudeEvent) error
 		if json.Unmarshal(lines.Bytes(), &e) != nil || e.Type == "" {
 			return nil, "", fmt.Errorf("%w: malformed Claude Code event stream", invalid)
 		}
+		if restricted && !ActivityFree(lines.Bytes()) {
+			return nil, "", fmt.Errorf("%w: Claude Code reported tool or isolated session activity", invalid)
+		}
 		// A session state notification may follow the final result.
 		if e.Type == "system" && e.Subtype == "session_state_changed" {
 			continue
@@ -100,8 +103,6 @@ func ReadClaude(stdout io.Reader, invalid error, observe func(ClaudeEvent) error
 			if restricted && !textOnly(e.Message.Content) {
 				return nil, "", fmt.Errorf("%w: Claude Code reported a tool or unexpected assistant content", invalid)
 			}
-		case e.Type == "result" && restricted && len(e.Denials) > 0:
-			return nil, "", fmt.Errorf("%w: Claude Code attempted a denied tool", invalid)
 		case e.Type == "result":
 			if e.Subtype != "success" || e.IsError != nil && *e.IsError {
 				if e.Result != nil {

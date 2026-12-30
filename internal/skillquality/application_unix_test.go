@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -126,13 +127,22 @@ printf '%s\n' '`+claudeInit+`' '{"type":"result","subtype":"success","is_error":
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Release a still-running reader without requiring it to survive group cleanup.
-	gate, err := os.OpenFile(fifo, os.O_RDWR|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer gate.Close()
-
+	// The child holds stderr until a writer opens and closes the FIFO.
+	t.Cleanup(func() {
+		for range 1000 {
+			writer, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+			if err == nil {
+				_ = writer.Close()
+				return
+			}
+			if !errors.Is(err, syscall.ENXIO) {
+				t.Errorf("release child: %v", err)
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Error("child never opened the FIFO")
+	})
 	response, model, err := claudeRunner{executable: path}.run(t.Context(), nil, &runnerUsage{})
 	if err != nil || string(response) != "{}" || model != "fixture-model" {
 		t.Fatalf("completed review lost: response=%q model=%q err=%v", response, model, err)

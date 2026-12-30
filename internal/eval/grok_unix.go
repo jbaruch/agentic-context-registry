@@ -117,6 +117,9 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 		if json.Unmarshal(lines.Bytes(), &e) != nil {
 			return invocationResult{}, fmt.Errorf("%w: %s", invalid, agentexec.CleanDiagnostic(lines.Text()))
 		}
+		if in.role == judge && !agentexec.ActivityFree(lines.Bytes()) {
+			return invocationResult{}, errRunnerPolicy
+		}
 		if done {
 			return invocationResult{}, invalid
 		}
@@ -147,7 +150,7 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 				switch b.Type {
 				case "text", "thinking", "redacted_thinking":
 				case "tool_use":
-					if in.role == judge || e.Type != "assistant" || b.ID == "" {
+					if e.Type != "assistant" || b.ID == "" {
 						return invocationResult{}, errRunnerPolicy
 					}
 					switch b.Name {
@@ -174,7 +177,7 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 						return invocationResult{}, fmt.Errorf("%w: unexpected Grok tool; check permissions", errRunnerPolicy)
 					}
 				case "tool_result":
-					if in.role == judge || e.Type != "user" {
+					if e.Type != "user" {
 						return invocationResult{}, errRunnerPolicy
 					}
 					if id := pending[b.Call]; id != "" && !b.Failed && !slices.Contains(out.activated, id) {

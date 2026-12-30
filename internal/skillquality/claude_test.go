@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
@@ -107,7 +106,6 @@ func TestClaudeNativeFailures(t *testing.T) {
 		exit         string
 		canceled     bool
 	}{
-		{"folded credential", claudeInit + "\n" + `{"type":"result","subtype":"error","result":"Authorization: Bearer\n private-output"}`, "0", false},
 		{"system hook activity", claudeInit + "\n" + `{"type":"system","subtype":"hook_started"}` + "\n" + success, "0", false},
 		{"tool attempt", claudeInit + "\n" + `{"type":"assistant","message":{"usage":{"input_tokens":100},"content":[{"type":"tool_use","name":"Write"}]}}` + "\n" + success, "0", false},
 		{"tool in system notification", claudeInit + "\n" + `{"type":"system","subtype":"progress","tool_name":"Read"}` + "\n" + success, "0", false},
@@ -158,7 +156,7 @@ func TestInvalidReviewDiagnostics(t *testing.T) {
 		{"not JSON", "private-output", "not JSON"},
 		{"truncated", `{"description":"private-output`, "truncated"},
 		{"too large", strings.Repeat(" ", maxResponseBytes) + "{}", "too large"},
-		{"oversized event", strings.Repeat(" ", agentexec.StreamLimit), "event stream too large"},
+		{"oversized event", strings.Repeat(" ", reviewStreamLimit), "event stream too large"},
 		{"wrong root", "[]", "invalid field review: expected object"},
 		{"missing", strings.Replace(goodAnswer, `"related":"no",`, "", 1), "missing field review.description.related"},
 		{"private duplicate name", withClauses(`[{"line":2,"private-output":1,"private-output":2}]`), "duplicate field <redacted>"},

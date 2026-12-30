@@ -35,5 +35,3 @@ func (s Stream) Err() error {
 	}
 	return nil
 }
-
-func (s Stream) Empty() bool { return s.input.N == StreamLimit+1 }

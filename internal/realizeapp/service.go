@@ -461,6 +461,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 
+	// Deferred before the package cleanups so it runs after them: a cleanup
+	// failure fails the command, and a failed command must not prune.
+	var directories realize.DirectoryCleanup
+	defer func() {
+		if err == nil {
+			result.Notices = append(result.Notices, directoryNotices(directories.Prune(project))...)
+		}
+	}()
 	packages := make([]adapter.Package, 0, len(state.Lock.Dependencies))
 	var contents cli.PackageContents
 	var cleanups []func() error
@@ -876,8 +884,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	} else {
 		plan, runErr = engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
-	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
-		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
+	if runErr == nil && project != nil && mode == realize.ModeApply && !tracked {
+		cleanup := realize.UnneededDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan)
+		if removal != nil {
+			// Uninstall prunes after it updates the local source grant.
+			removal.cleanup = cleanup
+		} else {
+			directories = cleanup
+		}
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.
@@ -941,6 +955,14 @@ func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter
 		}
 	}
 	return grokHookLayout, copilotHookLayout, nil
+}
+
+func directoryNotices(notes []realize.TransactionNote) []adapter.Notice {
+	var notices []adapter.Notice
+	for _, note := range notes {
+		notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
+	}
+	return notices
 }
 
 // coversConfiguredAgents reports whether this invocation's selection includes

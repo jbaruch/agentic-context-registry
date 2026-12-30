@@ -82,6 +82,7 @@ exit "$CRAWL_EXIT"
 		{"carry unchanged", "push", "", "200", listed, "", listed, "0", "0", 0},
 		{"invalid carry", "push", "", "200", invalid, "", "", "0", "0", 1},
 		{"manual before bootstrap", "workflow_dispatch", "", "404", "", "", "", "0", "0", 0},
+		{"manual crawl", "workflow_dispatch", "fixture", "200", listed, partialListed, partialListed, "0", "0", 0},
 		{"missing secret", "schedule", "", "200", listed, "", listed, "0", "0", 0},
 		{"bootstrap", "schedule", "fixture", "404", "", listed, listed, "0", "0", 0},
 		{"withdraw last listing", "schedule", "fixture", "200", listed, empty, empty, "0", "0", 0},

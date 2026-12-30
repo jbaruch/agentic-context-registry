@@ -6,7 +6,6 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,16 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
+
+var errExecutableUnavailable = errors.New("unavailable")
+
+func absoluteExecutable(name string) (string, error) {
+	path, err := exec.LookPath(name)
+	if err != nil || !filepath.IsAbs(path) {
+		return "", diagnostic.WithAdvice(fmt.Errorf("%s %w", name, errExecutableUnavailable), "install "+name+" and add its directory to PATH using an absolute path")
+	}
+	return path, nil
+}
 
 func runNativeReview(ctx context.Context, input *cli.Invocation, review agentReview, executable string, args []string, prompt []byte, usage *runnerUsage) (response []byte, model string, err error) {
 	name := review.runner
@@ -39,6 +48,7 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, review agentRev
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, args...)
+	configureReviewGroup(cmd)
 	cmd.Dir = dir
 	if name == "cursor" {
 		// Scope the trust marker and CLI approval settings to this session.
@@ -68,7 +78,12 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, review agentRev
 		cmd.Stdin = strings.NewReader(message)
 	}
 	if name == "grok" {
-		cmd.Env = agentexec.DisableGrokIntegrations(cmd.Environ())
+		cmd.Env = cmd.Environ()
+		for _, host := range []string{"CURSOR", "CLAUDE"} {
+			for _, source := range []string{"RULES", "SKILLS", "MCPS", "HOOKS", "AGENTS"} {
+				cmd.Env = append(cmd.Env, "GROK_"+host+"_"+source+"_ENABLED=0")
+			}
+		}
 	}
 	if name == "copilot" {
 		cmd.Env = append(cmd.Environ(), "COPILOT_ALLOW_ALL=false", "COPILOT_ASSISTED_APPROVAL=false", "COPILOT_PLUGIN_DIR_ONLY=true")
@@ -76,63 +91,74 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, review agentRev
 			return nil, "", err
 		}
 	}
-	var stderr agentexec.Stderr
+	cmd.WaitDelay = time.Second
+	// Own the pipe so cancellation also interrupts reads if a descendant holds stdout.
+	stdout, writer, err := os.Pipe()
+	if err != nil {
+		return nil, "", diagnostic.WithAdvice(errors.New("cannot open review output pipe"), "check available file descriptors")
+	}
+	defer stdout.Close()
+	stop := context.AfterFunc(ctx, func() { stdout.Close() })
+	defer stop()
+	stderr := agentexec.Stderr{Classify: agentexec.ReviewAccountCause}
 	cmd.Stderr = &stderr
-	var reviewErr error
-	err = agentexec.Run(ctx, cmd, func(stdout io.Reader) error {
-		lines := agentexec.NewStream(stdout, errInvalidResponse)
-		reviewErr = review.read(lines, usage)
-		// A fully consumed stream can report failure. Keep the native exit status too.
-		return lines.Err()
-	})
-	switch {
-	case ctx.Err() != nil:
-		return nil, "", ctx.Err()
-	case err == nil && reviewErr == nil:
-		return []byte(review.text), review.model, nil
-	case err == nil:
-		return nil, "", nativeFailure(name, stderr.Failure, reviewErr, nil)
-	case errors.Is(err, agentexec.ErrPipe):
-		return nil, "", diagnostic.WithAdvice(err, "check available file descriptors")
-	case errors.Is(err, agentexec.ErrStart):
-		return nil, "", diagnostic.WithAdvice(errors.New("cannot start "+name), "check the native installation")
-	case errors.Is(err, agentexec.ErrExit):
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			err = exit
+	cmd.Stdout = writer
+	err = cmd.Start()
+	writer.Close()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
 		}
-		return nil, "", nativeFailure(name, stderr.Failure, reviewErr, err)
-	default:
+		return nil, "", diagnostic.WithAdvice(errors.New("cannot start "+name), "check the native installation")
+	}
+	response, model, err = readAgentReview(stdout, review, usage)
+	// Stop before Wait, even if the group leader has already exited.
+	if errors.Is(err, errStreamLimit) || stopsReview(err) {
+		if stopErr := cmd.Cancel(); stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {
+			err = errors.Join(err, stopErr)
+		}
+	}
+	waitErr := cmd.Wait()
+	if stopsReview(err) {
 		return nil, "", err
 	}
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
+	}
+	// A descendant holding stderr or a stream ACR cut short gives no native exit diagnosis.
+	if errors.Is(waitErr, exec.ErrWaitDelay) || errors.Is(err, errStreamLimit) && cmd.ProcessState.ExitCode() < 0 {
+		waitErr = nil
+	}
+	if waitErr != nil || err != nil {
+		return nil, "", nativeFailure(name, attemptFailure(stderr.Failure), err, waitErr)
+	}
+	return response, model, nil
 }
 
-func nativeFailure(name, cause string, streamErr, waitErr error) error {
-	if errors.Is(streamErr, errCodexActivity) || errors.Is(streamErr, errInvalidResponse) && !errors.Is(streamErr, io.ErrUnexpectedEOF) {
-		return streamErr
+func nativeFailure(name string, stderr attemptFailure, streamErr, waitErr error) error {
+	cause, _ := errors.AsType[attemptFailure](streamErr)
+	if waitErr != nil && (cause == "" || cause == errAgentFailed) {
+		cause = stderr
 	}
-	if errors.Is(streamErr, errQuota) {
-		cause = "quota exhausted"
-	}
-	var advice string
-	switch cause {
-	case "quota exhausted":
-		advice = "quota is used up. Choose another --runner or wait for the quota to reset"
-	case "authentication failed":
-		advice = "sign in to the native CLI and try again"
-	case "unknown model":
-		advice = "choose an available --model or omit --model to use the default"
-	default:
+	advice := map[attemptFailure]string{
+		errAgentFailed:          "check native login and model availability, including quota",
+		"quota exhausted":       "quota is used up. Choose another --runner or wait for the quota to reset",
+		"authentication failed": "sign in to the native CLI and try again",
+		"unknown model":         "choose an available --model or omit --model to use the default",
+	}[cause]
+	if advice == "" {
 		if waitErr == nil {
 			return streamErr
 		}
-		cause = "exited unsuccessfully"
-		advice = "check the native account, model and CLI compatibility"
+		if detail, ok := errors.AsType[*diagnostic.AdviceError](streamErr); ok {
+			streamErr = detail.Diagnosis
+		}
+		return diagnostic.WithAdvice(fmt.Errorf("%s exited unsuccessfully: %w", name, errors.Join(waitErr, streamErr)), "check the native account, model and CLI compatibility")
 	}
 	if waitErr != nil {
-		return diagnostic.WithAdvice(fmt.Errorf("%s: %s (%w)", name, cause, waitErr), advice)
+		return diagnostic.WithAdvice(fmt.Errorf("%s: %w (%w)", name, cause, waitErr), advice)
 	}
-	return diagnostic.WithAdvice(errors.New(name+": "+cause), advice)
+	return diagnostic.WithAdvice(fmt.Errorf("%s: %w", name, cause), advice)
 }
 
 // Cursor reads cli-config.json from the first configured location. Carry only
@@ -182,9 +208,32 @@ func copyCursorTeam(destination string) error {
 	return nil
 }
 
+func classifyNativeFailure(text string) attemptFailure {
+	if cause := agentexec.ReviewAccountCause(text); cause != "" {
+		return attemptFailure(cause)
+	}
+	return errAgentFailed
+}
+
 func outsideReviewTemp(parent string, input cli.Invocation) (string, error) {
 	tempError := diagnostic.WithAdvice(errors.New("cannot use the temporary directory for an isolated skill review"), "set TMPDIR (TMP or TEMP on Windows) to an accessible directory outside the project, the skill, and any Git checkout")
-	project, err := os.Stat(projectPath(".", input.ProjectDirectory))
+	parent, err := filepath.Abs(parent)
+	if err != nil {
+		return "", tempError
+	}
+	parent, err = filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", tempError
+	}
+	projectDir, err := filepath.Abs(projectPath(".", input.ProjectDirectory))
+	if err != nil {
+		return "", tempError
+	}
+	projectDir, err = filepath.EvalSymlinks(projectDir)
+	if err != nil {
+		return "", tempError
+	}
+	project, err := os.Stat(projectDir)
 	if err != nil {
 		return "", tempError
 	}
@@ -196,9 +245,20 @@ func outsideReviewTemp(parent string, input cli.Invocation) (string, error) {
 	if err != nil {
 		return "", tempError
 	}
-	parent, err = agentexec.CheckAncestors(parent, true, project, skillDir)
-	if err != nil {
-		return "", tempError
+	// Compare filesystem identities so aliases and case-insensitive paths
+	// cannot hide an input directory in the temp ancestry.
+	for dir := parent; ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err != nil || os.SameFile(info, project) || os.SameFile(info, skillDir) {
+			return "", tempError
+		}
+		// Refuse any marker, including a linked worktree's .git file,
+		// without opening Git metadata.
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
+			return "", tempError
+		}
+		if dir == filepath.Dir(dir) {
+			return parent, nil
+		}
 	}
-	return parent, nil
 }

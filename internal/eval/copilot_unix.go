@@ -108,6 +108,9 @@ func readCopilot(r io.Reader, skills map[string]string, in invocation) (invocati
 		if json.Unmarshal(stream.Bytes(), &event) != nil || event.Type == "" {
 			return result, errCopilotStream
 		}
+		if in.role == judge && !agentexec.ActivityFree(stream.Bytes()) {
+			return result, errRunnerPolicy
+		}
 		d := event.Data
 		if event.Type == "session.error" {
 			if d.Status == 401 || d.Status == 402 || d.Status == 403 || d.Status == 429 {
@@ -141,7 +144,7 @@ func readCopilot(r io.Reader, skills map[string]string, in invocation) (invocati
 			}
 		case "skill.invoked":
 			id, ok := loaded[descriptor(d.Path)]
-			if !ok || in.role == judge {
+			if !ok {
 				return result, errRunnerPolicy
 			}
 			if id != "" && !slices.Contains(result.activated, id) {
@@ -154,14 +157,7 @@ func readCopilot(r io.Reader, skills map[string]string, in invocation) (invocati
 			if event.Type != "assistant.message" {
 				continue
 			}
-			if in.role == judge && len(d.Tools) != 0 {
-				return result, errRunnerPolicy
-			}
 			result.answer = d.Content
-		case "tool.execution_start", "tool.execution_complete", "subagent.started":
-			if in.role == judge {
-				return result, errRunnerPolicy
-			}
 		case "result":
 			if event.Exit == nil || *event.Exit != 0 || in.role == judge && result.answer == "" {
 				return result, errCopilotStream

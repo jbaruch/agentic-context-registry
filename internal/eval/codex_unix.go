@@ -187,6 +187,9 @@ func readCodex(r io.Reader, paths map[string]string, in invocation) (invocationR
 		if json.Unmarshal(lines.Bytes(), &e) != nil {
 			return invocationResult{}, fmt.Errorf("%w: %s", invalid, agentexec.CleanDiagnostic(lines.Text()))
 		}
+		if in.role == judge && !agentexec.ActivityFree(lines.Bytes()) {
+			return invocationResult{}, errRunnerPolicy
+		}
 		if done {
 			return invocationResult{}, invalid
 		}
@@ -217,11 +220,7 @@ func readCodex(r io.Reader, paths map[string]string, in invocation) (invocationR
 			switch e.Item.Type {
 			case "error":
 				return invocationResult{}, agentexec.NativeFailure("codex", "", e.Message)
-			case "todo_list":
-				if in.role == judge {
-					return invocationResult{}, errRunnerPolicy
-				}
-			case "reasoning":
+			case "todo_list", "reasoning":
 			case "agent_message":
 				if e.Type == "item.completed" && e.Item.Phase != "commentary" {
 					if answer || len(e.Item.Text) > maxFileBytes {
@@ -230,9 +229,6 @@ func readCodex(r io.Reader, paths map[string]string, in invocation) (invocationR
 					out.answer, answer = e.Item.Text, true
 				}
 			case "command_execution":
-				if in.role == judge {
-					return invocationResult{}, errRunnerPolicy
-				}
 				if in.treatment && e.Type == "item.completed" && e.Item.Status == "completed" && e.Item.Exit != nil && *e.Item.Exit == 0 {
 					for path, id := range paths {
 						if readsCodexSkill(e.Item.Command, path, in.dir) && !slices.Contains(out.activated, id) {

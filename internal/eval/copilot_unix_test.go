@@ -28,6 +28,7 @@ case "$input" in
   *broken*) exit 1 ;;
   *foreign*) echo '{"type":"session.skills_loaded","data":{"skills":[{"enabled":true,"path":"/personal/SKILL.md"}]}}'; exit 0 ;;
   *leak*) echo '{"type":"tool.execution_start","data":{"toolName":"view"}}'; exit 0 ;;
+  *external*) printf '%s\n' '{"type":"external_tool.requested"}' '{"type":"assistant.message","data":{"content":"station"}}' '{"type":"result","exitCode":0}'; exit 0 ;;
   *truncated*) echo '{"type":"assistant.message","data":{"content":"partial"}}'; exit 0 ;;
 esac
 if [[ "$*" != *'--no-custom-instructions'* ]]; then
@@ -93,6 +94,8 @@ func TestCopilotFailures(t *testing.T) {
 		{"broken", solve, agentexec.ErrExit},
 		{"foreign", solve, errRunnerPolicy},
 		{"leak", judge, errRunnerPolicy},
+		{"external", judge, errRunnerPolicy},
+		{"external", solve, nil},
 		{"truncated", judge, errVerdict},
 	} {
 		in := invocation{dir: t.TempDir(), role: tc.role, prompt: []byte(tc.prompt)}
