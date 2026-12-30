@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -733,6 +734,49 @@ func lockFor(state State, source string) *LockedDependency {
 	}
 	locked := state.Lock.Dependencies[index]
 	return &locked
+}
+
+// OnlyLocalDependencies reports whether the whole lock can be resolved offline
+// from explicitly authorized directories.
+func (project Project) OnlyLocalDependencies() bool {
+	return len(project.Dependencies) > 0 && !slices.ContainsFunc(project.Dependencies, func(d Declaration) bool { return d.Requested != RequestedLocal })
+}
+
+// ResolveLocalLock runs install's local resolution against the caller's state
+// snapshot. The caller verifies prior content before committing the result.
+func ResolveLocalLock(ctx context.Context, root string, state State) (State, error) {
+	if !state.Project.OnlyLocalDependencies() {
+		return State{}, errors.New("lock recovery requires only local declarations")
+	}
+	resolved, _, err := (&Service{}).resolveState(ctx, root, state, nil)
+	return resolved, err
+}
+
+// MissingLockRepair gives the explicit install needed to reconstruct the lock.
+func MissingLockRepair(root string, project Project) string {
+	args := []string{"acr", "install"}
+	lead := "To rebuild it, run "
+	for _, d := range project.Dependencies {
+		if d.Requested == RequestedLocal {
+			if _, err := authorizeLocal(root, d); err != nil {
+				args = append(args, localInstallArgument(d.Path))
+				var local *LocalSourceError
+				if errors.As(err, &local) {
+					switch {
+					case local.storeUnavailable:
+						lead = "Correct the local authorization store location or permissions, then run "
+					case local.Code == cli.CodeLocalSourceUnavailable:
+						lead = fmt.Sprintf("Restore the local directory %q, then run ", d.Path)
+					}
+				}
+				break
+			}
+		} else if strings.HasPrefix(d.Source, "tessl:") {
+			args = append(args, d.Source+"@"+d.Requested)
+			break
+		}
+	}
+	return LockFilename + " is missing. Restore the reviewed lock if available. " + lead + cli.ProjectCommand(root, args...)
 }
 
 // ResolveMissingTessl fills gaps in a migration plan without refreshing unrelated packages.
