@@ -26,7 +26,7 @@ func native(id string) (command string, prepare prepareRunner, public []string) 
 	case "claude-code":
 		return "claude", prepareClaude, claudeModels
 	case "codex":
-		return "", nil, []string{"gpt-6.2-sol"}
+		return "codex", prepareCodex, []string{codexModel}
 	}
 	return "", nil, nil
 }

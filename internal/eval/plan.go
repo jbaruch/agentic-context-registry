@@ -77,7 +77,7 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 	}
 	notice("eval_preview", "User settings and instructions may affect both solves.")
 	if input.EvalRunner == "codex" {
-		notice("eval_preview", "Codex may solve read-only. Its judge uses the default model and can read local files.")
+		notice("eval_preview", "Codex solves read-only. Both roles override the default model with a fixed ID and require CODEX_API_KEY.")
 	}
 	if input.EvalRunner == "cursor" {
 		if !slices.Contains(p.Runners, "cursor") {

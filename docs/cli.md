@@ -26,7 +26,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
 | `acr review [PATH] [--runner AGENT [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
-| `acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Preview a package suite or run a native comparison | Claude Code execution |
+| `acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Preview a package suite or run a native comparison | Claude Code and Codex execution |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
 | `acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]` | Convert a Tessl plugin package to `agent-plugin.yaml` | Available |
@@ -507,6 +507,16 @@ draws on your own login. Package code may incur additional costs.
 Run `acr eval PATH --run --runner claude-code` with an installed acr binary outside
 temporary directories and the Go build cache. Claude Code 2.1.314 or later supports
 the required [working-directory write restriction](https://code.claude.com/docs/en/permissions#block-file-tool-reads-and-writes-outside-the-working-directories).
+
+For Codex, export `CODEX_API_KEY` and select `--runner codex`. ACR uses a fresh home
+for each invocation and pins the skill review model for both roles. The solver
+can read package files and returns its answer as text. The judge has shell tools
+disabled. ACR rejects judge tool events and model reroutes. Codex JSONL omits
+provider model confirmation. The report identifies the requested model. A
+successful direct `cat` of the installed skill descriptor counts as activation.
+Other read commands can leave activation unverified. Project hooks run with
+trust granted for the disposable project. Use only packages you trust.
+
 Preview and execution in a checkout use the same literal Git blobs at local
 HEAD. Commit package and suite changes before either command. Each Claude solve starts
 in a fresh Git checkout. ACR realizes the selected artifacts through the native Claude adapter
