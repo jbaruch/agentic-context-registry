@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -340,6 +341,9 @@ func TestConcisionNonblankShare(t *testing.T) {
 		}
 	}
 	assertScore("2") // Two one-line sections together are exactly 10%.
+	c.Lean = ""
+	assertScore("2") // The share already decides the score.
+	c.Lean = "yes"
 	rendered := renderReview(reviewResult{reviewAnswer: reviewAnswer{Checks: reviewChecks{Concision: c}}})
 	for _, a := range c.Sections {
 		if a.Needed == "no" && !strings.Contains(rendered, a.Reason) {
@@ -356,6 +360,18 @@ func TestConcisionNonblankShare(t *testing.T) {
 	assertScore("1")
 	c.Readable = "no"
 	assertScore("0")
+}
+
+func TestTooManySectionsStopBeforeTheRunner(t *testing.T) {
+	project := t.TempDir()
+	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), strings.Repeat("# A\n", 3000))
+	launched := filepath.Join(t.TempDir(), "launched")
+	path := claudeScript(t, "echo > '"+launched+"'\n")
+	exit, stdout, stderr := runReviewFixture(t, filepath.Dir(path), project, "", "demo", "--runner", "claude")
+	if _, err := os.Stat(launched); exit != 1 || stdout != "" || !os.IsNotExist(err) ||
+		!strings.Contains(stderr, "3000 headed sections are too many to review; split the skill or merge sections") {
+		t.Fatalf("exit %d, launched %v, stderr %s", exit, err, stderr)
+	}
 }
 
 func TestNeededSectionDropsBadCitation(t *testing.T) {

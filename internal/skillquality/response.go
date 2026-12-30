@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -30,11 +30,9 @@ var compiledReviewSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	return compiler.Compile(resource)
 })
 
-// A model can put prose or control characters in a property name, too.
-var fieldIdentifier = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`)
-
+// A model can put skill text in a property name, so repeat only schema names.
 func diagnosticField(name string) string {
-	if fieldIdentifier.MatchString(name) {
+	if bytes.Contains(reviewSchema, []byte(strconv.Quote(name))) {
 		return name
 	}
 	return "<redacted>"

@@ -151,6 +151,13 @@ func invalidReview(err error) error {
 }
 
 func reviewPrompt(lines []string) ([]byte, error) {
+	sections, answers := skillSections(lines), 0
+	for _, s := range sections {
+		answers += len(fmt.Sprintf(`{"start":%d,"needed":"yes"},`, s.Start))
+	}
+	if answers > maxResponseBytes {
+		return nil, fmt.Errorf("%d headed sections are too many to review; split the skill or merge sections", len(sections))
+	}
 	numbered := make([]sourceLine, len(lines))
 	for i, line := range lines {
 		numbered[i] = sourceLine{Line: i + 1, Text: line}
@@ -159,7 +166,7 @@ func reviewPrompt(lines []string) ([]byte, error) {
 		Rubric   string       `json:"rubric"`
 		Skill    []sourceLine `json:"skill_lines"`
 		Sections []section    `json:"sections"`
-	}{rubric, numbered, skillSections(lines)})
+	}{rubric, numbered, sections})
 	if err != nil {
 		return nil, err
 	}

@@ -110,6 +110,9 @@ func (c concisionChecks) rating(lines []string) (rating, error) {
 			return rating{}, fmt.Errorf("invalid field sections.%d.needed: not an allowed value", i)
 		}
 	}
+	if unneeded > 0 {
+		c.Lean = "yes" // The section share decides the score, so this answer can be absent.
+	}
 	r, err := c.checkEvidence.rate(lines, [4]namedAnswer{{"readable", c.Readable}, {"focused", c.Focused}, {"sections", "yes"}, {"lean", c.Lean}})
 	if err != nil || string(r.Score) == "0" || string(r.Score) == "1" {
 		return r, err
