@@ -9,11 +9,22 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
 func TestRecoveryAfterInvokingDirectoryIsRemoved(t *testing.T) {
-	caller := t.TempDir()
+	// Give the CLI its own working directory so removing it cannot affect other tests.
+	if i := slices.Index(os.Args, "--recovery-fixture"); i < 0 {
+		caller := t.TempDir()
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "--", "--recovery-fixture", caller)
+		cmd.Dir = caller
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("recovery fixture: %v\n%s", err, out)
+		}
+		return
+	}
+	caller := os.Args[len(os.Args)-1]
 	project := t.TempDir()
 	paste := t.TempDir()
 	if err := os.WriteFile(filepath.Join(project, "marker"), []byte("selected project"), 0o600); err != nil {
@@ -23,7 +34,6 @@ func TestRecoveryAfterInvokingDirectoryIsRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(caller)
 	var command string
 	app := ApplicationFunc(func(ctx context.Context, invocation Invocation) (Result, error) {
 		if err := os.Remove(caller); err != nil {
