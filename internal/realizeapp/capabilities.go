@@ -52,6 +52,7 @@ func WithHostChoice(ctx context.Context, ask HostChoice) context.Context {
 }
 
 func checkProjectCapabilities(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, command cli.Command) error {
+	ctx = adapter.WithSkillSettings(ctx)
 	originalSharing := project.SharedSkills
 	var skills int
 	for _, pkg := range packages {
@@ -307,7 +308,7 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency.Project, packages, withFreshness []adapter.Package, adapters []adapter.Adapter, layout adapter.SkillLayout, candidate bool, refused *adapter.UnsupportedError) error {
 	ids := project.Agents
 	rules := slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Rules) > 0 })
-	checkHosts := rules && slices.ContainsFunc(ids, func(id string) bool { return id == "antigravity" || id == "grok" || id == "copilot" })
+	checkHosts := rules && (candidate || slices.ContainsFunc(ids, adapter.ReadsSharedRootRules))
 	if !candidate && !checkHosts {
 		return nil
 	}
@@ -333,7 +334,6 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		// This preflight can render the complete file, including the package
 		// rules. Report its final size even when the root alone is oversized.
 		conflicts = slices.DeleteFunc(conflicts, func(c adapter.SelectionConflict) bool { return c.Kind == adapter.ConflictAntigravityRuleContent })
-
 	}
 	if len(conflicts) == 0 && len(refused.Combinations) == 0 && (candidate || slices.Contains(ids, "antigravity")) {
 		state, _, err := dependency.LoadRootStateForEdit(root)
@@ -378,8 +378,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 					}
 					intents = append(intents, shared...)
 				}
-				preview := cli.AgentProjectCommand(root.Name(), nil, "realize", "--dry-run")
-				if err := verifyAntigravitySurfaces(packages, intents, previous, realize.Ledger{}, snapshot, ids, false, root.Name(), preview); err != nil {
+				if err := verifyAntigravitySurfaces(packages, intents, previous, realize.Ledger{}, snapshot, ids, false, root.Name(), nil); err != nil {
 					return &selectionRenderError{err}
 				}
 			}
@@ -389,7 +388,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		remedy := ""
 		switch conflict.Kind {
 		case adapter.ConflictRootRuleHost:
-			remedy = "Configure the selected rule host to write root AGENTS.md. For Claude Code, import @AGENTS.md from CLAUDE.md."
+			remedy = conflict.Detail
 		case adapter.ConflictAntigravityRuleContent:
 			remedy = "Shorten the package rules or root instructions so the rendered AGENTS.md fits in 24,000 bytes, and replace inline includes with ordinary links."
 		default:

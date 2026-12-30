@@ -26,13 +26,16 @@ func TestCursorReadsSharedRulesAndSkills(t *testing.T) {
 	pkg.Manifest.Artifacts.Rules = []manifest.RuleArtifact{{ID: "guide", Path: "rules/guide.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}}
 	pkg.Manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "review", Path: "skills/review"}}
 	for _, tc := range []struct {
-		name     string
-		project  fstest.MapFS
-		adapters []adapter.Adapter
-		rule     string
-		skill    bool
+		name              string
+		project           fstest.MapFS
+		adapters          []adapter.Adapter
+		rule              string
+		source            string
+		nativeRule, skill bool
 	}{
-		{name: "cursor alone", adapters: []adapter.Adapter{cursor.New()}, rule: ".cursor/skills/acr__sample__native__review/SKILL.md", skill: true},
+		{name: "cursor alone", nativeRule: true, adapters: []adapter.Adapter{cursor.New()}, rule: ".cursor/skills/acr__sample__native__review/SKILL.md", skill: true},
+		{name: "cursor with project source", source: "Project instructions", nativeRule: true, adapters: []adapter.Adapter{cursor.New()}, rule: ".cursor/skills/acr__sample__native__review/SKILL.md", skill: true},
+		{name: "codex reads only its override", project: fstest.MapFS{"AGENTS.override.md": {Data: []byte("notes\n")}}, nativeRule: true, adapters: []adapter.Adapter{codex.New(), cursor.New()}, rule: ".cursor/skills/acr__sample__native__review/SKILL.md", skill: true},
 		{name: "codex hosts root AGENTS.md", adapters: []adapter.Adapter{codex.New(), cursor.New()}, skill: true},
 		{
 			name: "claude imports root AGENTS.md", project: fstest.MapFS{"CLAUDE.md": {Data: []byte("@AGENTS.md\n")}, "AGENTS.md": {Data: []byte("notes\n")}},
@@ -51,6 +54,7 @@ func TestCursorReadsSharedRulesAndSkills(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			coord.ProjectInstructions = []byte(tc.source)
 			intents, err := coord.Realize(context.Background(), adapter.NewFSSnapshot(tc.project), []adapter.Package{pkg}, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion})
 			if err != nil {
 				t.Fatal(err)
@@ -58,11 +62,17 @@ func TestCursorReadsSharedRulesAndSkills(t *testing.T) {
 			var paths []string
 			for _, intent := range intents {
 				paths = append(paths, intent.Path)
-				if intent.Path == "AGENTS.md" && !strings.Contains(string(intent.Content), "Use "+tc.rule) {
+				if intent.Path == "AGENTS.md" && tc.source != "" {
+					if !strings.Contains(string(intent.Content), tc.source) || strings.Contains(string(intent.Content), "Use ") {
+						t.Fatalf("project instructions = %q", intent.Content)
+					}
+					continue
+				}
+				if (intent.Path == "AGENTS.md" || strings.HasSuffix(intent.Path, ".mdc")) && !strings.Contains(string(intent.Content), "Use "+tc.rule) {
 					t.Fatalf("rule links %q, want %s", intent.Content, tc.rule)
 				}
 			}
-			if got := slices.Contains(paths, ".cursor/rules/acr__sample__native__guide.mdc"); got || !slices.Contains(paths, "AGENTS.md") {
+			if got := slices.Contains(paths, ".cursor/rules/acr__sample__native__guide.mdc"); got != tc.nativeRule || slices.Contains(paths, "AGENTS.md") != (!tc.nativeRule || tc.source != "") {
 				t.Fatalf("Cursor rule written = %t in %v", got, paths)
 			}
 			if got := slices.Contains(paths, ".cursor/skills/acr__sample__native__review/SKILL.md"); got != tc.skill {

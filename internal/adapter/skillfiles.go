@@ -32,9 +32,6 @@ func ProjectSkillFiles(packages []Package, root string) ([]SkillFile, error) {
 		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
 		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
 		for _, skill := range skills {
-			if root == GrokSkillsRoot && pkg.GrokSkillAliases[skill.ID] != "" {
-				continue
-			}
 			name, err := NativeArtifactName(pkg.Source, skill.ID)
 			if err != nil {
 				return nil, err

@@ -432,10 +432,10 @@ the available results on stderr. An empty project returns an empty list.
 Run `acr review` to list installed review CLIs. Use any listed agent,
 for example `acr review demo/SKILL.md --runner cursor --json`. Omit the
 path to score up to 100 project skills. If discovery finds more, ACR asks
-you to pass a skill path before starting a session. If the CLI is missing,
-login or quota fails, or the model is unavailable, ACR stops, preserves
-finished results and lists each unreviewed skill. Skill-specific errors such
-as unreadable text or an invalid score leave the next skill eligible.
+you to pass a skill path before starting a session. ACR keeps completed scores
+and lists each skill skipped after a runner failure.
+A refusal, turn limit, truncated answer, tool call or timeout affects one skill.
+The next skill still runs.
 
 Listing runners only looks up unambiguous CLI names on absolute PATH entries.
 If Cursor is installed as just `agent`, use `--runner cursor` explicitly.
@@ -445,23 +445,42 @@ show progress on interactive stderr in text mode.
 
 | Runner | Native review mode |
 | --- | --- |
-| `claude-code` (alias `claude`) | Restricted print mode with empty tools and MCP, settings disabled and session persistence off. |
+| `claude-code` (alias `claude`) | Restricted print mode with empty tool and MCP inventories, settings disabled and session persistence off. |
 | `codex` | Ephemeral execution with a read-only workspace and command networking disabled. |
 | `cursor` | Ask mode with the sandbox requested. ACR trusts its temporary workspace and removes the trust marker on return. |
 | `antigravity` | Plan mode with terminal sandboxing and permission denials. |
 | `grok` | Single turn with tool restrictions, sandboxing and cross-session memory disabled. |
 | `copilot` | Piped prompt with tool restrictions, shell sandboxing and session sync off. |
 
-Each skill uses one native session on your account. ACR supplies the
-[v5 rubric](../internal/skillquality/rubric-v5.md), numbered skill text,
-section ranges and response schema. Cursor, Antigravity, Grok and Copilot
-keep the review in local history. Claude Code receives the schema in its
-prompt because its native `--json-schema` option adds a tool and can re-prompt on
-validation failure. ACR checks the response locally and gives a retry command
-when validation fails. See [Claude Code structured output](https://code.claude.com/docs/en/agent-sdk/structured-outputs#recognize-the-structuredoutput-tool-call) and [review isolation](safety.md#skill-review-isolation).
+ACR sends one review prompt per skill with the [v6 rubric](../internal/skillquality/rubric-v6.md),
+numbered lines, section starts and response schema. ACR checks the answer locally.
+If the scored fields and citations pass, it returns the scores and names any ignored
+properties on one line and in the JSON array `ignored_extra_properties`.
+A missing required answer, duplicate field, invalid verdict or conflicting section
+verdicts fail validation. When the native CLI reports an error or retry, ACR
+discards the previous answer. The successful attempt must supply its own answer.
+Reported tool, permission, subagent or hook activity takes precedence over runner
+errors. Token accounting alone leaves the review eligible for scoring. A complete,
+valid answer keeps its score even if the CLI then exits with an error. ACR
+reports this on one line and in the JSON field `exit_warning`.
+A named login, quota or model failure stops the project, even after a bad stream
+line or a timeout. ACR also checks stderr for these diagnoses on a failed exit,
+ignoring lines about MCP servers.
+Other failed exits stop the project when the answer is unusable. A clean exit
+with an unusable answer lets the next skill run. Only an explicit rerun sends
+another review prompt.
 
-Use `--model NAME` with an explicit runner. Codex defaults to `gpt-6.2-sol`.
-Other runners use their native default. Quote bracketed aliases such as
+The native CLI controls network attempts within that session, so one ACR request
+can incur usage from multiple attempts. Claude Code can retry failed API requests,
+and Codex can retry HTTP requests or interrupted streams.
+[Claude Code gateway behavior](https://code.claude.com/docs/en/llm-gateway-protocol) · [Codex provider settings](https://developers.openai.com/codex/config-reference/)
+
+Cursor can reconnect and resume a stream. Copilot can retry eligible rate limits
+in auto mode when configured. Grok and Antigravity can re-prompt in native
+schema mode, which ACR leaves off. Cursor, Copilot, Grok and Antigravity keep
+the session in local history. [Cursor reconnect events](https://forum.cursor.com/t/tool-call-completed-event-lost-after-connection-reconnect-in-stream-json-mode/157593) · [Copilot settings](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) · [Grok retry handling](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/src/session/acp_session_impl/turn.rs#L3729-L3758) · [Antigravity changelog](https://antigravity.google/docs/changelog/)
+
+Use `--model NAME` with an explicit runner. Omit it to use the native default. Quote bracketed aliases such as
 `'sonnet[1m]'`. Names may contain up to 100 bytes, with no whitespace, control
 characters or leading hyphen.
 
@@ -483,15 +502,25 @@ Their severity does not enter the score. Each finding includes the competing
 actions, cited source lines and a suggested clarification. `highest_value_change`
 gives the most useful edit or `null`.
 
-`rubric_version` identifies the rubric (currently `"v5"`). `runner` records
+`rubric_version` identifies the rubric (currently `"v6"`). V6 counts work delegated to a
+named precheck or helper even when its implementation is outside SKILL.md.
+A contradiction in the supplied skill can still lower the affected score.
+Compare scores within the same rubric version. `runner` records
 the selected spelling. `model` is the reported name, falling back to the
-requested model when available. `input_digest` identifies the original
+requested model when available for runners other than Codex. For Codex, ACR
+reports the model named by the CLI, including a reroute, and omits the field
+when the CLI supplies no name. `input_digest` identifies the original
 SKILL.md bytes by SHA-256. Model judgments can vary across reviews of the
 same text, so read the cited evidence when a score is near your pass mark.
 
-Valid low scores exit 0. Apply your own threshold. Native failures and
-five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable
-response exits 1 with `review_response_invalid`. For project runs, read
+Valid low scores exit 0. Apply your own threshold. Runner failures that prevent a valid
+review and five-minute timeouts without an answer exit 1 with `review_runner_unavailable`. An unusable
+response exits 1 with `review_response_invalid`. On success or failure, JSON
+includes the latest reported value for each `result.usage` field and for
+`result.total_cost_usd`. ACR adds Cursor and Copilot per-call token counts
+and replaces them with reported totals as they arrive. A run that stops
+early can cost more than it reported.
+A failed review can carry accounting alone. For project runs, read
 `result.skills[].result` and check for per-skill errors.
 
 ## Package evals

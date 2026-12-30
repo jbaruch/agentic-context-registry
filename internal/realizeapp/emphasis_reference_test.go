@@ -214,7 +214,7 @@ func TestCLIUpgradesEmphasizedReferences(t *testing.T) {
 	if !reflect.DeepEqual(loaded.Lock.Dependencies, state.Lock.Dependencies) {
 		t.Fatal("upgrade changed locked dependencies")
 	}
-	versions := map[string]string{"claude-code": "1.0.7", "codex": "1.1.1", "cursor": "1.2.0", "coordinator": "4"}
+	versions := map[string]string{"claude-code": "1.0.7", "codex": "1.1.1", "cursor": "1.3.0", "coordinator": "4"}
 	for _, target := range loadLedger(t, project).Targets {
 		for _, entry := range target.Entries {
 			if entry.AdapterVersion != versions[entry.Adapter] {

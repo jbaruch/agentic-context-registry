@@ -37,7 +37,7 @@ For skills distributed through npm, use `acr install npm:scope/package@VERSION`.
 | --- | --- | --- | --- | --- | --- |
 | `claude-code` | `1.0.7` | Yes | Yes | Yes | Yes |
 | `codex` | `1.1.1` | Yes | Yes | Yes | Yes |
-| `cursor` | `1.2.0` | Yes | Yes | Yes | Yes |
+| `cursor` | `1.3.0` | Yes | Yes | Yes | Yes |
 | `grok` | `1.2.0` | Yes | Yes | No | Six events |
 | GitHub Copilot CLI (`copilot`, tested with 1.0.125) | `1.0.0` | Yes | Yes | No | Six events, with Claude Code hook reuse |
 | Antigravity (`antigravity`) | `1.1.0` | Root `AGENTS.md` | Yes | Shared from a script-producing adapter | Four events |
@@ -193,7 +193,7 @@ Edited CLAUDE.md (package content removed, rest kept)
 
 - Claude Code: rules go into a block ACR manages in `CLAUDE.md`. Skills, scripts, and hooks go under `.claude/`, and hooks are registered in `.claude/settings.json`.
 - Codex: rules go into a block ACR manages in `AGENTS.md`. Skills, scripts, and hooks go under `.codex/`, and hooks are registered in `.codex/config.toml`.
-- Cursor: Cursor reads package rules from a managed block in root `AGENTS.md`. Skills, scripts, and hooks go under `.cursor/`, and hooks are registered in `.cursor/hooks.json`.
+- Cursor: Cursor loads native `.cursor/rules/*.mdc` files, or reuses a package rule block another selected agent needs in root `AGENTS.md`. Skills, scripts, and hooks go under `.cursor/`, and hooks are registered in `.cursor/hooks.json`.
 - Package skills go into the trees each agent can discover with its current settings. See [skill layout](docs/adapters.md#skill-layout).
 - Copilot CLI uses a managed rule block in root `AGENTS.md` or reuses the instruction host that Claude Code, Codex, or Grok writes. Skills go in `.github/skills/<name>/` or reuse `.claude/skills/` or `.agents/skills/`. Native hooks use `.github/hooks/<name>/<basename>`, `.github/hooks/acr-hook.py`, and `.github/hooks/acr.json`. With Claude Code selected, Copilot reuses its hooks in `.claude/settings.json`. See [Copilot adapter details](docs/adapters.md#copilot).
 

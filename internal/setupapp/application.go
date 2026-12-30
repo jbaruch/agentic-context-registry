@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -42,6 +43,7 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, r
 // Execute asks whatever the invocation needs, then delegates. Eligible
 // commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (result cli.Result, err error) {
+	ctx = adapter.WithSkillSettings(ctx)
 	if application.interactive(invocation) && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
 		ctx = realizeapp.WithHostChoice(ctx, application.chooseHost)
 	}

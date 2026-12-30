@@ -123,6 +123,10 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 	var blocked blockedFiles
 	for _, candidate := range coordinator.adapters {
 		descriptor := candidate.Descriptor()
+		bundle := ruleBundles[descriptor.ID]
+		if reader, ok := candidate.(interface{ WithRootRules() Adapter }); ok && bundle.cursorReadsRoot {
+			candidate = reader.WithRootRules()
+		}
 		plan, err := candidate.Plan(ctx, PlanRequest{Project: observed, Packages: packages, Previous: previous})
 		if err != nil {
 			err = fmt.Errorf("adapter %q plan: %w", descriptor.ID, err)
@@ -135,7 +139,6 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 		if err != nil {
 			return nil, nil, fmt.Errorf("adapter %q render: %w", descriptor.ID, err)
 		}
-		bundle := ruleBundles[descriptor.ID]
 		plan.Items = append(plan.Items, bundle.items...)
 		outputs = append(outputs, bundle.outputs...)
 		if err := verifyPlanRenderCorrespondence(descriptor, plan, outputs); err != nil {

@@ -109,9 +109,9 @@ Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown u
 2. Untrack the hosts, including a tracked Claude forwarding wrapper. For a
    project using both hosts, run `git rm --cached -- AGENTS.md CLAUDE.md`.
    Include only tracked hosts.
-3. Delete the reviewed working copies. If Codex is selected and the root
-   `AGENTS.override.md` is nonempty, move its project instructions into
-   `AGENTS.source.md`, review the merged source, and remove the override.
+3. Delete the reviewed working copies. If Codex is selected, preserve any instructions
+   from `AGENTS.override.md` in `AGENTS.source.md` and remove the override,
+   including an empty one.
    Run `acr install` to lock dependencies and rebuild the hosts.
 4. Inspect the generated hosts. If the root ignore file excludes the whole
    `.agents/` directory, replace that rule with `/.agents/*`. After any rule

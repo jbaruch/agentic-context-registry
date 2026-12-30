@@ -93,13 +93,13 @@ func TestFirstSetupWithholdsConflictingAgentsAndNamesThem(t *testing.T) {
 		},
 		"grok where codex rules land in AGENTS.override.md": {
 			project: []string{"codex"}, commands: []string{"grok"}, files: map[string]string{"AGENTS.override.md": "Project notes.\n"}, wantAgents: []string{"codex"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok --project PROJECT', which leaves out codex."},
+			wantNotice: []string{"detected_agent_not_selected: grok was detected", "Move AGENTS.override.md aside", "run 'acr init --agent grok --project PROJECT', which leaves out codex."},
 		},
 		"project codex and grok with codex also installed in an override layout": {
 			detectTree: true, commands: []string{"codex"},
 			files:      map[string]string{"AGENTS.override.md": "Project notes.\n", ".grok/config.toml": ""},
 			wantAgents: []string{"codex"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok --project PROJECT', which leaves out codex."},
+			wantNotice: []string{"detected_agent_not_selected: grok was detected", "Move AGENTS.override.md aside", "run 'acr init --agent grok --project PROJECT', which leaves out codex."},
 		},
 		"refusing project antigravity keeps project grok and installed cursor": {
 			detectTree: true, commands: []string{"cursor-agent"},
@@ -252,67 +252,20 @@ func TestAgentAllUsesPlannedClaudeImport(t *testing.T) {
 	}
 }
 
-func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
+func TestAgentAllRefusesOversizedAntigravityRootBeforeWriting(t *testing.T) {
 	t.Parallel()
-
-	tests := map[string]struct {
-		command  []string
-		project  []string
-		commands []string
-		want     []string
-		absent   string
-	}{
-		"init, installed conflict with an alternative": {
-			command: []string{"init", "--non-interactive", "--dry-run"}, commands: []string{"claude", "codex", "grok"},
-			want: []string{
-				"--agent all would select claude-code, codex, grok\ngrok loads root AGENTS.md",
-				"once a package ships a rule\nnothing was written\nName the agents instead, for example --agent claude-code --agent codex",
-			},
-		},
-		"install, installed conflict with an alternative": {
-			command: []string{"install", "github:example/team-plugins", "--non-interactive"}, commands: []string{"claude", "codex", "grok"},
-			want: []string{"once a package ships a rule", "acr install github:example/team-plugins", "--agent claude-code --agent codex"},
-		},
-		"init, project conflict with no alternative": {
-			command: []string{"init"}, project: []string{"antigravity"},
-			want:   []string{"--agent all would select antigravity", "24,000-byte"},
-			absent: "for example",
-		},
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(strings.Repeat("a", 24001)), 0644); err != nil {
+		t.Fatal(err)
 	}
-	for name, test := range tests {
-		test := test
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			if reflect.DeepEqual(test.project, []string{"antigravity"}) {
-				if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(strings.Repeat("a", 24001)), 0644); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := os.WriteFile(filepath.Join(root, "CLAUDE.md"), []byte("Separate Claude instructions.\n"), 0644); err != nil {
-				t.Fatal(err)
-			}
-			inner := &scriptedApplication{}
-			application := installedApplication(inner, &recordingPrompter{interactive: true}, test.project, test.commands...)
-
-			stdout, stderr, exitCode := runSetupCLI(t, application, append(append([]string(nil), test.command...), "--project", root, "--agent", "all")...)
-
-			if exitCode != cli.ExitUsage || stdout != "" {
-				t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-			}
-			for _, want := range test.want {
-				if !strings.Contains(stderr, want) {
-					t.Fatalf("stderr = %q, want %q", stderr, want)
-				}
-			}
-			if test.absent != "" && strings.Contains(stderr, test.absent) {
-				t.Fatalf("stderr = %q, want no %q", stderr, test.absent)
-			}
-			if test.command[0] == "init" && len(inner.calls) != 0 {
-				t.Fatalf("a refused --agent all reached the inner application %d time(s)", len(inner.calls))
-			}
-			assertNoProjectFile(t, root)
-		})
+	inner := &scriptedApplication{}
+	app := installedApplication(inner, &recordingPrompter{interactive: true}, []string{"antigravity"})
+	stdout, stderr, code := runSetupCLI(t, app, "init", "--agent", "all", "--project", root)
+	if code != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, "--agent all would select antigravity") ||
+		!strings.Contains(stderr, "24,000-byte") || strings.Contains(stderr, "for example") || len(inner.calls) != 0 {
+		t.Fatalf("init exit %d, stdout %q, stderr %q, inner calls %d", code, stdout, stderr, len(inner.calls))
 	}
+	assertNoProjectFile(t, root)
 }
 
 func TestAgentAllWithNothingDetectedRefuses(t *testing.T) {
@@ -376,7 +329,6 @@ const (
 	noticeLead          = "installed_agent_not_selected: Unselected in agents.yaml:\n%s"
 	noticeAdd           = "\nTo also save %s in agents.yaml and write their files:\nacr init %s --non-interactive --project PROJECT\nacr realize --project PROJECT"
 	noticeGrok          = "\n%s: would load duplicate package skills in Grok if a package ships skills."
-	noticeGrokRules     = "\n%s: does not load this project's package rule file exactly once."
 	noticeAgyContent    = "\nantigravity: root AGENTS.md exceeds or cannot verify Antigravity's rule limit."
 	sharedSkillsProject = "schemaVersion: 6\nagents:\n  - codex\nsharedSkills: true\nfreshness: outdated\n"
 	noticeHeldEnd       = "\n"
@@ -420,10 +372,10 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 			stored: "schemaVersion: 7\nagents:\n  - grok\nfreshness: outdated\n", commands: []string{"claude", "cursor-agent", "grok"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, cursor", "claude-code, cursor", "--agent claude-code --agent cursor --agent grok"),
 		},
-		"a separate Claude host prevents offering Grok beside Codex": {
+		"Claude and Grok can share the root beside Codex": {
 			files:  map[string]string{"CLAUDE.md": "Separate Claude instructions.\n"},
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "grok"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeGrokRules+noticeHeldEnd, "claude-code, grok", "claude-code", "--agent claude-code --agent codex", "grok"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, grok", "claude-code, grok", "--agent claude-code --agent codex --agent grok"),
 		},
 		"antigravity is offered beside codex without sharedSkills": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "agy"},
@@ -433,10 +385,10 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 			stored: sharedSkillsProject, commands: []string{"agy"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "antigravity", "--agent antigravity --agent codex"),
 		},
-		"cursor supplies antigravity rules beside the codex override": {
+		"active override keeps Antigravity out of the Cursor offer": {
 			stored: sharedSkillsProject, commands: []string{"agy", "cursor-agent"},
 			files:      map[string]string{"AGENTS.override.md": "Project notes.\n"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity, cursor", "antigravity, cursor", "--agent antigravity --agent codex --agent cursor"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\nantigravity: needs a shared root AGENTS.md.\n", "antigravity, cursor", "cursor", "--agent codex --agent cursor"),
 		},
 		"oversized root withholds antigravity even with sharedSkills": {
 			stored: sharedSkillsProject, commands: []string{"agy"},
@@ -570,20 +522,6 @@ func TestFirstSetupNamesAWithheldAntigravityWhenNothingElseIsDetected(t *testing
 		t.Fatalf("stderr = %q, want no acr init command for antigravity alone", stderr)
 	}
 	assertNoProjectFile(t, root)
-}
-
-func TestFirstSetupKeepsInstalledAntigravityWhenGrokNeedsOneRuleHost(t *testing.T) {
-	root := t.TempDir()
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		if err := os.WriteFile(filepath.Join(root, name), []byte("Local instructions.\n"), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	app := installedApplication(nil, &recordingPrompter{}, []string{"claude-code", "grok"}, "agy")
-	_, stderr, exit := runSetupCLI(t, app, "init", "--non-interactive", "--project", root)
-	if exit != cli.ExitSuccess || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"antigravity", "claude-code"}) {
-		t.Fatalf("init exit %d: %s", exit, stderr)
-	}
 }
 
 func TestFirstSetupPreselectsEveryInstalledAgent(t *testing.T) {

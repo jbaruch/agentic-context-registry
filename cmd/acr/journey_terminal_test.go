@@ -116,7 +116,8 @@ func TestInitExplainsOversizedAntigravityBeforeChoices(t *testing.T) {
 	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
 	project := newJourneyProject(t, github)
 	project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
-	reverify2Put(t, project.root, "AGENTS.md", strings.Repeat("s", 12000)+"\n", 0644)
+	notes := strings.Repeat("s", 12000) + "\n"
+	reverify2Put(t, project.root, "AGENTS.md", notes, 0644)
 	args := []string{"init", "--agent", "antigravity", "--agent", "cursor", "--freshness", "none"}
 	piped := project.run(4, append(args, "--non-interactive")...)
 	master, slave := openTerminalPair(t)
@@ -124,9 +125,12 @@ func TestInitExplainsOversizedAntigravityBeforeChoices(t *testing.T) {
 		t.Fatal(err)
 	}
 	terminal := project.runStdin(slave, 0, args...)
-	// Cursor owns the shared rule block in the proposed selection.
-	project.run(0, "realize", "--agent", "cursor")
-	size := len(readProjectFile(t, project, "AGENTS.md"))
+	// Measure the proposed two-agent host with notes short enough to realize.
+	probe := newJourneyProject(t, github)
+	const shortNotes = "s\n"
+	reverify2Put(t, probe.root, "AGENTS.md", shortNotes, 0644)
+	probe.run(0, "install", plugin.source, "--agent", "antigravity", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	size := len(readProjectFile(t, probe, "AGENTS.md")) + len(notes) - len(shortNotes)
 	want := fmt.Sprintf("Antigravity would truncate AGENTS.md (%d bytes, limit 24000 bytes).", size)
 	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Keep Cursor:"}, {terminal.stderr, "1) cursor"}} {
 		before, _, found := strings.Cut(tc.output, tc.choice)

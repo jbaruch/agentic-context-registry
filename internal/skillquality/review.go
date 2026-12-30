@@ -9,28 +9,31 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
-//go:embed rubric-v5.md
+//go:embed rubric-v6.md
 var rubric string
 
 //go:embed review-schema.json
 var reviewSchema []byte
 
 const (
-	rubricVersion    = "v5"
+	rubricVersion    = "v6"
 	maxResponseBytes = 64 << 10
 )
 
 type reviewRunner interface {
-	run(ctx context.Context, prompt []byte) (response []byte, model string, err error)
+	run(ctx context.Context, prompt []byte, review *agentReview) error
 }
 
 type rating struct {
@@ -72,13 +75,22 @@ type clauseCitation struct {
 }
 
 type reviewAnswer struct {
+	IgnoredExtra []string       `json:"ignored_extra_properties,omitzero"`
 	Dimensions   dimensions     `json:"dimensions"`
 	Checks       reviewChecks   `json:"checks"`
 	Ambiguities  []ambiguity    `json:"ambiguities"`
 	HighestValue jsontext.Value `json:"highest_value_change"`
 }
 
+// Accounting comes from the native envelope, outside the model answer.
+type runnerUsage struct {
+	Usage        map[string]jsontext.Value `json:"usage,omitempty"`
+	TotalCostUSD *float64                  `json:"total_cost_usd,omitempty"`
+}
+
 type reviewResult struct {
+	ExitWarning string `json:"exit_warning,omitempty"`
+	runnerUsage
 	RubricVersion string `json:"rubric_version"`
 	Runner        string `json:"runner"`
 	Model         string `json:"model,omitzero"`
@@ -120,16 +132,9 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 	if runner == nil {
 		executable, err := reviewExecutable(ctx, invocation)
 		if err != nil {
-			return cli.Result{}, reviewRunnerError(invocation, err)
+			return cli.Result{}, reviewRunnerError(invocation.SkillReviewRunner, err)
 		}
-		switch invocation.SkillReviewRunner {
-		case "codex":
-			runner = codexRunner{input: &invocation, executable: executable}
-		case "claude", "claude-code":
-			runner = claudeRunner{input: &invocation, executable: executable}
-		default:
-			runner = agentRunner{input: &invocation, executable: executable}
-		}
+		runner = agentRunner{input: &invocation, executable: executable}
 	}
 	if invocation.Progress != nil {
 		display := invocation.SkillPath
@@ -140,41 +145,112 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "output_failed", Cause: err, Actionable: true}.WithMessage("Cannot show review progress: %v\nCheck that stderr is writable.", err)
 		}
 	}
-	response, model, err := runner.run(ctx, prompt)
+	var stream agentReview
+	err = runner.run(ctx, prompt, &stream)
+	out := reviewResult{runnerUsage: stream.runnerUsage, RubricVersion: rubricVersion, Runner: invocation.SkillReviewRunner,
+		Model: stream.model, InputDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(data)), MaxTotal: 16}
+	if out.Model == "" && invocation.SkillReviewRunner != "codex" {
+		out.Model = invocation.SkillReviewModel
+	}
+	if err == nil {
+		err = stream.outcome(lines, &out)
+	} else {
+		err = reviewRunnerError(invocation.SkillReviewRunner, err)
+	}
 	if err != nil {
-		return cli.Result{}, reviewRunnerError(invocation, err)
-	}
-	answer, total, err := parseReview(response, lines)
-	if err != nil {
-		return cli.Result{}, invalidReview(err)
-	}
-	if model == "" {
-		model = invocation.SkillReviewModel
-	}
-	if model != "" && !brief(model, 100) {
-		return cli.Result{}, invalidReview(errors.New("invalid model name in review"))
-	}
-	out := reviewResult{
-		RubricVersion: rubricVersion, Runner: invocation.SkillReviewRunner, Model: model,
-		InputDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
-		Total:       total, MaxTotal: 16, reviewAnswer: answer,
+		var receipt cli.Result
+		if len(stream.Usage) != 0 || stream.TotalCostUSD != nil {
+			receipt.Value = stream.runnerUsage
+		}
+		return receipt, err
 	}
 	return cli.Result{Value: out, Message: renderReview(out)}, nil
 }
 
-func reviewRunnerError(invocation cli.Invocation, err error) error {
+// Resolve the final attempt after both the stream and the process have finished.
+func (r agentReview) outcome(lines []string, out *reviewResult) error {
+	if stopsReview(r.streamErr) {
+		return reviewRunnerError(out.Runner, r.streamErr)
+	}
+	if errors.Is(r.deadline, context.Canceled) {
+		return reviewRunnerError(out.Runner, r.deadline)
+	}
+	problem := r.streamErr
+	if problem == nil && r.done {
+		out.reviewAnswer, out.Total, problem = parseReview([]byte(r.text), lines)
+		if problem == nil && out.Model != "" && !brief(out.Model, 100) {
+			problem = errors.New("invalid model name in review")
+		}
+		if problem == nil {
+			if r.exit != nil {
+				out.ExitWarning = "The CLI then exited with an error."
+			}
+			return nil
+		}
+		if r.exit == nil && strings.TrimSpace(r.text) != "" {
+			return invalidReview(problem) // An earlier attempt's failure no longer matters.
+		}
+	}
+	cause := r.pending
+	if r.exit != nil && r.stderr != "" && (cause == "" || cause == errAgentFailed) {
+		cause = r.stderr
+	}
+	advice := map[attemptFailure]string{
+		"quota exhausted":       "quota is used up. Choose another --runner or wait for the quota to reset",
+		"authentication failed": "sign in to the native CLI and try again",
+		"unknown model":         "choose an available --model or omit --model to use the default",
+	}[cause]
+	if advice != "" {
+		err := fmt.Errorf("%s: %w", r.runner, cause)
+		if r.exit != nil {
+			err = fmt.Errorf("%w (%v)", err, r.exit)
+		}
+		return runnerUnavailable(diagnostic.WithAdvice(err, advice))
+	}
+	if cause.local() {
+		return invalidReview(cause)
+	}
+	if errors.Is(problem, errTruncatedJSON) {
+		return invalidReview(problem)
+	}
+	if r.deadline != nil {
+		return reviewRunnerError(out.Runner, r.deadline)
+	}
+	if cause != "" {
+		problem = cause
+	} else if problem == nil {
+		problem = io.ErrUnexpectedEOF
+	}
+	if r.exit != nil {
+		return runnerUnavailable(diagnostic.WithAdvice(fmt.Errorf("%s exited unsuccessfully: %w\n%v", r.runner, r.exit, problem), "check the native account, model and CLI compatibility"))
+	}
+	return invalidReview(problem)
+}
+
+func reviewRunnerError(runner string, err error) error {
 	if errors.Is(err, errInvalidResponse) {
 		return invalidReview(err)
 	}
 	if errors.Is(err, context.Canceled) {
 		return adviceRefusal(cli.ExitOperational, "review_runner_unavailable",
-			fmt.Sprintf("%s review interrupted (%s)", invocation.SkillReviewRunner, err), "To score this skill, run the review again.", err)
+			fmt.Sprintf("%s review interrupted (%s)", runner, err), "To score this skill, run the review again.", err)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("%s review interrupted (%s)", invocation.SkillReviewRunner, err)
+		return cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("%s review interrupted (%s)", runner, err)
 	}
-	return refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
+	if errors.Is(err, errCodexActivity) {
+		return refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
+	}
+	return runnerUnavailable(err)
 }
+
+func runnerUnavailable(err error) error {
+	return refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), projectRunnerFailure{err})
+}
+
+type projectRunnerFailure struct{ error }
+
+func (f projectRunnerFailure) Unwrap() error { return f.error }
 
 func invalidReview(err error) error {
 	return cli.Error{ExitCode: cli.ExitOperational, Code: "review_response_invalid", Cause: err, Actionable: true}.WithMessage("Runner returned no usable review (%s)", err)
@@ -182,7 +258,9 @@ func invalidReview(err error) error {
 
 func reviewPrompt(lines []string) ([]byte, error) {
 	sections, answers := skillSections(lines), 0
-	for _, s := range sections {
+	starts := make([]int, len(sections))
+	for i, s := range sections {
+		starts[i] = s.Start
 		answers += len(fmt.Sprintf(`{"start":%d,"needed":"yes"},`, s.Start))
 	}
 	if answers > maxResponseBytes/2 { // Leave half for reasons and the other answers.
@@ -193,10 +271,10 @@ func reviewPrompt(lines []string) ([]byte, error) {
 		numbered[i] = sourceLine{Line: i + 1, Text: line}
 	}
 	evidence, err := json.Marshal(struct {
-		Rubric   string       `json:"rubric"`
-		Skill    []sourceLine `json:"skill_lines"`
-		Sections []section    `json:"sections"`
-	}{rubric, numbered, sections})
+		Rubric        string       `json:"rubric"`
+		Skill         []sourceLine `json:"skill_lines"`
+		SectionStarts []int        `json:"section_starts"`
+	}{rubric, numbered, starts})
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +286,7 @@ func reviewPrompt(lines []string) ([]byte, error) {
 		"Return only the line labels, not quotes. The CLI quotes the cited lines verbatim. " +
 		"Return description, concision, structure, workflow, ambiguities and highest_value_change as top-level fields. " +
 		"For description answer the named questions in order through the first no or unavailable, with one line and reason for that answer or the full pass. " +
-		"For concision answer every supplied section exactly once using its start label, even when readability or focus fails. Each workflow array item has a step name and three answer objects: when, action, done. Each has answer, line and reason. " +
+		"For concision answer every supplied section exactly once even when readability or focus fails. Return only start and needed for a yes, adding line and reason for a no. Each workflow array item has a step name and three answer objects: when, action, done. Each has answer, line and reason. " +
 		"Use the answer unavailable only for genuinely unavailable evidence. Use null for unavailable structure scores or lines and no highest-value change. ACR calculates the checklist scores and total.\n"
 	return append([]byte(policy), evidence...), nil
 }
@@ -223,7 +301,7 @@ func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 		Ambiguities  []ambiguityFinding[clauseCitation] `json:"ambiguities"`
 		HighestValue jsontext.Value                     `json:"highest_value_change"`
 	}
-	if err := decodeReview(response, &wire); err != nil {
+	if err := decodeReview(response, &wire, &answer.IgnoredExtra); err != nil {
 		return answer, nil, err
 	}
 	answer.Dimensions.Structure, answer.HighestValue = wire.Structure, wire.HighestValue
@@ -348,6 +426,16 @@ func renderReview(result reviewResult) string {
 		model = "model unreported"
 	}
 	fmt.Fprintf(&out, "Skill writing review %s (%s, %s)\nInput %s\n", result.RubricVersion, result.Runner, model, result.InputDigest)
+	if result.ExitWarning != "" {
+		fmt.Fprintln(&out, result.ExitWarning)
+	}
+	if len(result.IgnoredExtra) > 0 {
+		var names []string
+		for _, name := range result.IgnoredExtra {
+			names = append(names, strconv.Quote(name))
+		}
+		fmt.Fprintf(&out, "Ignored extra properties: %s\n", strings.Join(names, ", "))
+	}
 	for _, field := range result.ratings() {
 		score := string(field.rating.Score) + "/4"
 		if string(field.rating.Score) == "null" {

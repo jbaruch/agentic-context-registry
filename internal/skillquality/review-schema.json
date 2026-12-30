@@ -9,9 +9,9 @@
       "required": ["related", "line", "reason"],
       "properties": {
         "related": {"type": "string", "enum": ["yes", "no", "unavailable"]},
-        "job": {"type": "string", "enum": ["yes", "no", "unavailable"]},
-        "selectable": {"type": "string", "enum": ["yes", "no", "unavailable"]},
-        "distinct": {"type": "string", "enum": ["yes", "no", "unavailable"]},
+        "job": {"type": ["string", "null"], "enum": ["yes", "no", "unavailable", null]},
+        "selectable": {"type": ["string", "null"], "enum": ["yes", "no", "unavailable", null]},
+        "distinct": {"type": ["string", "null"], "enum": ["yes", "no", "unavailable", null]},
         "line": {"type": "integer"},
         "reason": {"type": "string"}
       }
@@ -22,13 +22,13 @@
       "required": ["readable", "sections", "line", "reason"],
       "properties": {
         "readable": {"type": "string", "enum": ["yes", "no", "unavailable"]},
-        "focused": {"type": "string", "enum": ["yes", "no", "unavailable"]},
+        "focused": {"type": ["string", "null"], "enum": ["yes", "no", "unavailable", null]},
         "sections": {"type": "array", "items": {"type": "object", "additionalProperties": false,
           "required": ["start", "needed"], "properties": {
-            "start": {"type": "integer"}, "needed": {"enum": ["yes", "no"]},
-            "line": {"type": "integer"}, "reason": {"type": "string"}
+            "start": {"type": "integer"}, "needed": {"type": "string", "enum": ["yes", "no"]},
+            "line": {"type": ["integer", "null"]}, "reason": {"type": ["string", "null"]}
           }}},
-        "lean": {"type": "string", "enum": ["yes", "no", "unavailable"]},
+        "lean": {"type": ["string", "null"], "enum": ["yes", "no", "unavailable", null]},
         "line": {"type": "integer"},
         "reason": {"type": "string"}
       }

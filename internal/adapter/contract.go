@@ -112,11 +112,9 @@ type LinkSnapshot interface {
 
 // Package is one resolved dependency's manifest plus its declared file tree.
 type Package struct {
-	// GrokSkillAliases maps equivalent declared IDs to their shared Grok directory.
-	GrokSkillAliases map[string]string
-	Source           string
-	Root             fs.FS
-	Manifest         manifest.Manifest
+	Source   string
+	Root     fs.FS
+	Manifest manifest.Manifest
 }
 
 // DetectRequest is the input to Adapter.Detect.

@@ -3,11 +3,8 @@ package codex
 
 import (
 	"context"
-	"fmt"
-	"io/fs"
 	"path"
 	"sort"
-	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -71,33 +68,16 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 func planGeneratedFiles(packages []adapter.Package, writeSkills bool) ([]adapter.PlanItem, error) {
 	var items []adapter.PlanItem
 	var windowsHooks bool
+	if writeSkills {
+		files, err := adapter.ProjectSkillFiles(packages, SkillsRoot)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			items = append(items, adapter.PlanItem{Owner: file.Owner, Target: file.Target, Kind: adapter.OutputGeneratedFile, Mode: file.Mode})
+		}
+	}
 	for _, pkg := range adapter.SortedPackages(packages) {
-		var skills []manifest.SkillArtifact
-		if writeSkills {
-			skills = append(skills, pkg.Manifest.Artifacts.Skills...)
-		}
-		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
-		for _, skill := range skills {
-			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
-			if err != nil {
-				return nil, err
-			}
-			files, err := adapter.ReadPackageTree(pkg, skill.Path)
-			if err != nil {
-				return nil, fmt.Errorf("read skill %q from %s: %w", skill.ID, pkg.Source, err)
-			}
-			for _, file := range files {
-				relative := strings.TrimPrefix(strings.TrimPrefix(file.Path, skill.Path), "/")
-				mode := fs.FileMode(0o644)
-				if file.Mode.Perm()&0o111 != 0 {
-					mode = 0o755
-				}
-				items = append(items, adapter.PlanItem{
-					Owner:  adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill},
-					Target: path.Join(SkillsRoot, name, relative), Kind: adapter.OutputGeneratedFile, Mode: mode,
-				})
-			}
-		}
 		for _, script := range adapter.SortedScripts(pkg.Manifest.Artifacts.Scripts) {
 			name, err := adapter.NativeArtifactName(pkg.Source, script.ID)
 			if err != nil {

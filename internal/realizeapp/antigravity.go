@@ -32,13 +32,21 @@ func hasCarriedAntigravity(carried realize.Ledger) bool {
 
 // When Antigravity is selected, delegated rules must be produced in this run.
 // Carried ownership can cause duplicate delivery but cannot prove current delivery.
-func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Intent, scoped, carried realize.Ledger, snapshot adapter.Snapshot, selected []string, temporarySelection bool, projectDirectory, preview string) error {
+func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Intent, scoped, carried realize.Ledger, snapshot adapter.Snapshot, selected []string, temporarySelection bool, projectDirectory string, override []string) error {
+	sharedRoot := adapter.AntigravityRuleFile
+	if slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Rules) != 0 }) {
+		var err error
+		sharedRoot, err = adapter.SharedRuleRoot(snapshot)
+		if err != nil {
+			return err
+		}
+	}
 	selectedAntigravity := slices.Contains(selected, "antigravity")
 	// A companion-only run need not produce artifacts for Antigravity, but
 	// must keep delivering rules whose root host this run owns.
 	var scopedRootEntries []realize.Entry
 	if !selectedAntigravity {
-		if i := slices.IndexFunc(scoped.Targets, func(target realize.Target) bool { return target.Path == "AGENTS.md" }); i >= 0 {
+		if i := slices.IndexFunc(scoped.Targets, func(target realize.Target) bool { return target.Path == sharedRoot }); i >= 0 {
 			scopedRootEntries = scoped.Targets[i].Entries
 		}
 	}
@@ -58,7 +66,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 				if planned {
 					hosts[e.Source] = append(hosts[e.Source], target)
 				}
-				if target == "AGENTS.md" {
+				if target == sharedRoot {
 					rootRules[e.Source] = true
 				}
 			case strings.HasPrefix(target, ".cursor/rules/"):
@@ -77,7 +85,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 			continue
 		}
 		observe(i.Path, i.Entries, true)
-		if i.Path == "AGENTS.md" {
+		if i.Path == sharedRoot {
 			plannedRoot = &i
 		}
 		if tree := path.Dir(path.Dir(i.Path)); path.Base(i.Path) == "SKILL.md" && (tree == realize.SharedSurfaceRoot && i.Owner == realize.OwnerCoordinator || tree == antigravity.SkillsRoot) {
@@ -114,14 +122,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 		needsRoot := selectedAntigravity || slices.ContainsFunc(scopedRootEntries, func(entry realize.Entry) bool {
 			return entry.ArtifactKind == realize.ArtifactManagedBlock && entry.Source == p.Source
 		})
-		if needsRoot && len(p.Manifest.Artifacts.Rules) > 0 && !slices.Contains(hosts[p.Source], adapter.AntigravityRuleFile) {
-			if slices.Contains(hosts[p.Source], "AGENTS.override.md") {
-				return fmt.Errorf("Antigravity reads package rules from root AGENTS.md. Create a regular root AGENTS.md if missing. Add @AGENTS.md to AGENTS.override.md, then run %s", preview)
-			}
-			redirected := slices.ContainsFunc(hosts[p.Source], func(host string) bool { return host != "CLAUDE.md" && host != ".claude/CLAUDE.md" })
-			if redirected {
-				return fmt.Errorf("Antigravity rules from %s are redirected to %q. Copy any instructions that must still load automatically into root AGENTS.md, creating it if missing. For Claude Code, replace the standalone @imports in CLAUDE.md with @AGENTS.md, or in .claude/CLAUDE.md with @../AGENTS.md. If root AGENTS.md has a standalone @include that redirects package rules, replace it with an ordinary Markdown link. Then run %s", p.Source, hosts[p.Source], preview)
-			}
+		if needsRoot && len(p.Manifest.Artifacts.Rules) > 0 && !slices.Contains(hosts[p.Source], sharedRoot) {
 			return diagnostic.WithAdvice(fmt.Errorf("Antigravity rules from %s are planned in %q", p.Source, hosts[p.Source]), "run "+cli.ProjectCommand(projectDirectory, "acr", "realize")+" without --agent to refresh the owner of root AGENTS.md")
 		}
 		artifacts := p.Manifest.Artifacts
@@ -134,14 +135,14 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 		if plannedRoot != nil {
 			content = plannedRoot.Content
 		} else {
-			file, err := snapshot.ReadFile("AGENTS.md")
+			file, err := snapshot.ReadFile(sharedRoot)
 			if err != nil {
 				return fmt.Errorf("inspect Antigravity rule host AGENTS.md: %w", err)
 			}
 			content = file.Content
 		}
 		if err := adapter.VerifyAntigravityRuleContent(content); err != nil {
-			return diagnostic.WithAdvice(err, "preview the repaired rule host with "+preview)
+			return diagnostic.WithAdvice(err, "preview the repaired rule host with "+cli.AgentProjectCommand(projectDirectory, override, "realize", "--dry-run"))
 		}
 	}
 	for _, source := range slices.Sorted(maps.Keys(rootRules)) {

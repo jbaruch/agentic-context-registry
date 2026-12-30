@@ -2,7 +2,6 @@ package adapter
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,9 +11,12 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 )
 
 type grokSystemFilesKey struct{}
+
+var grokManagedPreferences = "/Library/Managed Preferences"
 
 // WithGrokSystemFiles supplies the complete machine policy from the named
 // directory for callers running with an isolated machine configuration.
@@ -22,9 +24,30 @@ func WithGrokSystemFiles(ctx context.Context, dir string) context.Context {
 	return context.WithValue(ctx, grokSystemFilesKey{}, dir)
 }
 
-// skillDiscovery takes one snapshot per realization, so scoring every
-// candidate layout and rendering its notices use the same settings.
-func skillDiscovery(ctx context.Context, agents []string, grokSystemDir string) (map[string][]string, map[string]error) {
+type skillSettingsKey struct{}
+type skillSettings struct {
+	cursor func() (bool, error)
+	grok   func() ([]string, error)
+}
+
+// WithSkillSettings shares each native settings read across one command's candidate layouts.
+func WithSkillSettings(ctx context.Context) context.Context {
+	return withSkillSettings(ctx, "/etc/grok")
+}
+
+func withSkillSettings(ctx context.Context, systemDir string) context.Context {
+	if _, ok := ctx.Value(skillSettingsKey{}).(skillSettings); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, skillSettingsKey{}, skillSettings{
+		cursor: sync.OnceValues(func() (bool, error) { return cursorThirdPartySkills(ctx) }),
+		grok:   sync.OnceValues(func() ([]string, error) { return grokDisabledSkillTrees(ctx, systemDir) }),
+	})
+}
+
+// skillDiscovery filters each selected agent’s native roots by its import settings.
+func skillDiscovery(ctx context.Context, agents []string) (map[string][]string, map[string]error) {
+	settings := WithSkillSettings(ctx).Value(skillSettingsKey{}).(skillSettings)
 	readers := make(map[string][]string, len(agents))
 	problems := map[string]error{}
 	for _, agent := range agents {
@@ -34,12 +57,12 @@ func skillDiscovery(ctx context.Context, agents []string, grokSystemDir string) 
 		switch agent {
 		case "cursor":
 			var on bool
-			on, err = cursorThirdPartySkills(ctx)
+			on, err = settings.cursor()
 			if !on {
 				disabled = skillSwitches["cursor"][0].trees
 			}
 		case "grok":
-			disabled, err = grokDisabledSkillTrees(ctx, grokSystemDir)
+			disabled, err = settings.grok()
 		}
 		if err != nil {
 			problems[agent] = err
@@ -122,9 +145,15 @@ func grokDisabledSkillTrees(ctx context.Context, systemDir string) ([]string, er
 			return nil, err
 		}
 	}
+	// Grok also reads requirements from a managed macOS preference. A pinned
+	// import can be a package skill's only path, so report the setting as unknown.
 	if runtime.GOOS == "darwin" && !filesOnly {
-		if err := readGrokManagedRequirements(ctx, requirements); err != nil {
-			return nil, err
+		for _, plist := range []string{filepath.Join(grokManagedPreferences, "ai.x.grok.plist"), filepath.Join(grokManagedPreferences, os.Getenv("USER"), "ai.x.grok.plist")} {
+			if exists, err := regularSettingsFile(plist); err != nil {
+				return nil, err
+			} else if exists {
+				return nil, fmt.Errorf("cannot read managed Grok requirements in %s", plist)
+			}
 		}
 	}
 	var disabled []string
@@ -157,37 +186,6 @@ func grokDisabledSkillTrees(ctx context.Context, systemDir string) ([]string, er
 	return disabled, nil
 }
 
-// Grok 1.0.116 reads a base64 TOML payload from this macOS preference.
-func readGrokManagedRequirements(ctx context.Context, requirements map[string]bool) error {
-	const domain, key = "ai.x.grok", "requirements_toml_base64"
-	// The native CLI uses CFPreferences. Reading the effective application
-	// value also includes managed domains which have no user preference file.
-	const readPreference = `ObjC.import("CoreFoundation");
-function run([domain, key]) {
-	const value = ObjC.unwrap(ObjC.castRefToObject($.CFPreferencesCopyAppValue($(key), $(domain))));
-	if (value == null) return "-";
-	if (!$.CFPreferencesAppValueIsForced($(key), $(domain)) || typeof value !== "string")
-		throw Error("unresolved managed preference");
-	return "base64:" + value;
-}`
-	out, err := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", readPreference, domain, key).Output()
-	if err != nil {
-		return fmt.Errorf("read %s %s: %w", domain, key, err)
-	}
-	if strings.TrimSpace(string(out)) == "-" {
-		return nil
-	}
-	payload, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "base64:")
-	if !ok {
-		return fmt.Errorf("unrecognized preference response for %s %s", domain, key)
-	}
-	data, err := base64.StdEncoding.DecodeString(payload)
-	if err != nil {
-		return fmt.Errorf("invalid base64 in %s %s", domain, key)
-	}
-	return parseGrokSkillSettings(domain+" "+key, data, requirements)
-}
-
 func readGrokSkillSettings(path string, onByHost map[string]bool) error {
 	exists, err := regularSettingsFile(path)
 	if err != nil || !exists {
@@ -197,10 +195,6 @@ func readGrokSkillSettings(path string, onByHost map[string]bool) error {
 	if err != nil {
 		return err
 	}
-	return parseGrokSkillSettings(path, data, onByHost)
-}
-
-func parseGrokSkillSettings(path string, data []byte, onByHost map[string]bool) error {
 	var config map[string]any
 	if err := DecodeTOML(data, &config); err != nil {
 		return fmt.Errorf("invalid TOML in %s", path)

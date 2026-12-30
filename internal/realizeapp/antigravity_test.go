@@ -32,7 +32,7 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 		{"claude shared host", []string{"claude-code", "antigravity"}, true, "CLAUDE.md", "@AGENTS.md\n", "", nil},
 		{"codex and claude share one host", []string{"claude-code", "codex", "antigravity"}, true, "CLAUDE.md", "@AGENTS.md\n", "", nil},
 		{"independent Claude host", []string{"claude-code", "antigravity"}, true, "CLAUDE.md", "user\n", "", nil},
-		{"override", []string{"codex", "antigravity"}, true, "AGENTS.override.md", "user\n", "", nil},
+		{"override", []string{"codex", "antigravity"}, true, "AGENTS.override.md", "user\n", "Move AGENTS.override.md aside", nil},
 		{"oversized rule host", []string{"codex", "antigravity"}, true, "AGENTS.md", strings.Repeat("é", 11_995) + "\n", "limit 24000 bytes", nil},
 		{"deeper host", []string{"codex", "antigravity"}, true, "AGENTS.md", "@guide.md\n", "", nil},
 		{"antigravity alone", []string{"antigravity"}, true, "AGENTS.md", "user\n", "", nil},
@@ -122,26 +122,14 @@ func TestCompanionSubsetPreservesAntigravityRuleHost(t *testing.T) {
 	const host = "AGENTS.md"
 	original := string(readProjectFile(t, root, host))
 	writeFixture(t, filepath.Join(root, host), []byte(original+"\n@guide.md\n"), 0644)
-	before := hashProjectTree(t, root)
 	companion := []string{"codex"}
-	for _, mode := range []realize.Mode{realize.ModeDryRun, realize.ModeCheck, realize.ModeApply} {
-		_, err := service.Run(ctx, root, companion, mode)
-		if err == nil || !strings.Contains(err.Error(), `redirected to ["guide.md"]`) || !strings.Contains(err.Error(), "replace it with an ordinary Markdown link") {
-			t.Errorf("expected actionable refusal in %s, got %v", mode, err)
-		}
-		if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("%s changed files despite the redirect", mode)
-		}
-	}
-
-	writeFixture(t, filepath.Join(root, host), []byte(original+"\n[guide](guide.md)\n"), 0644)
 	writeFixture(t, rule, []byte("Updated package guidance\n"), 0644)
-	before = hashProjectTree(t, root)
+	before := hashProjectTree(t, root)
 	result, err := service.Run(ctx, root, companion, realize.ModeApply)
 	if err != nil || !result.Plan.HasChanges() {
 		t.Fatalf("expected root-host update, got %v", err)
 	}
-	if content := string(readProjectFile(t, root, host)); !strings.Contains(content, "Updated package guidance") || !strings.Contains(content, "[guide](guide.md)") {
+	if content := string(readProjectFile(t, root, host)); !strings.Contains(content, "Updated package guidance") || !strings.Contains(content, "@guide.md") {
 		t.Fatalf("root host missing the updated rule or preserved link: %q", content)
 	}
 	after := hashProjectTree(t, root)
@@ -164,10 +152,11 @@ func TestAntigravityKeepsRulesInRootWhenClaudeImportsAnotherFile(t *testing.T) {
 	writeFixture(t, filepath.Join(root, ".claude/CLAUDE.md"), []byte("@../guide.md\n"), 0644)
 	writeFixture(t, filepath.Join(root, "guide.md"), []byte("Local guide.\n"), 0644)
 	realizeProject(t, app, root)
-	for _, host := range []string{"AGENTS.md", "guide.md"} {
-		if countIn(t, root, []string{host}, "# Guidance from") != 1 {
-			t.Errorf("missing package rule in %s", host)
-		}
+	if countIn(t, root, []string{"AGENTS.md"}, "# Guidance from") != 1 || countIn(t, root, []string{"CLAUDE.md"}, "@AGENTS.md") != 1 {
+		t.Fatal("Claude and Antigravity do not share the root rules")
+	}
+	if got := string(readProjectFile(t, root, "guide.md")); got != "Local guide.\n" {
+		t.Fatalf("imported guide changed: %q", got)
 	}
 	if got := string(readProjectFile(t, root, ".claude/CLAUDE.md")); got != "@../guide.md\n" {
 		t.Fatalf("Claude import changed: %q", got)

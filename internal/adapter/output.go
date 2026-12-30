@@ -227,8 +227,10 @@ type InstructionIncludeGraph interface {
 	DeepestSharedHost(selectedRoots []string) (string, bool)
 }
 
-// IncludeGraphProvider discovers the preservation compiler's instruction
-// graph from the same confined project snapshot used by adapters.
+// IncludeGraphProvider reads the preservation compiler's instruction graph
+// and package rule blocks from the confined project snapshot adapters use.
 type IncludeGraphProvider interface {
 	DiscoverIncludeGraph(project Snapshot, selectedRoots []string, candidates map[string][]byte) (InstructionIncludeGraph, error)
+	PackageRuleBlockIDs(filename string, content []byte, agent string) ([]string, error)
+	SupplementalRuleRoot(name string, content []byte) (bool, error)
 }
