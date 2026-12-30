@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,13 +98,13 @@ func TestFirstSetupWithholdsConflictingAgentsAndNamesThem(t *testing.T) {
 		},
 		"grok where codex rules land in AGENTS.override.md": {
 			project: []string{"codex"}, commands: []string{"grok"}, files: map[string]string{"AGENTS.override.md": "Project notes.\n"}, wantAgents: []string{"codex"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", "Move AGENTS.override.md aside", "run 'acr init --agent grok --project PROJECT', which leaves out codex."},
+			wantNotice: []string{"detected_agent_not_selected: grok was detected", "Move AGENTS.override.md aside", "To select it, which leaves out codex, run:\nacr init --agent grok --project PROJECT"},
 		},
 		"project codex and grok with codex also installed in an override layout": {
 			detectTree: true, commands: []string{"codex"},
 			files:      map[string]string{"AGENTS.override.md": "Project notes.\n", ".grok/config.toml": ""},
 			wantAgents: []string{"codex"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", "Move AGENTS.override.md aside", "run 'acr init --agent grok --project PROJECT', which leaves out codex."},
+			wantNotice: []string{"detected_agent_not_selected: grok was detected", "Move AGENTS.override.md aside", "To select it, which leaves out codex, run:\nacr init --agent grok --project PROJECT"},
 		},
 		"refusing project antigravity keeps project grok and installed cursor": {
 			detectTree: true, commands: []string{"cursor-agent"},
@@ -1397,5 +1399,76 @@ func TestManualFreshnessAtInitAndCheck(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// pastedCommands runs the acr lines printed after marker in sh and returns
+// the arguments each one passes to acr.
+func pastedCommands(t *testing.T, text, marker string) [][]string {
+	t.Helper()
+	_, rest, found := strings.Cut(text, marker)
+	if !found {
+		t.Fatalf("%q not in %q", marker, text)
+	}
+	var commands [][]string
+	for _, line := range strings.Split(rest, "\n") {
+		if !strings.HasPrefix(line, "acr ") {
+			break
+		}
+		out, err := exec.CommandContext(t.Context(), "sh", "-c", "acr() { printf '%s\\0' \"$@\"; }\n"+line).Output()
+		if err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		commands = append(commands, strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"))
+	}
+	if len(commands) == 0 {
+		t.Fatalf("no command after %q in %q", marker, text)
+	}
+	return commands
+}
+
+func TestFirstStepCommandsPasteIntoShell(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := filepath.Join(t.TempDir(), `owner's "first" project`)
+	writeTestFile(t, filepath.Join(root, "AGENTS.override.md"), "Project notes.\n")
+
+	withheld := NewApplication(nil, &recordingPrompter{interactive: true}, machineWith("grok"))
+	withheld.detect = func(context.Context, string) ([]string, error) { return []string{"codex"}, nil }
+	if _, stderr, exit := runSetupCLI(t, withheld, "init", "--project", root, "--non-interactive"); exit != 0 {
+		t.Fatalf("init exit %d: %s", exit, stderr)
+	} else if got := pastedCommands(t, stderr, "run:\n"); !slices.Equal(got[0], []string{"init", "--agent", "grok", "--project", root}) {
+		t.Fatalf("withheld agent command: %q", got)
+	}
+
+	cancelled := NewApplication(nil, NewTerminalPrompter(strings.NewReader(""), io.Discard, true), setup.Host{})
+	cancelled.detect = func(context.Context, string) ([]string, error) { return []string{"codex"}, nil }
+	_, err := cancelled.Execute(t.Context(), cli.Invocation{Command: cli.CommandInit, ProjectDirectory: root, Output: cli.OutputText})
+	var refusal *cli.Error
+	if !errors.As(err, &refusal) || refusal.Code != "setup_cancelled" {
+		t.Fatalf("cancelled init: %v", err)
+	}
+	if got := pastedCommands(t, refusal.TextMessage, "run:\n"); !slices.Equal(got[0], []string{"init", "--project", root}) {
+		t.Fatalf("cancelled setup command: %q", got)
+	}
+
+	writeTestFile(t, filepath.Join(root, dependency.ProjectFilename), "schemaVersion: 2\nagents: [codex]\nfreshness: none\ndependencies: [{source: github:example/minimal-plugin, requested: local, path: package}]\n")
+	if err := os.CopyFS(filepath.Join(root, "package"), os.DirFS("../../examples/minimal")); err != nil {
+		t.Fatal(err)
+	}
+	app := installedApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, nil, "codex")
+	out, diag, exit := runSetupCLI(t, app, "init", "--agent", "codex", "--freshness", "none", "--project", root)
+	if exit != 0 {
+		t.Fatalf("init exit %d: %s %s", exit, out, diag)
+	}
+	for _, args := range pastedCommands(t, out, "To install the declared packages, run:\n") {
+		if project := args[len(args)-1]; project != root {
+			t.Fatalf("%q targets %q", args, project)
+		}
+		if _, diag, exit := runSetupCLI(t, app, args...); exit != 0 {
+			t.Fatalf("%q: %s", args, diag)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
 	}
 }

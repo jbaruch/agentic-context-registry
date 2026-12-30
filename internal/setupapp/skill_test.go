@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const (
@@ -1391,7 +1392,7 @@ func TestPersonalSkillSecondMoveFails(t *testing.T) {
 	}
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	host := machineWith()
-	host.Home = skillTempDir(t)
+	host.Home = filepath.Join(skillTempDir(t), `owner's "home"`)
 	first := filepath.Join(host.Home, ".claude/skills/acr/SKILL.md")
 	second := filepath.Join(host.Home, ".cursor/skills/acr/SKILL.md")
 	writeTestFile(t, first, "first")
@@ -1415,7 +1416,7 @@ func TestPersonalSkillSecondMoveFails(t *testing.T) {
 	if _, err := os.Stat(first); os.IsNotExist(err) {
 		_, undo, ok := strings.Cut(diag, "To restore it, run ")
 		undo, _, _ = strings.Cut(undo, "\n")
-		if !ok || !strings.Contains(undo, first+".personal") {
+		if !ok || undo != string(diagnostic.ShellCommand("mv", "-n", first+".personal", first)) {
 			t.Fatal(diag)
 		}
 		if err := exec.CommandContext(t.Context(), "sh", "-c", undo).Run(); err != nil {

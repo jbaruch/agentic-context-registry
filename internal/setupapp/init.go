@@ -354,7 +354,7 @@ func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout,
 	if remaining := layout.Conflicts(wanted); len(remaining) != 0 {
 		return cli.Notice{Code: "detected_agent_not_selected", Message: message + " Setup cannot offer a compatible selection, because " + refusedSelection(remaining, found.reason)}
 	}
-	remedy := fmt.Sprintf(" To select it, run '%s'", cli.AgentProjectCommand(projectDirectory, wanted, "init"))
+	remedy := " To select it"
 	if len(dropped) != 0 {
 		names := make([]string, len(dropped))
 		for index, other := range dropped {
@@ -362,7 +362,7 @@ func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout,
 		}
 		remedy += ", which leaves out " + strings.Join(names, " and ")
 	}
-	return cli.Notice{Code: "detected_agent_not_selected", Message: message + remedy + "."}
+	return cli.Notice{Code: "detected_agent_not_selected", Message: message + remedy + ", run:\n" + cli.AgentProjectCommand(projectDirectory, wanted, "init")}
 }
 
 // refusedSelection ends the sentence of a notice that prints no acr init
@@ -570,7 +570,7 @@ func supportedAgents(values []string) ([]string, error) {
 // names the flags that answer the same questions without a terminal.
 func cancelledSetup(projectDirectory string) error {
 	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled"}.WithMessage("setup cancelled\nnothing was written to "+dependency.ProjectFilename+
-		"\nrerun '%s' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none", cli.ProjectCommand(projectDirectory, "acr", "init"))
+		"\nTo answer the questions, run:\n%s\nOr pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none", cli.ProjectCommand(projectDirectory, "acr", "init"))
 }
 
 // refuseEmptySelection rejects a selection of nothing in every mode: an
