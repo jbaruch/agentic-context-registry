@@ -499,6 +499,19 @@ func (status DependencyStatus) description() string {
 	}
 }
 
+// UnavailableLocalDirectories identifies local prerequisites alongside a failed download.
+func UnavailableLocalDirectories(project string, declarations Project) string {
+	var missing []string
+	for _, d := range declarations.Dependencies {
+		if d.Requested == RequestedLocal {
+			if _, err := localRoot(project, d.Path); err != nil {
+				missing = append(missing, diagnostic.Escape(d.Source)+": local directory "+cli.DiagnosticToken(d.Path)+" is unavailable.")
+			}
+		}
+	}
+	return strings.Join(missing, "\n")
+}
+
 // RecoveryAdvice reports the repairs required before acting on the project.
 func RecoveryAdvice(project string, state State) string {
 	return describeDependencies(project, state).recovery
