@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -238,6 +239,89 @@ func TestPickerSIGTERM(t *testing.T) {
 	assertPickerExit(t, screen.String(), false)
 	if after, err := unix.IoctlGetTermios(fd, readMode); err != nil || *after != *before {
 		t.Fatalf("terminal after SIGTERM %v: %v", after, err)
+	}
+}
+
+func TestTypedPromptSignals(t *testing.T) {
+	if project := os.Getenv("ACR_TYPED_SIGNAL_PROJECT"); project != "" {
+		ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, unix.SIGTERM, unix.SIGHUP)
+		defer stop()
+		before, err := unix.IoctlGetTermios(0, readMode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := NewTerminalPrompter(os.Stdin, os.Stdin, true)
+		p.enablePicker(os.Stdin, "xterm")
+		p.writer = os.Stderr // Retain the transcript even if the PTY disconnects.
+		app := installedApplication(dependency.NewApplication(nil), p, nil)
+		exit := cli.New(os.Stdout, os.Stderr, app, cli.Build{Version: "test"}).Run(ctx,
+			[]string{"install", "--project", project, "--agent", "cursor", "--lock-only"})
+		// Darwin revokes a session leader's controlling terminal on exit.
+		if os.Getenv("ACR_TYPED_SIGNAL_EVENT") != "disconnect" {
+			if after, err := unix.IoctlGetTermios(0, readMode); err != nil || *after != *before {
+				t.Fatalf("terminal after cancel: %v, %v; wanted %v", after, err, before)
+			}
+		}
+		os.Exit(exit)
+	}
+	t.Parallel()
+	for _, event := range []string{"Ctrl-C", "SIGTERM", "SIGHUP", "disconnect"} {
+		t.Run(event, func(t *testing.T) {
+			t.Parallel()
+			master, slave := openPickerPTY(t)
+			fd := int(slave.Fd())
+			if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: 40, Row: 4}); err != nil {
+				t.Fatal(err)
+			}
+			root := storedProject(t)
+			files := hashTree(t, root)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTypedPromptSignals$")
+			child.Env = append(os.Environ(), "ACR_TYPED_SIGNAL_PROJECT="+root, "ACR_TYPED_SIGNAL_EVENT="+event)
+			var trace bytes.Buffer
+			child.Stdout = &trace
+			child.Stdin = slave
+			child.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+			output, err := child.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(output)
+			prompt, err := reader.ReadString(':')
+			if err != nil || !strings.HasSuffix(prompt, "type cancel to stop:") {
+				t.Fatalf("waiting for typed confirmation: %q, %v", prompt, err)
+			}
+			switch event {
+			case "Ctrl-C":
+				// Drain the echo so the foreground session can exit on Darwin.
+				go io.Copy(io.Discard, master)
+				_, err = master.Write([]byte{3})
+			case "SIGTERM":
+				err = child.Process.Signal(unix.SIGTERM)
+			case "SIGHUP":
+				err = child.Process.Signal(unix.SIGHUP)
+			case "disconnect":
+				err = master.Close()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			message, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var exit *exec.ExitError
+			if err := child.Wait(); !errors.As(err, &exit) || exit.ExitCode() != cli.ExitUsage || !bytes.Contains(message, []byte("Nothing was written")) {
+				t.Fatalf("cancel exit %v, deadline %v, output %q %s", err, ctx.Err(), message, &trace)
+			}
+			if !reflect.DeepEqual(files, hashTree(t, root)) {
+				t.Fatal("cancel changed the project")
+			}
+		})
 	}
 }
 

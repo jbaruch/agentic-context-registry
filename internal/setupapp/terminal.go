@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -48,7 +49,6 @@ func (prompter *TerminalPrompter) Interactive() bool {
 // whatever the question offers. A stream that ends mid-question is an operator
 // who is not there, so a preselected default must not stand in for an answer
 // nobody gave, and a partial line without its newline is not a submitted one.
-// Cancelling there is also what keeps every path from blocking.
 func (prompter *TerminalPrompter) Ask(ctx context.Context, question Question) (Answer, error) {
 	if !prompter.interactive {
 		return Answer{Cancelled: true}, nil
@@ -61,13 +61,13 @@ func (prompter *TerminalPrompter) Ask(ctx context.Context, question Question) (A
 
 func (prompter *TerminalPrompter) askTyped(ctx context.Context, question Question) (Answer, error) {
 	for attempt := 0; attempt < maxPromptAttempts; {
-		if err := ctx.Err(); err != nil {
-			return Answer{}, err
-		}
 		if err := prompter.render(question); err != nil {
 			return Answer{}, err
 		}
-		line, readErr := prompter.reader.ReadString('\n')
+		line, readErr := prompter.readLine(ctx)
+		if ctx.Err() != nil || errors.Is(readErr, syscall.EIO) {
+			return Answer{Cancelled: true}, prompter.write("\nCancelled. Nothing was written.\n")
+		}
 		if errors.Is(readErr, io.EOF) {
 			return Answer{Cancelled: true}, nil
 		}
@@ -142,6 +142,23 @@ func (prompter *TerminalPrompter) confirmSkillEdits(ctx context.Context, edits [
 		return false, err
 	}
 
+	line, err := prompter.readLine(ctx)
+	if errors.Is(err, io.EOF) {
+		return false, nil
+	}
+	if err != nil {
+		return false, diagnostic.WithAdvice(fmt.Errorf("read skill replacement choice: %w", err), "check terminal input and retry, or pass --replace-edited to replace your edits")
+	}
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes", nil
+}
+
+// readLine lets all typed questions return as soon as the command is cancelled.
+func (prompter *TerminalPrompter) readLine(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
 	// A terminal read can block through SIGINT. Only the read may outlive a
 	// cancelled command; it cannot apply a later answer.
 	type reply struct {
@@ -155,19 +172,11 @@ func (prompter *TerminalPrompter) confirmSkillEdits(ctx context.Context, edits [
 	}()
 	select {
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return "", ctx.Err()
 	case response := <-replies:
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return "", err
 		}
-		line, err := response.line, response.err
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
-		if err != nil {
-			return false, diagnostic.WithAdvice(fmt.Errorf("read skill replacement choice: %w", err), "check terminal input and retry, or pass --replace-edited to replace your edits")
-		}
-		answer := strings.ToLower(strings.TrimSpace(line))
-		return answer == "y" || answer == "yes", nil
+		return response.line, response.err
 	}
 }
