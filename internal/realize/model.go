@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"go.yaml.in/yaml/v4"
 
@@ -363,7 +364,7 @@ func DecodeLedger(value map[string]any) (Ledger, error) {
 	decoder.KnownFields(true)
 	var ledger Ledger
 	if err := decoder.Decode(&ledger); err != nil {
-		return Ledger{}, diagnostic.WithCommand(fmt.Errorf("decode realization ledger: %w", err), "delete the invalid realization property and repeat realization", "realize")
+		return Ledger{}, cli.WithCommand(fmt.Errorf("decode realization ledger: %w", err), "delete the invalid realization property and repeat realization", "realize")
 	}
 	if err := ValidateLedger(ledger); err != nil {
 		return Ledger{}, err

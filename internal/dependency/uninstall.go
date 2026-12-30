@@ -2,6 +2,7 @@ package dependency
 
 import (
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -43,7 +44,7 @@ func PruneDependency(state State, source string) (State, *LockedDependency, erro
 		pruned.Lock.Dependencies = append(pruned.Lock.Dependencies[:lockIndex], pruned.Lock.Dependencies[lockIndex+1:]...)
 	}
 	if err := validateState(pruned.Project, pruned.Lock); err != nil {
-		return State{}, nil, diagnostic.WithCommand(fmt.Errorf("pruning %s leaves invalid dependency state: %w", source, err), fmt.Sprintf("regenerate %s from the project declarations", LockFilename), "install")
+		return State{}, nil, cli.WithCommand(fmt.Errorf("pruning %s leaves invalid dependency state: %w", source, err), fmt.Sprintf("regenerate %s from the project declarations", LockFilename), "install")
 	}
 	return pruned, removed, nil
 }

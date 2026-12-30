@@ -82,9 +82,10 @@ printf '%s\n' "$@" > "$0.args"
 				return
 			}
 			if code != 0 || len(stderr) != 0 || !strings.Contains(stdout, `"runner":"codex"`) ||
-				!strings.Contains(stdout, `"model":"`+model+`"`) || !strings.Contains(stdout, `"total":9`) {
+				!strings.Contains(stdout, `"model":"`+model+`"`) {
 				t.Fatalf("review returned %d: %s %s", code, stdout, stderr)
 			}
+			checkV5Scores(t, json.RawMessage(stdout))
 			args, err := os.ReadFile(path + ".args")
 			if err != nil {
 				t.Fatal(err)

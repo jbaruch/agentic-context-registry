@@ -14,7 +14,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -86,7 +86,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 				addProjectBlock(result, id, "AGENTS.md", "project-instructions", source)
 			} else if len(selected) != 0 {
 				if _, _, err := readRuleInstructionRoot(project, "AGENTS.md"); errors.Is(err, fs.ErrNotExist) {
-					return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full %s or include its owner with --agent %s", commandline.Project(ProjectDirectory(project), nil, "realize"), id))
+					return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full %s or include its owner with --agent %s", cli.ProjectCommand(ProjectDirectory(project), "acr", "realize"), id))
 				} else if err != nil {
 					return nil, err
 				}
@@ -183,7 +183,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 		// Compare the same candidate that the owning adapter would publish.
 		root, _, err := readRuleInstructionRoot(project, "AGENTS.md")
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full %s or include its owner with --agent %s", commandline.Project(ProjectDirectory(project), nil, "realize"), importedOwner))
+			return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full %s or include its owner with --agent %s", cli.ProjectCommand(ProjectDirectory(project), "acr", "realize"), importedOwner))
 		}
 		if err != nil {
 			return nil, err
@@ -397,7 +397,7 @@ func RealizeCommand(project Snapshot, args ...string) string {
 	if rooted, ok := project.(*RootSnapshot); ok {
 		agents = rooted.agents
 	}
-	return commandline.Project(ProjectDirectory(project), agents, "realize", args...)
+	return cli.AgentProjectCommand(ProjectDirectory(project), agents, "realize", args...)
 }
 
 // planRuleHosts decides where package rules land for the planned Markdown

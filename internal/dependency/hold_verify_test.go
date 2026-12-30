@@ -206,7 +206,7 @@ func TestVerifyHoldMismatchShapes(t *testing.T) {
 			ContentHash: "sha256:" + strings.Repeat("c", 64),
 		}
 		remote := &verifyRemote{}
-		decision, err := NewHoldPolicy(NewResolver(remote)).Resolve(context.Background(), ".", declaration, existing, Release{ID: 22, Tag: verifyBarrier})
+		decision, err := NewHoldPolicy(NewResolver(remote)).Resolve(context.Background(), declaration, existing, Release{ID: 22, Tag: verifyBarrier})
 		if err != nil {
 			t.Fatal(err)
 		}

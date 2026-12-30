@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -37,6 +38,20 @@ func blockReview(t *testing.T, executable string) string {
 }
 
 const interruptReview = `kill -INT "$PPID"` + "\n"
+
+func TestReviewSelectionWithCursorHint(t *testing.T) {
+	project, bin := t.TempDir(), t.TempDir()
+	for _, name := range []string{"claude", "agent"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, stderr := runFixtureCLI(t, bin, "", nil, "review", "--project", project, "my skill")
+	want := "acr review --runner claude-code --project " + diagnostic.SingleQuote(project) + " -- 'my skill'\nIf agent"
+	if code != 0 || !strings.Contains(out, want) {
+		t.Fatalf("selection: %d %s %s", code, out, stderr)
+	}
+}
 
 func TestReviewRecognizesEveryNativeCLI(t *testing.T) {
 	t.Parallel()

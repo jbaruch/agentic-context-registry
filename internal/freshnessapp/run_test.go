@@ -47,7 +47,7 @@ func TestOutdatedTesslNoticeQuotesProjectPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "tessl:example/plugin is outdated: 1.0.0 -> 1.1.0; run `acr update tessl:example/plugin --project '/work/O'\"'\"'Brien Project'` to apply latest dependencies."
+	want := "tessl:example/plugin is outdated: 1.0.0 -> 1.1.0; run `acr update tessl:example/plugin --project '/work/O'\"'\"'Brien Project'` to update this plugin."
 	if len(result.Notices) != 1 || result.Notices[0] != (Notice{Code: CodeOutdated, Message: want, TextMessage: strings.Replace(want, "; run", "\nrun", 1)}) {
 		t.Fatalf("notices = %#v, want one %s notice with message %q", result.Notices, CodeOutdated, want)
 	}
@@ -144,7 +144,7 @@ func TestRunnerCorruptAndNewerStateConverge(t *testing.T) {
 }
 
 func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
-	t.Parallel()
+	t.Setenv("ACR_BIN", "")
 
 	tests := []struct {
 		name     string
@@ -181,7 +181,7 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 				t.Fatalf("notices = %#v", result.Notices)
 			}
 			if test.code == CodeOffline && (!strings.Contains(result.Notices[0].Message, "could not reach "+test.registry+".") ||
-				!strings.Contains(result.Notices[0].Message, "outdated --project "+adapter.ShellQuote(project))) {
+				!strings.Contains(result.Notices[0].Message, "outdated --project "+adapter.SingleQuote(project))) {
 				t.Fatalf("offline notice = %q, want registry %q and project retry", result.Notices[0].Message, test.registry)
 			}
 			if test.command != "" && (!strings.Contains(result.Notices[0].Message, test.command) || strings.Contains(result.Notices[0].Message, "acr install")) {
@@ -190,6 +190,10 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 			state, usable, readErr := store.Read(project)
 			if readErr != nil || !usable || state.LastCheckedAt != runnerNow || state.LastOutcome != test.outcome {
 				t.Fatalf("state = %#v, usable = %t, error = %v", state, usable, readErr)
+			}
+			repeat, err := runner.Run(context.Background(), project, freshness.PolicyOutdated)
+			if err == nil || !repeat.Throttled || checker.calls != 1 {
+				t.Fatalf("execution failure bypassed timer: %+v, calls=%d, err=%v", repeat, checker.calls, err)
 			}
 		})
 	}

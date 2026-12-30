@@ -2,12 +2,29 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// Skill project scope uses the caller's working directory.
+func runSkillIn(t *testing.T, project string, args ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), journeyBuiltBinary(t), args...)
+	cmd.Dir = project
+	cmd.Env = environmentWith("PATH", "")
+	var out, diagnostics strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &diagnostics
+	var exit *exec.ExitError
+	if err := cmd.Run(); err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	return out.String(), diagnostics.String(), cmd.ProcessState.ExitCode()
+}
 
 func TestBundledSkillLifecycle(t *testing.T) {
 	if os.PathSeparator != '/' {
@@ -17,8 +34,6 @@ func TestBundledSkillLifecycle(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude-config"))
-	t.Setenv("PATH", "")
-	t.Chdir(project)
 
 	type item struct {
 		Agent  string `json:"agent"`
@@ -27,7 +42,7 @@ func TestBundledSkillLifecycle(t *testing.T) {
 	}
 	run := func(wantExit int, want []item, args ...string) {
 		t.Helper()
-		stdout, stderr, exit := runDocsCLI(nil, append(append([]string{"skill"}, args...), "--json")...)
+		stdout, stderr, exit := runSkillIn(t, project, append(append([]string{"skill"}, args...), "--json")...)
 		if exit != wantExit {
 			t.Fatalf("%v: exit=%d want=%d, stdout=%s stderr=%s", args, exit, wantExit, stdout, stderr)
 		}
@@ -35,7 +50,14 @@ func TestBundledSkillLifecycle(t *testing.T) {
 			OK     bool
 			Result struct{ Agents []item }
 		}
-		if err := json.Unmarshal([]byte(stdout), &envelope); err != nil || envelope.OK != (wantExit == 0) || !slices.Equal(envelope.Result.Agents, want) {
+		payload := stdout
+		if wantExit == 4 {
+			if stdout != "" || !strings.Contains(stderr, `"code":"skill_conflict"`) {
+				t.Fatalf("invalid conflict envelope: stdout=%s stderr=%s", stdout, stderr)
+			}
+			payload = stderr
+		}
+		if err := json.Unmarshal([]byte(payload), &envelope); err != nil || envelope.OK != (wantExit == 0) || !slices.Equal(envelope.Result.Agents, want) {
 			t.Fatalf("%v: stdout=%s stderr=%s, want %+v (decode: %v)", args, stdout, stderr, want, err)
 		}
 	}
@@ -51,6 +73,10 @@ func TestBundledSkillLifecycle(t *testing.T) {
 	if got := readProjectText(t, claude, "SKILL.md"); !strings.Contains(got, "# Personal") {
 		t.Fatalf("foreign contents changed: %q", got)
 	}
+	run(4, []item{{"claude-code", claude, "foreign"}}, "setup", "--agent", "claude-code", "--force")
+	if err := os.Rename(filepath.Join(claude, "SKILL.md"), filepath.Join(claude, "notes.md")); err != nil {
+		t.Fatal(err)
+	}
 	run(0, []item{{"claude-code", claude, "updated"}}, "setup", "--agent", "claude-code", "--force")
 	run(0, []item{{"claude-code", claude, "unchanged"}}, "setup", "--agent", "claude-code")
 	run(0, []item{{"claude-code", claude, "removed"}}, "remove", "--agent", "claude-code", "--dry-run")
@@ -63,17 +89,21 @@ func TestBundledSkillLifecycle(t *testing.T) {
 		}
 	}
 	run(0, []item{{"codex", shared, "installed"}, {"copilot", shared, "installed"}}, "setup")
-	show, _, exit := runDocsCLI(nil, "skill", "show")
+	show, _, exit := runSkillIn(t, project, "skill", "show")
 	if got := readProjectText(t, shared, "SKILL.md"); exit != 0 || got != show {
 		t.Fatalf("installed skill does not match show output, exit=%d", exit)
 	}
 	writeProjectText(t, shared, "references/cli.md", "changed")
 	run(0, []item{{"codex", shared, "outdated"}, {"copilot", shared, "outdated"}}, "status")
-	run(0, []item{{"codex", shared, "updated"}, {"copilot", shared, "updated"}}, "setup")
+	run(0, []item{{"codex", shared, "unchanged"}, {"copilot", shared, "unchanged"}}, "setup")
 	writeProjectText(t, shared, "SKILL.md", strings.Replace(show, "acr-version:", "acr-version: old #", 1))
 	run(0, []item{{"codex", shared, "outdated"}, {"copilot", shared, "outdated"}}, "status")
-	run(0, []item{{"codex", shared, "removed"}, {"copilot", shared, "removed"}}, "remove")
-	run(0, []item{{"codex", shared, "missing"}, {"copilot", shared, "missing"}}, "status")
+	receipt := readProjectText(t, shared, ".acr-skill-hashes")
+	run(0, []item{{"codex", shared, "foreign"}, {"copilot", shared, "foreign"}}, "remove")
+	if got := readProjectText(t, shared, ".acr-skill-hashes"); got != receipt {
+		t.Fatal("removal changed the receipt for the edited files")
+	}
+	run(0, []item{{"codex", shared, "outdated"}, {"copilot", shared, "outdated"}}, "status")
 
 	codexHome := filepath.Join(home, "codex-config")
 	t.Setenv("CODEX_HOME", codexHome)
@@ -82,7 +112,7 @@ func TestBundledSkillLifecycle(t *testing.T) {
 	writeProjectText(t, project, "agents.yaml", "schemaVersion: 2\nagents: [cursor]\n")
 	cursor := filepath.Join(project, ".cursor", "skills", "acr")
 	run(0, []item{{"cursor", cursor, "installed"}}, "setup", "--project")
-	if stdout, stderr, exit := runDocsCLI(nil, "lint", cursor); exit != 0 {
+	if stdout, stderr, exit := runSkillIn(t, project, "lint", cursor); exit != 0 {
 		t.Fatalf("lint failed: exit=%d stdout=%s stderr=%s", exit, stdout, stderr)
 	}
 	run(0, []item{{"cursor", cursor, "current"}}, "status", "--project")
@@ -152,4 +182,99 @@ func skillJourneys() []journeyCase {
 		}})
 	}
 	return cases
+}
+
+func TestSkillKeepsPersonalFiles(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("Unix skill lifecycle")
+	}
+	project := t.TempDir()
+	path := filepath.Join(project, ".codex", "skills", "acr")
+	run := func(exit int, cmd string, flags ...string) string {
+		t.Helper()
+		out, errout, got := runSkillIn(t, project, append([]string{"skill", cmd, "--project", "--agent", "codex"}, flags...)...)
+		if exit == 4 && out == "" {
+			out, errout = errout, ""
+		}
+		if got != exit || errout != "" {
+			t.Fatalf("%s %v: exit %d, stdout %s, stderr %s", cmd, flags, got, out, errout)
+		}
+		return out
+	}
+	run(0, "setup")
+	body := readProjectText(t, path, "SKILL.md") + "\nMy edits\n"
+	writeProjectText(t, path, "SKILL.md", body)
+	writeProjectText(t, path, "notes.md", "personal")
+	for _, args := range [][]string{{"setup", "--force"}, {"remove", "--dry-run"}, {"remove"}} {
+		out := run(0, args[0], args[1:]...)
+		for _, name := range []string{"notes.md", "SKILL.md"} {
+			if strings.Count(out, name) != 1 || !strings.Contains(out, "kept") {
+				t.Fatalf("missing kept file %s: %s", name, out)
+			}
+		}
+		if len(args) == 2 && args[1] == "--dry-run" {
+			if !strings.Contains(out, "Would remove") || !strings.Contains(out, "references/cli.md") {
+				t.Fatalf("missing removal preview: %s", out)
+			}
+			if _, err := os.Stat(filepath.Join(path, "references", "cli.md")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if readProjectText(t, path, "SKILL.md") != body || readProjectText(t, path, "notes.md") != "personal" {
+			t.Fatal("user files changed")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(path, "references", "cli.md")); !os.IsNotExist(err) {
+		t.Fatalf("owned reference remains: %v", err)
+	}
+	writeProjectText(t, path, "SKILL.md", "# My skill")
+	for _, flags := range [][]string{{"--force", "--dry-run"}, {"--force"}} {
+		out := run(4, "setup", flags...)
+		if !strings.Contains(out, "Nothing was written") || !strings.Contains(out, "notes.md") || strings.Contains(out, "[y/N]") {
+			t.Fatalf("unexpected refusal: %s", out)
+		}
+		if _, err := os.Stat(filepath.Join(path, "references", "cli.md")); !os.IsNotExist(err) {
+			t.Fatalf("partial install: %v", err)
+		}
+	}
+}
+
+func TestSkillRemovalWithoutHashRecord(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("Unix skill lifecycle")
+	}
+	project := t.TempDir()
+	path := filepath.Join(project, ".codex", "skills", "acr")
+	body, _, exit := runSkillIn(t, project, "skill", "show")
+	if exit != 0 {
+		t.Fatalf("show exit %d", exit)
+	}
+	writeProjectText(t, path, "SKILL.md", body)
+	writeProjectText(t, path, "notes.md", "personal")
+	out, errout, exit := runSkillIn(t, project, "skill", "remove", "--project", "--agent", "codex", "--json")
+	var result struct {
+		Result struct {
+			Agents []struct {
+				Files []struct {
+					Action, Path string
+					Owned        bool
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil || exit != 0 || len(result.Result.Agents) != 1 {
+		t.Fatalf("remove: %s %s, %v", out, errout, err)
+	}
+	var kept []string
+	for _, file := range result.Result.Agents[0].Files {
+		if file.Action == "keep" && !file.Owned {
+			kept = append(kept, file.Path)
+		}
+	}
+	if !slices.Equal(kept, []string{"./", "notes.md"}) || readProjectText(t, path, "notes.md") != "personal" {
+		t.Fatalf("legacy remove: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(path, "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("release file after removal: %v", err)
+	}
 }

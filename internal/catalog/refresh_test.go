@@ -149,7 +149,10 @@ func TestRefreshMissingRepositoryNeedsTwoNotFound(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	github := newFakeGitHub(t)
 
-	refresh(t, listedCatalog(10, "github:owner/plugin"), testOptions(github, clock))
+	_, report := refresh(t, listedCatalog(10, "github:owner/plugin"), testOptions(github, clock))
+	if report.PriorChecked != 1 {
+		t.Errorf("checked %d after confirmed 404", report.PriorChecked)
+	}
 
 	if got := github.count("api.github.com/repos/owner/plugin"); got != 2 {
 		t.Fatalf("missing repository identity read %d times, want 2", got)
@@ -756,8 +759,8 @@ func TestRefreshSharesStarsWithSkippedSibling(t *testing.T) {
 	repo.stars = 25
 	options.Limits.KnownSources = 1
 	next, report := refresh(t, prior, options)
-	if len(next.Plugins) != 2 || report.Counts["unchanged"] != 1 || report.Counts["skipped"] != 1 {
-		t.Fatalf("sources = %v, counts = %v", sources(next), report.Counts)
+	if report.PriorChecked != 1 || len(next.Plugins) != 2 || report.Counts["unchanged"] != 1 || report.Counts["skipped"] != 1 {
+		t.Fatalf("checked %d, sources = %v, counts = %v", report.PriorChecked, sources(next), report.Counts)
 	}
 	for _, plugin := range next.Plugins {
 		if plugin.Stars != 25 {
@@ -1021,7 +1024,7 @@ func TestRefreshIdentityAppliesBeyondSlots(t *testing.T) {
 	o := testOptions(g, &fakeClock{now: fixtureNow})
 	o.Limits.KnownSources = 1
 	next, rep := refresh(t, listedCatalog(10, "github:owner/plugin", "github:owner/plugin#beta"), o)
-	if len(next.Plugins) != 0 || rep.Counts["removed.nonpublic"] != 2 {
+	if len(next.Plugins) != 0 || rep.Counts["removed.nonpublic"] != 2 || rep.PriorChecked != 2 {
 		t.Fatalf("rows=%v report=%v", sources(next), rep)
 	}
 }

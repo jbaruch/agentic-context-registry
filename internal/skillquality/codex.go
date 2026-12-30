@@ -14,7 +14,8 @@ import (
 var errCodexActivity = errors.New("Codex reported a tool, error, or unexpected activity")
 
 type codexRunner struct {
-	input *cli.Invocation
+	input      *cli.Invocation
+	executable string
 }
 
 func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
@@ -36,7 +37,7 @@ func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 		"-c", `mcp_servers={}`, "-c", `default_permissions="review"`,
 		"-c", `permissions.review.filesystem={":workspace_roots"="read"}`,
 		"-c", "permissions.review.network.enabled=false", "--model", model, "--json", "-"}
-	return runNativeReview(ctx, r.input, "codex", "", args, prompt, func(reader io.Reader) ([]byte, string, error) {
+	return runNativeReview(ctx, r.input, "codex", r.executable, args, prompt, func(reader io.Reader) ([]byte, string, error) {
 		response, err := readCodexReview(reader)
 		if err != nil {
 			return nil, "", err
@@ -46,7 +47,7 @@ func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 }
 
 func readCodexReview(reader io.Reader) ([]byte, error) {
-	lines, input := reviewScanner(reader)
+	lines := reviewScanner(reader)
 	var answer []byte
 	var thread, turn, done, reportedError bool
 	invalid := fmt.Errorf("%w: invalid or incomplete Codex event stream", errInvalidResponse)
@@ -59,7 +60,7 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 				Phase string `json:"phase"`
 			} `json:"item"`
 		}
-		if done || input.N == 0 || json.Unmarshal(lines.Bytes(), &event) != nil {
+		if done || json.Unmarshal(lines.Bytes(), &event) != nil {
 			return nil, invalid
 		}
 		switch event.Type {
@@ -81,7 +82,7 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 			case "reasoning":
 			case "agent_message":
 				if event.Type == "item.completed" && event.Item.Phase != "commentary" {
-					if answer != nil || len(event.Item.Text) > maxResponseBytes {
+					if answer != nil {
 						return nil, invalid
 					}
 					answer = []byte(event.Item.Text)
@@ -90,7 +91,7 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 				return nil, diagnostic.WithAdvice(errCodexActivity, "check the selected model and native CLI compatibility")
 			}
 		case "turn.completed":
-			if !turn || len(answer) == 0 {
+			if !turn || answer == nil {
 				return nil, invalid
 			}
 			done = true
@@ -104,13 +105,13 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 			return nil, invalid
 		}
 	}
-	if lines.Err() != nil || input.N == 0 {
-		return nil, invalid
+	if err := lines.Err(); err != nil {
+		return nil, err
 	}
 	if !done && reportedError {
 		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex did not complete its review: %w", io.ErrUnexpectedEOF), "check native login and model availability")
 	}
-	if input.N == reviewStreamLimit+1 {
+	if lines.input.N == reviewStreamLimit+1 {
 		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex returned no review events: %w", io.ErrUnexpectedEOF), "check native login and model availability")
 	}
 	if !done {

@@ -28,29 +28,14 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/setupapp"
 )
 
-// withInstalledAgents puts executables with exactly the named commands ahead
-// of the isolated PATH TestMain set, so the shipped composition finds them
-// through the same exec.LookPath it uses on an operator's machine.
-func withInstalledAgents(t *testing.T, commands ...string) {
-	t.Helper()
-	bin := t.TempDir()
-	for _, command := range commands {
-		if err := os.WriteFile(filepath.Join(bin, command), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-			t.Fatal(err)
+// installedAgentHost gives the in-process setup tests their fixture commands.
+func installedAgentHost(commands ...string) setup.Host {
+	return setup.Host{LookPath: func(name string) (string, error) {
+		if slices.Contains(commands, name) {
+			return "/fixture/bin/" + name, nil
 		}
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
-
-func runInstalledAgents(t *testing.T, args ...string) (string, string, int) {
-	t.Helper()
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
-	var stdout, stderr bytes.Buffer
-	exit := run(strings.NewReader(""), &stdout, &stderr, args)
-	return stdout.String(), stderr.String(), exit
+		return "", exec.ErrNotFound
+	}}
 }
 
 // TestComposedBinarySelectsAnInstalledAgentBesideProjectFiles drives the
@@ -67,7 +52,12 @@ func TestComposedBinarySelectsAnInstalledAgentBesideProjectFiles(t *testing.T) {
 		{name: "explicit all selects installed agents in an empty project", installed: []string{"claude", "codex"}, args: []string{"--agent", "all"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			withInstalledAgents(t, test.installed...)
+			bin := t.TempDir()
+			for _, name := range test.installed {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			project := t.TempDir()
 			if test.projectFile != "" {
 				if err := os.WriteFile(filepath.Join(project, test.projectFile), []byte("# Agents\n"), 0o644); err != nil {
@@ -75,7 +65,9 @@ func TestComposedBinarySelectsAnInstalledAgentBesideProjectFiles(t *testing.T) {
 				}
 			}
 			args := append([]string{"init", "--project", project, "--freshness", "none", "--non-interactive"}, test.args...)
-			stdout, stderr, exit := runInstalledAgents(t, args...)
+			stdout, stderr, exit := runACR(t, journeyBuiltBinary(t), args, replaceEnv(os.Environ(), map[string]string{
+				"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME": t.TempDir(), "ACR_STATE_HOME": t.TempDir(), "GH_TOKEN": "", "GITHUB_TOKEN": "",
+			}))
 			if exit != 0 || !strings.Contains(stdout, "Selected agents in agents.yaml with freshness none:\nclaude-code, codex\n") {
 				t.Fatalf("init exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
 			}
@@ -122,11 +114,11 @@ func TestGrokFirstInstallDefaults(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					withInstalledAgents(t, commands...)
+					host := installedAgentHost(commands...)
 					run := func(answer string) (int, string) {
 						var stderr bytes.Buffer
 						prompt := setupapp.NewTerminalPrompter(strings.NewReader(answer), &stderr, true)
-						app := setupapp.NewApplication(realizeapp.NewApplication(remote), prompt, setup.LocalHost())
+						app := setupapp.NewApplication(realizeapp.NewApplication(remote), prompt, host)
 						runner := cli.New(io.Discard, &stderr, app, cli.Build{Version: "test"})
 						code := runner.Run(adapter.WithGrokSystemFiles(t.Context(), t.TempDir()), []string{"install", source, "--project", root, "--freshness", "none"})
 						return code, stderr.String()
@@ -192,7 +184,7 @@ func firstInstallCLI(t *testing.T, skills bool, answer string, commands ...strin
 	t.Helper()
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	withInstalledAgents(t, commands...)
+	host := installedAgentHost(commands...)
 	root := t.TempDir()
 	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %s: %v", out, err)
@@ -206,7 +198,7 @@ func firstInstallCLI(t *testing.T, skills bool, answer string, commands ...strin
 	}
 	var stderr bytes.Buffer
 	prompt := setupapp.NewTerminalPrompter(strings.NewReader(answer), &stderr, true)
-	app := setupapp.NewApplication(freshnessapp.NewApplication(nil), prompt, setup.LocalHost())
+	app := setupapp.NewApplication(freshnessapp.NewApplication(nil), prompt, host)
 	return cli.New(io.Discard, &stderr, app, cli.Build{Version: "test"}), root, &stderr
 }
 
@@ -276,6 +268,15 @@ func TestVerifiedGrokTerminalRetry(t *testing.T) {
 }
 
 func TestVerifiedSixAgentSelection(t *testing.T) {
+	testVerifiedSelection(t, true, []string{"agy", "claude", "codex", "copilot", "cursor-agent", "grok"}, []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"})
+}
+
+func TestVerifiedHookOnlySelection(t *testing.T) {
+	testVerifiedSelection(t, false, []string{"agy", "claude", "cursor-agent", "grok"}, []string{"antigravity", "claude-code", "cursor", "grok"})
+}
+
+func testVerifiedSelection(t *testing.T, skills bool, commands, want []string) {
+	t.Helper()
 	for _, tc := range []struct {
 		name  string
 		flags []string
@@ -284,20 +285,20 @@ func TestVerifiedSixAgentSelection(t *testing.T) {
 		{"all", []string{"--agent", "all", "--non-interactive"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runner, root, stderr := firstInstallCLI(t, true, "\n", "agy", "claude", "codex", "copilot", "cursor-agent", "grok")
+			runner, root, stderr := firstInstallCLI(t, skills, "\n", commands...)
 			args := []string{"install", "./local package", "--project", root, "--freshness", "none"}
 			if code := runner.Run(t.Context(), append(args, tc.flags...)); code != 0 {
 				t.Fatalf("install exit %d: %s", code, stderr)
 			}
 			project, err := dependency.LoadProject(root)
-			if err != nil || !slices.Equal(project.Agents, []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}) {
+			if err != nil || !slices.Equal(project.Agents, want) {
 				t.Fatalf("hook hosts %v: %v", project.Agents, err)
 			}
 		})
 	}
 }
 
-func TestVerifiedGrokSessionStartOffer(t *testing.T) {
+func TestVerifiedGrokOfferInExplicitStatus(t *testing.T) {
 	runner, root, stderr := firstInstallCLI(t, false, "", "claude", "cursor-agent", "grok")
 	if code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none", "--agent", "claude-code", "--agent", "cursor", "--lock-only"}); code != 0 {
 		t.Fatalf("install exit %d: %s", code, stderr)
@@ -305,14 +306,15 @@ func TestVerifiedGrokSessionStartOffer(t *testing.T) {
 	if !strings.Contains(stderr.String(), "acr init --agent claude-code --agent cursor --agent grok") {
 		t.Errorf("lock-only install lost its verified manifest: %s", stderr)
 	}
-	for _, tc := range []struct{ policy, want string }{
-		{"install", "acr init --agent claude-code --agent cursor --agent grok"},
-		{"none", "acr init --agent claude-code --agent cursor --agent grok"},
-	} {
+	for _, policy := range []string{"install", "none"} {
 		stderr.Reset()
-		if code := runner.Run(t.Context(), []string{"freshness", "run", "--project", root, "--policy", tc.policy}); code != 0 || !strings.Contains(stderr.String(), tc.want) {
-			t.Errorf("%s exit %d, want %q: %s", tc.policy, code, tc.want, stderr)
+		if code := runner.Run(t.Context(), []string{"freshness", "run", "--project", root, "--policy", policy}); code != 0 || strings.Contains(stderr.String(), "installed_agent_not_selected") {
+			t.Fatalf("freshness %s exit %d: %s", policy, code, stderr)
 		}
+	}
+	stderr.Reset()
+	if code := runner.Run(t.Context(), []string{"check", "--project", root}); code != 0 || !strings.Contains(stderr.String(), "acr init --agent claude-code --agent cursor --agent grok") {
+		t.Fatalf("explicit check exit %d: %s", code, stderr)
 	}
 }
 
@@ -346,8 +348,14 @@ func TestFirstInstallChecksRenderedAntigravityRoot(t *testing.T) {
 			}
 			project := root
 			if tc.relative {
-				t.Chdir(filepath.Dir(root))
-				project = filepath.Base(root)
+				cwd, err := os.Getwd()
+				if err != nil {
+					t.Fatal(err)
+				}
+				project, err = filepath.Rel(cwd, root)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			args := []string{"install", "file:" + dir, "--project", project, "--freshness", "none", "--non-interactive"}
 			if tc.explicit {

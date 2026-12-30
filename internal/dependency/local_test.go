@@ -164,7 +164,7 @@ func TestLocalInstallRefreshAndMachineBinding(t *testing.T) {
 	if err != nil || len(outdated.Dependencies) != 1 || outdated.Dependencies[0].Actionable() || outdated.Dependencies[0].Status != OutdatedLocal {
 		t.Fatalf("outdated report: %+v %v", outdated, err)
 	}
-	if message := outdatedMessage(outdated, "."); !strings.HasPrefix(message, "No dependencies track 'latest'.\nLocal paths are not tracked upstream.\n") {
+	if message := outdatedMessage(outdated, "."); !strings.HasPrefix(message, "github:owner/plugin: local directory is not authorized") {
 		t.Fatalf("outdated message for local dependency: %q", message)
 	}
 	result, err = service.InstallLocal(ctx, project, source, false)
@@ -259,9 +259,8 @@ func writeLocalTestFile(t *testing.T, root, relative, body string, mode os.FileM
 func TestLocalSnapshotBoundsAndFailureCleanup(t *testing.T) {
 	_, source, _, _ := localFixture(t)
 	temporary := t.TempDir()
-	t.Setenv("TMPDIR", temporary)
 	for _, limits := range [][2]int64{{1, 1024}, {100, 10}} {
-		_, _, _, err := snapshotLocalBounded(source, int(limits[0]), limits[1])
+		_, _, _, err := snapshotLocalBounded(source, temporary, int(limits[0]), limits[1])
 		if err == nil {
 			t.Fatal("accepted excessive package")
 		}

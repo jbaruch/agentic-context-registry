@@ -580,7 +580,7 @@ func TestSourceNotAPackageIsNamed(t *testing.T) {
 	cause := errors.New("validate downloaded github:example/pkg package: open agent-plugin.yaml: file does not exist")
 	var migrationErr *Error
 	err := classifyResolutionError("github:example/pkg", cause)
-	const remedy = "In the producer repository, run 'acr migrate tessl-plugin --project .' and publish a stable release with 'acr publish --project .'. Then repeat the original consumer migration with its project and mapping options."
+	const remedy = "In the producer repository, run 'acr migrate tessl-plugin --project '.'' and publish a stable release with 'acr publish --project '.''. Then repeat the original consumer migration with its project and mapping options."
 	const message = `"github:example/pkg" is not an ACR package: validate downloaded github:example/pkg package: open agent-plugin.yaml: file does not exist; ` + remedy
 	if !errors.As(err, &migrationErr) || migrationErr.Code != "source_not_a_package" || migrationErr.Message != message || strings.Contains(migrationErr.Message, `\`) || migrationErr.Remedy != remedy || !errors.Is(err, cause) {
 		t.Fatalf("error = %#v", err)

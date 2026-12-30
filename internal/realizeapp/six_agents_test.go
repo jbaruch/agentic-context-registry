@@ -1591,7 +1591,7 @@ func TestRefusalCommandsCarryProject(t *testing.T) {
 					end = suggestions[i+1][0]
 				}
 				command, _, _ := strings.Cut(body[suggestion[0]:end], "\n")
-				if !strings.Contains(command, "--project "+root) || len(tc.agents) > 0 && !strings.Contains(command, "--agent grok") {
+				if !strings.Contains(command, "--project '"+root+"'") || len(tc.agents) > 0 && !strings.Contains(command, "--agent grok") {
 					t.Fatalf("retry lost target: %s", command)
 				}
 			}

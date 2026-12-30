@@ -16,6 +16,37 @@ import (
 	"time"
 )
 
+func TestGitDiscoveryRefusesDamagedMetadata(t *testing.T) {
+	parent := t.TempDir()
+	initGit(t, parent)
+	t.Setenv("GIT_CEILING_DIRECTORIES", parent)
+	for _, damage := range []string{"empty .git", "empty HEAD", "missing objects"} {
+		t.Run(damage, func(t *testing.T) {
+			project := filepath.Join(parent, damage)
+			initGit(t, project)
+			head := filepath.Join(project, ".git", "HEAD")
+			var err error
+			switch damage {
+			case "empty .git":
+				if err = os.RemoveAll(filepath.Dir(head)); err == nil {
+					err = os.Mkdir(filepath.Dir(head), 0o755)
+				}
+			case "empty HEAD":
+				err = os.Truncate(head, 0)
+			case "missing objects":
+				err = os.RemoveAll(filepath.Join(project, ".git", "objects"))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = inspectGitFixture(t, t.Context(), project, nil)
+			if err == nil || !strings.Contains(err.Error(), "repair the worktree metadata") {
+				t.Fatalf("discovery with %s: %v", damage, err)
+			}
+		})
+	}
+}
+
 func TestGitInspectionRejectsCheckIgnoreStderrOnSuccess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Git shim requires a Unix shell")

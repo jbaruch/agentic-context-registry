@@ -2,10 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 type commandLineKey struct{}
@@ -36,8 +39,21 @@ func RealizeRecoveryCommand(ctx context.Context, project string, agents []string
 	return line.recoveryCommand(CommandRealize, agents)
 }
 
+// ReviewSelectionCommand keeps the original scope when discovery suggests a runner.
+func ReviewSelectionCommand(ctx context.Context, runner string) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	return line.withReviewRunner(runner)
+}
+
+func (line commandLine) withReviewRunner(runner string) string {
+	if runner != "" {
+		line.options = append([][]string{{"--runner", runner}}, line.options...)
+	}
+	return line.recoveryCommand(CommandReview, nil)
+}
+
 func (line commandLine) recoveryCommand(command Command, agents []string) string {
-	var args []string
+	args := []string{"acr", string(command)}
 	for _, agent := range agents {
 		args = append(args, "--agent", agent)
 	}
@@ -56,9 +72,109 @@ func (line commandLine) recoveryCommand(command Command, agents []string) string
 	if command == CommandInit && len(agents) > 0 && !slices.Contains(args, "--non-interactive") {
 		args = append(args, "--non-interactive")
 	}
-	var operands []string
-	if command == line.command {
-		operands = line.operands
+	if command != line.command {
+		line.operands = nil
 	}
-	return commandline.Retry(line.project, string(command), args, operands)
+	return renderProjectCommand(args, line.project, line.operands)
+}
+
+// RecoveryProject returns the original project directory for a continuation.
+func RecoveryProject(ctx context.Context, fallback string) string {
+	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok && line.project != "" {
+		return line.project
+	}
+	return fallback
+}
+
+// ProjectCommand quotes a command and its project for use from a shell.
+func ProjectCommand(root string, words ...string) string {
+	return renderProjectCommand(words, root, nil)
+}
+
+func renderProjectCommand(words []string, root string, operands []string) string {
+	args := make([]string, 0, len(words)+len(operands)+3)
+	for _, word := range words {
+		args = append(args, recoveryWord(word, false))
+	}
+	if strings.HasPrefix(root, "-") {
+		args = append(args, recoveryWord("--project="+root, false))
+	} else if root != "" {
+		args = append(args, "--project", recoveryWord(root, true))
+	}
+	if len(operands) > 0 {
+		args = append(args, "--")
+		for _, operand := range operands {
+			args = append(args, recoveryWord(operand, false))
+		}
+	}
+	return strings.Join(args, " ")
+}
+
+// Encode control bytes in shell syntax so a path cannot insert a terminal
+// escape or another line into an otherwise copyable command.
+func recoveryWord(word string, quote bool) string {
+	if strings.IndexFunc(word, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
+		if quote {
+			return diagnostic.SingleQuote(word)
+		}
+		return diagnostic.ShellQuote(word)
+	}
+	var out strings.Builder
+	out.WriteString("$'")
+	for i := 0; i < len(word); i++ {
+		fmt.Fprintf(&out, `\%03o`, word[i])
+	}
+	out.WriteString("'")
+	return out.String()
+}
+
+// AgentProjectCommand scopes a suggested command to the selected adapters.
+func AgentProjectCommand(project string, agents []string, command string, args ...string) string {
+	words := append([]string{"acr", command}, args...)
+	for _, agent := range agents {
+		words = append(words, "--agent", agent)
+	}
+	return ProjectCommand(project, words...)
+}
+
+// WithCommand attaches a project-wide recovery command to a diagnostic from
+// a validator that has no project directory. The CLI supplies the actual root.
+func WithCommand(cause error, remedy, command string, args ...string) error {
+	return &projectCommandError{cause: diagnostic.WithAdvice(cause, remedy), command: command, args: args}
+}
+
+// WithRealizeRetry repeats realization for the invocation's selected agents.
+func WithRealizeRetry(cause error, remedy string) error {
+	return &projectCommandError{cause: diagnostic.WithAdvice(cause, remedy), command: "realize", useSelection: true}
+}
+
+type projectCommandError struct {
+	useSelection bool
+	cause        error
+	command      string
+	args         []string
+}
+
+func (e *projectCommandError) Error() string       { return e.cause.Error() }
+func (e *projectCommandError) Unwrap() error       { return e.cause }
+func (e *projectCommandError) TextMessage() string { return diagnostic.AdviceText(e.cause) }
+
+// errorRecoveryCommand renders a validator’s remedy for this invocation.
+func errorRecoveryCommand(err error, project string, agents []string) string {
+	var e *projectCommandError
+	if !errors.As(err, &e) || e.command == "" {
+		return ""
+	}
+	if !e.useSelection {
+		agents = nil
+	}
+	return AgentProjectCommand(project, agents, e.command, e.args...)
+}
+
+// BindProject supplies the checkout for a validation error returned by a project API.
+func BindProject(err error, project string) error {
+	if command := errorRecoveryCommand(err, project, nil); command != "" {
+		return &projectCommandError{cause: diagnostic.WithAdvice(err, command)}
+	}
+	return err
 }

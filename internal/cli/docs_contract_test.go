@@ -23,8 +23,8 @@ func TestCLIReferenceMatchesCommandSurface(t *testing.T) {
 	}
 
 	expected := map[string]bool{
-		"acr version [--json]": true,
-		"acr help [COMMAND]":   true,
+		"acr version [--json]":            true,
+		"acr help [COMMAND] [SUBCOMMAND]": true,
 	}
 	for _, command := range commandOrder {
 		for _, usage := range strings.Split(commandSpecs[command].usage, "\n") {
@@ -325,6 +325,7 @@ func mutatingHelpFlags(help string) []string {
 		"--finalize":                true,
 		"--freshness":               true,
 		"--force":                   true,
+		"--replace-edited":          true,
 		"--hold":                    true,
 		"--if-missing":              true,
 		"--lock-only":               true,
@@ -356,6 +357,7 @@ func safetyFlagKey(base, flag string) string {
 		"--finalize":                "--finalize",
 		"--freshness":               "--freshness POLICY",
 		"--force":                   "--force",
+		"--replace-edited":          "--replace-edited",
 		"--hold":                    "--hold",
 		"--if-missing":              "--if-missing",
 		"--lock-only":               "--lock-only",

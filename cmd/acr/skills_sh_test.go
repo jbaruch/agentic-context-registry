@@ -237,7 +237,7 @@ func TestSkillsSHCLI(t *testing.T) {
 	run(0, "install", gitPkg.source, "--lock-only")
 	run(0, "realize")
 	run(0, "check")
-	if output := run(0, "list"); !strings.Contains(output, skillSource+"@latest") || !strings.Contains(output, a) {
+	if output := run(0, "list"); !strings.Contains(output, skillSource+" "+a+" (tracks latest)") {
 		t.Fatal(output)
 	}
 	skillName, err := adapter.NativeArtifactName(skillSource, "advocate")
@@ -356,7 +356,7 @@ func TestFreshnessWithMissingSkillLockReportsInstall(t *testing.T) {
 	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
 	before := snapshotProjectTree(t, root)
 	out := ffaRun(t, f, root, 4, "freshness", "run", "--policy", "install")
-	if !strings.Contains(out, "acr install --project "+adapter.ShellQuote(root)) {
+	if !strings.Contains(out, "acr install --project "+adapter.SingleQuote(root)) {
 		t.Fatal(out)
 	}
 	assertTreeUnchanged(t, before, root, "freshness requiring explicit install")
@@ -462,7 +462,7 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 					return
 				}
 				output := run(4, "freshness", "run", "--policy", "install", "--json")
-				command := "acr realize --dry-run --project " + adapter.ShellQuote(root)
+				command := "acr realize --dry-run --project " + adapter.SingleQuote(root)
 				for _, want := range []string{"freshness_conflict", `\"` + tc.path + `\"`, command} {
 					if !strings.Contains(output, want) {
 						t.Fatalf("freshness omitted %q: %s", want, output)
@@ -508,7 +508,7 @@ func TestSkillsSHNumericIdentityRefusesUninstall(t *testing.T) {
 					if err := dependency.WriteState(root, state); err != nil {
 						t.Fatal(err)
 					}
-					if out := ffaRun(t, remote, root, 0, "list"); !strings.Contains(out, skillSource+"@"+pin.text) {
+					if out := ffaRun(t, remote, root, 0, "list"); !strings.Contains(out, skillSource+" "+pin.text+" (pinned)") {
 						t.Fatal(out)
 					}
 					return

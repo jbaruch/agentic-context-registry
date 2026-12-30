@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -203,7 +203,7 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 		return content, separator, notes
 	}
 	prior := claim.checkWorktrees
-	changed := diagnostic.WithAdvice(errors.New("Git worktree registrations changed during exclusion cleanup"), "retry '"+commandline.Project(state.layout.project.path, nil, "realize")+"'")
+	changed := diagnostic.WithAdvice(errors.New("Git worktree registrations changed during exclusion cleanup"), "retry '"+cli.ProjectCommand(state.layout.project.path, "acr", "realize")+"'")
 	claim.checkWorktrees = func() error {
 		if prior != nil {
 			if err := prior(); err != nil {

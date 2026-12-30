@@ -16,7 +16,6 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -441,7 +440,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 	// Build the registry.lock edit from the same exclusion snapshot that
 	// the transaction will apply, while holding the shared Git claim.
 	next := *state
-	retryFinalization := "review and reconcile the reported change, then preview with '" + commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize", "--dry-run") + "' and your original options before retrying finalization"
+	retryFinalization := "review and reconcile the reported change, then preview with '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize", "--dry-run") + "' and your original options before retrying finalization"
 	err = realize.ApplyFileTransactionWithGitExclusion(ctx, projectDirectory, ledger, func(ledger realize.Ledger) ([]realize.FileTransactionEdit, error) {
 		project, err := realize.OpenProjectRoot(projectDirectory)
 		if err != nil {
@@ -494,7 +493,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 			remedy := retryFinalization
 			var incomplete *realize.IncompleteRecoveryError
 			if errors.As(err, &incomplete) {
-				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then rerun '%s' with the same options to retry recovery", migrate.DiagnosticToken(incomplete.JournalDir), commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize"))
+				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then rerun '%s' with the same options to retry recovery", migrate.DiagnosticToken(incomplete.JournalDir), cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize"))
 			}
 			return nil, recoveryError(cli.CodeFinalizationConflict, err.Error(), remedy, err)
 		}

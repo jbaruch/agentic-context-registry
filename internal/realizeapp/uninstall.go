@@ -11,7 +11,6 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -53,7 +52,7 @@ func (err *RemainingPackagesError) Error() string       { return err.message(fal
 func (err *RemainingPackagesError) TextMessage() string { return err.message(true) }
 func (err *RemainingPackagesError) message(human bool) string {
 	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nre-run '%s' with access to those sources",
-		err.Remaining, err.Source, err.Err, commandline.Project(err.projectDirectory, nil, "uninstall", err.Source))
+		err.Remaining, err.Source, err.Err, cli.ProjectCommand(err.projectDirectory, "acr", "uninstall", err.Source))
 }
 
 // Unwrap exposes the materialization failure.
@@ -257,7 +256,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		mode = realize.ModeDryRun
 	}
 	removal.vendor = vendorRemoval
-	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, project, nil, removal, nil)
+	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, false, project, nil, removal, nil)
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {

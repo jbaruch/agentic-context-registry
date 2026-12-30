@@ -161,11 +161,14 @@ type HookArtifact struct {
 
 // ValidationError is one actionable failure at a stable manifest field.
 type ValidationError struct {
-	cause   error
-	text    string
-	Code    ErrorCode
-	Field   string
-	Message string
+	TrackedSupportFile bool   `json:"-"` // Selected from a skill tree, rather than required by its declaration.
+	MissingDirectory   bool   `json:"-"` // The missing declaration requires a skill directory.
+	Path               string // Original declared path for a missing file or directory.
+	cause              error
+	text               string
+	Code               ErrorCode
+	Field              string
+	Message            string
 }
 
 func validationErrorf(code ErrorCode, field, format string, args ...any) ValidationError {
@@ -197,7 +200,8 @@ func (e ValidationError) Error() string {
 
 // ValidationErrors preserves validation failures in deterministic field order.
 type ValidationErrors struct {
-	Issues []ValidationError
+	ArtifactCount int `json:"-"` // Declared artifacts before any suggested repair.
+	Issues        []ValidationError
 }
 
 func (e *ValidationErrors) appendIssue(issue ValidationError) {
@@ -318,21 +322,30 @@ func LoadSkillPaths(root *os.Root) ([]string, error) {
 	return paths, nil
 }
 
+// DecodeError separates the parser diagnostic from the checkout path.
+type DecodeError struct {
+	Path string
+	Err  error
+}
+
+func (e *DecodeError) Error() string { return fmt.Sprintf("decode %s: %v", e.Path, e.Err) }
+func (e *DecodeError) Unwrap() error { return e.Err }
+
 func decodeManifest(contents []byte, root string) (Manifest, error) {
 	manifestPath := filepath.Join(root, Filename)
 	var tree yaml.Node
 	if err := yaml.Unmarshal(contents, &tree); err != nil {
-		return Manifest{}, fmt.Errorf("decode %s: %w", manifestPath, diagnostic.OpaqueYAMLError(err))
+		return Manifest{}, &DecodeError{manifestPath, diagnostic.OpaqueYAMLError(err)}
 	}
 	if err := diagnostic.CheckYAMLMappingKeys(contents, &tree); err != nil {
-		return Manifest{}, fmt.Errorf("decode %s: %w", manifestPath, diagnostic.LegacyYAMLSyntaxError(err))
+		return Manifest{}, &DecodeError{manifestPath, diagnostic.LegacyYAMLSyntaxError(err)}
 	}
 
 	var header struct {
 		SchemaVersion *int `yaml:"schemaVersion"`
 	}
 	if err := yaml.Unmarshal(contents, &header); err != nil {
-		return Manifest{}, fmt.Errorf("decode %s: %w", manifestPath, diagnostic.OpaqueYAMLError(err))
+		return Manifest{}, &DecodeError{manifestPath, diagnostic.OpaqueYAMLError(err)}
 	}
 	if header.SchemaVersion == nil {
 		return Manifest{}, &ValidationErrors{Issues: []ValidationError{{
@@ -361,7 +374,7 @@ func decodeManifest(contents []byte, root string) (Manifest, error) {
 
 	var result Manifest
 	if err := decoder.Decode(&result); err != nil {
-		return Manifest{}, fmt.Errorf("decode %s: %w", manifestPath, diagnostic.OpaqueYAMLError(err))
+		return Manifest{}, &DecodeError{manifestPath, diagnostic.OpaqueYAMLError(err)}
 	}
 
 	var trailing any
@@ -739,7 +752,9 @@ func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list List
 			for _, name := range paths {
 				// Every selected leaf and ancestor is checked without walking siblings.
 				validateFilesystemPathFS(packageFS, name, field, false, func(issue ValidationError) {
-					if issue.Code != CodePathNotFound {
+					if issue.Code == CodePathNotFound {
+						issue.TrackedSupportFile = name != path.Join(relative, "SKILL.md")
+					} else {
 						issue.Code = CodeInvalidSkillTree
 					}
 					problems.appendIssue(issue)
@@ -829,6 +844,7 @@ func validateArtifacts(
 	validateSkillTree func(relative, field string) error,
 ) {
 	artifactCount := validateArtifactPresence(value.Artifacts, add)
+	problems.ArtifactCount = artifactCount
 	seenIDs := make(map[string]string, artifactCount)
 	validateID := func(id, field, artifactPath string) {
 		if !artifactIDPattern.MatchString(id) {
@@ -1037,7 +1053,10 @@ func validateFilesystemPathFS(packageFS fs.FS, relative, field string, wantDirec
 		info, err := fs.Lstat(packageFS, current)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				add(adviceIssue(CodePathNotFound, field, fmt.Sprintf("%s does not exist in the package", cli.DiagnosticToken(relative))))
+				issue := adviceIssue(CodePathNotFound, field, fmt.Sprintf("%s does not exist in the package", cli.DiagnosticToken(relative)))
+				issue.MissingDirectory = wantDirectory
+				issue.Path = relative
+				add(issue)
 			} else {
 				issue := adviceIssue(CodeInvalidArtifactType, field, fmt.Sprintf("inspect %s: %q", cli.DiagnosticToken(relative), diagnostic.PathCause(err).Error()))
 				issue.cause = err

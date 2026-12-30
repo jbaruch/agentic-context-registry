@@ -580,11 +580,11 @@ func TestGrokRuleHostsCoverAgentsOutsideTheSubset(t *testing.T) {
 	scopedRefusal := func(t *testing.T, plain, root string, agents []string) string {
 		t.Helper()
 		const retry = "acr realize --dry-run "
-		if !strings.Contains(plain, retry+"--project "+root) {
+		if !strings.Contains(plain, retry+"--project '"+root+"'") {
 			t.Fatalf("missing project retry in %s", plain)
 		}
 		flags := "--agent " + strings.Join(agents, " --agent ") + " "
-		return strings.Replace(plain, retry+"--project "+root, retry+flags+"--project "+root, 1)
+		return strings.Replace(plain, retry+"--project '"+root+"'", retry+flags+"--project '"+root+"'", 1)
 	}
 	refusals := []struct {
 		name    string

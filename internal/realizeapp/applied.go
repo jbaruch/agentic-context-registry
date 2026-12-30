@@ -8,7 +8,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -40,7 +40,7 @@ func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.
 			return evidence, err
 		}
 		if mode != realize.ModeCheck && mode != realize.ModeDryRun {
-			return evidence, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry '"+commandline.Project(root.Name(), selected, "realize")+"'"), "preserve .agents/registry.lock")
+			return evidence, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry '"+cli.AgentProjectCommand(root.Name(), selected, "realize")+"'"), "preserve .agents/registry.lock")
 		}
 	} else if !exists {
 		evidence.problem = appliedPath + " is missing last-applied evidence"
@@ -95,7 +95,7 @@ func refuseTrackedApplied(ctx context.Context, root *os.Root, selected []string)
 		// A missing potential alias cannot establish that creating the reserved
 		// spelling is safe on this filesystem. Refuse without changing the index.
 		if normalized == appliedPath || alias || receiptErr != nil || err != nil {
-			return diagnostic.WithAdvice(fmt.Errorf("%s is tracked by Git", indexed), fmt.Sprintf("run 'git rm --cached -- %s' to keep last-applied evidence local, then retry '%s'", indexed, commandline.Project(root.Name(), selected, "realize")))
+			return diagnostic.WithAdvice(fmt.Errorf("%s is tracked by Git", indexed), fmt.Sprintf("run 'git rm --cached -- %s' to keep last-applied evidence local, then retry '%s'", indexed, cli.AgentProjectCommand(root.Name(), selected, "realize")))
 		}
 	}
 	return nil

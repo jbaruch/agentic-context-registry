@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 // Local package fixtures reproduce the 35 rules and seven skills in #529
@@ -171,7 +172,7 @@ func TestCapabilityOutput(t *testing.T) {
 				if !ok {
 					t.Fatal(r.stderr)
 				}
-				t.Setenv("PATH", filepath.Dir(journeyBuiltBinary(t))+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 				pasteRecovery(t, t.TempDir(), strings.TrimSpace(cmd))
 				p.run(0, "check")
 			}
@@ -233,7 +234,6 @@ func TestCapabilityRecoveryKeepsComments(t *testing.T) {
 }
 
 func TestCapabilityRecoveryCommands(t *testing.T) {
-	binary := journeyBuiltBinary(t)
 	for _, scenario := range []string{"host", "mixed", "install"} {
 		for choice := range 3 {
 			t.Run(fmt.Sprintf("%s/%d", scenario, choice), func(t *testing.T) {
@@ -250,15 +250,21 @@ func TestCapabilityRecoveryCommands(t *testing.T) {
 				} else {
 					args = append(args, "--freshness=outdated")
 				}
-				t.Chdir(invoking)
 				target, err := filepath.Rel(invoking, p.root)
 				if err != nil {
 					t.Fatal(err)
 				}
-				r := p.runExact(4, append(args, "--project", target)...)
+				cmd := exec.Command(journeyBuiltBinary(t), append(args, "--project", target)...)
+				cmd.Dir = invoking
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				err = cmd.Run()
+				if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 4 {
+					t.Fatalf("expected refusal: %v\n%s", err, stderr.String())
+				}
 				var choices []string
 				var retry string
-				for line := range strings.SplitSeq(r.stderr, "\n") {
+				for line := range strings.SplitSeq(stderr.String(), "\n") {
 					if _, command, ok := strings.Cut(line, "Then retry: "); ok {
 						retry = command
 					}
@@ -267,9 +273,9 @@ func TestCapabilityRecoveryCommands(t *testing.T) {
 					}
 				}
 				if len(choices) != 3 {
-					t.Fatalf("expected three choices in %s", r.stderr)
+					t.Fatalf("expected three choices in %s", stderr.String())
 				}
-				t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 				output := pasteRecovery(t, paste, choices[choice])
 				project := loadJourneyState(t, p).Project
 				if scenario != "mixed" && project.Freshness != "outdated" {
@@ -291,7 +297,7 @@ func TestCapabilityRecoveryCommands(t *testing.T) {
 				pasteRecovery(t, paste, followup)
 				if scenario == "install" {
 					if retry == "" {
-						t.Fatalf("missing install command in %s", r.stderr)
+						t.Fatalf("missing install command in %s", stderr.String())
 					}
 					pasteRecovery(t, paste, retry)
 					if len(loadJourneyState(t, p).Project.Dependencies) != 2 {
@@ -315,7 +321,6 @@ func TestCapabilityRecoveryCommands(t *testing.T) {
 }
 
 func TestCapabilityRecoveryPreview(t *testing.T) {
-	binary := journeyBuiltBinary(t)
 	p := recoveryProject(t, false)
 	before := p.snapshot()
 	r := p.run(4, "init", "--agent", "antigravity", "--track", "--dry-run", "--freshness", "outdated", "--json")
@@ -323,7 +328,7 @@ func TestCapabilityRecoveryPreview(t *testing.T) {
 	if !ok {
 		t.Fatal(r.stderr)
 	}
-	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	var previews int
 	for line := range strings.SplitSeq(message, "\n") {
 		if !strings.Contains(line, "acr init --agent") {
@@ -535,7 +540,7 @@ func TestInstallAdjustsExplicitSharingForGrok(t *testing.T) {
 				scoped := p.run(2, "realize", "--dry-run", "--agent", "claude-code", "--agent", "grok")
 				_, retry, ok := strings.Cut(strings.TrimSpace(scoped.stderr), "Run ")
 				retryArgs := []string{"realize", "--dry-run"}
-				if !ok || retry != commandline.Project(p.root, nil, retryArgs[0], retryArgs[1:]...) {
+				if !ok || retry != cli.ProjectCommand(p.root, "acr", "realize", "--dry-run") {
 					t.Fatal(scoped.stderr)
 				}
 				if out := p.run(0, retryArgs...); !strings.Contains(out.stderr, "Would change sharedSkills from true to false") {
@@ -588,7 +593,7 @@ func TestInitExpandsAntigravityToAllSix(t *testing.T) {
 }
 
 func TestGrokScopedRecoveryCommands(t *testing.T) {
-	t.Setenv("PATH", filepath.Dir(journeyBuiltBinary(t))+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	for _, command := range []string{"check", "init"} {
 		t.Run(command, func(t *testing.T) {
 			p := newJourneyProject(t, nil)

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
@@ -42,6 +42,11 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 		!strings.Contains(stdout, `"runner":"claude"`) || !strings.Contains(stdout, `"model":"claude-sonnet-4-6[1m]"`) {
 		t.Fatalf("explicit native review: %q / %q", stdout, stderr)
 	}
+	var resultRow reviewResult
+	if err := json.Unmarshal(out.Result.Skills[0].Result, &resultRow); err != nil {
+		t.Fatal(err)
+	}
+	assertFixtureScores(t, resultRow)
 }
 
 func symlinkProject(t *testing.T) (string, string) {
@@ -67,7 +72,7 @@ func TestReviewRetryKeepsProjectAcrossSymlink(t *testing.T) {
 		args := append([]string{"review", "--runner", "claude", "--json"}, path...)
 		_, stderr := runQuality(t, app, project, 1, args...)
 		message := decodeQuality(t, stderr).Error.Message
-		if !strings.Contains(message, "--project "+commandline.SingleQuote(team)) || !strings.Contains(stderr, "runner not installed") {
+		if !strings.Contains(message, "--project "+diagnostic.SingleQuote(team)) || !strings.Contains(stderr, "runner not installed") {
 			t.Errorf("retry for %v changed the project: %s", path, stderr)
 		}
 	}

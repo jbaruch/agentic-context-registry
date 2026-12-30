@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -327,7 +327,7 @@ func (layout SkillLayout) Notices(projectDirectory string) []Notice {
 				tree = realize.SharedSurfaceRoot
 			}
 			if !slices.Contains(loaded, tree) {
-				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Run %s without --agent to provide %s.", name, err, commandline.Project(projectDirectory, nil, "realize"), tree)})
+				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Run %s without --agent to provide %s.", name, err, cli.ProjectCommand(projectDirectory, "acr", "realize"), tree)})
 				continue
 			}
 			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. Extra copies may be visible.", name, err, tree)})

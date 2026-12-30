@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -22,10 +23,31 @@ const ReleaseMetadataAssetName = "acr-package.json"
 // RateLimited records a 429, or a 403 carrying GitHub's rate-limit headers or
 // its documented secondary rate limit message.
 type GitHubAPIError struct {
+	Summary     string
+	Validation  []GitHubFieldError
 	text        string
 	StatusCode  int
 	Message     string
 	RateLimited bool
+	ResumeAfter string // Retry-After delay or absolute reset time reported by GitHub.
+}
+
+// GitHubFieldError describes a single rejected field or a message-only rejection.
+type GitHubFieldError struct{ Field, Code, Message string }
+
+// Describe includes the submitted value when the caller knows it.
+func (field GitHubFieldError) Describe(value string) string {
+	label := diagnostic.Escape(field.Field)
+	if value != "" {
+		label += fmt.Sprintf("=%q", value)
+	}
+	var parts []string
+	for _, v := range []string{label, diagnostic.Escape(field.Code), diagnostic.Escape(field.Message)} {
+		if v != "" {
+			parts = append(parts, v)
+		}
+	}
+	return strings.Join(parts, ": ")
 }
 
 func (err *GitHubAPIError) TextMessage() string { return err.text }
@@ -134,7 +156,7 @@ func (client *GitHubClient) CreateReleaseWithNotes(ctx context.Context, reposito
 	}
 	release := response.release()
 	if release.ID <= 0 || !release.Draft || release.Tag != tag {
-		return Release{}, diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid draft metadata for tag %q", tag), "delete the malformed release and retry")
+		return Release{}, diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid draft metadata for tag %q", tag), "inspect the draft before making changes")
 	}
 	return release, nil
 }
@@ -165,11 +187,11 @@ func (client *GitHubClient) UploadAsset(ctx context.Context, repository Reposito
 		return ReleaseAsset{}, nil, fmt.Errorf("decode uploaded release asset %q: %w", name, err)
 	}
 	if asset.ID <= 0 || asset.Name != name || asset.URL == "" {
-		return ReleaseAsset{}, nil, diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid uploaded asset metadata for %q", name), "leave the release as a draft and retry")
+		return ReleaseAsset{}, nil, diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid uploaded asset metadata for %q", name), "inspect the draft assets before making changes")
 	}
 	verified, err := client.DownloadReleaseAsset(ctx, repository, asset)
 	if err != nil {
-		return ReleaseAsset{}, nil, err
+		return asset, nil, err
 	}
 	return asset, verified, nil
 }
@@ -262,7 +284,7 @@ func (client *GitHubClient) sendJSON(ctx context.Context, method, endpoint strin
 		return nil
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(target); err != nil {
-		return fmt.Errorf("decode GitHub response: %w", err)
+		return fmt.Errorf("GitHub accepted the %s request (%d), but its response could not be decoded: %w", method, response.StatusCode, err)
 	}
 	return nil
 }

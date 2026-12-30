@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -26,7 +25,7 @@ const (
 	gitExclusionMetadata      = "Git exclusion metadata"
 )
 
-var movedGitRecoveryGuidance = "If Git metadata moved with the checkout, use '" + commandline.Project("PATH", nil, "check") + "' at the moved owner only to diagnose whether a journal is pending. Preserve any journal and fence. Return the same checkout and its Git metadata to the original location without overwriting a replacement, retry the interrupted mutating command there, and check the restored project afterward. If you cannot safely restore that location, preserve both trees and the records."
+const movedGitRecoveryGuidance = "If Git metadata moved with the checkout, use 'acr check --project PATH' at the moved owner only to diagnose whether a journal is pending. Preserve any journal and recovery record. Return the same checkout and its Git metadata to the original location without overwriting a replacement, retry the interrupted mutating command there, and run 'acr check' afterward. If you cannot safely restore that location, preserve both trees and the records."
 
 // The claim is stable across atomic replacements of exclude. Hold
 // its lock from the exclusion snapshot through commit or rollback. The
@@ -43,7 +42,7 @@ type gitExclusionClaim struct {
 	probeOnly      bool
 }
 
-var errGitExclusionNeedsRecovery = errors.New("Git exclusion fence needs guarded handling")
+var errGitExclusionNeedsRecovery = errors.New("Git recovery record needs guarded handling")
 
 type gitExclusionFence struct {
 	SchemaVersion int                  `json:"schema_version"`
@@ -132,12 +131,12 @@ func (claim *gitExclusionClaim) lock(ctx context.Context, project *os.Root, layo
 func readGitExclusionFence(root *os.Root) (gitExclusionFence, fileSnapshot, error) {
 	snapshot, err := snapshotFileLimit(root, gitExclusionJournal, maxGitExclusionFenceBytes)
 	if err != nil {
-		return gitExclusionFence{}, fileSnapshot{}, gitMetadata("read Git exclusion fence", gitFence, "", err)
+		return gitExclusionFence{}, fileSnapshot{}, gitMetadata("read Git recovery record", gitFence, "", err)
 	}
 	if !snapshot.exists {
 		return gitExclusionFence{}, snapshot, nil
 	}
-	malformed := diagnostic.WithAdvice(errors.New("invalid Git exclusion fence beside info/exclude"), "preserve it and restore the original valid private record before retrying")
+	malformed := diagnostic.WithAdvice(errors.New("invalid Git recovery record beside info/exclude"), "preserve it and restore the original valid private record before retrying")
 	var header *struct {
 		SchemaVersion int `json:"schema_version"`
 	}
@@ -147,7 +146,7 @@ func readGitExclusionFence(root *os.Root) (gitExclusionFence, fileSnapshot, erro
 	switch header.SchemaVersion {
 	case 1, gitExclusionFenceVersion, vendorCleanupFenceVersion:
 	default:
-		return gitExclusionFence{}, snapshot, diagnostic.WithAdvice(fmt.Errorf("unsupported Git exclusion fence schema_version %d", header.SchemaVersion), "preserve it and use an ACR reader that supports the recorded version (for an unversioned draft, follow docs/realization.md)")
+		return gitExclusionFence{}, snapshot, diagnostic.WithAdvice(fmt.Errorf("unsupported Git recovery record schema_version %d", header.SchemaVersion), "preserve it and use an ACR reader that supports the recorded version (for an unversioned draft, follow docs/realization.md)")
 	}
 	var fence gitExclusionFence
 	if snapshot.mode != 0o600 || json.Unmarshal(snapshot.content, &fence) != nil ||
@@ -226,7 +225,7 @@ func (claim *gitExclusionClaim) acquire(ctx context.Context, project *os.Root, l
 func (claim *gitExclusionClaim) fenceBusy(snapshot fileSnapshot, detail string, advice ...string) error {
 	busy := &TransactionBusyError{Path: gitExclusionMetadata, fence: true}
 	if snapshot.hash != "" {
-		detail = fmt.Sprintf("Git exclusion fence %s: %s", snapshot.hash, detail)
+		detail = fmt.Sprintf("Git recovery record %s: %s", snapshot.hash, detail)
 	}
 	err := diagnostic.WithAdvice(busy, detail)
 	for _, fix := range advice {
@@ -241,34 +240,34 @@ func (claim *gitExclusionClaim) fenceRefused(snapshot fileSnapshot, detail strin
 
 // fenceOwner returns the selected root for its own journal or an open, verified
 // recorded owner. The caller closes a separately opened owner.
-func (claim *gitExclusionClaim) fenceOwner(ctx context.Context, selected *os.Root, fence gitExclusionFence, repo gitFenceRepository) (_ *os.Root, err error) {
+func (claim *gitExclusionClaim) fenceOwner(ctx context.Context, selected *os.Root, fence gitExclusionFence, repo gitFenceRepository) (_ *os.Root, worktree string, err error) {
 	info, err := rootTransactionInfo(selected, ".")
 	if err != nil {
-		return nil, gitMetadata("inspect Git exclusion owner", gitWorktree, "", err)
+		return nil, "", gitMetadata("inspect Git exclusion owner", gitWorktree, "", err)
 	}
 	if fence.Project.matches(info) {
 		if repo.registration != fence.Registration {
-			return nil, gitMetadata("verify the owning project", gitRegistration, gitChanged, nil)
+			return nil, "", gitMetadata("verify the owning project", gitRegistration, gitChanged, nil)
 		}
-		return selected, nil
+		return selected, filepath.Dir(claim.layout.marker.path), nil
 	}
 
 	info, err = namedTransactionInfo(fence.Project.Path, false)
 	if errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular() {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, gitMetadata("inspect recorded Git exclusion owner", gitWorktree, "", err)
+		return nil, "", gitMetadata("inspect recorded Git exclusion owner", gitWorktree, "", err)
 	}
 	if !info.IsDir() {
-		return nil, diagnostic.WithAdvice(errors.New("recorded Git exclusion owner path contains a symlink or special file"), "preserve it and locate the matching owner")
+		return nil, "", diagnostic.WithAdvice(errors.New("recorded Git exclusion owner path contains a symlink or special file"), "preserve it and locate the matching owner")
 	}
 	if !fence.Project.matches(info) {
-		return nil, nil
+		return nil, "", nil
 	}
 	owner, err := os.OpenRoot(fence.Project.Path)
 	if err != nil {
-		return nil, gitMetadata("open the owning project", gitWorktree, "", err)
+		return nil, "", gitMetadata("open the owning project", gitWorktree, "", err)
 	}
 	defer func() {
 		if err != nil {
@@ -277,22 +276,22 @@ func (claim *gitExclusionClaim) fenceOwner(ctx context.Context, selected *os.Roo
 	}()
 	layout, err := requireGitLayout(ctx, owner)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !fence.Project.matches(layout.project.info) {
-		return nil, gitMetadata("verify the owning project", gitWorktree, gitChanged, nil)
+		return nil, "", gitMetadata("verify the owning project", gitWorktree, gitChanged, nil)
 	}
 	ownerRepo, err := claim.repository(owner, layout)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := fence.checkRepository(ownerRepo); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if ownerRepo.registration != fence.Registration {
-		return nil, gitMetadata("verify the owning project", gitRegistration, gitChanged, nil)
+		return nil, "", gitMetadata("verify the owning project", gitRegistration, gitChanged, nil)
 	}
-	return owner, nil
+	return owner, filepath.Dir(layout.marker.path), nil
 }
 
 func (claim *gitExclusionClaim) checkExactFence(original fileSnapshot) error {
@@ -301,7 +300,7 @@ func (claim *gitExclusionClaim) checkExactFence(original fileSnapshot) error {
 		return err
 	}
 	if !matchesGitSnapshot(original, current) {
-		return diagnostic.WithAdvice(errors.New("Git exclusion fence changed"), "review the current fence before retrying")
+		return diagnostic.WithAdvice(errors.New("Git recovery record changed"), "review the current recovery record before retrying")
 	}
 	return nil
 }
@@ -339,7 +338,7 @@ func (claim *gitExclusionClaim) publishJournal(ctx context.Context, manifest jou
 		}
 		if before.exists != entry.BeforeExists || before.hash != entry.BeforeHash || int64(len(before.content)) != entry.BeforeSize ||
 			uint32(before.mode) != entry.BeforeMode || before.generation != entry.ExclusionEdit.BeforeGeneration {
-			return diagnostic.WithAdvice(fmt.Errorf("%s changed before publishing the Git exclusion fence", gitExcludePath), "keep it stable and retry")
+			return diagnostic.WithAdvice(fmt.Errorf("%s changed before publishing the Git recovery record", gitExcludePath), "keep it stable and retry")
 		}
 		if before.exists {
 			if err := preflightRollbackFile(claim.root, gitExcludeName, before.mode, before.generation, before.security); err != nil {
@@ -353,7 +352,7 @@ func (claim *gitExclusionClaim) publishJournal(ctx context.Context, manifest jou
 				return err
 			}
 			if !matchesReceiptBefore(receipt, before) {
-				return diagnostic.WithAdvice(fmt.Errorf("%s changed before publishing the Git exclusion fence", gitExcludeReceiptPath), "keep it stable and retry")
+				return diagnostic.WithAdvice(fmt.Errorf("%s changed before publishing the Git recovery record", gitExcludeReceiptPath), "keep it stable and retry")
 			}
 			if before.exists {
 				if err := preflightRollbackFile(claim.root, gitExcludeReceipt, before.mode, before.generation, before.security); err != nil {
@@ -364,10 +363,10 @@ func (claim *gitExclusionClaim) publishJournal(ctx context.Context, manifest jou
 		}
 		encoded, err := json.Marshal(fence)
 		if err != nil {
-			return fmt.Errorf("encode Git exclusion journal fence: %w", err)
+			return fmt.Errorf("encode Git recovery record: %w", err)
 		}
 		if len(encoded) > maxGitExclusionFenceBytes {
-			return diagnostic.WithAdvice(fmt.Errorf("Git exclusion fence is too large"), fmt.Sprintf("reduce the size of %s and retry", gitExcludePath))
+			return diagnostic.WithAdvice(fmt.Errorf("Git recovery record is too large"), fmt.Sprintf("reduce the size of %s and retry", gitExcludePath))
 		}
 		if err := replaceFileAtomic(claim.root, gitExclusionJournal, encoded, 0o600, func() error {
 			if err := verifyGitProject(project); err != nil {
@@ -377,11 +376,11 @@ func (claim *gitExclusionClaim) publishJournal(ctx context.Context, manifest jou
 				if err != nil {
 					return err
 				}
-				return diagnostic.WithAdvice(errors.New("an exclusion fence appeared while preparing the transaction"), "preserve it and retry")
+				return diagnostic.WithAdvice(errors.New("a recovery record appeared while preparing the transaction"), "preserve it and retry")
 			}
 			return nil
 		}, nil); err != nil {
-			return fmt.Errorf("publish Git exclusion journal fence: %w", err)
+			return fmt.Errorf("publish Git recovery record: %w", err)
 		}
 		claim.hasJournal = true
 		return claim.sync()
@@ -391,7 +390,7 @@ func (claim *gitExclusionClaim) publishJournal(ctx context.Context, manifest jou
 
 func (claim *gitExclusionClaim) clearJournal() error {
 	if err := claim.root.Remove(gitExclusionJournal); err != nil {
-		return fmt.Errorf("remove Git exclusion journal fence: %w", diagnostic.FilesystemCause(err))
+		return fmt.Errorf("remove Git recovery record: %w", diagnostic.FilesystemCause(err))
 	}
 	claim.hasJournal = false
 	transactionRenameHook(gitExclusionJournal)

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -12,7 +13,7 @@ import (
 )
 
 func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
-	systemDir := defaultSkillSettings(t)
+	ctx := WithGrokSystemFiles(t.Context(), defaultSkillSettings(t))
 	tests := map[string]struct {
 		agents    []string
 		shared    bool
@@ -68,7 +69,7 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			layout := Selection{Agents: test.agents, SharedSkills: test.shared}.skillLayout(t.Context(), systemDir)
+			layout := Selection{Agents: test.agents, SharedSkills: test.shared}.SkillLayout(ctx)
 			for _, agent := range slices.Sorted(maps.Keys(test.trees)) {
 				if got := layout.Tree(agent); got != test.trees[agent] {
 					t.Errorf("%s tree = %q, want %q", agent, got, test.trees[agent])
@@ -101,7 +102,7 @@ func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
 // each agent left loading more than one, or loading its only copy through a
 // user setting.
 func TestSkillLayoutServesEverySelection(t *testing.T) {
-	systemDir := defaultSkillSettings(t)
+	ctx := WithGrokSystemFiles(t.Context(), defaultSkillSettings(t))
 	agents := slices.Sorted(maps.Keys(skillReaders))
 	for mask := 1; mask < 1<<len(agents); mask++ {
 		var selected []string
@@ -111,7 +112,7 @@ func TestSkillLayoutServesEverySelection(t *testing.T) {
 			}
 		}
 		for _, shared := range []bool{false, true} {
-			layout := Selection{Agents: selected, SharedSkills: shared}.skillLayout(t.Context(), systemDir)
+			layout := Selection{Agents: selected, SharedSkills: shared}.SkillLayout(ctx)
 			notices := layout.Notices(".")
 			for _, agent := range selected {
 				loaded := layout.loaded[agent]
@@ -151,17 +152,12 @@ func defaultSkillSettings(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	if runtime.GOOS == "darwin" {
-		if err := os.WriteFile(filepath.Join(home, "osascript"), []byte("#!/bin/sh\nprintf '%s\\n' -\n"), 0755); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("PATH", home+string(os.PathListSeparator)+os.Getenv("PATH"))
-	}
+
 	return filepath.Join(home, "etc", "grok")
 }
 
 func TestGrokSkillSourcesAndSharedLayout(t *testing.T) {
-	systemDir := defaultSkillSettings(t)
+	ctx := WithGrokSystemFiles(t.Context(), defaultSkillSettings(t))
 	dir := t.TempDir()
 	t.Setenv("GROK_HOME", dir)
 	file := func(name, content string) {
@@ -172,21 +168,21 @@ func TestGrokSkillSourcesAndSharedLayout(t *testing.T) {
 	}
 	selection := Selection{Agents: []string{"claude-code", "cursor", "grok"}}
 	file("managed_config.toml", "[compat.claude]\nskills = false\n[compat.cursor]\nskills = false\n")
-	if got := selection.skillLayout(t.Context(), systemDir).Tree("grok"); got != ".grok/skills" {
+	if got := selection.SkillLayout(ctx).Tree("grok"); got != ".grok/skills" {
 		t.Fatalf("managed defaults: got %s", got)
 	}
 	file("config.toml", "[compat.claude]\nskills = true\n")
-	if got := selection.skillLayout(t.Context(), systemDir).Tree("grok"); got != ".claude/skills" {
+	if got := selection.SkillLayout(ctx).Tree("grok"); got != ".claude/skills" {
 		t.Fatalf("user override: got %s", got)
 	}
 	file("requirements.toml", "[compat.claude]\nskills = false\n")
-	if got := selection.skillLayout(t.Context(), systemDir).Tree("grok"); got != ".grok/skills" {
+	if got := selection.SkillLayout(ctx).Tree("grok"); got != ".grok/skills" {
 		t.Fatalf("requirements: got %s", got)
 	}
 	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
 	requireConflict := func() {
 		t.Helper()
-		layout := selection.skillLayout(t.Context(), systemDir)
+		layout := selection.SkillLayout(ctx)
 		if !layout.Writes("grok") || !slices.ContainsFunc(layout.Notices("."), func(n Notice) bool {
 			return n.Code == CodeSkillLayout && strings.Contains(n.Message, "GROK_CLAUDE_SKILLS_ENABLED") && strings.Contains(n.Message, "requirements.toml")
 		}) {
@@ -200,24 +196,24 @@ func TestGrokSkillSourcesAndSharedLayout(t *testing.T) {
 	file("requirements.toml", "")
 	file("config.toml", "[compat.claude]\nskills = false\n")
 	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
-	if got := selection.skillLayout(t.Context(), systemDir).Tree("grok"); got != ".claude/skills" {
+	if got := selection.SkillLayout(ctx).Tree("grok"); got != ".claude/skills" {
 		t.Fatalf("environment override of ordinary user config: got %s", got)
 	}
 	selection.Agents = []string{"cursor", "grok"}
 	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "true")
-	if got := selection.skillLayout(t.Context(), systemDir).Tree("grok"); got != ".cursor/skills" {
+	if got := selection.SkillLayout(ctx).Tree("grok"); got != ".cursor/skills" {
 		t.Fatalf("Cursor compatibility enabled: got %s", got)
 	}
 	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "0")
-	if got := selection.skillLayout(t.Context(), systemDir).Tree("grok"); got != ".grok/skills" {
+	if got := selection.SkillLayout(ctx).Tree("grok"); got != ".grok/skills" {
 		t.Fatalf("Cursor compatibility disabled: got %s", got)
 	}
 	selection.SharedSkills = true
-	if got := selection.skillLayout(t.Context(), systemDir).Tree("grok"); got != ".agents/skills" {
+	if got := selection.SkillLayout(ctx).Tree("grok"); got != ".agents/skills" {
 		t.Fatalf("shared tree with compatibility disabled: got %s", got)
 	}
 	t.Setenv("GROK_CURSOR_SKILLS_ENABLED", "broken")
-	layout := selection.skillLayout(t.Context(), systemDir)
+	layout := selection.SkillLayout(ctx)
 	if layout.Tree("grok") != ".agents/skills" || !slices.ContainsFunc(layout.Notices("."), func(n Notice) bool {
 		return n.Code == CodeSkillLayout && strings.Contains(n.Message, "invalid GROK_CURSOR_SKILLS_ENABLED")
 	}) {
@@ -226,7 +222,7 @@ func TestGrokSkillSourcesAndSharedLayout(t *testing.T) {
 }
 
 func TestGrokConditionalSkillSetting(t *testing.T) {
-	systemDir := defaultSkillSettings(t)
+	ctx := WithGrokSystemFiles(t.Context(), defaultSkillSettings(t))
 	config := filepath.Join(os.Getenv("GROK_HOME"), "config.toml")
 	if err := os.MkdirAll(filepath.Dir(config), 0o755); err != nil {
 		t.Fatal(err)
@@ -239,7 +235,7 @@ func TestGrokConditionalSkillSetting(t *testing.T) {
 		if err := os.WriteFile(config, []byte(test.body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		layout := Selection{Agents: []string{"claude-code", "grok"}}.skillLayout(t.Context(), systemDir)
+		layout := Selection{Agents: []string{"claude-code", "grok"}}.SkillLayout(ctx)
 		if tree := layout.Tree("grok"); tree != test.tree {
 			t.Fatalf("tree = %s, want %s", tree, test.tree)
 		}
@@ -247,7 +243,7 @@ func TestGrokConditionalSkillSetting(t *testing.T) {
 }
 
 func TestCompatibilityUsesAvailableProjectTrees(t *testing.T) {
-	systemDir := defaultSkillSettings(t)
+	ctx := WithGrokSystemFiles(t.Context(), defaultSkillSettings(t))
 	for _, tc := range []struct {
 		env            string
 		agents         []string
@@ -258,7 +254,7 @@ func TestCompatibilityUsesAvailableProjectTrees(t *testing.T) {
 	} {
 		t.Run(tc.env, func(t *testing.T) {
 			t.Setenv(tc.env, "false")
-			layout := Selection{Agents: tc.agents}.skillLayout(t.Context(), systemDir)
+			layout := Selection{Agents: tc.agents}.SkillLayout(ctx)
 			if layout.Tree("cursor") != tc.cursor || layout.Tree("grok") != ".grok/skills" {
 				t.Fatalf("Cursor reads %s, Grok reads %s", layout.Tree("cursor"), layout.Tree("grok"))
 			}
@@ -275,9 +271,18 @@ func TestGrokManagedRequirements(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS preferences domain")
 	}
+	const stubDir = "ACR_TEST_GROK_PREFERENCE_BIN"
+	dir := os.Getenv(stubDir)
+	if dir == "" {
+		dir = t.TempDir()
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestGrokManagedRequirements$")
+		cmd.Env = append(os.Environ(), stubDir+"="+dir, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("managed preferences: %v\n%s", err, out)
+		}
+		return
+	}
 	systemDir := defaultSkillSettings(t)
-	dir := t.TempDir()
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, payload := range []string{base64.StdEncoding.EncodeToString([]byte("[compat.claude]\nskills = false\n")), "malformed!"} {
 		body := "#!/bin/sh\n[ \"$5 $6\" = 'ai.x.grok requirements_toml_base64' ] || exit 2\nprintf '%s\\n' 'base64:" + payload + "'\n"
 		if err := os.WriteFile(filepath.Join(dir, "osascript"), []byte(body), 0755); err != nil {

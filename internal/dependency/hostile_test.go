@@ -12,7 +12,7 @@ type recordingHoldPolicy struct {
 	pin     *LockedDependency
 }
 
-func (policy *recordingHoldPolicy) Resolve(_ context.Context, _ string, declaration Declaration, _ *LockedDependency, _ Release) (HoldDecision, error) {
+func (policy *recordingHoldPolicy) Resolve(_ context.Context, declaration Declaration, _ *LockedDependency, _ Release) (HoldDecision, error) {
 	policy.sources = append(policy.sources, declaration.Source)
 	if policy.pin != nil && declaration.Source == policy.pin.Source {
 		return HoldDecision{Pin: policy.pin, Notice: "Held known-good release."}, nil

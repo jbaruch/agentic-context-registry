@@ -10,7 +10,7 @@ Prepare a clean repository whose `HEAD` has exactly one tag. The manifest versio
 $ acr publish --dry-run
 # fixture: publisher
 # exit: 0
-Release v1.0.0 is publishable with 3 assets.
+Release v1.0.0 is publishable with 3 assets. Nothing was uploaded.
 Rerun without --dry-run to upload it.
 ```
 

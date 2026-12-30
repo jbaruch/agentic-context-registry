@@ -5,9 +5,9 @@ stdout
 stderr
 acr init: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project <project>
-  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project <project>
-  - Or run acr init --agent antigravity --agent cursor --non-interactive --project <project>
+  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
+  - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
 Nothing was written.
 
 follow printed command
@@ -16,7 +16,7 @@ exit 0
 stdout
 Selected agents in agents.yaml with freshness none:
 antigravity, codex
-To load the locked plugins, run acr realize --non-interactive --project <project>
+To load the locked plugins, run acr realize --non-interactive --project '<project>'
 stderr
 shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
 
@@ -39,7 +39,7 @@ stdout
 stderr
 acr init: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project <project>
-  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project <project>
-  - Or run acr init --agent antigravity --agent cursor --non-interactive --project <project>
+  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
+  - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
 Nothing was written.

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -436,7 +436,7 @@ func (engine *Engine) conflictError(plan Plan, project string, mode Mode) error 
 		if mode == ModeDryRun {
 			options = []string{"--dry-run"}
 		}
-		retry = commandline.Project(project, nil, "realize", options...)
+		retry = cli.ProjectCommand(project, append([]string{"acr", "realize"}, options...)...)
 	}
 	return &ConflictError{Operations: conflicts, retry: retry}
 }

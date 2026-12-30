@@ -150,7 +150,7 @@ func TestFreshCheckoutRealizesCommittedSharedConfig(t *testing.T) {
 				args = append(args, "--agent", "claude-code")
 			}
 			stdout, stderr, code := runCLI(t, application, args...)
-			if refusal.file == ".claude/settings.json" && !strings.Contains(stderr, "acr realize --agent claude-code --project "+project) {
+			if refusal.file == ".claude/settings.json" && !strings.Contains(stderr, "acr realize --agent claude-code --project '"+project+"'") {
 				t.Fatalf("malformed hook lost its scoped retry: %s", stderr)
 			}
 			if code != cli.ExitConflict || !strings.Contains(stderr, refusal.want) {

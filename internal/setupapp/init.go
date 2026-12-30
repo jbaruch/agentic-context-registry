@@ -11,7 +11,6 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -181,7 +180,7 @@ func incompatibleInstall(invocation cli.Invocation, reason string, agents []stri
 	}
 	args = append(args, "--non-interactive")
 
-	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s. Nothing was written. Retry with %s", reason, commandline.Project(invocation.ProjectDirectory, agents, "install", args...))
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s. Nothing was written. Retry with %s", reason, cli.AgentProjectCommand(invocation.ProjectDirectory, agents, "install", args...))
 }
 
 // detectAgents reports the agents the project tree shows evidence of and the
@@ -350,7 +349,7 @@ func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout,
 	if remaining := layout.Conflicts(wanted); len(remaining) != 0 {
 		return cli.Notice{Code: "detected_agent_not_selected", Message: message + " Setup cannot offer a compatible selection, because " + refusedSelection(remaining, found.reason)}
 	}
-	remedy := fmt.Sprintf(" To select it, run '%s'", commandline.Project(projectDirectory, wanted, "init"))
+	remedy := fmt.Sprintf(" To select it, run '%s'", cli.AgentProjectCommand(projectDirectory, wanted, "init"))
 	if len(dropped) != 0 {
 		names := make([]string, len(dropped))
 		for index, other := range dropped {
@@ -443,6 +442,19 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 		return nil
 	}
 	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
+	// Adding agents is a separate opt-in write, even if a preview revealed them.
+	root := cli.RecoveryProject(ctx, projectDirectory)
+	initArgs := []string{"acr", "init"}
+	for _, agent := range proposed {
+		initArgs = append(initArgs, "--agent", agent)
+	}
+	realizeArgs := []string{"acr", "realize"}
+	if output == cli.OutputJSON {
+		initArgs = append(initArgs, "--json")
+		realizeArgs = append(realizeArgs, "--json")
+	}
+	addCommand := cli.ProjectCommand(root, append(initArgs, "--non-interactive")...)
+	realizeCommand := cli.ProjectCommand(root, realizeArgs...)
 	if output != cli.OutputJSON {
 		lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
 		if len(missing) != 0 {
@@ -451,7 +463,7 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict).label+".")
 				}
 			} else {
-				lines = append(lines, "To add "+strings.Join(missing, ", ")+", run:", commandline.Project(projectDirectory, proposed, "init"), commandline.Project(projectDirectory, nil, "realize"))
+				lines = append(lines, "To also save "+strings.Join(missing, ", ")+" in agents.yaml and write their files:", addCommand, realizeCommand)
 			}
 		}
 		for _, entry := range withheld {
@@ -476,14 +488,12 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	if remaining := offer.conflicts; len(missing) != 0 && len(remaining) != 0 {
 		message += fmt.Sprintf(" Setup cannot offer a compatible selection to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
 	} else if len(missing) != 0 {
-		message += fmt.Sprintf(" To add %s, run '%s' and then '%s'.", strings.Join(missing, ", "), commandline.Project(projectDirectory, proposed, "init"), commandline.Project(projectDirectory, nil, "realize"))
+		message += fmt.Sprintf(" To also save %s in agents.yaml and write their files, run `%s`, then `%s`.", strings.Join(missing, ", "), addCommand, realizeCommand)
 	}
 	for _, reason := range reasons {
 		message += fmt.Sprintf(" Not offered: %s, because %s.", strings.Join(held[reason], ", "), reason)
 	}
-	if contents == nil && len(reasons) != 0 {
-		message += " To select one anyway, include every wanted agent when changing the project selection."
-	}
+
 	return []cli.Notice{{Code: "installed_agent_not_selected", Message: message}}
 }
 
@@ -572,7 +582,7 @@ func supportedAgents(values []string) ([]string, error) {
 // names the flags that answer the same questions without a terminal.
 func cancelledSetup(projectDirectory string) error {
 	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled"}.WithMessage("setup cancelled\nnothing was written to "+dependency.ProjectFilename+
-		"\nrerun '%s' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none", commandline.Project(projectDirectory, nil, "init"))
+		"\nrerun '%s' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none", cli.ProjectCommand(projectDirectory, "acr", "init"))
 }
 
 // refuseEmptySelection rejects a selection of nothing in every mode: an
@@ -601,7 +611,7 @@ func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectD
 		return instructionMigrationMessage(result, dryRun, projectDirectory)
 	}
 	selection := strings.Join(result.Agents, ", ")
-	followup := "To add a package, run " + commandline.Project(projectDirectory, nil, "install", "SOURCE")
+	followup := "To add a package, run " + cli.ProjectCommand(projectDirectory, "acr", "install", "SOURCE")
 	if result.HasLockedPackages {
 		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 	}
@@ -654,5 +664,5 @@ func instructionMigrationMessage(result setup.Result, dryRun bool, projectDirect
 		"  git rm --cached -- %s\n  rm -f -- %s\n  %s\n"+
 		"If a root ignore rule hides these files, update and stage the ignore file.\nSee docs/preservation.md#migrate-project-instructions-to-a-tracked-source.\n"+
 		"%s  %s\nReview the staged changes, then run:\n  git commit",
-		action, hosts, hosts, commandline.Project(projectDirectory, nil, "install"), lock, stage)
+		action, hosts, hosts, cli.ProjectCommand(projectDirectory, "acr", "install"), lock, stage)
 }

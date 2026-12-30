@@ -257,7 +257,7 @@ func TestRealizedFreshnessCommandAndTranslatorLifecycle(t *testing.T) {
 			if id == "antigravity" {
 				for _, tc := range []struct{ body, want string }{
 					{"exit 0", "{}"},
-					{"echo 'fixture failure' >&2; exit 4", "ACR freshness check failed open"},
+					{"echo 'fixture failure' >&2; exit 4", "fixture failure"},
 				} {
 					mustHookWrite(t, fakeACR, "#!/bin/sh\n"+tc.body+"\n", 0755)
 					probe := exec.Command("sh", "-c", command)

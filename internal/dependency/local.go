@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packagemode"
@@ -21,8 +20,9 @@ import (
 
 // LocalSourceError refuses local access before materialization or state changes.
 type LocalSourceError struct {
-	Code string
-	Err  error
+	Code             string
+	Err              error
+	storeUnavailable bool
 }
 
 func (err *LocalSourceError) Error() string { return err.Code + ": " + err.Err.Error() }
@@ -38,11 +38,17 @@ func LocalCLIError(err error) *cli.Error {
 }
 
 func localError(project, code string, declaration Declaration, err error) error {
-	remedy := "run '" + commandline.Project(project, nil, "install", localInstallArgument(declaration.Path)) + "' to authorize and refresh"
-	if declaration.Source != "" {
-		remedy += ", '" + commandline.Project(project, nil, "install", declaration.Source) + "' to use a release, or '" + commandline.Project(project, nil, "uninstall", declaration.Source) + "'"
+	install := cli.ProjectCommand(project, "acr", "install", localInstallArgument(declaration.Path))
+	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`.", install)
+	if code == cli.CodeLocalSourceUnavailable {
+		advice = "Restore the local directory first. " + advice
 	}
-	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), remedy)}
+	if declaration.Source != "" {
+		release := cli.ProjectCommand(project, "acr", "install", declaration.Source)
+		remove := cli.ProjectCommand(project, "acr", "uninstall", declaration.Source)
+		advice += fmt.Sprintf(" To use a release, run `%s`. To remove the dependency, run `%s`.", release, remove)
+	}
+	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)}
 }
 
 func localInstallArgument(value string) string { return "file:" + value }
@@ -86,10 +92,10 @@ func localRoot(project, value string) (string, error) {
 // Implicit root notices are excluded regardless of type. Adapters never see the
 // live source tree, and executable bits have the same normalization as an archive.
 func snapshotLocal(root string) (MaterializedPackage, LockedDependency, func() error, error) {
-	return snapshotLocalBounded(root, maxArchiveEntries, maxExtractedBytes)
+	return snapshotLocalBounded(root, "", maxArchiveEntries, maxExtractedBytes)
 }
 
-func snapshotLocalBounded(root string, entries int, byteLimit int64) (pkg MaterializedPackage, locked LockedDependency, cleanup func() error, err error) {
+func snapshotLocalBounded(root, tempDir string, entries int, byteLimit int64) (pkg MaterializedPackage, locked LockedDependency, cleanup func() error, err error) {
 	source, err := os.OpenRoot(root)
 	if err != nil {
 		return pkg, locked, nil, err
@@ -105,7 +111,7 @@ func snapshotLocalBounded(root string, entries int, byteLimit int64) (pkg Materi
 	if err != nil {
 		return pkg, locked, nil, manifest.ConsumerError(err)
 	}
-	temporary, err := os.MkdirTemp("", "acr-package-*")
+	temporary, err := os.MkdirTemp(tempDir, "acr-package-*")
 	if err != nil {
 		return pkg, locked, nil, err
 	}
@@ -255,10 +261,14 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 	if err != nil {
 		return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceChanged, declaration, err)
 	}
-	if actual.Source != locked.Source || actual.PackageVersion != locked.PackageVersion || actual.ContentHash != locked.ContentHash {
+	if !locked.matchesLocalContent(actual) {
 		return MaterializedPackage{}, nil, errors.Join(localError(project, cli.CodeLocalSourceChanged, declaration, errors.New("source content no longer matches the lock")), cleanup())
 	}
 	return pkg, cleanup, nil
+}
+
+func (locked LockedDependency) matchesLocalContent(actual LockedDependency) bool {
+	return actual.Source == locked.Source && actual.PackageVersion == locked.PackageVersion && actual.ContentHash == locked.ContentHash
 }
 
 // InstallLocal authorizes the named canonical directory, then records the real
@@ -326,7 +336,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		if index, found := findDeclaration(state.Project.Dependencies, locked.Source); found {
 			previous := state.Project.Dependencies[index]
 			if previous.Hold != nil {
-				return diagnostic.WithAdvice(fmt.Errorf("%s has a rollback hold", locked.Source), fmt.Sprintf("run '%s' or install its pin with --pin first", commandline.Project(project, nil, "resume", locked.Source)))
+				return diagnostic.WithAdvice(fmt.Errorf("%s has a rollback hold", locked.Source), fmt.Sprintf("run '%s' or install its pin with --pin first", cli.ProjectCommand(project, "acr", "resume", locked.Source)))
 			}
 			declaration.Extra = previous.Extra
 			state.Project.Dependencies[index] = declaration

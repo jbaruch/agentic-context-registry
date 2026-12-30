@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 )
 
@@ -44,13 +44,13 @@ func coverageBlockers(projectDirectory string, inventory migrate.Report, diffs [
 		}
 		blockers = append(blockers, migrate.Blocker{
 			Code: blockerUncoveredAgent, ID: agent.ID, Detail: "evidence: " + strings.Join(agent.Evidence, ", "),
-			Remedy: "if you no longer use this package, remove its Tessl-generated native output outside the Tessl installation, then rerun " + commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize") + "; otherwise keep Tessl installed and do not finalize",
+			Remedy: "if you no longer use this package, remove its Tessl-generated native output outside the Tessl installation, then rerun " + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize") + "; otherwise keep Tessl installed and do not finalize",
 		})
 	}
 	for _, record := range inventory.Ambiguous {
 		blockers = append(blockers, migrate.Blocker{
 			Code: blockerAmbiguousPath, Path: record.Path, Detail: record.Reason,
-			Remedy: fmt.Sprintf("resolve the reported path %s by hand so ACR can prove who owns it, then re-run '%s'", migrate.DiagnosticToken(record.Path), commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize")),
+			Remedy: fmt.Sprintf("resolve the reported path %s by hand so ACR can prove who owns it, then re-run '%s'", migrate.DiagnosticToken(record.Path), cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize")),
 		})
 	}
 	for _, pkg := range inventory.Packages {
@@ -64,20 +64,20 @@ func coverageBlockers(projectDirectory string, inventory migrate.Report, diffs [
 				blockers = append(blockers, migrate.Blocker{
 					Code: blockerUnsupportedArtif, Kind: artifact.Kind, ID: id,
 					Detail: "ACR has no equivalent for this artifact",
-					Remedy: "keep Tessl installed and do not finalize; to finalize, remove this unsupported artifact in the source package, reinstall or update through Tessl, then rerun " + commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize"),
+					Remedy: "keep Tessl installed and do not finalize; to finalize, remove this unsupported artifact in the source package, reinstall or update through Tessl, then rerun " + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize"),
 				})
 				continue
 			}
 			if len(artifact.Lossy) != 0 && !accepted.Covers(pkg.TesslIdentity, artifact.Kind, artifact.ID) {
 				blockers = append(blockers, migrate.Blocker{
 					Code: blockerLossyArtifact, Kind: artifact.Kind, ID: id, Detail: strings.Join(artifact.Lossy, ", "),
-					Remedy: "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun " + commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize"),
+					Remedy: "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun " + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize"),
 				})
 			}
 			if artifact.Classification == "ambiguous" {
 				blockers = append(blockers, migrate.Blocker{
 					Code: blockerAmbiguousArtifac, Kind: artifact.Kind, ID: id,
-					Remedy: "resolve the reported ambiguity in the source package or its native output, reinstall or regenerate through Tessl as needed, then rerun " + commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize"),
+					Remedy: "resolve the reported ambiguity in the source package or its native output, reinstall or regenerate through Tessl as needed, then rerun " + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize"),
 				})
 			}
 		}
@@ -89,7 +89,7 @@ func coverageBlockers(projectDirectory string, inventory migrate.Report, diffs [
 		const cause = "ACR's realization differs from Tessl's for this artifact"
 		remedy := "reconcile the difference before finalizing"
 		if reviewable.Covers(diff.Package, diff.Kind, diff.ID) {
-			remedy += ", or accept the reviewed change with '" + commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize", "--accept-reviewed-changes", "<token>") + "' using the token this report's acceptance block carries"
+			remedy += ", or accept the reviewed change with '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize", "--accept-reviewed-changes", "<token>") + "' using the token this report's acceptance block carries"
 		}
 		blockers = append(blockers, migrate.Blocker{
 			Code: blockerEffectiveDiff, Kind: diff.Kind, ID: diff.Package + "/" + diff.Kind + "/" + diff.ID, Detail: diff.Reason,
@@ -104,10 +104,10 @@ func coverageBlockers(projectDirectory string, inventory migrate.Report, diffs [
 // project has nothing to accept and any token supplied against it is stale.
 func staleAcceptanceBlocker(projectDirectory string, offered migrate.Acceptance) migrate.Blocker {
 	detail := "the reviewed evidence changed after this token was issued"
-	remedy := "re-run '" + commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize", "--dry-run") + "' to review the current changes, then pass the acceptance token it reports to --accept-reviewed-changes"
+	remedy := "re-run '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize", "--dry-run") + "' to review the current changes, then pass the acceptance token it reports to --accept-reviewed-changes"
 	if offered.Token == "" {
 		detail = "this project has no reviewed difference to accept"
-		remedy = "rerun " + commandline.Project(projectDirectory, nil, "migrate", "tessl", "--finalize") + " without --accept-reviewed-changes; this project has no reviewed difference to accept"
+		remedy = "rerun " + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize") + " without --accept-reviewed-changes; this project has no reviewed difference to accept"
 	}
 	return migrate.Blocker{
 		Code: blockerAcceptanceStale, Detail: detail,

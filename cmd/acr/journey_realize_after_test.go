@@ -27,7 +27,7 @@ func realizeAfterJourneys() []journeyCase {
 }
 
 func realizeFollowUp(project *journeyProject) string {
-	return "Run 'acr realize --project " + project.root + "' to materialize locked artifacts"
+	return "Run 'acr realize --project '" + project.root + "'' to materialize locked artifacts"
 }
 
 func journeyInstallRealizes(t *testing.T) int {
@@ -267,7 +267,7 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	refused := project.run(4, "install", pin, "--non-interactive", "--json")
 	failure := journeyError(t, refused.stderr)
 	message, _ := failure["message"].(string)
-	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run acr realize --non-interactive --json --project "+project.root) {
+	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run acr realize --non-interactive --json --project '"+project.root+"'") {
 		t.Fatalf("install over an occupied target = %q, want the realization conflict naming the written state and plain realize", refused.stderr)
 	}
 	if journeyEnvelope(t, refused.stderr)["result"].(map[string]any)["changed"] != true {
@@ -384,7 +384,7 @@ func journeyUninstallLockOnly(t *testing.T) int {
 	}
 	reverify2Put(t, emptied.root, "agents.yaml", cleared, 0o644)
 	stranded := emptied.run(0, "uninstall", alpha.source, "--lock-only")
-	followUp := "Run 'acr realize --agent codex --project " + emptied.root + "'"
+	followUp := "Run 'acr realize --agent codex --project '" + emptied.root + "''"
 	if !strings.Contains(stranded.stdout, followUp) {
 		t.Fatalf("uninstall --lock-only without selected agents = %q, want %q", stranded.stdout, followUp)
 	}
@@ -446,7 +446,7 @@ func TestInitWithFullCapabilityAgentsWorksOffline(t *testing.T) {
 	project.github = nil
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	out := project.run(0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
-	if !strings.Contains(out.stdout, "acr realize --non-interactive --project "+project.root) {
+	if !strings.Contains(out.stdout, "acr realize --non-interactive --project '"+project.root+"'") {
 		t.Fatal(out.stdout)
 	}
 	if got := loadJourneyState(t, project).Project.Agents; !reflect.DeepEqual(got, []string{"cursor"}) {
@@ -504,6 +504,7 @@ func pasteRecovery(t *testing.T, dir, line string) string {
 	t.Helper()
 	command := exec.Command("sh", "-c", line)
 	command.Dir = dir
+	command.Env = environmentWith("PATH", filepath.Dir(journeyBuiltBinary(t))+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var stdout, stderr strings.Builder
 	command.Stdout = &stdout
 	command.Stderr = &stderr

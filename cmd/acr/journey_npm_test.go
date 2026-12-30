@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -262,7 +263,13 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			// through both the immediate manual retry and the automatic retry.
 			store := freshness.Store{BaseDirectory: t.TempDir()}
 			t.Setenv("ACR_STATE_HOME", store.BaseDirectory)
-			stdout, stderr, status = runACR(t, "/bin/bash", []string{hook, "--policy", tc.policy}, os.Environ())
+			// Keep a duplicate capture descriptor until the worker exits. This
+			// lets the test start the next session after any late notice is ready.
+			hookArgs := []string{"-c", `exec 3>&1; exec /bin/bash "$@"`, "bash", hook, "--policy", tc.policy}
+			stdout, stderr, status = runACR(t, "/bin/bash", hookArgs, os.Environ())
+			if status == 0 && stdout == "" && stderr == "" && calls.Load() == 2 {
+				stdout, stderr, status = runACR(t, "/bin/bash", hookArgs, os.Environ())
+			}
 			var payload struct {
 				HookSpecificOutput struct{ HookEventName, AdditionalContext string }
 			}
@@ -284,7 +291,9 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 				t.Fatalf("manual retry exit %d, requests %d, stderr %q", status, calls.Load(), stderr)
 			}
 			stdout, _, status = runACR(t, binary, args, os.Environ())
-			if status != 0 || calls.Load() != 3 || journeyResult(t, stdout)["throttled"] != true {
+			retryEnvelope := journeyEnvelope(t, stdout)
+			retryResult, ok := retryEnvelope["result"].(map[string]any)
+			if status != 1 || calls.Load() != 3 || retryEnvelope["ok"] != false || !ok || retryResult["throttled"] != true || retryResult["lastOutcome"] != "offline" {
 				t.Fatalf("automatic retry exit %d, requests %d, stdout %q", status, calls.Load(), stdout)
 			}
 			if after, usable, err := store.Read(project.root); err != nil || !usable || after != record {
@@ -292,6 +301,62 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			}
 			project.assertUnchanged(before, "offline freshness and immediate retry")
 		})
+	}
+}
+
+func TestTimedOutSessionRecordsAttempt(t *testing.T) {
+	project := newJourneyProject(t, nil)
+	npm := newJourneyNPMRegistry(t)
+	npm.seed("1.2.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "1.2.0", "fixture\n")))
+	project.run(0, "install", journeyNPMSource, "--agent", "codex", "--freshness", "outdated", "--non-interactive")
+	binary := journeyBuiltBinary(t)
+	t.Setenv("ACR_BIN", binary)
+
+	ready, request, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	defer request.Close()
+	var calls atomic.Int32
+	release := make(chan struct{})
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			if _, err := request.WriteString("ready"); err != nil {
+				t.Error(err)
+			}
+			<-release
+		}
+		http.Error(w, "offline fixture", http.StatusServiceUnavailable)
+	}))
+	defer proxy.Close()
+	defer close(release)
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	// Expire the deadline when the real CLI is waiting on the registry.
+	// An early CLI exit also wakes the supervisor so it can report the error.
+	hook := project.path(nativeHookExecutable(".codex", "jbaruch/agentic-context-registry", "freshness-session-start", "session-start.sh"))
+	source, err := os.ReadFile(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source = bytes.Replace(source, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = 0"), 1)
+	source = bytes.Replace(source, []byte("start_new_session=True)"), []byte("start_new_session=True)\n        import select\n        select.select([3, check.stdout], [], [])"), 1)
+	if err := os.WriteFile(hook, source, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Keep descriptor 4 until the worker exits, including a late delivery.
+	command := exec.Command("/bin/bash", "-c", `exec 4>&1; exec /bin/bash "$@"`, "bash", hook, "--policy", "outdated")
+	command.ExtraFiles = []*os.File{ready}
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("session hook: %s, %v", out, err)
+	}
+	repeat := project.runBinary(binary, 1, "freshness", "run", "--policy", "outdated", "--json")
+	result, ok := journeyEnvelope(t, repeat.stdout)["result"].(map[string]any)
+	if calls.Load() != 1 || !ok || result["throttled"] != true {
+		t.Fatalf("after timeout: %d registry requests, %s", calls.Load(), repeat.output())
 	}
 }
 
@@ -357,7 +422,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("npm version lock = %+v", row)
 	}
 	list := project.run(0, "list").stdout
-	if !strings.Contains(list, journeyNPMSource+"@latest -> 1.10.0") || !strings.Contains(list, gitPkg.source+"@latest -> "+gitPkg.commit) {
+	if !strings.Contains(list, journeyNPMSource+" 1.10.0 (tracks latest)") || !strings.Contains(list, gitPkg.source+" "+gitPkg.tag+" (tracks latest)") {
 		t.Fatalf("mixed list = %s", list)
 	}
 
@@ -422,10 +487,15 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("equal barrier produced a resume suggestion: %s", output)
 	}
 	npm.seed("3.0.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "3.0.0", "3.0.0\n")))
+	outdatedJSON := journeyResult(t, project.run(0, "outdated", "--json").stdout)
+	rows := outdatedJSON["outdated"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["resumeCommand"] != "acr resume "+journeyNPMSource+" --project '"+project.root+"'" {
+		t.Fatalf("npm resume command in selected project: %v", rows)
+	}
 	if output := project.run(0, "update", journeyNPMSource, "--lock-only").output(); !strings.Contains(output, "acr resume "+journeyNPMSource) {
 		t.Fatalf("newer candidate did not produce a resume suggestion: %s", output)
 	}
-	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage)
+	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage, journeyNPMPackage)
 	if held := npmJourneyLock(t, project, journeyNPMSource); !reflect.DeepEqual(row, held) {
 		t.Fatalf("update moved held lock to %+v", held)
 	}

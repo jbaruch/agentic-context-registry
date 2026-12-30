@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
@@ -105,7 +104,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	switch {
 	case changed != nil:
 		result.Notices = append(result.Notices, changed...)
-	case reportsUnselected(invocation.Command) && (err == nil || reportsDrift(err)) && (!firstInstall || len(invocation.Agents) > 0):
+	case application.reportsUnselected(invocation) && ((err == nil && result.ExitCode == cli.ExitSuccess) || reportsDrift(err)) && (!firstInstall || len(invocation.Agents) > 0):
 		if verified == nil {
 			verified = result.PackageContents
 		}
@@ -172,7 +171,7 @@ func (application *Application) chooseDowngrade(ctx context.Context, invocation 
 		return cli.Result{}, err
 	}
 	if answer.Cancelled || len(answer.Values) != 1 {
-		return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "downgrade_cancelled"}.WithMessage("rollback cancelled\nnothing was installed\nrerun '%s' with --hold to roll back temporarily or --pin to replace latest with a permanent pin", commandline.Project(invocation.ProjectDirectory, nil, "install", invocation.Source+"@"+invocation.RequestedVersion))
+		return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "downgrade_cancelled"}.WithMessage("rollback cancelled\nnothing was installed\nrerun '%s' with --hold to roll back temporarily or --pin to replace latest with a permanent pin", cli.ProjectCommand(invocation.ProjectDirectory, "acr", "install", invocation.Source+"@"+invocation.RequestedVersion))
 	}
 	invocation.Downgrade = cli.DowngradeChoice(answer.Values[0])
 	return application.inner.Execute(ctx, invocation)
@@ -223,12 +222,15 @@ func realizesProject(command cli.Command) bool {
 	return false
 }
 
-// resume stops after writing state, check, outdated and verify only read, and
-// freshness runs from a session hook. They report unselected agents without
-// asking. list stays silent.
-func reportsUnselected(command cli.Command) bool {
+// Unattended update and realize are also called by installed session hooks.
+// Keep coverage available to explicit checks and structured status readers.
+func (application *Application) reportsUnselected(invocation cli.Invocation) bool {
+	command := invocation.Command
 	switch command {
-	case cli.CommandResume, cli.CommandCheck, cli.CommandOutdated, cli.CommandVerify, cli.CommandFreshness:
+	case cli.CommandUpdate, cli.CommandRealize:
+		return application.prompter.Interactive() || invocation.Output == cli.OutputJSON || invocation.NonInteractive ||
+			invocation.DryRun || invocation.LockOnly || invocation.Track || invocation.Source != "" || len(invocation.Agents) > 0
+	case cli.CommandResume, cli.CommandCheck, cli.CommandOutdated, cli.CommandVerify:
 		return true
 	}
 	return realizesProject(command)
@@ -257,7 +259,7 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	}
 	stored, snapshot, err := setup.StoredSnapshot(invocation.ProjectDirectory)
 	if err != nil {
-		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix the reported problem, then run '" + commandline.Project(invocation.ProjectDirectory, nil, "init") + "'."}}, nil
+		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix the reported problem, then run '" + cli.ProjectCommand(invocation.ProjectDirectory, "acr", "init") + "'."}}, nil
 	}
 	offer, ok := application.unselectedFrom(ctx, invocation.ProjectDirectory, stored, nil, nil)
 	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {
@@ -310,14 +312,14 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 func (application *Application) notRealizedNotice(projectDirectory string, accepted []string) cli.Notice {
 	live, err := dependency.LoadProject(projectDirectory)
 	if err != nil {
-		return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: "could not re-read " + dependency.ProjectFilename + " after the error (" + err.Error() + "), so the accepted agents may no longer be selected; check which agents it selects before running '" + commandline.Project(projectDirectory, nil, "realize") + "'."}
+		return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: "could not re-read " + dependency.ProjectFilename + " after the error (" + err.Error() + "), so the accepted agents may no longer be selected; check which agents it selects before running '" + cli.ProjectCommand(projectDirectory, "acr", "realize") + "'."}
 	}
 	for _, agent := range accepted {
 		if !contains(live.Agents, agent) {
 			return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: dependency.ProjectFilename + " changed after you accepted " + strings.Join(accepted, ", ") + " and now selects " + selectionText(live.Agents) + "; the accepted agents are no longer all selected."}
 		}
 	}
-	return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: dependency.ProjectFilename + " now selects " + strings.Join(live.Agents, ", ") + "; run '" + commandline.Project(projectDirectory, nil, "realize") + "' after fixing the error."}
+	return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: dependency.ProjectFilename + " now selects " + strings.Join(live.Agents, ", ") + "; run '" + cli.ProjectCommand(projectDirectory, "acr", "realize") + "' after fixing the error."}
 }
 
 // selectionText names a selection, saying so when it is empty.

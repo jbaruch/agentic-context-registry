@@ -5,10 +5,10 @@ stdout
 stderr
 acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project <project>
-  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project <project>
-  - Or run acr init --agent antigravity --agent cursor --non-interactive --project <project>
-Nothing was written. Then retry: acr install --non-interactive --project <project>
+  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
+  - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
+Nothing was written. Then retry: acr install --non-interactive --project '<project>'
 
 Enter
 $ acr install
@@ -22,10 +22,10 @@ Which agent should deliver plugin scripts for Antigravity?
   4) Cancel
 Answer with a number or a name: acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project <project>
-  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project <project>
-  - Or run acr init --agent antigravity --agent cursor --non-interactive --project <project>
-Nothing was written. Then retry: acr install --project <project>
+  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
+  - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
+Nothing was written. Then retry: acr install --project '<project>'
 
 Cancel
 $ acr install
@@ -39,10 +39,10 @@ Which agent should deliver plugin scripts for Antigravity?
   4) Cancel
 Answer with a number or a name: acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project <project>
-  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project <project>
-  - Or run acr init --agent antigravity --agent cursor --non-interactive --project <project>
-Nothing was written. Then retry: acr install --project <project>
+  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
+  - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
+Nothing was written. Then retry: acr install --project '<project>'
 
 Codex
 $ acr install
@@ -89,7 +89,7 @@ exit 0
 stdout
 Selected agents in agents.yaml with freshness none:
 antigravity, codex
-To load the locked plugins, run acr realize --project <project>
+To load the locked plugins, run acr realize --project '<project>'
 stderr
 Which agent should deliver plugin scripts for Antigravity?
   1) codex — select antigravity, codex

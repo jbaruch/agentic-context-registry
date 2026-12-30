@@ -25,7 +25,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/grok"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -131,9 +130,14 @@ func (service *Service) Run(ctx context.Context, projectDirectory string, select
 	return service.run(ctx, projectDirectory, selected, mode, false, false, nil, nil)
 }
 
-// Refresh applies the persisted layout without changing project settings at session start.
-func (service *Service) Refresh(ctx context.Context, projectDirectory string) (Result, error) {
-	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, false, nil, &cli.Invocation{Command: cli.CommandFreshness})
+// ApplyResolved realizes the dependencies a preceding resolution committed.
+func (service *Service) ApplyResolved(ctx context.Context, projectDirectory string, resolved dependency.ChangeResult, publishCache bool) (Result, error) {
+	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, publishCache, &resolved, nil)
+}
+
+// RefreshResolved applies the session update using the persisted skill layout.
+func (service *Service) RefreshResolved(ctx context.Context, projectDirectory string, resolved dependency.ChangeResult) (Result, error) {
+	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, false, &resolved, &cli.Invocation{Command: cli.CommandFreshness})
 }
 
 func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool, resolved *dependency.ChangeResult, invocation *cli.Invocation) (result Result, err error) {
@@ -226,7 +230,8 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if track {
 		desired.Project.EnableTrackedRealization()
 	}
-	result, err = service.runRootStateFrom(ctx, root, state, files, desired, selected, mode, project, nil, nil, invocation)
+	dependenciesChanged := resolved != nil && resolved.Changed
+	result, err = service.runRootStateFrom(ctx, root, state, files, desired, selected, mode, dependenciesChanged, project, nil, nil, invocation)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -339,7 +344,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
 	}
-	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil, &cli.Invocation{Command: cli.CommandFreshness})
+	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, false, project, nil, nil, &cli.Invocation{Command: cli.CommandFreshness})
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -357,17 +362,17 @@ func (service *Service) RunState(ctx context.Context, projectDirectory string, s
 	if err != nil {
 		return Result{}, err
 	}
-	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, nil, nil, nil, nil)
+	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, false, nil, nil, nil, nil)
 }
 
 // ApplyStateFromWithVendorTrees applies migration state and the new vendor
 // packages it declares in the same journal. planVendors observes the project
 // under the mutation claim, after recovery.
 func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, project *realize.ProjectClaim, expected, state dependency.State, selected []string, planVendors func() (realize.VendorTreeChanges, error)) (Result, error) {
-	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, project, planVendors, nil, nil)
+	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, false, project, planVendors, nil, nil)
 }
 
-func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery, invocation *cli.Invocation) (result Result, err error) {
+func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, dependenciesChanged bool, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery, invocation *cli.Invocation) (result Result, err error) {
 	projectDirectory := root.Name()
 	tracked := state.Project.TrackRealized
 	if tracked {
@@ -430,7 +435,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, err
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
-		return Result{}, diagnostic.WithAdvice(fmt.Errorf("not every declared dependency is locked"), "run '"+commandline.Project(projectDirectory, nil, "install")+"' before realization")
+		return Result{}, diagnostic.WithAdvice(fmt.Errorf("not every declared dependency is locked"), "run '"+cli.ProjectCommand(projectDirectory, "acr", "install")+"' before realization")
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
@@ -531,7 +536,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		return Result{}, &realize.ConflictError{Operations: []realize.Operation{{
 			Kind: realize.OperationConflict, Path: dependency.ProjectFilename,
-			Reason: fmt.Sprintf("sharedSkills would load package skills twice with the current agent settings. Run %s to update the project layout", commandline.Project(projectDirectory, nil, retry)),
+			Reason: fmt.Sprintf("sharedSkills would load package skills twice with the current agent settings. Run %s to update the project layout", cli.ProjectCommand(projectDirectory, "acr", retry)),
 		}}}
 	}
 	if len(selected) == 0 && expectedFiles != nil && (autoAntigravity || conflictingSharing) {
@@ -781,9 +786,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		case len(activeCompanions) > 0:
 			recovery = fmt.Sprintf(" ACR registers this hook for %s in this realization.", strings.Join(activeCompanions, ", "))
 		case slices.ContainsFunc(state.Project.Agents, deliversHooks):
-			recovery = " Run " + commandline.Project(projectDirectory, nil, "realize") + " without --agent to register this hook for the compatible agents already in agents.yaml."
+			recovery = " Run " + cli.ProjectCommand(projectDirectory, "acr", "realize") + " without --agent to register this hook for the compatible agents already in agents.yaml."
 		default:
-			recovery = " Add claude-code, codex, or cursor to agents.yaml and run " + commandline.Project(projectDirectory, nil, "realize") + " to register this hook for that agent."
+			recovery = " Add claude-code, codex, or cursor to agents.yaml and run " + cli.ProjectCommand(projectDirectory, "acr", "realize") + " to register this hook for that agent."
 		}
 		for i := range notices {
 			if notices[i].Code == adapter.CodeHookSkipped && strings.HasPrefix(notices[i].Message, "Antigravity skipped") {
@@ -822,7 +827,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	if incompatible == nil && selectedAntigravity && skillLayout.Tree("antigravity") == realize.SharedSurfaceRoot && !(state.Project.SharedSkills && ownsShared) &&
 		slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
-		return Result{}, fmt.Errorf("Antigravity loads package skills from %s, which this --agent selection leaves as it is. Run %s without --agent to use every agent in agents.yaml", realize.SharedSurfaceRoot, commandline.Project(projectDirectory, nil, "realize"))
+		return Result{}, fmt.Errorf("Antigravity loads package skills from %s, which this --agent selection leaves as it is. Run %s without --agent to use every agent in agents.yaml", realize.SharedSurfaceRoot, cli.ProjectCommand(projectDirectory, "acr", "realize"))
 	}
 	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
 		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity, projectDirectory, selected); err != nil {
@@ -1008,11 +1013,17 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	plan.Operations = operations
+	// Install and update can commit dependencies before planning any native files.
+	if mode == realize.ModeApply && !plan.HasChanges() && !dependenciesChanged {
+		notices = slices.DeleteFunc(notices, func(notice adapter.Notice) bool {
+			return notice.Code == adapter.CodeHookSkipped
+		})
+	}
 	if mode == realize.ModeApply && runErr == nil && receiptProblem != "" && appliedBefore.BeforeExists {
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "; "), TextMessage: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "\n")})
 	}
 	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && plan.HasChanges() {
-		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or '" + commandline.Project(projectDirectory, nil, "verify", "--json") + "') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
+		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or '" + cli.ProjectCommand(projectDirectory, "acr", "verify", "--json") + "') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
 	}
 	for _, note := range plan.TransactionNotes {
 		if note.Message != "" {

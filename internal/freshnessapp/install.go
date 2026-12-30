@@ -11,6 +11,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 )
@@ -27,7 +28,7 @@ type dependencyReconciler interface {
 
 type realizationService interface {
 	ApplyReconciled(context.Context, *os.Root, dependency.State, []realize.StateFile) (realizeapp.Result, error)
-	Refresh(context.Context, string) (realizeapp.Result, error)
+	RefreshResolved(context.Context, string, dependency.ChangeResult) (realizeapp.Result, error)
 }
 
 type installExecutor struct {
@@ -56,7 +57,7 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 		return Result{}, fmt.Errorf("reconcile latest dependencies: %w", err)
 	}
 	if !applied {
-		realized, err = executor.realizer.Refresh(ctx, root)
+		realized, err = executor.realizer.RefreshResolved(ctx, root, reconciled)
 		if err != nil {
 			return Result{}, fmt.Errorf("realize reconciled dependencies: %w", err)
 		}
@@ -66,9 +67,9 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 		result.Notices = append(result.Notices, Notice{Code: cli.CodeDependencyHoldResumable, Message: notice, TextMessage: reconciled.NoticeText(i)})
 	}
 	for _, notice := range realized.Notices {
-		// Successful apply already repaired auxiliary evidence. It is not
-		// freshness drift and needs no session-start report.
-		if notice.Code == "applied_evidence_unavailable" {
+		// Successful materialization verified local sources and repaired auxiliary
+		// evidence. Only changes and outstanding problems need a session notice.
+		if freshness.RoutineRealizationNotice(notice) {
 			continue
 		}
 		result.Notices = append(result.Notices, Notice{Code: notice.Code, Message: notice.Message})
@@ -82,6 +83,9 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 	args := make([]any, len(result.Versions))
 	for i, version := range result.Versions {
 		args[i] = version
+		if version.New != nil && version.New.Kind == dependency.ResolutionLocal && version.From == version.To {
+			args[i] = fmt.Sprintf("Updated %s from %s and refreshed %s.", version.Source, version.New.Path, dependency.LockFilename)
+		}
 	}
 	affected := affectedAgents(realized, previous)
 	if len(affected) != 0 {
