@@ -37,7 +37,7 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	response := cli.Result{Message: initMessage(ctx, result, invocation.DryRun), Value: result}
+	response := cli.Result{Message: replacedAgents(result, invocation.DryRun) + initMessage(ctx, result, invocation.DryRun), Value: result}
 	if !configured && result.Changed && !invocation.DryRun {
 		response.Message = "Wrote " + dependency.ProjectFilename + " and " + dependency.LockFilename + ".\n" + response.Message
 	}
@@ -610,6 +610,19 @@ func setupError(err error) error {
 		return transaction
 	}
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: "setup_failed", Message: err.Error(), Cause: err}
+}
+
+// replacedAgents names the saved agents a new selection drops, so a returning
+// owner who named one agent sees that the others are gone.
+func replacedAgents(result setup.Result, dryRun bool) string {
+	if !result.Changed || !slices.ContainsFunc(result.Previous, func(agent string) bool { return !slices.Contains(result.Agents, agent) }) {
+		return ""
+	}
+	verb := "Replaced"
+	if dryRun {
+		verb = "Would replace"
+	}
+	return fmt.Sprintf("%s %s with %s. Name every agent to keep.\n", verb, strings.Join(result.Previous, ", "), selectionText(result.Agents))
 }
 
 func initMessage(ctx context.Context, result setup.Result, dryRun bool) string {

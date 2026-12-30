@@ -538,7 +538,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 		return ChangeResult{}, &NotDeclaredError{Source: source}
 	}
 	if state.Project.Dependencies[index].Hold == nil {
-		return ChangeResult{}, fmt.Errorf("%s has no rollback hold; nothing to resume", source)
+		return ChangeResult{}, &NotHeldError{Source: source, Requested: state.Project.Dependencies[index].Requested}
 	}
 	before := cloneState(state)
 	state.Project.Dependencies[index].Hold = nil
@@ -556,6 +556,14 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 		}
 	}
 	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Resumed: []string{source}, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, tesslPins: outcome.tesslPins, proposed: &state}, nil
+}
+
+// NotHeldError reports a resume of a dependency that has no rollback hold.
+type NotHeldError struct{ Source, Requested string }
+
+// Error names the missing hold.
+func (err *NotHeldError) Error() string {
+	return fmt.Sprintf("%s has no rollback hold; nothing to resume", err.Source)
 }
 
 // List returns stable declaration and lock status without network access.

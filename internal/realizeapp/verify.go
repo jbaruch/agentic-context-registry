@@ -43,7 +43,14 @@ func verify(projectDirectory string) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	if !files[0].BeforeExists || !files[1].BeforeExists || !state.Project.TrackRealized ||
+	if files[0].BeforeExists && !state.Project.TrackRealized {
+		const cause = "This project does not track agent files, so there is nothing to verify."
+		next := "Run `" + cli.ProjectCommand(projectDirectory, "acr", "check") + "` to compare them with the lock."
+		failure := verifyError(nil, "%s\n%s", cause, next)
+		failure.TextMessage = cause + "\n" + next
+		return cli.Result{}, failure
+	}
+	if !files[0].BeforeExists || !files[1].BeforeExists ||
 		state.Lock.Realization == nil || state.Lock.RealizationHash == "" {
 		const cause = "no complete tracked realization was recorded"
 		const checkout = "use a checkout containing agents.yaml, .agents/registry.lock and the realized files"

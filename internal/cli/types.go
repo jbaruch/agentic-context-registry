@@ -212,7 +212,6 @@ type Error struct {
 	Cause        error
 	Remedy       string
 	TextMessage  string
-	hint         string
 	recovery     bool
 	// Actionable preserves a deterministic refusal's own recovery guidance.
 	Actionable bool

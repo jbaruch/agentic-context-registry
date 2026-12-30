@@ -20,18 +20,18 @@ func TestInvalidDependencySourceIsUsage(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	sourceGuidance := `invalid source "software-factory"; use github:owner/repository with lowercase canonical names; ` + usageGuidance
-	hint := `; to install a local directory, use "./software-factory"`
+	sourceGuidance := `invalid source "software-factory"; use github:owner/repository with lowercase canonical names`
+	bare := `"software-factory" is not a source. Use owner/repository (for example jbaruch/coding-policy) or "./software-factory" for a local directory`
 
 	tests := []struct {
 		name string
 		args []string
 		want string
 	}{
-		{name: "install bare name", args: []string{"install", "software-factory", "--project", root}, want: "acr install: " + sourceGuidance + hint + "\n"},
-		{name: "install if-missing", args: []string{"install", "software-factory", "--if-missing", "--project", root}, want: "acr install: " + sourceGuidance + hint + "\n"},
-		{name: "install uppercase owner", args: []string{"install", "github:Owner/plugin", "--project", root}, want: "acr install: " + `invalid source "github:Owner/plugin"; use github:owner/repository with lowercase canonical names; ` + usageGuidance + "\n"},
-		{name: "install uppercase shorthand", args: []string{"install", "Owner/plugin", "--project", root}, want: "acr install: " + `invalid source "Owner/plugin"; use github:owner/repository with lowercase canonical names; ` + usageGuidance + "\n"},
+		{name: "install bare name", args: []string{"install", "software-factory", "--project", root}, want: "acr install: " + bare + "\n"},
+		{name: "install if-missing", args: []string{"install", "software-factory", "--if-missing", "--project", root}, want: "acr install: " + bare + "\n"},
+		{name: "install uppercase owner", args: []string{"install", "github:Owner/plugin", "--project", root}, want: "acr install: " + `invalid source "github:Owner/plugin"; use github:owner/repository with lowercase canonical names` + "\n"},
+		{name: "install uppercase shorthand", args: []string{"install", "Owner/plugin", "--project", root}, want: "acr install: " + `invalid source "Owner/plugin"; use github:owner/repository with lowercase canonical names` + "\n"},
 		{name: "update", args: []string{"update", "software-factory", "--project", root}, want: "acr update: " + sourceGuidance + "\n"},
 		{name: "resume", args: []string{"resume", "software-factory", "--project", root}, want: "acr resume: " + sourceGuidance + "\n"},
 	}
@@ -62,7 +62,7 @@ func TestInvalidDependencySourceIsUsage(t *testing.T) {
 		if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
 			t.Fatal(err)
 		}
-		want := sourceGuidance + hint
+		want := bare
 		if envelope.OK || envelope.Command != "install" || envelope.Error.Code != "usage" || envelope.Error.Message != want {
 			t.Fatalf("envelope = %#v, want message %q", envelope, want)
 		}

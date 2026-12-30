@@ -165,7 +165,8 @@ func installSourceError(invocation Invocation, err error) *Error {
 	}
 	var invalid interface{ InvalidSource() string }
 	if errors.As(err, &invalid) && invalid.InvalidSource() == invocation.Source {
-		commandErr.hint = fmt.Sprintf("to install a local directory, use %q", "./"+invocation.Source)
+		commandErr.Message = fmt.Sprintf("%s is not a source. Use owner/repository (for example jbaruch/coding-policy) or %s for a local directory", DiagnosticToken(invocation.Source), DiagnosticToken("./"+invocation.Source))
+		commandErr.TextMessage, commandErr.recovery = commandErr.Message, false
 	}
 	return commandErr
 }
@@ -313,9 +314,6 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 			advice = "retry the command.\nReport persistent failures at " + issueURL
 		}
 		message += separator + advice
-	}
-	if err.hint != "" {
-		message += separator + err.hint
 	}
 	if jsonOutput {
 		envelope := struct {

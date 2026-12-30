@@ -32,6 +32,7 @@ type Result struct {
 	TrackRealized     bool       `json:"track_realized,omitempty"`
 	InstructionHosts  []string   `json:"instructionHosts,omitempty"`
 	HasLockedPackages bool       `json:"-"`
+	Previous          []string   `json:"-"`
 	SharingNotice     cli.Notice `json:"-"`
 	InstructionNotice string     `json:"-"`
 }
@@ -125,6 +126,7 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 			HasLockedPackages: len(state.Lock.Dependencies) > 0,
 			Changed:           sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
 			Agents:            agents,
+			Previous:          project.Agents,
 			Freshness:         selection.Freshness,
 			TrackRealized:     selection.Track || project.TrackRealized,
 		}
