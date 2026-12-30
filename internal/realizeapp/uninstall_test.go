@@ -1289,3 +1289,17 @@ func TestUninstallNamesRemovedAndRemainingEntries(t *testing.T) {
 		t.Fatal(config)
 	}
 }
+
+func TestUninstallMissingOwnershipSummary(t *testing.T) {
+	t.Parallel()
+	project, _, app := uninstallFixtureWithHooks(t, []string{"claude-code"}, firstSource)
+	realizeProject(t, app, project)
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+	if code != cli.ExitSuccess || !strings.Contains(stdout, "entries are unknown") ||
+		!strings.Contains(stdout, "ownership record") || strings.Contains(strings.TrimSpace(stdout), "\n") {
+		t.Fatalf("uninstall exit %d: %s%s", code, stdout, stderr)
+	}
+}

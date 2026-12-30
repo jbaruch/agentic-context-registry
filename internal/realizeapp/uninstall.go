@@ -21,7 +21,8 @@ import (
 // UninstallResult reports one removed dependency and the realization pass that
 // removed its owned artifacts.
 type UninstallResult struct {
-	before, after     realize.Ledger
+	before            *realize.Ledger
+	after             realize.Ledger
 	contents          *cli.PackageContents
 	Source            string                         `json:"source"`
 	Changed           bool                           `json:"changed"`
@@ -231,6 +232,9 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		agents = []string{}
 	}
 	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
+	if state.Lock.Realization != nil {
+		result.before = &ledger
+	}
 	if lockOnly && !dryRun {
 		for _, target := range ledger.Targets {
 			if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return removedEntry(entry, source, false) }) {
@@ -279,7 +283,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		return UninstallResult{}, err
 	}
-	result.before, result.after = ledger, removal.remaining
+	result.after = removal.remaining
 	result.contents = realized.PackageContents
 	result.Plan, result.Notices = realized.Plan, realized.Notices
 	result.Changed = result.Changed || realized.Plan.HasChanges()

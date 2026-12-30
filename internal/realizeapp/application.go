@@ -385,6 +385,9 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 		return fmt.Sprintf("%s %s from %s and %s.\nAny generated files and hooks from this package are still on disk. Its hooks can still run.\nRun '%s' to remove them.",
 			verb, removed, dependency.ProjectFilename, dependency.LockFilename, retry)
 	}
+	if result.before == nil {
+		return fmt.Sprintf("%s %s. Removed and remaining entries are unknown because the lock has no ownership record.", verb, removed)
+	}
 	var keptFiles []string
 	intact := make(map[string]bool)
 	for _, op := range result.Plan.Operations {
