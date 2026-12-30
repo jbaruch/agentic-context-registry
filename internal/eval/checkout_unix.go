@@ -35,6 +35,8 @@ func runCheckout(ctx context.Context, input cli.Invocation, dir, version string)
 	switch input.EvalRunner {
 	case "cursor":
 		return result, failure("eval_runner_unavailable", cursorRefusal)
+	case "antigravity":
+		return result, failure("eval_runner_unavailable", antigravityRefusal)
 	}
 	command, prepare, _ := native(input.EvalRunner)
 	if command == "" {

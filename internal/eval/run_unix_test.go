@@ -239,6 +239,7 @@ func TestUnsupportedEvalBeforeLaunch(t *testing.T) {
 		agent, command, reason string
 	}{
 		{"cursor", "cursor-agent", "tool-free judge"},
+		{"antigravity", "agy", "account or quota"},
 	} {
 		bin := t.TempDir()
 		write(t, bin, tc.command, "#!/bin/bash\nset -euo pipefail\necho start >> \"$0.log\"\n")
@@ -259,7 +260,7 @@ func TestUnsupportedEvalBeforeLaunch(t *testing.T) {
 }
 
 func TestRunRefusals(t *testing.T) {
-	for _, other := range []string{"codex", "grok", "copilot", "antigravity"} {
+	for _, other := range []string{"codex", "grok", "copilot"} {
 		code, _, diag := invoke(t, "--run", "--runner", other, "--json")
 		if code != 1 || !strings.Contains(diag, "eval_runner_unavailable") || !strings.Contains(diag, other) {
 			t.Errorf("%s %d %s", other, code, diag)

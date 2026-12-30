@@ -85,6 +85,9 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 		}
 		notice("eval_runner_unavailable", cursorRefusal)
 	}
+	if input.EvalRunner == "antigravity" {
+		notice("eval_runner_unavailable", antigravityRefusal)
+	}
 	if input.EvalSkill != "" {
 		notice("eval_preview", "Only the selected skill and package hooks are included. Hooks that depend on other artifacts may fail.")
 	}
