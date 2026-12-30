@@ -56,7 +56,7 @@ func decodeReview(response []byte, dest any, ignored *[]string) error {
 	}
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(response))
 	if err != nil {
-		return fmt.Errorf("review is not JSON (text after the object, %d bytes in all)", len(response))
+		return notJSON(response, err)
 	}
 	schema, err := compiledReviewSchema()
 	if err != nil {
@@ -91,22 +91,22 @@ func unfence(response []byte) []byte {
 			return bytes.TrimSpace(body)
 		}
 	}
-	return text
+	return response
 }
 
 // notJSON describes a rejected answer without repeating its text.
 func notJSON(response []byte, err error) error {
+	text := bytes.TrimSpace(response)
 	switch {
-	case len(response) == 0:
+	case len(text) == 0:
 		return errors.New("review is empty")
-	case response[0] != '{':
-		return fmt.Errorf("review is not JSON (%d bytes that start with text)", len(response))
+	case text[0] != '{' && text[0] != '[':
+		return fmt.Errorf("review is not JSON (%d bytes that start with text)", len(text))
 	}
-	at := int64(0)
 	if syntax, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
-		at = syntax.ByteOffset
+		return fmt.Errorf("review is not JSON (syntax error at byte %d of the %d-byte JSON text)", syntax.ByteOffset, len(response))
 	}
-	return fmt.Errorf("review is not JSON (syntax error at byte %d of %d)", at, len(response))
+	return fmt.Errorf("review is not JSON (text after the object, %d bytes in all)", len(text))
 }
 
 // Only schema paths, array indexes and bounded field names belong in errors.

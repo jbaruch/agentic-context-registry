@@ -487,8 +487,11 @@ func TestReviewFenceAndRejectedAnswers(t *testing.T) {
 	for _, tc := range []struct{ answer, want string }{
 		{" \n", "review is empty"},
 		{"I cannot review private-text", "28 bytes that start with text"},
-		{`{"structure":"a "private-text" b"}`, "syntax error at byte 17 of 34"},
+		{`{"structure":"a "private-text" b"}`, "syntax error at byte 17 of the 34-byte"},
 		{goodAnswer + " private-text", "text after the object"},
+		{"true private-story {}", "start with text"},
+		{"[1,]", "syntax error at byte 3"},
+		{"{\"x\":\"abc\n", "syntax error"},
 		{"```json\n" + goodAnswer + "\n```\nprivate-text", "start with text"},
 	} {
 		if _, _, err := parseReview([]byte(tc.answer), lines); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
