@@ -388,7 +388,7 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	root := cli.RecoveryProject(ctx, projectDirectory)
 	line := "Also installed here: " + strings.Join(omitted, ", ") + "."
 	if interactive {
-		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To add them, run " + cli.ProjectCommand(root, "acr", "init") + "."}}
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To choose agents, run " + cli.ProjectCommand(root, "acr", "init") + "."}}
 	}
 	// --agent replaces the selection, so keep every stored agent in the suggestion.
 	layout := projectLayout(ctx, projectDirectory, stored.SharedSkills, stored.Track, contents)
@@ -411,7 +411,7 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	realizeCommand := cli.ProjectCommand(root, realizeArgs...)
 	if output != cli.OutputJSON {
 		if len(missing) == 0 || len(conflicts) != 0 {
-			line += " None can be added to this project as it is; 'acr check --json' says why."
+			line += " None can be added. For the reasons, run " + cli.ProjectCommand(root, "acr", "check", "--json") + "."
 		} else {
 			line += " To add " + strings.Join(missing, ", ") + ", run:\n" + addCommand + " && " + realizeCommand
 		}

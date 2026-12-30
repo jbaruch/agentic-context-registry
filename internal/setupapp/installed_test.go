@@ -347,7 +347,7 @@ func TestAgentAllOnCheckLeavesConflictsToRealization(t *testing.T) {
 const (
 	noticeLead          = "installed_agent_not_selected: Also installed here: %s."
 	noticeAdd           = " To add %s, run:\nacr init %s --non-interactive --project PROJECT && acr realize --project PROJECT"
-	noticeNone          = " None can be added to this project as it is; 'acr check --json' says why."
+	noticeNone          = " None can be added. For the reasons, run acr check --json --project PROJECT."
 	sharedSkillsProject = "schemaVersion: 6\nagents:\n  - codex\nsharedSkills: true\nfreshness: outdated\n"
 )
 
@@ -685,7 +685,7 @@ func TestInstalledAgentNoticeKeepsReasonsOnlyInJSON(t *testing.T) {
 	root := configuredProject(t, stored)
 
 	_, stderr, _ := runSetupCLI(t, installedApplication(succeeding(), &recordingPrompter{}, nil, commands...), "check", "--project", root)
-	if want := "installed_agent_not_selected: Also installed here: grok. None can be added to this project as it is; 'acr check --json' says why.\n"; stderr != want {
+	if want := "installed_agent_not_selected: Also installed here: grok. None can be added. For the reasons, run acr check --json --project '" + root + "'.\n"; stderr != want {
 		t.Fatalf("text stderr = %q, want %q", stderr, want)
 	}
 	stdout, _, _ := runSetupCLI(t, installedApplication(succeeding(), &recordingPrompter{}, nil, commands...), "check", "--project", root, "--json")
@@ -735,7 +735,7 @@ func TestRoutineCommandsKeepSavedAgents(t *testing.T) {
 			_, stderr, exit := runSetupCLI(t, app, append(strings.Fields(command), "--project", root)...)
 			want := ""
 			if command == "check" {
-				want = "installed_agent_not_selected: Also installed here: claude-code. To add them, run acr init --project '" + root + "'.\n"
+				want = "installed_agent_not_selected: Also installed here: claude-code. To choose agents, run acr init --project '" + root + "'.\n"
 			}
 			if exit != 0 || len(prompt.asked) != 0 || stderr != want || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"codex"}) {
 				t.Fatalf("exit %d, questions %+v, stderr %q", exit, prompt.asked, stderr)

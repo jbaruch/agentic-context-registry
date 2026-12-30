@@ -287,7 +287,7 @@ func TestVerifiedGrokOfferInExplicitStatus(t *testing.T) {
 		}
 	}
 	stderr.Reset()
-	if code := runner.Run(t.Context(), []string{"check", "--project", root}); code != 0 || !strings.Contains(stderr.String(), "Also installed here: grok. To add them, run acr init --project") {
+	if code := runner.Run(t.Context(), []string{"check", "--project", root}); code != 0 || !strings.Contains(stderr.String(), "Also installed here: grok. To choose agents, run acr init --project") {
 		t.Fatalf("explicit check exit %d: %s", code, stderr)
 	}
 }
