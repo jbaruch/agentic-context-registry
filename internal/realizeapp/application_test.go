@@ -976,3 +976,31 @@ func TestVerifyJSONFileRepair(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckMixedDependencyErrorCode(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	for _, tc := range []struct{ remote, code string }{
+		{"github:z/plugin", cli.CodeLocalSourceUnavailable},
+		{"github:a/plugin", "realization_failed"},
+	} {
+		t.Run(tc.remote, func(t *testing.T) {
+			project, _, _ := uninstallFixture(t, []string{"codex"}, tc.remote)
+			source := filepath.Join(project, "local")
+			writeFixture(t, filepath.Join(source, manifest.Filename), []byte("schemaVersion: 1\nname: owner/plugin\nversion: 1.0.0\nsource: {repository: https://github.com/owner/plugin}\nartifacts: {rules: [{id: guide, path: guide.md, activation: {mode: always}}]}\n"), 0o644)
+			writeFixture(t, filepath.Join(source, "guide.md"), []byte("Guide\n"), 0o644)
+			installer := dependency.NewService(dependency.NewResolver(noRemote{}))
+			if _, err := installer.InstallLocal(t.Context(), project, "local", false); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(source, filepath.Join(project, "moved")); err != nil {
+				t.Fatal(err)
+			}
+			msg := operationalFailure(t, NewApplication(noRemote{}), "check", project, "json", tc.code)
+			if !strings.Contains(msg, tc.remote) || !strings.Contains(msg, "remote must not be called") ||
+				!strings.Contains(msg, "github:owner/plugin") || !strings.Contains(msg, `local directory "local" is unavailable`) ||
+				strings.Contains(msg, "acr uninstall") || strings.Contains(msg, "acr install") {
+				t.Fatal(msg)
+			}
+		})
+	}
+}

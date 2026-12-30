@@ -3,6 +3,7 @@
 package realizeapp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -238,7 +239,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	result.RolledBack = rolledBack
 	// A healthy check already verified local packages during materialization.
 	var local *dependency.LocalSourceError
-	if mode == realize.ModeCheck && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
+	if mode == realize.ModeCheck && result.dependencyRecovery == "" && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
 		result.dependencyRecovery = dependency.RecoveryAdvice(root.Name(), state)
 	}
 	return result, err
@@ -517,7 +518,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 			if mode == realize.ModeCheck {
 				if missing := dependency.UnavailableLocalDirectories(projectDirectory, state.Project); missing != "" {
-					return Result{dependencyRecovery: diagnostic.Escape(failure.Error()) + "\n" + missing + "\nRestore the local directories and resolve the package error before retrying."}, failure
+					// Keep the first failure's CLI code while reporting both blockers.
+					advice := diagnostic.Escape(failure.Error()) + "\n" + missing + "\nRestore the local directories and resolve the package error before retrying."
+					return Result{dependencyRecovery: advice}, cmp.Or(firstLocalFailure, failure)
 				}
 			}
 			return Result{}, failure
