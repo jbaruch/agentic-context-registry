@@ -59,17 +59,30 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 		return cli.Result{}, discoveryError(err)
 	}
 
+	if invocation.Command == cli.CommandReview && len(paths) > cli.MaxProjectReviewSkills {
+		return cli.Result{}, refusal(cli.ExitOperational, "skill_review_failed",
+			fmt.Sprintf("found %d skills (review limit %d); pass a skill path", len(paths), cli.MaxProjectReviewSkills), nil)
+	}
+
 	invocation.ProjectDirectory = dir
 	rows := make([]skillRow, 0, len(paths))
 	failed := false
+	var stopped error
 	for _, skill := range paths {
 		invocation.SkillPath = skill
 		var result cli.Result
 		var err error
 		if ctx.Err() != nil {
 			err = cli.Error{ExitCode: cli.ExitOperational, Code: "skill_operation_cancelled", Cause: ctx.Err(), Actionable: true}.WithMessage("not processed after interruption\nrerun to process this skill")
+		} else if stopped != nil {
+			err = stopped
 		} else {
 			result, err = app.executeSkill(ctx, invocation, root)
+			// A single skill can time out or provoke a tool attempt on a working runner.
+			if issue, ok := errors.AsType[*cli.Error](err); ok && issue.Code == "review_runner_unavailable" &&
+				!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errCodexActivity) {
+				stopped = refusal(cli.ExitOperational, "review_runner_unavailable", "not reviewed because the selected runner failed for "+cli.DiagnosticToken(skill), nil)
+			}
 		}
 		rows = append(rows, newSkillRow(skill, result, err))
 		failed = failed || err != nil
@@ -83,7 +96,8 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 	if invocation.Command == cli.CommandLint {
 		return result, refusal(cli.ExitOperational, "skill_lint_failed", "correct the reported skill lint errors and rerun acr lint", nil)
 	}
-	return result, refusal(cli.ExitOperational, "skill_review_failed", "address the reported skill review errors and rerun acr review with an explicit runner", nil)
+	retry := "address the reported skill review errors, then retry: " + cli.RecoveryCommand(ctx, cli.CommandReview, nil)
+	return result, refusal(cli.ExitOperational, "skill_review_failed", retry, nil)
 }
 
 func discoveryError(err error) error {

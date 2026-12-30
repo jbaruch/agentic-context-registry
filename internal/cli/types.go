@@ -87,6 +87,7 @@ type Invocation struct {
 	ValidationPath        string
 	SkillProject          bool
 	SkillForce            bool
+	SkillReplaceEdited    bool
 	SkillReference        bool
 	SkillPath             string
 	SkillPackageRoot      string
@@ -95,6 +96,7 @@ type Invocation struct {
 	EvalRunner            string
 	EvalRepeats           int
 	SkillReviewRunner     string
+	SkillReviewModel      string
 	PublicationPath       string
 	Repository            string
 	ACROnly               bool
