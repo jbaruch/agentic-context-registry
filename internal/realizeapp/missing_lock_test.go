@@ -126,8 +126,6 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 			switch tc.agent {
 			case "claude-code":
 				rule = "CLAUDE.md"
-			case "cursor":
-				rule = ".cursor/rules/acr__example__first__guidance.mdc"
 			case "antigravity":
 				skillRoot = ".agents"
 			}
@@ -146,10 +144,8 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 			host := string(readProjectFile(t, project, tc.config))
 			withPersonal := strings.Replace(host, tc.insertAfter, tc.insertAfter+tc.personal, 1)
 			writeFixture(t, filepath.Join(project, tc.config), []byte(withPersonal), 0644)
-			if tc.agent != "cursor" {
-				prose := append(readProjectFile(t, project, rule), []byte("Personal note\n")...)
-				writeFixture(t, filepath.Join(project, rule), prose, 0644)
-			}
+			prose := append(readProjectFile(t, project, rule), []byte("Personal note\n")...)
+			writeFixture(t, filepath.Join(project, rule), prose, 0644)
 			before := hashProjectTree(t, project)
 			diag := run(cli.ExitConflict, "uninstall", "--non-interactive", firstSource, "--project", project)
 			if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
@@ -230,16 +226,12 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 					// Restore the shared config with a personal edit outside the registration.
 					personal := bytes.ReplaceAll(originals[tc.config], []byte("echo user-hook"), []byte("echo user-hook changed"))
 					writeFixture(t, filepath.Join(project, tc.config), personal, 0644)
-					if tc.agent != "cursor" {
-						writeFixture(t, filepath.Join(project, rule), originals[rule], 0644)
-					}
+					writeFixture(t, filepath.Join(project, rule), originals[rule], 0644)
 				}
 				run(0, argv...)
 			}
 			requireExists(t, project, false, hook, skill, support)
-			if tc.agent == "cursor" {
-				requireExists(t, project, false, rule)
-			} else if prose := string(readProjectFile(t, project, rule)); strings.TrimSpace(prose) != "Personal note" {
+			if prose := string(readProjectFile(t, project, rule)); strings.TrimSpace(prose) != "Personal note" {
 				t.Fatalf("unexpected rule host: %s", prose)
 			}
 			config := string(readProjectFile(t, project, tc.config))

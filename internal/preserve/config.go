@@ -273,7 +273,7 @@ func MatchesOutput(previous realize.Target, content []byte, format adapter.Confi
 	if err != nil {
 		return false
 	}
-	_, err = bindConfigOwnership(adapter.SharedTarget{Path: previous.Path, Previous: &previous}, format, document, nil)
+	_, err = bindConfigOwnership(adapter.SharedTarget{Path: previous.Path, Previous: &previous, Observed: &adapter.ObservedFile{Content: content}}, format, document, nil)
 	return err == nil
 }
 
