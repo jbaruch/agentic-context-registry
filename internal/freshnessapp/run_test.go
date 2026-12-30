@@ -204,9 +204,9 @@ type stoppedChecker struct {
 	stop context.CancelFunc
 }
 
-func (checker *stoppedChecker) Outdated(ctx context.Context, project string) ([]dependency.OutdatedDependency, error) {
+func (checker *stoppedChecker) OutdatedReport(ctx context.Context, project string) (dependency.OutdatedReport, error) {
 	checker.stop()
-	return checker.fakeOutdatedChecker.Outdated(ctx, project)
+	return checker.fakeOutdatedChecker.OutdatedReport(ctx, project)
 }
 
 func TestRunnerDoesNotReportAStoppedCheckAsOffline(t *testing.T) {
