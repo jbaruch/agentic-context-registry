@@ -304,7 +304,10 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 			}
 		}
 		ownerKey := configOwnerKey(entry.Source, entry.ArtifactID, entry.Adapter)
-		if len(matches) == 0 || len(matches) == 1 && ambiguousRewrite(format, matches[0], locations, entry.ManagedHash) {
+		if len(matches) == 1 && ambiguousRewrite(format, matches[0], locations, entry.ManagedHash) {
+			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one entry could be ACR's %s: remove the extra copy and retry", entry.ArtifactID))
+		}
+		if len(matches) == 0 {
 			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content%s", entry.ArtifactID, expectedEntry(desired, ownerKey)))
 		}
 		if len(matches) > 1 {
@@ -359,22 +362,17 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 	return previous, nil
 }
 
-// Only a unique value can establish ownership after a rewrite. Count even
-// entries that cannot be claimed or are under another event.
+// A rewritten TOML entry is ACR's only if nothing else under the same event
+// could be: a commented or split entry may be the original. JSON has neither,
+// so its duplicates are already separate matches.
 func ambiguousRewrite(format adapter.ConfigFormat, match *configLocation, locations []*configLocation, digest string) bool {
-	if match.exactHash == digest {
+	if format != adapter.ConfigTOML || match.exactHash == digest {
 		return false
 	}
-	var value any
-	if format == adapter.ConfigTOML {
-		value = tomlEntryValue(match)
-	}
+	value := tomlEntryValue(match)
 	for _, other := range locations {
-		if other == match {
-			continue
-		}
-		if format == adapter.ConfigJSON && sameJSONBytes(match.raw, other.raw) ||
-			format == adapter.ConfigTOML && reflect.DeepEqual(value, tomlEntryValue(other)) {
+		if other != match && slices.Equal(other.container, match.container) &&
+			(other.incompleteHook() || reflect.DeepEqual(value, tomlEntryValue(other))) {
 			return true
 		}
 	}

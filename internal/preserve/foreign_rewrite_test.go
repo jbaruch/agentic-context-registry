@@ -96,18 +96,29 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 	original := strings.Replace(string(initial.Candidate.Content), "timeout = 600", "timeout = 600 # keep", 1)
 	for _, tc := range []struct{ name, content string }{
 		{"commented original and Tessl copy", original + pre + guard},
-		{"inline copy under another event", "[hooks]\nPostToolUse = [" + string(request.Desired[0].EncodedValue) + "]\n" + rewrite},
+		{"split original and Tessl copy", strings.Replace(original, "[[hooks.PreToolUse.hooks]]", "[mcp_servers.docs]\ncommand = \"docs\"\n[[hooks.PreToolUse.hooks]]", 1) + pre + guard},
 	} {
 		t.Run("uninstall with "+tc.name, func(t *testing.T) {
 			uninstall := request
 			uninstall.Desired = nil
 			uninstall.Target.Observed = ptrObserved(request.Target.Path, []byte(tc.content))
 			result, err := NewCompiler().CompileConfig(t.Context(), uninstall)
-			if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || result.Candidate != nil {
+			if err == nil || !strings.Contains(err.Error(), CodeDuplicateConfigEntry) || result.Candidate != nil {
 				t.Fatalf("uninstall accepted an ambiguous guard: %v, %v", result.Action, err)
 			}
 		})
 	}
+
+	t.Run("uninstall keeps a copy under another event", func(t *testing.T) {
+		other := "[hooks]\nPostToolUse = [" + string(request.Desired[0].EncodedValue) + "]\n"
+		uninstall := request
+		uninstall.Desired = nil
+		uninstall.Target.Observed = ptrObserved(request.Target.Path, []byte(other+rewrite))
+		result, err := NewCompiler().CompileConfig(t.Context(), uninstall)
+		if err != nil || result.Candidate == nil || !bytes.Contains(result.Candidate.Content, []byte(other)) {
+			t.Fatalf("uninstall lost the other event's copy: %v, %v", result.Action, err)
+		}
+	})
 
 	_, _, err = RemoveForeignConfigEntries(request.Format, request.Target.Path, []byte(rewrite),
 		[]ForeignSelector{{Container: request.Desired[0].Container, Kind: adapter.ConfigElement, Raw: []byte(pre + guard)}},
@@ -174,12 +185,8 @@ func TestUninstallConfigCopyUnderAnotherEvent(t *testing.T) {
 			Format: adapter.ConfigJSON,
 			Target: adapter.SharedTarget{Previous: &prev, Path: prev.Path, Observed: ptrObserved(prev.Path, content)},
 		})
-		if value == reordered {
-			if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || result.Candidate != nil {
-				t.Fatalf("uninstall accepted an ambiguous rewrite: %v, %v", result.Action, err)
-			}
-		} else if err != nil || result.Candidate == nil || !bytes.Contains(result.Candidate.Content, []byte(`"Start":[`+written+`]`)) || bytes.Count(result.Candidate.Content, []byte(written)) != 1 {
-			t.Fatalf("exact uninstall should keep only the other event's copy: %v, %v", result.Action, err)
+		if err != nil || result.Candidate == nil || !bytes.Contains(result.Candidate.Content, []byte(`"Start":[`+written+`]`)) || bytes.Count(result.Candidate.Content, []byte(written)) != 1 {
+			t.Fatalf("uninstall should keep only the other event's copy: %v, %v", result.Action, err)
 		}
 	}
 }
