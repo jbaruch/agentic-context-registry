@@ -42,6 +42,14 @@ An include naming an instruction host this run writes resolves even when that fi
 
 Grok emits these hook artifacts in Linux and macOS Git checkouts only when at least one supported package hook is realized. See [Grok](#grok) for runtime requirements and the scope of native verification.
 
+ACR delivers each package rule once per selected agent on repeated realization in the following project layouts.
+
+- An empty project, root `AGENTS.md`, or Claude notes in `CLAUDE.md` or `.claude/CLAUDE.md`, alone or alongside `AGENTS.md`.
+- `CLAUDE.md` linked to `AGENTS.md` or importing it with a standalone `@AGENTS.md` line.
+- A regular `AGENTS.override.md` beside `AGENTS.md`. A selection that requires incompatible hosts reports a conflict before writing.
+
+ACR uses the files the agent opens, including the stored spelling on a case-insensitive volume and the resolved Claude paths described under [snapshot implementations](#snapshot-implementations). For unlisted layouts, compatibility means preserving rule delivery to readers that received the rule in v0.25.0. ACR uses the same standalone-import convention. When Claude and Codex reach a common file through different imports, ACR can explicitly import the direct Codex host into Claude’s instructions. Codex then reads the block even if its host imports another file. With Codex and Cursor selected, a `CLAUDE.md` link to an override that imports `AGENTS.md` still gives Cursor two copies, as in v0.25.0.
+
 On a fresh install with Claude, Codex and either Grok or Copilot, ACR creates a managed `@AGENTS.md` import in `CLAUDE.md`. All three read the same package block. When Cursor shares the root with Claude, ACR also adds this import beside existing notes in `CLAUDE.md`.
 
 Claude Code loads both `CLAUDE.md` and `.claude/CLAUDE.md` and follows their imports. ACR writes one package block to a host Claude reads. For independent Claude roots, it prefers root `CLAUDE.md`. Codex reads `AGENTS.override.md` first, then falls back to `AGENTS.md`. ACR writes its block directly in that file because Codex treats standalone `@` lines as text. In a project using `AGENTS.source.md`, remove the override after preserving any instructions in the source. Even an empty override hides the generated root from Codex. If Claude imports the Codex host, both agents read the same block. When Antigravity needs root `AGENTS.md` and Codex needs its override, Claude can import either file. Importing both would load each rule twice, so realization names the two hosts and asks you to keep one import.

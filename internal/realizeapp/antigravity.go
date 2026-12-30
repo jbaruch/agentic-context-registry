@@ -33,12 +33,20 @@ func hasCarriedAntigravity(carried realize.Ledger) bool {
 // When Antigravity is selected, delegated rules must be produced in this run.
 // Carried ownership can cause duplicate delivery but cannot prove current delivery.
 func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Intent, scoped, carried realize.Ledger, snapshot adapter.Snapshot, selected []string, temporarySelection bool, projectDirectory string, override []string) error {
+	sharedRoot := adapter.AntigravityRuleFile
+	if slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Rules) != 0 }) {
+		var err error
+		sharedRoot, err = adapter.SharedRuleRoot(snapshot)
+		if err != nil {
+			return err
+		}
+	}
 	selectedAntigravity := slices.Contains(selected, "antigravity")
 	// A companion-only run need not produce artifacts for Antigravity, but
 	// must keep delivering rules whose root host this run owns.
 	var scopedRootEntries []realize.Entry
 	if !selectedAntigravity {
-		if i := slices.IndexFunc(scoped.Targets, func(target realize.Target) bool { return target.Path == "AGENTS.md" }); i >= 0 {
+		if i := slices.IndexFunc(scoped.Targets, func(target realize.Target) bool { return target.Path == sharedRoot }); i >= 0 {
 			scopedRootEntries = scoped.Targets[i].Entries
 		}
 	}
@@ -58,7 +66,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 				if planned {
 					hosts[e.Source] = append(hosts[e.Source], target)
 				}
-				if target == "AGENTS.md" {
+				if target == sharedRoot {
 					rootRules[e.Source] = true
 				}
 			case strings.HasPrefix(target, ".cursor/rules/"):
@@ -77,7 +85,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 			continue
 		}
 		observe(i.Path, i.Entries, true)
-		if i.Path == "AGENTS.md" {
+		if i.Path == sharedRoot {
 			plannedRoot = &i
 		}
 		if tree := path.Dir(path.Dir(i.Path)); path.Base(i.Path) == "SKILL.md" && (tree == realize.SharedSurfaceRoot && i.Owner == realize.OwnerCoordinator || tree == antigravity.SkillsRoot) {
@@ -114,7 +122,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 		needsRoot := selectedAntigravity || slices.ContainsFunc(scopedRootEntries, func(entry realize.Entry) bool {
 			return entry.ArtifactKind == realize.ArtifactManagedBlock && entry.Source == p.Source
 		})
-		if needsRoot && len(p.Manifest.Artifacts.Rules) > 0 && !slices.Contains(hosts[p.Source], adapter.AntigravityRuleFile) {
+		if needsRoot && len(p.Manifest.Artifacts.Rules) > 0 && !slices.Contains(hosts[p.Source], sharedRoot) {
 			return diagnostic.WithAdvice(fmt.Errorf("Antigravity rules from %s are planned in %q", p.Source, hosts[p.Source]), "run "+cli.ProjectCommand(projectDirectory, "acr", "realize")+" without --agent to refresh the owner of root AGENTS.md")
 		}
 		artifacts := p.Manifest.Artifacts
@@ -127,7 +135,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 		if plannedRoot != nil {
 			content = plannedRoot.Content
 		} else {
-			file, err := snapshot.ReadFile("AGENTS.md")
+			file, err := snapshot.ReadFile(sharedRoot)
 			if err != nil {
 				return fmt.Errorf("inspect Antigravity rule host AGENTS.md: %w", err)
 			}
