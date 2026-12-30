@@ -73,3 +73,11 @@ func TestDeclarationRemovalKeepsUnrelatedYAML(t *testing.T) {
 		})
 	}
 }
+
+func TestFreshnessEditProtectsBlockComments(t *testing.T) {
+	before := "schemaVersion: 6\nfreshness: |- # offline policy\n  none\n # consult team before changing agents\nagents: [codex]\n"
+	got, err := PreserveSelectionEdit([]byte(before), []byte("schemaVersion: 6\nfreshness: install\nagents: [codex]\n"))
+	if err == nil && (!strings.Contains(string(got), "# offline policy") || !strings.Contains(string(got), "# consult team")) {
+		t.Fatalf("edit lost comments: %q", got)
+	}
+}

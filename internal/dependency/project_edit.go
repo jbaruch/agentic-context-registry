@@ -379,6 +379,9 @@ func (e *projectEdit) value(parent, old, previous, next *yaml.Node) error {
 		if err != nil {
 			return err
 		}
+		if old.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 && strings.Contains(e.source[pos:end], "#") {
+			return fmt.Errorf("cannot preserve comments at agents.yaml line %d. Change this value manually and retry", old.Line)
+		}
 		scalar := *next
 		if scalar.ShortTag() == "!!str" {
 			scalar.Style |= old.Style & (yaml.DoubleQuotedStyle | yaml.SingleQuotedStyle)

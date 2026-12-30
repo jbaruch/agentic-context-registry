@@ -4,7 +4,7 @@ exit 4
 stdout
 stderr
 acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
-4 skills pending for Antigravity.
+4 skills pending for Antigravity. To allow Antigravity to share plugin skills, pass --shared-skills to init.
   - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
 Nothing was written. Then retry: acr install --non-interactive --project '<project>'
 
@@ -17,7 +17,7 @@ Which agent should write the root AGENTS.md that Antigravity reads?
   1) codex — select antigravity, codex
   2) Cancel
 Answer with a number or a name: acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
-4 skills pending for Antigravity.
+4 skills pending for Antigravity. To allow Antigravity to share plugin skills, pass --shared-skills to init.
   - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
 Nothing was written. Then retry: acr install --project '<project>'
 
@@ -30,7 +30,7 @@ Which agent should write the root AGENTS.md that Antigravity reads?
   1) codex — select antigravity, codex
   2) Cancel
 Answer with a number or a name: acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
-4 skills pending for Antigravity.
+4 skills pending for Antigravity. To allow Antigravity to share plugin skills, pass --shared-skills to init.
   - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
 Nothing was written. Then retry: acr install --project '<project>'
 
@@ -44,7 +44,10 @@ stderr
 Which agent should write the root AGENTS.md that Antigravity reads?
   1) codex — select antigravity, codex
   2) Cancel
-Answer with a number or a name: shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
+Answer with a number or a name: Antigravity needs shared skills. Enable sharedSkills and make plugin skills available to agents that read .agents/skills?
+  1) No, keep skills private [selected]
+  2) Yes, enable shared skills
+Answer with a number or a name, or press Enter to accept the selection: shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.
 
@@ -59,7 +62,10 @@ Which agent should write the root AGENTS.md that Antigravity reads?
   1) codex — select antigravity, codex
   2) claude-code — select antigravity, claude-code
   3) Cancel
-Answer with a number or a name: shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
+Answer with a number or a name: Antigravity needs shared skills. Enable sharedSkills and make plugin skills available to agents that read .agents/skills?
+  1) No, keep skills private [selected]
+  2) Yes, enable shared skills
+Answer with a number or a name, or press Enter to accept the selection: shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.
 
@@ -86,6 +92,9 @@ Which agent should write the root AGENTS.md that Antigravity reads?
   1) codex — select antigravity, codex
   2) claude-code — select antigravity, claude-code
   3) Cancel
-Answer with a number or a name: local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
+Answer with a number or a name: Antigravity needs shared skills. Enable sharedSkills and make plugin skills available to agents that read .agents/skills?
+  1) No, keep skills private [selected]
+  2) Yes, enable shared skills
+Answer with a number or a name, or press Enter to accept the selection: local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.
 shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.

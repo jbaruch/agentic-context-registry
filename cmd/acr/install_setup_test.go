@@ -49,19 +49,14 @@ func TestInstallSetupChoices(t *testing.T) {
 		if !strings.Contains(run.stderr, "\nacr init") {
 			t.Error(run.stderr)
 		}
-		for _, part := range []string{"acr init --agent codex --agent cursor --freshness outdated", "acr init --agent cursor --freshness outdated", "--project '" + p.root + "'", "acr install --non-interactive --lock-only", "-- '../team plugin'"} {
+		for _, part := range []string{"cursor", "codex", "outdated", cli.ProjectCommand(p.root, "acr", "init"), "acr init --agent NAME ... --non-interactive"} {
 			if !strings.Contains(run.stderr, part) {
 				t.Errorf("missing %q in %s", part, run.stderr)
 			}
 		}
 		p.assertUnchanged(before, "unconfirmed selection")
-		run = p.run(2, "install", "--agent", "cursor", "--non-interactive")
-		if !strings.Contains(run.stderr, "acr init --agent codex --agent cursor") || strings.Contains(run.stderr, "--freshness") {
-			t.Fatal(run.stderr)
-		}
-		p.assertUnchanged(before, "unconfirmed agent")
 		run = p.run(2, "install", "--freshness", "outdated", "--json")
-		if !strings.Contains(run.stderr, "acr init --agent codex --freshness outdated") || !strings.Contains(run.stderr, "acr install --json") {
+		if !strings.Contains(run.stderr, "none to outdated") || !strings.Contains(run.stderr, cli.ProjectCommand(p.root, "acr", "init")) {
 			t.Fatal(run.stderr)
 		}
 		p.assertUnchanged(before, "unconfirmed policy")

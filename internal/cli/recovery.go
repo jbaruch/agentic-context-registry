@@ -25,21 +25,6 @@ func RecoveryCommand(ctx context.Context, command Command, agents []string) stri
 	return line.recoveryCommand(command, agents)
 }
 
-// InstallSetupCommand applies the proposed settings even when install was a preview.
-func InstallSetupCommand(ctx context.Context, agents []string, sharing bool) string {
-	line, _ := ctx.Value(commandLineKey{}).(commandLine)
-	line.options = slices.DeleteFunc(slices.Clone(line.options), func(option []string) bool {
-		return option[0] == "--dry-run"
-	})
-	if !slices.ContainsFunc(line.options, func(option []string) bool { return option[0] == "--non-interactive" }) {
-		line.options = append(line.options, []string{"--non-interactive"})
-	}
-	if sharing {
-		line.options = append([][]string{{"--shared-skills"}}, line.options...)
-	}
-	return line.recoveryCommand(CommandInit, agents)
-}
-
 // InstallAfterSetupCommand retries the original install with the saved setup.
 func InstallAfterSetupCommand(ctx context.Context) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)

@@ -4,12 +4,12 @@ exit 4
 stdout
 stderr
 acr init: antigravity cannot load 18 rules from jbaruch/coding-policy.
-4 skills pending for Antigravity.
+4 skills pending for Antigravity. To allow Antigravity to share plugin skills, pass --shared-skills to init.
   - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
 Nothing was written.
 
 follow printed command
-$ acr init --agent antigravity --agent codex --non-interactive
+$ acr init --agent antigravity --agent codex --shared-skills --non-interactive
 exit 0
 stdout
 Selected agents in agents.yaml with freshness none:

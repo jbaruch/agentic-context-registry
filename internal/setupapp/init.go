@@ -293,7 +293,7 @@ func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) 
 			fix:   " once codex or claude-code realizes package rules into root AGENTS.md",
 		}
 		if conflict.Kind == adapter.ConflictAntigravitySkills {
-			found.fix = " (ACR enables shared skills when a plugin needs them)"
+			found.fix = " (enable shared skills in init to load plugin skills)"
 		}
 		return found
 	case adapter.ConflictAntigravityRuleContent:

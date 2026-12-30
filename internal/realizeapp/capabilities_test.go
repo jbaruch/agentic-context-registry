@@ -34,7 +34,7 @@ func TestInstallCapabilityPreflightOwnerReport(t *testing.T) {
 	err = checkProjectCapabilities(t.Context(), root, &project, packages, cli.CommandInstall)
 	var refusal *cli.Error
 	const want = `antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
-7 skills pending for Antigravity.
+7 skills pending for Antigravity. To allow Antigravity to share plugin skills, pass --shared-skills to init.
   - Run acr init --agent antigravity --agent codex --non-interactive
 Nothing was written. Then retry: acr install`
 	if !errors.As(err, &refusal) || refusal.Message != want || !project.SharedSkills {

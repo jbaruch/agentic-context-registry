@@ -431,8 +431,8 @@ func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
 	if !ok || details["code"] != "unsupported_adapter_capability" || len(combos) != 2 || combos[0].(map[string]any)["source"] != alpha.source {
 		t.Fatalf("capability JSON: %s", failed.stderr)
 	}
-	project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
-	installed := project.run(0, "install", alpha.source, "--non-interactive")
+	installed := project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--shared-skills", "--non-interactive")
+	project.run(0, "install", alpha.source, "--non-interactive")
 	if !loadJourneyState(t, project).Project.SharedSkills || strings.Count(installed.stderr, "Enabled shared skills") != 1 {
 		t.Fatalf("auto-fix: %s", installed.stderr)
 	}
@@ -497,6 +497,7 @@ func TestSharedSkillPreflightChecksOnlyPackageFiles(t *testing.T) {
 	if err := os.Remove(project.path(guide)); err != nil {
 		t.Fatal(err)
 	}
+	project.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--freshness", "none")
 	project.run(0, args...)
 	assertProjectFile(t, project, note, "My notes\n", 0644)
 }
@@ -505,6 +506,7 @@ func pasteRecovery(t *testing.T, dir, line string) string {
 	t.Helper()
 	command := exec.Command("sh", "-c", line)
 	command.Dir = dir
+	command.Env = append(command.Environ(), "PATH="+filepath.Dir(journeyBuiltBinary(t))+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var stdout, stderr strings.Builder
 	command.Stdout = &stdout
 	command.Stderr = &stderr
@@ -534,6 +536,9 @@ func TestInitRecoveryCommandsLoadLockedPlugins(t *testing.T) {
 			t.Setenv(journeySubprocessEndpoint, github.Endpoint())
 			t.Setenv("ACR_TEST_BINARY", os.Args[0])
 			const fixtureCLI = `acr() { "$ACR_TEST_BINARY" -- "$@"; }; `
+			if keep == "Antigravity" {
+				command += " --shared-skills"
+			}
 			fixed := pasteRecovery(t, dir, fixtureCLI+command)
 			_, next, ok := strings.Cut(fixed, "To load the locked plugins, run ")
 			if !ok {
@@ -545,7 +550,7 @@ func TestInitRecoveryCommandsLoadLockedPlugins(t *testing.T) {
 	}
 }
 
-func TestAutomaticSharingPreservesProjectYAML(t *testing.T) {
+func TestSharingOptInPreservesProjectYAML(t *testing.T) {
 	for _, command := range []string{"install", "init", "realize", "update"} {
 		t.Run(command, func(t *testing.T) {
 			github := newJourneyGitHub(t)
@@ -555,36 +560,21 @@ func TestAutomaticSharingPreservesProjectYAML(t *testing.T) {
 			project.run(0, "install", plugin.source, "--lock-only", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			const settings = "# Team routing\r\nschemaVersion: 6\r\nfreshness: none\r\nagents: [codex, antigravity]\r\nsharedSkills: false # Keep private\r\ndependencies:\r\n  - source: github:example/alpha\r\n    requested: latest\r\n"
 			reverify2Put(t, project.root, "agents.yaml", settings, 0644)
-			if command == "update" {
-				before := project.snapshot()
-				preview := project.run(0, command, "--dry-run", "--non-interactive")
-				project.assertUnchanged(before, "update preview")
-				if strings.Count(preview.stderr, "Would change sharedSkills from false to true") != 1 {
-					t.Fatal(preview.stderr)
-				}
+			before := project.snapshot()
+			refusal := project.run(2, command, "--non-interactive")
+			project.assertUnchanged(before, "saved sharing preference")
+			if !strings.Contains(refusal.stderr, "--shared-skills") {
+				t.Fatal(refusal.stderr)
 			}
-			var changed journeyRun
-			if command == "install" {
-				before := project.snapshot()
-				refusal := project.run(2, command, "--non-interactive")
-				project.assertUnchanged(before, "saved sharing preference")
-				if !strings.Contains(refusal.stderr, "acr init --agent antigravity --agent codex --shared-skills") {
-					t.Fatal(refusal.stderr)
-				}
-				changed = project.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--non-interactive")
-			} else {
-				changed = project.run(0, command, "--non-interactive")
-			}
-			if command == "update" && strings.Count(changed.stdout+changed.stderr, "acr realize") > 1 {
-				t.Fatalf("duplicate follow-up: %s%s", changed.stdout, changed.stderr)
-			}
+			changed := project.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--non-interactive")
 			if strings.Count(changed.stderr, "Changed sharedSkills from false to true in agents.yaml so Antigravity can load plugin skills.") != 1 {
 				t.Fatal(changed.stderr)
 			}
 			assertProjectFile(t, project, "agents.yaml", strings.Replace(settings, "sharedSkills: false", "sharedSkills: true", 1), 0644)
 			missing := strings.Replace(settings, "sharedSkills: false # Keep private\r\n", "", 1)
 			reverify2Put(t, project.root, "agents.yaml", missing, 0644)
-			enabled := project.run(0, command, "--non-interactive")
+			project.run(2, command, "--non-interactive")
+			enabled := project.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--non-interactive")
 			if strings.Count(enabled.stderr, "Enabled shared skills") != 1 {
 				t.Fatal(enabled.stderr)
 			}

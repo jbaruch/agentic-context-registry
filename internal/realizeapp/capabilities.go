@@ -17,6 +17,11 @@ import (
 )
 
 type hostChoiceKey struct{}
+type sharingConfirmationKey struct{}
+
+func WithSharingConfirmation(ctx context.Context, confirm func(context.Context) error) context.Context {
+	return context.WithValue(ctx, sharingConfirmationKey{}, confirm)
+}
 
 type initMigrationKey struct{}
 
@@ -85,7 +90,7 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			if autoShare {
 				refused.Skills = skills
 			}
-			refused.WouldEnableSharing = !originalSharing && choice == RuleConsumer && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
+			refused.WouldEnableSharing = !originalSharing && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
 			refused.Choices = selectionCommands(ctx, choice, options)
 			return capabilityError(ctx, refused, command, true)
 		}
@@ -93,7 +98,16 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	if project.SharedSkills {
 		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 		if skills > 0 && (!originalSharing || command == cli.CommandInstall) {
-			return checkNewSharedTrees(root, packages, originalSharing)
+			if err := checkNewSharedTrees(root, packages, originalSharing); err != nil {
+				return err
+			}
+			if !originalSharing {
+				if confirm, ok := ctx.Value(sharingConfirmationKey{}).(func(context.Context) error); ok {
+					return confirm(ctx)
+				}
+				project := cli.RecoveryProject(ctx, root.Name())
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("Antigravity needs sharedSkills enabled to load plugin skills from .agents/skills. Nothing was written. Review sharing with\n%s\nTo opt in explicitly, pass --shared-skills.", cli.ProjectCommand(project, "acr", "init"))
+			}
 		}
 	}
 	return nil

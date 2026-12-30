@@ -129,7 +129,7 @@ func (err *UnsupportedError) TextMessage() string {
 		}
 		status := fmt.Sprintf("%d %s pending for Antigravity.", err.Skills, label)
 		if err.WouldEnableSharing && len(err.Choices) > 0 {
-			status += " Keeping Antigravity enables shared skills."
+			status += " To allow Antigravity to share plugin skills, pass --shared-skills to init."
 		}
 		lines = append(lines, status)
 	}

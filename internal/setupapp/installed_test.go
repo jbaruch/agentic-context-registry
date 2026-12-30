@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
@@ -86,7 +85,7 @@ func TestFirstSetupSelectsCompatibleInstalledAgents(t *testing.T) {
 		},
 		"antigravity needs sharedSkills and the command drops cursor": {
 			commands: []string{"agy", "codex", "cursor-agent"}, wantAgents: []string{"codex", "cursor"},
-			wantNotice: []string{"detected_agent_not_selected: antigravity was detected", "package skills only with 'sharedSkills: true'", "run 'acr init --agent antigravity --agent codex' in the project directory, which leaves out cursor (ACR enables shared skills when a plugin needs them)"},
+			wantNotice: []string{"detected_agent_not_selected: antigravity was detected", "package skills only with 'sharedSkills: true'", "run 'acr init --agent antigravity --agent codex' in the project directory, which leaves out cursor (enable shared skills in init to load plugin skills)"},
 		},
 		"cursor beside project antigravity and codex": {
 			project: []string{"antigravity", "codex"}, commands: []string{"cursor-agent"}, wantAgents: []string{"antigravity", "codex"},
@@ -551,7 +550,7 @@ func TestInstallExpandsAgentAllOnBareAndConfiguredInstalls(t *testing.T) {
 		t.Fatalf("bare install --agent all: calls %+v, stderr %s", inner.calls, stderr)
 	}
 	_, stderr, code = runSetupCLI(t, app, "install", "--project", storedProject(t), "--agent", "all")
-	if code != cli.ExitUsage || !strings.Contains(stderr, "acr init --agent claude-code --agent codex") || len(inner.calls) != 1 {
+	if code != cli.ExitUsage || !strings.Contains(stderr, "acr init --project") || len(inner.calls) != 1 {
 		t.Fatal(stderr)
 	}
 }
@@ -575,15 +574,7 @@ func TestInstallConfirmsOneAddition(t *testing.T) {
 	prompt := &recordingPrompter{interactive: true}
 	app := installedApplication(dependency.NewApplication(nil), prompt, nil)
 	args := []string{"install", "--project", root, "--agent", "cursor", "--agent", "codex"}
-	_, stderr, code := runSetupCLI(t, app, append(args, "--non-interactive")...)
-	if code != cli.ExitUsage || strings.Count(stderr, "acr init ") != 1 || !strings.Contains(stderr, "acr init --agent codex --agent cursor") {
-		t.Errorf("recovery: %d %s", code, stderr)
-	}
-	_, stderr, code = runSetupCLI(t, app, "install", "--project", root, "--non-interactive", "--agent", "cursor", "--agent", "cursor")
-	if code != cli.ExitUsage || !strings.Contains(stderr, "acr init --agent cursor --non-interactive") {
-		t.Errorf("repeated agent hid the replacement: %d %s", code, stderr)
-	}
-	_, stderr, code = runSetupCLI(t, app, args...)
+	_, stderr, code := runSetupCLI(t, app, args...)
 	q, ok := prompt.question("install-setup")
 	if code != cli.ExitUsage || !ok || len(q.Options) != 2 || q.Options[0].Value != "add" || q.Options[1].Value != "cancel" {
 		t.Fatalf("confirmation: %+v, %d %s", q, code, stderr)
@@ -598,7 +589,7 @@ func TestInstallPreviewRequiresTheSameSetupAsApply(t *testing.T) {
 	args := []string{"install", "--project", root, "--agent", "cursor", "--freshness", "none", "--non-interactive"}
 	_, refusal, code := runSetupCLI(t, app, args...)
 	out, preview, previewCode := runSetupCLI(t, app, append(args, "--dry-run")...)
-	if code != cli.ExitUsage || previewCode != code || strings.Replace(preview, " --dry-run", "", 1) != refusal || !strings.Contains(preview, "acr init --agent codex --agent cursor --freshness none") || strings.Contains(out, "Rerun without") {
+	if code != cli.ExitUsage || previewCode != code || preview != refusal || !strings.Contains(preview, cli.ProjectCommand(root, "acr", "init")+"\n") || !strings.Contains(preview, "acr init --agent NAME ... --non-interactive") || strings.Contains(preview, "--agent cursor") || strings.Contains(out, "Rerun without") {
 		t.Fatalf("apply %d %s, preview %d %s %s", code, refusal, previewCode, out, preview)
 	}
 	if !reflect.DeepEqual(before, hashTree(t, root)) {
@@ -618,7 +609,7 @@ func TestInstallPolicyRecoveryWithoutAgents(t *testing.T) {
 	if out, err := exec.Command("git", "-C", root, "check-ignore", dependency.LockFilename).CombinedOutput(); err != nil {
 		t.Fatalf("initial lock should be ignored: %s %v", out, err)
 	}
-	if _, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--freshness", "none", "--non-interactive"); code != cli.ExitUsage || !strings.Contains(stderr, "acr init --freshness none --non-interactive --project '"+root+"'") {
+	if _, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--freshness", "none", "--non-interactive"); code != cli.ExitUsage || !strings.Contains(stderr, "acr init --project '"+root+"'") {
 		t.Fatalf("recovery %d: %s", code, stderr)
 	}
 	_, stderr, code := runSetupCLI(t, app, "init", "--freshness", "none", "--non-interactive", "--project", root)
@@ -650,7 +641,7 @@ func TestInstallProtectsExplicitSharing(t *testing.T) {
 	args := []string{"install", "--project", root, "--agent", "antigravity", "--non-interactive", "file:" + source}
 	for _, extra := range [][]string{{"--dry-run"}, nil} {
 		_, stderr, code := runSetupCLI(t, app, append(args, extra...)...)
-		if code != cli.ExitUsage || !strings.Contains(stderr, "sharedSkills") || !strings.Contains(stderr, "acr init --agent antigravity --shared-skills") || !reflect.DeepEqual(before, hashTree(t, root)) {
+		if code != cli.ExitUsage || !strings.Contains(stderr, "sharedSkills") || !strings.Contains(stderr, cli.ProjectCommand(root, "acr", "init")) || !reflect.DeepEqual(before, hashTree(t, root)) {
 			t.Fatalf("saved sharing with %v: %d %s", extra, code, stderr)
 		}
 	}
@@ -1334,7 +1325,7 @@ func TestInstallAsksBeforeSharingSkills(t *testing.T) {
 	}
 }
 
-func TestInstallSuggestsCompatibleSelections(t *testing.T) {
+func TestInstallChecksNewRuleWithAddedAgent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("local package installs require Unix")
 	}
@@ -1344,26 +1335,42 @@ func TestInstallSuggestsCompatibleSelections(t *testing.T) {
 	if err := os.CopyFS(source, os.DirFS("../../examples/minimal")); err != nil {
 		t.Fatal(err)
 	}
-	app := NewApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, machineWith(), unreachableGitHub{})
-	if _, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--lock-only", "file:"+source); code != 0 {
+	prompt := &recordingPrompter{interactive: true, answers: map[string]Answer{"install-setup": {Values: []string{"add"}}}}
+	app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith(), unreachableGitHub{})
+	before := hashTree(t, root)
+	args := []string{"install", "--project", root, "--agent", "cursor", "--lock-only", "file:" + source}
+	for _, extra := range [][]string{{"--dry-run"}, nil} {
+		_, stderr, code := runSetupCLI(t, app, append(args, extra...)...)
+		if code != cli.ExitConflict || !strings.Contains(stderr, "twice") || !reflect.DeepEqual(hashTree(t, root), before) {
+			t.Fatalf("incompatible addition %v: exit %d: %s", extra, code, stderr)
+		}
+	}
+}
+
+func TestInitAddingAntigravityProtectsLockedSkills(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := configuredProject(t, "schemaVersion: 6\nagents: [codex]\nfreshness: none\nsharedSkills: false # private\n")
+	source := filepath.Join(t.TempDir(), "skill")
+	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
+		t.Fatal(err)
+	}
+	prompt := &recordingPrompter{interactive: true}
+	app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith(), unreachableGitHub{})
+	if _, stderr, code := runSetupCLI(t, app, "install", "--lock-only", "--project", root, "file:"+source); code != 0 {
 		t.Fatal(stderr)
 	}
 	before := hashTree(t, root)
-	args := []string{"install", "--project", root, "--non-interactive", "--agent", "cursor", "--agent", "cursor"}
-	_, stderr, code := runSetupCLI(t, app, args...)
-	replacement := []string{"init", "--agent", "cursor", "--non-interactive"}
-	command := cli.ProjectCommand(root, append([]string{"acr"}, replacement...)...)
-	if code != cli.ExitUsage || strings.Count(stderr, "acr init ") != 1 || !slices.Contains(strings.Split(stderr, "\n"), command) {
-		t.Errorf("replacement: exit %d: %s", code, stderr)
+	args := []string{"init", "--project", root, "--agent", "codex", "--agent", "antigravity"}
+	for _, extra := range [][]string{{"--non-interactive"}, nil} {
+		_, stderr, code := runSetupCLI(t, app, append(args, extra...)...)
+		if code != cli.ExitUsage || !reflect.DeepEqual(before, hashTree(t, root)) {
+			t.Fatalf("unapproved sharing %v: exit %d: %s", extra, code, stderr)
+		}
 	}
-	_, stderr, code = runSetupCLI(t, app, append(args, "--agent", "antigravity")...)
-	if code != cli.ExitUsage || strings.Contains(stderr, "acr init ") || strings.Contains(stderr, "\nacr install ") || !strings.Contains(stderr, "twice") {
-		t.Errorf("conflicting selections: exit %d: %s", code, stderr)
-	}
-	if !reflect.DeepEqual(hashTree(t, root), before) {
-		t.Fatal("checking recovery commands changed the project")
-	}
-	if _, stderr, code := runSetupCLI(t, app, append(replacement, "--project", root)...); code != 0 {
-		t.Fatalf("replacement failed: %d: %s", code, stderr)
+	if _, ok := prompt.question("shared-skills"); !ok {
+		t.Fatal("init skipped the sharing question")
 	}
 }

@@ -43,6 +43,7 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, r
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	if application.interactive(invocation) && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
 		ctx = realizeapp.WithHostChoice(ctx, application.chooseHost)
+		ctx = realizeapp.WithSharingConfirmation(ctx, application.confirmSharing)
 	}
 	invocation, err := application.expandAllAgents(ctx, invocation)
 	if err != nil {

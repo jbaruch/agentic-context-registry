@@ -53,7 +53,8 @@ func ValidateInstallSource(invocation cli.Invocation) error {
 // Execute dispatches dependency-state commands and preserves the shared CLI contract.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (output cli.Result, executeErr error) {
 	preflight := installPreflight{check: application.preflight, preview: invocation.DryRun}
-	if preflight.check != nil && !invocation.LockOnly && (invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
+	addingAgentsWithPackage := invocation.AddingInstallAgents && !invocation.Reconcile
+	if preflight.check != nil && (!invocation.LockOnly || addingAgentsWithPackage) && (invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
 		preflight.command = invocation.Command
 		defer func() {
 			executeErr = WithPackageCleanup(executeErr, preflight.release())
