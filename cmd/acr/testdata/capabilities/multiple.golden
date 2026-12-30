@@ -18,6 +18,5 @@ exit 4
 stdout
 stderr
 acr install: grok cannot load 1 script from jbaruch/coding-policy.
-7 skills pending for Antigravity.
   - Remove the unsupported selection or artifact.
 Nothing was written. Then retry: acr install --non-interactive --project '<project>'

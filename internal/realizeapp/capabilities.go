@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -53,9 +54,7 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		skills += len(pkg.Manifest.Artifacts.Skills)
 	}
 	needsSkills := skills > 0 && slices.Contains(project.Agents, "antigravity")
-	layout, shared := ProjectSkillLayout(ctx, project.Agents, originalSharing, skills > 0)
-	project.SharedSkills = shared
-	refused, err := selectionRefusal(ctx, root, *project, packages, layout, len(packages) != 0 && (command == cli.CommandInit || command == cli.CommandUpdate || needsSkills))
+	layout, refused, err := fittingSelection(ctx, root, project, packages, originalSharing, skills > 0, len(packages) != 0 && (command == cli.CommandInit || command == cli.CommandUpdate || needsSkills))
 	if err != nil {
 		return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
 	}
@@ -79,12 +78,14 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			}
 		}
 		if refused != nil {
-			if needsSkills {
+			if needsSkills && slices.ContainsFunc(refused.Combinations, func(c adapter.UnsupportedCombination) bool {
+				return c.AdapterID == "antigravity" && (c.Kind == adapter.ArtifactSkill || c.Kind == adapter.ArtifactScript)
+			}) {
 				refused.Skills = skills
 			}
 			refused.WouldEnableSharing = !originalSharing && choice == RuleConsumer && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
 			refused.Choices = selectionCommands(ctx, choice, options)
-			return capabilityError(ctx, refused, command, true)
+			return capabilityError(ctx, refused, command, nil, true)
 		}
 	}
 	if skills > 0 && slices.Contains(project.Agents, "grok") {
@@ -99,6 +100,27 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		}
 	}
 	return nil
+}
+
+// fittingSelection validates project.Agents with the layout ProjectSkillLayout
+// prefers. Shared folders are only preferred for Antigravity, and their longer
+// skill paths in root rules must not refuse a selection the native folders fit.
+func fittingSelection(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, sharing, skills, candidate bool) (adapter.SkillLayout, *adapter.UnsupportedError, error) {
+	layout, shared := ProjectSkillLayout(ctx, project.Agents, sharing, skills)
+	project.SharedSkills = shared
+	refused, err := selectionRefusal(ctx, root, *project, packages, layout, candidate)
+	if err != nil || len(refused.Combinations) == 0 || sharing || !shared {
+		return layout, refused, err
+	}
+	native := adapter.Selection{Agents: project.Agents}.SkillLayout(ctx)
+	nativeProject := *project
+	nativeProject.SharedSkills = false
+	nativeRefused, err := selectionRefusal(ctx, root, nativeProject, packages, native, candidate)
+	if err != nil || len(nativeRefused.Combinations) != 0 {
+		return layout, refused, err
+	}
+	project.SharedSkills = false
+	return native, nativeRefused, nil
 }
 
 // ProjectSkillLayout selects the shared or native folders for a full project selection.
@@ -161,9 +183,9 @@ func selectionCommands(ctx context.Context, choice Choice, options []SelectionOp
 		label := "  - Run "
 		switch {
 		case choice == RuleConsumer && option.Name == "cursor":
-			label = "Keep Cursor: "
+			label = "Remove Antigravity: "
 		case choice == RuleConsumer:
-			label = "Keep Antigravity: "
+			label = "Remove Cursor: "
 		case len(commands) > 0:
 			label = "  - Or run "
 		}
@@ -209,9 +231,7 @@ func closestSelection(ctx context.Context, root *os.Root, project dependency.Pro
 		}
 		seen[key] = true
 		project.Agents = ids
-		layout, shared := ProjectSkillLayout(ctx, ids, sharing, skills)
-		project.SharedSkills = shared
-		refused, err := selectionRefusal(ctx, root, project, packages, layout, true)
+		layout, refused, err := fittingSelection(ctx, root, &project, packages, sharing, skills, true)
 		if err != nil {
 			return nil, "", err
 		}
@@ -356,7 +376,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 			for _, intent := range intents {
 				if rules && intent.Path == adapter.AntigravityRuleFile && adapter.VerifyAntigravityRuleContent(intent.Content) != nil {
 					if size := len(intent.Content); size > adapter.AntigravityRuleFileLimit {
-						refused.SelectionNote = fmt.Sprintf("Antigravity would truncate AGENTS.md (%d bytes, limit %d bytes).", size, adapter.AntigravityRuleFileLimit)
+						refused.SelectionNote = antigravitySizeNote(size)
 					}
 					conflicts = append(conflicts, adapter.SelectionConflict{Kind: adapter.ConflictAntigravityRuleContent, Agents: []string{"antigravity"}})
 				}
@@ -392,6 +412,18 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		}
 	}
 	return nil
+}
+
+func antigravitySizeNote(size int) string {
+	return fmt.Sprintf("AGENTS.md with package rules comes to %s bytes; Antigravity reads %s.", groupDigits(size), groupDigits(adapter.AntigravityRuleFileLimit))
+}
+
+func groupDigits(n int) string {
+	digits := strconv.Itoa(n)
+	for i := len(digits) - 3; i > 0; i -= 3 {
+		digits = digits[:i] + "," + digits[i:]
+	}
+	return digits
 }
 
 // CheckInitCapabilities checks the locked manifests against the proposed setup selection.

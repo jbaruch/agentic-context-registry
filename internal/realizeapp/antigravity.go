@@ -174,8 +174,21 @@ func (err *temporaryAntigravityError) TextMessage() string {
 // FirstInstallRuleRoot compiles the project and package blocks for a candidate
 // selection before setup asks the operator or commits the selection.
 func FirstInstallRuleRoot(ctx context.Context, project adapter.Snapshot, selection adapter.Selection, source []byte, pkg dependency.SetupPackage) ([]byte, error) {
-	layout, _ := ProjectSkillLayout(ctx, selection.Agents, selection.SharedSkills, len(pkg.Manifest.Artifacts.Skills) > 0)
-	adapters, _, err := selectAdapters(selection.Agents, layout)
+	layout, shared := ProjectSkillLayout(ctx, selection.Agents, selection.SharedSkills, len(pkg.Manifest.Artifacts.Skills) > 0)
+	content, err := proposedRuleRoot(ctx, project, selection.Agents, layout, source, pkg)
+	if err != nil || !shared || selection.SharedSkills || adapter.VerifyAntigravityRuleContent(content) == nil {
+		return content, err
+	}
+	// Realization falls back to native folders when shared skill paths alone overflow.
+	native, err := proposedRuleRoot(ctx, project, selection.Agents, adapter.Selection{Agents: selection.Agents}.SkillLayout(ctx), source, pkg)
+	if err != nil || adapter.VerifyAntigravityRuleContent(native) != nil {
+		return content, err
+	}
+	return native, nil
+}
+
+func proposedRuleRoot(ctx context.Context, project adapter.Snapshot, agents []string, layout adapter.SkillLayout, source []byte, pkg dependency.SetupPackage) ([]byte, error) {
+	adapters, _, err := selectAdapters(agents, layout)
 	if err != nil {
 		return nil, err
 	}

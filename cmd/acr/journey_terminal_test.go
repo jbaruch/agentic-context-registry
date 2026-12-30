@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -131,11 +132,32 @@ func TestInitExplainsOversizedAntigravityBeforeChoices(t *testing.T) {
 	reverify2Put(t, probe.root, "AGENTS.md", shortNotes, 0644)
 	probe.run(0, "install", plugin.source, "--agent", "antigravity", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 	size := len(readProjectFile(t, probe, "AGENTS.md")) + len(notes) - len(shortNotes)
-	want := fmt.Sprintf("Antigravity would truncate AGENTS.md (%d bytes, limit 24000 bytes).", size)
-	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Keep Cursor:"}, {terminal.stderr, "1) cursor"}} {
+	want := fmt.Sprintf("AGENTS.md with package rules comes to %d,%03d bytes; Antigravity reads 24,000.", size/1000, size%1000)
+	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Remove Antigravity:"}, {terminal.stderr, "1) cursor"}} {
 		before, _, found := strings.Cut(tc.output, tc.choice)
 		if !found || !strings.Contains(before, want) {
 			t.Errorf("missing size and limit before %s: %s", tc.choice, tc.output)
+		}
+	}
+}
+
+// An installed agent realization would refuse is not offered again.
+func TestOversizedAntigravityIsNotOfferedAgain(t *testing.T) {
+	github := newJourneyGitHub(t)
+	files := newJourneySmallPackage(t, "example/big", "1.0.0").files
+	files[1].body = strings.Repeat("r", 12000) + "\n"
+	plugin := newJourneyPackageFrom(t, "example/big", "1.0.0", files)
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	reverify2Put(t, project.root, "AGENTS.md", strings.Repeat("s", 12000)+"\n", 0644)
+	project.run(0, "install", plugin.source, "--agent", "codex", "--freshness", "none", "--non-interactive")
+	if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"check"}, {"install", "--non-interactive"}} {
+		out := project.run(0, args...)
+		if !strings.Contains(out.stderr, "\nantigravity: AGENTS.md would exceed 24,000 bytes.\n") || strings.Contains(out.stderr, "--agent antigravity") {
+			t.Errorf("acr %s offered a refused agent:\n%s", args[0], out.stderr)
 		}
 	}
 }

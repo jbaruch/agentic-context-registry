@@ -377,7 +377,7 @@ func TestPreflightRenderedRuleLimit(t *testing.T) {
 				p.run(2, "install", plugin, "--agent", "codex", "--agent", "antigravity", "--freshness", "none", "--non-interactive")
 			} else {
 				out := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--non-interactive")
-				if strings.Contains(out.stderr, "Keep Antigravity:") || !strings.Contains(out.stderr, "Keep Cursor:") {
+				if strings.Contains(out.stderr, "Remove Cursor:") || !strings.Contains(out.stderr, "Remove Antigravity:") {
 					t.Fatal(out.stderr)
 				}
 				p.run(4, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
@@ -450,7 +450,7 @@ func TestKeepCursorRecoveryDropsConflictingGrok(t *testing.T) {
 			reverify2Put(t, plugin, "skills/skill-02/SKILL.md", descriptor, 0644)
 			p.run(0, "install", plugin, "--agent", "cursor", "--lock-only", "--freshness", "none", "--non-interactive")
 			out := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--agent", "grok", "--non-interactive")
-			_, line, ok := strings.Cut(out.stderr, "Keep Cursor: ")
+			_, line, ok := strings.Cut(out.stderr, "Remove Antigravity: ")
 			line, _, _ = strings.Cut(line, "\n")
 			if !ok || !strings.Contains(line, "--agent cursor") || strings.Contains(line, "--agent grok") {
 				t.Fatal(out.stderr)
@@ -630,7 +630,7 @@ func TestInitMigratedRuleLimit(t *testing.T) {
 	journeyGit(t, p.root, "add", "CLAUDE.md")
 	before := p.snapshot()
 	out := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--non-interactive")
-	if strings.Contains(out.stderr, "Keep Antigravity:") || !strings.Contains(out.stderr, "Keep Cursor:") {
+	if strings.Contains(out.stderr, "Remove Cursor:") || !strings.Contains(out.stderr, "Remove Antigravity:") {
 		t.Fatal(out.stderr)
 	}
 	p.run(4, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
@@ -684,7 +684,7 @@ func TestRuleRecoveryWithCodexOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := p.run(4, "realize", "--non-interactive")
-	if _, choices, found := strings.Cut(out.stderr, "Keep Cursor: "); found {
+	if _, choices, found := strings.Cut(out.stderr, "Remove Antigravity: "); found {
 		line, _, _ := strings.Cut(choices, "\n")
 		if strings.Contains(line, "--agent codex") {
 			t.Fatalf("recovery leaves Codex without rules: %s", line)

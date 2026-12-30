@@ -557,7 +557,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if invocation != nil {
 		command = invocation.Command
 	}
-	autoAntigravity := invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate) && slices.Contains(agentIDs, "antigravity")
+	autoAntigravity := invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate || command == cli.CommandCheck) && slices.Contains(agentIDs, "antigravity")
 	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(skillLayout.DuplicateSkills()) > 0
 	if conflictingSharing && command == cli.CommandFreshness {
 		persisted, _, err := dependency.LoadRootStateFiles(root)

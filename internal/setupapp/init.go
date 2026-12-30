@@ -322,11 +322,13 @@ func explain(conflict adapter.SelectionConflict) explanation {
 		return explanation{reason: conflict.Detail, label: "needs a shared root AGENTS.md"}
 	case adapter.ConflictCopilotRuleHost:
 		return explanation{reason: "this project's instruction files put package rules where copilot would miss them or see them twice", label: "does not load this project's package rule file exactly once"}
-	default: // adapter.ConflictGrokRuleHost
+	case adapter.ConflictGrokRuleHost:
 		return explanation{
 			reason: "grok loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import, this project's instruction files put package rules where grok would miss them or see them twice, and realization refuses that once a package ships a rule",
 			label:  "does not load this project's package rule file exactly once",
 		}
+	default: // a realization refusal from refusalConflict
+		return explanation{reason: conflict.Detail, label: conflict.Detail}
 	}
 }
 
@@ -423,6 +425,9 @@ func (application *Application) unselectedFrom(ctx context.Context, projectDirec
 	// stored agent, because --agent replaces the selection and must not drop
 	// one. Compatible judges only the additions.
 	layout := projectLayout(ctx, projectDirectory, stored, contents, pkg)
+	if application.check != nil && pkg == nil {
+		layout.ProjectConflicts = application.withRealizeRefusals(ctx, projectDirectory, stored.Agents, layout.ProjectConflicts)
+	}
 	compatible, withheld := setup.Compatible(stored.Agents, omitted, layout)
 	var missing []string
 	for _, agent := range omitted {
@@ -432,6 +437,53 @@ func (application *Application) unselectedFrom(ctx context.Context, projectDirec
 	}
 	proposed := setup.Union(stored.Agents, missing)
 	return unselectedOffer{stored: stored, omitted: omitted, missing: missing, proposed: proposed, withheld: withheld, conflicts: layout.Conflicts(proposed)}, true
+}
+
+// withRealizeRefusals adds the locked packages' realization refusal for a
+// selection that adds agents, so the offer names no command realize refuses.
+// A check that cannot run withholds nothing: the advisory must not fail a command.
+func (application *Application) withRealizeRefusals(ctx context.Context, projectDirectory string, stored []string, base func([]string) []adapter.SelectionConflict) func([]string) []adapter.SelectionConflict {
+	ctx = realizeapp.WithHostChoice(ctx, nil)
+	return func(agents []string) []adapter.SelectionConflict {
+		conflicts := base(agents)
+		if len(conflicts) != 0 || slices.Equal(setup.Union(agents), setup.Union(stored)) {
+			return conflicts
+		}
+		root, err := os.OpenRoot(projectDirectory)
+		if err != nil {
+			return nil
+		}
+		defer root.Close()
+		state, _, err := dependency.LoadRootStateFiles(root)
+		if err != nil || len(state.Lock.Dependencies) == 0 {
+			return nil
+		}
+		state.Project.Agents = agents
+		var refused *adapter.UnsupportedError
+		if !errors.As(application.check(ctx, root, &state, nil, nil), &refused) || len(refused.Combinations) == 0 {
+			return nil
+		}
+		return []adapter.SelectionConflict{refusalConflict(refused)}
+	}
+}
+
+// refusalConflict states a realization refusal as the selection conflict setup explains.
+func refusalConflict(refused *adapter.UnsupportedError) adapter.SelectionConflict {
+	var agents []string
+	for _, combination := range refused.Combinations {
+		if combination.Code == string(adapter.ConflictAntigravityRuleContent) {
+			conflict := adapter.SelectionConflict{Kind: adapter.ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}
+			if refused.SelectionNote != "" {
+				conflict.Detail = "AGENTS.md would exceed 24,000 bytes"
+			}
+			return conflict
+		}
+		if !contains(agents, combination.AdapterID) {
+			agents = append(agents, combination.AdapterID)
+		}
+	}
+	line, _, _ := strings.Cut(refused.TextMessage(), "\n")
+	return adapter.SelectionConflict{Kind: adapter.ConflictKind(refused.Combinations[0].Code), Agents: agents, Detail: strings.TrimSuffix(line, ".")}
 }
 
 // unselectedNotices renders the offer as the installed_agent_not_selected

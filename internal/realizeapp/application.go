@@ -29,7 +29,8 @@ func NewApplication(github dependency.GitHub) *Application {
 	return &Application{service: NewService(resolver), fallback: dependency.NewApplicationWithPreflight(github, checkProjectCapabilities)}
 }
 
-func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command cli.Command, untouched bool) *cli.Error {
+// agents is the invocation's --agent list, kept when check names its realize retry.
+func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command cli.Command, agents []string, untouched bool) *cli.Error {
 	combinations := slices.Clone(err.Combinations)
 	for i := range combinations {
 		if combinations[i].Code == "" {
@@ -41,6 +42,9 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 		message += "\nNothing was written."
 	} else if untouched {
 		retry := cli.RecoveryCommand(ctx, command, nil)
+		if command == cli.CommandCheck {
+			retry = cli.RecoveryCommand(ctx, cli.CommandRealize, agents)
+		}
 		completesCommand := strings.HasSuffix(message, "run "+retry)
 		message += "\nNothing was written."
 		if !completesCommand {
@@ -54,6 +58,14 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 		exit, code = cli.ExitOperational, "realization_failed"
 	}
 	return &cli.Error{ExitCode: exit, Code: code, Message: message, Combinations: combinations, Actionable: true, Cause: err}
+}
+
+// invocationAgents is the --agent list, or nil so a recovery command omits it.
+func invocationAgents(invocation cli.Invocation) []string {
+	if len(invocation.Agents) == 0 {
+		return nil
+	}
+	return invocation.Agents
 }
 
 // NewWindowsApplication admits only the native Codex project journey, without
@@ -451,11 +463,12 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	}
 	var changes *realize.ChangesError
 	if errors.As(err, &changes) {
-		return &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", TextMessage: diagnostic.AdviceText(err), Message: err.Error(), Cause: err}
+		retry := cli.RecoveryCommand(ctx, cli.CommandRealize, invocationAgents(invocation))
+		return &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", TextMessage: diagnostic.AdviceText(err) + "\nRun " + retry + ".", Message: err.Error() + "; run " + retry, Actionable: true, Cause: err}
 	}
 	var capability *adapter.UnsupportedError
 	if errors.As(err, &capability) {
-		return capabilityError(ctx, capability, command, command == cli.CommandRealize || command == cli.CommandCheck)
+		return capabilityError(ctx, capability, command, invocationAgents(invocation), command == cli.CommandRealize || command == cli.CommandCheck)
 	}
 	var compatibility *manifest.CompatibilityError
 	if errors.As(err, &compatibility) {

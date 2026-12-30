@@ -228,6 +228,10 @@ func (layout SkillLayout) duplicateSkillRemedy(conflict SelectionConflict) strin
 	for _, id := range slices.Sorted(maps.Keys(layout.problems)) {
 		parts = append(parts, fmt.Sprintf("Cannot determine %s skill settings: %v.", agentNames[id], layout.problems[id]))
 	}
+	if cursor, ok := layout.readers["cursor"]; agent == "grok" && ok && layout.problems["cursor"] == nil &&
+		slices.Contains(conflict.Trees, OwnSkillTree("cursor")) && !slices.Contains(cursor, ".claude/skills") {
+		return strings.Join(append(parts, "Cursor's third-party import is off, so Cursor needs .cursor/skills, which Grok also loads. Set GROK_CURSOR_SKILLS_ENABLED=0 for Grok and ACR, or turn Cursor's import on."), " ")
+	}
 	parts = append(parts, fmt.Sprintf("%s loads %s.", agentNames[agent], strings.Join(conflict.Trees, " and ")))
 	var switches []string
 	for _, tree := range conflict.Trees {

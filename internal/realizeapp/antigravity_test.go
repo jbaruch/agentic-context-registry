@@ -738,7 +738,12 @@ func TestFirstInstallPreviewUsesSharedSkillLinkAtRuleLimit(t *testing.T) {
 	if err := adapter.VerifyAntigravityRuleContent(preview(padding)); err != nil {
 		t.Fatalf("at the limit: %v", err)
 	}
-	if err := adapter.VerifyAntigravityRuleContent(preview(padding + 1)); err == nil {
+	// One byte over, realization keeps Codex's shorter native tree instead.
+	native := preview(padding + 1)
+	if err := adapter.VerifyAntigravityRuleContent(native); err != nil || !strings.Contains(string(native), ".codex/skills/") {
+		t.Fatalf("native fallback: %v: %s", err, native[len(native)-120:])
+	}
+	if err := adapter.VerifyAntigravityRuleContent(preview(padding + 2)); err == nil {
 		t.Fatal("accepted an oversized preview")
 	}
 }

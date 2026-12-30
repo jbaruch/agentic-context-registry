@@ -5,7 +5,7 @@ stdout
 Dependency state updated in agents.yaml and .agents/registry.lock.
 Applied realization. Native destinations:
 antigravity: .agents/skills/, AGENTS.md
-claude-code: .claude/skills/, AGENTS.md, CLAUDE.md
+claude-code: .claude/skills/, CLAUDE.md
 cursor: .agents/skills/, .claude/skills/, AGENTS.md
 shared skills: .agents/skills/
 stderr
@@ -14,4 +14,3 @@ local_dependency: github:jbaruch/coding-policy is installed from local path "../
 do not commit this local row.
 local_dependency: github:jbaruch/software-factory is installed from local path "../software-factory" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.
-skill_layout: Cursor desktop lists one skill per ID across .agents/skills and .claude/skills. Cursor CLI reads .agents/skills.
