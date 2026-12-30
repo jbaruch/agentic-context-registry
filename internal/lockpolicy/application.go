@@ -68,7 +68,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if preview {
 		if before.UpgradeFrom != 0 {
 			result.Notices = append(result.Notices, cli.Notice{Code: "schema_upgrade_pending",
-				Message: fmt.Sprintf("Run %s to upgrade agents.yaml from schemaVersion %d to %d.", cli.ProjectCommand(invocation.ProjectDirectory, "acr", "install"), before.UpgradeFrom, before.Project.SchemaVersion)})
+				Message: fmt.Sprintf("To upgrade agents.yaml from schemaVersion %d to %d, run\n%s", before.UpgradeFrom, before.Project.SchemaVersion, strings.Join(before.Project.SchemaUpgradeCommands(invocation.ProjectDirectory), "\n"))})
 		}
 		return result, commandErr
 	}

@@ -519,3 +519,46 @@ func TestMissingLockExplicitRepair(t *testing.T) {
 		})
 	}
 }
+
+func TestCopiedSchemaInstallSequence(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	initRepository(t, root)
+	writeFixture(t, filepath.Join(root, dependency.ProjectFilename), []byte("schemaVersion: 2\nagents: [codex]\nfreshness: none\n"), 0644)
+	app := lockpolicy.NewApplication(NewApplication(noRemote{}))
+	var commands [][]string
+	for _, name := range []string{"first", "second"} {
+		path := name + "'s package"
+		const manifest = "schemaVersion: 1\nname: example/%s\nversion: 1.0.0\nsource: {repository: https://github.com/example/%s}\nartifacts:\n  rules:\n    - {id: rule, path: rule.md, activation: {mode: always}}\n"
+		writeFixture(t, filepath.Join(root, path, "agent-plugin.yaml"), []byte(fmt.Sprintf(manifest, name, name)), 0644)
+		writeFixture(t, filepath.Join(root, path, "rule.md"), []byte(name+" rule\n"), 0644)
+		args := []string{"install", "file:" + path}
+		if name == "first" {
+			args = append(args, "--lock-only")
+		}
+		commands = append(commands, args)
+		if _, diag, code := runCLI(t, app, append(args, "--project", root)...); code != 0 {
+			t.Fatal(diag)
+		}
+	}
+	declaration := filepath.Join(root, dependency.ProjectFilename)
+	writeFixture(t, declaration, bytes.Replace(readFile(t, declaration), []byte("schemaVersion: 5"), []byte("schemaVersion: 2"), 1), 0644)
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	_, diag, code := runCLI(t, app, "list", "--project", root)
+	if code == 0 {
+		t.Fatalf("copied schema passed list: %s", diag)
+	}
+	for _, args := range commands {
+		command := cli.ProjectCommand(root, append([]string{"acr"}, args...)...)
+		if !strings.Contains(diag, "\n"+command+"\n") {
+			t.Fatalf("missing repair %q: %s", command, diag)
+		}
+		if out, stderr, code := runCLI(t, app, append(args, "--project", root)...); code != 0 {
+			t.Fatalf("%s: exit %d, %s %s", command, code, out, stderr)
+		}
+	}
+	state := loadStateForRecovery(t, root)
+	if state.Project.SchemaVersion != dependency.LocalSchemaVersion || len(state.Lock.Dependencies) != 2 || len(state.Project.UnavailableLocalPaths(root)) != 0 {
+		t.Fatalf("repair failed to authorize both declarations: %+v", state.Project)
+	}
+}

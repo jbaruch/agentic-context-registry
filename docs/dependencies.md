@@ -249,7 +249,7 @@ In an otherwise baseline project, the source and where it appears determine the 
 
 ACR chooses the lowest schema version that covers all the features in each file. If you copy a local dependency into a version 2 `agents.yaml`, run `acr install`. ACR raises the project version to 5 as part of the write and preserves comments, spacing and line endings around the edit. A declaration that also selects Copilot needs version 13. Older clients will then refuse the file before they can drop a feature or ignore a rollback hold.
 
-`acr init`, `acr update`, `acr migrate tessl` and `acr uninstall` also repair the version when saving the project. The `schema_upgraded` notice gives the old and new versions. With `--json`, look in `result.notices`. Read-only checks and previews leave the file alone and point to `acr install`. Use `acr install file:package` to authorize a copied local path on this machine.
+`acr init`, `acr update`, `acr migrate tessl` and `acr uninstall` also repair the version when saving the project. The `schema_upgraded` notice gives the old and new versions. With `--json`, look in `result.notices`. Read-only checks and previews print the install command for the checkout. For copied local packages, run the listed path installs in order. The last one realizes the project after each directory has its grant.
 
 ACR refuses unsupported versions and checks the lock and realization ledger independently. For a reviewed lock or ledger below its required version, use the table above. After correcting the ledger in a tracked project, run a full `acr realize` to refresh `realizationHash`.
 

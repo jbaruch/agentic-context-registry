@@ -490,7 +490,11 @@ func loadRootStateFiles(projectRoot *os.Root, includeLock bool, projectImage []b
 	}
 	failure := func(err error) error {
 		if upgradeFrom != 0 && !edit {
-			err = cli.WithCommand(err, fmt.Sprintf("upgrade agents.yaml to schemaVersion %d with", required), "install")
+			err = diagnostic.WithAdvice(err, fmt.Sprintf("upgrade agents.yaml to schemaVersion %d with", required))
+			for _, command := range project.SchemaUpgradeCommands(projectRoot.Name()) {
+				err = diagnostic.WithAdvice(err, command)
+			}
+			return err
 		}
 		return cli.BindProject(err, projectRoot.Name())
 	}
