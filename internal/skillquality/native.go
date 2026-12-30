@@ -113,25 +113,19 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, review agentRev
 	response, model, err = readAgentReview(stdout, review, usage)
 	// Stop before Wait, even if the group leader has already exited.
 	if errors.Is(err, errStreamLimit) || stopsReview(err) {
-		stopErr := cmd.Cancel()
-		_ = cmd.Wait()
-		if errors.Is(err, errStreamLimit) {
-			err = nativeFailure(name, stderr.failure, err, nil)
-		} else if errors.Is(err, errMissingClaudeInventory) && stderr.failure != "" {
-			// Startup failures can explain why Claude supplied no inventory.
-			err = errors.Join(err, nativeFailure(name, stderr.failure, nil, nil))
-		}
-		if stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {
+		if stopErr := cmd.Cancel(); stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {
 			err = errors.Join(err, stopErr)
 		}
-		return nil, "", err
 	}
 	waitErr := cmd.Wait()
+	if stopsReview(err) {
+		return nil, "", err
+	}
 	if ctx.Err() != nil {
 		return nil, "", ctx.Err()
 	}
-	if err == nil && errors.Is(waitErr, exec.ErrWaitDelay) {
-		// A successful runner can leave stderr open in a descendant.
+	// A descendant holding stderr or a stream ACR cut short gives no native exit diagnosis.
+	if errors.Is(waitErr, exec.ErrWaitDelay) || errors.Is(err, errStreamLimit) && cmd.ProcessState.ExitCode() < 0 {
 		waitErr = nil
 	}
 	if waitErr != nil || err != nil {
@@ -140,32 +134,28 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, review agentRev
 	return response, model, nil
 }
 
-func nativeFailure(name string, cause attemptFailure, streamErr, waitErr error) error {
-	if confirmed, ok := errors.AsType[attemptFailure](streamErr); ok && (confirmed != errAgentFailed || cause == "") {
-		cause = confirmed
+func nativeFailure(name string, stderr attemptFailure, streamErr, waitErr error) error {
+	cause, _ := errors.AsType[attemptFailure](streamErr)
+	if waitErr != nil && (cause == "" || cause == errAgentFailed) {
+		cause = stderr
 	}
-	var advice string
-	switch cause {
-	case errAgentFailed:
-		advice = "check native login and model availability, including quota"
-	case "quota exhausted":
-		advice = "quota is used up. Choose another --runner or wait for the quota to reset"
-	case "authentication failed":
-		advice = "sign in to the native CLI and try again"
-	case "unknown model":
-		advice = "choose an available --model or omit --model to use the default"
-	default:
-		if errors.Is(streamErr, errInvalidResponse) {
-			return streamErr
-		}
+	advice := map[attemptFailure]string{
+		errAgentFailed:          "check native login and model availability, including quota",
+		"quota exhausted":       "quota is used up. Choose another --runner or wait for the quota to reset",
+		"authentication failed": "sign in to the native CLI and try again",
+		"unknown model":         "choose an available --model or omit --model to use the default",
+	}[cause]
+	if advice == "" {
 		if waitErr == nil {
 			return streamErr
 		}
-		cause = "exited unsuccessfully"
-		advice = "check the native account, model and CLI compatibility"
+		if detail, ok := errors.AsType[*diagnostic.AdviceError](streamErr); ok {
+			streamErr = detail.Diagnosis
+		}
+		return diagnostic.WithAdvice(fmt.Errorf("%s exited unsuccessfully: %w", name, errors.Join(waitErr, streamErr)), "check the native account, model and CLI compatibility")
 	}
 	if waitErr != nil {
-		return diagnostic.WithAdvice(fmt.Errorf("%s: %s (%w)", name, cause, waitErr), advice)
+		return diagnostic.WithAdvice(fmt.Errorf("%s: %w (%w)", name, cause, waitErr), advice)
 	}
 	return diagnostic.WithAdvice(fmt.Errorf("%s: %w", name, cause), advice)
 }
@@ -227,7 +217,7 @@ func (s *reviewStderr) Write(p []byte) (int, error) {
 	if s.failure == "quota exhausted" {
 		return len(p), nil
 	}
-	text := s.tail + strings.ToLower(string(p))
+	text := s.tail + string(p)
 	if cause := classifyNativeFailure(text); cause != errAgentFailed && (s.failure == "" || cause != "authentication failed") {
 		s.failure = cause
 	}
@@ -236,14 +226,15 @@ func (s *reviewStderr) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// text is a lower-cased native diagnostic, never an assistant answer.
+// Classify native diagnostics only. Assistant answers can quote these messages.
 func classifyNativeFailure(text string) attemptFailure {
+	text = strings.ToLower(text)
 	switch {
 	case strings.Contains(text, "quota exceeded"), strings.Contains(text, "quota exhausted"),
 		strings.Contains(text, "exceeded your quota"), strings.Contains(text, "exceeded your monthly quota"),
 		strings.Contains(text, "insufficient_quota"):
 		return "quota exhausted"
-	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"):
+	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"), strings.Contains(text, "invalid model selection"):
 		return "unknown model"
 	case strings.Contains(text, "not logged in") || strings.Contains(text, "authentication failed") ||
 		strings.Contains(text, "authentication failure") || strings.Contains(text, "unauthorized"):

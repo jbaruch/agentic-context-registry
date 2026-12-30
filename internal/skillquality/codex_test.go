@@ -89,6 +89,14 @@ printf '%s\n' "$@" > "$0.args"
 				if code != cli.ExitOperational || len(stdout) != 0 || !strings.Contains(stderr, expected) || strings.Contains(stderr, "private") {
 					t.Fatalf("expected %s, got exit %d: %s", expected, code, stderr)
 				}
+				if tc.name == "incomplete with nonzero exit" {
+					textExit, _, text := runFixtureCLI(t, dir, "", nil, "review", "--project", project, "--runner", "codex", "SKILL.md")
+					for _, report := range []string{stderr, text} {
+						if textExit != 1 || !strings.Contains(report, "unexpected EOF") || !strings.Contains(report, "exit status 1") || !strings.Contains(report, "check the native account, model and CLI compatibility") {
+							t.Fatal(report)
+						}
+					}
+				}
 				if tc.name == "interrupt" && !strings.Contains(stderr, "context canceled") {
 					t.Fatalf("timeout: %s", stderr)
 				}

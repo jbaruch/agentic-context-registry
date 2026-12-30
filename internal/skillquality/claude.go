@@ -6,6 +6,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"regexp"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -35,9 +36,6 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage
 
 // Claude, Cursor and Grok use the same message and result envelopes.
 func (r *agentReview) messageEvent(kind string, fields map[string]any, line []byte) error {
-	if r.runner == "claude" && kind == "result" && !r.started {
-		return errMissingClaudeInventory
-	}
 	var e struct {
 		Subtype string           `json:"subtype"`
 		Model   string           `json:"model"`
@@ -45,22 +43,22 @@ func (r *agentReview) messageEvent(kind string, fields map[string]any, line []by
 		MCP     []jsontext.Value `json:"mcp_servers"`
 		IsError *bool            `json:"is_error"`
 		Result  string           `json:"result"`
+		Errors  []string         `json:"errors"`
 		Message struct {
 			Model string `json:"model"`
 		} `json:"message"`
 	}
-	switch kind {
-	case "system", "assistant", "result":
-		if json.Unmarshal(line, &e) != nil {
-			if r.runner == "claude" && kind == "system" && fields["subtype"] == "init" {
-				return errClaudeInventory
-			}
-			return errInvalidResponse
+	if json.Unmarshal(line, &e) != nil {
+		if r.runner == "claude" && kind == "system" && fields["subtype"] == "init" {
+			return errClaudeInventory
 		}
-	default:
-		return nil
+		return errInvalidResponse
 	}
 	switch kind {
+	case "assistant":
+		if code, _ := fields["error"].(string); code != "" {
+			return classifyNativeFailure(strings.ReplaceAll(code, "_", " "))
+		}
 	case "system":
 		if e.Subtype != "init" {
 			return nil
@@ -70,8 +68,11 @@ func (r *agentReview) messageEvent(kind string, fields map[string]any, line []by
 		}
 		r.started = true
 	case "result":
+		if r.runner == "claude" && e.Subtype == "success" && !r.started {
+			return errMissingClaudeInventory
+		}
 		if e.Subtype != "success" || (e.IsError == nil && r.runner == "claude") || (e.IsError != nil && *e.IsError) {
-			return errAgentFailed
+			return classifyNativeFailure(strings.Join(e.Errors, "\n"))
 		}
 		r.text = e.Result
 	}

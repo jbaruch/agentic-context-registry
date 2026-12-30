@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -99,12 +100,10 @@ func readAgentReview(reader io.Reader, review agentReview, usage *runnerUsage) (
 		failure = fmt.Errorf("%w: could not read complete review event stream", errInvalidResponse)
 	}
 	switch {
-	case review.pending != "" && review.pending != errAgentFailed:
+	case review.pending != "" && (failure == nil || review.pending != errAgentFailed):
 		return nil, "", errors.Join(review.pending, failure)
 	case failure != nil:
 		return nil, "", failure
-	case review.pending != "":
-		return nil, "", review.pending
 	case review.runner == "claude" && !review.done:
 		return nil, "", diagnostic.WithAdvice(fmt.Errorf("Claude Code returned no successful result: %w", io.ErrUnexpectedEOF), "check login and restricted mode support")
 	case input.N == reviewStreamLimit+1:
@@ -129,7 +128,7 @@ func (r *agentReview) consume(line []byte) error {
 	if r.runner == "antigravity" {
 		kind, _ = fields["event"].(string)
 	}
-	if isolatedActivity(fields, r.runner == "copilot" && kind == "session.shutdown") {
+	if isolatedActivity(fields) {
 		if r.runner == "codex" {
 			if strings.HasPrefix(kind, "item.") {
 				return errCodexActivity
@@ -147,8 +146,8 @@ func (r *agentReview) consume(line []byte) error {
 	switch {
 	case kind == "error":
 		message, _ := fields["message"].(string)
-		err = classifyNativeFailure(strings.ToLower(message))
-	case kind == "retry", kind == "assistant.turn_retry", kind == "model.call_failure",
+		err = classifyNativeFailure(message)
+	case kind == "retry", kind == "assistant.turn_retry",
 		kind == "system" && subtype == "api_retry", kind == "connection" && subtype == "reconnecting":
 		err = errAgentFailed
 	case r.runner == "codex":
@@ -161,7 +160,7 @@ func (r *agentReview) consume(line []byte) error {
 		err = r.antigravityEvent(kind, line)
 	case r.runner == "copilot":
 		err = r.copilotEvent(kind, line)
-	default:
+	case kind == "system", kind == "assistant", kind == "result":
 		err = r.messageEvent(kind, fields, line)
 	}
 	if cause, ok := err.(attemptFailure); ok {
@@ -192,6 +191,7 @@ func (r *agentReview) antigravityEvent(kind string, line []byte) error {
 		Result struct {
 			Status   string `json:"status"`
 			Response string `json:"response"`
+			Error    string `json:"error"`
 		} `json:"result"`
 	}
 	switch kind {
@@ -204,7 +204,7 @@ func (r *agentReview) antigravityEvent(kind string, line []byte) error {
 			return nil
 		}
 		if e.Result.Status != "SUCCESS" {
-			return errAgentFailed
+			return classifyNativeFailure(e.Result.Error)
 		}
 		r.text = e.Result.Response
 	}
@@ -212,57 +212,51 @@ func (r *agentReview) antigravityEvent(kind string, line []byte) error {
 }
 
 // Inspect protocol metadata, never the strings containing prompts or answers.
-func isolatedActivity(value any, copilotShutdown bool) bool {
+func isolatedActivity(value any) bool {
 	switch v := value.(type) {
 	case []any:
-		for _, child := range v {
-			if isolatedActivity(child, copilotShutdown) {
-				return true
-			}
-		}
+		return slices.ContainsFunc(v, isolatedActivity)
 	case map[string]any:
 		for key, child := range v {
 			switch strings.ReplaceAll(strings.ToLower(key), "_", "") {
-			case "tokendetails":
-				if copilotShutdown {
-					continue
-				}
 			case "usage", "modelusage", "tools", "mcpservers":
 				continue
-			case "toolrequests", "toolcalls", "permissiondenials":
-				if items, ok := child.([]any); child != nil && (!ok || len(items) > 0) {
-					return true
-				}
 			case "servertools":
 				hosted, _ := child.(map[string]any)
-				items, _ := hosted["items"].([]any)
-				blocks, _ := hosted["rawContentBlocks"].([]any)
-				if len(items)+len(blocks) > 0 {
+				if nonempty(hosted["items"]) || nonempty(hosted["rawContentBlocks"]) {
 					return true
 				}
-			case "containsbuiltinfileeditrequest":
-				if child == true {
+			case "toolrequests", "toolcalls", "permissiondenials", "toolname", "toolcall", "toolinput", "toolinfo",
+				"tooluseid", "tooluseresult", "toolcallid", "parenttooluseid", "parenttoolcallid", "permissionrequest", "toolargs", "subagentinfo",
+				"containsbuiltinfileeditrequest":
+				if nonempty(child) {
 					return true
 				}
-			case "numtoolcalls":
-				if count, _ := child.(float64); count > 0 {
-					return true
-				}
-			case "toolname", "tool", "toolcall", "toolinput", "toolinfo", "tooluseid", "toolcallid",
-				"parenttooluseid", "permissionrequest", "toolargs", "subagentinfo", "arguments", "input", "command":
-				if child != nil && child != "" {
-					return true
-				}
-			case "type", "event", "subtype", "steptype", "finishreason", "stopreason":
-				name, _ := child.(string)
-				if activityName(name) {
+			case "type", "event", "subtype", "steptype", "activity", "finishreason", "stopreason":
+				if name, ok := child.(string); ok && activityName(name) {
 					return true
 				}
 			}
-			if isolatedActivity(child, copilotShutdown) {
+			if isolatedActivity(child) {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+func nonempty(value any) bool {
+	switch v := value.(type) {
+	case []any:
+		return len(v) > 0
+	case map[string]any:
+		return len(v) > 0
+	case string:
+		return v != ""
+	case bool:
+		return v
+	case float64:
+		return v != 0
 	}
 	return false
 }
@@ -272,17 +266,22 @@ func isolatedActivity(value any, copilotShutdown bool) bool {
 var eventSeparators = strings.NewReplacer(".", "_", "/", "_", "-", "_")
 
 func activityName(name string) bool {
+	if strings.HasPrefix(name, "permission.") {
+		return true
+	}
 	name = eventSeparators.Replace(strings.ToLower(name))
 	switch name {
 	case "tool", "permission", "can_use_tool", "command_execution", "file_change", "web_search", "apply_patch",
+		"tool_user_requested", "tool_shell_output", "external_tool_requested", "external_tool_completed",
+		"input_json_delta", "tool_search_activated", "skill_invoked", "session_permission_recovery",
 		"files_persisted", "local_command_output", "todo_list", "interaction_query", "background_shell_timeout", "plugin_install", "background_tasks_changed":
 		return true
 	}
 	name = "_" + name + "_"
 	for _, action := range []string{"tool_call", "tool_calls", "tool_use", "tool_result", "tool_requests", "tool_request", "tool_execution",
-		"tool_started", "tool_completed", "tool_input", "tool_output", "function_call", "subagent", "sub_agent",
+		"tool_progress", "tool_started", "tool_completed", "tool_input", "tool_output", "function_call", "subagent", "sub_agent",
 		"permission_request", "permission_requested", "permission_denied", "request_permission", "request_approval",
-		"approval_request", "approval_requested", "hook", "task_started", "task_progress", "task_notification"} {
+		"approval_request", "approval_requested", "hook", "task_started", "task_progress", "task_notification", "task_updated"} {
 		if strings.Contains(name, "_"+action+"_") {
 			return true
 		}
@@ -293,18 +292,19 @@ func activityName(name string) bool {
 func (r *agentReview) copilotEvent(kind string, line []byte) error {
 	var e struct {
 		Data struct {
-			Model       string `json:"model"`
-			NewModel    string `json:"newModel"`
-			ChosenModel string `json:"chosenModel"`
-			Content     string `json:"content"`
-			Phase       string `json:"phase"`
-			ErrorType   string `json:"errorType"`
-			Message     string `json:"message"`
+			Model        string `json:"model"`
+			NewModel     string `json:"newModel"`
+			ChosenModel  string `json:"chosenModel"`
+			Content      string `json:"content"`
+			Phase        string `json:"phase"`
+			ErrorType    string `json:"errorType"`
+			ErrorMessage string `json:"errorMessage"`
+			Message      string `json:"message"`
 		} `json:"data"`
 		Exit *int `json:"exitCode"`
 	}
 	switch kind {
-	case "assistant.message", "assistant.usage", "model.call_final_result", "model.call_start", "session.auto_mode_resolved", "session.model_change", "session.error", "result":
+	case "assistant.message", "assistant.usage", "model.call_final_result", "model.call_start", "session.auto_mode_resolved", "session.model_change", "session.error", "model.call_failure", "result":
 	default:
 		return nil
 	}
@@ -329,6 +329,8 @@ func (r *agentReview) copilotEvent(kind string, line []byte) error {
 		r.model = d.ChosenModel
 	case "session.model_change":
 		r.model = d.NewModel
+	case "model.call_failure":
+		return classifyNativeFailure(d.ErrorMessage)
 	case "session.error":
 		switch d.ErrorType {
 		case "quota":
@@ -336,7 +338,7 @@ func (r *agentReview) copilotEvent(kind string, line []byte) error {
 		case "authentication":
 			return attemptFailure("authentication failed")
 		}
-		return classifyNativeFailure(strings.ToLower(d.Message))
+		return classifyNativeFailure(d.Message)
 	case "result":
 		if e.Exit == nil {
 			return errInvalidResponse

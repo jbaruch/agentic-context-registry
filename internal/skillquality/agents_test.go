@@ -136,7 +136,7 @@ func TestAgentReviews(t *testing.T) {
 			scenarios = append(scenarios, "unknown usage")
 		}
 		if agent.name == "copilot" {
-			scenarios = append(scenarios, "unavailable inventory", "quota", "phased answer", "shutdown accounting", "second answer", "usage before failure")
+			scenarios = append(scenarios, "unavailable inventory", "quota", "phased answer", "shutdown accounting", "checkpoint accounting", "second answer", "usage before failure")
 		}
 		for _, scenario := range scenarios {
 			t.Run(agent.name+"/"+scenario, func(t *testing.T) {
@@ -199,6 +199,8 @@ fi
 					wantError = "review_response_invalid"
 				case "phased answer":
 					stream = `{"type":"assistant.message","data":{"phase":"commentary","content":"Checking"}}` + "\n" + strings.Replace(stream, `"content":`, `"phase":"final_answer","content":`, 1)
+				case "checkpoint accounting":
+					stream += `{"type":"session.usage_checkpoint","data":{"totalNanoAiu":12,"providerModelMetrics":[{"modelId":"reported","provider":null,"metrics":{"requests":{"count":1,"cost":0},"tokenDetails":{"input":{"tokenCount":17}},"usage":{"inputTokens":17,"outputTokens":1,"cacheWriteTokens":0,"cacheReadTokens":0}}}]}}`
 				case "shutdown accounting":
 					stream += `{"type":"session.shutdown","data":{"tokenDetails":{"input":{"tokenCount":17}},"modelMetrics":{"reported":{"tokenDetails":{"input":{"tokenCount":17}}}}}}`
 				case "quota":
@@ -423,13 +425,17 @@ func TestCursorProbeErrors(t *testing.T) {
 				if !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("probe launched with unsafe TMPDIR: %q, %v", calls, err)
 				}
-			} else if err != nil || string(calls) != "help\n" {
-				t.Fatalf("probe invocations: %q, %v", calls, err)
-			}
-			if tc.name == "probe timeout" {
-				rows := decodeQuality(t, stderr).Result.Skills
-				if len(rows) != 2 || rows[1].Error == nil || !strings.Contains(rows[1].Error.Message, "not reviewed") {
-					t.Fatalf("remaining skills after probe timeout: %s", stderr)
+			} else {
+				want := "help\n"
+				if tc.name == "exec" || tc.name == "probe timeout" {
+					want += "help\n"
+					rows := decodeQuality(t, stderr).Result.Skills
+					if len(rows) != 2 || rows[1].Error == nil || !strings.Contains(rows[1].Error.Message, tc.want) {
+						t.Fatalf("second skill probe: %s", stderr)
+					}
+				}
+				if err != nil || string(calls) != want {
+					t.Fatalf("probe invocations: %q, %v", calls, err)
 				}
 			}
 		})
@@ -610,7 +616,7 @@ echo '` + tc.stream + `'
 	}
 }
 
-func TestProjectStopsWhenRunnerUnavailable(t *testing.T) {
+func TestProjectReviewFailureCause(t *testing.T) {
 	answer, err := json.Marshal(goodAnswer)
 	if err != nil {
 		t.Fatal(err)
@@ -623,51 +629,113 @@ func TestProjectStopsWhenRunnerUnavailable(t *testing.T) {
 		{"copilot", "copilot", fmt.Sprintf("{\"type\":\"assistant.message\",\"data\":{\"content\":%s}}\n{\"type\":\"result\",\"exitCode\":0}", answer), `{"type":"session.error","data":{"errorType":"quota"}}`},
 		{"grok", "grok", result, `{"type":"system","subtype":"init"}`},
 		{"antigravity", "agy", fmt.Sprintf(`{"event":"result","result":{"status":"SUCCESS","response":%s}}`, answer), `{"event":"result","result":{"status":"ERROR"}}`},
-		{"cursor", "cursor-agent", result, ""},
+		{"cursor", "cursor-agent", result, `{"type":"error"}`},
 	} {
-		t.Run(tc.runner, func(t *testing.T) {
-			t.Parallel()
-			bin, project := t.TempDir(), t.TempDir()
-			for _, dir := range []string{"first", "second", "third"} {
-				writeFile(t, filepath.Join(project, dir, "SKILL.md"), reviewSkill)
-			}
-			path := filepath.Join(bin, tc.exe)
-			writeFile(t, path+".success", tc.success)
-			writeFile(t, path+".failure", tc.failure)
-			script := `#!/bin/bash
+		for _, scenario := range []string{"named", "duplicate", "unnamed"} {
+			t.Run(tc.runner+"/"+scenario, func(t *testing.T) {
+				t.Parallel()
+				bin, project := t.TempDir(), t.TempDir()
+				for _, dir := range []string{"first", "second", "third"} {
+					writeFile(t, filepath.Join(project, dir, "SKILL.md"), reviewSkill)
+				}
+				path := filepath.Join(bin, tc.exe)
+				writeFile(t, path+".success", tc.success)
+				stream, warning, status := "malformed\n"+tc.failure, "not logged in", 1
+				wantCode := "review_runner_unavailable"
+				named := scenario == "named"
+				switch scenario {
+				case "duplicate":
+					// Repeat the answer frame within the same attempt.
+					frames := strings.Split(tc.success, "\n")
+					for i, frame := range frames {
+						if strings.Contains(frame, string(answer)) {
+							frames[i] = frame + "\n" + frame
+						}
+					}
+					stream, warning, status = strings.Join(frames, "\n"), "MCP authentication failed", 0
+					wantCode = "review_response_invalid"
+				case "unnamed":
+					stream, warning = `{"type":"error","event":"error","message":"service interrupted"}`, ""
+				case "named":
+					switch tc.runner {
+					case "copilot":
+						stream, warning = "malformed\n"+`{"type":"model.call_failure","data":{"errorMessage":"Model not found","failureKind":"api"}}`, ""
+					case "antigravity":
+						stream, warning = "malformed\n"+`{"event":"result","result":{"status":"ERROR","error":"invalid model selection"}}`, ""
+					case "grok":
+						stream, warning = "malformed\n"+`{"type":"result","subtype":"error_during_execution","errors":["not logged in"]}`, ""
+					}
+				}
+				writeFile(t, path+".failure", stream)
+				script := fmt.Sprintf(`#!/bin/bash
 set -euo pipefail
 if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
 /bin/cat >/dev/null
 echo review >> "$0.calls"
-if [[ -f "$0.seen" ]]; then
-  echo 'not logged in' >&2
-  echo malformed
+if [[ -f "$0.first" && ! -f "$0.second" ]]; then
+  : > "$0.second"
+  echo '%s' >&2
   /bin/cat "$0.failure"
-  exit 1
+  exit %d
 fi
-: > "$0.seen"
+: > "$0.first"
 /bin/cat "$0.success"
+`, warning, status)
+				if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+					t.Fatal(err)
+				}
+				exit, _, stderr := runReviewFixture(t, bin, project, "", "--runner", tc.runner)
+				rows := decodeQuality(t, stderr).Result.Skills
+				if exit != 1 || len(rows) != 3 || !strings.Contains(string(rows[0].Result), `"total":9`) || rows[1].Error == nil ||
+					rows[1].Error.Code != wantCode || rows[2].Path != "third/SKILL.md" {
+					t.Fatalf("project result: %s", stderr)
+				}
+				wantCalls := 3
+				if named {
+					wantCalls = 2
+					if rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "not reviewed") || !strings.Contains(rows[2].Error.Message, rows[1].Path) {
+						t.Fatal(stderr)
+					}
+				} else if rows[2].Error != nil || !strings.Contains(string(rows[2].Result), `"total":9`) ||
+					scenario == "unnamed" && !strings.Contains(rows[1].Error.Message, "check the native account, model and CLI compatibility") {
+					t.Fatal(stderr)
+				}
+				if calls, err := os.ReadFile(path + ".calls"); err != nil || string(calls) != strings.Repeat("review\n", wantCalls) {
+					t.Fatalf("review invocations %q: %v", calls, err)
+				}
+			})
+		}
+	}
+}
+
+func TestProjectReviewRunnerDisappears(t *testing.T) {
+	bin, project := t.TempDir(), t.TempDir()
+	for _, dir := range []string{"first", "second", "third"} {
+		writeFile(t, filepath.Join(project, dir, "SKILL.md"), reviewSkill)
+	}
+	answer, err := json.Marshal(goodAnswer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(bin, "cursor-agent")
+	script := `#!/bin/bash
+set -euo pipefail
+/bin/cat >/dev/null
+echo '{"type":"result","subtype":"success","result":` + string(answer) + `}'
+/bin/rm "$0"
 `
-			if tc.runner == "cursor" {
-				script += "/bin/rm \"$0\"\n"
-			}
-			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
-				t.Fatal(err)
-			}
-			exit, _, stderr := runReviewFixture(t, bin, project, "", "--runner", tc.runner)
-			rows := decodeQuality(t, stderr).Result.Skills
-			if exit != 1 || len(rows) != 3 || !strings.Contains(string(rows[0].Result), `"total":9`) || rows[1].Error == nil || rows[1].Error.Code != "review_runner_unavailable" ||
-				rows[2].Path != "third/SKILL.md" || rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "not reviewed") || !strings.Contains(rows[2].Error.Message, rows[1].Path) {
-				t.Fatalf("project result: %s", stderr)
-			}
-			want := "review\nreview\n"
-			if tc.runner == "cursor" {
-				want = "review\n"
-			}
-			if calls, err := os.ReadFile(path + ".calls"); err != nil || string(calls) != want {
-				t.Fatalf("review invocations %q: %v", calls, err)
-			}
-		})
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	exit, _, stderr := runReviewFixture(t, bin, project, "", "--runner", "cursor")
+	rows := decodeQuality(t, stderr).Result.Skills
+	if exit != 1 || len(rows) != 3 || !strings.Contains(string(rows[0].Result), `"total":9`) {
+		t.Fatal(stderr)
+	}
+	for _, row := range rows[1:] {
+		if row.Error == nil || !strings.Contains(row.Error.Message, "install cursor-agent") {
+			t.Fatal(stderr)
+		}
 	}
 }
 
@@ -735,12 +803,14 @@ func TestReviewNativeAdviceInBothFormats(t *testing.T) {
 	for _, tc := range []struct{ runner, name, stream, advice string }{
 		{"codex", "model error after malformed event", "malformed\n" + `{"type":"turn.failed","error":{"message":"Model not found"}}`, "omit --model"},
 		{"grok", "login before malformed event", `{"type":"error","message":"Not logged in"}` + "\nmalformed", "sign in"},
+		{"copilot", "model failure after malformed output", "malformed\n" + `{"type":"model.call_failure","data":{"errorMessage":"Model not found"}}`, "omit --model"},
 		{"copilot", "authentication", "malformed\n" + `{"type":"session.error","data":{"errorType":"authentication"}}`, "sign in"},
 		{"codex", "activity", `{"type":"item.started","item":{"type":"command_execution"}}`, "check the selected model and native CLI compatibility"},
 		{"codex", "activity in progress", `{"type":"ui_progress","data":{"toolRequests":[{"name":"read"}]}}`, "check the selected model and native CLI compatibility"},
 		{"codex", "failed", `{"type":"turn.failed"}`, "check native login and model availability"},
 		{"codex", "interrupted", `{"type":"error"}`, "check native login and model availability"},
 		{"codex", "empty", "", "check native login and model availability"},
+		{"claude", "model failure before error result", claudeInit + "\n" + `{"type":"assistant","error":"model_not_found"}` + "\n" + `{"type":"result","subtype":"error_during_execution"}`, "omit --model"},
 		{"claude", "failed", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true}`, "check native login and model availability"},
 		{"claude", "incomplete", claudeInit, "check login and restricted mode support"},
 		{"claude", "inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "check restricted mode support"},

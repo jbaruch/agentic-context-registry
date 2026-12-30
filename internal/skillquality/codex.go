@@ -5,7 +5,6 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"regexp"
-	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -70,7 +69,7 @@ func (r *agentReview) codexEvent(kind string, fields map[string]any, line []byte
 			if match := codexReroute.FindStringSubmatch(e.Item.Message); match != nil {
 				r.model = match[1]
 			}
-			return classifyNativeFailure(strings.ToLower(e.Item.Message))
+			return classifyNativeFailure(e.Item.Message)
 		}
 		if e.Item.Type == "agent_message" && (e.Item.Phase == "" || e.Item.Phase == "final_answer") {
 			if !r.turn || r.answered || r.done {
@@ -82,7 +81,7 @@ func (r *agentReview) codexEvent(kind string, fields map[string]any, line []byte
 		r.turn = false
 		detail, _ := fields["error"].(map[string]any)
 		message, _ := detail["message"].(string)
-		return classifyNativeFailure(strings.ToLower(message))
+		return classifyNativeFailure(message)
 	case "turn.completed":
 		if r.pending == "" && (!r.turn || !r.answered) {
 			return errInvalidResponse

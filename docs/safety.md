@@ -105,7 +105,8 @@ Finalization requires tracked Tessl evidence so the original tool can be restore
 ACR passes the selected SKILL.md, rubric and response schema to the native
 review CLI over stdin. The runner starts in a private empty directory outside
 the project, skill and Git checkouts. ACR checks the 100-skill project limit
-before starting a session. Runner-wide failures stop the project review. ACR
+before starting a session. A named login, quota or model failure stops the
+project review. Other failures leave later skills eligible. ACR
 bounds time and output, rejects reported tool activity and removes the directory
 on return.
 
@@ -120,9 +121,14 @@ on return.
 
 Cursor, Antigravity, Grok and Copilot save the review in their native local
 history. ACR keeps the user's login and adds no review database. ACR ends
-the review immediately on recognized tool or subagent activity, a permission
-request or a failed Claude inventory check. It ignores unknown events unless
-they contain recognized activity. Stopping the review cannot undo an action
+the review immediately on a failed Claude inventory check or a reported tool,
+permission, subagent or hook action. It recognizes actions by their protocol
+type or populated call-specific fields, including in unfamiliar events. Token
+accounting alone leaves the review eligible for scoring. Activity takes precedence
+over runner failures. At exit 0, stderr warnings do not affect the result. At a
+nonzero exit, a named login, quota or model failure from the stream or stderr
+takes precedence over a parse error. Otherwise ACR reports the parse error, exit
+status and compatibility advice. Stopping the review cannot undo an action
 the native CLI already allowed.
 
 Global hooks can run before the model sees the skill or outside the model's

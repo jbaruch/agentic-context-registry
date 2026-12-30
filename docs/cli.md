@@ -419,10 +419,9 @@ the available results on stderr. An empty project returns an empty list.
 Run `acr review` to list installed review CLIs. Use any listed agent,
 for example `acr review demo/SKILL.md --runner cursor --json`. Omit the
 path to score up to 100 project skills. If discovery finds more, ACR asks
-you to pass a skill path before starting a session. If the CLI is missing,
-login or quota fails, or the model is unavailable, ACR stops, preserves
-finished results and lists each unreviewed skill. Skill-specific errors such
-as unreadable text or an invalid score leave the next skill eligible.
+you to pass a skill path before starting a session. An authentication failure,
+exhausted quota or unavailable model stops further reviews. ACR keeps completed
+scores and lists each skipped skill. Other errors leave the next skill eligible.
 
 Listing runners only looks up unambiguous CLI names on absolute PATH entries.
 If Cursor is installed as just `agent`, use `--runner cursor` explicitly.
@@ -446,7 +445,12 @@ properties on one line and in the JSON array `ignored_extra_properties`.
 A missing required answer, duplicate field, invalid verdict or conflicting section
 verdicts fail validation. When the native CLI reports an error or retry, ACR
 discards the previous answer. The successful attempt must supply its own answer.
-Only an explicit rerun sends another review prompt.
+Reported tool, permission, subagent or hook activity takes precedence over runner
+errors. Token accounting alone leaves the review eligible for scoring. At exit 0,
+only stream events can identify a runner failure. At a nonzero exit, a login,
+quota or model diagnosis from the stream or stderr takes precedence over a parse
+error. Otherwise ACR reports the parse error with the exit status and CLI
+compatibility advice. Only an explicit rerun sends another review prompt.
 
 The native CLI controls network attempts within that session, so one ACR request
 can incur usage from multiple attempts. Claude Code can retry failed API requests,
