@@ -199,6 +199,33 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 	}
 }
 
+type stoppedChecker struct {
+	fakeOutdatedChecker
+	stop context.CancelFunc
+}
+
+func (checker *stoppedChecker) Outdated(ctx context.Context, project string) ([]dependency.OutdatedDependency, error) {
+	checker.stop()
+	return checker.fakeOutdatedChecker.Outdated(ctx, project)
+}
+
+func TestRunnerDoesNotReportAStoppedCheckAsOffline(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	store := freshness.Store{BaseDirectory: t.TempDir()}
+	ctx, stop := context.WithCancel(context.Background())
+	checker := &stoppedChecker{fakeOutdatedChecker{err: &dependency.RemoteError{Err: context.Canceled}}, stop}
+	result, err := NewRunner(store, func() time.Time { return runnerNow }, checker).Run(ctx, project, freshness.PolicyOutdated)
+	var runErr *RunError
+	if !errors.As(err, &runErr) || runErr.Code != CodeUpdateFailed || len(result.Notices) != 1 || strings.Contains(result.Notices[0].Message, "could not reach") {
+		t.Fatalf("Run() = %#v, %v", result, err)
+	}
+	if state, _, err := store.Read(project); err != nil || state.LastOutcome != freshness.OutcomeFailed {
+		t.Fatalf("state = %#v, %v", state, err)
+	}
+}
+
 func TestRunnerReportsLockReleaseFailure(t *testing.T) {
 	t.Parallel()
 

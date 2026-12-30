@@ -206,6 +206,10 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 	var classified *RunError
 	if err != nil {
 		classified = classifyFailure(err)
+		if ctx.Err() != nil && classified.Code == CodeOffline {
+			// The caller stopped the check, so a failed request says nothing about the network.
+			classified = &RunError{Code: CodeUpdateFailed, ExitCode: 1, Outcome: freshness.OutcomeFailed, Err: ctx.Err()}
+		}
 		outcome = classified.Outcome
 		if configErr != nil {
 			result.Notices = append(result.Notices, projectStateLoadNotice(root, configErr))
