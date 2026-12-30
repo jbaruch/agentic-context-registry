@@ -388,6 +388,14 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 		return fmt.Sprintf("%s %s from %s and %s.\nAny generated files and hooks from this package are still on disk. Its hooks can still run.\nRun '%s' to remove them.",
 			verb, removed, dependency.ProjectFilename, dependency.LockFilename, retry)
 	}
+	var keptFiles []string
+	intact := make(map[string]bool)
+	for _, op := range result.Plan.Operations {
+		if op.Kind == realize.OperationRemove && op.AfterHash != "" {
+			keptFiles = append(keptFiles, diagnostic.Escape(op.Path))
+			intact[op.Path] = op.AfterHash == op.BeforeHash
+		}
+	}
 	removedEntries := make(map[string]bool)
 	remaining := make(map[string]bool)
 	for _, target := range result.after.Targets {
@@ -396,6 +404,9 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 		}
 	}
 	for _, target := range result.before.Targets {
+		if intact[target.Path] {
+			continue
+		}
 		for _, entry := range target.Entries {
 			label := uninstallEntry(target.Path, entry)
 			if entry.Source == result.Source && !remaining[label] {
@@ -413,11 +424,13 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 	if dryRun {
 		heading = "Entries to remove"
 	}
-	message := fmt.Sprintf("%s %s.\n%s: %s\nRemaining entries: %s", verb, removed, heading, list(removedEntries), list(remaining))
-	for _, op := range result.Plan.Operations {
-		if op.Kind == realize.OperationRemove && op.AfterHash != "" {
-			message += "\nFile kept: " + diagnostic.Escape(op.Path)
-		}
+	message := fmt.Sprintf("%s %s.", verb, removed)
+	if len(result.Agents) > 0 {
+		message += "\nAgents: " + strings.Join(result.Agents, ", ")
+	}
+	message += fmt.Sprintf("\n%s: %s\nRemaining entries: %s", heading, list(removedEntries), list(remaining))
+	if len(keptFiles) > 0 {
+		message += "\nFiles kept: " + strings.Join(keptFiles, ", ")
 	}
 	return message
 }
@@ -427,6 +440,8 @@ func uninstallEntry(path string, entry realize.Entry) string {
 	switch {
 	case strings.Contains(path, "/skills/"):
 		label = "skill " + entry.ArtifactID
+	case entry.Source == adapter.HookTranslatorOwner.Source && entry.SourcePath == adapter.HookTranslatorOwner.SourcePath:
+		label = "hook runner in " + path
 	case strings.Contains(path, "/hooks/"):
 		label = "hook " + entry.ArtifactID
 	case entry.ArtifactKind == realize.ArtifactManagedBlock || strings.Contains(path, "/rules/"):

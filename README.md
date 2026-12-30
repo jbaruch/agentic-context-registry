@@ -173,6 +173,7 @@ Undo is one command:
 ```text non-executable
 $ acr uninstall jbaruch/ffa-acr-dogfood
 Removed github:jbaruch/ffa-acr-dogfood@v0.9.39.
+Agents: claude-code, codex, cursor
 Removed entries: …
 Remaining entries: …
 ```
