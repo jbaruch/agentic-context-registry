@@ -1262,3 +1262,26 @@ func (noRemote) DownloadArchive(context.Context, dependency.Repository, string) 
 func (noRemote) DownloadReleaseAsset(context.Context, dependency.Repository, dependency.ReleaseAsset) ([]byte, error) {
 	return nil, errors.New("remote must not be called")
 }
+
+func TestUninstallNamesRemovedAndRemainingEntries(t *testing.T) {
+	t.Parallel()
+	project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code"}, firstSource, secondSource)
+	pkg := loader.packages[firstSource]
+	pkg.manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "demo", Path: "skills/demo"}}
+	writeFixture(t, filepath.Join(pkg.root, "skills/demo/SKILL.md"), []byte("# Demo\n"), 0644)
+	loader.packages[firstSource] = pkg
+	realizeProject(t, app, project)
+	out, stderr, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
+	if code != 0 {
+		t.Fatal(stderr)
+	}
+	removed, remaining, found := strings.Cut(out, "Remaining entries:")
+	if !found || !strings.Contains(removed, "hook session") || !strings.Contains(removed, "skill demo") || !strings.Contains(removed, "rules in CLAUDE.md") ||
+		!strings.Contains(remaining, secondSource) || !strings.Contains(remaining, "hook session") || !strings.Contains(remaining, "rules in CLAUDE.md") || strings.Contains(remaining, "skill demo") {
+		t.Fatalf("receipt: %s", out)
+	}
+	config := string(readProjectFile(t, project, ".claude/settings.json"))
+	if strings.Contains(config, "acr__example__first__session") || !strings.Contains(config, "acr__example__second__session") {
+		t.Fatal(config)
+	}
+}

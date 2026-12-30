@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -363,21 +364,8 @@ func uninstallError(ctx context.Context, err error, invocation cli.Invocation) e
 	return realizationError(ctx, err, invocation)
 }
 
-// uninstallMessage names the removed release, how many targets were deleted
-// outright, how many kept unmanaged content, and the agents it covered. Under
-// --lock-only nothing was realized, so it names the follow-up instead.
+// uninstallMessage reports the native entries covered by the removal.
 func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, lockOnly bool) string {
-	deleted, spliced := 0, 0
-	for _, operation := range result.Plan.Operations {
-		if operation.Kind != realize.OperationRemove {
-			continue
-		}
-		if operation.AfterHash == "" {
-			deleted++
-			continue
-		}
-		spliced++
-	}
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
@@ -397,15 +385,53 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 		return fmt.Sprintf("%s %s from %s and %s.\nAny generated files and hooks from this package are still on disk. Its hooks can still run.\nRun '%s' to remove them.",
 			verb, removed, dependency.ProjectFilename, dependency.LockFilename, retry)
 	}
-	effects := "Deleted %d target(s) and spliced %d shared target(s)"
+	removedEntries := make(map[string]bool)
+	remaining := make(map[string]bool)
+	for _, target := range result.after.Targets {
+		for _, entry := range target.Entries {
+			remaining[uninstallEntry(target.Path, entry)] = true
+		}
+	}
+	for _, target := range result.before.Targets {
+		for _, entry := range target.Entries {
+			label := uninstallEntry(target.Path, entry)
+			if entry.Source == result.Source && !remaining[label] {
+				removedEntries[label] = true
+			}
+		}
+	}
+	list := func(entries map[string]bool) string {
+		if len(entries) == 0 {
+			return "none"
+		}
+		return strings.Join(slices.Sorted(maps.Keys(entries)), ", ")
+	}
+	heading := "Removed entries"
 	if dryRun {
-		effects = "Would delete %d target(s) and splice %d shared target(s)"
+		heading = "Entries to remove"
 	}
-	message := fmt.Sprintf("%s %s.\n", verb, removed) + fmt.Sprintf(effects, deleted, spliced)
-	if len(result.Agents) != 0 {
-		message += " for " + strings.Join(result.Agents, ", ")
+	message := fmt.Sprintf("%s %s.\n%s: %s\nRemaining entries: %s", verb, removed, heading, list(removedEntries), list(remaining))
+	for _, op := range result.Plan.Operations {
+		if op.Kind == realize.OperationRemove && op.AfterHash != "" {
+			message += "\nFile kept: " + diagnostic.Escape(op.Path)
+		}
 	}
-	return message + "."
+	return message
+}
+
+func uninstallEntry(path string, entry realize.Entry) string {
+	var label string
+	switch {
+	case strings.Contains(path, "/skills/"):
+		label = "skill " + entry.ArtifactID
+	case strings.Contains(path, "/hooks/"):
+		label = "hook " + entry.ArtifactID
+	case entry.ArtifactKind == realize.ArtifactManagedBlock || strings.Contains(path, "/rules/"):
+		label = "rules in " + path
+	default:
+		label = entry.ArtifactID + " in " + path
+	}
+	return diagnostic.Escape(label + " (" + entry.Source + ")")
 }
 
 func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {
