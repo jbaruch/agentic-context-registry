@@ -487,6 +487,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	packages := make([]adapter.Package, 0, len(state.Lock.Dependencies))
 	var contents cli.PackageContents
 	var cleanups []func() error
+	var firstLocalFailure *MaterializationError
 	defer func() {
 		for index := len(cleanups) - 1; index >= 0; index-- {
 			err = errors.Join(err, cleanups[index]())
@@ -505,7 +506,21 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			if err := realize.VerifyProjectRoot(root); err != nil {
 				return Result{}, err
 			}
-			return Result{}, &MaterializationError{Source: locked.Source, Err: loadErr}
+			failure := &MaterializationError{Source: locked.Source, Err: loadErr}
+			var local *dependency.LocalSourceError
+			if mode == realize.ModeCheck && errors.As(loadErr, &local) {
+				// A removal suggestion also depends on the remaining packages.
+				if firstLocalFailure == nil {
+					firstLocalFailure = failure
+				}
+				continue
+			}
+			if mode == realize.ModeCheck {
+				if missing := dependency.UnavailableLocalDirectories(projectDirectory, state.Project); missing != "" {
+					return Result{dependencyRecovery: diagnostic.Escape(failure.Error()) + "\n" + missing + "\nRestore the local directories and resolve the package error before retrying."}, failure
+				}
+			}
+			return Result{}, failure
 		}
 		cleanups = append(cleanups, cleanup)
 		kinds := materialized.Manifest.Artifacts.LayoutContents()
@@ -516,6 +531,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	if err := realize.VerifyProjectRoot(root); err != nil {
 		return Result{}, err
+	}
+	if firstLocalFailure != nil {
+		return Result{}, firstLocalFailure
 	}
 	// Check locked packages before package-sensitive adapter preflights. An
 	// uninstall can fall back to removing only the requested ownership.
