@@ -64,6 +64,13 @@ const nativeSearch = "acr__example__routes__search"
 
 func TestReviewActivationAndModelEvidence(t *testing.T) {
 	source := checkout(t, "skills/search/a")
+	manifest, err := os.ReadFile(filepath.Join(source, "agent-plugin.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, source, "agent-plugin.yaml", strings.Replace(string(manifest), "  skills:\n", "  skills:\n    - id: manual\n      path: skills/manual\n", 1))
+	write(t, source, "skills/manual/SKILL.md", "---\nname: manual\ndescription: Manually triggered task.\ndisable-model-invocation: true\n---\n")
+
 	commitFixture(t, source)
 	var account *cli.Error
 	for _, inventory := range []string{nativeSearch, "search"} {

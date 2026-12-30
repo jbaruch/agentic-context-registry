@@ -11,13 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 func isolatedEnv(dir string) []string {
@@ -45,8 +44,23 @@ func evalVersion(ctx context.Context, executable, template, name string) (string
 		}
 	}
 	exe, args := scratchCommand(probe, executable, []string{"--version"})
-	data, err := agentexec.Capture(ctx, probe, exe, isolatedEnv(probe), 1024, args...)
-	fields := strings.Fields(string(data))
+	env := isolatedEnv(probe)
+	if name == "Claude Code" {
+		env = append(os.Environ(), env...)
+	}
+	data, err := agentexec.Capture(ctx, probe, exe, env, 1024, args...)
+	version := strings.TrimSpace(string(data))
+	switch name {
+	case "Claude Code":
+		version = strings.TrimSuffix(version, " (Claude Code)")
+		name = ""
+	case "GitHub Copilot CLI":
+		value, ok := strings.CutPrefix(version, name+" ")
+		if ok {
+			version, name = strings.TrimSuffix(value, "."), ""
+		}
+	}
+	fields := strings.Fields(version)
 	if name == "" && err == nil && len(fields) == 1 && agentexec.ReportedModel.MatchString(fields[0]) {
 		return fields[0], nil
 	}
@@ -57,10 +71,10 @@ func evalVersion(ctx context.Context, executable, template, name string) (string
 }
 
 func runIsolated(ctx context.Context, executable string, in invocation, args, env []string, read func(io.Reader) (invocationResult, error)) (invocationResult, error) {
-	return runIsolatedInput(ctx, executable, in, in.dir, args, env, bytes.NewReader(in.prompt), nil, read)
+	return runIsolatedInput(ctx, executable, in, in.dir, args, env, bytes.NewReader(in.prompt), in.role == solve, read)
 }
 
-func runIsolatedInput(ctx context.Context, executable string, in invocation, cwd string, args, env []string, stdin io.Reader, detail *nativeDiagnostic, read func(io.Reader) (invocationResult, error)) (invocationResult, error) {
+func runIsolatedInput(ctx context.Context, executable string, in invocation, cwd string, args, env []string, stdin io.Reader, gitRoot bool, read func(io.Reader) (invocationResult, error)) (invocationResult, error) {
 	timeout, limit := 10*time.Minute, maxFileBytes
 	if in.role == judge {
 		timeout, limit = 5*time.Minute, 2<<20
@@ -73,7 +87,7 @@ func runIsolatedInput(ctx context.Context, executable string, in invocation, cwd
 	if err := os.MkdirAll(filepath.Join(in.dir, ".tmp"), 0700); err != nil {
 		return invocationResult{}, errors.Join(errWorkspace, err)
 	}
-	if in.role == solve {
+	if gitRoot {
 		if _, err := gitOutput(ctx, in.dir, "init", "--quiet", "--template="); err != nil {
 			return invocationResult{}, errors.Join(errWorkspace, err)
 		}
@@ -83,29 +97,26 @@ func runIsolatedInput(ctx context.Context, executable string, in invocation, cwd
 	cmd.Dir, cmd.Env, cmd.Stdin = cwd, append(isolatedEnv(in.dir), env...), stdin
 	var stderr evalStderr
 	cmd.Stderr = &stderr
-	if detail != nil {
-		cmd.Stderr = io.MultiWriter(&stderr, detail)
-	}
 	var out invocationResult
 	err := agentexec.Run(ctx, cmd, func(stdout io.Reader) error {
 		var err error
 		out, err = read(stdout)
 		return err
 	})
-	if ctx.Err() != nil || errors.Is(err, agentexec.ErrCleanup) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, agentexec.ErrCleanup) {
 		return out, err
 	}
 	if stderr.Failure != "" {
 		return out, fmt.Errorf("%s: %w", stderr.Failure, agentexec.ErrAccount)
 	}
-	if detail != nil && err != nil && !errors.Is(err, errOrdinaryTurn) {
-		return out, errors.Join(errRunnerPolicy, err, detail.err())
+	if in.role == judge && errors.Is(err, io.ErrUnexpectedEOF) {
+		err = errors.Join(errVerdict, err)
 	}
-	if err == nil || errors.Is(err, agentexec.ErrAccount) || errors.Is(err, errRepeatLimit) {
+	if ctx.Err() != nil || errors.Is(err, agentexec.ErrAccount) || errors.Is(err, agentexec.ErrPromptLimit) {
 		return out, err
 	}
 	if detail := stderr.message(); detail != "" {
-		err = fmt.Errorf("%w: %s", err, cleanNativeText(detail))
+		err = fmt.Errorf("%w: %s", err, agentexec.CleanDiagnostic(detail))
 	}
 	return out, err
 }
@@ -133,42 +144,11 @@ func (s *evalStderr) message() string {
 	return string(s.detail[:end]) + "[truncated]"
 }
 
-var errRepeatLimit = errors.New("prompt exceeded its limit")
-
-func nativePromptFailure(subtype, message string) error {
-	var account agentexec.Stderr
-	account.Write([]byte(subtype + " " + message))
-	if account.Failure != "" {
-		return agentexec.ErrAccount
+// Keep native approvals and inherited restrictions inside the OS file-write boundary.
+func scratchCommand(dir, exe string, args []string) (string, []string) {
+	if runtime.GOOS == "darwin" {
+		const profile = `(version 1)(allow default)(deny file-write*)(allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))`
+		return "/usr/bin/sandbox-exec", append([]string{"-D", "SCRATCH=" + dir, "-p", profile, exe}, args...)
 	}
-	const contextLimit = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying."
-	switch {
-	case subtype == "error_max_turns":
-		return fmt.Errorf("%w: maximum turns reached", errRepeatLimit)
-	case strings.TrimSpace(message) == contextLimit:
-		return fmt.Errorf("%w: %s", errRepeatLimit, contextLimit)
-	}
-	return fmt.Errorf("native CLI failure: %s", cleanNativeText(subtype+" "+message))
-}
-
-var nativeCredential = regexp.MustCompile(`(?i)` +
-	`\b(?:sk-|xai-)[a-z0-9_.-]+` +
-	`|\b(?:bearer|basic)\s+[^\s"',;]+` +
-	`|\b(?:[a-z0-9_]*(?:api[_-]?key|token|password|secret)|authorization)["']?\s*[:=]\s*` +
-	`(?:"[^"]*"|'[^']*'|(?:(?:bearer|basic)\s+)?[^\s,;&}]+)`)
-
-func cleanNativeText(message string) string {
-	for _, name := range []string{"CODEX_API_KEY", "XAI_API_KEY"} {
-		if key := os.Getenv(name); key != "" {
-			message = strings.ReplaceAll(message, key, "[redacted]")
-		}
-	}
-	message = nativeCredential.ReplaceAllString(message, "[redacted]")
-	return diagnostic.Escape(diagnostic.BoundedText(strings.TrimSpace(message)))
-}
-
-func accountDiagnostic(message string) bool {
-	var stderr agentexec.Stderr
-	stderr.Write([]byte(message))
-	return stderr.Failure != ""
+	return "/usr/bin/bwrap", append([]string{"--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", dir, dir, "--", exe}, args...)
 }

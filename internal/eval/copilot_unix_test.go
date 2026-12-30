@@ -19,8 +19,9 @@ const fakeCopilot = `#!/bin/bash
 set -euo pipefail
 echo "$*" >> .launches
 if [[ "$1" == --version ]]; then echo 'GitHub Copilot CLI 1.0.129.'; exit 0; fi
+if (echo leak > "${0%/*}/outside") 2>/dev/null; then exit 9; fi
 input=$(/bin/cat)
-[[ "$HOME" == "$PWD/.home" && "$COPILOT_HOME" == "$HOME/.copilot" && "$TMPDIR" == "$HOME" ]]
+[[ "$HOME" == "$PWD/.tmp" && "$COPILOT_HOME" == "$HOME/.copilot" && "$TMPDIR" == "$HOME" ]]
 [[ "$*" == *--model=gpt-5.4* && "$*" == *--output-format=json* ]]
 case "$input" in
   *quota*) echo '{"type":"session.error","data":{"errorType":"quota"}}'; exit 1 ;;
@@ -29,16 +30,25 @@ case "$input" in
   *leak*) echo '{"type":"tool.execution_start","data":{"toolName":"view"}}'; exit 0 ;;
   *truncated*) echo '{"type":"assistant.message","data":{"content":"partial"}}'; exit 0 ;;
 esac
+if [[ "$*" != *'--no-custom-instructions'* ]]; then
+  echo '{"type":"session.skills_loaded","data":{"skills":[{"source":"builtin","enabled":true,"path":"/builtin/helper"}]}}'
+  echo '{"type":"skill.invoked","data":{"path":"/builtin/helper/SKILL.md"}}'
+fi
 echo '{"type":"assistant.usage","data":{"model":"actual"}}'
 if [[ "$*" == *'--available-tools= '* ]]; then
-  [[ ! -e .github && "$input" == *'names a station'* && "$input" != *'acr__example'* ]]
+  [[ -d .git && ! -e agents.yaml && ! -e .github && "$input" == *'names a station'* && "$input" != *'acr__example'* ]]
   echo '{"type":"assistant.message","data":{"content":"{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}"}}'
 else
   [[ -d .git && "$input" == *'Find a route.'* && "$*" == *--trust-folder* ]]
   if [[ -d .github ]]; then
     path="$PWD/.github/skills/acr__example__routes__search/SKILL.md"
     [[ -s "$path" && -s .github/hooks/acr.json ]]
-    printf '{"type":"session.skills_loaded","data":{"skills":[{"enabled":true,"path":"%s"}]}}\n' "$path"
+    hook=$(python3 -c 'import json; print(json.load(open(".github/hooks/acr.json"))["hooks"]["agentStop"][0]["bash"])')
+    printf '{"sessionId":"fixture","cwd":"%s"}' "$PWD" | STARTED="$PWD/hook-answer.txt" /bin/bash -c "$hook" >/dev/null
+    [[ -s agents.yaml && "$(<hook-answer.txt)" == hook ]]
+    helper="$PWD/.github/skills/acr__example__routes__helper"
+    [[ -s "$helper/SKILL.md" ]]
+    printf '{"type":"session.skills_loaded","data":{"skills":[{"enabled":true,"path":"%s"},{"enabled":true,"path":"%s"}]}}\n' "${path%/SKILL.md}" "$helper"
     printf '{"type":"skill.invoked","data":{"path":"%s"}}\n' "$path"
   fi
   echo '{"type":"assistant.message","data":{"content":"station"}}'
@@ -48,6 +58,7 @@ echo '{"type":"result","exitCode":0}'
 
 func TestCopilotPackage(t *testing.T) {
 	src := checkout(t, "skills/search/a")
+	addHiddenHelper(t, src)
 	commitFixture(t, src)
 	bin := t.TempDir()
 	write(t, bin, "copilot", fakeCopilot)
@@ -102,7 +113,7 @@ func TestCopilotRepeatBudget(t *testing.T) {
 		want  int
 	}{
 		{"quota", 1},
-		{"broken", 9},
+		{"broken", 1},
 		{"Find a route.", 12},
 	} {
 		report := runReport{Repeats: 3}
@@ -112,9 +123,6 @@ func TestCopilotRepeatBudget(t *testing.T) {
 			if calls == 0 {
 				in.prompt = []byte(tc.first)
 			}
-			if err := os.Mkdir(filepath.Join(in.dir, ".git"), 0700); err != nil {
-				t.Fatal(err)
-			}
 			got, err := runCopilot(ctx, filepath.Join(bin, "copilot"), nil, in)
 			log, readErr := os.ReadFile(filepath.Join(in.dir, ".launches"))
 			if readErr != nil {
@@ -123,7 +131,7 @@ func TestCopilotRepeatBudget(t *testing.T) {
 			calls += strings.Count(string(log), "\n")
 			return got, err
 		})
-		if calls != tc.want || (err != nil) != (tc.first == "quota") {
+		if calls != tc.want || (err != nil) != (tc.want == 1) {
 			t.Errorf("%s: %d launches, %v", tc.first, calls, err)
 		}
 	}

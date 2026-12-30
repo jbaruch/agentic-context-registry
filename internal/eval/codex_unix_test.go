@@ -15,6 +15,7 @@ import (
 
 func TestCodexEval(t *testing.T) {
 	source := checkout(t, "a")
+	addHiddenHelper(t, source)
 	commitFixture(t, source)
 	bin := t.TempDir()
 	exe, prepare, _ := native("codex")
@@ -52,7 +53,7 @@ else
     printf '{"type":"item.%s","item":{"type":"todo_list","items":[{"text":"find routes","completed":true}]}}\n' "$lifecycle"
   done
   if [[ -d .codex ]]; then
-    [[ -f .codex/skills/acr__example__routes__search/SKILL.md && -s .codex/config.toml ]]
+    [[ -s agents.yaml && -f .codex/skills/acr__example__routes__helper/SKILL.md && -f .codex/skills/acr__example__routes__search/SKILL.md && -s .codex/config.toml ]]
     echo '{"type":"item.completed","item":{"type":"command_execution","command":"cat .codex/skills/acr__example__routes__search/SKILL.md","status":"completed","exit_code":0}}'
   fi
   echo '{"type":"item.completed","item":{"type":"agent_message","text":"station"}}'

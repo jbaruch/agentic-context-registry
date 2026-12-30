@@ -18,12 +18,7 @@ import (
 
 func TestGrokEval(t *testing.T) {
 	source := checkout(t, "a")
-	manifest, err := os.ReadFile(filepath.Join(source, "agent-plugin.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, source, "agent-plugin.yaml", strings.Replace(string(manifest), "  skills:\n", "  skills:\n    - id: helper\n      path: skills/helper\n", 1))
-	write(t, source, "skills/helper/SKILL.md", "---\nname: helper\ndescription: Internal helper.\nuser-invocable: false\n---\n")
+	addHiddenHelper(t, source)
 	commitFixture(t, source)
 	bin := t.TempDir()
 	name, prepare, _ := native("grok")

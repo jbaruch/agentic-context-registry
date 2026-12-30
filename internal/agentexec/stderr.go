@@ -1,6 +1,14 @@
 package agentexec
 
-import "strings"
+import (
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+)
 
 // Keep only the overlap needed to recognize a diagnostic across writes.
 type Stderr struct {
@@ -36,4 +44,44 @@ func (s *Stderr) Write(p []byte) (int, error) {
 	const overlap = len("exceeded your monthly quota") - 1
 	s.tail = strings.Clone(text[max(0, len(text)-overlap):])
 	return len(p), nil
+}
+
+var ErrPromptLimit = errors.New("prompt exceeded its limit")
+
+// NativeFailure classifies failed turns only. Normal stream text can mention
+// account limits without indicating a failed request.
+func NativeFailure(agent, subtype, message string) error {
+	switch subtype {
+	case "rate_limit", "authentication_failed", "billing_error", "oauth_org_not_allowed", "account_on_hold", "cloud_credential_error", "model_not_found", "authentication", "quota", "authorization", "billing":
+		return ErrAccount
+	}
+	var account Stderr
+	account.Write([]byte(subtype + " " + message))
+	if account.Failure != "" {
+		return ErrAccount
+	}
+	const contextLimit = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying."
+	switch {
+	case (agent == "claude-code" || agent == "grok" || agent == "cursor") && subtype == "error_max_turns":
+		return fmt.Errorf("%w: turn cap reached", ErrPromptLimit)
+	case agent == "antigravity" && subtype == "WAITING":
+		return fmt.Errorf("%w: waiting for input", ErrPromptLimit)
+	case agent == "codex" && strings.TrimSpace(message) == contextLimit:
+		return fmt.Errorf("%w: %s", ErrPromptLimit, contextLimit)
+	}
+	return fmt.Errorf("native CLI failure: %s", CleanDiagnostic(subtype+" "+message))
+}
+
+var credential = regexp.MustCompile(`(?i)[\w.-]*(?:api[_-]?key|token|secret|password|authorization|cookie)["']?\s*[:=]\s*` +
+	`(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\r\n]*)` +
+	`|(?:bearer|basic)\s+[^\s,;"]+|AIza[\w-]{30,}|(?:sk-|xai-|key_|gh[pousr]_|github_pat_|ya29\.)[\w.-]+`)
+
+// CleanDiagnostic redacts credentials before bounding text for a report.
+func CleanDiagnostic(message string) string {
+	for _, name := range []string{"CODEX_API_KEY", "XAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CURSOR_API_KEY", "GEMINI_API_KEY", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
+		if key := os.Getenv(name); key != "" {
+			message = strings.ReplaceAll(message, key, "[redacted]")
+		}
+	}
+	return diagnostic.Escape(diagnostic.BoundedText(strings.TrimSpace(credential.ReplaceAllString(message, "[redacted]"))))
 }

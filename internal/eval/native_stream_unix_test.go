@@ -15,8 +15,19 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
+func addHiddenHelper(t *testing.T, source string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(source, "agent-plugin.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, source, "agent-plugin.yaml", strings.Replace(string(data), "  skills:\n", "  skills:\n    - id: helper\n      path: skills/helper\n", 1))
+	write(t, source, "skills/helper/SKILL.md", "---\nname: helper\ndescription: Internal helper.\nuser-invocable: false\n---\n")
+}
+
 func testStreamRunner(t *testing.T, id, script, model string) {
 	source := checkout(t, "skills/search/b")
+	addHiddenHelper(t, source)
 	manifest, err := os.ReadFile(filepath.Join(source, "agent-plugin.yaml"))
 	if err != nil {
 		t.Fatal(err)

@@ -15,6 +15,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/antigravity"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -83,7 +84,7 @@ func prepareAntigravity(ctx context.Context, executable, dir string, rev revisio
 			timeout = "5m"
 			settings = `{"permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}`
 		}
-		args := []string{"--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--sandbox", "--mode", "plan", "--settings", settings, "--print-timeout", timeout, "--effort", "low"}
+		args := []string{"--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--mode", "plan", "--settings", settings, "--print-timeout", timeout, "--effort", "low"}
 		if in.role == judge {
 			args = append(args, "--disable-slash-commands")
 		}
@@ -91,14 +92,14 @@ func prepareAntigravity(ctx context.Context, executable, dir string, rev revisio
 		if err != nil {
 			return invocationResult{}, err
 		}
-		return runIsolatedInput(ctx, executable, in, in.dir, args, []string{"GEMINI_API_KEY=" + key}, bytes.NewReader(append(payload, '\n')), &nativeDiagnostic{key: key}, func(r io.Reader) (invocationResult, error) {
-			return readAntigravity(r, in, skills, key)
+		return runIsolatedInput(ctx, executable, in, in.dir, args, []string{"GEMINI_API_KEY=" + key}, bytes.NewReader(append(payload, '\n')), in.role == solve, func(r io.Reader) (invocationResult, error) {
+			return readAntigravity(r, in, skills)
 		})
 	}
 	return run, []cli.Notice{{Code: "eval_activation_unverified", Message: antigravityNotice + " Only observed skill descriptor reads count as activation."}}, nil
 }
 
-func readAntigravity(r io.Reader, in invocation, skills map[string]string, key string) (invocationResult, error) {
+func readAntigravity(r io.Reader, in invocation, skills map[string]string) (invocationResult, error) {
 	out := invocationResult{activated: []string{}}
 	var init bool
 	err := readNativeStream(r, func(line []byte) (bool, error) {
@@ -162,11 +163,7 @@ func readAntigravity(r io.Reader, in invocation, skills map[string]string, key s
 			}
 		case "result":
 			if e.Result.Status != "SUCCESS" || e.Result.Error != "" {
-				msg := cliDiagnostic(e.Result.Status+" "+e.Result.Error, key)
-				if e.Result.Status == "WAITING" && !accountDiagnostic(e.Result.Error) {
-					return false, errors.Join(errOrdinaryTurn, msg)
-				}
-				return false, errors.Join(errors.New("agy failed; check its diagnostic before rerunning"), msg)
+				return false, agentexec.NativeFailure("antigravity", e.Result.Status, e.Result.Error)
 			}
 			if !init || e.Result.Response == nil || len(*e.Result.Response) > maxFileBytes {
 				return false, errRunnerPolicy

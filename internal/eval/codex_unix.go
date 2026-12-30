@@ -87,7 +87,7 @@ func readCodex(r io.Reader, rev revision, in invocation) (invocationResult, erro
 			} `json:"item"`
 		}
 		if json.Unmarshal(lines.Bytes(), &e) != nil {
-			return invocationResult{}, fmt.Errorf("%w: %s", invalid, cleanNativeText(lines.Text()))
+			return invocationResult{}, fmt.Errorf("%w: %s", invalid, agentexec.CleanDiagnostic(lines.Text()))
 		}
 		if done {
 			return invocationResult{}, invalid
@@ -115,7 +115,7 @@ func readCodex(r io.Reader, rev revision, in invocation) (invocationResult, erro
 			}
 			switch e.Item.Type {
 			case "error":
-				return invocationResult{}, nativePromptFailure("", e.Message)
+				return invocationResult{}, agentexec.NativeFailure("codex", "", e.Message)
 			case "todo_list":
 				if in.role == judge {
 					return invocationResult{}, errRunnerPolicy
@@ -151,14 +151,14 @@ func readCodex(r io.Reader, rev revision, in invocation) (invocationResult, erro
 				return invocationResult{}, fmt.Errorf("%w: unexpected Codex tool; check CLI permissions", errRunnerPolicy)
 			}
 		case "error", "turn.failed":
-			return invocationResult{}, nativePromptFailure("", strings.TrimSpace(e.Message+" "+e.Error.Message))
+			return invocationResult{}, agentexec.NativeFailure("codex", "", strings.TrimSpace(e.Message+" "+e.Error.Message))
 		case "turn.completed":
 			if !turn || !answer {
 				return invocationResult{}, invalid
 			}
 			done = true
 		default:
-			return invocationResult{}, fmt.Errorf("%w: %s", invalid, cleanNativeText(lines.Text()))
+			return invocationResult{}, fmt.Errorf("%w: %s", invalid, agentexec.CleanDiagnostic(lines.Text()))
 		}
 	}
 	if err := lines.Err(); err != nil {

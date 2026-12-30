@@ -3,19 +3,15 @@
 package eval
 
 import (
-	"bytes"
 	"context"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
-	"time"
 
 	"golang.org/x/mod/semver"
 
@@ -32,6 +28,7 @@ var errClaudeInventory = fmt.Errorf("%w: Claude did not confirm the required too
 type claudeSkill struct {
 	id       string
 	selected bool
+	optional bool
 }
 type claudeSkills map[string]claudeSkill
 
@@ -42,31 +39,14 @@ func prepareClaude(ctx context.Context, executable, dir string, rev revision, re
 	if err != nil {
 		return nil, nil, err
 	}
-	probeDir, err := os.MkdirTemp(filepath.Dir(dir), "probe-*")
+	report.AgentVersion, err = evalVersion(ctx, executable, dir, "Claude Code")
 	if err != nil {
 		return nil, nil, err
 	}
-	probe, args := scratchCommand(probeDir, executable, []string{"--version"})
-	infoBytes, err := agentexec.Capture(ctx, probeDir, probe, nil, 1024, args...)
-	if err != nil {
-		return nil, nil, failure("eval_runner_unavailable", "Enable %s to run Claude with scratch-only writes.", probe)
-	}
-	fields := strings.Fields(string(infoBytes))
-	if len(fields) == 0 || semver.Compare("v"+fields[0], "v2.1.314") < 0 {
+	if semver.Compare("v"+report.AgentVersion, "v2.1.314") < 0 {
 		return nil, nil, failure("eval_runner_unavailable", "Use Claude Code 2.1.314 or later for the working-directory write restriction. Check claude --version.")
 	}
-	// Both solves need independent discovery roots. Seed one empty repository
-	// after rendering so the adapter never consults ambient Git state.
-	if _, err := gitOutput(ctx, probeDir, "init", "--quiet", "--template=", dir); err != nil {
-		return nil, nil, errors.Join(errWorkspace, err)
-	}
-	report.AgentVersion = fields[0]
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
-		if in.role == solve && !in.treatment {
-			if err := os.CopyFS(filepath.Join(in.dir, ".git"), os.DirFS(filepath.Join(dir, ".git"))); err != nil {
-				return invocationResult{}, errors.Join(errWorkspace, err)
-			}
-		}
 		return runClaude(ctx, executable, skills, in)
 	}
 	return run, []cli.Notice{{Code: "eval_activation_unverified", Message: "Confirm native skill discovery on this CLI version."}}, nil
@@ -103,7 +83,7 @@ func (rev revision) installClaude(ctx context.Context, dir string) (claudeSkills
 			if old, ok := skills[n]; ok && old.id != s.ID {
 				return nil, errClaudeActivation
 			}
-			skills[n] = claudeSkill{s.ID, selected}
+			skills[n] = claudeSkill{s.ID, selected, fields["disable-model-invocation"] == true || fields["user-invocable"] == false}
 		}
 	}
 	return skills, nil
@@ -111,65 +91,28 @@ func (rev revision) installClaude(ctx context.Context, dir string) (claudeSkills
 
 func runClaude(ctx context.Context, executable string, skills claudeSkills, in invocation) (invocationResult, error) {
 	var args []string
-	var timeout time.Duration
-	var limit int
 	switch in.role {
 	case solve:
 		args = []string{"-p", "--verbose", "--output-format", "stream-json", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--effort", "low"}
-		timeout, limit = 10*time.Minute, maxFileBytes
 		args = append(args, "--max-turns", "10", "--tools", strings.Join(solveTools, ","), "--settings", `{"permissions":{"blockReadsOutsideWorkingDirectories":true,"blockWritesOutsideWorkingDirectories":true}}`, "--disallowedTools", "Bash", "PowerShell", "mcp__*")
 		for _, path := range strings.Fields(".claude .codex .cursor .agents .agent _agent _agents .grok .github .copilot .gemini .git .mcp.json agents.yaml CLAUDE.md GEMINI.md AGENTS.md") {
 			args = append(args, "Edit(/"+path+")", "Edit(/"+path+"/**)")
 		}
 	case judge:
-		timeout, limit = 5*time.Minute, 2<<20
 		args = append(agentexec.RestrictedClaudeArgs(), "--effort", "low", "--max-turns", "1")
 	default:
 		return invocationResult{}, errors.New("select a solve or judge invocation")
 	}
-	if !filepath.IsAbs(executable) || !filepath.IsAbs(in.dir) || len(in.prompt) == 0 || len(in.prompt) > limit {
-		return invocationResult{}, errors.New("supply an absolute CLI and working directory and a bounded nonempty prompt")
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	executable, args = scratchCommand(in.dir, executable, args)
-	cmd := exec.CommandContext(ctx, executable, args...)
-	cmd.Dir = in.dir
-	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
 	temp := filepath.Join(in.dir, ".tmp")
-	if err := os.Mkdir(temp, 0700); err != nil {
-		return invocationResult{}, errors.Join(errWorkspace, err)
-	}
-	cmd.Env = append(cmd.Env, "CLAUDE_CODE_EFFORT_LEVEL=low", "TMPDIR="+temp, "CLAUDE_CODE_TMPDIR="+temp)
-	cmd.Stdin = bytes.NewReader(in.prompt)
-	var stderr agentexec.Stderr
-	cmd.Stderr = &stderr
-	var result invocationResult
-	var err error
-	err = agentexec.Run(ctx, cmd, func(r io.Reader) error {
-		result, err = readClaude(r, skills, in)
-		return err
+	env = append(env, "TMPDIR="+temp, "CLAUDE_CODE_TMPDIR="+temp, "CLAUDE_CODE_EFFORT_LEVEL=low")
+	out, err := runIsolated(ctx, executable, in, args, env, func(r io.Reader) (invocationResult, error) {
+		return readClaude(r, skills, in)
 	})
-	switch {
-	case err == nil || ctx.Err() != nil || errors.Is(err, agentexec.ErrCleanup):
-		return result, err
-	case stderr.Failure != "":
-		return result, fmt.Errorf("%s: %w", stderr.Failure, agentexec.ErrAccount)
-	case in.role == judge && errors.Is(err, io.ErrUnexpectedEOF):
-		return result, errors.Join(errVerdict, err)
-	case errors.Is(err, agentexec.ErrRestrictedSession):
-		return result, errors.Join(errRunnerPolicy, err)
+	if errors.Is(err, agentexec.ErrRestrictedSession) {
+		err = errors.Join(errRunnerPolicy, err)
 	}
-	return result, err
-}
-
-// Keep native approvals and inherited restrictions inside the OS file-write boundary.
-func scratchCommand(dir, exe string, args []string) (string, []string) {
-	if runtime.GOOS == "darwin" {
-		const profile = `(version 1)(allow default)(deny file-write*)(allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))`
-		return "/usr/bin/sandbox-exec", append([]string{"-D", "SCRATCH=" + dir, "-p", profile, exe}, args...)
-	}
-	return "/usr/bin/bwrap", append([]string{"--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", dir, dir, "--", exe}, args...)
+	return out, err
 }
 
 type claudeBlock struct {
@@ -230,7 +173,7 @@ func validInventory(e agentexec.ClaudeEvent, skills claudeSkills, treatment bool
 		}
 	}
 	for _, skill := range skills {
-		if treatment && skill.selected && !seen[skill.id] {
+		if treatment && skill.selected && !skill.optional && !seen[skill.id] {
 			return false
 		}
 	}

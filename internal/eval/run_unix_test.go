@@ -45,6 +45,7 @@ if [[ "$args" == *' --restricted '* ]]; then
   [[ "$args" == *' --max-turns 1 '* && ! -e .claude && ! -e .git ]]
   [[ "$input" == *'names a station'* && "$input" == *'Find a route.'* ]]
   [[ "$input" != *"$skill"* && "$input" != *'skills/search/b'* && "$input" != *'withPackage'* && "$input" != *'secret-setup'* ]]
+  echo '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning"}}'
   echo '{"type":"system","subtype":"init","model":"judge","tools":[],"mcp_servers":[]}'
   if [[ -f "$bin/bad" ]]; then
     echo '{"type":"result","subtype":"success","is_error":false,"result":"invalid verdict"}'
@@ -57,6 +58,7 @@ if [[ "$args" == *' --restricted '* ]]; then
     met=false
   fi
   printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"criteria\\":[{\\"id\\":\\"transfer\\",\\"met\\":%s}]}"}\n' "$met"
+  echo '{"type":"system","subtype":"session_state_changed","state":"idle"}'
 else
   [[ "$args" == *' --max-turns 10 '* && "$args" == *'Edit(/.claude/**)'* ]]
   [[ -d .git && ! -e evals && ! -e answer.txt && "$input" == 'Find a route.' ]]
@@ -66,7 +68,9 @@ else
   if [[ -d .claude ]]; then
     [[ -f ".claude/skills/$skill/SKILL.md" && -s .claude/settings.json ]]
     /usr/bin/grep -q 'check.sh' .claude/settings.json
-    STARTED="$PWD/hook-answer.txt" .claude/hooks/acr__example__routes__check/check.sh
+    hook=$(python3 -c 'import json; print(json.load(open(".claude/settings.json"))["hooks"]["Stop"][0]["hooks"][0]["command"])')
+    CLAUDE_PROJECT_DIR="$PWD" STARTED="$PWD/hook-answer.txt" /bin/sh -c "$hook"
+    [[ -s agents.yaml && "$(<hook-answer.txt)" == hook ]]
     printf '{"type":"system","subtype":"init","model":"solver","tools":["Skill"],"skills":["%s"],"mcp_servers":[]}\n' "$skill"
     printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"1","name":"Skill","input":{"skill":"%s"}}]}}\n' "$skill"
     echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1"}]}}'
@@ -317,10 +321,6 @@ func TestTurnLimitPreservesLaterPairs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(template, ".git", "HEAD")); err != nil {
-		t.Fatalf("missing reusable discovery root: %v", err)
-	}
-	write(t, template, ".git/seed", "fresh")
 	write(t, dir, "claude", `#!/bin/sh
 set -eu
 cat >/dev/null
@@ -336,8 +336,11 @@ exec sleep 2
 		}
 		got, err := invoke(ctx, in)
 		if in.role == solve {
-			if data, readErr := os.ReadFile(filepath.Join(in.dir, ".git/seed")); readErr != nil || string(data) != "fresh" {
-				t.Fatalf("shared or missing solve Git root: %q %v", data, readErr)
+			if _, readErr := os.Stat(filepath.Join(in.dir, ".git/HEAD")); readErr != nil {
+				t.Fatal(readErr)
+			}
+			if _, readErr := os.Stat(filepath.Join(in.dir, ".git/seed")); !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatalf("shared solve Git root: %v", readErr)
 			}
 			write(t, in.dir, ".git/seed", "changed")
 		}

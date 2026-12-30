@@ -5,6 +5,7 @@ package eval
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"io"
@@ -33,7 +34,7 @@ func prepareCursor(ctx context.Context, executable, dir string, rev revision, re
 		key := os.Getenv("CURSOR_API_KEY")
 		env := []string{"CURSOR_CONFIG_DIR=" + data, "CURSOR_DATA_DIR=" + data, "CURSOR_API_KEY=" + key}
 		workspace := in.dir
-		args := []string{"--print", "--trust", "--sandbox", "enabled", "--output-format", "stream-json"}
+		args := []string{"--print", "--trust", "--sandbox", "disabled", "--output-format", "stream-json"}
 		if in.role == judge {
 			workspace = filepath.Join(in.dir, "evidence")
 			if err := os.Mkdir(workspace, 0700); err != nil {
@@ -45,15 +46,14 @@ func prepareCursor(ctx context.Context, executable, dir string, rev revision, re
 			args = append(args, "--mode", "ask")
 		}
 		args = append(args, "--workspace", workspace)
-		detail := &nativeDiagnostic{key: key}
 		out := invocationResult{activated: []string{}}
 		models := agentexec.Models{}
 		var init bool
-		return runIsolatedInput(ctx, executable, in, workspace, args, env, bytes.NewReader(in.prompt), detail, func(r io.Reader) (invocationResult, error) {
+		return runIsolatedInput(ctx, executable, in, workspace, args, env, bytes.NewReader(in.prompt), in.role == solve, func(r io.Reader) (invocationResult, error) {
 			err := readNativeStream(r, func(line []byte) (bool, error) {
 				var e struct {
 					Type, Subtype, Model string
-					Message              struct{ Model string }
+					Message              jsontext.Value
 					Result               *string
 					Failed               bool `json:"is_error"`
 					Tool                 struct {
@@ -73,23 +73,29 @@ func prepareCursor(ctx context.Context, executable, dir string, rev revision, re
 					}
 					init = true
 				case "assistant":
-					if e.Message.Model != "" {
-						models[e.Message.Model] = true
+					var message struct {
+						Model string `json:"model"`
+					}
+					if len(e.Message) > 0 && json.Unmarshal(e.Message, &message) != nil {
+						return false, errors.New("invalid Cursor assistant message")
+					}
+					if message.Model != "" {
+						models[message.Model] = true
 					}
 				case "tool_call":
 					if e.Subtype == "completed" && e.Tool.Read.Result.Success != nil {
 						out.recordRead(in, skills, e.Tool.Read.Args.Path)
 					}
+				case "error":
+					return false, agentexec.NativeFailure("cursor", e.Type, string(line))
 				case "user", "thinking", "usage", "connection", "retry":
 				case "result":
-					if e.Subtype == "error_max_turns" && (e.Result == nil || !accountDiagnostic(*e.Result)) {
-						return false, errOrdinaryTurn
-					}
 					if e.Subtype != "success" || e.Failed || e.Result == nil {
+						var message string
 						if e.Result != nil {
-							return false, errors.Join(errors.New("Cursor failed; check the CLI diagnostic"), cliDiagnostic(*e.Result, key))
+							message = *e.Result
 						}
-						return false, errors.New("Cursor failed; check the CLI diagnostic")
+						return false, agentexec.NativeFailure("cursor", e.Subtype, message)
 					}
 					if !init || len(*e.Result) > maxFileBytes {
 						return false, errRunnerPolicy

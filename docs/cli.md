@@ -528,13 +528,11 @@ can include hidden helpers. A scenario targeting a hidden skill stops before
 the first solve. Check the installed Grok version and project trust if a
 visible skill is missing.
 
-Both runners use the same ten-minute solve and five-minute judge deadlines as
-Claude Code. Each invocation uses the host write restriction described below.
-Grok uses ACR’s host write restriction with its native sandbox off.
-A Grok turn cap or an exhausted Codex context window discards that pair and
-allows later repeats to run. Account limits and unrecognized CLI failures
-stop the comparison. The partial report includes a bounded diagnostic with
-API keys and recognized credential fields redacted.
+All six runners use ten-minute solve and five-minute judge deadlines. A per-prompt
+timeout or a recognized turn or context limit excludes that pair and allows later
+repeats. Account failures and unclassified errors stop further launches. The
+partial report redacts configured provider keys and recognized credentials in
+bounded native diagnostics. Other private text can appear there.
 
 Preview and execution in a checkout use the same literal Git blobs at local
 HEAD. Commit package and suite changes before either command. Each Claude solve starts
@@ -555,7 +553,9 @@ ACR stops if Copilot omits model evidence or fails to confirm the package skills
 For Cursor, select `--runner cursor` and export `CURSOR_API_KEY`. Both roles use the CLI's
 model in a private home. Cursor exposes no effort flag. The Ask judge receives the same
 evidence as the other judges in a fresh evidence-only workspace. It can read files.
-The host sandbox confines writes to the invocation directory but permits reads outside it.
+Cursor runs with its native sandbox disabled under the host write limit. Its judge can
+read outside the evidence workspace. An evidence-only host read policy would also
+have to admit the installed launcher, its Node runtime, modules and system files.
 Activation requires a completed successful read of a package skill descriptor.
 
 For Antigravity, select `--runner antigravity` and export `GEMINI_API_KEY`. ACR enables
@@ -584,17 +584,32 @@ judge against human grades before using scores for curation.
 | `grok` | Confirmed assistant model. A successful skill invocation or descriptor read. | Project trust, model access and the skill inventory that the installed CLI emits. |
 | `copilot` | Consistent model from assistant or usage events. Native invocation of a loaded package skill. | Token access and which model, skill inventory and invocation events reach CLI JSONL. |
 
+### Offline runner checks
+
+These checks used the installed macOS binaries with networking denied. The parser received the arguments captured from each runner, in order, for baseline solve, treatment solve and judge. In the hook check, the registered treatment command wrote a file. The baseline and judge had neither the registration nor the project marker. Failure and event checks replayed native messages through ACR.
+
+| Agent and CLI version | Solve and judge arguments | Startup under the macOS write limit | Package hook in treatment only | Account and unknown failures stop on first call | Normal events and hidden skills |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code 2.1.352 | Proven. Parser reached an appended invalid option in both roles. | Proven for parser startup. Inference startup unproven. | Proven for the registered Stop command. | Proven for rejected quota, a terminal error and redacted credentials. | Proven for a limit warning, a trailing idle event and an omitted manual skill. |
+| Codex 0.180.0 | Proven with `exec --help` after the full argument list. | Proven for command startup. Native tool startup unproven. | Proven for the Stop command in project TOML. | Proven for spend limits, malformed streams and redacted stderr. | Proven for plan updates and an installed hidden helper beside the target. |
+| Cursor 2026.12.23-045d656 | Proven with `about --format json`. | Proven for `about` with native sandboxing disabled. | Proven for the registered stop command. | Proven for a string-valued rate-limit error and redacted stderr. | Proven for usage events and a hidden helper absent from activation evidence. |
+| Antigravity 1.6.6 | Proven. The parser rejected only the appended invalid option. | Proven for parser startup without the optional terminal sandbox. Embedded server startup unproven. | Proven for the Stop command launched from `.agent`. | Proven for quota in a waiting result and a redacted unknown error. | Proven for response steps and a hidden helper beside the target skill. |
+| Grok 1.0.122 | Proven with help and offline `inspect --json`. | Proven for inspection with native sandboxing off. | Proven for the registered Stop command. | Proven for team throttling, authentication, unknown events and redacted stderr. | Proven for an omitted hidden helper. A scenario targeting one is refused before launch. |
+| Copilot 1.0.129 | Proven with `skill list` following both argument lists. | Proven for native skill inspection inside each discovery root. | Proven for the registered agentStop command. | Proven for HTTP 429, quota, an unknown exit and a redacted session error. | Proven for hidden-skill listing, directory and descriptor paths, and builtin skill activity. |
+
+Live model access, the events emitted during inference and the CLI's scheduling of registered hooks remain unproven for all six agents. Linux bubblewrap was cross-vetted only.
+
 From the ACR checkout, choose one command to check its runner on the single
 `empty-slice` scenario.
 
-| Runner | Smallest paid check |
-| --- | --- |
-| `claude-code` | `acr eval examples/complete --skill review-change --runner claude-code --repeats 3 --run --json` |
-| `codex` | `acr eval examples/complete --skill review-change --runner codex --repeats 3 --run --json` |
-| `cursor` | `acr eval examples/complete --skill review-change --runner cursor --repeats 3 --run --json` |
-| `antigravity` | `acr eval examples/complete --skill review-change --runner antigravity --repeats 3 --run --json` |
-| `grok` | `acr eval examples/complete --skill review-change --runner grok --repeats 3 --run --json` |
-| `copilot` | `acr eval examples/complete --skill review-change --runner copilot --repeats 3 --run --json` |
+| Runner | Smallest paid check | Planned CLI calls |
+| --- | --- | --- |
+| `claude-code` | `acr eval examples/complete --skill review-change --runner claude-code --repeats 3 --run --json` | 12 |
+| `codex` | `acr eval examples/complete --skill review-change --runner codex --repeats 3 --run --json` | 12 |
+| `cursor` | `acr eval examples/complete --skill review-change --runner cursor --repeats 3 --run --json` | 12 |
+| `antigravity` | `acr eval examples/complete --skill review-change --runner antigravity --repeats 3 --run --json` | 12 |
+| `grok` | `acr eval examples/complete --skill review-change --runner grok --repeats 3 --run --json` | 12 |
+| `copilot` | `acr eval examples/complete --skill review-change --runner copilot --repeats 3 --run --json` | 12 |
 
 A complete run launches **12 paid CLI invocations** (three repeats × two arms × solve and judge).
 The six runs together launch 72. Check for three complete pairs, both role model fields,
