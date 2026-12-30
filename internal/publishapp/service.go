@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
@@ -42,7 +43,7 @@ type Result struct {
 	ReleaseURL  string   `json:"releaseUrl,omitempty"`
 }
 
-func (service *Service) publish(ctx context.Context, root string, dryRun bool, retry diagnostic.CommandLine) (Result, error) {
+func (service *Service) publish(ctx context.Context, root string, invocation cli.Invocation) (Result, error) {
 	prepared, err := service.preparer.Prepare(ctx, root)
 	if err != nil {
 		return Result{}, err
@@ -53,7 +54,7 @@ func (service *Service) publish(ctx context.Context, root string, dryRun bool, r
 	}
 	assets := prepared.Assets
 	result := Result{
-		DryRun: dryRun, Tag: prepared.Identity.Tag, Commit: prepared.Identity.Commit,
+		DryRun: invocation.DryRun, Tag: prepared.Identity.Tag, Commit: prepared.Identity.Commit,
 		ContentHash: assets.Evidence.ContentHash,
 		Assets:      []string{assets.Archive.Name, assets.Metadata.Name, assets.Checksums.Name},
 	}
@@ -64,7 +65,7 @@ func (service *Service) publish(ctx context.Context, root string, dryRun bool, r
 	}
 	if exists {
 		if !existing.Draft {
-			return Result{}, existingRelease(prepared, existing.HTMLURL, "Nothing was uploaded.")
+			return Result{}, existingRelease(invocation, prepared, existing.HTMLURL, "Nothing was uploaded.")
 		}
 		metadataAsset, reason := draftMetadataAsset(existing.Assets, result.Assets)
 		if reason != "" {
@@ -88,7 +89,7 @@ func (service *Service) publish(ctx context.Context, root string, dryRun bool, r
 	if remoteCommit != prepared.Identity.Commit {
 		return Result{}, refusal(publish.CodeTagCommit, "pushed tag %s resolves to %s instead of local HEAD %s\nrestore the tag or publish a new version", prepared.Identity.Tag, remoteCommit, prepared.Identity.Commit)
 	}
-	if dryRun {
+	if invocation.DryRun {
 		return result, nil
 	}
 	var changes []string
@@ -116,8 +117,14 @@ func (service *Service) publish(ctx context.Context, root string, dryRun bool, r
 				if api.ResumeAfter != "" {
 					action += " Continue after " + api.ResumeAfter + "."
 				}
+			case api.StatusCode == http.StatusUnprocessableEntity && len(api.Validation) > 0:
+				var fields []string
+				for _, field := range api.Validation {
+					fields = append(fields, field.Describe(""))
+				}
+				summary += ": " + diagnostic.BoundedText(strings.Join(fields, "; "))
 			case api.StatusCode == 401 || api.StatusCode == 403 || api.StatusCode == 404:
-				action += " Run 'gh auth login' with an account that has write access to this repository's releases."
+				action += " If GH_TOKEN or GITHUB_TOKEN is set, replace it with a token that has release write access, or unset the overriding tokens. For CLI credentials, run 'gh auth login' with an account that has write access to this repository's releases."
 			}
 			operation += strings.TrimSpace(fmt.Sprintf(": HTTP %d %s", api.StatusCode, summary))
 		case cause != nil:
@@ -142,7 +149,7 @@ func (service *Service) publish(ctx context.Context, root string, dryRun bool, r
 	if err != nil {
 		changes = append(changes, "Nothing was published or uploaded.")
 		if api, ok := errors.AsType[*dependency.GitHubAPIError](err); ok && api.StatusCode == http.StatusUnprocessableEntity {
-			diagnosis, remedy := draftRejection(prepared.Identity, api, retry)
+			diagnosis, remedy := draftRejection(prepared.Identity, api, invocation.AuthorCommand())
 			tag := prepared.Identity.Tag
 			release, found, lookupErr := service.releases.LookupRelease(ctx, repository, tag)
 			if lookupErr != nil {
@@ -150,7 +157,7 @@ func (service *Service) publish(ctx context.Context, root string, dryRun bool, r
 			}
 			state := strings.Join(changes, " ")
 			if found && !release.Draft {
-				return Result{}, existingRelease(prepared, release.HTMLURL, strings.ReplaceAll(diagnosis, "\n", " ")+" "+state)
+				return Result{}, existingRelease(invocation, prepared, release.HTMLURL, strings.ReplaceAll(diagnosis, "\n", " ")+" "+state)
 			}
 			action := inspect
 			if !found {
@@ -268,11 +275,12 @@ func draftRejection(identity publish.Identity, api *dependency.GitHubAPIError, r
 	return strings.TrimSpace(headline + "\n" + remoteDetail), action
 }
 
-func existingRelease(prepared publish.Prepared, link, state string) *publish.Error {
+func existingRelease(invocation cli.Invocation, prepared publish.Prepared, link, state string) *publish.Error {
 	if link == "" {
 		link = prepared.Manifest.Source.Repository + "/releases/tag/" + prepared.Identity.Tag
 	}
-	failure := refusal(publish.CodeReleaseExists, "Release %s already exists. %s\nVerify it at %s. To publish different content, choose a new version in agent-plugin.yaml, commit it, tag the new commit and push the tag before running acr publish --dry-run.", prepared.Identity.Tag, state, link)
+	invocation.DryRun = true
+	failure := refusal(publish.CodeReleaseExists, "Release %s already exists. %s\nVerify it at %s. To publish different content, choose a new version in agent-plugin.yaml, commit it, tag the new commit and push the tag before running %s", prepared.Identity.Tag, state, link, invocation.AuthorCommand())
 	failure.Actionable = true
 	return failure
 }

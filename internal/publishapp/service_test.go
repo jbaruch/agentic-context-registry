@@ -26,9 +26,10 @@ func TestPublishRefusesPublishedRelease(t *testing.T) {
 
 	prepared := fixturePrepared(t)
 	remote := &fakeReleases{existing: dependency.Release{ID: 1, Tag: prepared.Identity.Tag}, exists: true, tagCommit: prepared.Identity.Commit, tagExists: true}
-	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
+	app := newApplication(NewService(fakePreparer{prepared: prepared}, remote), nil)
+	_, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandPublish, PublicationPath: "pkg", ProjectDirectory: "../project"})
 	assertPublishCode(t, err, publish.CodeReleaseExists)
-	if !strings.Contains(err.Error(), "push the tag before running acr publish --dry-run") {
+	if !strings.Contains(err.Error(), "push the tag before running acr publish pkg --project ../project --dry-run") {
 		t.Fatal(err)
 	}
 	if remote.writeCalls() != 0 {
@@ -245,8 +246,12 @@ func TestPublishRefusesLostCreateRace(t *testing.T) {
 		existing:  dependency.Release{ID: 7, Tag: prepared.Identity.Tag},
 		createErr: &dependency.GitHubAPIError{StatusCode: http.StatusUnprocessableEntity, Message: "already exists"},
 	}
-	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
+	app := newApplication(NewService(fakePreparer{prepared: prepared}, remote), nil)
+	_, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandPublish, PublicationPath: "pkg", ProjectDirectory: "../project"})
 	assertPublishCode(t, err, publish.CodeReleaseExists)
+	if !strings.Contains(err.Error(), "push the tag before running acr publish pkg --project ../project --dry-run") {
+		t.Fatal(err)
+	}
 	if remote.createCalls != 1 || remote.uploadCalls != 0 || remote.publishCalls != 0 {
 		t.Fatalf("create race writes = create %d upload %d publish %d", remote.createCalls, remote.uploadCalls, remote.publishCalls)
 	}
@@ -452,6 +457,22 @@ func TestPublishMutationReceipts(t *testing.T) {
 	}
 }
 
+func TestPublicationRejectedField(t *testing.T) {
+	p := fixturePrepared(t)
+	remote := &fakeReleases{tagCommit: p.Identity.Commit, tagExists: true, publishErr: &dependency.GitHubAPIError{
+		StatusCode: 422, Summary: "Validation Failed", Validation: []dependency.GitHubFieldError{{Field: "draft", Code: "invalid"}},
+	}}
+	_, err := NewService(fakePreparer{prepared: p}, remote).Publish(t.Context(), ".", false)
+	assertPublishCode(t, err, publish.CodeReleaseUpload)
+	failure := err.(*publish.Error)
+	for _, message := range []string{failure.Message, failure.TextMessage} {
+		before, _, ok := strings.Cut(message, "Inspect the release")
+		if !ok || !strings.Contains(before, "draft: invalid") {
+			t.Error(message)
+		}
+	}
+}
+
 type unavailableTransport struct{}
 
 func (unavailableTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -530,7 +551,7 @@ func TestRejectedTargetCommit(t *testing.T) {
 // uploads through a draft that becomes visible only after byte verification.
 func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (Result, error) {
 	in := cli.Invocation{Command: cli.CommandPublish, PublicationPath: root, DryRun: dryRun}
-	return service.publish(ctx, root, dryRun, in.AuthorCommand())
+	return service.publish(ctx, root, in)
 }
 
 type loopbackTransport struct{ target *url.URL }
@@ -615,6 +636,10 @@ func TestReleaseFailureRecovery(t *testing.T) {
 										w.Header().Set("X-RateLimit-Remaining", "0")
 									}
 								}
+								if tc.remedy == "wait a few minutes" {
+									w.Header().Set("X-RateLimit-Remaining", "10")
+									w.Header().Set("X-RateLimit-Reset", "3600")
+								}
 								w.WriteHeader(tc.status)
 								fmt.Fprintf(w, `{"message":%q}`, tc.summary)
 								return
@@ -662,6 +687,16 @@ func TestReleaseFailureRecovery(t *testing.T) {
 							t.Fatal(message)
 						}
 						if tc.remedy == "gh auth login" && (!strings.Contains(after, "write access") || !strings.Contains(after, "releases")) {
+							t.Fatal(message)
+						}
+						if tc.status == 403 && tc.summary == "Forbidden" {
+							for _, part := range []string{"replace", "unset", "GH_TOKEN", "GITHUB_TOKEN"} {
+								if !strings.Contains(strings.ToLower(after), strings.ToLower(part)) {
+									t.Fatal(message)
+								}
+							}
+						}
+						if tc.remedy == "wait a few minutes" && strings.Contains(after, "Continue after") {
 							t.Fatal(message)
 						}
 						if tc.status != 0 && !strings.Contains(message, tc.summary) {

@@ -751,7 +751,7 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 			api.ResumeAfter = fmt.Sprintf("%d seconds", seconds)
 		} else if at, err := http.ParseTime(delay); err == nil {
 			api.ResumeAfter = at.UTC().Format(time.RFC3339)
-		} else if reset, err := strconv.ParseInt(response.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		} else if reset, err := strconv.ParseInt(response.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && response.Header.Get("X-RateLimit-Remaining") == "0" {
 			api.ResumeAfter = time.Unix(reset, 0).UTC().Format(time.RFC3339)
 		}
 	}

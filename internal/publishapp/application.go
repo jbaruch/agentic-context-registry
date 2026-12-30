@@ -63,7 +63,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(invocation.ProjectDirectory, target)
 	}
-	result, err := application.service.publish(ctx, target, invocation.DryRun, invocation.AuthorCommand())
+	result, err := application.service.publish(ctx, target, invocation)
 	if err != nil {
 		if publish.OutsideRepository(err) {
 			validate := invocation
