@@ -1520,6 +1520,25 @@ func TestPersonalSkillSetup(t *testing.T) {
 				if exit != 0 || read(backup) != "my own skill" || read(file) != cli.BundledSkill("1") || !strings.Contains(prompt.String(), "[y/N]") || !strings.Contains(out, backup) {
 					t.Fatalf("exit %d %q %s %s", exit, prompt.String(), out, diag)
 				}
+				// The printed restore command removes ACR's skill, then moves the backup back.
+				_, printed, _ := strings.Cut(out, "To restore it, run:\n")
+				printed, _, _ = strings.Cut(printed, "\n")
+				remove, restore, ok := strings.Cut(printed, " && mv ")
+				if !ok || remove != "acr skill remove --agent cursor" {
+					t.Fatalf("restore command: %s", out)
+				}
+				for range 2 {
+					// Running it again after ACR's skill is gone must not fail or overwrite anything.
+					if _, diag, exit := runSetupCLI(t, run, strings.Fields(remove)[1:]...); exit != 0 {
+						t.Fatalf("remove: %s", diag)
+					}
+					if err := exec.CommandContext(t.Context(), "sh", "-c", "mv "+restore).Run(); err != nil && read(file) != "my own skill" {
+						t.Fatal(err)
+					}
+				}
+				if read(file) != "my own skill" {
+					t.Fatalf("restored %q", read(file))
+				}
 				return
 			}
 			if answer == "\n" {
@@ -1529,11 +1548,11 @@ func TestPersonalSkillSetup(t *testing.T) {
 				}
 				return
 			}
-			if exit != cli.ExitConflict || read(file) != "my own skill" || !strings.Contains(diag, "personal skill") || !strings.Contains(diag, "Nothing") || !strings.Contains(diag, "acr skill setup --agent cursor") {
+			if exit != cli.ExitConflict || read(file) != "my own skill" || !strings.Contains(diag, "your own skill, so setup skipped it") || answer != "json" && !strings.Contains(diag, "Nothing was written") || !strings.Contains(diag, "acr skill setup --agent cursor") {
 				t.Fatalf("exit %d %s %s", exit, out, diag)
 			}
 			if answer == "json" {
-				if prompt.Len() != 0 || !strings.Contains(diag, `"code":"skill_conflict"`) || strings.Count(diag, "personal skill") < 2 {
+				if prompt.Len() != 0 || !strings.Contains(diag, `"code":"skill_conflict"`) || strings.Count(diag, "your own skill") < 2 {
 					t.Fatalf("JSON: %s %s", prompt.String(), diag)
 				}
 				return
@@ -1541,7 +1560,7 @@ func TestPersonalSkillSetup(t *testing.T) {
 			if prompt.Len() != 0 {
 				t.Fatal(prompt.String())
 			}
-			_, command, ok := strings.Cut(diag, "\nRun ")
+			_, command, ok := strings.Cut(diag, "run:\n")
 			command, _, _ = strings.Cut(command, "\n")
 			if !ok {
 				t.Fatal(diag)

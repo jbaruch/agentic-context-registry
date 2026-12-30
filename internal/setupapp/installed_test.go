@@ -1365,7 +1365,7 @@ func TestManualFreshnessAtInitAndCheck(t *testing.T) {
 		{[]string{"copilot"}, "none", 0, false},
 		{[]string{"copilot"}, "install", 0, true},
 		{[]string{"copilot", "claude-code"}, "install", 1, false},
-		{[]string{"copilot", "claude-code"}, "install", 0, true},
+		{[]string{"copilot", "claude-code"}, "install", 1, true},
 	} {
 		t.Run(fmt.Sprintf("%s/%s/git=%t", strings.Join(tc.agents, "+"), tc.policy, tc.gitRoot), func(t *testing.T) {
 			root := t.TempDir()
@@ -1384,7 +1384,7 @@ func TestManualFreshnessAtInitAndCheck(t *testing.T) {
 				if command[0] == "realize" && code == 0 {
 					continue
 				}
-				if code != 0 || strings.Count(diag, "acr outdated") != tc.want || tc.want == 1 && !strings.Contains(diag, "automatically") {
+				if code != 0 || strings.Count(diag, "acr outdated") != tc.want || tc.want == 1 && !strings.Contains(diag, "at session start") {
 					t.Fatalf("%v %s %v: exit %d %s %s", tc.agents, tc.policy, command, code, out, diag)
 				}
 				if tc.want == 1 && command[0] == "check" {
@@ -1470,5 +1470,22 @@ func TestFirstStepCommandsPasteIntoShell(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, dependency.LockFilename)); err != nil {
 		t.Fatal(err)
+	}
+
+	// A teammate's clone has the committed lock but no local grant, and
+	// realize alone refuses a local package until it is granted.
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	out, diag, exit = runSetupCLI(t, app, "init", "--agent", "codex", "--freshness", "none", "--project", root)
+	if exit != 0 || strings.Contains(out, "To load the locked plugins") {
+		t.Fatalf("clone init exit %d: %s %s", exit, out, diag)
+	}
+	commands := pastedCommands(t, out, "To install the declared packages, run:\n")
+	if len(commands) != 2 || commands[0][0] != "install" || !slices.Contains(commands[0], "--lock-only") {
+		t.Fatalf("clone commands: %q", commands)
+	}
+	for _, args := range commands {
+		if _, diag, exit := runSetupCLI(t, app, args...); exit != 0 {
+			t.Fatalf("%q: %s", args, diag)
+		}
 	}
 }

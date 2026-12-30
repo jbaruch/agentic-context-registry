@@ -208,8 +208,11 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 				result.Message = recovery.String()
 				return result, diagnostic.WithContext(fmt.Sprintf("save personal skill at %s", backup), err)
 			}
-			message.WriteString(diagnostic.Textf("Saved your personal skill at %s.\n", backup))
 			entry := filepath.Join(p.base, p.path, "SKILL.md")
+			// Remove first, so the restore never meets ACR's own SKILL.md, and mv -n
+			// never overwrites a file that is already there.
+			restore := "acr skill remove" + scopeFlag(invocation) + " --agent " + strings.Join(p.agents, " --agent ") + " && " + string(diagnostic.ShellCommand("mv", "-n", backup, entry))
+			message.WriteString(diagnostic.Textf("%s: saved your skill as %s. To restore it, run:\n%s\n", strings.Join(p.agents, ", "), p.backupName, restore))
 			recovery.WriteString(diagnostic.Textf("Moved %s to %s. To restore it, run %s\n", entry, backup, diagnostic.ShellCommand("mv", "-n", backup, entry)))
 		}
 	}
@@ -225,11 +228,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			continue
 		}
 		if p.conflictPath != "" || p.editedHash != "" || p.setupRecommended {
-			scope := ""
-			if invocation.SkillProject {
-				scope = " --project"
-			}
-			command := fmt.Sprintf("acr skill setup%s --agent %s", scope, item.Agent)
+			command := fmt.Sprintf("acr skill setup%s --agent %s", scopeFlag(invocation), item.Agent)
 			if p.setupRecommended {
 				item.NextCommand = command
 			} else if p.conflictPath == "" {
@@ -242,7 +241,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 					item.Remedy = fmt.Sprintf("Replace the receipt symlink at %s with a regular file and retry.", entry)
 				} else if p.personalHash != "" {
 					move := diagnostic.ShellCommand("mv", "-n", entry, filepath.Join(item.Path, p.backupName))
-					const guidance = "%s is a personal skill. Nothing changed here. Keep it in place to skip setup, or move it aside to an unused name.\nRun %s && %s"
+					const guidance = "%s is your own skill, so setup skipped it. To install ACR there, run:\n%s && %s"
 					item.Remedy = fmt.Sprintf(guidance, entry, move, command)
 					item.textRemedy = diagnostic.Textf(guidance, entry, move, command)
 				} else if p.conflictPath == "SKILL.md" && p.editedHash != "" {
@@ -300,11 +299,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	}
 	if len(items) == 0 {
 		if invocation.Subcommand == "setup" {
-			scope := ""
-			if invocation.SkillProject {
-				scope = " --project"
-			}
-			remedy := "Run acr skill setup" + scope + " --agent NAME (codex, claude-code, cursor, antigravity, grok or copilot)."
+			remedy := "Run acr skill setup" + scopeFlag(invocation) + " --agent NAME (codex, claude-code, cursor, antigravity, grok or copilot)."
 			result.ExitCode = cli.ExitConflict
 			opErr = cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "no_skill_agent", Message: "No agent selected.", Remedy: remedy, TextMessage: "No agent selected. " + remedy})
 			preview = true
@@ -430,6 +425,13 @@ type skillCleanupFailure struct {
 func (e *skillCleanupFailure) TextMessage() string { return e.text }
 func (e *skillCleanupFailure) Unwrap() error       { return e.error }
 
+func scopeFlag(invocation cli.Invocation) string {
+	if invocation.SkillProject {
+		return " --project"
+	}
+	return ""
+}
+
 func (item skillItem) summary(agents string, preview bool) string {
 	var message strings.Builder
 	label := item.Status
@@ -479,8 +481,9 @@ func (item skillItem) summary(agents string, preview bool) string {
 		}
 	}
 	if item.textRemedy != "" {
-		message.WriteString(" — " + item.textRemedy)
-	} else if item.Remedy != "" {
+		return diagnostic.Textf("%s: ", agents) + item.textRemedy + "\n"
+	}
+	if item.Remedy != "" {
 		message.WriteString(diagnostic.Textf(" — %s", item.Remedy))
 	}
 	if item.NextCommand != "" {

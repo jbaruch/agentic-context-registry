@@ -157,9 +157,14 @@ func InitFreshnessNotices(ctx context.Context, in cli.Invocation, agents []strin
 }
 
 func freshnessAdvice(ctx context.Context, in cli.Invocation, notices []adapter.Notice, agents []string, copilotRoot bool) []adapter.Notice {
-	// Copilot imports Claude's settings from the repository root only.
-	if !copilotRoot && slices.Contains(agents, "claude-code") && slices.Contains(agents, "copilot") {
-		notices = append(notices, adapter.Notice{Code: adapter.CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (session-start): the project is outside a supported Git root.", freshness.Source, freshness.ArtifactID)})
+	// Copilot imports Claude's settings from the repository root only, and
+	// nothing shows that it displays the result of the imported hook.
+	if slices.Contains(agents, "claude-code") && slices.Contains(agents, "copilot") {
+		reason := "the project is outside a supported Git root."
+		if copilotRoot {
+			reason = "it is not verified to show results from Claude Code's hook."
+		}
+		notices = append(notices, adapter.Notice{Code: adapter.CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (session-start): %s", freshness.Source, freshness.ArtifactID, reason)})
 	}
 	command := cli.ProjectCommand(cli.RecoveryProject(ctx, in.ProjectDirectory), "acr", "outdated")
 	var names []string
@@ -170,7 +175,7 @@ func freshnessAdvice(ctx context.Context, in cli.Invocation, notices []adapter.N
 			continue
 		}
 		if in.Output == cli.OutputJSON {
-			n.Message += " To check manually, run " + command
+			n.Message += " To check, run " + command
 			kept = append(kept, n)
 		} else {
 			agent, _, _ := strings.Cut(n.Message, " skipped ")
@@ -178,7 +183,7 @@ func freshnessAdvice(ctx context.Context, in cli.Invocation, notices []adapter.N
 		}
 	}
 	if len(names) > 0 {
-		kept = append(kept, adapter.Notice{Code: adapter.CodeHookSkipped, Message: fmt.Sprintf("%s cannot show freshness results automatically at session start. To check manually, run %s", strings.Join(names, " and "), command)})
+		kept = append(kept, adapter.Notice{Code: adapter.CodeHookSkipped, Message: fmt.Sprintf("%s cannot show freshness results at session start. To check, run:\n%s", strings.Join(names, " and "), command)})
 	}
 	return kept
 }

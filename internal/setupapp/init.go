@@ -569,8 +569,8 @@ func supportedAgents(values []string) ([]string, error) {
 // that ended before the answer arrived. Nothing is written, and the refusal
 // names the flags that answer the same questions without a terminal.
 func cancelledSetup(projectDirectory string) error {
-	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled"}.WithMessage("setup cancelled\nnothing was written to "+dependency.ProjectFilename+
-		"\nTo answer the questions, run:\n%s\nOr pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none", cli.ProjectCommand(projectDirectory, "acr", "init"))
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Actionable: true}.WithMessage("setup cancelled\nnothing was written to "+dependency.ProjectFilename+
+		"\nTo answer the questions, run:\n%s\nOr skip the questions: acr init --agent NAME --freshness outdated|install|none", cli.ProjectCommand(projectDirectory, "acr", "init"))
 }
 
 // refuseEmptySelection rejects a selection of nothing in every mode: an
@@ -601,11 +601,12 @@ func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectD
 	}
 	selection := strings.Join(result.Agents, ", ")
 	followup := "To preview a package, replace OWNER/REPO with its GitHub repository:\n" + cli.ProjectCommand(projectDirectory, "acr", "install", "OWNER/REPO", "--dry-run")
-	if result.HasLockedPackages {
-		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
-	} else if len(result.Project.Dependencies) != 0 {
-		commands := result.Project.SchemaUpgradeCommands(projectDirectory)
+	commands := result.Project.SchemaUpgradeCommands(projectDirectory)
+	// A local package needs its grant first; realize alone refuses it.
+	if len(result.Project.Dependencies) != 0 && (!result.HasLockedPackages || len(commands) > 1) {
 		followup = "To install the declared packages, run:\n" + strings.Join(commands, "\n")
+	} else if result.HasLockedPackages {
+		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 	}
 	if len(result.Agents) > 1 {
 		verb := "Selected agents"
