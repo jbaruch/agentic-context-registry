@@ -60,12 +60,18 @@ must still:
 - render descriptions and every other string as untrusted text, never as HTML.
   The filter above is defence in depth, not sanitization.
 
-Set `ACR_CATALOG_TOKEN` to a read-only token for a dedicated GitHub App
+Set `ACR_CATALOG_TOKEN` to a read-only token for a GitHub App
 installation or a fine-grained token with read access to public repositories.
-GitHub counts quota per account, so a personal token shares its owner's quota. When using an installation
-token in Actions, bind `GITHUB_TOKEN` to `${{ github.token }}` so the crawler
-can reject the job token.
-The pass report's `core.used` includes all use of that principal in the current
+A personal token shares quota with other tools on the same account. When using
+an installation token in Actions, bind `GITHUB_TOKEN` to `${{ github.token }}` so
+the crawler can reject the job token.
+
+The pass uses GitHub's latest remaining count above the reserve, subject to the
+opening allowance, the 400-call cap and the 11-minute deadline. Run-out estimates
+include other tools' activity and can overstate usage after a burst. They are
+informational and never stop a pass or trigger alerts.
+
+The pass report's `core.used` includes account-wide usage in the current
 quota window. `requests.core` counts attempts, including transport failures.
 After a core request without valid quota headers, the report omits usage and
 projection counts and prints `core.run_out=unavailable` until GitHub confirms

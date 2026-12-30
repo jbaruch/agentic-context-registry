@@ -257,11 +257,6 @@ func TestBudgetPacing(t *testing.T) {
 		"tight quota near reset": {quota{Remaining: 450, Reset: fixtureNow.Add(5 * time.Minute).Unix()}, nil, 350, "core quota headroom"},
 		"rerun after 1000 calls": {quota{Remaining: 4000, Used: 1000, Reset: fixtureNow.Add(50 * time.Minute).Unix()}, nil, 400, "core call cap"},
 		"slow responses":         {quota{Remaining: 1000, Reset: reset.Unix()}, func(clock *fakeClock, _ *budget, _ int) { clock.now = clock.now.Add(2 * time.Minute) }, 6, "deadline"},
-		// Others match each call. Remaining stays far above the reserve, but
-		// their pace projects past it.
-		"others keep pace": {quota{Remaining: 1000, Reset: reset.Unix()}, func(_ *fakeClock, b *budget, calls int) {
-			b.observe(coreHeader(1000-2*calls, 2*calls))
-		}, 1, "core quota headroom"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			clock := &fakeClock{now: fixtureNow}
@@ -349,20 +344,26 @@ func TestBudgetObservesCoreHeaders(t *testing.T) {
 			}
 		}
 	})
-	t.Run("one early outside call does not stop the pass", func(t *testing.T) {
+	t.Run("shared account burst leaves room for the pass", func(t *testing.T) {
 		clock := &fakeClock{now: fixtureNow}
 		b := newBudget(clock, DefaultLimits())
-		b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(30 * time.Minute).Unix()}, quota{Remaining: 10})
-		calls, _ := admitCore(t, b, func(calls int) {
-			if calls == 1 {
-				clock.now = clock.now.Add(3 * time.Second) // one concurrent call at this pace leaves headroom
+		b.plan(quota{Remaining: 4964, Used: 36, Reset: fixtureNow.Add(time.Hour).Unix()}, quota{})
+		calls, reason := admitCore(t, b, func(calls int) {
+			if calls == 4 {
+				// Four paced calls and 60 other calls in the first five seconds.
+				b.observe(coreHeader(4900, 100))
+				if b.spare() == 0 {
+					t.Error("no room for discovery after the burst")
+				}
+				counts := map[string]int{}
+				_, _, alerts := b.report(counts)
+				if counts["core.remaining"] != 4900 || len(alerts) != 0 {
+					t.Errorf("counts=%v alerts=%v", counts, alerts)
+				}
 			}
-			header := coreHeader(1000-calls-1, calls+1)
-			header.Set("X-RateLimit-Reset", strconv.FormatInt(fixtureNow.Add(30*time.Minute).Unix(), 10))
-			b.observe(header)
 		})
-		if calls != 400 {
-			t.Fatalf("calls = %d, want the full batch", calls)
+		if calls != 400 || reason != "core call cap" {
+			t.Fatalf("calls=%d reason=%q", calls, reason)
 		}
 	})
 	t.Run("a new window reports its own usage", func(t *testing.T) {
@@ -422,11 +423,7 @@ func TestTransportErrorCountsOnlyTowardLocalCap(t *testing.T) {
 }
 
 func TestBudgetQuotaSignal(t *testing.T) {
-	const advice = "; lower Limits.CoreCalls, and check that nothing else uses the crawler's token"
 	const reserveStop = "fetching stopped: core quota headroom; wait for the core quota to reset before retrying"
-	runOut := func(after, reset time.Duration) string {
-		return "core quota projected to run out at " + formatUTC(fixtureNow.Add(after)) + ", before its reset at " + formatUTC(fixtureNow.Add(reset)) + advice
-	}
 	for name, test := range map[string]struct {
 		core     quota
 		calls    int   // crawler calls
@@ -440,7 +437,7 @@ func TestBudgetQuotaSignal(t *testing.T) {
 			quota{Remaining: 1000, Used: 600, Reset: fixtureNow.Add(40 * time.Minute).Unix()}, 0, nil,
 			map[string]int{"core.used": 600, "core.utilization_percent": 37, "core.projected_at_reset": -200, "core.per_hour": 1800},
 			formatUTC(fixtureNow.Add(33*time.Minute + 20*time.Second)),
-			[]string{runOut(33*time.Minute+20*time.Second, 40*time.Minute)},
+			nil,
 		},
 		// Nobody is calling, so the low quota lasts until its reset.
 		"idle low quota lasts": {
@@ -459,7 +456,7 @@ func TestBudgetQuotaSignal(t *testing.T) {
 			quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, 1, []int{5, 1},
 			map[string]int{"core.used": 1, "core.utilization_percent": 16, "core.per_hour": 60, "core.projected_at_reset": -55},
 			formatUTC(fixtureNow.Add(5 * time.Minute)),
-			[]string{runOut(5*time.Minute, time.Hour)},
+			nil,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -521,22 +518,6 @@ func TestRequestTimeoutExcludesPacing(t *testing.T) {
 	})
 }
 
-func TestMidWindowConcurrentUseConsumesHeadroom(t *testing.T) {
-	clock := &fakeClock{now: fixtureNow}
-	b := newBudget(clock, DefaultLimits())
-	reset := fixtureNow.Add(10 * time.Minute).Unix()
-	b.plan(quota{Remaining: 300, Used: 700, Reset: reset}, quota{})
-	if _, err := b.admit(context.Background(), "core"); err != nil {
-		t.Fatal(err)
-	}
-	// One local call and one concurrent call in a second, late in the window.
-	clock.now = clock.now.Add(time.Second)
-	b.observe(coreHeader(298, 702, "X-RateLimit-Reset", strconv.FormatInt(reset, 10)))
-	if _, err := b.admit(context.Background(), "core"); stopReason(err) != "core quota headroom" {
-		t.Fatalf("another call with concurrent use projected past the reserve: %v", err)
-	}
-}
-
 func TestBudgetReportsFreshHeadroomAfterRollover(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	limits := DefaultLimits()
@@ -574,7 +555,7 @@ func TestBudgetReportsCodeSearchWindow(t *testing.T) {
 	b.observeSearch(header)
 	counts := map[string]int{}
 	_, _, alerts := b.report(counts)
-	if counts["code_search.used"] != 8 || counts["code_search.utilization_percent"] != 80 || counts["code_search.projected_at_reset"] != -14 || !strings.Contains(strings.Join(alerts, " "), "code_search quota projected to run out at "+formatUTC(fixtureNow.Add(5*time.Second))) {
+	if counts["code_search.used"] != 8 || counts["code_search.utilization_percent"] != 80 || counts["code_search.projected_at_reset"] != -14 || len(alerts) != 0 {
 		t.Fatalf("counts=%v alerts=%v", counts, alerts)
 	}
 }
@@ -605,7 +586,7 @@ func TestCodeSearchProjectionUsesIntervalsBetweenRequests(t *testing.T) {
 			}
 			counts := map[string]int{}
 			_, runOut, alerts := b.report(counts)
-			if counts["code_search.per_minute"] != test.perMinute || runOut != test.want || (len(alerts) > 0) != (test.want != "none") {
+			if counts["code_search.per_minute"] != test.perMinute || runOut != test.want || len(alerts) != 0 {
 				t.Fatalf("counts=%v runOut=%s alerts=%v", counts, runOut, alerts)
 			}
 		})
