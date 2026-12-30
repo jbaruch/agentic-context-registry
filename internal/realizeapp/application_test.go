@@ -690,6 +690,44 @@ func TestRealizeReportsRollbackBeforeStaleAgentOffer(t *testing.T) {
 	}
 }
 
+func TestLockedInstallPreview(t *testing.T) {
+	for _, agents := range [][]string{nil, {"codex"}} {
+		root, _, app := uninstallFixture(t, agents, firstSource)
+		app.fallback = dependency.NewApplication(noRemote{})
+		if _, stderr, code := runCLI(t, app, "install", firstSource, "--if-missing", "--lock-only", "--non-interactive", "--project", root); code != 0 {
+			t.Fatal(stderr)
+		}
+		stdout, stderr, code := runCLI(t, app, "install", firstSource, "--if-missing", "--dry-run", "--non-interactive", "--project", root)
+		pending := "nothing would be realized"
+		if len(agents) > 0 {
+			pending = "Realization would apply"
+		}
+		if code != 0 || !strings.Contains(stdout, "Already locked "+firstSource) || strings.Contains(stdout, "installed") || !strings.Contains(stdout, pending) {
+			t.Errorf("agents %v: exit %d: %s %s", agents, code, stdout, stderr)
+		}
+	}
+}
+
+func TestNewLocalInstallPreview(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root, source := t.TempDir(), t.TempDir()
+	writeFixture(t, filepath.Join(source, manifest.Filename), []byte(`schemaVersion: 1
+name: owner/plugin
+version: 1.2.3
+source: {repository: https://github.com/owner/plugin}
+artifacts:
+  rules:
+    - {id: guidance, path: rules/guidance.md, activation: {mode: always}}
+`), 0o644)
+	writeFixture(t, filepath.Join(source, "rules/guidance.md"), []byte("# Guidance\n"), 0o644)
+	writeFreshnessState(t, root, "none")
+	stdout, stderr, code := runCLI(t, NewApplication(noRemote{}), "install", "file:"+source, "--dry-run", "--non-interactive", "--project", root)
+	if code != 0 || !strings.Contains(stdout, "Would install github:owner/plugin") || !strings.Contains(stdout, "Realization would apply") ||
+		strings.Count(stderr, "Would authorize") != 1 || strings.Contains(stderr, "installed") || strings.Contains(stderr, "acr uninstall") {
+		t.Fatalf("exit %d: %s %s", code, stdout, stderr)
+	}
+}
+
 func TestConvergedUpdateOmitsRealizationNotice(t *testing.T) {
 	root := t.TempDir()
 	writeFreshnessState(t, root, "outdated")
@@ -757,7 +795,7 @@ func TestSessionUpdateThenRealizeReportsSkippedHookOnChange(t *testing.T) {
 				}
 				stdout, stderr, code := runCLI(t, app, args...)
 				want := 0
-				if i == 0 {
+				if i == 0 || format == "json" {
 					want = 1
 				}
 				if code != 0 || strings.Count(stderr, "adapter_hook_skipped:") != want {

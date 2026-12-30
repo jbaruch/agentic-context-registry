@@ -69,6 +69,9 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 	for _, notice := range realized.Notices {
 		// Successful materialization verified local sources and repaired auxiliary
 		// evidence. Only changes and outstanding problems need a session notice.
+		if notice.Code == adapter.CodeHookSkipped && !reconciled.Changed && !realized.Plan.HasChanges() {
+			continue
+		}
 		if freshness.RoutineRealizationNotice(notice) {
 			continue
 		}

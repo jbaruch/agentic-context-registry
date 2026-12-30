@@ -204,6 +204,16 @@ func excludePatterns(t *testing.T, projectRoot string) []string {
 	return patterns
 }
 
+func TestUninstallLockOnlyWithoutOutputs(t *testing.T) {
+	for _, agents := range [][]string{nil, {"cursor"}} {
+		root, _, app := uninstallFixtureWithHooks(t, agents, firstSource)
+		stdout, stderr, code := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", root)
+		if code != 0 || !strings.Contains(stdout, "Removed "+firstSource) || strings.Contains(stdout, "hooks") || strings.Contains(stdout, "acr realize") {
+			t.Errorf("agents %v: exit %d: %s %s", agents, code, stdout, stderr)
+		}
+	}
+}
+
 func TestUninstallLockOnlyWarnsAboutHooks(t *testing.T) {
 	root, _, app := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource)
 	realizeProject(t, app, root)
