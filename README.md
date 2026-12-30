@@ -147,11 +147,12 @@ The run pins the version, the agents (`--agent`), and the freshness policy (`--f
 
 ```text non-executable
 $ acr install jbaruch/ffa-acr-dogfood@v0.9.39 --agent claude-code --agent codex --agent cursor --freshness none --non-interactive
+Installed github:jbaruch/ffa-acr-dogfood v0.9.39 (pinned).
 Dependency state updated in agents.yaml and .agents/registry.lock.
-Applied realization. Native destinations:
-claude-code: .claude/hooks/, .claude/settings.json, .claude/skills/, CLAUDE.md
-codex: .codex/config.toml, .codex/hooks/, .codex/skills/, AGENTS.md
-cursor: .claude/skills/, .codex/skills/, .cursor/hooks.json, .cursor/hooks/, AGENTS.md
+Applied 58 realization change(s) for claude-code, codex, cursor.
+Wrote .agents/.gitignore and .agents/.acr-applied.json.
+.claude/ (18 items), .codex/ (18 items), .cursor/ (20 items), AGENTS.md,
+CLAUDE.md
 ```
 
 After, trimmed to one line per kind of file:
@@ -172,8 +173,9 @@ Undo is one command:
 
 ```text non-executable
 $ acr uninstall jbaruch/ffa-acr-dogfood
-Removed github:jbaruch/ffa-acr-dogfood@v0.9.39.
-Deleted … target(s) and spliced … shared target(s) for claude-code, codex, cursor.
+Removed github:jbaruch/ffa-acr-dogfood@v0.9.39 for claude-code, codex, cursor.
+.claude/ (18 items), .codex/ (18 items), .cursor/ (18 items), AGENTS.md,
+CLAUDE.md
 ```
 
 `CLAUDE.md` is back to your two lines, byte for byte.

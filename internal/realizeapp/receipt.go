@@ -1,0 +1,58 @@
+package realizeapp
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
+)
+
+// receiptDestinations names the places operations touch: an item count per agent folder
+// and each root file by name, wrapped to 80 columns. A skill is one item, and
+// a file several packages share is named once.
+func receiptDestinations(operations []realize.Operation) string {
+	items := map[string]bool{}
+	for _, operation := range operations {
+		// The git exclude and ACR's own state files are not package content.
+		path := operation.Path
+		if operation.Kind == realize.OperationPreserve || path == dependency.ProjectFilename || path == dependency.LockFilename || strings.HasPrefix(path, ".git/") || strings.HasPrefix(path, ".agents/.") {
+			continue
+		}
+		parts := strings.Split(path, "/")
+		if i := slices.Index(parts, "skills"); i >= 0 && i+2 < len(parts) {
+			parts = parts[:i+2]
+		}
+		items[strings.Join(parts, "/")] = true
+	}
+	counts := map[string]int{}
+	for item := range items {
+		folder, _, nested := strings.Cut(item, "/")
+		if nested {
+			folder += "/"
+		}
+		counts[diagnostic.Escape(folder)]++
+	}
+	text, width := "", 0
+	for i, name := range slices.Sorted(maps.Keys(counts)) {
+		if strings.HasSuffix(name, "/") {
+			unit := "items"
+			if counts[name] == 1 {
+				unit = "item"
+			}
+			name = fmt.Sprintf("%s (%d %s)", name, counts[name], unit)
+		}
+		switch {
+		case i == 0:
+		case width+2+len(name) > 80:
+			text, width = text+",\n", 0
+		default:
+			text, width = text+", ", width+2
+		}
+		text, width = text+name, width+len(name)
+	}
+	return text
+}

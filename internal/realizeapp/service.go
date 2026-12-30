@@ -1742,68 +1742,6 @@ func realizationMessage(mode realize.Mode, result Result) string {
 		if changes == 0 {
 			return fmt.Sprintf("Realization is already current for %s.", selection)
 		}
-		return destinationSummary(result)
+		return fmt.Sprintf("Applied %d realization change(s) for %s.", changes, selection)
 	}
-}
-
-// destinationSummary groups the realized ledger by agent and artifact directory.
-// Skill readers can use a different agent's files without writing a second copy.
-func destinationSummary(result Result) string {
-	destinations := map[string][]string{}
-	var skillRoots []string
-	var rootRules bool
-	for _, target := range result.Plan.NextLedger.Targets {
-		if target.Path == adapter.AntigravityRuleFile {
-			rootRules = true
-		}
-		dir := path.Dir(target.Path)
-		if path.Base(target.Path) == "SKILL.md" {
-			root := path.Dir(dir)
-			if !slices.Contains(skillRoots, root) {
-				skillRoots = append(skillRoots, root)
-			}
-		}
-		parts := strings.Split(target.Path, "/")
-		if len(parts) > 2 && parts[1] == "skills" {
-			continue
-		}
-		dest := target.Path
-		if len(parts) > 2 {
-			dest = strings.Join(parts[:2], "/") + "/"
-		}
-		for _, entry := range target.Entries {
-			if !slices.Contains(destinations[entry.Adapter], dest) {
-				destinations[entry.Adapter] = append(destinations[entry.Adapter], dest)
-			}
-		}
-	}
-	lines := []string{"Applied realization. Native destinations:"}
-	for _, agent := range result.Agents {
-		paths := destinations[agent]
-		if rootRules && adapter.ReadsSharedRootRules(agent) && !slices.Contains(paths, adapter.AntigravityRuleFile) {
-			paths = append(paths, adapter.AntigravityRuleFile)
-		}
-		for _, root := range result.SkillLayout.SubsetTrees(agent, skillRoots) {
-			paths = append(paths, root+"/")
-		}
-		slices.Sort(paths)
-		value := strings.Join(paths, ", ")
-		if value == "" {
-			value = "no separate native files"
-		}
-		lines = append(lines, agent+": "+value)
-	}
-	if slices.Contains(skillRoots, realize.SharedSurfaceRoot) {
-		lines = append(lines, "shared skills: "+realize.SharedSurfaceRoot+"/")
-	}
-	removed := 0
-	for _, op := range result.Plan.Operations {
-		if op.Kind == realize.OperationRemove && op.AfterHash == "" {
-			removed++
-		}
-	}
-	if removed > 0 {
-		lines = append(lines, fmt.Sprintf("Obsolete native files removed: %d.", removed))
-	}
-	return strings.Join(lines, "\n")
 }

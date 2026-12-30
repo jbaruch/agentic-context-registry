@@ -247,7 +247,16 @@ func (e *projectEdit) end(node, parent *yaml.Node) (int, error) {
 		}
 		return pos + len(strings.TrimSuffix(source[:end], "\r")), nil
 	case !strings.HasPrefix(source, node.Value):
-		return 0, fmt.Errorf("cannot safely edit the value at agents.yaml line %d. Use a plain or quoted value and retry", node.Line)
+		// A plain value can wrap: its line breaks and indentation are folded.
+		const space = " \t\r\n"
+		size = 0
+		for _, word := range strings.FieldsFunc(node.Value, func(r rune) bool { return strings.ContainsRune(space, r) }) {
+			size = len(source) - len(strings.TrimLeft(source[size:], space))
+			if !strings.HasPrefix(source[size:], word) {
+				return 0, fmt.Errorf("cannot safely edit the value at agents.yaml line %d. Use a plain or quoted value and retry", node.Line)
+			}
+			size += len(word)
+		}
 	}
 	return pos + size, nil
 }

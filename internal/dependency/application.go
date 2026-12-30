@@ -431,10 +431,45 @@ func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.
 			message += "\n" + result.FollowUp
 		}
 	}
+	if receipt := result.Receipt(invocation, false); receipt != "" {
+		message = receipt + "\n" + message
+	}
 	if details := result.Details(invocation.DryRun); details != "" {
 		message += "\n" + details
 	}
 	return cli.Result{Message: message, Value: result, Notices: notices}
+}
+
+// Receipt names the package an install put in place, its version and source.
+// It is empty for other commands. Only a repeat that wrote no lock row and, per
+// written, no native files says "Already".
+func (result ChangeResult) Receipt(invocation cli.Invocation, written bool) string {
+	source := invocation.Source
+	if i := slices.IndexFunc(result.Dependencies, func(locked LockedDependency) bool {
+		return invocation.LocalPath != "" && locked.Kind == ResolutionLocal && locked.Path == invocation.LocalPath
+	}); i >= 0 {
+		source = result.Dependencies[i].Source
+	}
+	if invocation.Command != cli.CommandInstall || source == "" || result.proposed == nil {
+		return ""
+	}
+	state := result.proposed
+	index, found := findDeclaration(state.Project.Dependencies, source)
+	if !found {
+		return ""
+	}
+	identity := DependencyStatus{Declaration: state.Project.Dependencies[index], Locked: lockFor(*state, source)}.description()
+	verb, past := "install", "Installed"
+	if invocation.LockOnly || len(state.Project.Agents) == 0 {
+		verb, past = "lock", "Locked"
+	}
+	switch {
+	case !result.Changed && !written:
+		past = "Already " + strings.ToLower(past)
+	case invocation.DryRun:
+		past = "Would " + verb
+	}
+	return past + " " + identity + "."
 }
 
 // Details reports versions and barriers independently of the dependency write status.

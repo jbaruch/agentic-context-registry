@@ -89,10 +89,14 @@ Rerun without --dry-run to write it.
 $ acr install github:example/alpha --agent codex --freshness none --non-interactive --dry-run
 # fixture: bare
 # exit: 0
+Would install github:example/alpha v1.0.0 (tracks latest).
 install would update dependency state.
 Rerun without --dry-run to write agents.yaml and .agents/registry.lock.
 Realization would apply 4 change(s) for codex.
+AGENTS.md
 ```
+
+After `install`, `update` and `uninstall` change files, ACR names the package and version, then where the run wrote: an item count for each agent folder and each shared root file by name, in at most a few lines. A repeated `install` says `Already installed`. `realize` prints only the change count.
 
 GitHub is the default for dependency source arguments to `install`, `update`,
 `resume`, and `uninstall`. `owner/repository` and `github:owner/repository`
@@ -144,6 +148,7 @@ $ acr update github:example/alpha --dry-run
 Dependency state is already current.
 github:example/alpha v1.0.0 unchanged
 Realization would apply 3 change(s) for codex.
+AGENTS.md
 ```
 
 `update` names the version it locked for each dependency it reports: `SOURCE OLD -> NEW` when the lock row moved, or `SOURCE VERSION unchanged` when it did not. A dependency that was declared but not locked reads `SOURCE none -> NEW`. The version is the release tag, pinned commit, npm or vendored package version, or `local PATH`. Without `SOURCE`, every locked dependency is reported; with `SOURCE`, that dependency and any other row that moved. `--json` carries the same rows in `result.versions`, each with `source`, `from`, `to`, and `changed`; `from` is omitted when there was no lock.
@@ -179,8 +184,7 @@ Realization would apply 0 change(s) for codex.
 $ acr uninstall github:example/alpha --dry-run
 # fixture: github-installed
 # exit: 0
-Would remove github:example/alpha@v1.0.0.
-Would delete 0 target(s) and splice 0 shared target(s) for codex.
+Would remove github:example/alpha@v1.0.0 for codex.
 ```
 
 ## Realization
@@ -759,10 +763,11 @@ Project operations are supported on macOS and Linux. WSL uses the Linux build. O
 $ acr install ./my-plugin --agent codex --freshness none --non-interactive
 # fixture: local-source
 # exit: 0
+Installed github:example/alpha 1.0.0 from my-plugin.
 Dependency state updated in agents.yaml and .agents/registry.lock.
-Applied realization. Native destinations:
-codex: AGENTS.md
+Applied 3 realization change(s) for codex.
 Wrote .agents/.gitignore and .agents/.acr-applied.json.
+AGENTS.md
 ```
 
 The install realizes the locked inventory. After editing a declared

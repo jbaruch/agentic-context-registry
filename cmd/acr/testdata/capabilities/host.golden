@@ -52,10 +52,7 @@ realize with host
 $ acr realize
 exit 0
 stdout
-Applied realization. Native destinations:
-antigravity: .agents/skills/, AGENTS.md
-claude-code: .claude/scripts/, .claude/skills/, AGENTS.md
-shared skills: .agents/skills/
+Applied 12 realization change(s) for antigravity, claude-code.
 stderr
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.

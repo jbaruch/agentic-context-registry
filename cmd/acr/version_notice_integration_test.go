@@ -6,12 +6,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/versioncheck"
 )
+
+// realizeOutput is the line a non-dry-run realization prints for one agent.
+var realizeOutput = regexp.MustCompile(`^Applied \d+ realization change\(s\) for codex\.\n$`)
 
 // attachNoticeHarness composes the release-notice inputs onto an existing
 // journey project, sharing its isolated state directory, so one command can
@@ -73,8 +77,11 @@ func TestReleaseNoticeSurroundsARealizationTransaction(t *testing.T) {
 		t.Fatalf("realize exit = %d\n%s", exit, combined.String())
 	}
 	rest, found := strings.CutPrefix(combined.String(), noticeLine)
-	if !found || !strings.HasPrefix(rest, "Applied realization. Native destinations:\ncodex: ") || !strings.Contains(rest, ".codex/skills/") {
+	if !found || !realizeOutput.MatchString(rest) {
 		t.Fatalf("terminal stream = %q, want the notice followed by the realization line", combined.String())
+	}
+	if strings.HasPrefix(rest, "Applied 0 ") {
+		t.Fatalf("the first realization applied nothing: %q", rest)
 	}
 	skill := nativeSkillDirectory(".codex", alpha.fullName, "advocate")
 	assertProjectFile(t, project, skill+"/SKILL.md", alpha.body(t, "skills/advocate/SKILL.md"), 0o644)

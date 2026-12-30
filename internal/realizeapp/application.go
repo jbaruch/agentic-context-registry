@@ -240,6 +240,25 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		}
 		message += "\nWrote " + strings.Join(realized.setupFiles, " and ") + "."
 	}
+	changes := changeCount(realized.Plan)
+	var written, removed []realize.Operation
+	for _, operation := range realized.Plan.Operations {
+		if operation.Kind == realize.OperationRemove {
+			removed = append(removed, operation)
+		} else {
+			written = append(written, operation)
+		}
+	}
+	if destinations := receiptDestinations(written); destinations != "" {
+		message += "\n" + destinations
+	}
+	if destinations := receiptDestinations(removed); destinations != "" {
+		verb := "Removed: "
+		if invocation.DryRun {
+			verb = "Would remove: "
+		}
+		message += "\n" + verb + destinations
+	}
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
@@ -247,7 +266,12 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
-	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changeCount(realized.Plan) != 0 {
+	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changes != 0 {
+		if receipt := change.Receipt(invocation, changes != 0); receipt != "" {
+			// Locked earlier, but this run put the package's files in place.
+			_, rest, _ := strings.Cut(result.Message, "\n")
+			result.Message = receipt + "\n" + rest
+		}
 		result.Message += "\n" + message
 	}
 	return result, nil
@@ -392,21 +416,10 @@ func uninstallError(ctx context.Context, err error, invocation cli.Invocation) e
 	return realizationError(ctx, err, invocation)
 }
 
-// uninstallMessage names the removed release, how many targets were deleted
-// outright, how many kept unmanaged content, and the agents it covered. Under
-// --lock-only nothing was realized, so it names the follow-up instead.
+// uninstallMessage names the removed release, the agents it covered and where
+// it removed native files. Under --lock-only nothing was realized, so it names
+// the follow-up instead.
 func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
-	deleted, spliced := 0, 0
-	for _, operation := range result.Plan.Operations {
-		if operation.Kind != realize.OperationRemove {
-			continue
-		}
-		if operation.AfterHash == "" {
-			deleted++
-			continue
-		}
-		spliced++
-	}
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
@@ -425,15 +438,15 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 		}
 		return message
 	}
-	effects := "Deleted %d target(s) and spliced %d shared target(s)"
-	if dryRun {
-		effects = "Would delete %d target(s) and splice %d shared target(s)"
-	}
-	message := fmt.Sprintf("%s %s.\n", verb, removed) + fmt.Sprintf(effects, deleted, spliced)
+	message := fmt.Sprintf("%s %s", verb, removed)
 	if len(result.Agents) != 0 {
 		message += " for " + strings.Join(result.Agents, ", ")
 	}
-	return message + "."
+	message += "."
+	if destinations := receiptDestinations(result.Plan.Operations); destinations != "" {
+		message += "\n" + destinations
+	}
+	return message
 }
 
 func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {
