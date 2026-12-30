@@ -109,13 +109,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			return cli.Result{}, dependencyError(err)
 		}
 		var notices []cli.Notice
-		if list.recovery != "" {
-			if invocation.Output != cli.OutputJSON {
-				return cli.Result{Message: list.recovery}, nil
-			}
+		if list.recovery != "" && invocation.Output == cli.OutputJSON {
 			notices = append(notices, cli.Notice{Code: cli.CodeDependencyNeedsAttention, Message: list.recovery, JSONOnly: true})
 		}
-		if invocation.Command == cli.CommandOutdated {
+		if invocation.Command == cli.CommandOutdated && (list.recovery == "" || invocation.Output == cli.OutputJSON) {
 			report, err := application.service.outdatedReport(ctx, project, list)
 			if err != nil {
 				return cli.Result{Notices: notices}, dependencyError(err)
@@ -387,18 +384,12 @@ func outdatedMessage(report OutdatedReport, project string) string {
 		message += "\n" + strings.Join(rows, "\n")
 	}
 	if len(local) != 0 {
-		message += "\nLocal (not tracked upstream):\n" + strings.Join(local, "\n")
+		message += "\nLocal (not tracked upstream):\n" + strings.Join(local, "\n") + "\n" + localCommitReminder
 	}
 	if len(vendored) != 0 {
 		message += "\nVendored (not tracked upstream):\n" + strings.Join(vendored, "\n")
 	}
 	return message
-}
-
-// RealizeFollowUp ends the message of a command that wrote dependency state
-// without realizing it.
-func RealizeFollowUp(project string) string {
-	return "Run `" + cli.ProjectCommand(project, "acr", "realize") + "` to materialize locked artifacts."
 }
 
 func changeOutput(ctx context.Context, invocation cli.Invocation, result ChangeResult, notices []cli.Notice) cli.Result {
@@ -412,7 +403,7 @@ func changeOutput(ctx context.Context, invocation cli.Invocation, result ChangeR
 	message += "."
 	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
 		project := cli.RecoveryProject(ctx, invocation.ProjectDirectory)
-		result.FollowUp = projectNextSteps(project, *result.proposed, true).recovery
+		result.FollowUp = LockFollowUp(project, *result.proposed, false)
 		if result.FollowUp != "" {
 			message += "\n" + result.FollowUp
 		}
@@ -455,16 +446,23 @@ func (version VersionChange) String() string {
 	return fmt.Sprintf("%s %s -> %s", version.Source, from, version.To)
 }
 
+const localCommitReminder = "Keep machine-specific entries in " + ProjectFilename + " and " + LockFilename + " out of commits."
+
 func (list dependencyList) message() string {
-	if list.recovery != "" {
-		return list.recovery
-	}
 	if len(list.rows) == 0 {
 		return "No dependencies declared."
 	}
-	rows := make([]string, 0, len(list.rows))
+	var rows []string
+	if list.recovery != "" {
+		rows = append(rows, list.recovery+"\n")
+	}
+	var local bool
 	for _, status := range list.rows {
 		rows = append(rows, status.description())
+		local = local || status.Declaration.Requested == RequestedLocal
+	}
+	if local {
+		rows = append(rows, localCommitReminder)
 	}
 	return strings.Join(rows, "\n")
 }
@@ -486,14 +484,20 @@ func (status DependencyStatus) installed() string {
 func (status DependencyStatus) description() string {
 	d := status.Declaration
 	row := diagnostic.Escape(d.Source) + " "
-	if d.Requested == "vendored" {
+	if d.Requested == "vendored" && status.Locked != nil {
 		return row + "vendored " + status.installed() + " " + diagnostic.Escape(status.Locked.ContentHash)
 	}
 	row += status.installed()
+	if status.Locked == nil && d.Requested != RequestedLocal {
+		return row
+	}
 	switch {
 	case d.Requested == RequestedLocal:
 		row += " from " + diagnostic.Escape(d.Path)
-		return row + " (authorized on this machine). Keep this machine-specific entry in " + ProjectFilename + " and " + LockFilename + " out of commits."
+		if status.authorized {
+			row += " (authorized on this machine)"
+		}
+		return row
 	case d.Hold != nil:
 		if !lockMatchesReference(*status.Locked, d.Hold.Pin) {
 			return row + " (requested hold at " + diagnostic.Escape(d.Hold.Pin) + " after rolling back " + diagnostic.Escape(d.Hold.Rejected) + ")"
@@ -501,7 +505,7 @@ func (status DependencyStatus) description() string {
 		return row + " (held after rolling back " + diagnostic.Escape(d.Hold.Rejected) + ")"
 	case d.Requested == "latest":
 		return row + " (tracks latest)"
-	case status.Locked != nil && status.Locked.Reference() == d.Requested:
+	case status.Locked.Reference() == d.Requested:
 		return row + " (pinned)"
 	default:
 		return row + " (pinned to " + diagnostic.Escape(d.Requested) + ")"
@@ -547,10 +551,16 @@ func RecoveryAdvice(project string, state State) string {
 	return projectNextSteps(project, state, false).recovery
 }
 
-func projectNextSteps(project string, state State, afterLock bool) dependencyList {
+// LockFollowUp reports what remains after publishing dependency state.
+func LockFollowUp(project string, state State, shared bool) string {
+	return projectNextSteps(project, state, shared || len(state.Project.Agents) != 0).recovery
+}
+
+func projectNextSteps(project string, state State, canRealize bool) dependencyList {
 	list := dependencyList{rows: make([]DependencyStatus, 0, len(state.Project.Dependencies))}
-	var problems, authorizations, pins []string
+	var problems, steps []string
 	var latest bool
+	var singlePath string
 	for _, d := range state.Project.Dependencies {
 		row := DependencyStatus{Declaration: d, Locked: lockFor(state, d.Source)}
 		problem, authorize := row.problem(project)
@@ -562,10 +572,13 @@ func projectNextSteps(project string, state State, afterLock bool) dependencyLis
 			problems = append(problems, diagnostic.Escape(d.Source)+": "+row.Problem)
 		}
 		if authorize != "" {
-			authorizations = append(authorizations, "To authorize and refresh this directory, run "+authorize)
+			singlePath = d.Path
+			steps = append(steps, authorize)
 		}
 		if row.Locked == nil && strings.HasPrefix(d.Source, "tessl:") {
-			pins = append(pins, d.Source+"@"+d.Requested)
+			pin := d.Source + "@" + d.Requested
+			command := cli.ProjectCommand(project, "acr", "install", pin, "--lock-only")
+			steps = append(steps, "Tessl dependency "+pin+" has no content pin\nrestore the reviewed lock or explicitly run `"+command+"` to establish one")
 		}
 		latest = latest || d.Requested == "latest" && d.Hold == nil && !strings.HasPrefix(d.Source, "tessl:")
 		list.rows = append(list.rows, row)
@@ -575,14 +588,19 @@ func projectNextSteps(project string, state State, afterLock bool) dependencyLis
 		if latest {
 			line = "This also updates packages tracking latest. " + line
 		}
-		problems = append(problems, authorizations...)
-		for _, pin := range pins {
-			command := cli.ProjectCommand(project, "acr", "install", pin, "--lock-only")
-			problems = append(problems, "Tessl dependency "+pin+" has no content pin\nrestore the reviewed lock or explicitly run `"+command+"` to establish one")
+		if singlePath != "" && len(problems) == 1 && !latest {
+			steps[0] = "To repair, run " + cli.ProjectCommand(project, "acr", "install", "file:"+singlePath)
+		} else {
+			steps = append(steps, line)
 		}
-		list.recovery = strings.Join(append(problems, line), "\n")
-	} else if afterLock && len(state.Project.Agents) != 0 {
-		list.recovery = RealizeFollowUp(project)
+		if len(steps) > 1 {
+			for i, step := range steps {
+				steps[i] = fmt.Sprintf("%d. %s", i+1, step)
+			}
+		}
+		list.recovery = strings.Join(append(problems, steps...), "\n")
+	} else if canRealize {
+		list.recovery = "Run `" + cli.ProjectCommand(project, "acr", "realize") + "` to materialize locked artifacts."
 	}
 	return list
 }
@@ -593,10 +611,11 @@ func (status *DependencyStatus) problem(project string) (problem, authorize stri
 	d := status.Declaration
 	if d.Requested == RequestedLocal {
 		root, err := authorizeLocal(project, d)
+		status.authorized = err == nil
 		var local *LocalSourceError
 		if err != nil && !(errors.As(err, &local) && local.storeUnavailable) {
 			if local != nil && local.Code == cli.CodeLocalSourceUnauthorized {
-				authorize = d.authorizeCommand(project)
+				authorize = "To authorize and refresh this directory, run " + d.authorizeCommand(project)
 			}
 			err = fmt.Errorf("local directory %q is not authorized on this machine", d.Path)
 			if _, pathErr := localRoot(project, d.Path); pathErr != nil {
@@ -610,22 +629,23 @@ func (status *DependencyStatus) problem(project string) (problem, authorize stri
 			}
 			return err.Error(), authorize
 		}
-		if status.Locked != nil {
-			_, actual, cleanup, err := snapshotLocal(root)
-			if err != nil {
-				return "local files could not be read or validated", ""
-			}
-			if err := cleanup(); err != nil {
-				return diagnostic.Escape(err.Error()), ""
-			}
-			if !status.Locked.matchesLocalContent(actual) {
-				return "local files changed", ""
-			}
+		_, actual, cleanup, err := snapshotLocal(root)
+		if err != nil {
+			return fmt.Sprintf("Fix the local package at %q first: %s", d.Path, diagnostic.Escape(err.Error())), ""
+		}
+		if err := cleanup(); err != nil {
+			return diagnostic.Escape(err.Error()), ""
+		}
+		if actual.Source != d.Source {
+			return diagnostic.Escape(localNameMismatch(d, actual.Source).Error()), ""
+		}
+		if status.Locked != nil && !status.Locked.matchesLocalContent(actual) {
+			return "local files changed", ""
 		}
 	}
 	if d.Requested == "vendored" {
 		if _, _, err := readVendor(project, d.Source, status.Locked); err != nil {
-			return "vendored content is missing or invalid. " + restoreVendor, ""
+			return "vendored content is missing or invalid. " + restoreVendor + " " + diagnostic.Escape(err.Error()), ""
 		}
 	}
 	if status.Locked == nil {

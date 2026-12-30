@@ -347,7 +347,7 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 		return Notice{Code: failure.Code, Message: repair.Error()}
 	}
 	var local *dependency.LocalSourceError
-	if errors.As(failure.Err, &local) {
+	if errors.As(failure.Err, &local) || errors.Is(failure.Err, realizeapp.ErrNoAgentsSelected) {
 		return Notice{Code: failure.Code, Message: failure.Err.Error()}
 	}
 	if failure.Code == CodeConflict {

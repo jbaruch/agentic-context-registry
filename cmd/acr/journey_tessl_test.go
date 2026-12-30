@@ -759,6 +759,7 @@ func TestCLITesslInstallMissingExactPins(t *testing.T) {
 		reverify2Put(t, source, "rules/sibling.md", "Edited rule.\n", 0644)
 		report := project.run(0, "list").stdout
 		_, install, ok := strings.Cut(strings.TrimSpace(report), "To repair, run ")
+		install, _, _ = strings.Cut(install, "\n")
 		if !ok || !strings.Contains(report, "local files changed") {
 			t.Fatal(report)
 		}

@@ -110,6 +110,7 @@ type VersionChange struct {
 
 // DependencyStatus pairs requested policy with its optional immutable lock.
 type DependencyStatus struct {
+	authorized         bool
 	Problem            string            `json:"problem,omitempty"`
 	Declaration        Declaration       `json:"declaration"`
 	LocalAuthorization string            `json:"localAuthorization,omitempty"`
@@ -830,13 +831,13 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 			}
 			pkg, locked, cleanup, err := snapshotLocal(sourceRoot)
 			if err != nil {
-				return State{}, resolveOutcome{}, err
+				return State{}, resolveOutcome{}, repairError(project, state, err)
 			}
 			if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 				return State{}, resolveOutcome{}, err
 			}
 			if locked.Source != declaration.Source {
-				return State{}, resolveOutcome{}, localNameMismatch(declaration, locked.Source)
+				return State{}, resolveOutcome{}, repairError(project, state, localNameMismatch(declaration, locked.Source))
 			}
 			locked.Path = declaration.Path
 			locks = append(locks, locked)

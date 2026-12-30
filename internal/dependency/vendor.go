@@ -55,7 +55,7 @@ func readVendor(project, source string, existing *LockedDependency) (pkg Materia
 		locked = LockedDependency{Source: source, Requested: "vendored", Kind: ResolutionVendor}
 		locked.ContentHash, err = HashVendorTree(root)
 		if err == nil {
-			locked.PackageVersion, err = tesslPackageVersion(root)
+			locked.PackageVersion, err = tesslPackageVersion(projectRoot, root, identity.FullName())
 		}
 	} else {
 		locked = *existing
@@ -85,7 +85,21 @@ func verifyLockedVendorTree(root string, locked LockedDependency) error {
 	return nil
 }
 
-func tesslPackageVersion(root string) (string, error) {
+func tesslPackageVersion(project *os.Root, root, name string) (string, error) {
+	// Migration uses the project declaration in preference to package metadata.
+	type header struct{ Version string }
+	var declaration struct{ Dependencies map[string]header }
+	content, err := project.ReadFile("tessl.json")
+	if err == nil {
+		if err := json.Unmarshal(content, &declaration); err != nil {
+			return "", fmt.Errorf("repair tessl.json: %w", diagnostic.OpaqueError(err))
+		}
+		if version := declaration.Dependencies[name].Version; version != "" {
+			return version, nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", diagnostic.OpaqueError(err)
+	}
 	for _, filename := range []string{filepath.Join(root, ".tessl-plugin", "plugin.json"), filepath.Join(root, "tile.json")} {
 		content, err := os.ReadFile(filename)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -94,17 +108,15 @@ func tesslPackageVersion(root string) (string, error) {
 		if err != nil {
 			return "", diagnostic.OpaqueError(err)
 		}
-		var header struct {
-			Version string `json:"version"`
-		}
-		if err := json.Unmarshal(content, &header); err != nil {
+		var pkg header
+		if err := json.Unmarshal(content, &pkg); err != nil {
 			return "", diagnostic.OpaqueError(err)
 		}
-		if header.Version != "" {
-			return header.Version, nil
+		if pkg.Version != "" {
+			return pkg.Version, nil
 		}
 	}
-	return "", errors.New("plugin.json or tile.json does not record a version")
+	return "", errors.New("restore the package version in tessl.json, plugin.json or tile.json")
 }
 
 // HashVendorTree computes the normalized all-file hash for a vendor root.

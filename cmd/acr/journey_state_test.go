@@ -1051,10 +1051,11 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 			if got := ffaRun(t, remote, project.root, 0, "outdated"); got != report {
 				t.Fatal(got)
 			}
+			advice, _, _ := strings.Cut(report, "\n\n")
 			for _, format := range []string{"list", "outdated"} {
 				out := project.run(0, format, "--json").stdout
 				notices := journeyResult(t, out)["notices"].([]any)
-				if notices[0].(map[string]any)["message"] != strings.TrimSpace(report) {
+				if notices[0].(map[string]any)["message"] != strings.TrimSpace(advice) {
 					t.Fatal(out)
 				}
 			}
@@ -1063,7 +1064,7 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 					t.Fatal(report)
 				}
 			}
-			_, command, ok := strings.Cut(strings.TrimSpace(report), "also updates packages tracking latest. To repair, run ")
+			_, command, ok := strings.Cut(strings.TrimSpace(advice), "also updates packages tracking latest. To repair, run ")
 			if !ok {
 				t.Fatal(report)
 			}

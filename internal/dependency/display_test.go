@@ -215,7 +215,7 @@ func TestListLocalEntry(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	exit := cli.New(&stdout, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(t.Context(), []string{"list", "--project", project})
-	want := "github:owner/plugin 1.0.0 from " + source + " (authorized on this machine). Keep this machine-specific entry in agents.yaml and .agents/registry.lock out of commits."
+	want := "github:owner/plugin 1.0.0 from " + source + " (authorized on this machine)\nKeep machine-specific entries in " + ProjectFilename + " and " + LockFilename + " out of commits."
 	if exit != cli.ExitSuccess || strings.TrimSpace(stdout.String()) != want || stderr.Len() != 0 {
 		t.Fatalf("list exit %d, stdout %q, stderr %q", exit, stdout.String(), stderr.String())
 	}
@@ -471,7 +471,7 @@ func TestChangedLocalSuppressesSiblingCommands(t *testing.T) {
 		}
 		plain := strings.TrimSpace(out.String())
 		lines := strings.Split(plain, "\n")
-		if len(lines) != 2 || !strings.HasPrefix(lines[0], "github:owner/local: local files changed") || !strings.Contains(lines[1], "also updates packages tracking latest. To repair, run "+cli.ProjectCommand(root, "acr", "install")) {
+		if len(lines) < 4 || !strings.Contains(plain, heldSource+" ") || !strings.HasPrefix(lines[0], "github:owner/local: local files changed") || !strings.Contains(lines[1], "also updates packages tracking latest. To repair, run "+cli.ProjectCommand(root, "acr", "install")) {
 			t.Fatal(plain)
 		}
 		out.Reset()
@@ -489,7 +489,7 @@ func TestChangedLocalSuppressesSiblingCommands(t *testing.T) {
 				t.Fatal(out.String())
 			}
 		}
-		if len(envelope.Result.Notices) == 0 || envelope.Result.Notices[0].Message != plain {
+		if len(envelope.Result.Notices) == 0 || envelope.Result.Notices[0].Message != strings.Join(lines[:2], "\n") {
 			t.Fatal(out.String())
 		}
 	}
@@ -515,6 +515,8 @@ func TestListRepair(t *testing.T) {
 			name, reason, prerequisite string
 		}{
 			{"local missing", "is missing", "Restore the local directory"},
+			{"local missing rule", "guidance.md", "Fix the local package"},
+			{"local renamed", "manifest identifies", "Restore the original package name"},
 			{"local edited", "local files changed", ""},
 			{"local unauthorized", "not authorized", ""},
 			{"local edited sibling", "local files changed", ""},
@@ -522,6 +524,7 @@ func TestListRepair(t *testing.T) {
 			{"local unusable store", "authorization store is unavailable", "Correct the authorization store location or permissions"},
 			{"vendor missing", "vendored content", "restore the vendored tree from version control"},
 			{"vendor edited", "vendored content", "restore the vendored tree from version control"},
+			{"vendor unlocked project version", "not locked", ""},
 			{"vendor unlocked", "not locked", ""},
 			{"vendor unlocked missing rule", "not locked", "restore the vendored tree from version control"},
 			{"vendor unlocked missing", "not locked", "restore the vendored tree from version control"},
@@ -543,6 +546,10 @@ func TestListRepair(t *testing.T) {
 						t.Fatal(err)
 					}
 					path = filepath.Join(project, ".agents/vendor/example/orphan")
+					if tc.name == "vendor unlocked project version" {
+						writeLocalTestFile(t, project, "tessl.json", `{"dependencies":{"example/orphan":{"version":"legacy"}}}`, 0644)
+						writeLocalTestFile(t, path, ".tessl-plugin/plugin.json", `{"name":"example/orphan","rules":["rules"]}`, 0644)
+					}
 					if tc.name == "vendor unlocked missing rule" {
 						writeLocalTestFile(t, path, ".tessl-plugin/plugin.json", `{"version":"legacy","rules":["rules/always.md"]}`, 0644)
 						path = filepath.Join(path, "rules/always.md")
@@ -573,6 +580,10 @@ func TestListRepair(t *testing.T) {
 						t.Fatal(err)
 					}
 					switch tc.name {
+					case "local missing rule":
+						path = filepath.Join(path, "guidance.md")
+					case "local renamed":
+						path = filepath.Join(path, "agent-plugin.yaml")
 					case "local edited", "local edited sibling":
 						writeLocalTestFile(t, path, "guidance.md", "edited", 0644)
 					case "local unauthorized":
@@ -587,10 +598,17 @@ func TestListRepair(t *testing.T) {
 					}
 				}
 				backup := filepath.Join(t.TempDir(), "original")
-				if strings.Contains(tc.name, "missing") {
+				if strings.Contains(tc.name, "missing") || tc.name == "local renamed" {
 					if err := os.Rename(path, backup); err != nil {
 						t.Fatal(err)
 					}
+				}
+				if tc.name == "local renamed" {
+					data, err := os.ReadFile(backup)
+					if err != nil {
+						t.Fatal(err)
+					}
+					writeLocalTestFile(t, filepath.Dir(path), filepath.Base(path), strings.ReplaceAll(string(data), "owner/plugin", "owner/renamed"), 0644)
 				}
 				run := func(exit int, args ...string) string {
 					t.Helper()
@@ -607,12 +625,33 @@ func TestListRepair(t *testing.T) {
 					return strings.TrimSpace(stdout.String() + stderr.String())
 				}
 				report := run(0, "list")
-				if !strings.Contains(report, tc.reason) || !strings.Contains(report, tc.prerequisite) {
-					t.Fatal(report)
-				}
 				if other := run(0, "outdated"); other != report {
 					t.Fatalf("outdated: %s; list: %s", other, report)
 				}
+				state, err := LoadState(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, d := range state.Project.Dependencies {
+					row := d.Source + " "
+					if d.Requested == "vendored" && len(state.Lock.Dependencies) != 0 {
+						row += "vendored legacy"
+					}
+					if d.Requested == RequestedLocal && len(state.Lock.Dependencies) != 0 {
+						row += "1.0.0 from "
+					}
+					if !strings.Contains(report, "\n"+row) {
+						t.Fatal(report)
+					}
+				}
+				if strings.HasPrefix(tc.name, "local") && strings.Count(report, "out of commits.") != 1 {
+					t.Fatal(report)
+				}
+				report, _, _ = strings.Cut(report, "\n\n")
+				if !strings.Contains(report, tc.reason) || !strings.Contains(report, tc.prerequisite) {
+					t.Fatal(report)
+				}
+
 				checkAdvice := func(exit int, args ...string) {
 					t.Helper()
 					got := run(exit, args...)
@@ -650,9 +689,20 @@ func TestListRepair(t *testing.T) {
 						t.Fatal(err)
 					}
 					checkAdvice(0, "install", "file:"+other, "--lock-only")
+					if strings.HasPrefix(tc.name, "local") && tc.name != "local unauthorized" && strings.Count(run(0, "list"), "out of commits.") != 1 {
+						t.Fatal("repeated local reminder")
+					}
+					checkAdvice(0, "uninstall", "github:owner/other", "--lock-only")
 					checkJSON(0, "install", "file:"+other, "--lock-only")
 				}
-				if tc.prerequisite != "" || strings.Contains(report, "To authorize and refresh") {
+				if tc.name == "local edited" && len(agents) == 0 {
+					got := run(1, "freshness", "run", "--policy", "install")
+					if !strings.Contains(got, LockFilename) || !strings.Contains(got, "no agent") || strings.Contains(got, "install --dry-run") || strings.Contains(run(0, "list"), tc.reason) {
+						t.Fatal(got)
+					}
+					return
+				}
+				if tc.prerequisite != "" || strings.Contains(report, "To authorize and refresh") || tc.name == "local unauthorized" {
 					before := localStateBytes(t, project)
 					checkAdvice(1, "install")
 					checkJSON(1, "install", "--lock-only")
@@ -663,7 +713,12 @@ func TestListRepair(t *testing.T) {
 					}
 				}
 				switch tc.name {
-				case "local missing", "vendor missing", "vendor unlocked missing", "vendor unlocked missing rule":
+				case "local missing rule", "local renamed", "local missing", "vendor missing", "vendor unlocked missing", "vendor unlocked missing rule":
+					if tc.name == "local renamed" {
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if err := os.Rename(backup, path); err != nil {
 						t.Fatal(err)
 					}
@@ -674,7 +729,14 @@ func TestListRepair(t *testing.T) {
 				}
 				lines := strings.Split(report, "\n")
 				_, install, ok := strings.Cut(lines[len(lines)-1], "To repair, run ")
-				if !ok || install != cli.ProjectCommand(project, "acr", "install") {
+				want := cli.ProjectCommand(project, "acr", "install")
+				if tc.name == "local unauthorized" {
+					want = cli.ProjectCommand(project, "acr", "install", "file:"+path)
+					if strings.Count(report, "acr install") != 1 {
+						t.Fatal(report)
+					}
+				}
+				if !ok || install != want {
 					t.Fatal(report)
 				}
 				execute := func(command string) string {
@@ -685,31 +747,29 @@ func TestListRepair(t *testing.T) {
 					}
 					return string(out)
 				}
-				if tc.name == "local unauthorized" || tc.name == "local edited sibling" {
-					if len(lines) < 3 || !strings.Contains(report, "not authorized") {
-						t.Fatal(report)
-					}
-					authorize, ok := strings.CutPrefix(lines[len(lines)-2], "To authorize and refresh this directory, run ")
-					if !ok || !strings.Contains(authorize, "--lock-only") {
+				if tc.name == "local edited sibling" {
+					authorize, ok := strings.CutPrefix(lines[len(lines)-2], "1. To authorize and refresh this directory, run ")
+					if !ok || !strings.Contains(authorize, "--lock-only") || !strings.HasPrefix(lines[len(lines)-1], "2. ") {
 						t.Fatal(report)
 					}
 					result := execute(authorize)
-					if tc.name == "local edited sibling" {
-						if !strings.Contains(result, run(0, "list")) {
-							t.Fatal(result)
-						}
-					} else {
-						_, rest, offered := strings.Cut(result, "Run `")
-						command, _, _ := strings.Cut(rest, "`")
-						if offered != (len(agents) > 0) {
-							t.Fatal(result)
-						}
-						if offered {
-							execute(command)
-						}
+					advice, _, _ := strings.Cut(run(0, "list"), "\n\n")
+					if !strings.Contains(result, advice) || strings.Contains(result, "acr realize") {
+						t.Fatal(result)
 					}
 				}
 				execute(install)
+				if tc.name == "local unauthorized" {
+					result := run(0, "install", "file:"+path, "--lock-only")
+					_, rest, offered := strings.Cut(result, "Run `")
+					if offered != (len(agents) > 0) {
+						t.Fatal(result)
+					}
+					if offered {
+						command, _, _ := strings.Cut(rest, "`")
+						execute(command)
+					}
+				}
 				healthy := " (authorized on this machine)"
 				if strings.HasPrefix(tc.name, "vendor") {
 					healthy = "vendored legacy sha256:"
