@@ -47,6 +47,12 @@ func prepareCopilot(ctx context.Context, executable, dir string, rev revision, r
 // out of the comparison. Only token authentication crosses this boundary.
 func runCopilot(ctx context.Context, executable string, skills map[string]string, in invocation) (invocationResult, error) {
 	env := copilotEnv(in.dir)
+	for _, key := range []string{"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
+		if token := os.Getenv(key); token != "" {
+			env = append(env, "COPILOT_GITHUB_TOKEN="+token)
+			break
+		}
+	}
 	args := []string{"--output-format=json", "--stream=off", "--sync-session=off",
 		"--disable-builtin-mcps", "--no-ask-user", "--disallow-temp-dir", "--no-auto-update"}
 	if in.role == judge {
@@ -69,15 +75,8 @@ func runCopilot(ctx context.Context, executable string, skills map[string]string
 
 func copilotEnv(dir string) []string {
 	home := filepath.Join(dir, ".tmp")
-	env := []string{"COPILOT_HOME=" + home + "/.copilot", "COPILOT_CACHE_HOME=" + home + "/.cache", "COPILOT_AUTO_UPDATE=false",
+	return []string{"COPILOT_HOME=" + home + "/.copilot", "COPILOT_CACHE_HOME=" + home + "/.cache", "COPILOT_AUTO_UPDATE=false",
 		"COPILOT_PLUGIN_DIR_ONLY=true", "COPILOT_DISABLE_LOGIN_SHELL_ENV=1", "COPILOT_TELEMETRY_DISABLED=true"}
-	for _, key := range []string{"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
-		if token := os.Getenv(key); token != "" {
-			env = append(env, "COPILOT_GITHUB_TOKEN="+token)
-			break
-		}
-	}
-	return env
 }
 
 var errCopilotStream = errors.New("incomplete Copilot JSONL response; check CLI compatibility")

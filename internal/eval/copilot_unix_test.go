@@ -18,7 +18,7 @@ import (
 const fakeCopilot = `#!/bin/bash
 set -euo pipefail
 echo "$*" >> .launches
-if [[ "$1" == --version ]]; then echo 'GitHub Copilot CLI 1.0.129.'; exit 0; fi
+if [[ "$1" == --version ]]; then [[ -z "${COPILOT_GITHUB_TOKEN:-}" ]] || exit 9; echo 'GitHub Copilot CLI 1.0.129.'; exit 0; fi
 if (echo leak > "${0%/*}/outside") 2>/dev/null; then exit 9; fi
 input=$(/bin/cat)
 [[ "$HOME" == "$PWD/.tmp" && "$COPILOT_HOME" == "$HOME/.copilot" && "$TMPDIR" == "$HOME" ]]
@@ -69,6 +69,7 @@ func TestCopilotPackage(t *testing.T) {
 	// Model an npm launcher with its interpreter installed outside the system PATH.
 	write(t, bin, "copilot", "#!/usr/bin/env node\n"+strings.TrimPrefix(fakeCopilot, "#!/bin/bash\n"))
 	write(t, bin, "node", "#!/bin/bash\nset -euo pipefail\n[[ \"$COPILOT_HOME\" == \"$HOME/.copilot\" ]]\nexec /bin/bash \"$@\"\n")
+	t.Setenv("GH_TOKEN", "fixture-token")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	cmd, prepare, _ := native("copilot")
 	args := cli.Invocation{EvalRunner: "copilot", EvalRun: true, EvalRepeats: 3}

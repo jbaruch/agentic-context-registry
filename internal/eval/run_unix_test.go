@@ -424,7 +424,7 @@ func TestVerdictReadsIntroducedObject(t *testing.T) {
 			t.Errorf("%q: %+v, %v", text, g, err)
 		}
 	}
-	for _, text := range []string{object + " or " + object, "[" + object + "]"} {
+	for _, text := range []string{object + " or " + object, "[" + object + "]", object + "\nCorrection: a is not met."} {
 		if _, err := verdict(text, []criterion{{"a", 1}}); !errors.Is(err, errVerdict) {
 			t.Errorf("accepted %s: %v", text, err)
 		}
