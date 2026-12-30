@@ -130,9 +130,9 @@ if the CLI exits with an error, and ACR reports the exit.
 A login, quota or model failure stops the project even if the stream is malformed
 or the session times out. Stderr contributes a diagnosis only on a failed exit.
 A timeout alone or a clean exit with an unusable answer lets the next skill run.
-Other unexplained failed exits stop the project. ACR retains the latest value
-of each reported usage field across the session. Stopping the review cannot undo
-an action the native CLI already allowed.
+Other unexplained failed exits stop the project. ACR sums Cursor and Copilot
+per-call token counts. Session totals replace the counts they cover.
+Stopping the review cannot undo an action the native CLI already allowed.
 
 Global hooks can run before the model sees the skill or outside the model's
 tool stream. Antigravity hooks can change the prompt, Grok hooks can send

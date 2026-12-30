@@ -503,7 +503,9 @@ Valid low scores exit 0. Apply your own threshold. Runner failures that prevent 
 review and five-minute timeouts without an answer exit 1 with `review_runner_unavailable`. An unusable
 response exits 1 with `review_response_invalid`. On success or failure, JSON
 includes the latest reported value for each `result.usage` field and for
-`result.total_cost_usd`. A run that stops early can cost more than it reported.
+`result.total_cost_usd`. ACR adds Cursor and Copilot per-call token counts
+and replaces them with reported totals as they arrive. A run that stops
+early can cost more than it reported.
 A failed review can carry accounting alone. For project runs, read
 `result.skills[].result` and check for per-skill errors.
 

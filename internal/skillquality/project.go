@@ -92,7 +92,7 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 			result, err = app.executeSkill(ctx, invocation, root, i+1, len(paths), stopped)
 			if errors.Is(err, errExecutableUnavailable) {
 				stopped = err
-			} else if _, failed := errors.AsType[projectRunnerFailure](err); stopped == nil && failed {
+			} else if _, failed := errors.AsType[projectRunnerFailure](err); failed {
 				stopped = refusal(cli.ExitOperational, "review_runner_unavailable", "not reviewed because the selected runner failed for "+cli.DiagnosticToken(skill), nil)
 			}
 		}

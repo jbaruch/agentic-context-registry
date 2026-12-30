@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -60,17 +61,43 @@ func (u *runnerUsage) observe(snapshot runnerUsage) {
 	}
 }
 
+// Only token counts are additive. Keep model and accounting metadata private.
+func (u *runnerUsage) addTokens(call map[string]jsontext.Value) {
+	for _, key := range []string{"inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"} {
+		if call[key].Kind() != '0' {
+			continue
+		}
+		count, err := strconv.ParseUint(string(call[key]), 10, 64)
+		if err != nil {
+			continue
+		}
+		if u.Usage == nil {
+			u.Usage = make(map[string]jsontext.Value)
+		}
+		if previous := u.Usage[key]; previous != nil {
+			total, err := strconv.ParseUint(string(previous), 10, 64)
+			if err != nil || total+count < total {
+				continue
+			}
+			count += total
+		}
+		u.Usage[key] = strconv.AppendUint(nil, count, 10)
+	}
+}
+
 func (review *agentReview) read(reader io.Reader) error {
 	input := &io.LimitedReader{R: reader, N: reviewStreamLimit + 1}
 	lines := bufio.NewScanner(input)
 	lines.Buffer(nil, reviewStreamLimit)
 	var failure error
+	var calls runnerUsage
 	for lines.Scan() {
 		line := jsontext.Value(lines.Bytes())
 		var event struct {
 			runnerUsage
 			Data       jsontext.Value `json:"data"`
 			Type       string         `json:"type"`
+			Subtype    string         `json:"subtype"`
 			Event      string         `json:"event"`
 			Message    jsontext.Value `json:"message"`
 			Result     jsontext.Value `json:"result"`
@@ -86,14 +113,35 @@ func (review *agentReview) read(reader io.Reader) error {
 				err = json.Unmarshal(event.Result, &nested)
 			case event.Type == "assistant" && event.Message.Kind() == '{':
 				err = json.Unmarshal(event.Message, &nested)
-			case review.runner == "copilot" && event.Type == "assistant.usage" && event.Data.Kind() == '{':
-				var data map[string]jsontext.Value
-				err = json.Unmarshal(event.Data, &data)
-				nested.Usage = make(map[string]jsontext.Value)
-				for _, key := range []string{"inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"} {
-					if v := data[key]; v.Kind() == '0' {
-						nested.Usage[key] = v
+			case review.runner == "cursor" && event.Type == "usage" && event.Subtype == "model_call":
+				calls.addTokens(event.Usage)
+				event.Usage = calls.Usage
+			case review.runner == "copilot" && event.Data.Kind() == '{':
+				switch event.Type {
+				case "assistant.usage":
+					// The CLI filters these events. Use them only as a fallback.
+					if calls.Usage == nil {
+						var data map[string]jsontext.Value
+						err = json.Unmarshal(event.Data, &data)
+						nested.addTokens(data)
 					}
+				case "session.usage_record":
+					var record runnerUsage
+					err = json.Unmarshal(event.Data, &record)
+					calls.addTokens(record.Usage)
+					nested = calls
+				case "session.usage_checkpoint":
+					var checkpoint struct {
+						Models []struct {
+							Metrics runnerUsage `json:"metrics"`
+						} `json:"providerModelMetrics"`
+					}
+					err = json.Unmarshal(event.Data, &checkpoint)
+					// Sum across models within this checkpoint, never across checkpoints.
+					for _, model := range checkpoint.Models {
+						nested.addTokens(model.Metrics.Usage)
+					}
+					calls.observe(nested)
 				}
 			}
 			review.observe(nested)

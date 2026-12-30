@@ -588,6 +588,36 @@ func (f matrixRunner) run(_ context.Context, _ []byte, stream *agentReview) erro
 	return nil
 }
 
+const copilotCalls = `{"type":"session.usage_record","data":{"usage":{"model":"reported","inputTokens":31,"outputTokens":2,"accounting":{"sequence":1,"sourceSessionId":"s","usageId":"u1"}}}}
+{"type":"session.usage_record","data":{"usage":{"model":"reported","inputTokens":7,"outputTokens":2,"accounting":{"sequence":2,"sourceSessionId":"s","usageId":"u2"}}}}
+`
+
+func TestReviewUsage(t *testing.T) {
+	const usage = `"usage":{"input_tokens":38,"output_tokens":4}`
+	for _, tc := range []struct{ runner, events, input, output string }{
+		{"cursor", `{"type":"usage","subtype":"model_call","usage":{"inputTokens":31,"outputTokens":2}}
+{"type":"result","subtype":"success","usage":{"inputTokens":38,"outputTokens":4}}`, "inputTokens", "outputTokens"},
+		{"copilot", copilotCalls, "inputTokens", "outputTokens"},
+		{"copilot", `{"type":"session.usage_checkpoint","data":{"providerModelMetrics":[{"metrics":{"usage":{"inputTokens":20,"outputTokens":1}}},{"metrics":{"usage":{"inputTokens":18,"outputTokens":3}}}]}}
+{"type":"assistant.usage","data":{"inputTokens":7,"outputTokens":2}}`, "inputTokens", "outputTokens"},
+		{"claude", claudeInit + "\n" + `{"type":"assistant","message":{"id":"m1",` + usage + `}}
+{"type":"result","subtype":"success","is_error":false,` + usage + `}`, "input_tokens", "output_tokens"},
+		{"grok", `{"type":"assistant","message":{"id":"m1",` + usage + `}}
+{"type":"result","subtype":"success","is_error":false,` + usage + `}`, "input_tokens", "output_tokens"},
+		{"antigravity", `{"event":"step_update","step_update":{"step_type":"agent_response",` + usage + `}}
+{"event":"result","result":{"status":"SUCCESS",` + usage + `}}`, "input_tokens", "output_tokens"},
+		{"codex", `{"type":"thread.started"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}
+{"type":"turn.completed",` + usage + `}`, "input_tokens", "output_tokens"},
+	} {
+		r := agentReview{runner: tc.runner}
+		if err := r.read(strings.NewReader(tc.events)); err != nil || string(r.Usage[tc.input]) != "38" || string(r.Usage[tc.output]) != "4" {
+			t.Errorf("%s: usage %s, error %v", tc.runner, r.Usage, err)
+		}
+	}
+}
+
 func TestProjectReviewOutcomes(t *testing.T) {
 	answer, err := json.Marshal(goodAnswer)
 	if err != nil {
@@ -623,8 +653,15 @@ func TestProjectReviewOutcomes(t *testing.T) {
 			unterminated = prefix + `{"type":"assistant","event":"step_update"}`
 		}
 		named := "malformed\n" + a.named
-		if a.name == "copilot" {
-			prefix = `{"type":"assistant.usage","data":{"inputTokens":31,"outputTokens":12}}` + "\n"
+		switch a.name {
+		case "cursor":
+			prefix = `{"type":"usage","subtype":"model_call","model_call_id":"call-31","usage":{"inputTokens":31,"outputTokens":2}}
+{"type":"usage","subtype":"model_call","model_call_id":"call-7","usage":{"inputTokens":7,"outputTokens":2}}
+`
+			frame = strings.TrimSuffix(frame, "}") + `,"usage":{"inputTokens":38,"outputTokens":4}}`
+			named = prefix + named
+		case "copilot":
+			prefix = copilotCalls + `{"type":"session.usage_checkpoint","data":{"totalNanoAiu":12,"providerModelMetrics":[{"modelId":"reported","provider":null,"metrics":{"requests":{"count":2,"cost":0.5},"tokenDetails":{"input":{"tokenCount":38}},"usage":{"inputTokens":38,"outputTokens":4,"cacheWriteTokens":0,"cacheReadTokens":0}}}]}}` + "\n"
 			end = "\n" + `{"type":"result","exitCode":0,"usage":{"premiumRequests":0.5}}`
 			named = prefix + named + "\n" + `{"type":"result","exitCode":1,"usage":{"premiumRequests":0.5}}`
 		}
@@ -731,10 +768,13 @@ func TestProjectReviewOutcomes(t *testing.T) {
 							t.Fatalf("want %s/%s: %+v", code, want, middle.Error)
 						}
 					}
-					if a.name == "copilot" && (tc.name == "full" || tc.name == "named") {
+					if (a.name == "copilot" || a.name == "cursor") && (tc.name == "full" || tc.name == "named") {
 						var receipt runnerUsage
-						if err := json.Unmarshal(middle.Result, &receipt); err != nil || string(receipt.Usage["inputTokens"]) != "31" || string(receipt.Usage["outputTokens"]) != "12" || string(receipt.Usage["premiumRequests"]) != "0.5" {
+						if err := json.Unmarshal(middle.Result, &receipt); err != nil || string(receipt.Usage["inputTokens"]) != "38" || string(receipt.Usage["outputTokens"]) != "4" {
 							t.Fatal(string(middle.Result), err)
+						}
+						if a.name == "copilot" && (string(receipt.Usage["premiumRequests"]) != "0.5" || string(receipt.Usage["cacheReadTokens"]) != "0") {
+							t.Fatal(receipt.Usage)
 						}
 					}
 				})
