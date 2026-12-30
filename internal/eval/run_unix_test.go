@@ -234,8 +234,32 @@ func TestVerdictRejectsInvalidSets(t *testing.T) {
 	}
 }
 
+func TestUnsupportedEvalBeforeLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		agent, command, reason string
+	}{
+		{"cursor", "cursor-agent", "tool-free judge"},
+	} {
+		bin := t.TempDir()
+		write(t, bin, tc.command, "#!/bin/bash\nset -euo pipefail\necho start >> \"$0.log\"\n")
+		env := []string{"PATH=" + bin}
+		src := checkout(t, "a")
+		code, out, diag := invokeWithEnv(t, env, src, "--runner", tc.agent, "--json")
+		if code != 0 || !strings.Contains(out, tc.reason) {
+			t.Errorf("preview: %d %s %s", code, out, diag)
+		}
+		code, _, diag = invokeWithEnv(t, env, src, "--run", "--runner", tc.agent, "--json")
+		if code != 1 || !strings.Contains(diag, "eval_runner_unavailable") || !strings.Contains(diag, tc.reason) {
+			t.Errorf("run: %d %s", code, diag)
+		}
+		if _, err := os.Stat(filepath.Join(bin, tc.command+".log")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("unexpected %s launch: %v", tc.agent, err)
+		}
+	}
+}
+
 func TestRunRefusals(t *testing.T) {
-	for _, other := range []string{"codex", "cursor", "grok", "copilot", "antigravity"} {
+	for _, other := range []string{"codex", "grok", "copilot", "antigravity"} {
 		code, _, diag := invoke(t, "--run", "--runner", other, "--json")
 		if code != 1 || !strings.Contains(diag, "eval_runner_unavailable") || !strings.Contains(diag, other) {
 			t.Errorf("%s %d %s", other, code, diag)

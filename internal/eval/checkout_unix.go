@@ -32,6 +32,10 @@ func native(id string) (command string, prepare prepareRunner, public []string) 
 }
 
 func runCheckout(ctx context.Context, input cli.Invocation, dir, version string) (result cli.Result, err error) {
+	switch input.EvalRunner {
+	case "cursor":
+		return result, failure("eval_runner_unavailable", cursorRefusal)
+	}
 	command, prepare, _ := native(input.EvalRunner)
 	if command == "" {
 		return result, failure("eval_runner_unavailable", "Eval execution for %s is not available yet.", input.EvalRunner)

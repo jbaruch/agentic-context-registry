@@ -83,7 +83,7 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 		if !slices.Contains(p.Runners, "cursor") {
 			notice("eval_preview", "Preview found neither cursor-agent nor cursor on PATH. Only acr review --runner cursor runs agent --help to identify the agent command.")
 		}
-		notice("eval_preview", "Cursor uses the configured model and cannot pin reasoning effort.")
+		notice("eval_runner_unavailable", cursorRefusal)
 	}
 	if input.EvalSkill != "" {
 		notice("eval_preview", "Only the selected skill and package hooks are included. Hooks that depend on other artifacts may fail.")
