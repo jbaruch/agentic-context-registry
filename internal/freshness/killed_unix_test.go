@@ -20,13 +20,13 @@ func TestKilledHookKeepsSavedNotice(t *testing.T) {
 	if err := os.WriteFile(child, []byte("#!/bin/bash\nset -euo pipefail\nprintf 'restart_required: %0200000d' 7\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	start := func() (*exec.Cmd, *os.File) {
+	start := func(acr string) (*exec.Cmd, *os.File) {
 		reader, writer, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("/bin/bash", hook, "--policy", "install")
-		cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+child)
+		cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+acr)
 		cmd.Stdout = writer
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -34,12 +34,12 @@ func TestKilledHookKeepsSavedNotice(t *testing.T) {
 		writer.Close()
 		return cmd, reader
 	}
-	first, reader := start()
+	first, reader := start(child)
 	reader.Close()
 	if err := first.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	second, reader := start()
+	second, reader := start("true")
 	defer reader.Close()
 	if _, err := io.ReadFull(reader, make([]byte, 1)); err != nil {
 		t.Fatal(err)
@@ -50,7 +50,7 @@ func TestKilledHookKeepsSavedNotice(t *testing.T) {
 	if err := second.Wait(); err == nil {
 		t.Fatal("the hook finished before it was killed")
 	}
-	third, reader := start()
+	third, reader := start("true")
 	defer reader.Close()
 	if _, err := io.ReadFull(reader, make([]byte, 1)); err != nil {
 		t.Fatal(err)

@@ -927,3 +927,90 @@ func TestSharedEditRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyJSONFileRepair(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{false, true} {
+		project, _, app := uninstallFixture(t, []string{"codex"}, firstSource)
+		initRepository(t, project)
+		if _, stderr, code := runCLI(t, app, "realize", "--track", "--project", project); code != 0 {
+			t.Fatal(stderr)
+		}
+		path := filepath.Join(project, "AGENTS.md")
+		original := readFile(t, path)
+		if missing {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			writeFixture(t, path, bytes.Replace(original, []byte("# Guidance from"), []byte("# My edit to"), 1), 0644)
+		}
+		_, human, code := runCLI(t, app, "verify", "--project", project)
+		if code != cli.ExitChanges {
+			t.Fatal(human)
+		}
+		stdout, stderr, code := runCLI(t, app, "verify", "--json", "--project", project)
+		var envelope struct{ Error struct{ Message string } }
+		if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		message := envelope.Error.Message
+		command := cli.ProjectCommand(project, "acr", "realize")
+		action := "move \"AGENTS.md\" to an unused backup name, then run " + command
+		if missing {
+			action = "Run " + command + " to regenerate it."
+		}
+		jsonCommand := cli.ProjectCommand(project, "acr", "realize", "--json")
+		if code != cli.ExitChanges || !strings.Contains(message, strings.Replace(action, command, jsonCommand, 1)) || !strings.Contains(human, action) {
+			t.Fatalf("human %s; JSON %s%s", human, stdout, stderr)
+		}
+		if !missing {
+			if err := os.Rename(path, path+".saved"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := strings.Index(message, jsonCommand)
+		runPrintedRecovery(t, app, project, "run "+message[start:start+len(jsonCommand)])
+		if !bytes.Equal(readFile(t, path), original) {
+			t.Fatal("repair did not restore the tracked file")
+		}
+	}
+}
+
+func TestCheckMixedDependencyErrorCode(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	for _, tc := range []struct{ remote, code string }{
+		{"github:z/plugin", cli.CodeLocalSourceUnavailable},
+		{"github:a/plugin", "realization_failed"},
+	} {
+		t.Run(tc.remote, func(t *testing.T) {
+			project, _, _ := uninstallFixture(t, []string{"codex"}, tc.remote)
+			source := filepath.Join(project, "local")
+			writeFixture(t, filepath.Join(source, manifest.Filename), []byte("schemaVersion: 1\nname: owner/plugin\nversion: 1.0.0\nsource: {repository: https://github.com/owner/plugin}\nartifacts: {rules: [{id: guide, path: guide.md, activation: {mode: always}}]}\n"), 0o644)
+			writeFixture(t, filepath.Join(source, "guide.md"), []byte("Guide\n"), 0o644)
+			installer := dependency.NewService(dependency.NewResolver(noRemote{}))
+			if _, err := installer.InstallLocal(t.Context(), project, "local", false); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(source, filepath.Join(project, "moved")); err != nil {
+				t.Fatal(err)
+			}
+			app := NewApplication(noRemote{})
+			msg := operationalFailure(t, app, "check", project, "json", tc.code)
+			first := tc.remote
+			if tc.code == cli.CodeLocalSourceUnavailable {
+				first = "github:owner/plugin"
+			}
+			if !strings.HasPrefix(msg, "materialize "+first+": ") || strings.Contains(msg, "Restore the local directories") ||
+				!strings.Contains(msg, "; retry the command, then report the failure at ") {
+				t.Errorf("JSON must report the original first failure: %s", msg)
+			}
+			msg = operationalFailure(t, app, "check", project, "text", tc.code)
+			if !strings.Contains(msg, tc.remote) || !strings.Contains(msg, "remote must not be called") ||
+				!strings.Contains(msg, "github:owner/plugin") || !strings.Contains(msg, `local directory "local" is unavailable`) ||
+				strings.Contains(msg, "acr uninstall") || strings.Contains(msg, "acr install") {
+				t.Fatal(msg)
+			}
+		})
+	}
+}

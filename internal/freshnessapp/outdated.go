@@ -12,7 +12,7 @@ import (
 // outdatedChecker is deliberately read-only: outdated mode cannot reach a
 // dependency mutator through this interface.
 type outdatedChecker interface {
-	SessionOutdated(context.Context, string) (dependency.OutdatedReport, error)
+	OutdatedReport(context.Context, string) (dependency.OutdatedReport, error)
 }
 
 type outdatedExecutor struct {
@@ -20,7 +20,7 @@ type outdatedExecutor struct {
 }
 
 func (executor outdatedExecutor) execute(ctx context.Context, root string) (Result, error) {
-	report, err := executor.checker.SessionOutdated(ctx, root)
+	report, err := executor.checker.OutdatedReport(ctx, root)
 	if err != nil {
 		return Result{}, err
 	}

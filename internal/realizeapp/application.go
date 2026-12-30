@@ -335,7 +335,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		}
 		return cli.Result{}, realizationError(ctx, err, invocation)
 	}
-	result, err := application.service.uninstall(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun, invocation.LockOnly)
+	result, err := application.service.uninstall(ctx, invocation)
 	if err != nil {
 		if errors.Is(err, errUninstallRolledBack) {
 			return cli.Result{Value: map[string]bool{"rolledBack": true}}, cli.NewActionableError(cli.Error{
@@ -344,12 +344,15 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		}
 		return cli.Result{}, uninstallError(ctx, err, invocation)
 	}
-	return cli.Result{
+	response := cli.Result{
 		PackageContents: result.contents,
-		Message:         uninstallMessage(result, invocation.ProjectDirectory, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
 		Notices:         realizationNotices(invocation, result.Notices, false),
-	}, nil
+	}
+	if invocation.Output != cli.OutputJSON {
+		response.Message = uninstallMessage(result, invocation.ProjectDirectory, invocation.DryRun)
+	}
+	return response, nil
 }
 
 func uninstallError(ctx context.Context, err error, invocation cli.Invocation) error {
@@ -363,21 +366,8 @@ func uninstallError(ctx context.Context, err error, invocation cli.Invocation) e
 	return realizationError(ctx, err, invocation)
 }
 
-// uninstallMessage names the removed release, how many targets were deleted
-// outright, how many kept unmanaged content, and the agents it covered. Under
-// --lock-only nothing was realized, so it names the follow-up instead.
-func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, lockOnly bool) string {
-	deleted, spliced := 0, 0
-	for _, operation := range result.Plan.Operations {
-		if operation.Kind != realize.OperationRemove {
-			continue
-		}
-		if operation.AfterHash == "" {
-			deleted++
-			continue
-		}
-		spliced++
-	}
+// uninstallMessage describes the filesystem operations in the uninstall plan.
+func uninstallMessage(result UninstallResult, projectDirectory string, dryRun bool) string {
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
@@ -386,26 +376,59 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 	if dryRun {
 		verb = "Would remove"
 	}
-	if lockOnly && dryRun && result.VendorTreeRemoval != nil {
-		return fmt.Sprintf("Would remove %s from %s and %s and delete the entire vendor tree at %s.", removed, dependency.ProjectFilename, dependency.LockFilename, result.VendorTreeRemoval.Path)
+	var message strings.Builder
+	fmt.Fprintf(&message, "%s %s from project dependencies.", verb, removed)
+	if tree := result.VendorTreeRemoval; tree != nil && tree.Exists() {
+		fmt.Fprintf(&message, "\n%s the entire vendor folder %s (%d files, including any files you added).", verb, diagnostic.Escape(tree.Path), tree.Files)
 	}
-	if lockOnly && (dryRun || !result.hasOutputs) {
-		return fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
+	if !result.hasOwnership {
+		message.WriteString("\nNo prior ownership record. Review any previously generated files before removing them manually.")
+	} else if len(result.Agents) > 0 {
+		fmt.Fprintf(&message, "\nAgents: %s", strings.Join(result.Agents, ", "))
+	} else if result.hasOutputs {
+		fmt.Fprintf(&message, "\nAny generated files still on disk can include runnable hooks. Run '%s' to remove them. Files tracked by Git stay.", cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
 	}
-	if lockOnly {
-		retry := cli.AgentProjectCommand(projectDirectory, result.unselected, "realize")
-		return fmt.Sprintf("%s %s from %s and %s.\nAny generated files and hooks from this package are still on disk. Its hooks can still run.\nRun '%s' to remove them.",
-			verb, removed, dependency.ProjectFilename, dependency.LockFilename, retry)
+	for _, op := range result.Plan.Operations {
+		if op.GitExclusion || op.Path == dependency.ProjectFilename || op.Path == dependency.LockFilename {
+			continue
+		}
+		action, preview := "Edited", "Would edit"
+		reason := ""
+		switch {
+		case op.DeletesFile():
+			action, preview = "Deleted", "Would delete"
+		case op.Kind == realize.OperationRemove:
+			if op.BeforeHash == op.AfterHash {
+				action, preview = "Kept", "Would keep"
+			}
+			reason = " (" + uninstallReason(op.Reason) + ")"
+		case op.UnchangedFile():
+			continue
+		case op.Kind == realize.OperationMerge || op.Kind == realize.OperationPromote:
+			reason = " (other content kept)"
+		case op.Kind == realize.OperationCreate:
+			action, preview = "Created", "Would create"
+		}
+		if dryRun {
+			action = preview
+		}
+		fmt.Fprintf(&message, "\n%s %s%s", action, diagnostic.Escape(op.Path), reason)
 	}
-	effects := "Deleted %d target(s) and spliced %d shared target(s)"
-	if dryRun {
-		effects = "Would delete %d target(s) and splice %d shared target(s)"
+	return message.String()
+}
+
+func uninstallReason(reason string) string {
+	switch reason {
+	case "remove final managed entries while preserving unmanaged content":
+		return "package content removed, rest kept"
+	case "drop ownership while retaining a tracked target":
+		return "Git tracks it, ACR stops managing it"
+	case "remove managed content while retaining a tracked target":
+		return "package content removed, Git-tracked file kept"
+	case "remove managed entries while retaining newly added unmanaged content":
+		return "package content removed, your additions kept"
 	}
-	message := fmt.Sprintf("%s %s.\n", verb, removed) + fmt.Sprintf(effects, deleted, spliced)
-	if len(result.Agents) != 0 {
-		message += " for " + strings.Join(result.Agents, ", ")
-	}
-	return message + "."
+	return diagnostic.Escape(reason)
 }
 
 func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {
@@ -541,7 +564,7 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 			return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), TextMessage: message, Cause: err, Actionable: true}
 		}
 		// A preservation refusal with its own remedy needs no generic recovery line.
-		actionable := (engineConflict != nil || preserveConflict != nil) && diagnostic.AdviceText(err) != ""
+		actionable := (preserveConflict != nil || engineConflict != nil && invocation.Output != cli.OutputJSON) && diagnostic.AdviceText(err) != ""
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err, Actionable: actionable}
 	}
 	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}

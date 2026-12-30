@@ -691,7 +691,7 @@ echo "$RESULT"
 	session := func(result string) string {
 		cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", config.Hooks.SessionStart[0].Bash)
 		cmd.Dir = root
-		cmd.Env = append(os.Environ(), "ACR_BIN="+bin, "RESULT="+result)
+		cmd.Env = append(os.Environ(), "ACR_BIN="+bin, "RESULT="+result, "GROK_HOOK_EVENT=session_start")
 		payload, err := json.Marshal(map[string]any{"sessionId": "session", "cwd": root, "source": "startup", "timestamp": 1})
 		if err != nil {
 			t.Fatal(err)
@@ -741,7 +741,7 @@ echo "$RESULT"
 	}
 	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", hooks[0].Command)
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+root, "COPILOT_PROJECT_DIR="+root, "ACR_BIN="+bin, "RESULT=imported")
+	cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+root, "COPILOT_PROJECT_DIR="+root, "ACR_BIN="+bin, "RESULT=imported", "GROK_HOOK_EVENT=session_start", "GROK_SESSION_ID=outer")
 	cmd.Stdin = strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"import","source":"startup"}`)
 	out, err := cmd.Output()
 	var reply struct {

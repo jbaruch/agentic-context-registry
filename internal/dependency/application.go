@@ -394,7 +394,11 @@ func RealizeFollowUp(projectDirectory string) string {
 
 func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	if invocation.Command == cli.CommandResume && !result.Changed {
-		return fmt.Sprintf("%s already tracks latest. No rollback hold, nothing to resume.", diagnostic.Escape(invocation.Source))
+		identity := diagnostic.Escape(invocation.Source)
+		if index, ok := findLock(result.Dependencies, invocation.Source); ok {
+			identity += "@" + diagnostic.Escape(result.Dependencies[index].Reference())
+		}
+		return fmt.Sprintf("%s already tracks latest. No rollback hold, nothing to resume.", identity)
 	}
 	if invocation.Command == cli.CommandUpdate && invocation.DryRun && result.Changed {
 		result.Versions = slices.Clone(result.Versions)
@@ -548,6 +552,19 @@ func (status DependencyStatus) description() string {
 	default:
 		return row + " (pinned to " + diagnostic.Escape(d.Requested) + ")"
 	}
+}
+
+// UnavailableLocalDirectories identifies local prerequisites alongside a failed download.
+func UnavailableLocalDirectories(project string, declarations Project) string {
+	var missing []string
+	for _, d := range declarations.Dependencies {
+		if d.Requested == RequestedLocal {
+			if _, err := localRoot(project, d.Path); err != nil {
+				missing = append(missing, diagnostic.Escape(d.Source)+": local directory "+cli.DiagnosticToken(d.Path)+" is unavailable.")
+			}
+		}
+	}
+	return strings.Join(missing, "\n")
 }
 
 // RecoveryAdvice reports the repairs required before acting on the project.
