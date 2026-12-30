@@ -90,8 +90,10 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 			err = cli.Error{ExitCode: cli.ExitOperational, Code: "skill_operation_cancelled", Cause: ctx.Err(), Actionable: true}.WithMessage("not processed after interruption\nrerun to process this skill")
 		} else {
 			result, err = app.executeSkill(ctx, invocation, root, i+1, len(paths), stopped)
-			switch cause, _ := errors.AsType[attemptFailure](err); cause {
-			case "authentication failed", "quota exhausted", "unknown model":
+			// A timeout or tool attempt can belong to one skill. Anything else that
+			// makes the runner unavailable would repeat for every skill.
+			if issue, ok := errors.AsType[*cli.Error](err); stopped == nil && ok && issue.Code == "review_runner_unavailable" &&
+				!errors.Is(err, errExecutableUnavailable) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errCodexActivity) {
 				stopped = refusal(cli.ExitOperational, "review_runner_unavailable", "not reviewed because the selected runner failed for "+cli.DiagnosticToken(skill), nil)
 			}
 		}

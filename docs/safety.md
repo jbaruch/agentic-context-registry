@@ -105,8 +105,8 @@ Finalization requires tracked Tessl evidence so the original tool can be restore
 ACR passes the selected SKILL.md, rubric and response schema to the native
 review CLI over stdin. The runner starts in a private empty directory outside
 the project, skill and Git checkouts. ACR checks the 100-skill project limit
-before starting a session. A named login, quota or model failure stops the
-project review. Other failures leave later skills eligible. ACR
+before starting a session. If the agent itself fails, for
+example on login, quota, model or isolation, ACR starts no further reviews. Other failures leave later skills eligible. ACR
 bounds time and output, rejects reported tool activity and removes the directory
 on return.
 

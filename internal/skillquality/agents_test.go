@@ -32,6 +32,8 @@ func TestNativeFailureAdvice(t *testing.T) {
 		for _, tc := range []struct{ message, cause, advice string }{
 			{"quota exceeded", "quota exhausted", "another --runner"},
 			{"not logged in", "authentication failed", "sign in"},
+			{"Usage limit reached: you have hit your usage limit", "quota exhausted", "another --runner"},
+			{"The x model is not supported when using Codex with a ChatGPT account.", "unknown model", "omit --model"},
 			{"credits required", "quota exhausted", "another --runner"},
 			{"Your access token could not be refreshed. Please log out and sign in again.", "authentication failed", "sign in"},
 			{"quota remaining: 10, unknown model", "unknown model", "omit --model"},
@@ -428,15 +430,13 @@ func TestCursorProbeErrors(t *testing.T) {
 					t.Fatalf("probe launched with unsafe TMPDIR: %q, %v", calls, err)
 				}
 			} else {
-				want := "help\n"
 				if tc.name == "exec" || tc.name == "probe timeout" {
-					want += "help\n"
 					rows := decodeQuality(t, stderr).Result.Skills
-					if len(rows) != 2 || rows[1].Error == nil || !strings.Contains(rows[1].Error.Message, tc.want) {
+					if len(rows) != 2 || rows[1].Error == nil || !strings.Contains(rows[1].Error.Message, "not reviewed") {
 						t.Fatalf("second skill probe: %s", stderr)
 					}
 				}
-				if err != nil || string(calls) != want {
+				if err != nil || string(calls) != "help\n" {
 					t.Fatalf("probe invocations: %q, %v", calls, err)
 				}
 			}
@@ -633,7 +633,10 @@ func TestProjectReviewFailureCause(t *testing.T) {
 		{"antigravity", "agy", fmt.Sprintf(`{"event":"result","result":{"status":"SUCCESS","response":%s}}`, answer), `{"event":"result","result":{"status":"ERROR"}}`},
 		{"cursor", "cursor-agent", result, `{"type":"error"}`},
 	} {
-		for _, scenario := range []string{"named", "duplicate", "unnamed"} {
+		for _, scenario := range []string{"named", "duplicate", "unnamed", "inventory"} {
+			if scenario == "inventory" && tc.exe != "claude" {
+				continue
+			}
 			t.Run(tc.runner+"/"+scenario, func(t *testing.T) {
 				t.Parallel()
 				bin, project := t.TempDir(), t.TempDir()
@@ -644,7 +647,7 @@ func TestProjectReviewFailureCause(t *testing.T) {
 				writeFile(t, path+".success", tc.success)
 				stream, warning, status := "malformed\n"+tc.failure, "not logged in", 1
 				wantCode := "review_runner_unavailable"
-				named := scenario == "named"
+				stops := scenario != "duplicate"
 				switch scenario {
 				case "duplicate":
 					// Repeat the answer frame within the same attempt.
@@ -656,6 +659,8 @@ func TestProjectReviewFailureCause(t *testing.T) {
 					}
 					stream, warning, status = strings.Join(frames, "\n"), "MCP authentication failed", 0
 					wantCode = "review_response_invalid"
+				case "inventory":
+					stream, warning = `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, ""
 				case "unnamed":
 					stream, warning = `{"type":"error","event":"error","message":"service interrupted"}`, ""
 				case "named":
@@ -693,13 +698,15 @@ fi
 					t.Fatalf("project result: %s", stderr)
 				}
 				wantCalls := 3
-				if named {
+				if stops {
 					wantCalls = 2
 					if rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "not reviewed") || !strings.Contains(rows[2].Error.Message, rows[1].Path) {
 						t.Fatal(stderr)
 					}
-				} else if rows[2].Error != nil || !strings.Contains(string(rows[2].Result), `"total":9`) ||
-					scenario == "unnamed" && !strings.Contains(rows[1].Error.Message, "check the native account, model and CLI compatibility") {
+				} else if rows[2].Error != nil || !strings.Contains(string(rows[2].Result), `"total":9`) {
+					t.Fatal(stderr)
+				}
+				if scenario == "unnamed" && !strings.Contains(rows[1].Error.Message, "check the native account, model and CLI compatibility") {
 					t.Fatal(stderr)
 				}
 				if calls, err := os.ReadFile(path + ".calls"); err != nil || string(calls) != strings.Repeat("review\n", wantCalls) {

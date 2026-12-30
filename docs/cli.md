@@ -419,9 +419,10 @@ the available results on stderr. An empty project returns an empty list.
 Run `acr review` to list installed review CLIs. Use any listed agent,
 for example `acr review demo/SKILL.md --runner cursor --json`. Omit the
 path to score up to 100 project skills. If discovery finds more, ACR asks
-you to pass a skill path before starting a session. An authentication failure,
-exhausted quota or unavailable model stops further reviews. ACR keeps completed
-scores and lists each skipped skill. Other errors leave the next skill eligible.
+you to pass a skill path before starting a session. If the agent itself
+fails, for example on login, quota, model or isolation, ACR starts no further
+reviews. It keeps completed scores and lists each skipped skill. A timeout, a tool
+call or an unusable answer affects one skill, and the next one still runs.
 
 Listing runners only looks up unambiguous CLI names on absolute PATH entries.
 If Cursor is installed as just `agent`, use `--runner cursor` explicitly.

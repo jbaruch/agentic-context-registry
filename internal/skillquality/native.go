@@ -232,10 +232,11 @@ func classifyNativeFailure(text string) attemptFailure {
 	switch {
 	case strings.Contains(text, "quota exceeded"), strings.Contains(text, "quota exhausted"),
 		strings.Contains(text, "exceeded your quota"), strings.Contains(text, "exceeded your monthly quota"),
-		strings.Contains(text, "insufficient_quota"), strings.Contains(text, "rate limit"),
+		strings.Contains(text, "insufficient_quota"), strings.Contains(text, "rate limit"), strings.Contains(text, "usage limit"),
 		strings.Contains(text, "credits required"), strings.Contains(text, "billing error"):
 		return "quota exhausted"
-	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"), strings.Contains(text, "invalid model selection"):
+	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"), strings.Contains(text, "invalid model selection"),
+		strings.Contains(text, "model is not supported"):
 		return "unknown model"
 	case strings.Contains(text, "not logged in") || strings.Contains(text, "authentication failed") ||
 		strings.Contains(text, "authentication failure") || strings.Contains(text, "unauthorized") ||
