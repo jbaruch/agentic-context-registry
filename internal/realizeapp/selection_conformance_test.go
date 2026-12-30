@@ -61,9 +61,9 @@ func TestSelectionPredicateMatchesRealization(t *testing.T) {
 						writeFixture(t, filepath.Join(projectRoot, name), []byte(content), 0o644)
 					}
 
-					// Full realize enables the shared tree when these skills need it.
-					effectiveShared := shared || slices.Contains(selected, "antigravity")
-					conflicts := adapter.Selection{Agents: selected, SharedSkills: effectiveShared, Rules: true, Skills: true}.Conflicts()
+					// Antigravity loads skills only from the shared tree, which needs the owner's approval.
+					needsApproval := !shared && slices.Contains(selected, "antigravity")
+					conflicts := adapter.Selection{Agents: selected, SharedSkills: shared || needsApproval, Rules: true, Skills: true}.Conflicts()
 					snapshot, err := adapter.NewRootSnapshot(projectRoot)
 					if err != nil {
 						t.Fatal(err)
@@ -76,8 +76,11 @@ func TestSelectionPredicateMatchesRealization(t *testing.T) {
 
 					application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
 					_, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot)
-					if refused := exitCode != cli.ExitSuccess; refused != (len(conflicts) != 0) {
+					if refused := exitCode != cli.ExitSuccess; refused != (needsApproval || len(conflicts) != 0) {
 						t.Fatalf("realize exit = %d, predicate conflicts = %v, stderr = %q", exitCode, conflicts, stderr)
+					}
+					if needsApproval && len(conflicts) == 0 && !strings.Contains(stderr, "--shared-skills") {
+						t.Fatalf("realize must offer sharing, stderr = %q", stderr)
 					}
 					if len(conflicts) != 0 {
 						refusals++
