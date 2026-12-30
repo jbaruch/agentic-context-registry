@@ -232,20 +232,25 @@ func TestGrokUpdateCheckNoticeOnlyAtSetup(t *testing.T) {
 	}
 }
 
-// A project without packages is measured too: in a Git checkout Grok runs
-// Claude Code's update check, so setup must not call it hookless.
-func TestBareSetupKeepsGrokUpdateCheck(t *testing.T) {
-	for _, checkout := range []bool{true, false} {
-		project := newJourneyProject(t, newJourneyGitHub(t))
-		if checkout {
-			if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
-				t.Fatalf("git init: %s: %v", out, err)
+// Setup without packages still looks for the Git checkout, so it calls Grok
+// and Copilot hookless only outside one.
+func TestBareSetupFindsGitCheckout(t *testing.T) {
+	for _, test := range []struct{ companion, agent, name string }{
+		{"claude-code", "grok", "Grok"},
+		{"cursor", "copilot", "Copilot"},
+	} {
+		for _, checkout := range []bool{true, false} {
+			project := newJourneyProject(t, newJourneyGitHub(t))
+			if checkout {
+				if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+					t.Fatalf("git init: %s: %v", out, err)
+				}
 			}
-		}
-		project.run(0, "init", "--agent", "claude-code", "--agent", "grok", "--freshness", "outdated", "--non-interactive")
-		out := project.run(0, "realize").stderr
-		if strings.Contains(out, "Grok runs no project hooks here") == checkout {
-			t.Errorf("Git checkout %v:\n%s", checkout, out)
+			project.run(0, "init", "--agent", test.companion, "--agent", test.agent, "--freshness", "outdated", "--non-interactive")
+			out := project.run(0, "realize").stderr
+			if strings.Contains(out, test.name+" runs no project hooks here") == checkout {
+				t.Errorf("%s, Git checkout %v:\n%s", test.name, checkout, out)
+			}
 		}
 	}
 }
