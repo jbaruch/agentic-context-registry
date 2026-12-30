@@ -1256,7 +1256,7 @@ func TestFinalizeSurvivesProcessKillMidSplice(t *testing.T) {
 		finalizationFileTransactionHooks = realize.FileTransactionHooks{
 			TransactionID: func() (string, error) { return os.Getenv("ACR_TEST_TRANSACTION_ID"), nil },
 			AfterEdit: func(_ int, edit realize.FileTransactionEdit) error {
-				if edit.Operation == os.Getenv("ACR_TEST_KILL_OPERATION") {
+				if after := os.Getenv("ACR_TEST_INTERRUPT_AFTER"); edit.Operation == after || edit.Path == after {
 					os.Exit(86)
 				}
 				return nil
@@ -1285,7 +1285,7 @@ func TestFinalizeSurvivesProcessKillMidSplice(t *testing.T) {
 				t.Fatal(err)
 			}
 			command := exec.Command(os.Args[0], "-test.run=^TestFinalizeSurvivesProcessKillMidSplice$")
-			command.Env = append(os.Environ(), "ACR_TEST_FINALIZE_HELPER=1", "ACR_TEST_PROJECT="+root, "ACR_TEST_KILL_OPERATION="+test.operation, "ACR_TEST_TRANSACTION_ID=finalize-kill-"+test.operation)
+			command.Env = append(os.Environ(), "ACR_TEST_FINALIZE_HELPER=1", "ACR_TEST_PROJECT="+root, "ACR_TEST_INTERRUPT_AFTER="+test.operation, "ACR_TEST_TRANSACTION_ID=finalize-kill-"+test.operation)
 			err := command.Run()
 			var exitErr *exec.ExitError
 			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 86 {
@@ -1306,6 +1306,44 @@ func TestFinalizeSurvivesProcessKillMidSplice(t *testing.T) {
 	}
 }
 
+func TestCoexistenceReportsFinalizationRollback(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	service := newService(vendorPanicRemote{})
+	options := Options{VendorUnmapped: true}
+	if _, err := service.Migrate(t.Context(), root, options); err != nil {
+		t.Fatal(err)
+	}
+	const link = ".claude/skills/tessl__review"
+	target, err := os.Readlink(filepath.Join(root, link))
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestFinalizeSurvivesProcessKillMidSplice$")
+	command.Env = append(command.Environ(), "ACR_TEST_FINALIZE_HELPER=1", "ACR_TEST_PROJECT="+root, "ACR_TEST_INTERRUPT_AFTER="+link, "ACR_TEST_TRANSACTION_ID=rollback-skill")
+	var exit *exec.ExitError
+	if out, err := command.CombinedOutput(); !errors.As(err, &exit) || exit.ExitCode() != 86 {
+		t.Fatalf("interrupt finalization: %v, %s", err, out)
+	}
+	if _, err := os.Lstat(filepath.Join(root, link)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("skill still present after interruption: %v", err)
+	}
+	report, err := service.Migrate(t.Context(), root, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored, err := os.Readlink(filepath.Join(root, link)); err != nil || restored != target {
+		t.Fatalf("restored skill = %q, %v", restored, err)
+	}
+	message := migrate.FormatCoexistenceText(report)
+	payload, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Wrote || !bytes.Contains(payload, []byte(`"rolledBack":true`)) || !strings.Contains(message, "Rolled back") || strings.Contains(message, "No files changed") {
+		t.Fatalf("wrote=%v, recovery message: %s", report.Wrote, message)
+	}
+}
+
 func TestFinalizeRecoveryConflictPreservesEdit(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	service := newService(vendorPanicRemote{})
@@ -1317,7 +1355,7 @@ func TestFinalizeRecoveryConflictPreservesEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	command := exec.Command(os.Args[0], "-test.run=^TestFinalizeSurvivesProcessKillMidSplice$")
-	command.Env = append(os.Environ(), "ACR_TEST_FINALIZE_HELPER=1", "ACR_TEST_PROJECT="+root, "ACR_TEST_KILL_OPERATION=remove", "ACR_TEST_TRANSACTION_ID=finalize-recovery-conflict")
+	command.Env = append(os.Environ(), "ACR_TEST_FINALIZE_HELPER=1", "ACR_TEST_PROJECT="+root, "ACR_TEST_INTERRUPT_AFTER=remove", "ACR_TEST_TRANSACTION_ID=finalize-recovery-conflict")
 	if err := command.Run(); err == nil {
 		t.Fatal("kill helper completed successfully")
 	}

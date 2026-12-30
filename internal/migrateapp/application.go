@@ -185,6 +185,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			if failure.Code == cli.CodeLocalSourceUnauthorized {
 				failure.TextMessage += diagnostic.Textf("\nThen run\n%s", invocation.AuthorCommand())
 			}
+			if report.RolledBack {
+				return cli.Result{Message: report.RecoveryMessage(), Value: map[string]bool{"rolledBack": true, "wrote": true}}, failure
+			}
 			return cli.Result{}, failure
 		}
 		_, unmapped := errors.AsType[*migrate.UnmappedPackageError](err)
@@ -200,7 +203,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 		}
 		if len(report.Packages) == 0 && failure.Code == cli.CodeUnmappedPackage {
-			return cli.Result{Message: migrate.FormatCoexistenceNotes(report.Notes, report.Wrote), Value: report}, failure
+			return cli.Result{Message: report.RecoveryMessage() + migrate.FormatCoexistenceNotes(report.Notes, report.Wrote), Value: report}, failure
 		}
 		return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, failure
 	}
@@ -234,6 +237,7 @@ func manualPackageSummary(report migrate.MigrationReport, inv cli.Invocation) st
 		}
 	}
 	var text strings.Builder
+	text.WriteString(report.RecoveryMessage())
 	if inv.Finalize {
 		fmt.Fprintln(&text, "Cannot remove Tessl. Nothing was removed.")
 	} else {

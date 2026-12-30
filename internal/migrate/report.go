@@ -117,6 +117,7 @@ type MigrationReport struct {
 	SchemaVersion     int                 `json:"schemaVersion"`
 	DryRun            bool                `json:"dryRun"`
 	Wrote             bool                `json:"wrote"`
+	RolledBack        bool                `json:"rolledBack,omitempty"`
 	Mode              string              `json:"mode"`
 	FinalizationReady bool                `json:"finalizationReady"`
 	Mappings          []Mapping           `json:"mappings"`
@@ -263,19 +264,31 @@ func DiagnosticToken(value string) string {
 	return cli.DiagnosticToken(value)
 }
 
+// RecoveryMessage describes a rollback that completed before migration planning.
+func (report MigrationReport) RecoveryMessage() string {
+	if report.RolledBack {
+		return "Rolled back the interrupted transaction.\n"
+	}
+	return ""
+}
+
 // FormatCoexistenceText renders ownership, diffs, and safety notes.
 func FormatCoexistenceText(report MigrationReport) string {
 	if report.finalizationSkipped() && report.Blockers[0].Path == "" {
 		blocker := report.Blockers[0]
 		advice := diagnostic.WithAdvice(errors.New(blocker.Detail), blocker.Remedy)
-		return fmt.Sprintf("Tessl finalization skipped, nothing to finalize (%s).\n%s", blocker.Code, diagnostic.AdviceText(advice))
+		return report.RecoveryMessage() + fmt.Sprintf("Tessl finalization skipped, nothing to finalize (%s).\n%s", blocker.Code, diagnostic.AdviceText(advice))
 	}
 	var builder strings.Builder
+	builder.WriteString(report.RecoveryMessage())
 	if report.Mode == "coexistence" && len(report.Notes) == 1 && report.Notes[0].Code == CodeTesslNotInstalled {
+		if report.RolledBack {
+			return builder.String() + "Found tessl.json but the .tessl installation is missing. Restore the Tessl installation and retry.\n"
+		}
 		return "Found tessl.json but the .tessl installation is missing. Nothing was written.\nTo migrate this project, restore the Tessl installation and retry.\n"
 	}
 	if report.Mode == "coexistence" && len(report.Project.Agents) == 0 && len(report.Notes)+len(report.Blockers)+len(report.Packages) == 0 {
-		return "No Tessl installation found in this project. Nothing to migrate or write.\n"
+		return builder.String() + "No Tessl installation found in this project. Nothing to migrate or write.\n"
 	}
 	if report.Mode == "coexistence" && report.FinalizationReady && !report.Wrote && !report.DryRun {
 		fmt.Fprintf(&builder, "Already migrated for %s. No files changed.\n", strings.Join(report.Project.Agents, ", "))

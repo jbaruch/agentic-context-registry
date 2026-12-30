@@ -172,6 +172,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	ctx = dependency.WithPackageCache(ctx, root, !options.DryRun && !options.Finalize)
 	var project *realize.ProjectClaim
 	if !options.DryRun {
+		var rolledBack bool
 		if !options.Finalize {
 			project, err = realize.ClaimRootProjectContext(ctx, root)
 			if err != nil {
@@ -181,12 +182,18 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			if err := dependency.AuthorizePendingRootRecovery(project.Root()); err != nil {
 				return migrate.MigrationReport{}, err
 			}
-			_, err = project.Recover(ctx)
+			rolledBack, err = project.Recover(ctx)
 		} else {
 			if err := dependency.AuthorizePendingLocalRecovery(projectDirectory); err != nil {
 				return migrate.MigrationReport{}, err
 			}
-			err = realize.RecoverTransactions(ctx, projectDirectory)
+			rolledBack, err = realize.RecoverTransactionsWithStatus(ctx, projectDirectory)
+		}
+		if rolledBack {
+			defer func() {
+				report.RolledBack = true
+				report.Wrote = true
+			}()
 		}
 		if err != nil {
 			return migrate.MigrationReport{}, err
