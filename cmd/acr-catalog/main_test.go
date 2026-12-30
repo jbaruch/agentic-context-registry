@@ -203,7 +203,7 @@ func TestRunReportsOutputFailures(t *testing.T) {
 
 func TestRunHelp(t *testing.T) {
 	var out, diag bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, nil, nil, &out, &diag); code != 0 || !strings.Contains(diag.String(), "acr-catalog (-prior FILE | -bootstrap) -out FILE") || !strings.Contains(diag.String(), "dedicated") || !strings.Contains(diag.String(), "acr-catalog -prior catalog.json -out next.json") || !strings.Contains(diag.String(), "skipped") {
+	if code := run(context.Background(), []string{"--help"}, nil, nil, &out, &diag); code != 0 || !strings.Contains(diag.String(), "acr-catalog (-prior FILE | -bootstrap) -out FILE") || !strings.Contains(diag.String(), "read-only token for public repositories") || !strings.Contains(diag.String(), "acr-catalog -prior catalog.json -out next.json") || !strings.Contains(diag.String(), "skipped") {
 		t.Fatalf("help returned %d, %q", code, &diag)
 	}
 }
