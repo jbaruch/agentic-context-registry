@@ -408,6 +408,11 @@ func wantsJSON(args []string) bool {
 	return false
 }
 
+// InstallPreview shows a read-only first install in the selected project.
+func InstallPreview(project string) string {
+	return ProjectCommand(project, "acr", "install", "jbaruch/coding-policy", "--dry-run")
+}
+
 func rootHelp() string {
 	var builder strings.Builder
 	builder.WriteString("acr is the Agentic Context Registry CLI.\n\n")
@@ -426,6 +431,7 @@ func rootHelp() string {
 		spec := commandSpecs[command]
 		fmt.Fprintf(&builder, "  %-19s %s\n", command, spec.summary)
 	}
+	builder.WriteString("\nExample:\n  " + InstallPreview("") + "\n")
 	builder.WriteString("\nAbout acr:\n")
 	for _, meta := range metaCommandOrder {
 		fmt.Fprintf(&builder, "  %-19s %s\n", meta.name, meta.summary)

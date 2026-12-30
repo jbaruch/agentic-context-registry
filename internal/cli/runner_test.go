@@ -269,8 +269,13 @@ func TestRunnerRecoveryAndGettingStartedHelp(t *testing.T) {
 
 func TestInstallHelpShowsNamedPreview(t *testing.T) {
 	t.Parallel()
-	if !strings.Contains(helpFor(CommandInstall), "acr install jbaruch/coding-policy --dry-run") {
-		t.Fatal("install help needs a copyable preview for a registry package")
+	for _, help := range []string{rootHelp(), helpFor(CommandInstall)} {
+		_, tail, found := strings.Cut(help, "Example:\n  acr install ")
+		line, _, _ := strings.Cut(tail, "\n")
+		inv, _, err := parseInvocation(CommandInstall, strings.Fields(line))
+		if !found || err != nil || !inv.DryRun || inv.Source != "github:jbaruch/coding-policy" {
+			t.Fatalf("install preview %q: %+v %v", line, inv, err)
+		}
 	}
 }
 

@@ -1292,6 +1292,29 @@ func TestUnattendedMaintenanceLeavesOptionalAgentSelectionToStatus(t *testing.T)
 	}
 }
 
+func TestFirstInitInstallPreview(t *testing.T) {
+	root := t.TempDir()
+	app := installedApplication(nil, &recordingPrompter{}, nil, "codex")
+	out, diag, exit := runSetupCLI(t, app, "init", "--project", root)
+	_, command, found := strings.Cut(out, "acr install ")
+	if exit != 0 || !found {
+		t.Fatalf("init: %s %s", out, diag)
+	}
+	preview := cli.ApplicationFunc(func(ctx context.Context, in cli.Invocation) (cli.Result, error) {
+		if !in.DryRun || in.Source != "github:jbaruch/coding-policy" || in.ProjectDirectory != root {
+			t.Fatalf("preview: %+v", in)
+		}
+		return cli.Result{}, nil
+	})
+	args, err := exec.CommandContext(t.Context(), "sh", "-c", `set -- install `+strings.TrimSpace(command)+`; printf '%s\0' "$@"`).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, diag, exit := runSetupCLI(t, preview, strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")...); exit != 0 {
+		t.Fatalf("%s: %s", command, diag)
+	}
+}
+
 func TestPreviewOffersCommandsThatSaveTheOptionalAgents(t *testing.T) {
 	t.Parallel()
 	root := storedProject(t)

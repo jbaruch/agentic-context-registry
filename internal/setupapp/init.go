@@ -614,7 +614,7 @@ func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectD
 		return instructionMigrationMessage(result, dryRun, projectDirectory)
 	}
 	selection := strings.Join(result.Agents, ", ")
-	followup := "To add a package, run " + cli.ProjectCommand(projectDirectory, "acr", "install", "SOURCE")
+	followup := "To preview a package, run " + cli.InstallPreview(projectDirectory)
 	if result.HasLockedPackages {
 		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 	}

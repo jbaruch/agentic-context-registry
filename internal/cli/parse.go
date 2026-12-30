@@ -1025,7 +1025,7 @@ func helpFor(command Command) string {
 	}
 	builder.WriteString("  -h, --help          Show command help\n")
 	if command == CommandInstall {
-		builder.WriteString("\nExample:\n  acr install jbaruch/coding-policy --dry-run\n")
+		builder.WriteString("\nExample:\n  " + InstallPreview("") + "\n")
 	}
 	if command == CommandReview {
 		builder.WriteString("\nEach score has a reason. The review lists ambiguities (conflicting instructions)\n")
