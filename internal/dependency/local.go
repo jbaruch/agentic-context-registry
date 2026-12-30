@@ -44,33 +44,13 @@ func localNameMismatch(declaration Declaration, source string) error {
 
 func localError(project, code string, declaration Declaration, err error) error {
 	local := &LocalSourceError{Code: code, path: declaration.Path, Err: fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)}
-	command := repairCommand(project, local)
-	advice := "To authorize and refresh this directory, run " + command
-	switch broken := localLoadError(project, declaration.Path); {
-	case code == cli.CodeLocalSourceUnavailable:
+	// Never read an unauthorized directory here: the explicit install this
+	// prints is the only command that may, and it names any load failure.
+	advice := "To authorize and refresh this directory, run " + repairCommand(project, local)
+	if code == cli.CodeLocalSourceUnavailable {
 		advice = "Restore the local directory first. " + advice
-	case broken != nil && code == cli.CodeLocalSourceUnauthorized:
-		// Say what is broken before the authorization step, which would refuse.
-		local.Err = fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, broken)
-		advice = "Nothing was written. Fix the local package, then run " + command
-	case broken != nil:
-		advice = "Nothing was written. Fix the local package first"
 	}
 	return diagnostic.WithAdvice(local, advice)
-}
-
-// localLoadError reports why the package in an existing local directory cannot
-// load, or nil when it loads or the directory itself is the problem.
-func localLoadError(project, value string) error {
-	root, err := localRoot(project, value)
-	if err != nil {
-		return nil
-	}
-	_, _, cleanup, err := snapshotLocal(root)
-	if err != nil {
-		return err
-	}
-	return cleanup()
 }
 
 func validateLocalPath(requested, value string) error {
@@ -300,7 +280,9 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 	}
 	pkg, actual, cleanup, err := snapshotLocal(root)
 	if err != nil {
-		return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceChanged, declaration, err)
+		// Authorizing again would refuse for the same reason.
+		broken := &LocalSourceError{Code: cli.CodeLocalSourceChanged, path: declaration.Path, Err: fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)}
+		return MaterializedPackage{}, nil, diagnostic.WithAdvice(broken, "Nothing was written. Fix the local package first")
 	}
 	if !locked.matchesLocalContent(actual) {
 		return MaterializedPackage{}, nil, errors.Join(localError(project, cli.CodeLocalSourceChanged, declaration, errors.New("source content no longer matches the lock")), cleanup())
