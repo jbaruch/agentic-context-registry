@@ -549,7 +549,7 @@ See [Publishing packages](publishing.md) for archive normalization, release asse
 2. `outdated` checks for updates.
 3. `none` installs no freshness hook.
 
-First-time `acr init` writes `agents.yaml` and `.agents/registry.lock` and reports each file it writes, including `.agents/.gitignore` when the lock policy changes it.
+First-time `acr init` writes `agents.yaml` and `.agents/registry.lock`. The lock policy can also write `.agents/.gitignore`, and applying the selection writes the realization receipt at `.agents/.acr-applied.json`.
 
 On Linux and macOS, use ↑ and ↓ to move, Space to toggle agents and Enter to accept the checked set. Enter on an empty set keeps the picker open. For a single choice such as the session-start policy, move to one row and press Enter. Esc or Ctrl-C cancels setup before saving.
 
@@ -572,7 +572,7 @@ An agent is detected when the project tree shows evidence of it or when it is in
 
 The machine check only looks, and it cannot fail setup: a home directory that is unknown or unreadable is no evidence. A project that holds only Codex files on a machine that also has Claude Code therefore selects both.
 
-On a project with no `agents.yaml`, setup preselects compatible agents detected in the project or installed on the machine. First install checks the verified manifest for the default selection, a prompt answer, named agents and `--agent all`. Setup reopens the agent prompt for incompatible selections such as two skill trees visible to Grok. Without a terminal it exits 2 and prints a compatible install command. When Antigravity needs a delivery agent or shares a rule host with Cursor, the capability preflight offers the verified alternatives. An unresolved choice exits 4 before either state file is written. Session-start advice uses manifests verified during that run. Standalone init and advice from a run that did not read the packages assume packages may ship skills or rules.
+On a project with no `agents.yaml`, setup preselects compatible agents detected in the project or installed on the machine. First install checks the verified manifest for the default selection, a prompt answer, named agents and `--agent all`. If a selection would expose two skill trees to Grok, setup reopens the prompt with the compatible agents from your last answer still checked. Without a terminal it exits 2 and prints a compatible install command. When Antigravity needs a delivery agent or shares a rule host with Cursor, the capability preflight offers the verified alternatives. An unresolved choice exits 4 before either state file is written. Follow the command for the option you want. If it previews an `init` step, save that selection before retrying the install. Session-start advice uses manifests verified during that run. Standalone init and advice from a run that did not read the packages assume packages may ship skills or rules.
 
 - For a hook-only package, first install can preselect Grok with both Claude Code and Cursor. For a package with skills, setup leaves Grok out if it would read two of `.claude/skills`, `.cursor/skills` and the shared `.agents/skills`. If the project already uses Grok, setup prefers to leave out the newly detected companion that would add the second copy.
 - `grok` is left out when the project's instruction files put package rules in a file Grok does not load exactly once, such as a Codex project whose rules land in `AGENTS.override.md`. If the project shows Grok and only the machine shows Codex, setup leaves out Codex instead.

@@ -897,12 +897,35 @@ func TestSkillConfirmationInputEnds(t *testing.T) {
 }
 
 func TestManualAgentConflictRetry(t *testing.T) {
-	var output bytes.Buffer
-	p := NewTerminalPrompter(strings.NewReader("claude-code,cursor,grok\n\n"), &output, true)
-	inner := succeeding()
-	_, stderr, exit := runSetupCLI(t, installedApplication(inner, p, nil), "install", "github:owner/plugin", "--project", t.TempDir(), "--freshness", "none")
-	if exit != 0 || inner.chosen == nil || !reflect.DeepEqual(inner.chosen.Agents, []string{"claude-code", "cursor"}) || strings.Contains(output.String()+stderr, "detected") {
-		t.Fatalf("exit %d: %s, %s", exit, stderr, &output)
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	source := filepath.Join(t.TempDir(), "plugin")
+	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
+		t.Fatal(err)
+	}
+	for _, interactive := range []bool{true, false} {
+		root := t.TempDir()
+		var output bytes.Buffer
+		p := NewTerminalPrompter(strings.NewReader("claude-code,cursor,grok,copilot\n\n"), &output, interactive)
+		app := installedApplication(realizeapp.NewApplication(nil), p, []string{"codex"})
+		args := []string{"install", "file:" + source, "--project", root, "--freshness", "none"}
+		if !interactive {
+			args = append(args, "--agent", "claude-code", "--agent", "cursor", "--agent", "grok", "--agent", "copilot")
+		}
+		_, stderr, exit := runSetupCLI(t, app, args...)
+		if !interactive {
+			_, command, found := strings.Cut(stderr, "Retry with:\nacr ")
+			if exit != cli.ExitUsage || !found {
+				t.Fatal(stderr)
+			}
+			_, stderr, exit = runSetupCLI(t, app, printedSetupArgs(t, root, "acr "+strings.TrimSpace(command))...)
+		}
+		if exit != 0 {
+			t.Fatalf("exit %d: %s, %s", exit, stderr, &output)
+		}
+		saved := loadedProject(t, root)
+		if !reflect.DeepEqual(saved.Agents, []string{"claude-code", "copilot", "cursor"}) || saved.Freshness != "none" || len(saved.Dependencies) != 1 {
+			t.Fatalf("interactive %t saved %+v", interactive, saved)
+		}
 	}
 }
 

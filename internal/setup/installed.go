@@ -101,6 +101,8 @@ func (host Host) hasHomeDirectory(name string) bool {
 type Layout struct {
 	// SharedSkills is the sharedSkills setting stored in agents.yaml.
 	SharedSkills bool
+	// OfferDeliveryChoice defers host and consumer choices to the capability preflight.
+	OfferDeliveryChoice bool
 	// Contents is nil before a command has verified its packages.
 	Contents *cli.PackageContents
 	// RuleHosts reports the conflicts that depend on the project's
@@ -122,6 +124,12 @@ func (layout Layout) Conflicts(agents []string) []adapter.SelectionConflict {
 	conflicts := selection.Conflicts()
 	if layout.RuleHosts != nil {
 		conflicts = append(conflicts, layout.RuleHosts(agents)...)
+	}
+	if layout.OfferDeliveryChoice && slices.Contains(agents, "antigravity") {
+		conflicts = slices.DeleteFunc(conflicts, func(c adapter.SelectionConflict) bool {
+			return c.Kind == adapter.ConflictAntigravityRules || c.Kind == adapter.ConflictCursorRules ||
+				c.Kind == adapter.ConflictPackageScripts && slices.Contains(c.Agents, "antigravity")
+		})
 	}
 	return conflicts
 }

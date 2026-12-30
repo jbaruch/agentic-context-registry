@@ -12,10 +12,11 @@ import (
 
 type commandLineKey struct{}
 type commandLine struct {
-	command  Command
-	project  string
-	options  [][]string
-	operands []string
+	firstInstall bool
+	command      Command
+	project      string
+	options      [][]string
+	operands     []string
 }
 
 // RecoveryCommand carries the caller's arguments to the recovery step. A new
@@ -37,10 +38,50 @@ func InitAgentFlags(agents []string, shared bool) []string {
 	return args
 }
 
-// InitRecoveryCommand retains compatible options from the failing command.
-func InitRecoveryCommand(ctx context.Context, agents []string, shared bool) string {
+// WithFirstInstall records the policy selected during first-install setup for retries.
+func WithFirstInstall(ctx context.Context, policy string) context.Context {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
-	return line.recoveryCommand(CommandInit, agents, shared)
+	line.firstInstall = true
+	if policy != "" && !slices.ContainsFunc(line.options, func(option []string) bool {
+		return option[0] == "--freshness" || strings.HasPrefix(option[0], "--freshness=")
+	}) {
+		line.options = append(slices.Clone(line.options), []string{"--freshness", policy})
+	}
+	return context.WithValue(ctx, commandLineKey{}, line)
+}
+
+// AfterSetupCommand finishes the original operation after applying a setup choice.
+// First-install choices already include their own install command.
+func AfterSetupCommand(ctx context.Context, command Command) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	switch {
+	case line.firstInstall || command == CommandInit:
+		return ""
+	case command == CommandInstall:
+		return InstallAfterSetupCommand(ctx)
+	default:
+		return line.recoveryCommand(command, []string{}, false)
+	}
+}
+
+// SetupRecoveryCommand carries a verified selection through setup and the original install.
+func SetupRecoveryCommand(ctx context.Context, agents []string, shared bool) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	if line.firstInstall && !shared {
+		return line.recoveryCommand(CommandInstall, agents, false)
+	}
+	setup := line.recoveryCommand(CommandInit, agents, shared)
+	if line.command != CommandInit {
+		apply := line
+		apply.options = slices.DeleteFunc(slices.Clone(line.options), func(option []string) bool { return option[0] == "--dry-run" })
+		if len(apply.options) != len(line.options) {
+			setup += "\nWhen ready to save this selection, run " + apply.recoveryCommand(CommandInit, agents, shared)
+		}
+	}
+	if line.firstInstall {
+		setup += "\nThen retry: " + InstallAfterSetupCommand(ctx)
+	}
+	return setup
 }
 
 // InstallAfterSetupCommand retries the original install with the saved setup.
@@ -81,7 +122,7 @@ func (line commandLine) recoveryCommand(command Command, agents []string, shared
 		}
 		args = append(args, option...)
 	}
-	if command == CommandInit && len(agents) > 0 && !slices.Contains(args, "--non-interactive") {
+	if (command == CommandInit || command == CommandInstall) && len(agents) > 0 && !slices.Contains(args, "--non-interactive") {
 		args = append(args, "--non-interactive")
 	}
 	if command != line.command {

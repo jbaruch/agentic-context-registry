@@ -74,6 +74,9 @@ func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *
 	before := state.Project.SharedSkills
 	var err error
 	if ok && len(state.Project.Agents) > 0 {
+		if invocation != nil && invocation.ChooseInstallSetup != nil {
+			ctx = cli.WithFirstInstall(ctx, state.Project.Freshness)
+		}
 		err = service.resolver.CheckCapabilityPackages(ctx, root, state, p.command, p.check)
 	}
 	if err == nil && invocation != nil && invocation.CheckInstallSetup != nil {

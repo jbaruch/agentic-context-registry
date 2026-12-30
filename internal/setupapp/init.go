@@ -136,28 +136,18 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 		}
 		agents, err := supportedAgents(selected)
 		if layout.Contents != nil && err == nil {
-			conflicts := layout.Conflicts(agents)
-			if !invocation.LockOnly && contains(agents, "antigravity") {
-				// The capability preflight can offer a verified host or consumer choice.
-				conflicts = slices.DeleteFunc(conflicts, func(c adapter.SelectionConflict) bool {
-					return c.Kind == adapter.ConflictAntigravityRules || c.Kind == adapter.ConflictCursorRules ||
-						c.Kind == adapter.ConflictPackageScripts && slices.Contains(c.Agents, "antigravity")
-				})
-			}
-			if len(conflicts) > 0 {
-				reason := explain(conflicts[0], layout.Contents).reason
-				if len(preselected) == 0 {
-					preselected, _ = setup.Compatible(nil, agents, layout)
-				}
-				if len(preselected) == 0 {
-					// Codex supports every package artifact on its own.
-					preselected = []string{"codex"}
-				}
+			check := layout
+			check.OfferDeliveryChoice = !invocation.LockOnly
+			if conflicts := check.Conflicts(agents); len(conflicts) > 0 {
+				feedback = explain(conflicts[0], layout.Contents).reason + ".\n"
+				compatible, _ := setup.Compatible(nil, agents, check)
 				if !interactive {
-					return nil, incompatibleInstall(invocation, reason, preselected)
+					if len(compatible) == 0 {
+						compatible = []string{"codex"}
+					}
+					return nil, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: feedback + "Nothing was written. Retry with:\n" + cli.RecoveryCommand(ctx, cli.CommandInstall, compatible)}
 				}
-				feedback = reason + ".\n"
-				selected = nil
+				preselected, selected = compatible, nil
 				continue
 			}
 		}
@@ -168,43 +158,6 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 		}
 		return agents, err
 	}
-}
-
-// incompatibleInstall keeps the source, project and install options in a retry.
-func incompatibleInstall(invocation cli.Invocation, reason string, agents []string) error {
-	source := invocation.Source
-	if invocation.LocalPath != "" {
-		source = "file:" + invocation.LocalPath
-	} else if invocation.RequestedVersion != "" && invocation.RequestedVersion != "latest" {
-		source += "@" + invocation.RequestedVersion
-	}
-	args := []string{source, "--project", invocation.ProjectDirectory}
-	if invocation.FreshnessExplicit {
-		args = append(args, "--freshness", string(invocation.Freshness))
-	}
-	if invocation.Track {
-		args = append(args, "--track")
-	}
-	if invocation.LockOnly {
-		args = append(args, "--lock-only")
-	}
-	if invocation.DryRun {
-		args = append(args, "--dry-run")
-	}
-	if invocation.IfMissing {
-		args = append(args, "--if-missing")
-	}
-	if invocation.Downgrade != cli.DowngradeUnset {
-		args = append(args, "--"+string(invocation.Downgrade))
-	}
-	if invocation.Output == cli.OutputJSON {
-		args = append(args, "--json")
-	}
-	args = append(args, "--non-interactive")
-	for _, agent := range agents {
-		args = append(args, "--agent", agent)
-	}
-	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s. Nothing was written. Retry with:\n%s", reason, adapter.ShellJoin("acr install", args))
 }
 
 // detectAgents reports the agents the project tree shows evidence of and the

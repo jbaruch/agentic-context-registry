@@ -106,7 +106,11 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			if confirm, _ := ctx.Value(sharingConfirmationKey{}).(func(context.Context) error); confirm != nil {
 				return confirm(ctx)
 			}
-			return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("Antigravity needs sharedSkills enabled to load plugin skills. Nothing was written. To share plugin skills with agents that read .agents/skills, run\n%s", cli.InitRecoveryCommand(ctx, project.Agents, true))
+			recovery := cli.SetupRecoveryCommand(ctx, project.Agents, true)
+			if retry := cli.AfterSetupCommand(ctx, command); retry != "" {
+				recovery += "\nThen retry: " + retry
+			}
+			return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: "Antigravity needs sharedSkills enabled to load plugin skills. Nothing was written. To share plugin skills with agents that read .agents/skills, run\n" + recovery}
 		}
 	}
 	return nil
@@ -166,7 +170,7 @@ func selectionCommands(ctx context.Context, choice Choice, options []SelectionOp
 		case len(commands) > 0:
 			label = "  - Or run "
 		}
-		command := cli.InitRecoveryCommand(ctx, option.Agents, enableSharing && option.shared)
+		command := cli.SetupRecoveryCommand(ctx, option.Agents, enableSharing && option.shared)
 		commands = append(commands, label+command)
 	}
 	return commands

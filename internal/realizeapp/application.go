@@ -37,16 +37,14 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 		}
 	}
 	message := err.TextMessage()
-	if untouched && command == cli.CommandInit && len(err.Choices) != 0 {
-		message += "\nNothing was written."
-	} else if untouched {
+	if untouched {
 		retry := cli.RecoveryCommand(ctx, command, nil)
-		if command == cli.CommandInstall && len(err.Choices) > 0 {
-			retry = cli.InstallAfterSetupCommand(ctx)
+		if len(err.Choices) > 0 {
+			retry = cli.AfterSetupCommand(ctx, command)
 		}
 		completesCommand := strings.HasSuffix(message, "run "+retry)
 		message += "\nNothing was written."
-		if !completesCommand {
+		if retry != "" && !completesCommand {
 			message += " Then retry: " + retry
 		}
 	}
