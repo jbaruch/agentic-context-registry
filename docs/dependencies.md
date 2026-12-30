@@ -284,7 +284,7 @@ An ACR-published release includes `acr-package.json`. When that asset is present
 
 ## Authentication
 
-Public repositories work without authentication. For private repositories and higher API limits, ACR checks `GH_TOKEN`, then `GITHUB_TOKEN`, then reuses `gh auth token`, and finally Git's configured HTTPS credential helper. Tokens are sent only to `https://api.github.com` and, when publishing, `https://uploads.github.com`; they are never written to project state or diagnostics. Archive downloads may redirect only to `https://codeload.github.com`, and release assets only to `https://objects.githubusercontent.com` and `https://release-assets.githubusercontent.com`. Redirects to those hosts carry no bearer token.
+Public repositories work without authentication. For private repositories and higher API limits, ACR checks `GH_TOKEN`, then `GITHUB_TOKEN`, then reuses `gh auth token`, and finally Git's configured HTTPS credential helper. Tokens are sent only to `https://api.github.com` and, when publishing, `https://uploads.github.com`; they are never written to project state or diagnostics. A redirect within the API, such as for a renamed repository, keeps the token. Outside the API, archives may redirect only to `https://codeload.github.com`, and release assets only to `https://objects.githubusercontent.com` and `https://release-assets.githubusercontent.com`; those requests carry no token.
 
 ## Local path declarations
 
