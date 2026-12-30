@@ -445,6 +445,7 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 		{"adjacent quotes", `"command":"sh 'scripts/QA checks/''report-deps.sh'"`},
 		{"mixed quotes", `"command":"sh scripts/'QA checks'/report-deps.sh"`},
 		{"local env", `"command":"./scripts/env check"`},
+		{"attached split string", `"command":"env -S'scripts/report-deps.sh check'"`},
 		{"repeated stem", `"command":"sh scripts/report-deps.sh"`},
 		{"long delimiter", `"command":"sh scripts/report-deps.sh"`},
 		{"parameter default", `"command":"sh scripts/report-deps.sh"`},
@@ -857,8 +858,30 @@ func TestFinalizeChecksBinarySkillInputs(t *testing.T) {
 	}
 }
 
+func TestFinalizeKeepsRuleReadThroughGlobstar(t *testing.T) {
+	root := reviewedConsumer(t)
+	writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash -O globstar -c 'cat .cursor/rules/**/*.mdc'"}]}]}}`)
+	app := reviewedCoexistence(t, root)
+	preview := reviewedPreview(t, app, root)
+	before := readProjectFile(t, root, reviewedRuleNative)
+	for _, dry := range []bool{true, false} {
+		args := reviewedArgs(root, "--finalize", "--accept-reviewed-changes", preview.Acceptance.Token)
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, stderr, code := runCLI(t, app, args...)
+		if code != 0 {
+			t.Fatalf("finalization dry=%t: %d %.340s", dry, code, stderr)
+		}
+		report := decodeAcceptanceEnvelope(t, out).Result
+		if report.Wrote == dry || retentionReason(*report, reviewedRuleNative) == "" || readProjectFile(t, root, reviewedRuleNative) != before {
+			t.Fatalf("expected the matching Cursor rule to survive dry=%t: %+v", dry, report.Retained)
+		}
+	}
+}
+
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cd .claude/skills && echo action=cd && cat */SKILL.md", "sh scripts/lint.sh", "sh scripts/review.sh", "sh scripts/lint", "env sh scripts/lint", "bash flags", "env options", "sh scripts/notice.sh", "sh scripts/expand.sh", "split arguments", "sh -c 'exec node \"$@\"' sh scripts/audit.cjs", "node scripts/audit.cjs", "python3 scripts/audit.py", "sh -c " + adapter.SingleQuote("cd .claude/skills && echo 'Checking skills' && cat */SKILL.md"), "cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"cd .claude/skills && echo action=cd && cat */SKILL.md", "sh scripts/lint.sh", "sh scripts/review.sh", "sh scripts/lint", "env sh scripts/lint", "bash --norc -s scripts/audit.cjs < scripts/lint", "bash flags", "env options", "bash scripts/here-string.sh", "sh scripts/notice.sh", "sh scripts/expand.sh", "split arguments", "sh -c 'exec node \"$@\"' sh scripts/audit.cjs", "node scripts/audit.cjs", "python3 scripts/audit.py", "sh -c " + adapter.SingleQuote("cd .claude/skills && echo 'Checking skills' && cat */SKILL.md"), "cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			if err := os.MkdirAll(filepath.Join(root, "-tools", "src"), 0755); err != nil {
@@ -867,6 +890,7 @@ func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
 			writeProjectFile(t, root, "scripts/lint.sh", "pattern='.claude/skills/*/SKILL.md'; cat $pattern\n")
 			writeProjectFile(t, root, "scripts/lint", "cd .claude/skills\n# cd backup\ncat */SKILL.md\n")
 			writeProjectFile(t, root, "scripts/expand.sh", "cd .claude/skills\n# cd backup\ncat <<EOF\n# Files: $(cat */SKILL.md)\nEOF\n")
+			writeProjectFile(t, root, "scripts/here-string.sh", "cat <<< $message\ncd .claude/skills\n# cd backup\ncat */SKILL.md\n")
 			writeProjectFile(t, root, "scripts/notice.sh", "cd .claude/skills\n# cd backup\ncat */SKILL.md\ncat <<EOF\nDone\nEOF\n")
 			writeProjectFile(t, root, "scripts/review.sh", "#don't skip this check\ncat .claude/skills/*/SKILL.md\necho 'done'\n")
 			writeProjectFile(t, root, "scripts/audit.cjs", "class Audit { #files = require('node:fs').globSync('.claude/skills/*/SKILL.md'); list() { return this.#files } }\nconsole.log(new Audit().list())\n")

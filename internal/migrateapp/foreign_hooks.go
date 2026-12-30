@@ -89,7 +89,7 @@ func hookInvocation(words []string) []string {
 		default:
 			return words
 		}
-		for len(words) > 1 {
+		for len(words) != 0 {
 			flag := inlineHookText(words[0])
 			if flag == "-u" || flag == "--unset" || flag == "-C" || flag == "--chdir" {
 				if len(words) < 3 {
@@ -101,6 +101,9 @@ func hookInvocation(words []string) []string {
 			if strings.HasPrefix(flag, "-S") || flag == "--split-string" || strings.HasPrefix(flag, "--split-string=") {
 				split := strings.TrimPrefix(strings.TrimPrefix(flag, "--split-string="), "-S")
 				if flag == "-S" || flag == "--split-string" {
+					if len(words) < 2 {
+						return nil
+					}
 					split = words[1]
 					words = words[1:]
 				}
@@ -469,6 +472,12 @@ func patternUsesPath(pattern, filename string, link bool) bool {
 		if matched, err := path.Match(pattern, filename); err == nil && matched {
 			return true
 		}
+		// A globstar can span zero directories, including for regular files.
+		if strings.Contains(pattern, "**/") {
+			if matched, err := path.Match(strings.ReplaceAll(pattern, "**/", ""), filename); err == nil && matched {
+				return true
+			}
+		}
 		if !link { // Only a link can be traversed to reach another file.
 			break
 		}
@@ -485,7 +494,7 @@ const hookFragment = `'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>]`
 
 var hookWords = regexp.MustCompile("(?:" + hookFragment + ")+")
 var shellInterpreter = regexp.MustCompile(`(?:^|/)(?:ba|da|z|k|a)?sh$`)
-var shellCommentOrWord = regexp.MustCompile(`#[^\n]*|<<-?[ \t]*` + hookWords.String() + "|" + hookWords.String())
+var shellCommentOrWord = regexp.MustCompile(`#[^\n]*|<<<|<<-?[ \t]*` + hookWords.String() + "|" + hookWords.String())
 var hookFragments = regexp.MustCompile(hookFragment)
 
 var inlineHookEscapes = strings.NewReplacer(`\\`, `\`, `\"`, `"`)
@@ -528,7 +537,7 @@ func shellInputText(source string) string {
 			continue
 		}
 		kept.WriteString(token)
-		if !strings.HasPrefix(token, "<<") {
+		if token == "<<<" || !strings.HasPrefix(token, "<<") {
 			continue
 		}
 		delimiter := inlineHookText(strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(token, "<<"), "-")))
@@ -595,6 +604,12 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 	// Unwrapping identifies the interpreter. The wrapper may itself be a
 	// project file, so keep the original words for the snapshot probes.
 	program := hookInvocation(words)
+	// env -S can supply additional file operands in a single original word.
+	for _, operand := range program {
+		if !slices.Contains(words, operand) {
+			words = append(words, operand)
+		}
+	}
 	script := ""
 	if len(program) > 1 && shellInterpreter.MatchString(inlineHookText(program[0])) {
 		for _, option := range program[1:] {
@@ -606,8 +621,8 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				script = word
 				break
 			}
-			// The c in --norc is not a short option.
-			if !strings.HasPrefix(word, "--") && strings.Contains(word, "c") {
+			// With -c or -s the program comes from a string or stdin.
+			if !strings.HasPrefix(word, "--") && strings.ContainsAny(word, "cs") {
 				break
 			}
 		}
