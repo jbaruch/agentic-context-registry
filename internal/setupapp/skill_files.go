@@ -292,6 +292,19 @@ func (p *skillPlan) planAt(root *os.Root, markdown, reference string) error {
 		return nil
 	}
 	p.planFiles(installed, entries, desired, hashes, record, setup)
+	if p.personalHash != "" {
+		p.backupName = "SKILL.md.personal"
+		for n := 2; ; n++ {
+			_, err := installed.Lstat(p.backupName)
+			if errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			p.backupName = fmt.Sprintf("SKILL.md.personal.%d", n)
+		}
+	}
 	return nil
 }
 
@@ -457,13 +470,6 @@ func (p *skillPlan) planFiles(installed *os.Root, entries map[string]installedSk
 	if p.conflictPath != "" {
 		if file := entries["SKILL.md"]; p.conflictPath == "SKILL.md" && file.hash != "" && !file.editedEntry {
 			p.personalHash = file.hash
-			p.backupName = "SKILL.md.personal"
-			for n := 2; ; n++ {
-				if _, exists := entries[p.backupName]; !exists {
-					break
-				}
-				p.backupName = fmt.Sprintf("SKILL.md.personal.%d", n)
-			}
 		}
 		p.status = "foreign"
 		return

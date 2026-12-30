@@ -1366,11 +1366,18 @@ func TestPersonalSkillSetup(t *testing.T) {
 		t.Run(answer, func(t *testing.T) {
 			host := machineWith("cursor")
 			host.Home = t.TempDir()
+			if answer == "\n" {
+				host.Home = filepath.Join(host.Home, "tab\tand'quote")
+			}
 			file := filepath.Join(host.Home, ".cursor/skills/acr/SKILL.md")
 			writeTestFile(t, file, "my own skill")
 			backup := file + ".personal"
 			if answer == "occupied" {
-				writeTestFile(t, backup, "existing")
+				alias := file + ".PERSONAL"
+				writeTestFile(t, alias, "existing")
+				if _, err := os.Lstat(backup); os.IsNotExist(err) {
+					writeTestFile(t, backup, "existing")
+				}
 			}
 			var prompt strings.Builder
 			input := answer
@@ -1417,7 +1424,7 @@ func TestPersonalSkillSetup(t *testing.T) {
 			if !strings.Contains(prompt.String(), "[y/N]") {
 				t.Fatal(prompt.String())
 			}
-			_, command, ok := strings.Cut(diag, "Run ")
+			_, command, ok := strings.Cut(diag, "\nRun ")
 			command, _, _ = strings.Cut(command, "\n")
 			if !ok {
 				t.Fatal(diag)

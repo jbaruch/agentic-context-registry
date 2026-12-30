@@ -24,6 +24,7 @@ import (
 )
 
 type skillItem struct {
+	textRemedy  string
 	plan        *skillPlan
 	Agent       string      `json:"agent"`
 	Path        string      `json:"path"`
@@ -230,7 +231,9 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 					item.Remedy = fmt.Sprintf("Replace the receipt symlink at %s with a regular file and retry.", entry)
 				} else if p.personalHash != "" {
 					move := diagnostic.ShellCommand("mv", "-n", entry, filepath.Join(item.Path, p.backupName))
-					item.Remedy = fmt.Sprintf("%s is a personal skill. Nothing changed here. Keep it in place to skip setup, or move it aside to an unused name.\nRun %s && %s", entry, move, command)
+					const guidance = "%s is a personal skill. Nothing changed here. Keep it in place to skip setup, or move it aside to an unused name.\nRun %s && %s"
+					item.Remedy = fmt.Sprintf(guidance, entry, move, command)
+					item.textRemedy = diagnostic.Textf(guidance, entry, move, command)
 				} else if p.conflictPath == "SKILL.md" && p.editedHash != "" {
 					item.Remedy = fmt.Sprintf("Restore %s or run %s --replace-edited to replace it.", entry, command)
 				}
@@ -440,7 +443,9 @@ func (item skillItem) summary(agents string, preview bool) string {
 			}
 		}
 	}
-	if item.Remedy != "" {
+	if item.textRemedy != "" {
+		message.WriteString(" — " + item.textRemedy)
+	} else if item.Remedy != "" {
 		message.WriteString(diagnostic.Textf(" — %s", item.Remedy))
 	}
 	if item.NextCommand != "" {
