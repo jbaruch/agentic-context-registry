@@ -642,7 +642,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				return Result{}, optionErr
 			}
 			configureAll := cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})
-			unsupported.Choices = selectionCommands(ctx, choice, options)
+			unsupported.Choices = selectionCommands(ctx, choice, options, !state.Project.SharedSkills)
 			if len(selected) > 0 && slices.ContainsFunc(options, func(o SelectionOption) bool { return slices.Equal(o.Agents, state.Project.Agents) }) {
 				unsupported.Choices = []string{"  - For all selected agents, run " + configureAll}
 			}

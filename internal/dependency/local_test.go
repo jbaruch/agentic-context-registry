@@ -521,3 +521,18 @@ func TestDryRunLocalNoticeEscapesPathInText(t *testing.T) {
 		t.Fatalf("Run(install --dry-run) exit = %d, output = %q", exitCode, output)
 	}
 }
+
+func TestSwitchToLocalKeepsAuthoredProject(t *testing.T) {
+	project, source, service, _ := localFixture(t)
+	const before = "# owner\r\nschemaVersion: 5\r\nfreshness: none\r\nagents: [codex]\r\nsharedSkills: false # private\r\ntrack_realized: false\r\ndependencies:\r\n  - {source: 'github:zeta/plugin', requested: latest} # sibling\r\n  - source: github:owner/plugin # identity\r\n    requested: latest # version\r\n"
+	writeStateFixture(t, project, before, "schemaVersion: 5\n")
+	if _, err := service.InstallLocal(t.Context(), project, source, false); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestFile(t, filepath.Join(project, ProjectFilename))
+	// Only the two fields in the selected row may change.
+	want := strings.Replace(before, "requested: latest # version", "requested: local # version", 1)
+	if strings.Replace(got, "path: "+source+"\r\n    ", "", 1) != want {
+		t.Fatalf("switching to local changed unrelated bytes:\n%s", got)
+	}
+}

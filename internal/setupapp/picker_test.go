@@ -50,7 +50,7 @@ func TestEditSavedAgentsWithKeys(t *testing.T) {
 		inner := succeeding()
 		app := installedApplication(inner, p, nil, "cursor-agent")
 		_, stderr, exit := runSetupCLI(t, app, "init", "--project", root)
-		if exit != 0 || !reflect.DeepEqual(loadedProject(t, root).Agents, test.want) || !strings.Contains(out.String(), test.message) || !strings.Contains(out.String(), "[ ] cursor (detected)") || !strings.Contains(out.String(), "sharedSkills") {
+		if exit != 0 || !reflect.DeepEqual(loadedProject(t, root).Agents, test.want) || !strings.Contains(out.String(), test.message) || !strings.Contains(out.String(), "[ ] cursor (detected)") || strings.Contains(out.String(), "sharedSkills") {
 			t.Fatalf("exit %d: %s\n%s", exit, stderr, out.String())
 		}
 		if len(test.want) == 1 && test.want[0] == "codex" && len(inner.calls) != 0 {
@@ -391,7 +391,7 @@ func TestEmptyEnterKeepsControls(t *testing.T) {
 		}
 		return len(frame), nil
 	})
-	_, err := keyPrompt("\r \r", out).Ask(t.Context(), agentQuestion(nil, nil, nil, nil))
+	_, err := keyPrompt("\r \r", out).Ask(t.Context(), agentQuestion(nil, nil, nil, nil, false))
 	if err != nil || len(frames) < 3 || !strings.Contains(frames[1], "Choose at least one") || !strings.Contains(frames[1], "Space toggle") || !strings.Contains(frames[1], "Enter") || strings.Contains(frames[2], "Choose at least one") {
 		t.Fatalf("frames %q: %v", frames, err)
 	}
@@ -452,7 +452,7 @@ func TestPickerRedrawOnResize(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	q := agentQuestion(nil, []string{"claude-code"}, nil, nil)
+	q := agentQuestion(nil, []string{"claude-code"}, nil, nil, false)
 	q.action = "save and apply"
 	answer, err := p.Ask(ctx, q)
 	if err != nil || !answer.Cancelled || len(frames) != 4 {
@@ -476,14 +476,15 @@ func TestPickerShortTerminal(t *testing.T) {
 	p.enablePicker(slave, "xterm")
 	var screen bytes.Buffer
 	p.writer = &screen
-	if _, err := master.WriteString("codex\n"); err != nil {
+	if _, err := master.WriteString("cursor\n"); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	answer, err := p.Ask(ctx, agentQuestion(nil, nil, nil, nil))
-	if err != nil || !reflect.DeepEqual(answer.Values, []string{"codex"}) || !strings.Contains(screen.String(), "Answer with numbers or names") || strings.Contains(screen.String(), "\x1b[") {
-		t.Fatalf("typed answer %+v, %v: %q", answer, err, screen.String())
+	inner := succeeding()
+	root := storedProject(t)
+	_, stderr, exit := runSetupCLI(t, installedApplication(inner, p, nil), "init", "--project", root)
+	if exit != 0 || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"cursor"}) || len(inner.calls) != 0 ||
+		!strings.Contains(screen.String(), "Answer with numbers or names") || strings.Contains(screen.String(), "\x1b[") {
+		t.Fatalf("typed init exit %d: %s, calls %+v, prompt %q", exit, stderr, inner.calls, screen.String())
 	}
 }
 
@@ -503,7 +504,7 @@ func TestPickerShrinkWithEmptySelection(t *testing.T) {
 		return len(frame), nil
 	})}
 	keys := strings.NewReader("\x1b[A\r\x00 \r")
-	answer, err := p.selectKeys(agentQuestion(nil, nil, nil, nil), fd, func() (byte, error) {
+	answer, err := p.selectKeys(agentQuestion(nil, nil, nil, nil, false), fd, func() (byte, error) {
 		if keys.Len() == 3 {
 			resize(40, 1)
 		}
@@ -585,5 +586,34 @@ func TestInstallConfirmationOnShortPTY(t *testing.T) {
 			!strings.Contains(screen.String(), "Answer with a number or a name") || strings.Contains(screen.String(), "\x1b[") {
 			t.Errorf("%dx4: exit %d, %s, saved %+v, prompt %q", test.cols, exit, stderr, saved, screen.String())
 		}
+	}
+}
+
+func TestAntigravityPickerRequirements(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                     string
+		contents                 *cli.PackageContents
+		lockOnly, sharing, rules bool
+	}{
+		{"empty init", nil, false, false, false},
+		{"skill install", &cli.PackageContents{Skills: true}, false, true, false},
+		{"skill lock only", &cli.PackageContents{Skills: true}, true, false, false},
+		{"rule install", &cli.PackageContents{Rules: true}, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var screen bytes.Buffer
+			app := installedApplication(nil, keyPrompt("\x03", &screen), nil, "agy")
+			inv := cli.Invocation{Command: cli.CommandInstall, ProjectDirectory: t.TempDir(), LockOnly: tc.lockOnly}
+			if tc.contents == nil {
+				inv.Command = cli.CommandInit
+			}
+			_, err := app.chooseSetup(t.Context(), inv, false, tc.contents)
+			_, row, found := strings.Cut(screen.String(), "] antigravity")
+			row, _, _ = strings.Cut(row, "\n")
+			if err == nil || !found || strings.Contains(row, "sharedSkills") != tc.sharing || strings.Contains(row, "AGENTS.md") != tc.rules {
+				t.Fatalf("row %q, error %v, screen %q", row, err, screen.String())
+			}
+		})
 	}
 }

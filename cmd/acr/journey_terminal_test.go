@@ -96,7 +96,7 @@ func TestCapabilityHostPrompt(t *testing.T) {
 				project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			}
 			master, slave := openTerminalPair(t)
-			if _, err := master.WriteString("codex\n"); err != nil {
+			if _, err := master.WriteString("codex\nyes\n"); err != nil {
 				t.Fatal(err)
 			}
 			result := project.runStdin(slave, 0, append(args, "--agent", "antigravity", "--freshness", "none")...)

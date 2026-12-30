@@ -44,6 +44,7 @@ type Question struct {
 // answer to a question with no default, end of input, or answers the prompter
 // could not parse and stopped re-asking.
 type Answer struct {
+	picked    bool // The agent picker offered to apply the selection.
 	Values    []string
 	Cancelled bool
 }

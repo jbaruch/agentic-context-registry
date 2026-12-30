@@ -70,7 +70,7 @@ func pickerSize(fd int) unix.Winsize {
 func pickerRoom(q Question, size unix.Winsize) int {
 	room := int(size.Row) - 2
 	for line := range strings.SplitSeq(q.Prompt, "\n") {
-		room -= 1 + (len(line)-1)/int(size.Col)
+		room -= max(1, (len(line)+int(size.Col)-1)/int(size.Col))
 	}
 	return room
 }
@@ -97,7 +97,6 @@ func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, err
 			label, _, _ := strings.Cut(o.Label, " (detected, not pre-selected:")
 			if multi {
 				marker += map[bool]string{false: "[ ] ", true: "[x] "}[o.Selected]
-				label += map[string]string{"antigravity": " - skills use sharedSkills"}[o.Value]
 			}
 			lines[i] = fmt.Sprintf("%.*s", cols, marker+label)
 		}
@@ -139,7 +138,7 @@ func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, err
 				feedback = "Choose at least one."
 				continue
 			}
-			return Answer{Values: values, Cancelled: values[0] == q.Cancel}, nil
+			return Answer{Values: values, picked: true, Cancelled: values[0] == q.Cancel}, nil
 		}
 	}
 }

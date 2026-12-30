@@ -41,6 +41,9 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 		message += "\nNothing was written."
 	} else if untouched {
 		retry := cli.RecoveryCommand(ctx, command, nil)
+		if command == cli.CommandInstall && len(err.Choices) > 0 {
+			retry = cli.InstallAfterSetupCommand(ctx)
+		}
 		completesCommand := strings.HasSuffix(message, "run "+retry)
 		message += "\nNothing was written."
 		if !completesCommand {
@@ -425,7 +428,7 @@ func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, s
 
 func realizationError(ctx context.Context, err error, command cli.Command) error {
 	var usage *cli.Error
-	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
+	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "setup_cancelled" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
 		return usage
 	}
 	if duplicate := duplicateConfigRefusal(ctx, err, command, "Nothing was written."); duplicate != nil {

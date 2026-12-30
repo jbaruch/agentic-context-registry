@@ -18,7 +18,7 @@ stderr
 acr install: antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
 cursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory twice.
 grok cannot load 7 skills from jbaruch/coding-policy, jbaruch/software-factory.
-7 skills pending for Antigravity. Keeping Antigravity enables shared skills.
+7 skills pending for Antigravity. To allow Antigravity to share plugin skills, pass --shared-skills to init.
 Keep Cursor: acr init --agent claude-code --agent cursor --non-interactive --project '<project>'
-Keep Antigravity: acr init --agent antigravity --agent claude-code --agent codex --non-interactive --project '<project>'
+Keep Antigravity: acr init --agent antigravity --agent claude-code --agent codex --shared-skills --non-interactive --project '<project>'
 Nothing was written. Then retry: acr install --non-interactive --project '<project>'

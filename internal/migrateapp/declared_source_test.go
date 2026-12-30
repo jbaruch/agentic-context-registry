@@ -1,6 +1,7 @@
 package migrateapp
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,6 +45,13 @@ func TestFinalizeMapsPackageToDeclaredSource(t *testing.T) {
 	}{{name: "default"}, {name: "vendor-unmapped", extra: []string{"--vendor-unmapped"}}} {
 		for _, dryRun := range []bool{true, false} {
 			app, root := declaredSourceApp(t, false)
+			path := filepath.Join(root, dependency.ProjectFilename)
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			authored := append([]byte("# maintained by the owner\ntrack_realized: false\n"), original...)
+			writeFile(t, root, dependency.ProjectFilename, authored, 0o644)
 			args := append([]string{"migrate", "tessl", "--finalize", "--freshness", "install", "--non-interactive", "--project", root}, test.extra...)
 			if dryRun {
 				args = append(args, "--dry-run")
@@ -53,6 +61,7 @@ func TestFinalizeMapsPackageToDeclaredSource(t *testing.T) {
 			if exit != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, line) || strings.Contains(stdout, "tessl:example/orphan") || strings.Contains(stdout, "vendor:example/orphan") {
 				t.Fatalf("%s dryRun=%t: exit=%d stdout=%q stderr=%q", test.name, dryRun, exit, stdout, stderr)
 			}
+			assertFileBytes(t, path, authored)
 			if !dryRun {
 				state, err := dependency.LoadState(root)
 				if err != nil {

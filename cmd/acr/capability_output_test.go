@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -99,7 +100,7 @@ func TestCapabilityOutput(t *testing.T) {
 				run("init", "", 4, "init", "--agent", "claude-code", "--agent", "cursor", "--agent", "antigravity", "--non-interactive")
 				run("keep Cursor", "", 0, "init", "--agent", "claude-code", "--agent", "cursor", "--non-interactive")
 				run("install with Cursor", "", 0, "install", "--non-interactive")
-				run("keep Antigravity", "", 0, "init", "--agent", "antigravity", "--agent", "codex", "--agent", "claude-code", "--non-interactive")
+				run("keep Antigravity", "", 0, "init", "--agent", "antigravity", "--agent", "codex", "--agent", "claude-code", "--shared-skills", "--non-interactive")
 				run("install with Antigravity", "", 0, "install", "--non-interactive")
 			case "host":
 				lock("coding-policy")
@@ -107,22 +108,22 @@ func TestCapabilityOutput(t *testing.T) {
 				run("unattended", "", 4, "install", "--non-interactive")
 				run("Enter", "\n", 4, "install")
 				run("Cancel", "2\n", 4, "install")
-				run("Codex", "1\n", 0, "install")
+				run("Codex", "1\nyes\n", 0, "install")
 				selectAgents("antigravity")
 				reverify2Put(t, p.root, "CLAUDE.md", "@AGENTS.md\n", 0644)
-				run("Claude with import", "2\n", 0, "install")
+				run("Claude with import", "2\nyes\n", 0, "install")
 				run("init host prompt", "1\n", 0, "init", "--agent", "antigravity", "--freshness", "none")
 				selectAgents("antigravity")
-				run("realize host prompt", "1\n", 0, "realize")
+				run("realize host prompt", "1\nyes\n", 0, "realize")
 			case "host-recovery":
 				lock("coding-policy")
 				selectAgents("antigravity")
-				run("execute host command", "", 0, "init", "--agent", "antigravity", "--agent", "codex", "--non-interactive")
+				run("execute host command", "", 0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--non-interactive")
 				run("retry original install", "", 0, "install")
 			case "init-recovery":
 				lock("coding-policy")
 				run("request Antigravity", "", 4, "init", "--agent", "antigravity", "--non-interactive")
-				run("follow printed command", "", 0, "init", "--agent", "antigravity", "--agent", "codex", "--non-interactive")
+				run("follow printed command", "", 0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--non-interactive")
 				run("load locked packages", "", 0, "realize")
 				run("original init", "", 4, "init", "--agent", "antigravity", "--non-interactive")
 			case "multiple":
@@ -148,7 +149,7 @@ func TestCapabilityOutput(t *testing.T) {
 				p.assertUnchanged(before, "occupied skill")
 			case "edited":
 				lock("coding-policy")
-				selectAgents("codex, antigravity")
+				p.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--shared-skills", "--non-interactive")
 				p.run(0, "install", "--non-interactive")
 				saved := map[string]string{}
 				for i := 1; i <= 4; i++ {
@@ -168,7 +169,6 @@ func TestCapabilityOutput(t *testing.T) {
 				if !ok {
 					t.Fatal(r.stderr)
 				}
-				t.Setenv("PATH", filepath.Dir(journeyBuiltBinary(t))+string(os.PathListSeparator)+os.Getenv("PATH"))
 				pasteRecovery(t, t.TempDir(), strings.TrimSpace(cmd))
 				p.run(0, "check")
 			}
@@ -211,7 +211,7 @@ func TestCapabilityRecoveryKeepsComments(t *testing.T) {
 		t.Run(answer, func(t *testing.T) {
 			p := recoveryProject(t, false)
 			master, slave := openTerminalPair(t)
-			if _, err := master.WriteString(answer + "\n"); err != nil {
+			if _, err := master.WriteString(answer + "\nyes\n"); err != nil {
 				t.Fatal(err)
 			}
 			p.runStdin(slave, 0, "install")
@@ -255,15 +255,20 @@ func TestCapabilityRecoveryCommands(t *testing.T) {
 				} else {
 					args = append(args, "--freshness=outdated")
 				}
-				t.Chdir(invoking)
 				target, err := filepath.Rel(invoking, p.root)
 				if err != nil {
 					t.Fatal(err)
 				}
-				r := p.runExact(4, append(args, "--project", target)...)
+				cmd := exec.Command(binary, append(args, "--project", target)...)
+				cmd.Dir = invoking
+				output, err := cmd.CombinedOutput()
+				if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 4 {
+					t.Fatalf("capability refusal: %v: %s", err, output)
+				}
+				refusal := string(output)
 				var choices []string
 				var retry string
-				for line := range strings.SplitSeq(r.stderr, "\n") {
+				for line := range strings.SplitSeq(refusal, "\n") {
 					if _, command, ok := strings.Cut(line, "Then retry: "); ok {
 						retry = command
 					}
@@ -272,13 +277,13 @@ func TestCapabilityRecoveryCommands(t *testing.T) {
 					}
 				}
 				if len(choices) != 2 {
-					t.Fatalf("expected two choices in %s", r.stderr)
+					t.Fatalf("expected two choices in %s", refusal)
 				}
-				t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
-				output := pasteRecovery(t, paste, choices[choice])
+				command := choices[choice]
+				saved := pasteRecovery(t, paste, command)
 				project := loadJourneyState(t, p).Project
 				if scenario != "mixed" && project.Freshness != "outdated" {
-					t.Errorf("recovery saved freshness %q: %s", project.Freshness, output)
+					t.Errorf("recovery saved freshness %q: %s", project.Freshness, saved)
 				}
 				if scenario != "host" {
 					want := []string{"claude-code", "cursor"}
@@ -290,18 +295,18 @@ func TestCapabilityRecoveryCommands(t *testing.T) {
 					}
 				}
 				followup := ""
-				for line := range strings.SplitSeq(output, "\n") {
+				for line := range strings.SplitSeq(saved, "\n") {
 					if cmd, ok := strings.CutPrefix(line, "To load the locked plugins, run "); ok {
 						followup = cmd
 					}
 				}
 				if followup == "" {
-					t.Fatalf("missing realization command in %s", output)
+					t.Fatalf("missing realization command in %s", saved)
 				}
 				pasteRecovery(t, paste, followup)
 				if scenario == "install" {
 					if retry == "" {
-						t.Fatalf("missing install command in %s", r.stderr)
+						t.Fatalf("missing install command in %s", refusal)
 					}
 					pasteRecovery(t, paste, retry)
 					if len(loadJourneyState(t, p).Project.Dependencies) != 2 {
@@ -325,7 +330,6 @@ func TestCapabilityRecoveryCommands(t *testing.T) {
 }
 
 func TestCapabilityRecoveryPreview(t *testing.T) {
-	binary := journeyBuiltBinary(t)
 	p := recoveryProject(t, false)
 	before := p.snapshot()
 	r := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--track", "--dry-run", "--freshness", "outdated", "--json")
@@ -333,7 +337,6 @@ func TestCapabilityRecoveryPreview(t *testing.T) {
 	if !ok {
 		t.Fatal(r.stderr)
 	}
-	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var previews int
 	for line := range strings.SplitSeq(message, "\n") {
 		if !strings.HasPrefix(line, "Keep ") {
@@ -440,7 +443,6 @@ func TestGrokRuleHostRefusal(t *testing.T) {
 }
 
 func TestGrokScopedRecoveryCommands(t *testing.T) {
-	t.Setenv("PATH", filepath.Dir(journeyBuiltBinary(t))+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, command := range []string{"check", "init"} {
 		t.Run(command, func(t *testing.T) {
 			p := newJourneyProject(t, nil)
@@ -489,7 +491,7 @@ func TestInitMigratedRuleLimit(t *testing.T) {
 	if !strings.Contains(out.stderr, "Keep Antigravity:") {
 		t.Fatal(out.stderr)
 	}
-	p.run(0, "init", "--agent", "antigravity", "--agent", "claude-code", "--non-interactive")
+	p.run(0, "init", "--agent", "antigravity", "--agent", "claude-code", "--shared-skills", "--non-interactive")
 	journeyGit(t, p.root, "rm", "--cached", "--", "CLAUDE.md")
 	if err := os.Remove(p.path("CLAUDE.md")); err != nil {
 		t.Fatal(err)

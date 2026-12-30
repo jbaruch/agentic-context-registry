@@ -35,8 +35,8 @@ func (application *Application) installSelection(ctx context.Context, invocation
 	if !add && !change {
 		return nil
 	}
-	if invocation.CheckInstallSetup != nil {
-		proposed := cli.InstallSetup{Agents: combined, Freshness: string(policy), SharedSkills: stored.SharedSkills}
+	if !application.interactive(*invocation) {
+		proposed := cli.InstallSetup{Agents: combined, Freshness: string(policy)}
 		if err := invocation.CheckInstallSetup(snapshot.Content, proposed); err != nil {
 			return err
 		}
@@ -53,6 +53,7 @@ func (application *Application) installSelection(ctx context.Context, invocation
 			return err
 		}
 	}
+	invocation.AddingInstallAgents = add
 	invocation.OfferedAgents = combined
 	invocation.OfferedAgainst = snapshot.Content
 	return nil
@@ -85,42 +86,53 @@ func (application *Application) confirmInstall(ctx context.Context, invocation c
 }
 
 // Compare with the transaction's original YAML. An absent setting can receive
-// its first value, including when a package capability supplies that value.
-func checkInstallSetup(ctx context.Context, original []byte, proposed cli.InstallSetup, requested []string) error {
+// its first value, without replacing an existing preference.
+func (application *Application) checkInstallSetup(ctx context.Context, invocation cli.Invocation, original []byte, proposed cli.InstallSetup) error {
 	var saved struct {
-		Agents       []string `yaml:"agents"`
-		Freshness    string   `yaml:"freshness"`
-		SharedSkills *bool    `yaml:"sharedSkills"`
+		Agents    []string `yaml:"agents"`
+		Freshness string   `yaml:"freshness"`
 	}
 	if err := yaml.Unmarshal(original, &saved); err != nil {
 		return err
 	}
-	slices.Sort(saved.Agents)
-	add := len(saved.Agents) > 0 && !slices.Equal(saved.Agents, proposed.Agents)
-	change := saved.Freshness != "" && saved.Freshness != proposed.Freshness
-	share := saved.SharedSkills != nil && *saved.SharedSkills != proposed.SharedSkills
-	if !add && !change && !share {
+	if application.interactive(invocation) {
 		return nil
 	}
-	message := "This project uses " + selectionText(saved.Agents) + "."
-	if add {
-		message += " You requested " + strings.Join(requested, ", ") + "."
+	slices.Sort(saved.Agents)
+	var conflicts []string
+	if len(saved.Agents) > 0 && !slices.Equal(saved.Agents, proposed.Agents) {
+		conflicts = append(conflicts, fmt.Sprintf("requested agents %s differ from saved agents %s", selectionText(invocation.Agents), selectionText(saved.Agents)))
 	}
-	if change {
-		message += fmt.Sprintf(" You requested a freshness change from %s to %s.", saved.Freshness, proposed.Freshness)
+	if saved.Freshness != "" && saved.Freshness != proposed.Freshness {
+		conflicts = append(conflicts, fmt.Sprintf("freshness would change from %s to %s", saved.Freshness, proposed.Freshness))
 	}
-	if share {
-		message += " Antigravity needs sharedSkills: true to load plugin skills, but agents.yaml sets sharedSkills: false."
+	if len(conflicts) == 0 {
+		return nil
 	}
-	message += " Nothing was written."
-	if add {
-		message += "\nTo add agents, run\n" + cli.InstallSetupCommand(ctx, proposed.Agents, share)
-		if len(proposed.Agents) > len(requested) {
-			message += "\nTo replace the selection, run\n" + cli.InstallSetupCommand(ctx, requested, share)
-		}
-	} else {
-		message += "\nTo change the saved settings, run\n" + cli.InstallSetupCommand(ctx, proposed.Agents, share)
+	reason := "Install needs confirmation because " + strings.Join(conflicts, " and ") + "."
+	project := cli.RecoveryProject(ctx, invocation.ProjectDirectory)
+	message := reason + " Nothing was written. Choose agents for this project with\n" + cli.ProjectCommand(project, "acr", "init") +
+		"\nScripts pass their full agent list using acr init --agent NAME ... --non-interactive."
+	if saved.Freshness != "" && saved.Freshness != proposed.Freshness {
+		message += " To change freshness, pass --freshness " + proposed.Freshness + " to init."
 	}
-	message += "\nInstall using the saved settings\n" + cli.InstallAfterSetupCommand(ctx)
 	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: message}
+}
+
+func (application *Application) confirmSharing(ctx context.Context) error {
+	answer, err := application.prompter.Ask(ctx, Question{
+		ID: "shared-skills", Kind: QuestionSingleChoice, Cancel: "no",
+		Prompt: "Antigravity needs shared skills. Enable sharedSkills and make plugin skills available to agents that read .agents/skills?",
+		Options: []Option{
+			{Value: "no", Label: "No, keep skills private", Selected: true},
+			{Value: "yes", Label: "Yes, enable shared skills"},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if answer.Cancelled || !slices.Equal(answer.Values, []string{"yes"}) {
+		return &cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Actionable: true, Message: "Shared skills remain disabled. Nothing was written."}
+	}
+	return nil
 }

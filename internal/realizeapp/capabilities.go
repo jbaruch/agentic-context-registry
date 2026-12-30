@@ -17,6 +17,11 @@ import (
 )
 
 type hostChoiceKey struct{}
+type sharingConfirmationKey struct{}
+
+func WithSharingConfirmation(ctx context.Context, confirm func(context.Context) error) context.Context {
+	return context.WithValue(ctx, sharingConfirmationKey{}, confirm)
+}
 
 type initMigrationKey struct{}
 
@@ -85,15 +90,23 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			if autoShare {
 				refused.Skills = skills
 			}
-			refused.WouldEnableSharing = !originalSharing && choice == RuleConsumer && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
-			refused.Choices = selectionCommands(ctx, choice, options)
+			refused.WouldEnableSharing = !originalSharing && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
+			refused.Choices = selectionCommands(ctx, choice, options, refused.WouldEnableSharing)
 			return capabilityError(ctx, refused, command, true)
 		}
 	}
 	if project.SharedSkills {
 		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 		if skills > 0 && (!originalSharing || command == cli.CommandInstall) {
-			return checkNewSharedTrees(root, packages, originalSharing)
+			if err := checkNewSharedTrees(root, packages, originalSharing); err != nil {
+				return err
+			}
+		}
+		if !originalSharing {
+			if confirm, _ := ctx.Value(sharingConfirmationKey{}).(func(context.Context) error); confirm != nil {
+				return confirm(ctx)
+			}
+			return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("Antigravity needs sharedSkills enabled to load plugin skills. Nothing was written. To share plugin skills with agents that read .agents/skills, run\n%s", cli.InitRecoveryCommand(ctx, project.Agents, true))
 		}
 	}
 	return nil
@@ -141,7 +154,7 @@ type selectionRenderError struct{ error }
 
 func (err *selectionRenderError) Unwrap() error { return err.error }
 
-func selectionCommands(ctx context.Context, choice Choice, options []SelectionOption) []string {
+func selectionCommands(ctx context.Context, choice Choice, options []SelectionOption, enableSharing bool) []string {
 	var commands []string
 	for _, option := range options {
 		label := "  - Run "
@@ -153,7 +166,7 @@ func selectionCommands(ctx context.Context, choice Choice, options []SelectionOp
 		case len(commands) > 0:
 			label = "  - Or run "
 		}
-		command := cli.RecoveryCommand(ctx, cli.CommandInit, option.Agents)
+		command := cli.InitRecoveryCommand(ctx, option.Agents, enableSharing && option.shared)
 		commands = append(commands, label+command)
 	}
 	return commands

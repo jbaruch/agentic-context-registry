@@ -119,6 +119,8 @@ type Invocation struct {
 	CheckInstallSetup func([]byte, InstallSetup) error `json:"-"`
 	// ChooseInstallSetup selects agents after verifying the first package and before committing state.
 	ChooseInstallSetup func(PackageContents) (*InstallSetup, error) `json:"-"`
+	// AddingInstallAgents requires package preflight even on a lock-only install.
+	AddingInstallAgents bool `json:"-"`
 	// OfferedAgents stages a selection for preflight. A nil OfferedAgainst expects no agents.yaml.
 	OfferedAgents  []string
 	OfferedAgainst []byte
@@ -144,10 +146,9 @@ type PackageContents struct {
 
 // InstallSetup is the proposed project setup for install.
 type InstallSetup struct {
-	Agents       []string
-	Freshness    string
-	Track        bool
-	SharedSkills bool
+	Agents    []string
+	Freshness string
+	Track     bool
 }
 
 // Result is returned by the application layer for rendering by the CLI.

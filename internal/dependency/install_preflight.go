@@ -80,7 +80,7 @@ func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *
 		project := state.Project
 		err = invocation.CheckInstallSetup(original, cli.InstallSetup{
 			Agents: project.Agents, Freshness: project.Freshness,
-			Track: project.TrackRealized, SharedSkills: project.SharedSkills,
+			Track: project.TrackRealized,
 		})
 	}
 	if !ok {

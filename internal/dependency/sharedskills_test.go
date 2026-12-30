@@ -53,3 +53,31 @@ func TestSharingEditPreservesOriginalYAML(t *testing.T) {
 		})
 	}
 }
+
+func TestDeclarationRemovalKeepsUnrelatedYAML(t *testing.T) {
+	const header = "# project\nschemaVersion: 5\nsharedSkills: false # private\ndependencies:\n"
+	const kept = "  - {source: github:team/sibling, requested: latest} # owner\n"
+	const local = "  - source: github:team/plugin\n    requested: local # policy\n    path: '../copy'\n"
+	const canonical = "schemaVersion: 5\ndependencies:\n"
+	const sibling = "  - {source: github:team/sibling, requested: latest}\n"
+	for _, tc := range []struct{ name, row, encoded, remaining string }{
+		{"pin local dependency", local, canonical + "  - {source: github:team/plugin, requested: v1.0.0}\n" + sibling, "  - source: github:team/plugin\n    requested: v1.0.0 # policy\n"},
+		{"resume", "  - source: github:team/plugin\n    requested: latest\n    hold:\n      pin: v1.0.0\n      rejected: v2.0.0\n      reason: |-\n        Keep the API stable.\n        Reviewed by the team.\n", canonical + "  - {source: github:team/plugin, requested: latest}\n" + sibling, "  - source: github:team/plugin\n    requested: latest\n"},
+		{"uninstall", local, canonical + sibling, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := PreserveSelectionEdit([]byte(header+kept+tc.row), []byte(tc.encoded))
+			if err != nil || string(got) != header+kept+tc.remaining {
+				t.Fatalf("edited YAML = %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestFreshnessEditProtectsBlockComments(t *testing.T) {
+	before := "schemaVersion: 6\nfreshness: |- # offline policy\n  none\n # consult team before changing agents\nagents: [codex]\n"
+	got, err := PreserveSelectionEdit([]byte(before), []byte("schemaVersion: 6\nfreshness: install\nagents: [codex]\n"))
+	if err == nil && (!strings.Contains(string(got), "# offline policy") || !strings.Contains(string(got), "# consult team")) {
+		t.Fatalf("edit lost comments: %q", got)
+	}
+}

@@ -1,5 +1,5 @@
 execute host command
-$ acr init --agent antigravity --agent codex --non-interactive
+$ acr init --agent antigravity --agent codex --shared-skills --non-interactive
 exit 0
 stdout
 Selected agents in agents.yaml with freshness none:
