@@ -110,6 +110,8 @@ func (err *MaterializationError) Unwrap() error {
 	return err.Err
 }
 
+var errUnlocked = errors.New("not every declared dependency is locked")
+
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
 	PackageContents *cli.PackageContents `json:"-"`
@@ -117,6 +119,8 @@ type Result struct {
 	Plan            realize.Plan         `json:"plan"`
 	Notices         []adapter.Notice     `json:"notices,omitempty"`
 	RolledBack      bool                 `json:"rolledBack,omitempty"`
+
+	dependencyRecovery string
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -222,6 +226,11 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	}
 	result, err = service.runRootStateFrom(ctx, root, state, files, desired, selected, mode, project, nil, nil, invocation)
 	result.RolledBack = rolledBack
+	// A healthy check already verified local packages during materialization.
+	var materialization *MaterializationError
+	if mode == realize.ModeCheck && (errors.Is(err, errUnlocked) || errors.As(err, &materialization)) {
+		result.dependencyRecovery = dependency.RecoveryAdvice(root.Name(), state)
+	}
 	return result, err
 }
 
@@ -421,7 +430,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, err
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
-		return Result{}, diagnostic.WithAdvice(fmt.Errorf("not every declared dependency is locked"), "run 'acr install' before realization")
+		return Result{}, diagnostic.WithAdvice(errUnlocked, "run 'acr install' before realization")
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
