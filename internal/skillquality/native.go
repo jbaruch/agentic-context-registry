@@ -125,8 +125,15 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	if ctx.Err() != nil {
 		return nil, "", ctx.Err()
 	}
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		// A successful runner can leave stderr open in a descendant.
+		waitErr = nil
+	}
 	if waitErr != nil || err != nil {
-		cause := stderr.cause()
+		cause := stderr.failure
+		if cause == "" {
+			cause = "exited unsuccessfully"
+		}
 		advice := "check the native account, model and CLI compatibility"
 		if cause == "unknown model" {
 			advice = "choose an available --model or omit --model to use the default"
@@ -144,28 +151,26 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	return response, model, nil
 }
 
-// Keep only a bounded excerpt to recognize common failures. Native diagnostics
-// may contain credentials or skill text, so never include them in the report.
-type reviewStderr []byte
-
-func (s *reviewStderr) Write(p []byte) (int, error) {
-	const limit = 8192
-	*s = append(*s, p[:min(len(p), limit-len(*s))]...)
-	return len(p), nil
+// Keep only the overlap needed to recognize a diagnostic across writes.
+type reviewStderr struct {
+	tail    string
+	failure string
 }
 
-func (s reviewStderr) cause() string {
-	text := strings.ToLower(string(s))
+func (s *reviewStderr) Write(p []byte) (int, error) {
+	text := s.tail + strings.ToLower(string(p))
 	switch {
 	case strings.Contains(text, "quota"):
-		return "quota exhausted"
+		s.failure = "quota exhausted"
+	case s.failure == "quota exhausted":
 	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"):
-		return "unknown model"
-	case strings.Contains(text, "not logged in"), strings.Contains(text, "authentication"), strings.Contains(text, "unauthorized"):
-		return "authentication failed"
-	default:
-		return "exited unsuccessfully"
+		s.failure = "unknown model"
+	case s.failure == "" && (strings.Contains(text, "not logged in") || strings.Contains(text, "authentication") || strings.Contains(text, "unauthorized")):
+		s.failure = "authentication failed"
 	}
+	const overlap = len("model not found") - 1
+	s.tail = strings.Clone(text[max(0, len(text)-overlap):])
+	return len(p), nil
 }
 
 func outsideReviewTemp(parent string, input cli.Invocation) (string, error) {

@@ -72,7 +72,10 @@ func lintSkill(invocation cli.Invocation, scoped, project *os.Root) (cli.Result,
 	if invocation.SkillPackageRoot != "" {
 		project = root
 	} else if project == nil {
-		project, err = os.OpenRoot(invocation.ProjectDirectory)
+		dir, err := filepath.Abs(invocation.ProjectDirectory)
+		if err == nil {
+			project, err = os.OpenRoot(dir)
+		}
 		if err != nil {
 			return cli.Result{}, inspectionRootError(invocation.ProjectDirectory, err)
 		}

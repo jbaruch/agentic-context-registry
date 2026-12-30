@@ -3,13 +3,16 @@
 package skillquality
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
@@ -41,29 +44,40 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 	}
 }
 
+func symlinkProject(t *testing.T) (string, string) {
+	t.Helper()
+	work := filepath.Join(t.TempDir(), "owner's work")
+	writeFile(t, filepath.Join(work, "store/team/second/SKILL.md"), reviewSkill)
+	if err := os.Mkdir(filepath.Join(work, "store/branch"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("store/branch", filepath.Join(work, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	return work + "/linked/../team", filepath.Join(work, "team")
+}
+
 func TestReviewRetryKeepsProjectAcrossSymlink(t *testing.T) {
-	t.Chdir(t.TempDir())
-	work, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, "team/first/SKILL.md", reviewSkill)
-	writeFile(t, "store/team/second/SKILL.md", reviewSkill)
-	if err := os.Mkdir("store/branch", 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("store/branch", "linked"); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", t.TempDir())
+	project, team := symlinkProject(t)
+	writeFile(t, filepath.Join(team, "first/SKILL.md"), reviewSkill)
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		return nil, "", errors.New("runner not installed")
+	})}
 	for _, path := range [][]string{nil, {"first"}} {
-		args := append([]string{"review", "--runner", "grok", "--json"}, path...)
-		_, stderr := runQuality(t, NewApplication(nil), "linked/../team", 1, args...)
+		args := append([]string{"review", "--runner", "claude", "--json"}, path...)
+		_, stderr := runQuality(t, app, project, 1, args...)
 		message := decodeQuality(t, stderr).Error.Message
-		if !strings.Contains(message, "--project '"+work+"/team'") || !strings.Contains(stderr, "grok unavailable") {
+		if !strings.Contains(message, "--project "+diagnostic.SingleQuote(team)) || !strings.Contains(stderr, "runner not installed") {
 			t.Errorf("retry for %v changed the project: %s", path, stderr)
 		}
 	}
+}
+
+func TestLintUsesSkillProjectAcrossSymlink(t *testing.T) {
+	project, team := symlinkProject(t)
+	writeFile(t, filepath.Join(team, "demo/SKILL.md"), "---\nname: demo\ndescription: Demo.\n---\n`scripts/check.sh`\n")
+	writeFile(t, filepath.Join(team, "scripts/check.sh"), "")
+	runQuality(t, application{}, project, 0, "lint", "demo")
 }
 
 func TestLintDoesNotFollowExternalSymlinks(t *testing.T) {
