@@ -5,17 +5,7 @@ python=python3
 if ! command -v "$python" >/dev/null; then
   python=/usr/bin/python3
 fi
-# A stalled launcher must not hold up the session.
-supported=
-if command -v "$python" >/dev/null; then
-  IFS= read -r -t 2 supported < <(exec </dev/null 2>/dev/null; "$python" -I -c 'import sys; print(sys.version_info >= (3, 9))') || supported=
-fi
-if [[ "$supported" != True ]]; then
-  trap 'exit 0' PIPE ERR
-  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not start Python 3.9 or later within two seconds. Check python3 on the agent PATH or run acr freshness run directly."}}'
-  exit 0
-fi
-exec "$python" -I - "$0" "$@" <<'PY'
+"$python" -I - "$0" "$@" <<'PY' && exit 0
 from contextlib import suppress
 import fcntl
 import hashlib
@@ -27,6 +17,9 @@ import shlex
 import signal
 import subprocess
 import sys
+
+if sys.version_info < (3, 9):
+    sys.exit(1)  # The shell reports it below.
 
 HOOK_TIMEOUT = 3
 CHECK_TIMEOUT = 60
@@ -129,41 +122,46 @@ def emit(message):
                                             "additionalContext": context}}), flush=True)
 
 def deliver(earlier):
-    with notice_lock():
-        try:
-            record = json.loads(pending.read_bytes())
-            message = record.get("message") if isinstance(record, dict) and record.get("schema_version") == 4 else None
-            if not isinstance(message, str) or not message:
-                return
-            if earlier:
-                message = "From an earlier session's check. The project may have changed since:\n" + message
-            emit(message)
-            pending.unlink()
-        except (OSError, ValueError, RecursionError):
-            return  # Nothing saved, or not shown: the next session reads it again.
+    try:
+        record = json.loads(pending.read_bytes())
+        message = record.get("message") if isinstance(record, dict) and record.get("schema_version") == 4 else None
+        if not isinstance(message, str) or not message:
+            return
+        if earlier:
+            message = "From an earlier session's check. The project may have changed since:\n" + message
+        emit(message)
+        pending.unlink()
+    except (OSError, ValueError, RecursionError):
+        return  # Nothing saved, or not shown: the next session reads it again.
 
 try:
     mask = os.umask(0o077)
     directory.mkdir(parents=True, exist_ok=True)
     os.umask(mask)
-    deliver(earlier=True)
-    read, done = os.pipe()
-    if os.fork() == 0:
-        try:
-            worker(done)
-        except OSError:
-            os.write(done, b"x")  # Let the waiting hook report it.
-        os._exit(0)
-    os.close(done)
+    with notice_lock():
+        read, done = os.pipe()
+        # Start the check first, so that slow output cannot skip it.
+        if os.fork() == 0:
+            try:
+                worker(done)
+            except OSError:
+                os.write(done, b"x")  # Let the waiting hook report it.
+            os._exit(0)
+        os.close(done)
+        deliver(earlier=True)
     if not attempted:
         poll = select.poll()
         poll.register(read, select.POLLIN)
         if poll.poll(2000) and os.read(read, 1):
             raise OSError("worker could not use its state")
-        deliver(earlier=False)
+        with notice_lock():
+            deliver(earlier=False)
 except OSError:
     if not attempted:
         with suppress(OSError):  # The host may also have closed its output.
             emit("Freshness could not deliver its result. Check ACR_STATE_HOME permissions and run acr freshness run directly.")
 os._exit(0)  # Never retry a failed stdout flush during interpreter shutdown.
 PY
+trap 'exit 0' PIPE ERR
+printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not run. It needs Python 3.9 or later. Check python3 on the agent PATH or run acr freshness run directly."}}'
+exit 0
