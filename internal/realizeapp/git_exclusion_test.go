@@ -44,6 +44,47 @@ func interruptExclusion(t *testing.T, child, owner string) {
 	}
 }
 
+func TestPrepareExclusionWithoutInterruptedUpdate(t *testing.T) {
+	parent := t.TempDir()
+	gitFixtureCommand(t, parent, "init", "-q")
+	t.Setenv("GIT_CEILING_DIRECTORIES", parent)
+	project := filepath.Join(parent, "project")
+	if err := os.Mkdir(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApplication(nil)
+	stdout, stderr, code := runCLI(t, app, "prepare-exclusion", "--project", project)
+	if code != cli.ExitOperational || !strings.Contains(stderr, "outside a Git worktree") || strings.Contains(stderr, "repair") || strings.Contains(stderr, "retry the command") || strings.Contains(stderr, "Report persistent") {
+		t.Errorf("outside Git: exit %d, %q, %q", code, stdout, stderr)
+	}
+	gitFixtureCommand(t, project, "init", "-q")
+	stdout, stderr, code = runCLI(t, app, "prepare-exclusion", "--project", project)
+	if code != cli.ExitSuccess || !strings.Contains(stdout, "no interrupted update") || stderr != "" {
+		t.Errorf("clean checkout: exit %d, %q, %q", code, stdout, stderr)
+	}
+}
+
+func TestRecoveryWithoutGitTemplates(t *testing.T) {
+	project := t.TempDir()
+	gitFixtureCommand(t, project, "init", "-q", "--template=")
+	app := NewApplication(nil)
+	stdout, stderr, code := runCLI(t, app, "prepare-exclusion", "--project", project)
+	if code != cli.ExitSuccess || !strings.Contains(stdout, "no interrupted update") || stderr != "" {
+		t.Errorf("prepare without Git templates: exit %d, %q, %q", code, stdout, stderr)
+	}
+	stdout, stderr, code = runCLI(t, app, "reconcile-exclusion", "sha256:"+strings.Repeat("0", 64), "--project", project)
+	if code != cli.ExitSuccess || !strings.Contains(stdout, "no pending recovery record") || stderr != "" {
+		t.Errorf("reconcile without Git templates: exit %d, %q, %q", code, stdout, stderr)
+	}
+	_, metadataStderr, metadataCode := runCLI(t, app, "prepare-exclusion", "--project", filepath.Join(project, ".git"))
+	if metadataCode != cli.ExitOperational || !strings.Contains(metadataStderr, "outside a Git worktree") {
+		t.Errorf("inside Git metadata: exit %d, %q", metadataCode, metadataStderr)
+	}
+	if _, err := os.Lstat(filepath.Join(project, ".git", "info")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("empty recovery created Git metadata: %v", err)
+	}
+}
+
 func TestPrepareExclusionClearanceAndLocalGrant(t *testing.T) {
 	const child = "ACR_TEST_PREPARE_GRANT_OWNER"
 	const journalID = "prepare-grant-fixture"
@@ -78,7 +119,7 @@ func TestPrepareExclusionClearanceAndLocalGrant(t *testing.T) {
 		return string(data)
 	}
 	app := NewApplication(nil)
-	const clearance = "You can now remove it with Git"
+	const clearance = "git worktree remove"
 	refuse := func(project, diagnostic string) {
 		t.Helper()
 		for _, jsonOutput := range []bool{false, true} {

@@ -161,8 +161,11 @@ func (r *Runner) runHelp(args []string) int {
 	if len(args) == 0 {
 		return r.renderText(rootHelp())
 	}
+	if len(args) == 2 && acceptsSubcommand(commandSpecs[Command(args[0])], args[1]) {
+		return r.renderText(helpFor(Command(args[0])))
+	}
 	if len(args) != 1 {
-		return r.renderError("", wantsJSON(args), usageError("usage: acr help [COMMAND]"))
+		return r.renderError("", wantsJSON(args), usageError("usage: acr help [COMMAND] [SUBCOMMAND]"))
 	}
 	switch metaCommandFor(args[0]) {
 	case metaVersion:
@@ -378,13 +381,24 @@ func wantsJSON(args []string) bool {
 func rootHelp() string {
 	var builder strings.Builder
 	builder.WriteString("acr is the Agentic Context Registry CLI.\n\n")
-	builder.WriteString("Usage:\n  acr COMMAND [OPTIONS]\n\nCommands:\n")
+	builder.WriteString("Usage:\n  acr COMMAND [OPTIONS]\n\nStart a project:\n")
 	for _, command := range dispatchableCommands() {
+		switch command {
+		case CommandCheck:
+			builder.WriteString("\nCheck and generate files:\n")
+		case CommandList:
+			builder.WriteString("\nManage packages:\n")
+		case CommandValidate:
+			builder.WriteString("\nDevelop and publish:\n")
+		case CommandPrepareExclusion:
+			builder.WriteString("\nRecovery:\n")
+		}
 		spec := commandSpecs[command]
-		fmt.Fprintf(&builder, "  %-10s %s\n", command, spec.summary)
+		fmt.Fprintf(&builder, "  %-19s %s\n", command, spec.summary)
 	}
+	builder.WriteString("\nAbout acr:\n")
 	for _, meta := range metaCommandOrder {
-		fmt.Fprintf(&builder, "  %-10s %s\n", meta.name, meta.summary)
+		fmt.Fprintf(&builder, "  %-19s %s\n", meta.name, meta.summary)
 	}
 	builder.WriteString("\nRun 'acr help COMMAND' for command-specific options.\n")
 	return builder.String()
@@ -408,7 +422,7 @@ const (
 
 var metaCommandOrder = []metaCommandSpec{
 	{name: metaVersion, aliases: []string{"--version", "-v"}, summary: "Print the acr version", usage: "acr version [--json]"},
-	{name: metaHelp, aliases: []string{"--help", "-h"}, summary: "Show help for a command", usage: "acr help [COMMAND]"},
+	{name: metaHelp, aliases: []string{"--help", "-h"}, summary: "Show help for a command", usage: "acr help [COMMAND] [SUBCOMMAND]"},
 }
 
 // metaCommandFor returns the meta command one argument selects, by name or by
