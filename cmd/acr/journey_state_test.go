@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +18,17 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 )
+
+// Let the hook make its normal delivery decision, then wait for publication
+// before the next journey step reads the state or starts another session.
+func journeySessionScript(t *testing.T, hook string) string {
+	t.Helper()
+	body, err := os.ReadFile(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Replace(string(body), "deliver(earlier=False)", "deliver(earlier=False)\n    os.read(read, 1)", 1)
+}
 
 func TestDeferredUpdateNoticeAfterProjectChange(t *testing.T) {
 	github := newJourneyGitHub(t)
@@ -31,25 +43,25 @@ func TestDeferredUpdateNoticeAfterProjectChange(t *testing.T) {
 	t.Setenv("ACR_BIN", filepath.Join(bin, "acr"))
 	t.Setenv(journeySubprocessEndpoint, github.Endpoint())
 	hook := nativeHookExecutable(".codex", "jbaruch/agentic-context-registry", "freshness-session-start", "session-start.sh")
-	body := readProjectFile(t, project, hook)
-	// Inject the closed host pipe at publication, after the real CLI saves its attempt.
-	// Run the worker synchronously so each session observes the previous completion.
-	worker, _, ok := strings.Cut(body, "if IFS= read -r -t 2 reply")
-	if !ok {
-		t.Fatal("cannot locate session host deadline")
+	args := []string{"-c", journeySessionScript(t, project.path(hook)), project.path(hook), "--policy", "outdated"}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
 	}
-	worker += "run_check \"$@\"\n"
-	runSession := func(script string) string {
+	reader.Close()
+	defer writer.Close()
+	opening := exec.Command("/bin/bash", args...)
+	opening.Stdout = writer
+	if err := opening.Run(); err != nil {
+		t.Fatal(err)
+	}
+	runSession := func() string {
 		t.Helper()
-		reverify2Put(t, project.root, hook, script, 0755)
-		out, detail, status := runACR(t, "/bin/bash", []string{project.path(hook), "--policy", "outdated"}, os.Environ())
+		out, detail, status := runACR(t, "/bin/bash", args, os.Environ())
 		if status != 0 || detail != "" {
 			t.Fatalf("session exited %d: %s, %s", status, out, detail)
 		}
 		return out
-	}
-	if out := runSession(strings.Replace(worker, "sys.stdout.buffer.write(payload)", "raise BrokenPipeError()", 1)); out != "" {
-		t.Fatalf("opening session = %q", out)
 	}
 	throttle := project.run(0, "freshness", "run", "--policy", "outdated", "--json")
 	if result := journeyResult(t, throttle.stdout); result["throttled"] != true || result["lastOutcome"] != "ok" {
@@ -65,14 +77,14 @@ func TestDeferredUpdateNoticeAfterProjectChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	busy := runSession(worker)
+	busy := runSession()
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(busy, "From an earlier session's check.") || !strings.Contains(busy, "freshness_outdated:") {
 		t.Fatalf("session with deferred update = %q", busy)
 	}
-	if out := runSession(worker); out != "" {
+	if out := runSession(); out != "" {
 		t.Fatalf("repeat session = %q", out)
 	}
 	if requests := github.Requests(); len(requests) != 0 {

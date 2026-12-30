@@ -320,7 +320,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		PackageContents: result.contents,
 		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
-		Notices:         realizationNotices(invocation, result.Notices, !invocation.DryRun && !result.Changed),
+		Notices:         realizationNotices(invocation, result.Notices, false),
 	}, nil
 }
 
