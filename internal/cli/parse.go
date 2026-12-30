@@ -88,7 +88,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandInstall: {
 		command:             CommandInstall,
-		usage:               "acr install [SOURCE[@VERSION] | PATH] [--hold | --pin | --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--lock-only] [--dry-run]",
+		usage:               "acr install [SOURCE[@VERSION] | PATH] [--hold | --pin | --if-missing] [--agent NAME] [--freshness POLICY] [--shared-skills] [--non-interactive] [--lock-only] [--dry-run]",
 		summary:             "Install a package or all dependencies in agents.yaml",
 		maximumArguments:    1,
 		allowDryRun:         true,
@@ -644,7 +644,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			}
 			flags.lockOnly = true
 		case "--shared-skills":
-			if spec.command != CommandInit {
+			if spec.command != CommandInit && spec.command != CommandInstall {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
 			if hasInlineValue {
@@ -980,7 +980,7 @@ func helpFor(command Command) string {
 			builder.WriteString("                      Still revoke local authorization or delete the vendor tree.\n")
 		}
 	}
-	if command == CommandInit {
+	if command == CommandInit || command == CommandInstall {
 		builder.WriteString("  --shared-skills     Enable shared plugin skills in .agents/skills\n")
 	}
 	if spec.allowTrack {

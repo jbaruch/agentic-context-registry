@@ -12,9 +12,9 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -33,7 +33,8 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	result, err := setup.Initialize(ctx, invocation.ProjectDirectory, selection, invocation.DryRun, application.check)
+	checkCtx := cli.WithSetupPolicy(ctx, cli.CommandInit, selection.Freshness)
+	result, err := setup.Initialize(checkCtx, invocation.ProjectDirectory, selection, invocation.DryRun, application.check)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
@@ -116,48 +117,53 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 	}
 
 	needsSharing := !invocation.LockOnly && !layout.SharedSkills && layout.Contents != nil && layout.Contents.Skills
-	var feedback string
-	for {
-		if interactive && len(selected) == 0 {
-			question := agentQuestion(detected, preselected, withheld, layout, needsSharing)
-			question.Prompt = feedback + question.Prompt
-			question.action = map[bool]string{true: "preview", false: "continue"}[invocation.DryRun]
-			if !invocation.DryRun && invocation.Command == cli.CommandInit && (stored.Freshness != "" || invocation.FreshnessExplicit) {
-				question.action = "save and apply"
-			}
-			answer, err := application.prompter.Ask(ctx, question)
+
+	if interactive && len(selected) == 0 {
+		question := agentQuestion(detected, preselected, withheld, layout, needsSharing)
+		question.action = map[bool]string{true: "preview", false: "continue"}[invocation.DryRun]
+		if !invocation.DryRun && invocation.Command == cli.CommandInit && (stored.Freshness != "" || invocation.FreshnessExplicit) {
+			question.action = "save and apply"
+		}
+		answer, err := application.prompter.Ask(ctx, question)
+		if err != nil {
+			return nil, err
+		}
+		if answer.Cancelled {
+			return nil, cancelledSetup()
+		}
+		selected = answer.Values
+	}
+	agents, err := supportedAgents(selected)
+	if invocation.LockOnly && layout.Contents != nil && err == nil {
+		if conflicts := layout.Conflicts(agents); len(conflicts) > 0 {
+			reason := explain(conflicts[0], layout.Contents).reason + "."
+			options, err := realizeapp.VerifiedRemovals(agents, conflicts[0].Agents[0], func(ids []string) (bool, bool, error) {
+				return len(layout.Conflicts(ids)) == 0, false, nil
+			})
 			if err != nil {
 				return nil, err
 			}
-			if answer.Cancelled {
+			if interactive && len(options) > 0 {
+				option, err := application.chooseSelection(ctx, agents, options, reason)
+				if err != nil {
+					return nil, err
+				}
+				if option != nil {
+					return option.Agents, nil
+				}
 				return nil, cancelledSetup()
 			}
-			selected = answer.Values
+			ctx = cli.WithSetupPolicy(ctx, cli.CommandInstall, string(invocation.Freshness))
+			lines := append([]string{reason, "Nothing was written."}, realizeapp.SelectionCommands(ctx, options, false)...)
+			return nil, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: strings.Join(lines, "\n")}
 		}
-		agents, err := supportedAgents(selected)
-		if layout.Contents != nil && err == nil {
-			check := layout
-			check.OfferDeliveryChoice = !invocation.LockOnly
-			if conflicts := check.Conflicts(agents); len(conflicts) > 0 {
-				feedback = explain(conflicts[0], layout.Contents).reason + ".\n"
-				compatible, _ := setup.Compatible(nil, agents, check)
-				if !interactive {
-					if len(compatible) == 0 {
-						compatible = []string{"codex"}
-					}
-					return nil, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: feedback + "Nothing was written. Retry with:\n" + cli.RecoveryCommand(ctx, cli.CommandInstall, compatible)}
-				}
-				preselected, selected = compatible, nil
-				continue
-			}
-		}
-		for _, held := range withheld {
-			if !contains(selected, held.Agent) {
-				cli.ReportNotice(ctx, withheldNotice(held, agents, layout))
-			}
-		}
-		return agents, err
 	}
+	for _, held := range withheld {
+		if !contains(selected, held.Agent) {
+			cli.ReportNotice(ctx, withheldNotice(held, agents, layout))
+		}
+	}
+	return agents, err
 }
 
 // detectAgents reports the agents the project tree shows evidence of and the
@@ -188,30 +194,32 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 		return invocation, cli.Error{ExitCode: cli.ExitUsage, Code: "no_agent_selected"}.WithMessage("--agent all found no supported agent in this project or installed on this machine\nrerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot")
 	}
 	if invocation.Command == cli.CommandInit {
-		stored, err := setup.Stored(invocation.ProjectDirectory)
+		state, err := dependency.LoadState(invocation.ProjectDirectory)
 		if err != nil {
 			return invocation, err
 		}
-		layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track, nil)
+		if len(state.Lock.Dependencies) > 0 {
+			invocation.Agents = detected
+			return invocation, nil // The capability check uses the locked packages.
+		}
+		stored := state.Project
+		layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills || invocation.SharedSkills, stored.TrackRealized || invocation.Track, nil)
 		if contains(detected, "antigravity") {
 			layout.SharedSkills = true
 		}
 		conflicts := slices.DeleteFunc(layout.Conflicts(detected), func(c adapter.SelectionConflict) bool { return c.Kind == adapter.ConflictAntigravityRules })
 		if len(conflicts) != 0 {
-			example := ""
-			if compatible, _ := setup.Compatible(project, installed, layout); len(compatible) != 0 && len(layout.Conflicts(compatible)) == 0 {
-				example = ", for example " + strings.Join(cli.InitAgentFlags(compatible, !stored.SharedSkills), " ")
+			options, err := realizeapp.VerifiedRemovals(detected, conflicts[0].Agents[0], func(ids []string) (bool, bool, error) {
+				trial := layout
+				trial.SharedSkills = stored.SharedSkills || invocation.SharedSkills || slices.Contains(ids, "antigravity")
+				return len(trial.Conflicts(ids)) == 0, trial.SharedSkills, nil
+			})
+			if err != nil {
+				return invocation, err
 			}
-			selection := strings.Join(detected, ", ")
-			reason := explain(conflicts[0], layout.Contents).reason
-			return invocation, &cli.Error{
-				ExitCode: cli.ExitUsage,
-				Code:     "usage",
-				Message: fmt.Sprintf("--agent all would select %s, but %s; nothing was written. Name the agents instead%s",
-					selection, reason, example),
-				TextMessage: diagnostic.Textf("--agent all would select %s\n%s\nnothing was written\nName the agents instead%s",
-					selection, reason, example),
-			}
+			message := fmt.Sprintf("--agent all would select %s\n%s\nnothing was written\nName the agents instead.", strings.Join(detected, ", "), explain(conflicts[0], layout.Contents).reason)
+			lines := append([]string{message}, realizeapp.SelectionCommands(ctx, options, !stored.SharedSkills)...)
+			return invocation, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: strings.Join(lines, "\n")}
 		}
 	}
 	invocation.Agents = detected

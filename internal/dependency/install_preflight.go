@@ -72,10 +72,14 @@ func releaseVerified(ctx context.Context, source, digest string, pkg Materialize
 func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *State, original []byte, invocation *cli.Invocation) error {
 	p, ok := ctx.Value(installPreflightKey{}).(*installPreflight)
 	before := state.Project.SharedSkills
+	if invocation != nil && invocation.SharedSkills {
+		state.Project.SharedSkills = true
+		state.Project.SchemaVersion = max(state.Project.SchemaVersion, SharedSkillsSchemaVersion)
+	}
 	var err error
 	if ok && len(state.Project.Agents) > 0 {
 		if invocation != nil && invocation.ChooseInstallSetup != nil {
-			ctx = cli.WithFirstInstall(ctx, state.Project.Freshness)
+			ctx = cli.WithSetupPolicy(ctx, cli.CommandInstall, state.Project.Freshness)
 		}
 		err = service.resolver.CheckCapabilityPackages(ctx, root, state, p.command, p.check)
 	}

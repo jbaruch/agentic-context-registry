@@ -105,8 +105,10 @@ func (err *UnsupportedError) TextMessage() string {
 			step := err.Guidance
 			if id == "antigravity" && step == "" {
 				switch kind {
-				case ArtifactRule, ArtifactScript:
-					step = "Select a compatible companion agent for Antigravity."
+				case ArtifactRule:
+					step = "Antigravity needs a companion agent that writes rules to root AGENTS.md (Codex or Claude Code)."
+				case ArtifactScript:
+					step = "Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor)."
 				case ArtifactSkill:
 					step = "Run acr realize without --agent to configure shared skills."
 				}
@@ -117,7 +119,7 @@ func (err *UnsupportedError) TextMessage() string {
 			steps.Add(step)
 		}
 		format := "%s cannot load %s from %s."
-		if len(err.Choices) > 0 && id == "cursor" {
+		if id == "cursor" && len(kinds) == 1 && slices.ContainsFunc(err.Combinations, func(c UnsupportedCombination) bool { return c.Code == string(ConflictCursorRules) }) {
 			format = "%s would load %s from %s twice."
 		}
 		lines = append(lines, diagnostic.Textf(format, id, strings.Join(kinds, ", "), strings.Join(slices.Sorted(maps.Keys(g.sources)), ", ")))
@@ -129,7 +131,7 @@ func (err *UnsupportedError) TextMessage() string {
 		}
 		status := fmt.Sprintf("%d %s pending for Antigravity.", err.Skills, label)
 		if err.WouldEnableSharing && len(err.Choices) > 0 {
-			status += " To allow Antigravity to share plugin skills, pass --shared-skills to init."
+			status += " To allow Antigravity to share plugin skills, pass --shared-skills."
 		}
 		lines = append(lines, status)
 	}
@@ -213,11 +215,4 @@ func sortedAndUnique[T ~string](values []T) bool {
 		}
 	}
 	return true
-}
-
-func CompanionAgents(kind ArtifactKind) []string {
-	if kind == ArtifactScript {
-		return []string{"codex", "claude-code", "cursor"}
-	}
-	return []string{"codex", "claude-code"}
 }

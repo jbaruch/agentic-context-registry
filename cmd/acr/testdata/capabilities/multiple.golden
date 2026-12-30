@@ -6,9 +6,9 @@ stderr
 acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
 grok cannot load 4 skills from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Configure the selected rule host to write root AGENTS.md. For Claude Code, import @AGENTS.md from CLAUDE.md.
-  - Grok loads .claude/skills and .agents/skills and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok
-Nothing was written. Then retry: acr install --non-interactive --project '<project>'
+Remove antigravity: acr init --agent claude-code --agent grok --non-interactive --project '<project>'
+Then retry: acr install --agent claude-code --agent grok --non-interactive --project '<project>'
+Nothing was written.
 
 multiple adapters
 $ acr install --non-interactive
@@ -18,7 +18,8 @@ stderr
 acr install: antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
 cursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory twice.
 grok cannot load 7 skills from jbaruch/coding-policy, jbaruch/software-factory.
-7 skills pending for Antigravity. To allow Antigravity to share plugin skills, pass --shared-skills to init.
-Keep Cursor: acr init --agent claude-code --agent cursor --non-interactive --project '<project>'
-Keep Antigravity: acr init --agent antigravity --agent claude-code --agent codex --shared-skills --non-interactive --project '<project>'
-Nothing was written. Then retry: acr install --non-interactive --project '<project>'
+7 skills pending for Antigravity.
+  - Configure the selected rule host to write root AGENTS.md. For Claude Code, import @AGENTS.md from CLAUDE.md.
+  - Select either Cursor or Antigravity. Cursor loads package rules twice when it also reads them from root AGENTS.md.
+  - Grok loads .claude/skills and .cursor/skills and .agents/skills and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok
+Nothing was written.

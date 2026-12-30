@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -796,7 +797,7 @@ func TestPickerShrink(t *testing.T) {
 
 // Exercise the same terminal EOF at each caller's confirmation boundary.
 func TestConfirmationEOF(t *testing.T) {
-	for _, question := range []string{"agents", "freshness", "add", "policy", "sharing", "rule-host", "script-host", "rule-consumer", "downgrade"} {
+	for _, question := range []string{"agents", "freshness", "add", "policy", "sharing", "selection-conflict", "downgrade"} {
 		t.Run(question, func(t *testing.T) {
 			var input io.Reader = strings.NewReader("")
 			if question == "agents" {
@@ -827,13 +828,13 @@ func TestConfirmationEOF(t *testing.T) {
 			case "downgrade":
 				_, err = app.chooseDowngrade(ctx, inv)
 			default:
-				var host string
-				host, err = app.chooseHost(ctx, realizeapp.Choice(question), []realizeapp.SelectionOption{{Name: "codex", Agents: []string{"codex"}}}, "")
-				if host != "" || err != nil {
-					t.Fatalf("selected host %q: %v", host, err)
+				var host *realizeapp.SelectionOption
+				host, err = app.chooseSelection(ctx, []string{"codex", "antigravity"}, []realizeapp.SelectionOption{{Removed: "antigravity", Agents: []string{"codex"}}}, "")
+				if host != nil || err != nil {
+					t.Fatalf("selected option %v: %v", host, err)
 				}
 			}
-			if question != "rule-host" && question != "script-host" && question != "rule-consumer" {
+			if question != "selection-conflict" {
 				var failure *cli.Error
 				if !errors.As(err, &failure) || failure.ExitCode != cli.ExitUsage || !strings.HasSuffix(failure.Code, "cancelled") {
 					t.Fatalf("expected cancellation: %v", err)
@@ -902,22 +903,29 @@ func TestManualAgentConflictRetry(t *testing.T) {
 	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
 		t.Fatal(err)
 	}
-	for _, interactive := range []bool{true, false} {
+	for _, mode := range []string{"picker", "flags", "edit"} {
+		interactive := mode != "flags"
 		root := t.TempDir()
 		var output bytes.Buffer
 		p := NewTerminalPrompter(strings.NewReader("claude-code,cursor,grok,copilot\n\n"), &output, interactive)
-		app := installedApplication(realizeapp.NewApplication(nil), p, []string{"codex"})
+		app := NewApplication(realizeapp.NewApplication(nil), p, machineWith("codex"), unreachableGitHub{})
 		args := []string{"install", "file:" + source, "--project", root, "--freshness", "none"}
+		if mode == "edit" {
+			if _, stderr, code := runSetupCLI(t, app, append(slices.Clone(args), "--agent", "codex", "--non-interactive")...); code != 0 {
+				t.Fatal(stderr)
+			}
+			args = []string{"init", "--project", root}
+		}
 		if !interactive {
 			args = append(args, "--agent", "claude-code", "--agent", "cursor", "--agent", "grok", "--agent", "copilot")
 		}
 		_, stderr, exit := runSetupCLI(t, app, args...)
 		if !interactive {
-			_, command, found := strings.Cut(stderr, "Retry with:\nacr ")
+			_, command, found := strings.Cut(stderr, "Remove grok: acr ")
 			if exit != cli.ExitUsage || !found {
 				t.Fatal(stderr)
 			}
-			_, stderr, exit = runSetupCLI(t, app, printedSetupArgs(t, root, "acr "+strings.TrimSpace(command))...)
+			_, stderr, exit = runSetupCLI(t, app, printedSetupArgs(t, root, "acr "+strings.SplitN(command, "\n", 2)[0])...)
 		}
 		if exit != 0 {
 			t.Fatalf("exit %d: %s, %s", exit, stderr, &output)

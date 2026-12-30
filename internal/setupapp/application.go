@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -47,7 +48,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		}
 	}
 	if application.interactive(invocation) && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
-		ctx = realizeapp.WithHostChoice(ctx, application.chooseHost)
+		ctx = realizeapp.WithSelectionChoice(ctx, application.chooseSelection)
 		ctx = realizeapp.WithSharingConfirmation(ctx, application.confirmSharing)
 	}
 	invocation, err := application.expandAllAgents(ctx, invocation)
@@ -75,34 +76,27 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	return result, err
 }
 
-func (application *Application) chooseHost(ctx context.Context, kind realizeapp.Choice, options []realizeapp.SelectionOption, note string) (string, error) {
-	question := Question{ID: "delivery-agent", Prompt: "Which agent should deliver plugin scripts for Antigravity?", Kind: QuestionSingleChoice, Cancel: "cancel"}
-	if kind == realizeapp.RuleHost {
-		question.Prompt = "Which agent should write the root AGENTS.md that Antigravity reads?"
+func (application *Application) chooseSelection(ctx context.Context, requested []string, options []realizeapp.SelectionOption, note string) (*realizeapp.SelectionOption, error) {
+	question := Question{ID: "delivery-agent", Prompt: note + "\nWhich agents should ACR keep?", Kind: QuestionMultipleChoice}
+	for _, id := range requested {
+		question.Options = append(question.Options, Option{Value: id, Label: id, Selected: slices.Contains(options[0].Agents, id)})
 	}
-	if kind == realizeapp.RuleConsumer {
-		question.Prompt = "Cursor would load rules twice alongside Antigravity. Which agent should ACR keep?"
-	}
-	if note != "" {
-		question.Prompt = note + "\n" + question.Prompt
-	}
-	for _, option := range options {
-		agent := option.Name
-		label := strings.Join(option.Agents, ", ")
-		if len(option.Agents) > 1 {
-			label = agent + " — select " + label
+	for {
+		answer, err := application.prompter.Ask(ctx, question)
+		if err != nil || answer.Cancelled {
+			return nil, err
 		}
-		question.Options = append(question.Options, Option{Value: agent, Label: label})
+		ids := setup.Union(answer.Values)
+		for _, option := range options {
+			if slices.Equal(ids, option.Agents) {
+				return &option, nil
+			}
+		}
+		question.Prompt = "Choose one of the compatible selections:"
+		for _, option := range options {
+			question.Prompt += "\n" + strings.Join(option.Agents, ", ")
+		}
 	}
-	question.Options = append(question.Options, Option{Value: "cancel", Label: "Cancel"})
-	answer, err := application.prompter.Ask(ctx, question)
-	if err != nil {
-		return "", err
-	}
-	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] == "cancel" {
-		return "", nil
-	}
-	return answer.Values[0], nil
 }
 
 func (application *Application) setupInstall(ctx context.Context, invocation *cli.Invocation) (*cli.PackageContents, error) {

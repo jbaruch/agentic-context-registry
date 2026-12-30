@@ -81,7 +81,7 @@ func journeyInitTerminalCancel(t *testing.T) int {
 	return 1
 }
 
-func TestCapabilityHostPrompt(t *testing.T) {
+func TestExplicitInstallAndInitHost(t *testing.T) {
 	for _, command := range []string{"install", "init"} {
 		t.Run(command, func(t *testing.T) {
 			github := newJourneyGitHub(t)
@@ -95,12 +95,12 @@ func TestCapabilityHostPrompt(t *testing.T) {
 				project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			}
 			master, slave := openTerminalPair(t)
-			if _, err := master.WriteString("codex\nyes\n"); err != nil {
+			if _, err := master.WriteString("yes\n"); err != nil {
 				t.Fatal(err)
 			}
-			result := project.runStdin(slave, 0, append(args, "--agent", "antigravity", "--freshness", "none")...)
+			result := project.runStdin(slave, 0, append(args, "--agent", "codex", "--agent", "antigravity", "--freshness", "none")...)
 			state := loadJourneyState(t, project)
-			if strings.Count(result.stderr, "Which agent should write") != 1 || strings.Contains(result.stderr, "claude-code") || strings.Count(result.stderr, "Enabled shared skills") != 1 || !state.Project.SharedSkills || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity", "codex"}) {
+			if strings.Contains(result.stderr, "claude-code") || strings.Count(result.stderr, "Enabled shared skills") != 1 || !state.Project.SharedSkills || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity", "codex"}) {
 				t.Fatalf("selection: %+v\n%s", state.Project, result.stderr)
 			}
 		})
@@ -116,10 +116,10 @@ func TestInitExplainsOversizedAntigravityBeforeChoices(t *testing.T) {
 	project := newJourneyProject(t, github)
 	project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
 	reverify2Put(t, project.root, "AGENTS.md", strings.Repeat("s", 12000)+"\n", 0644)
-	args := []string{"init", "--agent", "antigravity", "--agent", "cursor", "--freshness", "none"}
+	args := []string{"init", "--agent", "antigravity", "--agent", "cursor", "--agent", "codex", "--freshness", "none"}
 	piped := project.run(4, append(args, "--non-interactive")...)
 	master, slave := openTerminalPair(t)
-	if _, err := master.WriteString("cursor\n"); err != nil {
+	if _, err := master.WriteString("cursor,codex\n"); err != nil {
 		t.Fatal(err)
 	}
 	terminal := project.runStdin(slave, 0, args...)
@@ -127,7 +127,7 @@ func TestInitExplainsOversizedAntigravityBeforeChoices(t *testing.T) {
 	project.run(0, "realize", "--agent", "codex")
 	size := len(readProjectFile(t, project, "AGENTS.md"))
 	want := fmt.Sprintf("Antigravity would truncate AGENTS.md (%d bytes, limit 24000 bytes).", size)
-	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Keep Cursor:"}, {terminal.stderr, "1) cursor"}} {
+	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Remove antigravity:"}, {terminal.stderr, "Which agents should ACR keep?"}} {
 		before, _, found := strings.Cut(tc.output, tc.choice)
 		if !found || !strings.Contains(before, want) {
 			t.Errorf("missing size and limit before %s: %s", tc.choice, tc.output)

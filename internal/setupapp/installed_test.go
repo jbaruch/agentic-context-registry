@@ -248,23 +248,17 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 		project  []string
 		commands []string
 		want     []string
-		absent   string
 	}{
 		"init, installed conflict with an alternative": {
 			command: []string{"init", "--non-interactive", "--dry-run"}, commands: []string{"claude", "codex", "grok"},
 			want: []string{
 				"--agent all would select claude-code, codex, grok\ngrok loads root AGENTS.md",
-				"once a package ships a rule\nnothing was written\nName the agents instead, for example --agent claude-code --agent codex",
+				"once a package ships a rule\nnothing was written\nName the agents instead.\nRemove grok: acr init --agent claude-code --agent codex",
 			},
 		},
-		"install, installed conflict with an alternative": {
-			command: []string{"install", "github:example/team-plugins", "--non-interactive"}, commands: []string{"claude", "codex", "grok"},
-			want: []string{"once a package ships a rule", "acr install --agent claude-code --agent codex", "-- github:example/team-plugins"},
-		},
-		"init, project conflict with no alternative": {
+		"init, project agents with a skill conflict": {
 			command: []string{"init"}, project: []string{"claude-code", "cursor", "grok"},
-			want:   []string{"--agent all would select claude-code, cursor, grok", "Grok would load the same package skill"},
-			absent: "for example",
+			want: []string{"--agent all would select claude-code, cursor, grok", "Grok would load the same package skill", "Remove grok: acr init --agent claude-code --agent cursor"},
 		},
 	}
 	for name, test := range tests {
@@ -284,9 +278,6 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 				if !strings.Contains(stderr, want) {
 					t.Fatalf("stderr = %q, want %q", stderr, want)
 				}
-			}
-			if test.absent != "" && strings.Contains(stderr, test.absent) {
-				t.Fatalf("stderr = %q, want no %q", stderr, test.absent)
 			}
 			if test.command[0] == "init" && len(inner.calls) != 0 {
 				t.Fatalf("a refused --agent all reached the inner application %d time(s)", len(inner.calls))
@@ -1036,7 +1027,7 @@ func TestInstallConflictRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				app := NewApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, machineWith("cursor"), unreachableGitHub{})
-				stdout, message, code := runSetupCLI(t, app, "install", "--project", root, "--agent", "cursor", "--agent=antigravity", "--freshness", "none", "--dry-run", format, "../plugin")
+				stdout, message, code := runSetupCLI(t, app, "install", "--project", root, "--agent", "codex", "--agent", "cursor", "--agent=antigravity", "--freshness", "none", "--dry-run", format, "../plugin")
 				if code != cli.ExitConflict {
 					t.Fatalf("expected conflict, exit %d: %s %s", code, stdout, message)
 				}
@@ -1049,36 +1040,27 @@ func TestInstallConflictRecovery(t *testing.T) {
 					}
 					message = response.Error.Message
 				}
-				markers := []string{"Keep " + keep + ": acr "}
+				marker := "Remove " + map[string]string{"Cursor": "antigravity", "Antigravity": "cursor"}[keep] + ": acr "
 				sharing := keep == "Antigravity" && format == "--json"
-				if sharing {
-					markers = append(markers, "When ready to save this selection, run acr ", "Then retry: acr ")
+				_, rest, found := strings.Cut(message, marker)
+				line, _, _ := strings.Cut(rest, "\n")
+				if !found {
+					t.Fatalf("missing %s in %s", marker, message)
 				}
-				for _, marker := range markers {
-					_, rest, found := strings.Cut(message, marker)
-					line, _, _ := strings.Cut(rest, "\n")
-					if !found {
-						t.Fatalf("missing scoped %s in %s", marker, message)
-					}
-					args := printedSetupArgs(t, root, "acr "+line)
-					if out, stderr, code := runSetupCLI(t, app, args...); code != 0 {
-						t.Fatalf("%s exited %d: %s %s", line, code, out, stderr)
-					}
-					if marker == markers[0] {
-						assertNoProjectFile(t, root)
-					}
-					if marker == markers[len(markers)-1] {
-						i := slices.Index(args, "--dry-run")
-						if i < 0 {
-							t.Fatalf("expected install preview: %s", line)
-						}
-						if out, stderr, code := runSetupCLI(t, app, slices.Delete(args, i, i+1)...); code != 0 {
-							t.Fatalf("apply exited %d: %s %s", code, out, stderr)
-						}
-					}
+				args := printedSetupArgs(t, root, "acr "+line)
+				if out, stderr, code := runSetupCLI(t, app, args...); code != 0 {
+					t.Fatalf("%s exited %d: %s %s", line, code, out, stderr)
+				}
+				assertNoProjectFile(t, root)
+				i := slices.Index(args, "--dry-run")
+				if i < 0 {
+					t.Fatalf("expected install preview: %s", line)
+				}
+				if out, stderr, code := runSetupCLI(t, app, slices.Delete(args, i, i+1)...); code != 0 {
+					t.Fatalf("apply exited %d: %s %s", code, out, stderr)
 				}
 				saved := loadedProject(t, root)
-				want := []string{"cursor"}
+				want := []string{"codex", "cursor"}
 				if keep == "Antigravity" {
 					want = []string{"antigravity", "codex"}
 				}
@@ -1108,7 +1090,7 @@ func TestRealizeConflictRetryUsesSavedChoice(t *testing.T) {
 	if code != cli.ExitConflict {
 		t.Fatalf("expected conflict, exit %d: %s", code, message)
 	}
-	for _, prefix := range []string{"Keep Antigravity: ", "Then retry: "} {
+	for _, prefix := range []string{"Remove cursor: ", "Then retry: "} {
 		_, rest, ok := strings.Cut(message, prefix)
 		if !ok {
 			t.Fatal(message)
@@ -1181,6 +1163,12 @@ func TestAntigravitySharingRecovery(t *testing.T) {
 				}
 			}
 			stderr, code := run(tc.command...)
+			if tc.name == "rule host" {
+				if code != cli.ExitConflict || strings.Contains(stderr, "acr init") || !strings.Contains(stderr, "companion agent") {
+					t.Fatal(stderr)
+				}
+				return
+			}
 			_, rest, ok := strings.Cut(stderr, tc.marker)
 			if !ok {
 				t.Fatalf("missing init command (exit %d): %s", code, stderr)
@@ -1201,7 +1189,7 @@ func TestAntigravitySharingRecovery(t *testing.T) {
 			}
 			project := loadedProject(t, root)
 			want := []string{"antigravity"}
-			if tc.name == "rule host" || tc.saved == "codex" {
+			if tc.saved == "codex" {
 				want = append(want, "codex")
 			}
 			if !project.SharedSkills || !slices.Equal(project.Agents, want) || project.Freshness != "none" || len(project.Dependencies) == 0 {
@@ -1229,5 +1217,144 @@ func TestAntigravityWithheldRecovery(t *testing.T) {
 	}
 	if saved := loadedProject(t, root); !saved.SharedSkills || !contains(saved.Agents, "antigravity") {
 		t.Fatalf("recovery saved %+v", saved)
+	}
+}
+
+func TestSelectionConflictMatrix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	scripts := t.TempDir()
+	writeTestFile(t, filepath.Join(scripts, "agent-plugin.yaml"), "schemaVersion: 1\nname: example/scripts\nversion: 1.0.0\nsource: {repository: https://github.com/example/scripts}\nartifacts:\n  scripts: [{id: work, path: work.sh}]\n")
+	writeTestFile(t, filepath.Join(scripts, "work.sh"), "#!/bin/sh\nexit 0\n")
+	for _, fixture := range []struct{ name, path string }{
+		{"skills", "../preserve/testdata/markdown-existing/package"},
+		{"rules", "../../examples/minimal"},
+		{"scripts", scripts},
+	} {
+		source := filepath.Join(t.TempDir(), "plugin's files")
+		if err := os.CopyFS(source, os.DirFS(fixture.path)); err != nil {
+			t.Fatal(err)
+		}
+		for _, command := range []string{"install", "init"} {
+			root := t.TempDir()
+			app := NewApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, machineWith(), unreachableGitHub{})
+			preview := command == "init"
+			if preview {
+				_, msg, code := runSetupCLI(t, app, "install", source, "--agent", "codex", "--freshness", "none", "--lock-only", "--project", root)
+				if code != 0 {
+					t.Fatal(msg)
+				}
+			}
+			// Every one-removal subset has a smaller mask. Use its actual CLI
+			// outcome as the independent expectation for the printed alternatives.
+			contents := cli.PackageContents{Rules: fixture.name == "rules", Skills: fixture.name == "skills", Scripts: fixture.name == "scripts"}
+			layout := projectLayout(t.Context(), root, false, false, &contents)
+			valid := map[int]bool{}
+			for mask := 1; mask < 64; mask++ {
+				t.Run(fmt.Sprintf("%s/%s/%02d", fixture.name, command, mask), func(t *testing.T) {
+					project := root
+					args := []string{command, "--freshness", "none"}
+					if preview {
+						args = append(args, "--dry-run")
+					} else {
+						project = t.TempDir()
+						args = append(args, source)
+					}
+					args = append(args, "--project", project)
+					var requested []string
+					for i, id := range setup.SupportedAgents() {
+						if mask&(1<<i) != 0 {
+							requested = append(requested, id)
+							args = append(args, "--agent", id)
+						}
+					}
+					_, msg, code := runSetupCLI(t, app, args...)
+					if code == cli.ExitUsage && strings.Contains(msg, "Antigravity needs sharedSkills enabled") {
+						_, retry, found := strings.Cut(msg, "run\n")
+						if !found {
+							t.Fatal(msg)
+						}
+						line, _, _ := strings.Cut(retry, "\n")
+						_, msg, code = runSetupCLI(t, app, printedSetupArgs(t, project, line)...)
+					}
+					conflicts := layout.Conflicts(requested)
+					if (code == 0) != (len(conflicts) == 0) {
+						t.Fatalf("selection %v: conflicts %v, exit %d: %s", requested, conflicts, code, msg)
+					}
+					valid[mask] = code == 0
+					if code == 0 {
+						return
+					}
+					if !strings.Contains(msg, "cannot load") && !strings.Contains(msg, "would load") {
+						t.Fatal(msg)
+					}
+					var got []int
+					for line := range strings.SplitSeq(msg, "\n") {
+						label, retry, found := strings.Cut(line, "acr ")
+						if !found || !strings.HasPrefix(retry, "install ") && !strings.HasPrefix(retry, "init ") {
+							continue
+						}
+						removed := strings.TrimSuffix(strings.TrimPrefix(label, "Remove "), ": ")
+						wantAgents := setup.Union(requested)
+						i := slices.Index(wantAgents, removed)
+						if i < 0 {
+							t.Fatal(line)
+						}
+						wantAgents = slices.Delete(wantAgents, i, i+1)
+						argv := printedSetupArgs(t, project, "acr "+retry)
+						if slices.Contains(argv, "--dry-run") != preview || !strings.Contains(retry, "--freshness none") || argv[0] != command || !preview && !slices.Contains(argv, source) {
+							t.Fatal(line)
+						}
+						var ids []string
+						for i, arg := range argv {
+							if arg == "--agent" {
+								ids = append(ids, argv[i+1])
+							}
+						}
+						if !slices.Equal(ids, wantAgents) {
+							t.Fatalf("%s: want %v", line, wantAgents)
+						}
+						got = append(got, mask&^(1<<slices.Index(setup.SupportedAgents(), removed)))
+						out, stderr, code := runSetupCLI(t, app, argv...)
+						if code != 0 {
+							t.Fatalf("%s exited %d: %s %s", line, code, out, stderr)
+						}
+						if !preview {
+							saved := loadedProject(t, project)
+							if !slices.Equal(saved.Agents, wantAgents) || saved.Freshness != "none" || len(saved.Dependencies) != 1 || saved.Dependencies[0].Path != source {
+								t.Fatalf("%s saved %+v", line, saved)
+							}
+							// Each alternative starts with an empty project at the printed path.
+							if err := os.Rename(project, filepath.Join(t.TempDir(), "installed")); err != nil {
+								t.Fatal(err)
+							}
+							if err := os.Mkdir(project, 0755); err != nil {
+								t.Fatal(err)
+							}
+							continue
+						}
+						names := strings.Join(ids, ", ")
+						exact := strings.Contains(out, " for "+names+".") || strings.Contains(out, "\n"+names+"\n") || len(ids) == 1 && (strings.Contains(out, "select "+names+" with freshness") || strings.Contains(out, "selects "+names+" with freshness"))
+						if !exact {
+							t.Fatalf("%s exited %d: %s %s", line, code, out, stderr)
+						}
+					}
+					var want []int
+					for i := range setup.SupportedAgents() {
+						subset := mask &^ (1 << i)
+						if subset != mask && valid[subset] {
+							want = append(want, subset)
+						}
+					}
+					slices.Sort(want)
+					slices.Sort(got)
+					if !slices.Equal(got, want) {
+						t.Fatalf("offered %v, want %v: %s", got, want, msg)
+					}
+				})
+			}
+		}
 	}
 }

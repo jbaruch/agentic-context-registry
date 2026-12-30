@@ -422,7 +422,7 @@ func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
 	before := project.snapshot()
 	refused := project.run(4, "install", alpha.source, "--non-interactive")
 	project.assertUnchanged(before, "unsupported package")
-	if !strings.Contains(refused.stderr, "Nothing was written.") || !strings.Contains(refused.stderr, "acr init --agent antigravity --agent codex") {
+	if !strings.Contains(refused.stderr, "Nothing was written.") || strings.Contains(refused.stderr, "acr init --agent") || !strings.Contains(refused.stderr, "companion agent") {
 		t.Fatalf("install: %s", refused.stderr)
 	}
 	failed := project.run(4, "install", alpha.source, "--json")
@@ -525,9 +525,9 @@ func TestInitRecoveryCommandsLoadLockedPlugins(t *testing.T) {
 			project := newJourneyProject(t, github)
 			project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			before := project.snapshot()
-			out := project.run(4, "init", "--agent", "antigravity", "--agent", "cursor", "--agent", "claude-code", "--non-interactive")
+			out := project.run(4, "init", "--agent", "antigravity", "--agent", "cursor", "--agent", "codex", "--non-interactive")
 			project.assertUnchanged(before, "init conflict")
-			_, remedy, ok := strings.Cut(out.stderr, "Keep "+keep+": ")
+			_, remedy, ok := strings.Cut(out.stderr, "Remove "+map[string]string{"Cursor": "antigravity", "Antigravity": "cursor"}[keep]+": ")
 			if !ok || !strings.Contains(out.stderr, "1 skill") || strings.Contains(out.stderr, "retry your original") {
 				t.Fatal(out.stderr)
 			}
@@ -536,9 +536,7 @@ func TestInitRecoveryCommandsLoadLockedPlugins(t *testing.T) {
 			t.Setenv(journeySubprocessEndpoint, github.Endpoint())
 			t.Setenv("ACR_TEST_BINARY", os.Args[0])
 			const fixtureCLI = `acr() { "$ACR_TEST_BINARY" -- "$@"; }; `
-			if keep == "Antigravity" {
-				command += " --shared-skills"
-			}
+
 			fixed := pasteRecovery(t, dir, fixtureCLI+command)
 			_, next, ok := strings.Cut(fixed, "To load the locked plugins, run ")
 			if !ok {

@@ -38,7 +38,7 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 	}
 	message := err.TextMessage()
 	if untouched {
-		retry := cli.RecoveryCommand(ctx, command, nil)
+		retry := ""
 		if len(err.Choices) > 0 {
 			retry = cli.AfterSetupCommand(ctx, command)
 		}
@@ -81,7 +81,7 @@ func NewWindowsApplication(github dependency.GitHub) cli.Application {
 func checkWindowsSource(invocation cli.Invocation) error {
 	scheme, err := dependency.SourceScheme(invocation.Source)
 	if err != nil || scheme != dependency.SchemeGitHub || invocation.LocalPath != "" || invocation.Reconcile ||
-		len(invocation.Agents) != 0 || invocation.FreshnessExplicit || invocation.IfMissing || invocation.Downgrade != cli.DowngradeUnset {
+		len(invocation.Agents) != 0 || invocation.SharedSkills || invocation.FreshnessExplicit || invocation.IfMissing || invocation.Downgrade != cli.DowngradeUnset {
 		return dependency.WindowsProjectRefusal("Windows install and uninstall require an explicit remote GitHub source and an existing Codex configuration\nsetup and pinning options are not available")
 	}
 	return nil

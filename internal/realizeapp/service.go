@@ -636,12 +636,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			proposed := state.Project
 			proposed.Agents = slices.Sorted(slices.Values(slices.Concat(proposed.Agents, agentIDs)))
 			proposed.Agents = slices.Compact(proposed.Agents)
-			choice, options, optionErr := selectionOptions(ctx, root, proposed, lockedPackages, unsupported, state.Project.SharedSkills, cli.CommandRealize)
+			options, optionErr := selectionOptions(ctx, root, proposed, lockedPackages, unsupported, state.Project.SharedSkills)
 			if optionErr != nil {
 				return Result{}, optionErr
 			}
 			configureAll := cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})
-			unsupported.Choices = selectionCommands(ctx, choice, options, !state.Project.SharedSkills)
+			unsupported.Choices = SelectionCommands(ctx, options, !state.Project.SharedSkills)
 			if len(selected) > 0 && slices.ContainsFunc(options, func(o SelectionOption) bool { return slices.Equal(o.Agents, state.Project.Agents) }) {
 				unsupported.Choices = []string{"  - For all selected agents, run " + configureAll}
 			}

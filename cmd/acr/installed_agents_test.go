@@ -216,13 +216,13 @@ func TestVerifiedGrokExplicitRefusal(t *testing.T) {
 			t.Errorf("after refusal %s: %v", path, err)
 		}
 	}
-	_, retry, ok := strings.Cut(stderr.String(), "\nacr install ")
+	_, retry, ok := strings.Cut(stderr.String(), "Remove grok: acr install ")
 	if !ok {
 		t.Fatalf("no retry in %q", stderr)
 	}
 	// Let the shell parse the command exactly as pasted, then run the
 	// recovered argv through the same CLI.
-	command := "acr() { printf '%s\\0' \"$@\"; }\nacr install " + strings.TrimSuffix(retry, "\n")
+	command := "acr() { printf '%s\\0' \"$@\"; }\nacr install " + strings.SplitN(retry, "\n", 2)[0]
 	output, err := exec.Command("/bin/sh", "-c", command).Output()
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +241,7 @@ func TestVerifiedGrokExplicitRefusal(t *testing.T) {
 func TestVerifiedGrokTerminalRetry(t *testing.T) {
 	runner, root, stderr := firstInstallCLI(t, true, "1 3 5\n\n", "claude", "cursor-agent", "grok")
 	code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none"})
-	if code != 0 || strings.Count(stderr.String(), "Which agents") != 2 || !strings.Contains(stderr.String(), "Grok would load the same package skill") {
+	if code != 0 || strings.Count(stderr.String(), "Which agents") != 2 || !strings.Contains(stderr.String(), "would show each skill once per tree") {
 		t.Fatalf("retry exit %d: %s", code, stderr)
 	}
 	project, err := dependency.LoadProject(root)

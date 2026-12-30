@@ -38,10 +38,10 @@ func InitAgentFlags(agents []string, shared bool) []string {
 	return args
 }
 
-// WithFirstInstall records the policy selected during first-install setup for retries.
-func WithFirstInstall(ctx context.Context, policy string) context.Context {
+// WithSetupPolicy keeps the chosen policy when a setup retry bypasses the picker.
+func WithSetupPolicy(ctx context.Context, command Command, policy string) context.Context {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
-	line.firstInstall = true
+	line.firstInstall = command == CommandInstall
 	if policy != "" && !slices.ContainsFunc(line.options, func(option []string) bool {
 		return option[0] == "--freshness" || strings.HasPrefix(option[0], "--freshness=")
 	}) {
@@ -50,15 +50,19 @@ func WithFirstInstall(ctx context.Context, policy string) context.Context {
 	return context.WithValue(ctx, commandLineKey{}, line)
 }
 
+// IsFirstInstall reports whether the install command can save setup and package together.
+func IsFirstInstall(ctx context.Context) bool {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	return line.firstInstall
+}
+
 // AfterSetupCommand finishes the original operation after applying a setup choice.
 // First-install choices already include their own install command.
 func AfterSetupCommand(ctx context.Context, command Command) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
 	switch {
-	case line.firstInstall || command == CommandInit:
+	case line.command == CommandInstall || command == CommandInit:
 		return ""
-	case command == CommandInstall:
-		return InstallAfterSetupCommand(ctx)
 	default:
 		return line.recoveryCommand(command, []string{}, false)
 	}
@@ -67,8 +71,8 @@ func AfterSetupCommand(ctx context.Context, command Command) string {
 // SetupRecoveryCommand carries a verified selection through setup and the original install.
 func SetupRecoveryCommand(ctx context.Context, agents []string, shared bool) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
-	if line.firstInstall && !shared {
-		return line.recoveryCommand(CommandInstall, agents, false)
+	if line.firstInstall {
+		return line.recoveryCommand(CommandInstall, agents, shared)
 	}
 	setup := line.recoveryCommand(CommandInit, agents, shared)
 	if line.command != CommandInit {
@@ -78,8 +82,8 @@ func SetupRecoveryCommand(ctx context.Context, agents []string, shared bool) str
 			setup += "\nWhen ready to save this selection, run " + apply.recoveryCommand(CommandInit, agents, shared)
 		}
 	}
-	if line.firstInstall {
-		setup += "\nThen retry: " + InstallAfterSetupCommand(ctx)
+	if line.command == CommandInstall {
+		setup += "\nThen retry: " + line.recoveryCommand(CommandInstall, agents, shared)
 	}
 	return setup
 }
