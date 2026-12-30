@@ -419,17 +419,19 @@ func lockFollowUp(project string, state *State) string {
 	if state == nil {
 		return RealizeFollowUp(project)
 	}
-	for _, declaration := range state.Project.Dependencies {
-		if declaration.Requested != RequestedLocal {
+	needsInstall := len(state.Lock.Dependencies) < len(state.Project.Dependencies)
+	for _, d := range state.Project.Dependencies {
+		if d.Requested != RequestedLocal {
 			continue
 		}
-		_, err := authorizeLocal(project, declaration)
-		var local *LocalSourceError
-		if errors.As(err, &local) && local.Code == cli.CodeLocalSourceUnauthorized && !local.storeUnavailable {
-			return ".\nRun `" + declaration.authorizeCommand(project) + "` to authorize and refresh this directory."
+		row := DependencyStatus{Declaration: d, Locked: lockFor(*state, d.Source)}
+		problem, authorize := row.problem(project)
+		if authorize != "" {
+			return ".\nRun `" + authorize + "` to authorize and refresh this directory."
 		}
+		needsInstall = needsInstall || problem != ""
 	}
-	if len(state.Lock.Dependencies) < len(state.Project.Dependencies) {
+	if needsInstall {
 		return ".\nRun `" + cli.ProjectCommand(project, "acr", "install") + "` to finish resolving dependencies."
 	}
 	return RealizeFollowUp(project)
@@ -544,12 +546,16 @@ func describeDependencies(project string, state State) dependencyList {
 	var latest bool
 	for _, d := range state.Project.Dependencies {
 		row := DependencyStatus{Declaration: d, Locked: lockFor(state, d.Source)}
-		row.Problem = row.problem(project)
-		if row.Locked == nil && row.Problem != "not locked" {
-			row.Problem = "not locked. " + row.Problem
+		problem, authorize := row.problem(project)
+		row.Problem = problem
+		if row.Locked == nil && problem != "not locked" {
+			row.Problem = "not locked. " + problem
 		}
 		if row.Problem != "" {
 			problems = append(problems, diagnostic.Escape(d.Source)+": "+row.Problem)
+		}
+		if authorize != "" {
+			problems = append(problems, "To authorize and refresh this directory, run "+authorize)
 		}
 		latest = latest || d.Requested == "latest" && d.Hold == nil && !strings.HasPrefix(d.Source, "tessl:")
 		list.rows = append(list.rows, row)
@@ -564,48 +570,58 @@ func describeDependencies(project string, state State) dependencyList {
 	return list
 }
 
-func (status *DependencyStatus) problem(project string) string {
+const restoreVendor = "First restore the vendored tree from version control."
+
+func (status *DependencyStatus) problem(project string) (problem, authorize string) {
 	d := status.Declaration
 	if d.Requested == RequestedLocal {
 		root, err := authorizeLocal(project, d)
 		var local *LocalSourceError
 		if err != nil && !(errors.As(err, &local) && local.storeUnavailable) {
+			if local != nil && local.Code == cli.CodeLocalSourceUnauthorized {
+				authorize = d.authorizeCommand(project)
+			}
 			err = fmt.Errorf("local directory %q is not authorized on this machine", d.Path)
 			if _, pathErr := localRoot(project, d.Path); pathErr != nil {
-				err = fmt.Errorf("local directory %q is missing or inaccessible", d.Path)
+				err = fmt.Errorf("local directory %q is missing or inaccessible. Restore the local directory first", d.Path)
 			}
 		}
 		status.LocalAuthorization, status.localAuthorizationText = localNotice(d, status.Locked != nil, err)
 		if err != nil {
 			if local != nil && local.storeUnavailable {
-				return "local authorization store is unavailable"
+				return "local authorization store is unavailable. Correct the authorization store location or permissions first", ""
 			}
-			return err.Error()
+			return err.Error(), authorize
 		}
 		if status.Locked != nil {
 			_, actual, cleanup, err := snapshotLocal(root)
 			if err != nil {
-				return "local files could not be read or validated"
+				return "local files could not be read or validated", ""
 			}
 			if err := cleanup(); err != nil {
-				return diagnostic.Escape(err.Error())
+				return diagnostic.Escape(err.Error()), ""
 			}
 			if !status.Locked.matchesLocalContent(actual) {
-				return "local files changed"
+				return "local files changed", ""
 			}
 		}
 	}
 	if status.Locked == nil {
-		return "not locked"
+		if d.Requested == "vendored" {
+			if _, err := rebuildVendorLock(project, d); err != nil {
+				return restoreVendor, ""
+			}
+		}
+		return "not locked", ""
 	}
 	switch status.Locked.Kind {
 	case ResolutionVendor:
 		if _, _, err := materializeVendor(project, *status.Locked); err != nil {
-			return "vendored content is missing or differs from the lock"
+			return "vendored content is missing or differs from the lock. " + restoreVendor, ""
 		}
 	case ResolutionRelease, ResolutionCommit, ResolutionVersion, ResolutionLocal:
 	default:
-		return "unrecognized lock kind " + cli.DiagnosticToken(string(status.Locked.Kind))
+		return "unrecognized lock kind " + cli.DiagnosticToken(string(status.Locked.Kind)), ""
 	}
-	return ""
+	return "", ""
 }

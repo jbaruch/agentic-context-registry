@@ -1066,12 +1066,11 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 			}
 			var authorize string
 			if authorizations > 0 {
-				out, code := runPrintedRepair(t, remote, command)
-				_, rest, found := strings.Cut(out, "To authorize and refresh this directory, run `")
-				if code != 1 || !found {
-					t.Fatal(out)
+				_, rest, found := strings.Cut(report, "To authorize and refresh this directory, run ")
+				if !found {
+					t.Fatal(report)
 				}
-				authorize, _, _ = strings.Cut(rest, "`")
+				authorize, _, _ = strings.Cut(rest, "\n")
 			}
 			if scenario == "sibling collision" {
 				alias := filepath.Join(t.TempDir(), "alias")

@@ -341,8 +341,7 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	}
 	var pinRequired *dependency.TesslPinRequiredError
 	if errors.As(failure.Err, &pinRequired) {
-		packageRef := pinRequired.Source + "@" + pinRequired.Requested
-		return Notice{Code: failure.Code, Message: fmt.Sprintf("Tessl dependency %s has no content pin. Restore the reviewed lock or explicitly run `%s`.", packageRef, cli.ProjectCommand(root, "acr", "install", packageRef))}
+		return Notice{Code: failure.Code, Message: pinRequired.Error(), TextMessage: pinRequired.TextMessage()}
 	}
 	if failure.Code == CodeConflict {
 		target := ""

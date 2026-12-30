@@ -494,126 +494,158 @@ func TestChangedLocalSuppressesSiblingCommands(t *testing.T) {
 	}
 }
 
-func TestInstallAfterLocalReport(t *testing.T) {
-	for _, name := range []string{"missing", "unauthorized", "unusable-store", "changed", "unlocked"} {
-		t.Run(name, func(t *testing.T) {
-			project, source, service, _ := localFixture(t)
-			if err := os.WriteFile(filepath.Join(project, ProjectFilename), []byte("schemaVersion: 1\nagents: [codex]\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := service.InstallLocal(t.Context(), project, source, false); err != nil {
-				t.Fatal(err)
-			}
-			var reason, fix string
-			switch name {
-			case "missing":
-				if err := os.RemoveAll(source); err != nil {
-					t.Fatal(err)
-				}
-				reason, fix = "is missing", "Restore the local directory"
-			case "unauthorized":
-				t.Setenv("ACR_STATE_HOME", t.TempDir())
-				reason, fix = "not authorized", "To authorize and refresh"
-			case "unusable-store":
-				t.Setenv("ACR_STATE_HOME", filepath.Join(project, "state"))
-				reason, fix = "local authorization store is unavailable", "Correct the authorization store location or permissions"
-			case "changed":
-				if err := os.WriteFile(filepath.Join(source, "guidance.md"), []byte("edit"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				reason = "local files changed"
-			case "unlocked":
-				if err := os.Remove(filepath.Join(project, LockFilename)); err != nil {
-					t.Fatal(err)
-				}
-				reason = "not locked"
-			}
-			checkReportInstall(t, project, reason, fix)
-		})
-	}
-}
-
 func TestTwoMissingDirectoriesOfferNoUninstall(t *testing.T) {
 	t.Parallel()
 	declare := func(name string) Declaration {
 		return Declaration{Source: "github:owner/" + name, Requested: RequestedLocal, Path: name}
 	}
 	list := describeDependencies(t.TempDir(), State{Project: Project{Dependencies: []Declaration{declare("one"), declare("two")}}})
-	if strings.Count(list.recovery, "is missing or inaccessible\n") != 2 || strings.Contains(list.recovery, "uninstall") {
+	if strings.Count(list.recovery, "is missing or inaccessible.") != 2 || strings.Contains(list.recovery, "uninstall") {
 		t.Fatal(list.recovery)
 	}
 }
 
-func TestInstallAfterVendoredReport(t *testing.T) {
-	for _, name := range []string{"missing", "edited", "unlocked", "unlocked-missing"} {
-		t.Run(name, func(t *testing.T) {
-			project, lock := writeVendorFixture(t)
-			state := State{Project: Project{SchemaVersion: VendorSchemaVersion, Agents: []string{"codex"}, Dependencies: []Declaration{{Source: lock.Source, Requested: "vendored"}}}, Lock: Lockfile{SchemaVersion: VendorSchemaVersion, Dependencies: []LockedDependency{lock}}}
-			reason, fix := "vendored content", "restore the vendored tree from version control"
-			if strings.HasPrefix(name, "unlocked") {
-				state.Lock.Dependencies = nil
-				reason = "not locked"
-			}
-			if err := WriteState(project, state); err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(project, ".agents/vendor/example/orphan")
-			switch name {
-			case "missing", "unlocked-missing":
-				if err := os.RemoveAll(path); err != nil {
-					t.Fatal(err)
-				}
-			case "edited":
-				if err := os.WriteFile(filepath.Join(path, "rules/always.md"), []byte("edit"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			default:
-				fix = ""
-			}
-			checkReportInstall(t, project, reason, fix)
-		})
-	}
-}
-
-func checkReportInstall(t *testing.T, project, reason, fix string) {
-	t.Helper()
+func TestListRepair(t *testing.T) {
 	binary := localCallerBinary(t)
-	run := func(command string) (string, error) {
-		cmd := exec.Command(binary, command, "--project", project)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			return stderr.String(), err
-		}
-		return strings.TrimSpace(string(out)), nil
-	}
-	report, err := run("list")
-	if err != nil || !strings.Contains(report, reason) || !strings.Contains(report, "To repair, run ") {
-		t.Fatalf("list: %v, %s", err, report)
-	}
-	if other, err := run("outdated"); err != nil || other != report {
-		t.Fatalf("outdated: %v, %s; list: %s", err, other, report)
-	}
-	start := strings.Index(report, "acr ")
-	if start < 0 {
-		t.Fatalf("missing recovery command: %s", report)
-	}
-	command, _, _ := strings.Cut(report[start:], "\n")
 	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	got, err := exec.Command("sh", "-c", command).CombinedOutput()
-	if fix != "" {
-		if err == nil || !strings.Contains(string(got), fix) {
-			t.Fatalf("%s: %v, %s", command, err, got)
+	t.Chdir(t.TempDir())
+	for _, agents := range [][]string{nil, {"codex"}} {
+		for _, tc := range []struct {
+			name, reason, prerequisite string
+		}{
+			{"local missing", "is missing", "Restore the local directory"},
+			{"local edited", "local files changed", ""},
+			{"local unauthorized", "not authorized", ""},
+			{"local edited sibling", "local files changed", ""},
+			{"local unlocked", "not locked", ""},
+			{"local unusable store", "authorization store is unavailable", "Correct the authorization store location or permissions"},
+			{"vendor missing", "vendored content", "restore the vendored tree from version control"},
+			{"vendor edited", "vendored content", "restore the vendored tree from version control"},
+			{"vendor unlocked", "not locked", ""},
+			{"vendor unlocked missing", "not locked", "restore the vendored tree from version control"},
+		} {
+			t.Run(tc.name+"/"+strings.Join(agents, ""), func(t *testing.T) {
+				var project, path, originalStore string
+				if strings.HasPrefix(tc.name, "vendor") {
+					var lock LockedDependency
+					project, lock = writeVendorFixture(t)
+					state := State{
+						Project: Project{SchemaVersion: VendorSchemaVersion, Agents: agents, Dependencies: []Declaration{{Source: lock.Source, Requested: "vendored"}}},
+						Lock:    Lockfile{SchemaVersion: VendorSchemaVersion, Dependencies: []LockedDependency{lock}},
+					}
+					if strings.Contains(tc.name, "unlocked") {
+						state.Lock.Dependencies = nil
+					}
+					if err := WriteState(project, state); err != nil {
+						t.Fatal(err)
+					}
+					path = filepath.Join(project, ".agents/vendor/example/orphan")
+					if tc.name == "vendor edited" {
+						writeLocalTestFile(t, path, "rules/always.md", "edited", 0644)
+					}
+				} else {
+					var service *Service
+					project, path, service, _ = localFixture(t)
+					if len(agents) > 0 {
+						writeLocalTestFile(t, project, ProjectFilename, "schemaVersion: 1\nagents: [codex]\n", 0600)
+					}
+					if tc.name == "local edited sibling" {
+						sibling := filepath.Join(t.TempDir(), "acr tests")
+						if err := os.Mkdir(sibling, 0700); err != nil {
+							t.Fatal(err)
+						}
+						if err := ExtractPackageArchive(packageArchiveFor(t, "owner/sibling", "1.0.0", "original\n"), sibling); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := service.InstallLocal(t.Context(), project, sibling, false); err != nil {
+							t.Fatal(err)
+						}
+						t.Setenv("ACR_STATE_HOME", t.TempDir())
+					}
+					if _, err := service.InstallLocal(t.Context(), project, path, false); err != nil {
+						t.Fatal(err)
+					}
+					switch tc.name {
+					case "local edited", "local edited sibling":
+						writeLocalTestFile(t, path, "guidance.md", "edited", 0644)
+					case "local unauthorized":
+						t.Setenv("ACR_STATE_HOME", t.TempDir())
+					case "local unusable store":
+						originalStore = os.Getenv("ACR_STATE_HOME")
+						t.Setenv("ACR_STATE_HOME", filepath.Join(project, "state"))
+					case "local unlocked":
+						if err := os.Remove(filepath.Join(project, LockFilename)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				backup := filepath.Join(t.TempDir(), "original")
+				if strings.HasSuffix(tc.name, "missing") {
+					if err := os.Rename(path, backup); err != nil {
+						t.Fatal(err)
+					}
+				}
+				run := func(command string) string {
+					t.Helper()
+					out, err := exec.Command(binary, command, "--project", project).Output()
+					if err != nil {
+						t.Fatalf("%s: %v, %s", command, err, out)
+					}
+					return strings.TrimSpace(string(out))
+				}
+				report := run("list")
+				if !strings.Contains(report, tc.reason) || !strings.Contains(report, tc.prerequisite) {
+					t.Fatal(report)
+				}
+				if other := run("outdated"); other != report {
+					t.Fatalf("outdated: %s; list: %s", other, report)
+				}
+				switch tc.name {
+				case "local missing", "vendor missing", "vendor unlocked missing":
+					if err := os.Rename(backup, path); err != nil {
+						t.Fatal(err)
+					}
+				case "vendor edited":
+					writeLocalTestFile(t, path, "rules/always.md", "Always.\n", 0644)
+				case "local unusable store":
+					t.Setenv("ACR_STATE_HOME", originalStore)
+				}
+				lines := strings.Split(report, "\n")
+				_, install, ok := strings.Cut(lines[len(lines)-1], "To repair, run ")
+				if !ok || install != cli.ProjectCommand(project, "acr", "install") {
+					t.Fatal(report)
+				}
+				execute := func(command string) string {
+					t.Helper()
+					out, err := exec.Command("sh", "-c", command).CombinedOutput()
+					if err != nil {
+						t.Fatalf("%s: %v, %s", command, err, out)
+					}
+					return string(out)
+				}
+				if tc.name == "local unauthorized" || tc.name == "local edited sibling" {
+					if len(lines) < 3 || !strings.Contains(report, "not authorized") {
+						t.Fatal(report)
+					}
+					authorize, ok := strings.CutPrefix(lines[len(lines)-2], "To authorize and refresh this directory, run ")
+					if !ok || !strings.Contains(authorize, "--lock-only") {
+						t.Fatal(report)
+					}
+					result := execute(authorize)
+					if tc.name == "local edited sibling" && !strings.Contains(result, "Run `"+install+"`") {
+						t.Fatal(result)
+					}
+				}
+				execute(install)
+				healthy := " (authorized on this machine)"
+				if strings.HasPrefix(tc.name, "vendor") {
+					healthy = "vendored legacy sha256:"
+				}
+				if after := run("list"); strings.Contains(after, "To repair, run ") || !strings.Contains(after, healthy) {
+					t.Fatalf("after repair: %s", after)
+				}
+			})
 		}
-		return
-	}
-	if err != nil {
-		t.Fatalf("%s: %v, %s", command, err, got)
-	}
-	report, err = run("list")
-	if err != nil || strings.Contains(report, "To repair, run") {
-		t.Fatalf("after install: %v, %s", err, report)
 	}
 }
 

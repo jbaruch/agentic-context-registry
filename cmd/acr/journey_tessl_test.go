@@ -752,7 +752,16 @@ func TestCLITesslInstallMissingExactPins(t *testing.T) {
 			newTwoTesslRegistry(t)
 			project := newJourneyProject(t, nil)
 			reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: "+policy+"\ndependencies:\n  - source: tessl:acme/demo\n    requested: 1.2.3\n  - source: tessl:acme/other\n    requested: 1.2.3\n", 0o644)
-			if policy != "install" {
+			if policy == "install" {
+				out := project.run(cli.ExitOperational, "freshness", "run").output()
+				command := printedTesslInstall(t, out)
+				if output, exit := runPrintedRepair(t, project.composedClient(), command); exit != 0 {
+					t.Fatal(output)
+				}
+				if got := len(loadJourneyState(t, project).Lock.Dependencies); got != 1 {
+					t.Fatalf("accepted one package, locked %d", got)
+				}
+			} else {
 				for accepted := 1; accepted <= 2; accepted++ {
 					out := project.run(cli.ExitOperational, "install").output()
 					command := printedTesslInstall(t, out)

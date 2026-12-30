@@ -79,10 +79,7 @@ func TestLocalUnauthorizedInterruptedPathChange(t *testing.T) {
 		})
 		t.Fatalf("child returned %v", e)
 	}
-	binary := filepath.Join(t.TempDir(), "acr")
-	if output, err := exec.Command("go", "build", "-o", binary, "../../cmd/acr").CombinedOutput(); err != nil {
-		t.Fatalf("build CLI: %s %v", output, err)
-	}
+	binary := localCallerBinary(t)
 	for _, authorized := range []bool{false, true} {
 		t.Run(map[bool]string{false: "implicit-no-authorization", true: "explicit-recovery-control"}[authorized], func(t *testing.T) {
 			project, source, service, _ := localFixture(t)
@@ -138,7 +135,7 @@ func TestLocalUnauthorizedInterruptedPathChange(t *testing.T) {
 					}
 				}
 			} else {
-				if e == nil || !strings.Contains(string(out), "local_source_unauthorized") || !strings.Contains(string(out), "acr install file:") {
+				if e == nil || !strings.Contains(string(out), "local_source_unauthorized") || !strings.Contains(string(out), state.Project.Dependencies[0].authorizeCommand(project)) {
 					t.Fatalf("missing authorization refusal/explicit remedy: %s %v", out, e)
 				}
 				after := localRecoveryTree(t, project)
