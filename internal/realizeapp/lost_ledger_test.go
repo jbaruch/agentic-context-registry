@@ -190,17 +190,15 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 				if err := dependency.WriteState(project, state); err != nil {
 					t.Fatal(err)
 				}
-				if leaf == "renamed.sh" {
-					// Recovery cannot account for the executable under its old name.
-					old := tc.root + "/hooks/acr__example__first__session/session start.sh"
-					_, diag, exit := runCLI(t, app, "realize", "--project", project)
-					if exit != cli.ExitConflict || !strings.Contains(diag, old) {
-						t.Fatalf("uncovered hook: %d %s", exit, diag)
-					}
-					state.Lock.Realization = originalLedger
-					if err := dependency.WriteState(project, state); err != nil {
-						t.Fatal(err)
-					}
+				// Restoring the saved ownership ledger lets the ordinary update
+				// verify the original files, including the renamed executable.
+				_, diag, exit := runCLI(t, app, "realize", "--project", project)
+				if exit != cli.ExitConflict || !strings.Contains(diag, tc.config) {
+					t.Fatalf("unrecorded config: %d %s", exit, diag)
+				}
+				state.Lock.Realization = originalLedger
+				if err := dependency.WriteState(project, state); err != nil {
+					t.Fatal(err)
 				}
 				requireRealizedAndCurrent(t, app, project)
 				if got := string(readProjectFile(t, project, tc.root+"/hooks/acr__example__first__session/"+leaf)); got != updated {
@@ -234,6 +232,7 @@ func TestLostLedgerPreservesProjectContent(t *testing.T) {
 	for name, content := range projectConfig {
 		writeFixture(t, filepath.Join(project, name), []byte(content), 0644)
 	}
+	originalLedger := state.Lock.Realization
 	for _, version := range []string{"older", "newer"} {
 		writeFixture(t, filepath.Join(pkg.root, "skills/demo/SKILL.md"), []byte("# "+version+"\n"), 0644)
 		writeFixture(t, filepath.Join(pkg.root, "run.sh"), []byte("#!/bin/sh\necho "+version+"\n"), 0755)
@@ -248,11 +247,13 @@ func TestLostLedgerPreservesProjectContent(t *testing.T) {
 			if _, stderr, exit := runCLI(t, app, "realize", "--project", project); exit != cli.ExitConflict || !strings.Contains(stderr, shared) || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
 				t.Fatalf("lost shared skill ownership: exit %d, %s", exit, stderr)
 			}
-			if err := os.Rename(filepath.Join(project, shared), filepath.Join(project, "saved-skill.md")); err != nil {
+			state.Lock.Realization = originalLedger
+			if err := dependency.WriteState(project, state); err != nil {
 				t.Fatal(err)
 			}
 		}
 		requireRealizedAndCurrent(t, app, project)
+		originalLedger = loadStateForRecovery(t, project).Lock.Realization
 	}
 	for _, name := range []string{
 		".agents/skills/acr__example__first__demo/SKILL.md",
@@ -316,6 +317,16 @@ func TestLostLedgerWindowsHook(t *testing.T) {
 		if err := dependency.WriteState(project, state); err != nil {
 			t.Fatal(err)
 		}
+		if version == "new" {
+			const path = ".codex/config.toml"
+			_, diag, exit := runCLI(t, app, "realize", "--project", project)
+			if exit != cli.ExitConflict || !strings.Contains(diag, path) {
+				t.Fatal(diag)
+			}
+			if err := os.Rename(filepath.Join(project, path), filepath.Join(t.TempDir(), "saved.toml")); err != nil {
+				t.Fatal(err)
+			}
+		}
 		requireRealizedAndCurrent(t, app, project)
 	}
 	const config = ".codex/config.toml"
@@ -346,6 +357,18 @@ func TestLostLedgerAddedHook(t *testing.T) {
 	loader.packages[firstSource] = pkg
 	if err := dependency.WriteState(project, state); err != nil {
 		t.Fatal(err)
+	}
+	_, diag, exit := runCLI(t, app, "realize", "--project", project)
+	if exit != cli.ExitConflict {
+		t.Fatal(diag)
+	}
+	for _, config := range []string{".claude/settings.json", ".codex/config.toml"} {
+		if !strings.Contains(diag, config) {
+			t.Fatal(diag)
+		}
+		if err := os.Rename(filepath.Join(project, config), filepath.Join(t.TempDir(), filepath.Base(config))); err != nil {
+			t.Fatal(err)
+		}
 	}
 	requireRealizedAndCurrent(t, app, project)
 	for _, config := range []string{".claude/settings.json", ".codex/config.toml"} {

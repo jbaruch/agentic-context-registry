@@ -41,10 +41,8 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 		message += "\nNothing was written."
 	} else if untouched {
 		retry := cli.RecoveryCommand(ctx, command, nil)
-		completesCommand := strings.HasSuffix(message, "run "+retry)
-		message += "\nNothing was written."
-		if !completesCommand {
-			message += " Then retry: " + retry
+		if !strings.HasSuffix(message, "run "+retry) {
+			message += "\nThen retry: " + retry
 		}
 	}
 	exit, code := cli.ExitConflict, adapter.CodeUnsupportedAdapterCapability
@@ -60,6 +58,7 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 // the Unix setup, migration, freshness or release-notice applications.
 func NewWindowsApplication(github dependency.GitHub) cli.Application {
 	app := NewApplication(github)
+	app.service.platform = "windows"
 	return cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 		switch invocation.Command {
 		case cli.CommandInstall, cli.CommandUninstall:
@@ -91,6 +90,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	switch invocation.Command {
 	case cli.CommandInstall, cli.CommandUpdate:
 		if err := CheckMissingLock(invocation.ProjectDirectory); err != nil {
+			if files, ok := errors.AsType[unownedOutputs](err); ok {
+				return cli.Result{}, files.failure("Nothing was written.", cli.RecoveryCommand(ctx, invocation.Command, nil))
+			}
 			return cli.Result{}, err
 		}
 	}
@@ -104,7 +106,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandCheck:
 		mode = realize.ModeCheck
 	case cli.CommandVerify:
-		return application.service.verify(ctx, invocation.ProjectDirectory)
+		return verify(ctx, invocation.ProjectDirectory)
 	case cli.CommandUninstall:
 		return application.uninstall(ctx, invocation)
 	case cli.CommandInstall, cli.CommandUpdate, cli.CommandResume:
@@ -162,9 +164,6 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return output, failure
 	}
 	message := realizationMessage(mode, result)
-	if result.RebuiltLock {
-		message = "Rebuilt " + dependency.LockFilename + " from verified local sources.\n" + message
-	}
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
@@ -177,6 +176,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 // the first step. A failed realization leaves the written state in place and
 // names the plain 'acr realize' that finishes it.
 func (application *Application) resolveThenRealize(ctx context.Context, invocation cli.Invocation) (result cli.Result, err error) {
+	if invocation.Command == cli.CommandInstall {
+		ctx = context.WithValue(ctx, installCompilerKey{}, true)
+	}
 	if invocation.LocalPath != "" && invocation.ChooseInstallSetup != nil && !invocation.LockOnly {
 		var release func() error
 		ctx, release = dependency.WithLocalInstallSnapshot(ctx)
@@ -215,6 +217,9 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		realized, err = application.service.ApplyResolved(ctx, invocation.ProjectDirectory, change, true)
 	}
 	if err != nil {
+		if realized.RolledBack {
+			cli.ReportNotice(ctx, cli.Notice{Code: "transaction_rolled_back", Message: "Rolled back the interrupted transaction."})
+		}
 		var local *dependency.LocalSourceError
 		var advice *diagnostic.AdviceError
 		if invocation.Command == cli.CommandUpdate && invocation.Output != cli.OutputJSON &&
@@ -277,9 +282,14 @@ type resolvedRealization struct {
 // afterResolveError keeps the exit classification of a realization failure
 // and says what the dependency step already wrote. A dry run wrote nothing.
 func afterResolveError(ctx context.Context, err error, invocation cli.Invocation, changed bool) error {
-	status, retry := "Nothing was written.", invocation.Command
-	if changed && !invocation.DryRun {
-		status, retry = "agents.yaml and .agents/registry.lock were written. No native files changed.", cli.CommandRealize
+	status, retry := "Dependency resolution completed.", invocation.Command
+	if invocation.DryRun {
+		status = "Nothing was written."
+	} else if changed {
+		status, retry = "agents.yaml and .agents/registry.lock were written.", cli.CommandRealize
+	}
+	if files, ok := errors.AsType[unownedOutputs](err); ok {
+		return files.failure(status, cli.RecoveryCommand(ctx, invocation.Command, nil))
 	}
 	if duplicate := duplicateConfigRefusal(ctx, err, retry, status); duplicate != nil {
 		return duplicate
@@ -316,7 +326,7 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 	case changed:
 		boundary := "realization failed after %s and %s were written: "
 		if conflicts != nil {
-			boundary = "%s and %s were written. No native files changed." + separator
+			boundary = "%s and %s were written." + separator
 		}
 		followup := "fix the cause, then run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 		if conflicts != nil && conflicts.TextMessage() != "" {
@@ -473,12 +483,18 @@ func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, s
 	} else if !errors.As(err, &native) || native.Code != adapter.CodeDuplicateConfigEntry {
 		return nil
 	}
+	if status != "" {
+		remedy = status + " " + remedy
+	}
 	return cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Cause: err, Actionable: true}.WithMessage(
-		"%s\n%s %s %s", err.Error(), status, remedy, cli.RecoveryCommand(ctx, retry, nil))
+		"%s\n%s %s", err.Error(), remedy, cli.RecoveryCommand(ctx, retry, nil))
 }
 
 func realizationError(ctx context.Context, err error, invocation cli.Invocation) error {
 	command := invocation.Command
+	if files, ok := errors.AsType[unownedOutputs](err); ok {
+		return files.failure("", cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandRealize, invocation.Agents))
+	}
 	var usage *cli.Error
 	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_failed" || usage.Code == "realization_conflict") {
 		return usage
@@ -486,7 +502,7 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	if usage != nil && usage.Actionable && dependency.LocalCLIError(usage.Cause) != nil {
 		return usage
 	}
-	if duplicate := duplicateConfigRefusal(ctx, err, command, "Nothing was written."); duplicate != nil {
+	if duplicate := duplicateConfigRefusal(ctx, err, command, ""); duplicate != nil {
 		return duplicate
 	}
 	if local := dependency.LocalCLIError(err); local != nil {

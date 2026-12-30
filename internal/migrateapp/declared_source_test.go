@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/publishapp"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 	"github.com/jbaruch/agentic-context-registry/internal/setupapp"
 )
@@ -148,10 +150,28 @@ func TestMissingLocalLockProtectsEdits(t *testing.T) {
 	}
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	before = hashTreeWithModes(t, root)
-	_, stderr, exit = runCLI(t, app, args...)
+	t.Chdir(root)
+	_, stderr, exit = runCLI(t, app, "migrate", "tessl", "--non-interactive")
 	requireCommandLine(t, stderr, args...)
-	if exit != cli.ExitOperational || !strings.Contains(stderr, "\nacr install file:package --project '"+root+"'\n") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
+	if exit != cli.ExitOperational || !strings.Contains(stderr, "\nacr install file:package --lock-only --project '"+root+"'\nacr install --project '"+root+"'\n") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
 		t.Fatalf("copied declaration: %d %s", exit, stderr)
+	}
+	app.fallback = realizeapp.NewApplication(vendorPanicRemote{})
+	for line := range strings.SplitSeq(stderr, "\n") {
+		if !strings.HasPrefix(line, "acr install ") && !strings.HasPrefix(line, "acr migrate ") {
+			continue
+		}
+		t.Chdir(t.TempDir())
+		argv, err := exec.Command("sh", "-c", `acr() { printf '%s\0' "$@"; }`+"\n"+line).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, diag, code := runCLI(t, app, strings.Split(strings.TrimSuffix(string(argv), "\x00"), "\x00")...); code != 0 {
+			t.Fatalf("%s exited %d: %s", line, code, diag)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != string(content) {
+		t.Fatalf("recovery changed %s: %v", path, err)
 	}
 }
 

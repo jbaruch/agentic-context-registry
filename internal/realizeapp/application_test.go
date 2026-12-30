@@ -676,6 +676,7 @@ func writeFixture(t *testing.T, filename string, content []byte, mode os.FileMod
 
 func TestRealizeReportsRollbackBeforeStaleAgentOffer(t *testing.T) {
 	root := t.TempDir()
+	writeFixture(t, filepath.Join(root, dependency.LockFilename), []byte("schemaVersion: 2\n"), 0644)
 	after := []byte("schemaVersion: 2\nagents: [codex]\n")
 	writeFixture(t, filepath.Join(root, "agents.yaml"), after, 0644)
 	journal := fmt.Sprintf(`{"schemaVersion":1,"id":"interrupted","entries":[{"path":"agents.yaml","afterExists":true,"afterHash":"sha256:%x","afterMode":420}]}`, sha256.Sum256(after))

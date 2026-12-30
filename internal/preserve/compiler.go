@@ -2,6 +2,7 @@ package preserve
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -25,7 +26,11 @@ func (err *ConflictError) Error() string {
 }
 
 // Compiler is the production preservation-aware SharedCompiler.
-type Compiler struct{}
+type Compiler struct {
+	// CompareUnowned lets install compare a conflicting file to the output
+	// it could create after the user moves that file. It grants no merge proof.
+	CompareUnowned bool
+}
 
 // NewCompiler constructs the production preservation-aware compiler.
 func NewCompiler() *Compiler {
@@ -38,11 +43,20 @@ func (*Compiler) DiscoverIncludeGraph(project adapter.Snapshot, selectedRoots []
 }
 
 // CompileMarkdown implements adapter.SharedCompiler.
-func (*Compiler) CompileMarkdown(ctx context.Context, request adapter.MarkdownCompileRequest) (adapter.SharedCompilation, error) {
+func (c *Compiler) CompileMarkdown(ctx context.Context, request adapter.MarkdownCompileRequest) (adapter.SharedCompilation, error) {
 	if err := ctx.Err(); err != nil {
 		return adapter.SharedCompilation{}, err
 	}
-	return compileMarkdown(request)
+	result, err := compileMarkdown(request)
+	if err != nil && c.CompareUnowned && request.Target.Observed != nil && request.Target.Previous == nil {
+		observed := request.Target.Observed
+		request.Target.Observed = nil
+		if fresh, freshErr := compileMarkdown(request); freshErr == nil {
+			fresh.Proof = adapter.PreservationProof{ObservedHash: observed.Hash}
+			return fresh, nil
+		}
+	}
+	return result, err
 }
 
 // MarkdownUnmanagedFragments returns the content outside managed block spans.
@@ -73,11 +87,20 @@ func (*Compiler) PackageRuleBlockIDs(filename string, content []byte, agent stri
 
 // CompileConfig implements adapter.SharedCompiler. Structured compilation is
 // supplied by jsondoc.go and tomldoc.go.
-func (*Compiler) CompileConfig(ctx context.Context, request adapter.ConfigCompileRequest) (adapter.SharedCompilation, error) {
+func (c *Compiler) CompileConfig(ctx context.Context, request adapter.ConfigCompileRequest) (adapter.SharedCompilation, error) {
 	if err := ctx.Err(); err != nil {
 		return adapter.SharedCompilation{}, err
 	}
-	return compileConfig(request)
+	result, err := compileConfig(request)
+	if conflict, ok := errors.AsType[*ConflictError](err); ok && conflict.Code != CodeDuplicateConfigEntry && c.CompareUnowned && request.Target.Observed != nil && request.Target.Previous == nil {
+		observed := request.Target.Observed
+		request.Target.Observed = nil
+		if fresh, freshErr := compileConfig(request); freshErr == nil {
+			fresh.Proof = adapter.PreservationProof{ObservedHash: observed.Hash}
+			return fresh, nil
+		}
+	}
+	return result, err
 }
 
 func conflict(code, path, message string) error {

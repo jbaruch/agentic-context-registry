@@ -1,7 +1,6 @@
 package realizeapp
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +17,12 @@ import (
 )
 
 type hostChoiceKey struct{}
+type installCompilerKey struct{}
+
+func projectCompiler(ctx context.Context) *preserve.Compiler {
+	install, _ := ctx.Value(installCompilerKey{}).(bool)
+	return &preserve.Compiler{CompareUnowned: install}
+}
 
 type initMigrationKey struct{}
 
@@ -94,8 +99,8 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	}
 	if project.SharedSkills {
 		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
-		if skills > 0 && (!originalSharing || command == cli.CommandInstall) {
-			return checkNewSharedTrees(root, packages, originalSharing)
+		if skills > 0 && !originalSharing && command != cli.CommandInstall {
+			return checkNewSharedTrees(root, packages)
 		}
 	}
 	return nil
@@ -134,8 +139,8 @@ func selectionOptions(ctx context.Context, root *os.Root, project dependency.Pro
 			}
 			continue
 		}
-		if option.shared && skills && (!sharing || command == cli.CommandInstall) {
-			if err := checkNewSharedTrees(root, packages, sharing); err != nil {
+		if option.shared && skills && !sharing && command != cli.CommandInstall {
+			if err := checkNewSharedTrees(root, packages); err != nil {
 				var conflict *cli.Error
 				if errors.As(err, &conflict) && conflict.Code == "realization_conflict" {
 					continue
@@ -315,7 +320,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 			return err
 		}
 	}
-	compiler := preserve.NewCompiler()
+	compiler := projectCompiler(ctx)
 	var conflicts []adapter.SelectionConflict
 	if checkHosts {
 		conflicts, err = adapter.RuleHostConflicts(snapshot, ids, compiler, source, nil)
@@ -413,7 +418,7 @@ func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency
 
 // Before selecting a newly enabled shared tree, refuse an occupied destination.
 // The realization planner independently checks ownership at apply time.
-func checkNewSharedTrees(root *os.Root, packages []adapter.Package, alreadySharing bool) error {
+func checkNewSharedTrees(root *os.Root, packages []adapter.Package) error {
 	state, _, err := dependency.LoadRootStateForEdit(root)
 	if err != nil {
 		return err
@@ -429,9 +434,6 @@ func checkNewSharedTrees(root *os.Root, packages []adapter.Package, alreadyShari
 		}
 	}
 	for _, pkg := range packages {
-		if alreadySharing && slices.ContainsFunc(state.Lock.Dependencies, func(d dependency.LockedDependency) bool { return d.Source == pkg.Source }) {
-			continue
-		}
 		targets, err := adapter.SharedSkillIntents([]adapter.Package{pkg})
 		if err != nil {
 			return err
@@ -444,20 +446,11 @@ func checkNewSharedTrees(root *os.Root, packages []adapter.Package, alreadyShari
 			if err := realize.ValidateParentDirectories(root, file); err != nil {
 				return err
 			}
-			info, err := root.Lstat(file)
+			_, err := root.Lstat(file)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			} else if err != nil {
 				return err
-			}
-			if alreadySharing && info.Mode().IsRegular() && uint32(info.Mode().Perm()) == target.Mode {
-				current, err := adapter.SnapshotFromRoot(root).ReadFile(file)
-				if err != nil {
-					return err
-				}
-				if bytes.Equal(current.Content, target.Content) {
-					continue
-				}
 			}
 			return cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Actionable: true}.WithMessage("ACR does not own %s. Move it out of the shared skill tree and retry. Nothing was written.", file)
 		}

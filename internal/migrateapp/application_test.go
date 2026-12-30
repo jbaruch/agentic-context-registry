@@ -56,6 +56,7 @@ func TestFinalizeWithoutTesslInstallation(t *testing.T) {
 			root := t.TempDir()
 			runGitFixture(t, root, "init", "-q")
 			writeProjectFile(t, root, dependency.ProjectFilename, "schemaVersion: 2\nagents: [codex]\nfreshness: install\n")
+			writeProjectFile(t, root, dependency.LockFilename, "schemaVersion: 2\n")
 			service := newService(vendorPanicRemote{})
 			if _, err := service.realizer.Run(context.Background(), root, nil, realize.ModeApply); err != nil {
 				t.Fatalf("realize ACR state: %v", err)

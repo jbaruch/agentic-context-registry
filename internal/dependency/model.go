@@ -409,6 +409,42 @@ func LoadProject(root string) (Project, error) {
 	return state.Project, err
 }
 
+// MissingProjectLock detects a configured checkout before reading or changing its state.
+func MissingProjectLock(root *os.Root) bool {
+	if _, err := root.Lstat(LockFilename); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	_, err := root.Stat(ProjectFilename)
+	return err == nil
+}
+
+// CheckMissingProjectLock lets a pending rollback restore the lock or declarations first.
+func CheckMissingProjectLock(root *os.Root, platform string) error {
+	if !MissingProjectLock(root) {
+		return nil
+	}
+	images, _, err := realize.RootRecoveryBeforeImages(root, ProjectFilename, LockFilename)
+	if err != nil || len(images) != 0 {
+		return err
+	}
+	return MissingLockError(root.Name(), platform)
+}
+
+// MissingLockError gives the recovery command for a configured checkout.
+func MissingLockError(project, platform string) *cli.Error {
+	failure := cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Actionable: true}
+	if platform == "windows" {
+		return failure.WithMessage("%s is missing. Restore it from a backup or rebuild it on a supported Unix host.", LockFilename)
+	}
+	state, _, err := LoadStateForEdit(project)
+	if err != nil {
+		return failure.WithMessage("%s is missing. Restore it from a backup. ACR could not read the declared packages: %v", LockFilename, err)
+	}
+	commands := state.Project.SchemaUpgradeCommands(project)
+	failure.Message = LockFilename + " is missing. Restore it from a backup if you have one. Otherwise, to resolve the declared packages (latest may select newer versions), run\n" + strings.Join(commands, "\n")
+	return &failure
+}
+
 // LoadRootStateFiles reads state and its before-images from the selected checkout.
 func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error) {
 	return loadRootStateFiles(projectRoot, true, nil, false)

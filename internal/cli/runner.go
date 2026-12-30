@@ -87,11 +87,10 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 			original.project, err = filepath.Abs(original.project)
 		}
 		if err == nil && !filepath.IsAbs(original.project) {
-			var cwd string
-			cwd, err = os.Getwd()
+			var project []string
+			project, err = projectArgument(original.project)
 			if err == nil {
-				// Resolve symlinks before collapsing any ".." in the caller's path.
-				original.project, err = filepath.EvalSymlinks(cwd + string(os.PathSeparator) + original.project)
+				original.project, err = filepath.EvalSymlinks(project[1])
 			}
 		}
 		if err != nil {
@@ -410,7 +409,11 @@ func wantsJSON(args []string) bool {
 
 // InstallPreview shows a read-only first install in the selected project.
 func InstallPreview(project string) string {
-	return ProjectCommand(project, "acr", "install", "jbaruch/coding-policy", "--dry-run")
+	const example = "acr install jbaruch/coding-policy --dry-run"
+	if project == "" {
+		return example
+	}
+	return ProjectCommand(project, strings.Fields(example)...)
 }
 
 func rootHelp() string {

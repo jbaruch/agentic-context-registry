@@ -77,25 +77,9 @@ func (err *FileTooLargeError) message(human bool) string {
 	return diagnostic.Messagef(human, "%q exceeds %d MiB\nreduce the file size and retry", err.Path, maxSnapshotBytes>>20)
 }
 
-// NonRegularFileError reports a non-regular snapshot leaf or a refused symlink.
-// Target is set when the leaf is a symlink and names its canonical target
-// when known, otherwise its literal target, including one missing, outside, or
-// not a regular file. ReadFile itself leaves Target empty; instruction-root
-// and detection inspection fill it before refusing a symlink. A refused chain
-// also wraps the reason — the target is missing, it escapes the project, it
-// is not a regular file, or the chain takes too many hops — so the message
-// says why.
-type NonRegularFileError struct {
-	Path   string
-	Target string
-}
-
-func (err *NonRegularFileError) Error() string {
-	if err.Target != "" {
-		return fmt.Sprintf("%q: refused symlink target %q", err.Path, err.Target)
-	}
-	return fmt.Sprintf("%q must be a regular file, not a symlink or special file", err.Path)
-}
+// NonRegularFileError names a refused snapshot leaf. Instruction-host inspection
+// also supplies the canonical or literal destination of a symlink when known.
+type NonRegularFileError = realize.NonRegularFileError
 
 // ObservedEntry is one direct child returned by a snapshot that supports
 // directory inspection. Path always uses project-relative POSIX syntax.
@@ -388,7 +372,7 @@ func (snapshot *RootSnapshot) ReadDir(directory string) (result []ObservedEntry,
 		return nil, diagnostic.OpaqueError(err)
 	}
 	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("%q must be a directory, not a symlink or special file", directory)
+		return nil, &realize.NonDirectoryParentError{Path: directory}
 	}
 	dir, err := snapshot.root.Open(directory)
 	if err != nil {
@@ -483,7 +467,7 @@ func (snapshot *RootSnapshot) withRegularFile(path string, open openSnapshotFile
 		return 0, nil, diagnostic.OpaqueError(err)
 	}
 	if !info.Mode().IsRegular() {
-		return 0, &NonRegularFileError{Path: path}, nil
+		return 0, &NonRegularFileError{Path: path, Directory: info.IsDir()}, nil
 	}
 	file, err := open(snapshot.root, path)
 	if errors.Is(err, fs.ErrNotExist) {

@@ -563,6 +563,7 @@ func TestFreshnessJSONNamesSkippedHooks(t *testing.T) {
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	root := t.TempDir()
 	writeFixture(t, filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 13\nagents: [grok, copilot]\nfreshness: outdated\n"), 0600)
+	writeFixture(t, filepath.Join(root, dependency.LockFilename), []byte("schemaVersion: 2\n"), 0644)
 	app := NewApplication(noRemote{})
 	if _, diag, code := runCLI(t, app, "realize", "--project", root); code != 0 {
 		t.Fatal(diag)
@@ -598,6 +599,7 @@ func TestCopilotRetiresGeneratedHooksWithPersonalHandler(t *testing.T) {
 				root, app = copilotHookFixture(t, []string{"copilot"})
 			} else {
 				writeFixture(t, filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 13\nagents: [copilot]\nfreshness: outdated\n"), 0600)
+				writeFixture(t, filepath.Join(root, dependency.LockFilename), []byte("schemaVersion: 2\n"), 0644)
 			}
 			initRepository(t, root)
 			realizeGrokSubset(t, app, root)
@@ -669,6 +671,7 @@ func TestCopilotFreshnessSessions(t *testing.T) {
 			t.Fatal(diag)
 		}
 	}
+	writeFixture(t, filepath.Join(root, dependency.LockFilename), []byte("schemaVersion: 2\n"), 0644)
 	configure("copilot")
 	var config struct {
 		Hooks struct{ SessionStart []struct{ Bash string } }
@@ -758,6 +761,7 @@ func TestCopilotFreshnessMissingLockPreservesHookFile(t *testing.T) {
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	app := NewApplication(noRemote{})
 	writeFixture(t, filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 13\nagents: [copilot]\nfreshness: outdated\n"), 0600)
+	writeFixture(t, filepath.Join(root, dependency.LockFilename), []byte("schemaVersion: 2\n"), 0644)
 	realizeProject(t, app, root)
 	if err := os.Remove(filepath.Join(root, dependency.LockFilename)); err != nil {
 		t.Fatal(err)

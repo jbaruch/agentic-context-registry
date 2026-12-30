@@ -122,7 +122,7 @@ func authorizeLocal(project string, declaration Declaration) (string, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", localStoreError(declaration, err)
 		}
-		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, err)
+		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, errors.New("this machine has not authorized the directory"))
 	}
 	var record localAuthorization
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -161,6 +161,10 @@ func LocalNotice(ctx context.Context, project string, declaration Declaration) (
 }
 
 func localNotice(declaration Declaration, locked bool, err error) (message, text string) {
+	if local, ok := errors.AsType[*LocalSourceError](err); ok && local.Code == cli.CodeLocalSourceUnauthorized && !local.storeUnavailable {
+		message := fmt.Sprintf("This machine has not authorized local directory %q.", declaration.Path)
+		return message, diagnostic.Escape(message)
+	}
 	status := "authorized on this machine"
 	if err != nil {
 		status = "not authorized on this machine; " + diagnostic.Escape(err.Error())
@@ -188,13 +192,16 @@ func changeLocalAuthorization(project, source string, next *localAuthorization, 
 	return changeLocalAuthorizationWith(project, source, next, operation, writeAuthorization)
 }
 
-// UnavailableLocalPaths lists every local directory that cannot be used with
-// this checkout's current grants. Inspecting a declaration never grants access.
+// UnavailableLocalPaths lists the local declarations that need a grant on this machine.
 func (project Project) UnavailableLocalPaths(directory string) []string {
 	var missing []string
 	for _, declaration := range project.Dependencies {
 		if declaration.Requested == RequestedLocal {
 			if _, err := authorizeLocal(directory, declaration); err != nil {
+				local, ok := errors.AsType[*LocalSourceError](err)
+				if !ok || local.Code != cli.CodeLocalSourceUnauthorized || local.storeUnavailable {
+					continue
+				}
 				missing = append(missing, declaration.Path)
 			}
 		}
@@ -207,17 +214,9 @@ func (project Project) UnavailableLocalPaths(directory string) []string {
 func (project Project) SchemaUpgradeCommands(directory string) []string {
 	paths := project.UnavailableLocalPaths(directory)
 	slices.Sort(paths)
-	if len(paths) == 0 {
-		return []string{cli.ProjectCommand(directory, "acr", "install")}
+	var commands []string
+	for _, path := range paths {
+		commands = append(commands, cli.ProjectCommand(directory, "acr", "install", localInstallArgument(path), "--lock-only"))
 	}
-	commands := make([]string, 0, len(paths))
-	for i, path := range paths {
-		args := []string{"acr", "install", localInstallArgument(path)}
-		if i < len(paths)-1 {
-			// Realization needs every local package's grant.
-			args = append(args, "--lock-only")
-		}
-		commands = append(commands, cli.ProjectCommand(directory, args...))
-	}
-	return commands
+	return append(commands, cli.ProjectCommand(directory, "acr", "install"))
 }

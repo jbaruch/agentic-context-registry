@@ -717,7 +717,7 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 	switch response.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		message = fmt.Sprintf("GitHub access denied: %s", message)
-		advice = "run 'gh auth login' or configure Git HTTPS credentials and retry"
+		advice = "replace or unset GH_TOKEN and GITHUB_TOKEN if set, or run 'gh auth login' or configure Git HTTPS credentials, then retry"
 	case http.StatusNotFound:
 		target := "requested GitHub resource"
 		if repository.Owner != "" {

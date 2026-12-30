@@ -307,7 +307,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 				claim.hasJournal = true
 				return nil
 			}
-			return claim.fenceBusy(original, pendingOwner+". In that project, run '"+cli.ProjectCommand(".", "acr", "realize")+"'")
+			return claim.fenceBusy(original, pendingOwner+". In that project, run '"+cli.ProjectCommand(ownerPath, "acr", "realize")+"'")
 		case fence.draftRetirement && !staged:
 			return claim.fenceBusy(original, draftRetirementDetail, draftRetirementAdvice)
 		case fence.Retirement != "" && !staged:

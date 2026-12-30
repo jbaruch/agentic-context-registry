@@ -88,9 +88,9 @@ func TestMigrateClassifiesAReleaselessMappedSource(t *testing.T) {
 	const retry = "; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
 	const selection = `select an available release tag, then repeat the original migration with a --map value for this Tessl package using the same original FROM and SOURCE values and that tag`
 	const authentication = "verify the repository source; if it is private, authenticate with gh auth login, then repeat the original migration with the same options"
-	const publication = "In the producer repository, run 'acr migrate tessl-plugin --project '.'' and publish a stable release with 'acr publish --project '.''. Then repeat the original consumer migration with its project and mapping options."
+	const publication = "In the producer repository, run 'acr migrate tessl-plugin' and publish a stable release with 'acr publish'. Then repeat the original consumer migration with its project and mapping options."
 	const unpublished = "github:example/alpha has no published stable release: the repository is readable with the credentials in use, but GitHub reports no non-draft, non-prerelease release"
-	const denied = "GitHub access denied: \"fixture\"; run 'gh auth login' or configure Git HTTPS credentials and retry"
+	const denied = "GitHub access denied: \"fixture\"; replace or unset GH_TOKEN and GITHUB_TOKEN if set, or run 'gh auth login' or configure Git HTTPS credentials, then retry"
 	const prefix = "review\u202e"
 	longTag := prefix + strings.Repeat("x", 512)
 	longTagPath := "/repos/example/alpha/releases/tags/" + longTag
@@ -106,7 +106,7 @@ func TestMigrateClassifiesAReleaselessMappedSource(t *testing.T) {
 	}{
 		{name: "pinned unpublished", version: longTag, mapping: "",
 			statuses: map[string]int{longTagPath: 404, longPrefixedPath: 404, alphaLatest: 404, alphaRepo: 200}, bodies: map[string]string{alphaRepo: alphaReadable},
-			wantCode: cli.CodeSourceNotPublished, wantMessage: "\"github:example/alpha\" has no published stable release: the repository is readable with the credentials in use, but GitHub reports no non-draft, non-prerelease release, so Tessl version " + shownTag + " (tags " + shownTag + " and " + shownPrefixed + ") cannot resolve; In the producer repository, run 'acr migrate tessl-plugin --project '.'' and publish a stable release with 'acr publish --project '.''. Then repeat the original consumer migration with its project and mapping options.", wantRemedy: publication,
+			wantCode: cli.CodeSourceNotPublished, wantMessage: "\"github:example/alpha\" has no published stable release: the repository is readable with the credentials in use, but GitHub reports no non-draft, non-prerelease release, so Tessl version " + shownTag + " (tags " + shownTag + " and " + shownPrefixed + ") cannot resolve; In the producer repository, run 'acr migrate tessl-plugin' and publish a stable release with 'acr publish'. Then repeat the original consumer migration with its project and mapping options.", wantRemedy: publication,
 			wantRequests: []string{longTagPath, longPrefixedPath, alphaLatest, alphaRepo}},
 		{name: "pinned other stable", version: "1.0.0", mapping: "",
 			statuses: map[string]int{alphaPlainTag: 404, alphaVTag: 404, alphaLatest: 200}, bodies: map[string]string{alphaLatest: alphaStable},
@@ -118,7 +118,7 @@ func TestMigrateClassifiesAReleaselessMappedSource(t *testing.T) {
 			wantRequests: []string{alphaPlainTag, alphaVTag, alphaLatest, alphaRepo}},
 		{name: "latest unpublished", version: "latest", mapping: "",
 			statuses: map[string]int{alphaLatest: 404, alphaRepo: 200}, bodies: map[string]string{alphaRepo: alphaReadable},
-			wantCode: cli.CodeSourceNotPublished, wantMessage: "\"github:example/alpha\" has no published stable release: the repository is readable with the credentials in use, but GitHub reports no non-draft, non-prerelease release; In the producer repository, run 'acr migrate tessl-plugin --project '.'' and publish a stable release with 'acr publish --project '.''. Then repeat the original consumer migration with its project and mapping options.", wantRemedy: publication,
+			wantCode: cli.CodeSourceNotPublished, wantMessage: "\"github:example/alpha\" has no published stable release: the repository is readable with the credentials in use, but GitHub reports no non-draft, non-prerelease release; In the producer repository, run 'acr migrate tessl-plugin' and publish a stable release with 'acr publish'. Then repeat the original consumer migration with its project and mapping options.", wantRemedy: publication,
 			wantRequests: []string{alphaLatest, alphaRepo}},
 		{name: "latest missing or private", version: "latest", mapping: "",
 			statuses: map[string]int{alphaLatest: 404, alphaRepo: 404},
@@ -126,11 +126,11 @@ func TestMigrateClassifiesAReleaselessMappedSource(t *testing.T) {
 			wantRequests: []string{alphaLatest, alphaRepo}},
 		{name: "explicit unpublished", version: "1.0.0", mapping: "example/alpha=github:example/alpha@" + longTag,
 			statuses: map[string]int{longTagPath: 404, alphaLatest: 404, alphaRepo: 200}, bodies: map[string]string{alphaRepo: alphaReadable},
-			wantCode: cli.CodeSourceNotPublished, wantMessage: "\"github:example/alpha\" has no published stable release: the repository is readable with the credentials in use, but GitHub reports no non-draft, non-prerelease release, so requested tag " + shownTag + " cannot resolve; In the producer repository, run 'acr migrate tessl-plugin --project '.'' and publish a stable release with 'acr publish --project '.''. Then repeat the original consumer migration with its project and mapping options.", wantRemedy: publication,
+			wantCode: cli.CodeSourceNotPublished, wantMessage: "\"github:example/alpha\" has no published stable release: the repository is readable with the credentials in use, but GitHub reports no non-draft, non-prerelease release, so requested tag " + shownTag + " cannot resolve; In the producer repository, run 'acr migrate tessl-plugin' and publish a stable release with 'acr publish'. Then repeat the original consumer migration with its project and mapping options.", wantRemedy: publication,
 			wantRequests: []string{longTagPath, alphaLatest, alphaRepo}},
 		{name: "pinned inspection 403", version: "1.0.0", mapping: "",
 			statuses: map[string]int{alphaPlainTag: 404, alphaVTag: 404, alphaLatest: 403},
-			wantCode: cli.CodeTesslVersionUnavailable, wantMessage: "neither \"1.0.0\" nor \"v1.0.0\" is a release tag for \"github:example/alpha\"; release availability could not be inspected for \"github:example/alpha\": inspect releases for \"github:example/alpha\": GitHub access denied: \"fixture\"; run 'gh auth login' or configure Git HTTPS credentials and retry; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists", wantRemedy: "",
+			wantCode: cli.CodeTesslVersionUnavailable, wantMessage: "neither \"1.0.0\" nor \"v1.0.0\" is a release tag for \"github:example/alpha\"; release availability could not be inspected for \"github:example/alpha\": inspect releases for \"github:example/alpha\": GitHub access denied: \"fixture\"; replace or unset GH_TOKEN and GITHUB_TOKEN if set, or run 'gh auth login' or configure Git HTTPS credentials, then retry; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists", wantRemedy: "",
 			wantRequests: []string{alphaPlainTag, alphaVTag, alphaLatest}},
 		{name: "latest repository inspection 500", version: "latest", mapping: "",
 			statuses: map[string]int{alphaLatest: 404, alphaRepo: 500},
@@ -138,7 +138,7 @@ func TestMigrateClassifiesAReleaselessMappedSource(t *testing.T) {
 			wantRequests: []string{alphaLatest, alphaRepo}},
 		{name: "latest lookup 401", version: "latest", mapping: "",
 			statuses: map[string]int{alphaLatest: 401},
-			wantCode: "migrate_failed", wantMessage: "resolve requested \"latest\" for \"github:example/alpha\": resolve latest release for \"github:example/alpha\": GitHub access denied: \"fixture\"; run 'gh auth login' or configure Git HTTPS credentials and retry; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists", wantRemedy: "",
+			wantCode: "migrate_failed", wantMessage: "resolve requested \"latest\" for \"github:example/alpha\": resolve latest release for \"github:example/alpha\": GitHub access denied: \"fixture\"; replace or unset GH_TOKEN and GITHUB_TOKEN if set, or run 'gh auth login' or configure Git HTTPS credentials, then retry; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists", wantRemedy: "",
 			wantRequests: []string{alphaLatest}},
 		{name: "explicit mapped upstream stable", version: "1.0.0", mapping: "example/alpha=github:upstream/orbit@v1.0.0",
 			statuses: map[string]int{"/repos/upstream/orbit/releases/tags/v1.0.0": 404, "/repos/upstream/orbit/releases/latest": 200}, bodies: map[string]string{"/repos/upstream/orbit/releases/latest": alphaStable},

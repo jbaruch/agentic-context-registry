@@ -92,7 +92,8 @@ func journeyReviewRunners(t *testing.T) int {
 	stdout, stderr, exit := hostileRunCommand(t, command)
 	result := journeyResult(t, stdout)
 	if runners, ok := result["runners"].([]any); !ok || len(runners) != 0 ||
-		!strings.Contains(stdout, "No review ran.") || !strings.Contains(stdout, "Install a supported CLI") || exit != 0 || stderr != "" {
+		!strings.Contains(stdout, "No review ran.") || !strings.Contains(stdout, "Install claude") ||
+		!strings.Contains(stdout, "acr review --runner claude-code") || exit != 0 || stderr != "" {
 		t.Fatalf("runner discovery did not explain the missing CLI: %q / %q", stdout, stderr)
 	}
 	project.assertUnchanged(before, "acr review without --runner")

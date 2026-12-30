@@ -386,12 +386,6 @@ func outdatedMessage(report OutdatedReport, project string) string {
 	return message
 }
 
-// RealizeFollowUp ends the message of a command that wrote dependency state
-// without realizing it.
-func RealizeFollowUp(projectDirectory string) string {
-	return ".\nRun '" + cli.ProjectCommand(projectDirectory, "acr", "realize") + "' to materialize locked artifacts."
-}
-
 func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	if invocation.Command == cli.CommandResume && !result.Changed {
 		identity := diagnostic.Escape(invocation.Source)
@@ -423,7 +417,16 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 		}
 	}
 	if !invocation.DryRun && invocation.LockOnly {
-		message += RealizeFollowUp(invocation.ProjectDirectory)
+		root := invocation.ProjectDirectory
+		followUp := "Run '" + cli.ProjectCommand(root, "acr", "realize") + "' to materialize locked artifacts."
+		if invocation.LocalPath != "" && result.proposed != nil {
+			state := result.proposed
+			commands := state.Project.SchemaUpgradeCommands(root)
+			if len(commands) > 1 || len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
+				followUp = "Run\n" + commands[0]
+			}
+		}
+		message += ".\n" + followUp
 	} else {
 		message += "."
 	}
@@ -594,6 +597,9 @@ func describeDependencies(project string, state State) dependencyList {
 	}
 	if len(reasons) != 0 {
 		closing := "If " + LockFilename + " was reviewed or committed, restore it first. Then run the installer, which stops at the first problem and names its fix: " + cli.ProjectCommand(project, "acr", "install")
+		if commands := state.Project.SchemaUpgradeCommands(project); len(commands) > 1 {
+			closing = "If " + LockFilename + " was reviewed or committed, restore it first. Then run these commands in order:\n" + strings.Join(commands, "\n")
+		}
 		list.recovery = strings.Join(append(reasons, closing), "\n")
 	}
 	return list
@@ -603,11 +609,11 @@ func (status *DependencyStatus) healthProblem(project string) string {
 	d := status.Declaration
 	if d.Requested == RequestedLocal {
 		root, err := authorizeLocal(project, d)
+		status.LocalAuthorization, status.localAuthorizationText = localNotice(d, status.Locked != nil, err)
 		var local *LocalSourceError
 		if err != nil && !(errors.As(err, &local) && local.storeUnavailable) {
 			err = errors.New("local directory is not authorized on this machine")
 		}
-		status.LocalAuthorization, status.localAuthorizationText = localNotice(d, status.Locked != nil, err)
 		if err != nil {
 			if _, pathErr := localRoot(project, d.Path); pathErr != nil {
 				status.directoryMissing = true

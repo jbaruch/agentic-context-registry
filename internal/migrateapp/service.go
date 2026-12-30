@@ -356,7 +356,8 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	localPaths := desired.UnlockedLocalPaths()
 	if err := dependency.NewService(service.resolver).ResolveMissingPins(ctx, projectDirectory, &desired); err != nil {
 		if source, ok := errors.AsType[*dependency.LocalSourceError](err); ok && source.Code == cli.CodeLocalSourceUnauthorized && source.InstallCommand != "" {
-			return migrate.MigrationReport{}, recoveryError(source.Code, "Local authorization is required. Nothing was written.", "To authorize the directory, run", err, source.InstallCommand)
+			commands := desired.Project.SchemaUpgradeCommands(projectDirectory)
+			return migrate.MigrationReport{}, recoveryError(source.Code, "This machine has not authorized the following local directories.", "Run these commands in order:", err, commands...)
 		}
 		return migrate.MigrationReport{}, err
 	}
@@ -615,6 +616,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			return migrate.MigrationReport{}, err
 		}
 		report.Notes = append(report.Notes, legacyNotes...)
+		for _, notice := range applied.Notices {
+			note := realize.TransactionNote{Code: notice.Code, Path: notice.Path, Message: notice.Message}
+			if !slices.Contains(preview.Plan.TransactionNotes, note) {
+				addTransactionNotes(&report, []realize.TransactionNote{note})
+			}
+		}
 		report.DryRun = false
 		for _, op := range applied.EvidenceChanges {
 			report.Plan.Operations = append(report.Plan.Operations, migrate.MigrationOperation{Kind: string(op.Kind), Path: filepath.ToSlash(op.Path)})
@@ -1695,7 +1702,7 @@ func (service *Service) classifyReleaseFailure(ctx context.Context, mapping migr
 	return sourceNotPublished(mapping.Source, detail, cause)
 }
 
-var sourceNotPublishedRemedy = "In the producer repository, run '" + cli.ProjectCommand(".", "acr", "migrate", "tessl-plugin") + "' and publish a stable release with '" + cli.ProjectCommand(".", "acr", "publish") + "'. Then repeat the original consumer migration with its project and mapping options."
+const sourceNotPublishedRemedy = "In the producer repository, run 'acr migrate tessl-plugin' and publish a stable release with 'acr publish'. Then repeat the original consumer migration with its project and mapping options."
 
 // sourceNotPublished names a readable repository that publishes no stable
 // release. Drafts and prereleases are not stable releases, so a repository

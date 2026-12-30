@@ -41,9 +41,11 @@ func (in Invocation) AuthorCommand() diagnostic.CommandLine {
 		flag("--skill", in.EvalSkill)
 		flag("--runner", in.EvalRunner)
 	}
-	if in.explicitDefaultProject || in.ProjectDirectory != "." {
-		flag("--project", in.ProjectDirectory)
+	project, err := projectArgument(in.ProjectDirectory)
+	if err != nil {
+		return noProjectCommand
 	}
+	args = append(args, project...)
 	if in.Command == CommandLint {
 		flag("--root", in.SkillPackageRoot)
 		if in.SkillMaxLines > 0 {

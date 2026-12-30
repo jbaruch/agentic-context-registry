@@ -78,7 +78,7 @@ func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 	err := yaml.Unmarshal([]byte(out), &actual)
 	normalizeSelection(&actual)
 	if err != nil || !reflect.DeepEqual(actual, next) {
-		return nil, fmt.Errorf("could not preserve the layout of agents.yaml while updating the project selection. Nothing was written")
+		return nil, fmt.Errorf("could not preserve the layout of agents.yaml while updating the project selection")
 	}
 	return []byte(out), nil
 }

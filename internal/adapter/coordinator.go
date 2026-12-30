@@ -2,8 +2,10 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"runtime"
 	"slices"
 	"sort"
@@ -20,6 +22,7 @@ import (
 // persisting that selection, is outside #10's scope.
 type Coordinator struct {
 	ProjectInstructions []byte
+	CompareUnowned      bool
 	adapters            []Adapter
 	compiler            SharedCompiler
 	visible             []string
@@ -135,7 +138,12 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 	for index, run := range runs {
 		sources[index] = adapterRender{Descriptor: run.descriptor, Outputs: run.outputs}
 	}
-	intents, notices, err := compileOutputsAndNotices(ctx, project, previous, coordinator.compiler, sources, targetOptions...)
+	extra := ProjectionConflicts{Paths: make(map[string]string)}
+	observed := project
+	if coordinator.CompareUnowned {
+		observed = projectionSnapshot{project, &extra}
+	}
+	intents, notices, err := compileOutputsAndNotices(ctx, observed, previous, coordinator.compiler, sources, targetOptions...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -156,10 +164,22 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 			})
 		}
 		if err := run.adapter.Validate(ctx, ValidateRequest{Project: project, Packages: packages, Plan: run.plan, Files: candidates, Previous: previous}); err != nil {
-			return nil, nil, fmt.Errorf("adapter %q validate: %w", run.descriptor.ID, err)
+			failure := fmt.Errorf("adapter %q validate: %w", run.descriptor.ID, err)
+			files, ok := errors.AsType[*ProjectionConflicts](err)
+			if !ok {
+				return nil, nil, failure
+			}
+			if extra.error == nil {
+				extra.error = failure
+			}
+			maps.Copy(extra.Paths, files.Paths)
 		}
 	}
 
+	if extra.error != nil {
+		extra.Intents = intents
+		return nil, nil, &extra
+	}
 	sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	return intents, append(notices, skipped...), nil
 }

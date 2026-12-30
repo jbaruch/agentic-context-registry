@@ -235,19 +235,34 @@ func TestSavedNoticeAndCurrentCheckReachSuccessiveSessions(t *testing.T) {
 	}
 }
 
+func TestSessionWithoutStandardInput(t *testing.T) {
+	hook := installTestHook(t, t.TempDir(), ".claude", PolicyInstall, "")
+	cmd := exec.Command("/bin/bash", "-c", `exec "$0" "$@" <&-`, "/bin/bash", hook, "--policy", "install")
+	cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN=/bin/echo", "GROK_HOOK_EVENT=")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "freshness run --project") {
+		t.Fatalf("session: %s, %v", out, err)
+	}
+}
+
 func TestGrokSessionKeepsSavedNotice(t *testing.T) {
 	const grokInput = `{"session_id": "current", "sessionId": "current"}`
 	for _, test := range []struct {
 		name, agent, input string
 		env                []string
 		shown              bool
+		diagnostic         string
 	}{
-		{"Grok", ".claude", grokInput, []string{"CLAUDECODE=", "CURSOR_VERSION="}, false},
-		{"Grok in Claude Code", ".claude", grokInput, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, false},
-		{"Grok in Cursor", ".claude", grokInput, []string{"CLAUDECODE=", "CURSOR_VERSION=3.9"}, false},
-		{"Grok using the Cursor translator", ".cursor", `{"session_id": "current"}`, []string{"CURSOR_VERSION=3.9"}, false},
-		{"Cursor in Grok", ".cursor", `{"session_id": "other"}`, []string{"CURSOR_VERSION=3.9"}, true},
-		{"Claude Code in Grok", ".claude", `{"session_id": "current"}`, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, true},
+		{"Grok", ".claude", grokInput, []string{"CLAUDECODE=", "CURSOR_VERSION="}, false, ""},
+		{"Grok in Claude Code", ".claude", grokInput, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, false, ""},
+		{"Grok in Cursor", ".claude", grokInput, []string{"CLAUDECODE=", "CURSOR_VERSION=3.9"}, false, ""},
+		{"Grok with Cursor's hook", ".cursor", `{"session_id": "current"}`, []string{"CLAUDECODE=", "CURSOR_VERSION=3.9"}, false, ""},
+		{"Cursor in Grok", ".cursor", `{"session_id": "other"}`, []string{"CLAUDECODE=", "CURSOR_VERSION=3.9"}, true, ""},
+		{"Claude Code in Grok", ".claude", `{"session_id": "current"}`, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, true, ""},
+		{"Copilot in Grok", ".claude", `{"session_id": "other"}`, []string{"CLAUDECODE=", "CURSOR_VERSION="}, true, ""},
+		{"Codex in Grok", ".codex", `{"session_id": "other"}`, []string{"CLAUDECODE=", "CURSOR_VERSION="}, true, ""},
+		{"malformed input", ".claude", `{`, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, false, "Check the hook's JSON input."},
+		{"empty input", ".claude", "", []string{"CLAUDECODE=1", "CURSOR_VERSION="}, false, "Check the hook's JSON input."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -269,7 +284,12 @@ func TestGrokSessionKeepsSavedNotice(t *testing.T) {
 			nested := exec.Command("/bin/bash", hook, "--policy", "install")
 			nested.Env = append(append(env, "ACR_BIN=true", "GROK_HOOK_EVENT=session_start", "GROK_SESSION_ID=current"), test.env...)
 			nested.Stdin = strings.NewReader(test.input)
+			var stderr bytes.Buffer
+			nested.Stderr = &stderr
 			out, err := nested.Output()
+			if (stderr.Len() != 0) != (test.diagnostic != "") || !strings.Contains(stderr.String(), test.diagnostic) {
+				t.Fatalf("diagnostic = %q, want %q", stderr.String(), test.diagnostic)
+			}
 			if err != nil || strings.Contains(string(out), "freshness run --project") != test.shown {
 				t.Fatalf("session: %s, %v; want shown = %t", out, err, test.shown)
 			}

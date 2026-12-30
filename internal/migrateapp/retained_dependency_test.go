@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -244,6 +245,67 @@ func TestMigrateRetainsUnrelatedDependenciesOnExplicitMapping(t *testing.T) {
 				t.Fatalf("repeat changed the project: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
 			}
 		})
+	}
+}
+
+func TestMigrationReportsDirectoryCleanupFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("directory permissions do not bind the superuser")
+	}
+	root := seedConsumer(t)
+	remote := retainedRemote(t)
+	remote.archives["other/pinned"] = hostileArchive(t, "other/pinned", map[string]string{
+		"skills/pinned/SKILL.md": "# Pinned\n",
+	})
+	state := seedRetainedState(t, root, remote)
+	const skill = ".claude/skills/acr__other__pinned__pinned"
+	var receipt realize.AppliedReceipt
+	if err := json.Unmarshal([]byte(readProjectFile(t, root, ".agents/.acr-applied.json")), &receipt); err != nil {
+		t.Fatal(err)
+	}
+	recorded := false
+	for _, binding := range receipt.Directories {
+		if binding.Path == skill {
+			recorded = true
+		}
+	}
+	state, _, err := dependency.PruneDependency(state, retainedPinnedSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	// Allow the incoming skill's files to be installed on the read-only surface.
+	surface := filepath.Join(root, ".claude/skills")
+	if err := os.Mkdir(filepath.Join(surface, "acr__example__alpha__review-change"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(surface, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(surface, 0o755); err != nil {
+			t.Error(err)
+		}
+	})
+	mappings, err := migrate.ParseInlineMappings([]string{"example/alpha=github:example/alpha@v1.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := newService(remote).Migrate(t.Context(), root, Options{CLIMappings: mappings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, skill))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("dropped skill directory = %v, %v; want empty", entries, err)
+	}
+	reported := slices.ContainsFunc(report.Notes, func(note migrate.CoexistenceNote) bool {
+		return note.Code == "directory_cleanup_skipped" && note.Path == skill && strings.Contains(note.Detail, "permission denied")
+	})
+	if reported != recorded {
+		t.Fatalf("cleanup failure for %s: recorded=%t, reported notes=%+v", skill, recorded, report.Notes)
 	}
 }
 

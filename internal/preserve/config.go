@@ -166,6 +166,9 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 		if !exists {
 			return adapter.SharedCompilation{}, conflict(CodeConfigConflict, request.Target.Path, fmt.Sprintf("compiled config entry %q has no owned raw value", identity))
 		}
+		if location := previous[desiredOwnerKey(entry)]; request.Target.Previous == nil && location != nil && !bytes.Equal(location.raw, raw) {
+			managedIntact = managedIntact && request.Format == adapter.ConfigJSON && keepForeignLayout(location, entry)
+		}
 		managed = append(managed, adapter.ManagedResult{
 			Owner: entry.Owner, Kind: realize.ArtifactStructuredEntry,
 			ManagedHash: structuredEntryHash(request.Format, entry.Container, entry.Kind, entry.Key, raw),

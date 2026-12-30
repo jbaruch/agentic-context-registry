@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -49,36 +49,22 @@ func editRecovery(path string, shared bool, command string) string {
 	return fmt.Sprintf("To keep your edits, move %q to an unused backup name, then run %s\nCompare the files before restoring your own prose outside managed blocks.", path, command)
 }
 
-func (service *Service) verify(ctx context.Context, projectDirectory string) (cli.Result, error) {
+func verify(ctx context.Context, projectDirectory string) (cli.Result, error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
 		return cli.Result{}, err
 	}
 	defer root.Close()
+	if dependency.MissingProjectLock(root) {
+		failure := dependency.MissingLockError(projectDirectory, runtime.GOOS)
+		failure.Code, failure.ExitCode = "tracked_realization_unverified", cli.ExitChanges
+		return cli.Result{}, failure
+	}
 	state, files, err := dependency.LoadRootStateFiles(root)
 	if err != nil {
 		return cli.Result{}, err
 	}
-	if files[0].BeforeExists && !files[1].BeforeExists {
-		// Only a full preview checks the skill trees and ownership of omitted outputs.
-		preview := cli.Invocation{Command: cli.CommandRealize, ProjectDirectory: projectDirectory, DryRun: true}
-		_, err := service.runRootStateFrom(ctx, root, state, files, state, nil, realize.ModeDryRun, nil, nil, nil, &preview)
-		command := cli.ProjectCommand(projectDirectory, "acr", "realize")
-		if err != nil {
-			var failure *cli.Error
-			if errors.As(err, &failure) {
-				failure.Code, failure.ExitCode = "tracked_realization_unverified", cli.ExitChanges
-				return cli.Result{}, failure
-			}
-			var native *adapter.NativeValidationError
-			if errors.As(err, &native) && native.Code == adapter.CodeInvalidSkillTree {
-				return cli.Result{}, verifyError(err, "%s is missing.\n%v\nMove any unexpected file outside the skill tree before running %s", dependency.LockFilename, err, command)
-			}
-			return cli.Result{}, verifyError(err, "%s is missing.\n%v", dependency.LockFilename, err)
-		}
-		return cli.Result{}, verifyError(nil, "%s is missing. Run %s", dependency.LockFilename, command)
-	}
-	if !files[0].BeforeExists || !state.Project.TrackRealized ||
+	if !files[0].BeforeExists || !files[1].BeforeExists || !state.Project.TrackRealized ||
 		state.Lock.Realization == nil || state.Lock.RealizationHash == "" {
 		const cause = "no complete tracked realization was recorded"
 		const checkout = "use a checkout containing agents.yaml, .agents/registry.lock and the realized files"

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"runtime"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -62,11 +63,16 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return result, applyError(commandErr, err, invocation.ProjectDirectory)
 	}
 	defer root.Close()
+	if invocation.Command == cli.CommandRealize {
+		if err := dependency.CheckMissingProjectLock(root, runtime.GOOS); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	// State the command cannot load is the command's to refuse.
 	before, _, beforeErr := dependency.LoadRootStateForEdit(root)
 	result, commandErr := application.inner.Execute(ctx, invocation)
 	if preview {
-		if before.UpgradeFrom != 0 {
+		if local, ok := errors.AsType[*dependency.LocalSourceError](commandErr); before.UpgradeFrom != 0 && !(ok && local.Code == cli.CodeLocalSourceUnauthorized) {
 			result.Notices = append(result.Notices, cli.Notice{Code: "schema_upgrade_pending",
 				Message: fmt.Sprintf("To upgrade agents.yaml from schemaVersion %d to %d, run\n%s", before.UpgradeFrom, before.Project.SchemaVersion, strings.Join(before.Project.SchemaUpgradeCommands(invocation.ProjectDirectory), "\n"))})
 		}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -114,16 +116,36 @@ func ProjectCommand(root string, words ...string) string {
 	return renderProjectCommand(words, root, nil)
 }
 
+const noProjectCommand = "restore access to the working directory and retry the original command"
+
+// projectArgument keeps ".." after symlinks meaningful in a copied command.
+func projectArgument(root string) ([]string, error) {
+	if !filepath.IsAbs(root) {
+		var err error
+		if filepath.Separator == '/' && root != "" && root != "." {
+			var cwd string
+			cwd, err = os.Getwd()
+			root = strings.TrimSuffix(cwd, "/") + "/" + root
+		} else {
+			root, err = filepath.Abs(root)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return []string{"--project", root}, nil
+}
+
 func renderProjectCommand(words []string, root string, operands []string) string {
 	args := make([]string, 0, len(words)+len(operands)+3)
 	for _, word := range words {
 		args = append(args, recoveryWord(word, false))
 	}
-	if strings.HasPrefix(root, "-") {
-		args = append(args, recoveryWord("--project="+root, false))
-	} else if root != "" {
-		args = append(args, "--project", recoveryWord(root, true))
+	project, err := projectArgument(root)
+	if err != nil {
+		return noProjectCommand
 	}
+	args = append(args, project[0], recoveryWord(project[1], true))
 	if len(operands) > 0 {
 		args = append(args, "--")
 		for _, operand := range operands {
