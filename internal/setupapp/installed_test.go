@@ -1343,16 +1343,23 @@ func TestUnattendedMaintenanceLeavesOptionalAgentSelectionToStatus(t *testing.T)
 }
 
 func TestInitWithDeclaredPackagesAndNoLock(t *testing.T) {
-	root := configuredProject(t, "schemaVersion: 2\nagents: [codex]\nfreshness: none\ndependencies: [{source: github:example/pkg, requested: local, path: package}]\n")
-	t.Chdir(root)
-	if err := os.Symlink(t.TempDir(), "alias"); err != nil {
+	root := configuredProject(t, "schemaVersion: 2\nagents: [codex]\nfreshness: none\ndependencies: [{source: github:example/minimal-plugin, requested: local, path: package}]\n")
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	if err := os.CopyFS(filepath.Join(root, "package"), os.DirFS("../../examples/minimal")); err != nil {
 		t.Fatal(err)
 	}
-	app := installedApplication(nil, &recordingPrompter{}, nil, "codex")
+	t.Chdir(t.TempDir())
+	if err := os.Symlink(filepath.Join(root, "package"), "alias"); err != nil {
+		t.Fatal(err)
+	}
+	app := installedApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, nil, "codex")
 	out, diag, exit := runSetupCLI(t, app, "init", "--agent", "codex", "--freshness", "none", "--project", "alias/..")
-	want := cli.ProjectCommand(root, "acr", "install")
-	if exit != 0 || !strings.HasSuffix(strings.TrimSpace(out), want) || strings.Contains(out, "OWNER/REPO") {
+	want := cli.ProjectCommand(root, "acr", "install", "file:package")
+	if exit != 0 || !strings.HasSuffix(strings.TrimSpace(out), want) {
 		t.Fatalf("want %s, exit %d: %s %s", want, exit, out, diag)
+	}
+	if _, diag, exit := runSetupCLI(t, app, "install", "file:package", "--project", root); exit != 0 {
+		t.Fatalf("suggested install failed: %s", diag)
 	}
 }
 

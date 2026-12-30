@@ -442,14 +442,13 @@ func (application *Application) unselectedFrom(ctx context.Context, projectDirec
 // unselectedNotices renders the offer as the installed_agent_not_selected
 // notice.
 func (application *Application) unselectedNotices(ctx context.Context, invocation cli.Invocation, contents *cli.PackageContents, pkg *dependency.SetupPackage) []cli.Notice {
-	projectDirectory, output := invocation.ProjectDirectory, invocation.Output
-	offer, ok := application.unselectedFor(ctx, projectDirectory, contents, pkg)
+	root, output := invocation.ProjectDirectory, invocation.Output
+	offer, ok := application.unselectedFor(ctx, root, contents, pkg)
 	if !ok {
 		return nil
 	}
 	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
 	// Adding agents is a separate opt-in write, even if a preview revealed them.
-	root := cli.RecoveryProject(ctx, projectDirectory)
 	initArgs := []string{"acr", "init"}
 	for _, agent := range proposed {
 		initArgs = append(initArgs, "--agent", agent)
@@ -602,8 +601,12 @@ func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectD
 	followup := "To preview a package, replace OWNER/REPO with its GitHub repository:\n" + cli.ProjectCommand(projectDirectory, "acr", "install", "OWNER/REPO", "--dry-run")
 	if result.HasLockedPackages {
 		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
-	} else if result.HasPackages {
-		followup = "To install the declared packages, run " + cli.ProjectCommand(projectDirectory, "acr", "install")
+	} else if len(result.Project.Dependencies) != 0 {
+		commands := result.Project.SchemaUpgradeCommands(projectDirectory)
+		if len(commands) == 2 && len(result.Project.Dependencies) == 1 {
+			commands = []string{cli.ProjectCommand(projectDirectory, "acr", "install", "file:"+result.Project.Dependencies[0].Path)}
+		}
+		followup = "To install the declared packages, run:\n" + strings.Join(commands, "\n")
 	}
 	if len(result.Agents) > 1 {
 		verb := "Selected agents"

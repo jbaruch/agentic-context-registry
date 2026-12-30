@@ -131,6 +131,11 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		}
 		path := filepath.Join(root, directory, "acr")
 		if !invocation.SkillProject {
+			if invocation.Subcommand == "setup" && !invocation.DryRun {
+				if err := os.MkdirAll(root, 0o755); err != nil {
+					return result, err
+				}
+			}
 			root = skillConfigRoot(root, plans)
 		}
 		key := filepath.Join(root, directory, "acr")

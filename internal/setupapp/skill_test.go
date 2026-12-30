@@ -1429,6 +1429,12 @@ func TestPersonalSkillSharedConfig(t *testing.T) {
 			t.Fatalf("%s: %q, %v", path, data, err)
 		}
 	}
+	host.Home = t.TempDir()
+	t.Setenv("CODEX_HOME", filepath.Join(host.Home, ".AGENTS"))
+	result, err = RunSkill(t.Context(), in, host, "1", tty)
+	if err != nil || !strings.Contains(result.Message, "codex, copilot:") {
+		t.Fatalf("first install: %v, %s", err, result.Message)
+	}
 }
 
 func TestPersonalSkillSetup(t *testing.T) {

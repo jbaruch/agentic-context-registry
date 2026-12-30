@@ -27,15 +27,15 @@ type Selection struct {
 
 // Result reports what the project declares after Apply.
 type Result struct {
-	Changed           bool       `json:"changed"`
-	Agents            []string   `json:"agents"`
-	Freshness         string     `json:"freshness"`
-	TrackRealized     bool       `json:"track_realized,omitempty"`
-	InstructionHosts  []string   `json:"instructionHosts,omitempty"`
-	HasPackages       bool       `json:"-"`
-	HasLockedPackages bool       `json:"-"`
-	SharingNotice     cli.Notice `json:"-"`
-	InstructionNotice string     `json:"-"`
+	Changed           bool               `json:"changed"`
+	Agents            []string           `json:"agents"`
+	Freshness         string             `json:"freshness"`
+	TrackRealized     bool               `json:"track_realized,omitempty"`
+	InstructionHosts  []string           `json:"instructionHosts,omitempty"`
+	Project           dependency.Project `json:"-"`
+	HasLockedPackages bool               `json:"-"`
+	SharingNotice     cli.Notice         `json:"-"`
+	InstructionNotice string             `json:"-"`
 }
 
 // Configured reports whether the project already has an agents.yaml. Absence,
@@ -134,7 +134,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 			InstructionHosts:  migration.hosts,
 			InstructionNotice: migration.notice,
 			SharingNotice:     sharingNotice,
-			HasPackages:       len(project.Dependencies) > 0,
+			Project:           project,
 			HasLockedPackages: len(state.Lock.Dependencies) > 0,
 			Changed:           state.UpgradeFrom != 0 || sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
 			Agents:            agents,

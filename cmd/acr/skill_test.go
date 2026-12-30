@@ -27,6 +27,13 @@ func runSkillIn(t *testing.T, project string, args ...string) (string, string, i
 }
 
 func TestSkillProjectSwitchAdvice(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		_, diag, exit := runSkillIn(t, t.TempDir(), "skill", "setup", "--project", `C:\work`)
+		if exit != 2 || !strings.Contains(diag, "acr skill show") || strings.Contains(diag, "cd ") {
+			t.Fatalf("exit %d: %s", exit, diag)
+		}
+		return
+	}
 	root := t.TempDir()
 	dir := "owner's project"
 	child := filepath.Join(root, dir, "child")
@@ -42,7 +49,7 @@ func TestSkillProjectSwitchAdvice(t *testing.T) {
 		t.Fatalf("exit %d: %s", exit, diag)
 	}
 	cmd := exec.CommandContext(t.Context(), "sh", "-c", "acr() { \"$binary\" \"$@\"; }\n"+command)
-	cmd.Dir = root
+	cmd.Dir = t.TempDir()
 	cmd.Env = append(cmd.Environ(), "binary="+journeyBuiltBinary(t))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v %s", command, err, out)

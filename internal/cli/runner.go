@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -80,18 +79,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	if command != CommandSkill {
 		root, err := os.OpenRoot(invocation.ProjectDirectory + string(os.PathSeparator) + ".")
 		if err == nil {
-			err = root.Close()
-		}
-		if err == nil && (command == CommandReview || command == CommandInit || command == CommandInstall) {
-			// Match the commands that clean ".." before following symlinks.
-			original.project, err = filepath.Abs(original.project)
-		}
-		if err == nil && !filepath.IsAbs(original.project) {
-			var project []string
-			project, err = projectArgument(original.project)
-			if err == nil {
-				original.project, err = filepath.EvalSymlinks(project[1])
-			}
+			err = errors.Join(root.Close(), original.projectErr)
 		}
 		if err != nil {
 			const fix = "restore directory access or verify --project"

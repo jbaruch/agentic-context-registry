@@ -617,9 +617,6 @@ func readSkillEntries(root *os.Root, dir string, entries map[string]installedSki
 }
 
 func (p *skillPlan) apply(ctx context.Context, markdown, reference string) (err error) {
-	if err = os.MkdirAll(p.base, 0o755); err != nil {
-		return err
-	}
 	root, err := os.OpenRoot(p.base)
 	if err != nil {
 		return err
