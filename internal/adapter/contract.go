@@ -533,7 +533,11 @@ func readOptional(snapshot Snapshot, path string) (ObservedFile, bool, error) {
 	if errors.Is(err, errFileNotFound) {
 		return ObservedFile{}, false, nil
 	}
-	return ObservedFile{}, false, BlockedFile(path, diagnostic.FilesystemCause(err))
+	if entry, _ := realize.BlockingPath(err); entry != "" {
+		return ObservedFile{}, false, BlockedFile(path, err)
+	}
+	// Moving a file cannot fix an I/O failure. Keep its cause.
+	return ObservedFile{}, false, fmt.Errorf("read %s: %w", diagnostic.Token(path), diagnostic.PathCause(err))
 }
 
 func hashContent(content []byte) string {

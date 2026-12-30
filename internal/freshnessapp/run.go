@@ -130,6 +130,14 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 		}
 		return result, nil
 	}
+	// Refuse an unverifiable lock rebuild before recording any local state.
+	if _, err := os.Lstat(filepath.Join(root, dependency.LockFilename)); errors.Is(err, os.ErrNotExist) && policy == freshness.PolicyInstall {
+		if err := realizeapp.CheckMissingLock(root); err != nil {
+			failure := classifyFailure(err)
+			result.Notices = []Notice{failure.notice(root, policy)}
+			return result, failure
+		}
+	}
 	lock, err := runner.acquire(runner.store, root)
 	if errors.Is(err, freshness.ErrLockBusy) {
 		result.Notices = []Notice{noticef(CodeBusy, "Another ACR operation is active. No check ran. Retry with `%s`.", cli.ProjectCommand(root, "acr", "freshness", "run", "--policy", string(policy)))}
