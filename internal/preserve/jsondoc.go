@@ -677,12 +677,13 @@ func (document *jsonDocument) tableSpan([]string) ([]configEdit, []*configLocati
 	return nil, nil, false
 }
 
-// Field order shared by the current JSON hook writers.
+// Field order shared by the JSON hook writers. Older Claude hooks have args.
 type jsonHook struct {
 	Matcher    string     `json:"matcher,omitempty"`
 	Hooks      []jsonHook `json:"hooks,omitzero"`
 	Type       string     `json:"type,omitempty"`
 	Command    string     `json:"command,omitempty"`
+	Args       []string   `json:"args,omitzero"`
 	Timeout    int        `json:"timeout,omitempty"`
 	FailClosed bool       `json:"failClosed,omitempty"`
 	Bash       string     `json:"bash,omitempty"`

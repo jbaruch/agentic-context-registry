@@ -329,10 +329,16 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 		managedHash := structuredEntryHash(format, entry.Container, entry.Kind, entry.Key, raw)
 		var matches []*configLocation
 		for _, location := range locations {
-			if location.managed || location.incompleteHook() {
+			if location.managed {
 				continue
 			}
 			matched := ownedEntryMatches(format, location, managedHash)
+			if location.incompleteHook() {
+				if matched {
+					return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("another table splits the hook for %s: keep the hook's tables together and retry", entry.Owner.ArtifactID))
+				}
+				continue
+			}
 			if matched && ambiguousRewrite(format, location, locations, managedHash) {
 				return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one entry has the value ACR would write for %s", entry.Owner.ArtifactID))
 			}

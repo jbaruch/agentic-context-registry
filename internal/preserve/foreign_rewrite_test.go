@@ -163,7 +163,6 @@ func TestUninstallRefusesUnsupportedHookLayout(t *testing.T) {
 func TestUninstallRejectsUnprovenJSONRewrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, written, observed string }{
-		{"legacy args", `{"hooks":[{"type":"command","command":"run","args":[]}]}`, `{"hooks":[{"args":[],"command":"run","type":"command"}]}`},
 		{"extra field", `{"hooks":[{"type":"command","command":"run"}]}`, `{"hooks":[{"command":"run","enabled":true,"type":"command"}]}`},
 		{"invalid Unicode", `{"hooks":[{"type":"command","command":"�"}]}`, `{"hooks":[{"command":"\ud800","type":"command"}]}`},
 	} {
@@ -180,6 +179,38 @@ func TestUninstallRejectsUnprovenJSONRewrite(t *testing.T) {
 				t.Fatalf("uninstall accepted an unproven rewrite: %v, %v", result.Action, err)
 			}
 		})
+	}
+}
+
+func TestReorderedLegacyArgsHook(t *testing.T) {
+	t.Parallel()
+	for _, args := range []string{`[]`, `["--quiet"]`} {
+		written := `{"hooks":[{"type":"command","command":"run","args":` + args + `}]}`
+		entry := testConfigEntry(adapter.ConfigJSON, []string{"hooks", "Stop"}, adapter.ConfigElement, "stop", written)
+		initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
+		prev := configTarget("settings.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+		content := []byte(`{"hooks":{"Stop":[{"hooks":[{"args":` + args + `,"command":"run","type":"command"}]}]},"keep":true}`)
+		result, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
+			Format: adapter.ConfigJSON,
+			Target: adapter.SharedTarget{Previous: &prev, Path: prev.Path, Observed: ptrObserved(prev.Path, content)},
+		})
+		if err != nil || result.Candidate == nil || strings.Contains(string(result.Candidate.Content), `"run"`) {
+			t.Errorf("uninstall with args %s: %v, %v", args, result.Action, err)
+		}
+	}
+}
+
+func TestRealizeRefusesSplitHookWithoutLedger(t *testing.T) {
+	t.Parallel()
+	entry := managedTOMLHook()
+	initial := compileMissingConfig(t, adapter.ConfigTOML, entry)
+	content := string(initial.Candidate.Content) + "[mcp_servers.docs]\ncommand = \"docs\"\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"mine\"\n"
+	result, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
+		Format: adapter.ConfigTOML, Desired: []adapter.ConfigEntry{entry},
+		Target: adapter.SharedTarget{Path: "config.toml", Observed: ptrObserved("config.toml", []byte(content))},
+	})
+	if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || result.Candidate != nil {
+		t.Fatalf("realize added a second copy of the split hook: %v, %v", result.Action, err)
 	}
 }
 

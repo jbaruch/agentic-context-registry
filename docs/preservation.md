@@ -55,7 +55,7 @@ Existing key order, whitespace, comments, and unowned raw values remain in place
 
 A structured managed hash binds the format, decoded container path, entry kind, field key where applicable, and raw value. Realize, uninstall and finalize use the same ownership check. Moving an element within its event array leaves the hash valid.
 
-When another tool rewrites shared hooks, ACR can reproduce the recorded digest from the complete value in the current adapter's field order. This covers JSON key order and layout, and Codex nested hook array tables with changed quoting, indentation, field order or line endings. ACR keeps the rewritten layout of an unchanged hook. The existing JSON handling for literal HTML characters still restores the adapter's escapes.
+When another tool rewrites shared hooks, ACR can reproduce the recorded digest from the complete value in the current adapter's field order. This covers JSON key order and layout, and Codex nested hook array tables with changed quoting, indentation, field order or line endings. ACR keeps the rewritten layout of an unchanged hook. If literal `<`, `>` or `&` characters are the only change besides whitespace, ACR restores its escaped spelling.
 
 Exactly one entry must match the previous digest, including during an upgrade or uninstall. A rewritten entry is refused if another entry under the same event has the same value, even with a comment inside, or is a split TOML hook with the same matcher. Copies under other events do not count. A changed value, an extra field or a comment inside a reformatted TOML hook prevents the match.
 
