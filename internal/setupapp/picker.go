@@ -6,10 +6,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -20,23 +21,27 @@ func (p *TerminalPrompter) enablePicker(reader any, term string) {
 	if !p.interactive || in == nil || out == nil || term == "dumb" {
 		return
 	}
-	if _, err := unix.IoctlGetWinsize(int(out.Fd()), unix.TIOCGWINSZ); err != nil {
+	size := func() unix.Winsize {
+		w, err := unix.IoctlGetWinsize(int(out.Fd()), unix.TIOCGWINSZ)
+		if err != nil {
+			return unix.Winsize{}
+		}
+		return *w
+	}
+	if size().Col == 0 {
 		return
 	}
 	p.picker = func(ctx context.Context, q Question) (answer Answer, err error) {
-		if pickerRoom(q, pickerSize(int(out.Fd()))) < 1 {
-			return p.askTyped(ctx, q)
-		}
 		fd := int(in.Fd())
 		saved, err := unix.IoctlGetTermios(fd, readMode)
 		if err != nil {
 			return Answer{}, err
 		}
-		mode := *saved
-		mode.Lflag &^= unix.ICANON | unix.ECHO | unix.ISIG
-		mode.Cc[unix.VMIN], mode.Cc[unix.VTIME] = 1, 0
-		if err = unix.IoctlSetTermios(fd, writeMode, &mode); err != nil {
-			return Answer{}, err
+		enterMode := func() error {
+			mode := *saved
+			mode.Lflag &^= unix.ICANON | unix.ECHO | unix.ISIG
+			mode.Cc[unix.VMIN], mode.Cc[unix.VTIME] = 1, 0
+			return unix.IoctlSetTermios(fd, writeMode, &mode)
 		}
 		defer func() {
 			if restore := unix.IoctlSetTermios(fd, writeMode, saved); !answer.Cancelled || restore != unix.EIO && restore != unix.ENXIO {
@@ -44,90 +49,89 @@ func (p *TerminalPrompter) enablePicker(reader any, term string) {
 			}
 		}()
 		input := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-		return p.selectKeys(q, int(out.Fd()), func() (byte, error) {
-			n, err := unix.Poll(input, 100)
-			if err == unix.EINTR || n == 0 && err == nil {
-				return 0, ctx.Err()
+		return p.selectKeys(q, size, enterMode, func(window unix.Winsize) (byte, error) {
+			var source io.Reader = in
+			if p.reader.Buffered() > 0 {
+				source = p.reader
+			} else {
+				n, err := unix.Poll(input, 100)
+				if err == unix.EINTR || n == 0 && err == nil {
+					return 0, ctx.Err()
+				}
+				if err != nil || input[0].Revents != unix.POLLIN {
+					return 4, err
+				}
 			}
-			if err != nil || input[0].Revents != unix.POLLIN {
-				return 4, err
+			if window != size() {
+				// Retain typeahead across the return to canonical mode.
+				_, err := p.reader.Peek(1)
+				return 0, errors.Join(err, ctx.Err())
 			}
 			var key [1]byte
-			_, err = in.Read(key[:])
+			_, err := source.Read(key[:])
 			return key[0], errors.Join(err, ctx.Err())
 		})
 	}
 }
 
-func pickerSize(fd int) unix.Winsize {
-	if w, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ); err == nil && w.Col > 0 && w.Row > 0 {
-		return *w
-	}
-	return unix.Winsize{Col: 60, Row: 24}
-}
-
-// Reserve the wrapped question, feedback, controls and focused checkbox overflow.
-func pickerRoom(q Question, size unix.Winsize) int {
-	room := int(size.Row) - 2
-	for line := range strings.SplitSeq(q.Prompt, "\n") {
-		room -= max(1, (len(line)+int(size.Col)-1)/int(size.Col))
-	}
-	if q.Kind == QuestionMultipleChoice {
-		width := 0
-		for _, option := range q.Options {
-			width = max(width, len("> [x] ")+len(option.Label))
-		}
-		room -= (width - 1) / int(size.Col)
-	}
-	return room
-}
-
-func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, error)) (answer Answer, err error) {
-	defer func() {
-		outcome := "Cancelled. Nothing was written."
-		if !answer.Cancelled && len(answer.Values) > 0 {
-			outcome = "Selected " + strings.Join(answer.Values, ", ") + "."
-		}
-		err = errors.Join(err, p.write("\x1b[?1049l"+outcome+"\n"))
-	}()
+func (p *TerminalPrompter) selectKeys(q Question, size func() unix.Winsize, enterMode func() error, read func(unix.Winsize) (byte, error)) (answer Answer, err error) {
 	multi := q.Kind == QuestionMultipleChoice
 	cursor := max(0, slices.IndexFunc(q.Options, func(o Option) bool { return !multi && (o.Selected || o.Value == q.Cancel) }))
 	var feedback string
+	outcome := "Cancelled. Nothing was written.\n"
 	help := "↑↓ " + map[bool]string{true: "Space toggle "}[multi] + "Enter " + cmp.Or(q.action, "choose") + " Esc"
 	for enter := q.Prompt + "\n\x1b[?1049h"; ; enter = "" {
-		window := pickerSize(fd)
-		cols := int(window.Col)
-		room := pickerRoom(q, window)
-		lines := make([]string, len(q.Options))
+		window := size()
+		lines := []string{q.Prompt}
+		var explanation string
 		for i, o := range q.Options {
 			marker := map[bool]string{true: "> ", false: "  "}[cursor == i]
+			label := o.Label
 			if multi {
 				marker += map[bool]string{false: "[ ] ", true: "[x] "}[o.Selected]
+				label = strings.TrimSuffix(label, " ("+o.explanation+")")
+				if cursor == i {
+					explanation = o.explanation
+				}
 			}
-			line := marker + o.Label
-			if len(line) > cols && (!multi || cursor != i) {
-				line, _, _ = strings.Cut(line, " (detected, not pre-selected:")
-				line = fmt.Sprintf("%.*s", cols, line)
+			lines = append(lines, marker+label)
+		}
+		frame := strings.Join(append(lines, explanation, feedback, help), "\n")
+		cols := max(1, int(window.Col))
+		rows := 0
+		for line := range strings.SplitSeq(frame, "\n") {
+			rows += max(1, (utf8.RuneCountInString(line)+cols-1)/cols)
+		}
+		if window.Col == 0 || rows > int(window.Row) {
+			if enter == "" && !multi {
+				for i := range q.Options {
+					q.Options[i].Selected = i == cursor
+				}
 			}
-			lines[i] = line
+			outcome = ""
+			return Answer{}, nil // Ask continues in canonical mode with these defaults.
 		}
-		start := max(0, cursor+1-room)
-		if room < 1 {
-			lines = []string{fmt.Sprintf("%.*s %.*s", max(0, cols-len(feedback)-1), lines[cursor], cols-1, feedback)}
-		} else {
-			lines = append([]string{cmp.Or(feedback, q.Prompt)}, lines[start:min(len(lines), start+room)]...)
-			lines = append(lines, fmt.Sprintf("%.*s", cols, help))
+		if enter != "" {
+			if err := enterMode(); err != nil {
+				return Answer{}, err
+			}
+			defer func() {
+				if !answer.Cancelled && len(answer.Values) > 0 {
+					outcome = "Selected " + strings.Join(answer.Values, ", ") + ".\n"
+				}
+				err = errors.Join(err, p.write("\x1b[?1049l"+outcome))
+			}()
 		}
-		if err := p.write(enter + "\x1b[H\x1b[2J" + strings.Join(lines, "\n")); err != nil {
+		if err := p.write(enter + "\x1b[H\x1b[2J" + frame); err != nil {
 			return Answer{}, err
 		}
-		key, err := read()
-		for key == 0 && err == nil && window == pickerSize(fd) {
-			key, err = read()
+		key, err := read(window)
+		for key == 0 && err == nil && window == size() {
+			key, err = read(window)
 		}
 		if key == 27 && err == nil {
-			if prefix, e := read(); e == nil && (prefix == '[' || prefix == 'O') {
-				key, err = read()
+			if prefix, e := read(window); e == nil && (prefix == '[' || prefix == 'O') {
+				key, err = read(window)
 			}
 		}
 		if err != nil || key == 3 || key == 4 || key == 27 {
@@ -140,7 +144,7 @@ func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, err
 			if multi {
 				q.Options[cursor].Selected = !q.Options[cursor].Selected
 				if q.optionsFor != nil {
-					q.Options = q.optionsFor(q.defaults())
+					copy(q.Options, q.optionsFor(q.defaults()))
 				}
 				feedback = ""
 			}

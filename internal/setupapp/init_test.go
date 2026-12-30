@@ -642,7 +642,7 @@ func TestPickerConflictPartners(t *testing.T) {
 	for _, partner := range setup.SupportedAgents() {
 		p := &recordingPrompter{interactive: true}
 		app := installedApplication(nil, p, nil)
-		_, _, err := app.chooseAgents(t.Context(), cli.Invocation{}, setup.Selection{Agents: []string{partner}}, layout, true)
+		_, err := app.chooseAgents(t.Context(), cli.Invocation{}, setup.Selection{Agents: []string{partner}}, layout, true)
 		q, ok := p.question("agents")
 		if err == nil || !ok || len(q.Options) != len(setup.SupportedAgents()) {
 			t.Fatalf("expected cancellation at the agent question, got %v", err)

@@ -121,7 +121,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	}
 	jsonOutput := invocation.Output == OutputJSON
 	if !jsonOutput && r.renderNotices(result.Notices, true) != ExitSuccess {
-		return ExitOperational
+		return diagnosticWriteFailure(err)
 	}
 	if err != nil {
 		return r.renderApplicationError(string(command), jsonOutput, result, installSourceError(invocation, err))
@@ -362,9 +362,18 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 		}
 	}
 	if _, writeErr := writeAll(r.stderr, []byte(diagnostic)); writeErr != nil {
-		return ExitOperational
+		return diagnosticWriteFailure(err)
 	}
 	return err.ExitCode
+}
+
+// Losing the terminal can both cancel setup and prevent its final diagnostic.
+func diagnosticWriteFailure(err error) int {
+	var cancelled *Error
+	if errors.As(err, &cancelled) && cancelled.Code == "setup_cancelled" && errors.Is(err, context.Canceled) {
+		return cancelled.ExitCode
+	}
+	return ExitOperational
 }
 
 func writeAll(writer io.Writer, data []byte) (int, error) {

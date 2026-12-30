@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -26,11 +27,13 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
+func testPickerSize() unix.Winsize { return unix.Winsize{Col: 80, Row: 24} }
+
 func keyPrompt(keys string, out io.Writer) *TerminalPrompter {
 	p := NewTerminalPrompter(strings.NewReader(""), out, true)
 	stream := strings.NewReader(keys)
 	p.picker = func(_ context.Context, q Question) (Answer, error) {
-		return p.selectKeys(q, -1, stream.ReadByte)
+		return p.selectKeys(q, testPickerSize, func() error { return nil }, func(unix.Winsize) (byte, error) { return stream.ReadByte() })
 	}
 	return p
 }
@@ -265,7 +268,7 @@ func TestTypedPromptSignals(t *testing.T) {
 		os.Exit(exit)
 	}
 	t.Parallel()
-	for _, event := range []string{"Ctrl-C", "SIGTERM", "SIGHUP", "disconnect"} {
+	for _, event := range []string{"Ctrl-C", "Ctrl-D", "SIGTERM", "SIGHUP", "disconnect"} {
 		t.Run(event, func(t *testing.T) {
 			t.Parallel()
 			master, slave := openPickerPTY(t)
@@ -296,10 +299,10 @@ func TestTypedPromptSignals(t *testing.T) {
 				t.Fatalf("waiting for typed confirmation: %q, %v", prompt, err)
 			}
 			switch event {
-			case "Ctrl-C":
+			case "Ctrl-C", "Ctrl-D":
 				// Drain the echo so the foreground session can exit on Darwin.
 				go io.Copy(io.Discard, master)
-				_, err = master.Write([]byte{3})
+				_, err = master.Write([]byte{map[string]byte{"Ctrl-C": 3, "Ctrl-D": 4}[event]})
 			case "SIGTERM":
 				err = child.Process.Signal(unix.SIGTERM)
 			case "SIGHUP":
@@ -433,6 +436,10 @@ func openPickerPTY(t *testing.T) (*os.File, *os.File) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { slave.Close() })
+	size := testPickerSize()
+	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &size); err != nil {
+		t.Fatal(err)
+	}
 	return master, slave
 }
 
@@ -466,7 +473,7 @@ func TestPickerInputEndsDuringSelection(t *testing.T) {
 		p := keyPrompt("", &screen)
 		keys := strings.NewReader("\x1b[")
 		p.picker = func(_ context.Context, q Question) (Answer, error) {
-			return p.selectKeys(q, -1, func() (byte, error) {
+			return p.selectKeys(q, testPickerSize, func() error { return nil }, func(unix.Winsize) (byte, error) {
 				if keys.Len() == 0 {
 					return 0, failure
 				}
@@ -567,17 +574,18 @@ func TestPickerRedrawOnResize(t *testing.T) {
 
 func TestPickerShowsFocusedConflict(t *testing.T) {
 	t.Parallel()
-	_, slave := openPickerPTY(t)
+	master, slave := openPickerPTY(t)
 	fd := int(slave.Fd())
 	var screen bytes.Buffer
-	p := TerminalPrompter{writer: &screen}
+	p := NewTerminalPrompter(slave, slave, true)
+	p.enablePicker(slave, "xterm")
 	layout := setup.Layout{SharedSkills: true, Contents: &cli.PackageContents{Rules: true}}
 	for _, test := range []struct {
 		candidate, partner, focus, toggle, reason string
 		cols, rows                                uint16
 	}{
-		{"cursor", "antigravity", "BB", "B A", "would load package rules twice beside antigravity", 40, 7},
-		{"antigravity", "cursor", "BBB", "A B", "cursor would load package rules twice", 60, 12},
+		{"cursor", "antigravity", "BB", "B A", "would load package rules twice beside antigravity", 40, 24},
+		{"antigravity", "cursor", "BBB", "A B", "cursor would load package rules twice", 60, 24},
 	} {
 		t.Run(test.candidate, func(t *testing.T) {
 			if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: test.cols, Row: test.rows}); err != nil {
@@ -585,11 +593,19 @@ func TestPickerShowsFocusedConflict(t *testing.T) {
 			}
 			// Focus the withheld agent, uncheck the partner, then return to its row.
 			first := len(test.focus) + 1
-			stream := strings.NewReader(test.focus + test.toggle + "\x03")
+			keys := test.focus + test.toggle + "\x03"
+			p.writer = frameWriter(func(frame []byte) (int, error) {
+				screen.Write(frame)
+				if bytes.Contains(frame, []byte("\x1b[?1049h")) {
+					_, err := master.WriteString(keys)
+					return len(frame), err
+				}
+				return len(frame), nil
+			})
 			selected, withheld := setup.Compatible([]string{"codex", test.partner}, []string{test.candidate}, layout)
 			agents := setup.Union(selected, []string{test.candidate})
 			screen.Reset()
-			_, err := p.selectKeys(agentQuestion(agents, selected, withheld, layout, false), fd, stream.ReadByte)
+			_, err := p.Ask(t.Context(), agentQuestion(agents, selected, withheld, layout, false))
 			frames := strings.Split(screen.String(), "\x1b[2J")
 			if err != nil || len(frames) <= first || !strings.Contains(frames[first], "> [ ] "+test.candidate) || !strings.Contains(frames[first], test.reason) {
 				t.Fatalf("missing conflict with %s: %v, %q", test.partner, err, frames)
@@ -624,38 +640,209 @@ func TestPickerShortTerminal(t *testing.T) {
 	}
 }
 
-func TestPickerShrinkWithEmptySelection(t *testing.T) {
-	t.Parallel()
-	_, slave := openPickerPTY(t)
-	fd := int(slave.Fd())
-	resize := func(cols, rows uint16) {
-		if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: cols, Row: rows}); err != nil {
-			t.Fatal(err)
-		}
+func TestPickerFitsWholeQuestion(t *testing.T) {
+	for _, size := range []unix.Winsize{{Col: 40, Row: 5}, {Col: 40, Row: 6}, {Col: 80, Row: 4}, {Col: 80, Row: 24}} {
+		t.Run(fmt.Sprintf("%dx%d", size.Col, size.Row), func(t *testing.T) {
+			master, slave := openPickerPTY(t)
+			if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &size); err != nil {
+				t.Fatal(err)
+			}
+			p := NewTerminalPrompter(slave, slave, true)
+			p.enablePicker(slave, "xterm")
+			var screen bytes.Buffer
+			p.writer = frameWriter(func(frame []byte) (int, error) {
+				screen.Write(frame)
+				switch {
+				case size.Row == 24 && bytes.Contains(frame, []byte("\x1b[?1049h")):
+					_, err := master.WriteString("\r")
+					return len(frame), err
+				case bytes.Contains(frame, []byte(" Esc")):
+					_, err := master.WriteString("\x03")
+					return len(frame), err
+				case bytes.Contains(frame, []byte("type cancel")):
+					_, err := master.WriteString("cancel\n")
+					return len(frame), err
+				}
+				return len(frame), nil
+			})
+			q := agentQuestion(nil, nil, nil, setup.Layout{SharedSkills: true}, false)
+			answer, err := p.Ask(t.Context(), q)
+			large := size.Row == 24
+			if large {
+				frames := strings.Split(screen.String(), "\x1b[2J")
+				last := frames[len(frames)-1]
+				for _, visible := range []string{q.Prompt, "copilot", "Choose at least one.", "Space toggle"} {
+					if !strings.Contains(last, visible) {
+						t.Errorf("missing %q after empty Enter: %q", visible, last)
+					}
+				}
+			}
+			if err != nil || !answer.Cancelled || strings.Contains(screen.String(), "\x1b[?1049h") != large || strings.Contains(screen.String(), "type cancel") == large || !strings.Contains(screen.String(), "copilot") {
+				t.Fatalf("%+v, %v, screen %q", answer, err, screen.String())
+			}
+		})
 	}
-	resize(60, 4)
-	var frames []string
-	p := TerminalPrompter{writer: frameWriter(func(frame []byte) (int, error) {
-		frames = append(frames, string(frame))
-		return len(frame), nil
-	})}
-	keys := strings.NewReader("\x1b[A\r\x00 \r")
-	answer, err := p.selectKeys(agentQuestion(nil, nil, nil, setup.Layout{}, false), fd, func() (byte, error) {
-		if keys.Len() == 3 {
-			resize(40, 1)
-		}
-		return keys.ReadByte()
-	})
-	if err != nil || !reflect.DeepEqual(answer.Values, []string{"copilot"}) || len(frames) < 5 {
-		t.Fatalf("answer %+v: %v, frames %q", answer, err, frames)
+}
+
+func TestPickerShrinkPreservesSelection(t *testing.T) {
+	for _, q := range []Question{agentQuestion(nil, nil, nil, setup.Layout{}, false), freshnessQuestion()} {
+		t.Run(q.ID, func(t *testing.T) {
+			master, slave := openPickerPTY(t)
+			resize := func(rows uint16) {
+				if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: 80, Row: rows}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resize(24)
+			p := NewTerminalPrompter(slave, slave, true)
+			p.enablePicker(slave, "xterm")
+			var screen bytes.Buffer
+			want := "outdated"
+			marker := "> outdated"
+			keys := "\x1b[B"
+			if q.Kind == QuestionMultipleChoice {
+				want = "codex"
+				marker = "> [x] codex"
+				keys += " "
+			}
+			p.writer = frameWriter(func(frame []byte) (int, error) {
+				screen.Write(frame)
+				switch {
+				case bytes.Contains(frame, []byte("\x1b[?1049h")):
+					_, err := master.WriteString(keys)
+					return len(frame), err
+				case bytes.Contains(frame, []byte(marker)):
+					resize(4)
+					if q.Kind == QuestionSingleChoice {
+						_, err := master.WriteString("\r")
+						return len(frame), err
+					}
+				case q.Kind == QuestionMultipleChoice && bytes.Contains(frame, []byte("type cancel")):
+					_, err := master.WriteString("\n")
+					return len(frame), err
+				}
+				return len(frame), nil
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			answer, err := p.Ask(ctx, q)
+			_, typed, left := strings.Cut(screen.String(), "\x1b[?1049l")
+			if err != nil || !reflect.DeepEqual(answer.Values, []string{want}) || !left || !strings.Contains(typed, "type cancel") || strings.Contains(typed, "Cancelled") {
+				t.Fatalf("%+v, %v, screen %q", answer, err, screen.String())
+			}
+		})
 	}
-	if !strings.Contains(frames[2], "Space toggle") || !strings.Contains(frames[2], "Enter") || !strings.Contains(frames[2], "Esc") {
-		t.Errorf("missing controls: %q", frames[2])
+}
+
+// Exercise the same terminal EOF at each caller's confirmation boundary.
+func TestConfirmationEOF(t *testing.T) {
+	for _, question := range []string{"agents", "freshness", "add", "policy", "sharing", "rule-host", "script-host", "rule-consumer", "downgrade"} {
+		t.Run(question, func(t *testing.T) {
+			master, slave := openPickerPTY(t)
+			root := t.TempDir()
+			var screen bytes.Buffer
+			p := NewTerminalPrompter(slave, frameWriter(func(frame []byte) (int, error) {
+				screen.Write(frame)
+				if bytes.Contains(frame, []byte("type cancel")) {
+					_, err := master.Write([]byte{4})
+					return len(frame), err
+				}
+				return len(frame), nil
+			}), true)
+			app := installedApplication(succeeding(), p, nil, "codex")
+			inv := cli.Invocation{Command: cli.CommandInit, ProjectDirectory: root}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var err error
+			switch question {
+			case "agents", "freshness":
+				if question == "freshness" {
+					inv.Agents = []string{"codex"}
+				}
+				_, err = app.initialize(ctx, inv)
+			case "add", "policy":
+				_, err = app.confirmInstall(ctx, inv, "Change settings?", []string{"cursor"}, []string{"codex", "cursor"}, question == "add")
+			case "sharing":
+				err = app.confirmSharing(ctx)
+			case "downgrade":
+				_, err = app.chooseDowngrade(ctx, inv)
+			default:
+				var host string
+				host, err = app.chooseHost(ctx, realizeapp.Choice(question), []realizeapp.SelectionOption{{Name: "codex", Agents: []string{"codex"}}}, "")
+				if host != "" || err != nil {
+					t.Fatalf("selected host %q: %v", host, err)
+				}
+			}
+			if question != "rule-host" && question != "script-host" && question != "rule-consumer" {
+				var failure *cli.Error
+				if !errors.As(err, &failure) || failure.ExitCode != cli.ExitUsage || !strings.HasSuffix(failure.Code, "cancelled") {
+					t.Fatalf("expected cancellation: %v", err)
+				}
+			}
+			if ctx.Err() != nil || !strings.Contains(screen.String(), "Cancelled. Nothing was written.") || len(hashTree(t, root)) != 0 {
+				t.Fatalf("EOF at %s: %s, %v", question, &screen, ctx.Err())
+			}
+		})
 	}
-	for i, rows := range map[int]int{2: 4, 3: 1} {
-		if !strings.Contains(frames[i], "> [ ] copilot") || !strings.Contains(frames[i], "Choose at least one") || strings.Count(frames[i], "\n") >= rows {
-			t.Errorf("missing focus or feedback in %d rows: %q", rows, frames[i])
-		}
+}
+
+func TestSkillConfirmationInputEnds(t *testing.T) {
+	for _, tc := range []struct {
+		event, version             string
+		bothEdited, fullDisconnect bool
+	}{
+		{event: "Ctrl-D"},
+		{event: "disconnect"},
+		{event: "multiple edits", bothEdited: true},
+		{event: "full disconnect", fullDisconnect: true, version: "v1.0.0"},
+		{event: "full disconnect with build notice", fullDisconnect: true, version: "dev"},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			master, slave := openPickerPTY(t)
+			home := t.TempDir()
+			edited := cli.BundledSkill("1") + "edit"
+			writeTestFile(t, filepath.Join(home, ".cursor/skills/acr/SKILL.md"), edited)
+			if tc.bothEdited {
+				writeTestFile(t, filepath.Join(home, ".grok/skills/acr/SKILL.md"), edited)
+			}
+			before := hashTree(t, home)
+			var output bytes.Buffer
+			var diagnostics io.Writer = &output
+			if tc.fullDisconnect {
+				diagnostics = slave
+			}
+			p := NewTerminalPrompter(slave, frameWriter(func(frame []byte) (int, error) {
+				if !bytes.Contains(frame, []byte("[y/N]")) || bytes.Contains(frame, []byte("all of them")) != tc.bothEdited {
+					t.Fatalf("unexpected confirmation %q", frame)
+				}
+				n, err := diagnostics.Write(frame)
+				if err != nil {
+					return n, err
+				}
+				if tc.fullDisconnect || tc.event == "disconnect" {
+					return n, master.Close()
+				}
+				_, err = master.Write([]byte{4})
+				return n, err
+			}), true)
+			app := cli.ApplicationFunc(func(ctx context.Context, inv cli.Invocation) (cli.Result, error) {
+				return RunSkill(ctx, inv, setup.Host{Home: home}, "1", p)
+			})
+			exit := cli.New(io.Discard, diagnostics, app, cli.Build{Version: tc.version}).Run(t.Context(), []string{"skill", "setup", "--agent", "cursor", "--agent", "grok"})
+			if exit != cli.ExitUsage || !tc.fullDisconnect && !strings.Contains(output.String(), "cancelled") || !reflect.DeepEqual(before, hashTree(t, home)) {
+				t.Fatalf("exit %d: %s", exit, &output)
+			}
+		})
+	}
+}
+
+func TestManualAgentConflictRetry(t *testing.T) {
+	var output bytes.Buffer
+	p := NewTerminalPrompter(strings.NewReader("claude-code,cursor,grok\n\n"), &output, true)
+	inner := succeeding()
+	_, stderr, exit := runSetupCLI(t, installedApplication(inner, p, nil), "install", "github:owner/plugin", "--project", t.TempDir(), "--freshness", "none")
+	if exit != 0 || inner.chosen == nil || !reflect.DeepEqual(inner.chosen.Agents, []string{"claude-code", "cursor"}) || strings.Contains(output.String()+stderr, "detected") {
+		t.Fatalf("exit %d: %s, %s", exit, stderr, &output)
 	}
 }
 

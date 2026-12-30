@@ -71,7 +71,7 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 		return setup.Selection{}, err
 	}
 	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills || invocation.SharedSkills, stored.Track || invocation.Track, contents)
-	agents, prompted, err := application.chooseAgents(ctx, invocation, stored, layout, configured)
+	agents, err := application.chooseAgents(ctx, invocation, stored, layout, configured)
 	if err != nil {
 		return setup.Selection{}, err
 	}
@@ -80,13 +80,13 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 		return setup.Selection{}, err
 	}
 	selection := setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track, SharedSkills: invocation.SharedSkills}
-	if prompted && invocation.Command == cli.CommandInit {
+	if invocation.Command == cli.CommandInit && application.interactive(invocation) && len(invocation.Agents) == 0 {
 		selection.Expected = &snapshot
 	}
 	return selection, nil
 }
 
-func (application *Application) chooseAgents(ctx context.Context, invocation cli.Invocation, stored setup.Selection, layout setup.Layout, configured bool) ([]string, bool, error) {
+func (application *Application) chooseAgents(ctx context.Context, invocation cli.Invocation, stored setup.Selection, layout setup.Layout, configured bool) ([]string, error) {
 	interactive := application.interactive(invocation)
 	selected := invocation.Agents
 	preselected := stored.Agents
@@ -94,19 +94,17 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 	var withheld []setup.Withheld
 	if len(selected) != 0 {
 		if layout.Contents == nil {
-			agents, err := supportedAgents(selected)
-			return agents, false, err
+			return supportedAgents(selected)
 		}
 	} else if configured && !interactive {
 		if invocation.FreshnessExplicit && len(stored.Agents) == 0 {
-			return nil, false, nil
+			return nil, nil
 		}
-		agents, err := refuseEmptySelection(stored.Agents)
-		return agents, false, err
+		return refuseEmptySelection(stored.Agents)
 	} else {
 		project, installed, err := application.detectAgents(ctx, invocation.ProjectDirectory)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		detected = setup.Union(project, installed)
 		if !configured {
@@ -117,7 +115,6 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 		}
 	}
 
-	var prompted bool
 	needsSharing := !invocation.LockOnly && !layout.SharedSkills && layout.Contents != nil && layout.Contents.Skills
 	var feedback string
 	for {
@@ -130,12 +127,12 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 			}
 			answer, err := application.prompter.Ask(ctx, question)
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			if answer.Cancelled {
-				return nil, false, cancelledSetup()
+				return nil, cancelledSetup()
 			}
-			selected, prompted = answer.Values, true
+			selected = answer.Values
 		}
 		agents, err := supportedAgents(selected)
 		if layout.Contents != nil && err == nil {
@@ -150,14 +147,14 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 			if len(conflicts) > 0 {
 				reason := explain(conflicts[0], layout.Contents).reason
 				if len(preselected) == 0 {
-					preselected, withheld = setup.Compatible(nil, agents, layout)
+					preselected, _ = setup.Compatible(nil, agents, layout)
 				}
 				if len(preselected) == 0 {
 					// Codex supports every package artifact on its own.
 					preselected = []string{"codex"}
 				}
 				if !interactive {
-					return nil, false, incompatibleInstall(invocation, reason, preselected)
+					return nil, incompatibleInstall(invocation, reason, preselected)
 				}
 				feedback = reason + ".\n"
 				selected = nil
@@ -169,7 +166,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 				cli.ReportNotice(ctx, withheldNotice(held, agents, layout))
 			}
 		}
-		return agents, prompted, err
+		return agents, err
 	}
 }
 
@@ -402,14 +399,14 @@ func refusedSelection(conflicts []adapter.SelectionConflict, given string, conte
 // unselectedOffer is what the stored selection lacks among the agents
 // installed on this machine, and how to add it.
 type unselectedOffer struct {
-	sharedSkills bool
-	omitted      []string
-	missing      []string
-	proposed     []string
-	withheld     []setup.Withheld
+	omitted  []string
+	missing  []string
+	proposed []string
+	withheld []setup.Withheld
 	// conflicts is why the proposed selection cannot be written. It is empty
 	// when the command is safe to print or run.
-	conflicts []adapter.SelectionConflict
+	conflicts    []adapter.SelectionConflict
+	sharedSkills bool
 }
 
 // unselectedFor reads agents.yaml and names every agent installed on this
@@ -565,25 +562,23 @@ func agentQuestion(detected, preselected []string, withheld []setup.Withheld, la
 		var options []Option
 		current := layout.Conflicts(selected)
 		for _, agentID := range setup.SupportedAgents() {
-			label := agentID
+			option := Option{Value: agentID, Label: agentID, Selected: contains(selected, agentID)}
 			if agentID == "antigravity" {
 				if needsSharing {
-					label += " - needs sharedSkills"
+					option.Label += " - needs sharedSkills"
 				}
 				if layout.Contents != nil && layout.Contents.Rules {
-					label += " - root AGENTS.md for rules"
+					option.Label += " - root AGENTS.md for rules"
 				}
 			}
 			held := slices.ContainsFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agentID })
-			checked := contains(selected, agentID)
-			var details []string
-			if held && !checked {
-				details = append(details, "detected, not pre-selected")
+			if held && !option.Selected {
+				option.Label += " (detected, not pre-selected)"
 			} else if contains(detected, agentID) {
-				details = append(details, "detected")
+				option.Label += " (detected)"
 			}
 			conflicts := current
-			if !checked {
+			if !option.Selected {
 				conflicts = layout.Conflicts(setup.Union(selected, []string{agentID}))
 			}
 			for _, c := range conflicts {
@@ -591,14 +586,12 @@ func agentQuestion(detected, preselected []string, withheld []setup.Withheld, la
 					continue
 				}
 				if reason := agentConflictLabel(c, agentID, layout.Contents); reason != "" {
-					details = append(details, reason)
+					option.explanation = reason
+					option.Label += " (" + reason + ")"
 					break
 				}
 			}
-			if len(details) > 0 {
-				label += " (" + strings.Join(details, ": ") + ")"
-			}
-			options = append(options, Option{Value: agentID, Label: label, Selected: checked})
+			options = append(options, option)
 		}
 		return options
 	}

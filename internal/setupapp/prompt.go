@@ -26,6 +26,8 @@ type Option struct {
 	Value    string
 	Label    string
 	Selected bool
+
+	explanation string // The conflict at the end of Label, shown separately when focused.
 }
 
 // Question is one prompt. Cancel names the option value that means the
@@ -76,7 +78,7 @@ func (question Question) parse(line string) (Answer, string) {
 		if len(defaults) == 0 && question.Kind == QuestionMultipleChoice {
 			return Answer{}, "Choose at least one."
 		}
-		return Answer{Values: defaults, Cancelled: len(defaults) == 0}, ""
+		return Answer{Values: defaults, Cancelled: len(defaults) == 0 || defaults[0] == question.Cancel}, ""
 	}
 	if len(fields) == 1 && strings.EqualFold(fields[0], "cancel") {
 		return Answer{Cancelled: true}, ""

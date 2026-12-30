@@ -54,22 +54,18 @@ func (prompter *TerminalPrompter) Ask(ctx context.Context, question Question) (A
 		return Answer{Cancelled: true}, nil
 	}
 	if prompter.picker != nil {
-		return prompter.picker(ctx, question)
+		answer, err := prompter.picker(ctx, question)
+		if err != nil || answer.Cancelled || len(answer.Values) != 0 {
+			return answer, err
+		}
 	}
-	return prompter.askTyped(ctx, question)
-}
-
-func (prompter *TerminalPrompter) askTyped(ctx context.Context, question Question) (Answer, error) {
 	for attempt := 0; attempt < maxPromptAttempts; {
 		if err := prompter.render(question); err != nil {
 			return Answer{}, err
 		}
 		line, readErr := prompter.readLine(ctx)
-		if ctx.Err() != nil || errors.Is(readErr, syscall.EIO) {
+		if errors.Is(readErr, context.Canceled) || ctx.Err() != nil {
 			return Answer{Cancelled: true}, prompter.write("\nCancelled. Nothing was written.\n")
-		}
-		if errors.Is(readErr, io.EOF) {
-			return Answer{Cancelled: true}, nil
 		}
 		if readErr != nil {
 			return Answer{}, diagnostic.WithAdvice(fmt.Errorf("read the answer to %q: %w", question.ID, readErr), "rerun with --non-interactive and pass the selection as flags")
@@ -143,9 +139,6 @@ func (prompter *TerminalPrompter) confirmSkillEdits(ctx context.Context, edits [
 	}
 
 	line, err := prompter.readLine(ctx)
-	if errors.Is(err, io.EOF) {
-		return false, nil
-	}
 	if err != nil {
 		return false, diagnostic.WithAdvice(fmt.Errorf("read skill replacement choice: %w", err), "check terminal input and retry, or pass --replace-edited to replace your edits")
 	}
@@ -161,22 +154,23 @@ func (prompter *TerminalPrompter) readLine(ctx context.Context) (string, error) 
 
 	// A terminal read can block through SIGINT. Only the read may outlive a
 	// cancelled command; it cannot apply a later answer.
-	type reply struct {
-		line string
-		err  error
-	}
-	replies := make(chan reply, 1)
+	var line string
+	var err error
+	done := make(chan struct{})
 	go func() {
-		line, err := prompter.reader.ReadString('\n')
-		replies <- reply{line, err}
+		line, err = prompter.reader.ReadString('\n')
+		close(done)
 	}()
 	select {
 	case <-ctx.Done():
 		return "", ctx.Err()
-	case response := <-replies:
+	case <-done:
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		return response.line, response.err
+		if errors.Is(err, io.EOF) || errors.Is(err, syscall.EIO) {
+			return "", context.Canceled
+		}
+		return line, err
 	}
 }
