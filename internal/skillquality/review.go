@@ -186,7 +186,7 @@ func (r agentReview) outcome(lines []string, out *reviewResult) error {
 		}
 	}
 	cause := r.pending
-	if r.exit != nil && r.stderr != "" && (cause == "" || cause == errAgentFailed || cause.local()) {
+	if r.exit != nil && r.stderr != "" && (cause == "" || cause == errAgentFailed) {
 		cause = r.stderr
 	}
 	advice := map[attemptFailure]string{

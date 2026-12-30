@@ -598,6 +598,8 @@ func TestReviewUsage(t *testing.T) {
 		{"cursor", `{"type":"usage","subtype":"model_call","usage":{"inputTokens":31,"outputTokens":2}}
 {"type":"result","subtype":"success","usage":{"inputTokens":38,"outputTokens":4}}`, "inputTokens", "outputTokens"},
 		{"copilot", copilotCalls, "inputTokens", "outputTokens"},
+		{"copilot", `{"type":"assistant.usage","data":{"inputTokens":31,"outputTokens":2}}
+{"type":"assistant.usage","data":{"inputTokens":7,"outputTokens":2}}`, "inputTokens", "outputTokens"},
 		{"copilot", `{"type":"session.usage_checkpoint","data":{"providerModelMetrics":[{"metrics":{"usage":{"inputTokens":20,"outputTokens":1}}},{"metrics":{"usage":{"inputTokens":18,"outputTokens":3}}}]}}
 {"type":"assistant.usage","data":{"inputTokens":7,"outputTokens":2}}`, "inputTokens", "outputTokens"},
 		{"claude", claudeInit + "\n" + `{"type":"assistant","message":{"id":"m1",` + usage + `}}
@@ -669,6 +671,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 		type scenario struct{ name, stream, warning, clean, failed string }
 		const score = "score"
 		const crash = "exited unsuccessfully"
+		const mcpWarning = "warning: MCP authentication failed"
 		tests := []scenario{
 			{"empty", "", "", "unexpected EOF", crash},
 			{"malformed", "{bad", "", "invalid native review response", crash},
@@ -676,8 +679,9 @@ func TestProjectReviewOutcomes(t *testing.T) {
 			{"partial", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "", "truncated JSON review", "truncated JSON review"},
 			{"invalid", prefix + fmt.Sprintf(a.answer, `"{}"`) + end, "", "missing field", crash},
 			{"duplicate", prefix + frame + "\n" + frame + end, "", "invalid native review response", crash},
-			{"full", full, "MCP authentication failed", score, score},
-			{"tool", full + "\n" + a.tool, "MCP authentication failed", "tool", "tool"},
+			{"full", full, mcpWarning, score, score},
+			{"turn limit", prefix, mcpWarning, "turn limit", "turn limit"},
+			{"tool", full + "\n" + a.tool, mcpWarning, "tool", "tool"},
 			{"named", named, "", a.diagnosis, a.diagnosis},
 			{"unusable retry", a.named + "\n" + prefix + fmt.Sprintf(a.answer, `"{}"`) + end, "", a.diagnosis, a.diagnosis},
 			{"recovered", a.named + "\n" + full, "", score, score},
@@ -693,7 +697,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 				{"error_max_turns", "cancelled", "turn limit"},
 				{"error_during_execution", "max_tokens", "truncated output"},
 			} {
-				tests = append(tests, scenario{local.reason, fmt.Sprintf(`{"type":"result","subtype":%q,"stop_reason":%q,"is_error":true}`, local.subtype, local.reason), "", local.message, local.message})
+				tests = append(tests, scenario{local.reason, fmt.Sprintf(`{"type":"result","subtype":%q,"stop_reason":%q,"is_error":true}`, local.subtype, local.reason), mcpWarning, local.message, local.message})
 			}
 		case "claude", "claude-code":
 			tests = append(tests, scenario{"inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "", "inventory", "inventory"})
@@ -722,7 +726,9 @@ func TestProjectReviewOutcomes(t *testing.T) {
 							if status == "deadline" {
 								r.deadline = context.DeadlineExceeded
 							}
-
+							if tc.name == "turn limit" {
+								r.pending = errTurnLimit
+							}
 						}
 						r.streamErr = r.read(strings.NewReader(events))
 					})}

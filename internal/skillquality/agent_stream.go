@@ -120,7 +120,7 @@ func (review *agentReview) read(reader io.Reader) error {
 					if calls.Usage == nil {
 						var data map[string]jsontext.Value
 						err = json.Unmarshal(event.Data, &data)
-						nested.addTokens(data)
+						review.addTokens(data)
 					}
 				case "session.usage_record":
 					var record runnerUsage
