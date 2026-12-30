@@ -355,7 +355,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("npm version lock = %+v", row)
 	}
 	list := project.run(0, "list").stdout
-	if !strings.Contains(list, journeyNPMSource+"@latest -> 1.10.0") || !strings.Contains(list, gitPkg.source+"@latest -> "+gitPkg.commit) {
+	if !strings.Contains(list, journeyNPMSource+" 1.10.0 (tracks latest)") || !strings.Contains(list, gitPkg.source+" "+gitPkg.tag+" (tracks latest)") {
 		t.Fatalf("mixed list = %s", list)
 	}
 

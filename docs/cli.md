@@ -304,7 +304,7 @@ While a hold stands, `acr install`, `acr update`, and the session-start `install
 
 `acr resume SOURCE` is the only command that resumes `latest`: it deletes the hold from both files, resolves `latest` again, and writes through the same transaction as install. `--dry-run` reports the resolution it would write without touching any file. `acr install SOURCE@REF --pin` also ends a hold, by leaving `latest` behind for a permanent pin rather than returning to it.
 
-`acr list` marks a held row as `SOURCE@latest [held PIN, barrier REJECTED] -> COMMIT`. `acr outdated` classifies every row as `update`, `held`, or `beyond-barrier`; only `beyond-barrier` rows carry a `resumeCommand`. A `held` steady state is reported when you run the command and stays silent at session start, where a `dependency_hold_resumable` notice appears only once a stable release newer than the barrier exists.
+`acr list` shows the locked version and the rejected release, for example `github:example/alpha v1.0.0 (held after rolling back v2.0.0)`. `acr outdated` explains the hold and suggests `acr resume SOURCE` only when a newer stable release is available. Session start stays silent until then. In `acr outdated --json`, only `beyond-barrier` rows carry a `resumeCommand`.
 
 Rollback semantics and the `agents.yaml` shape are documented in [dependency declarations](dependencies.md#rollback-holds).
 

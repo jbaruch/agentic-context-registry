@@ -67,21 +67,20 @@ func TestOutdatedTextSummaryCountsActionableRowsSeparately(t *testing.T) {
 	if !strings.HasPrefix(output, "2 dependencies tracking 'latest' are outdated.\n") {
 		t.Fatalf("Run(outdated) stdout = %q, want the held row excluded from the count", output)
 	}
-	heldSection, barrierSection, split := strings.Cut(output, "Beyond a rollback barrier:")
-	if !split || !strings.Contains(barrierSection, "\ngithub:owner/beyond (barrier "+rejectedTag+", candidate v1.4.1)\nrun 'acr resume github:owner/beyond'\n") {
-		t.Fatalf("Run(outdated) stdout = %q, want the barrier listed separately", output)
+	for _, want := range []string{
+		siblingSourc + " v2.0.0 -> v2.1.0\nRun acr update " + siblingSourc + " --project '" + root + "'",
+		heldSource + " held at " + heldTag + " after rolling back " + rejectedTag,
+		"github:owner/beyond held at " + heldTag + " after rolling back " + rejectedTag + ". v1.4.1 is available.\nRun acr resume github:owner/beyond --project '" + root + "'",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("outdated = %q, missing %q", output, want)
+		}
 	}
-	if strings.Contains(barrierSection, heldSource) {
-		t.Fatalf("Run(outdated) barrier list = %q, want the held row kept out of it", barrierSection)
-	}
-	if !strings.Contains(heldSection, "Held behind a rollback barrier:") || !strings.Contains(heldSection, heldSource) {
-		t.Fatalf("Run(outdated) stdout = %q, want the held steady state reported in its own section", output)
+	if strings.Contains(output, "barrier") || strings.Contains(output, "acr update "+heldSource) || strings.Contains(output, "acr resume "+heldSource) {
+		t.Errorf("unexpected hold advice in %q", output)
 	}
 }
 
-// An explicit acr outdated reports a standing hold even when nothing else is
-// outdated: the "all current" line on its own hides the rollback from the
-// operator who asked.
 func TestOutdatedTextSummaryReportsAHeldOnlyProject(t *testing.T) {
 	t.Parallel()
 
@@ -112,15 +111,9 @@ func TestOutdatedTextSummaryReportsAHeldOnlyProject(t *testing.T) {
 		t.Fatalf("Run(outdated) exit = %d, stderr = %q", exitCode, stderr.String())
 	}
 	output := stdout.String()
-	if !strings.HasPrefix(output, "All dependencies tracking 'latest' are current.\n") {
-		t.Fatalf("Run(outdated) stdout = %q, want the held row excluded from the actionable count", output)
-	}
-	wantRow := "Held behind a rollback barrier:\n" + heldSource + " (pin " + heldTag + ", barrier " + rejectedTag + ")"
-	if !strings.Contains(output, wantRow) {
-		t.Fatalf("Run(outdated) stdout = %q, want %q", output, wantRow)
-	}
-	if strings.Contains(output, "Beyond a rollback barrier:") {
-		t.Fatalf("Run(outdated) stdout = %q, want no barrier section for a standing hold", output)
+	want := heldSource + " held at " + heldTag + " after rolling back " + rejectedTag + ". No newer release is available."
+	if strings.TrimSpace(output) != want {
+		t.Fatalf("outdated = %q, want %q", output, want)
 	}
 }
 
@@ -176,6 +169,44 @@ func TestHoldJSONStdoutDistinctFromTextNotices(t *testing.T) {
 	}
 }
 
+func TestDependencyCommandsQuoteProjectAndSource(t *testing.T) {
+	t.Parallel()
+	report := OutdatedReport{Dependencies: []OutdatedDependency{
+		{Source: "github:owner/plugin#demo", Status: OutdatedUpdate, LatestTag: "v2.0.0"},
+	}}
+	output := outdatedMessage(report, "Sam's Project")
+	if !strings.Contains(output, "not locked -> v2.0.0\nRun acr update github:owner/plugin#demo --project 'Sam'\"'\"'s Project'") {
+		t.Fatalf("outdated = %q", output)
+	}
+	rows := []DependencyStatus{{Declaration: Declaration{Source: heldSource, Requested: "latest"}}}
+	if got := listMessage(rows, "My Project"); strings.Contains(got, "\n") || !strings.Contains(got, "Run acr install --project 'My Project'") {
+		t.Fatalf("list = %q", got)
+	}
+}
+
+func TestListReleaseDetails(t *testing.T) {
+	t.Parallel()
+	root, remote := mixedOutdatedProject(t)
+	var stdout, stderr bytes.Buffer
+	exit := cli.New(&stdout, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(t.Context(), []string{"list", "--project", root})
+	if exit != cli.ExitSuccess || !strings.Contains(stdout.String(), siblingSourc+" v2.0.0 (tracks latest)\n") || strings.Contains(stdout.String(), strings.Repeat("1", 40)) {
+		t.Fatalf("list exit %d, stdout %q, stderr %q", exit, stdout.String(), stderr.String())
+	}
+}
+
+func TestListLocalEntry(t *testing.T) {
+	project, source, service, remote := localFixture(t)
+	if _, err := service.InstallLocal(t.Context(), project, source, false); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	exit := cli.New(&stdout, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(t.Context(), []string{"list", "--project", project})
+	want := "github:owner/plugin 1.0.0 from " + source + " (authorized on this machine). Keep this machine-specific entry in agents.yaml and .agents/registry.lock out of commits."
+	if exit != cli.ExitSuccess || strings.TrimSpace(stdout.String()) != want || stderr.Len() != 0 {
+		t.Fatalf("list exit %d, stdout %q, stderr %q", exit, stdout.String(), stderr.String())
+	}
+}
+
 func TestListShowsHeldDependenciesDistinctly(t *testing.T) {
 	t.Parallel()
 
@@ -188,7 +219,7 @@ func TestListShowsHeldDependenciesDistinctly(t *testing.T) {
 	if exitCode != cli.ExitSuccess || stderr.Len() != 0 {
 		t.Fatalf("Run(list) exit = %d, stderr = %q", exitCode, stderr.String())
 	}
-	want := heldSource + "@latest [held " + heldTag + ", barrier " + rejectedTag + "] -> " + strings.Repeat("a", 40)
+	want := heldSource + " v1.3.2 (held after rolling back " + rejectedTag + ")"
 	if strings.TrimSpace(stdout.String()) != want {
 		t.Fatalf("Run(list) stdout = %q, want %q", stdout.String(), want)
 	}

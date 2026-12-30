@@ -143,13 +143,19 @@ func authorizeLocal(project string, declaration Declaration) (string, error) {
 // LocalNotice reports authorization without adopting content or accessing a
 // network. The text form puts the advice on its own line.
 func LocalNotice(project string, declaration Declaration) (message, text string) {
+	message, text, _ = localNotice(project, declaration)
+	return message, text
+}
+
+func localNotice(project string, declaration Declaration) (message, text string, authorized bool) {
 	status := "authorized on this machine"
-	if _, err := authorizeLocal(project, declaration); err != nil {
+	_, err := authorizeLocal(project, declaration)
+	if err != nil {
 		status = "not authorized on this machine; " + err.Error()
 	}
 	message = fmt.Sprintf("%s is installed from local path %q (%s). Local dependency state is user/machine-specific", declaration.Source, declaration.Path, status)
 	const advice = "do not commit this local row."
-	return message + "; " + advice, diagnostic.Escape(message) + "\n" + advice
+	return message + "; " + advice, diagnostic.Escape(message) + "\n" + advice, err == nil
 }
 
 // ChangeLocalRemoval revokes authorization transactionally around a local

@@ -219,7 +219,7 @@ func journeyOutdatedSuccess(t *testing.T) int {
 
 	github.SeedRelease(alphaV2.fullName, alphaV2.tag, alphaV2.commit, alphaV2.archive)
 	newer := project.run(0, "outdated")
-	if strings.TrimSpace(newer.stdout) != "1 dependency tracking 'latest' is outdated." {
+	if !strings.Contains(newer.stdout, alphaV1.source+" "+alphaV1.tag+" -> "+alphaV2.tag+"\nRun acr update "+alphaV1.source+" --project '"+project.root+"'") {
 		t.Fatalf("acr outdated = %q, want it to report the actionable row", newer.stdout)
 	}
 	structured := project.run(0, "outdated", "--json")

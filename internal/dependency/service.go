@@ -114,6 +114,7 @@ type DependencyStatus struct {
 	Locked             *LockedDependency `json:"locked,omitempty"`
 
 	localAuthorizationText string
+	localAuthorized        bool
 }
 
 // OutdatedStatus classifies one reported latest declaration.
@@ -557,7 +558,7 @@ func (service *Service) List(root string) ([]DependencyStatus, error) {
 	for _, declaration := range state.Project.Dependencies {
 		status := DependencyStatus{Declaration: declaration}
 		if declaration.Requested == RequestedLocal {
-			status.LocalAuthorization, status.localAuthorizationText = LocalNotice(root, declaration)
+			status.LocalAuthorization, status.localAuthorizationText, status.localAuthorized = localNotice(root, declaration)
 		}
 		if index, exists := findLock(state.Lock.Dependencies, declaration.Source); exists {
 			locked := state.Lock.Dependencies[index]
