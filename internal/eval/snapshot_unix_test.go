@@ -9,7 +9,36 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
+
+func TestUnwritableResultsBeforeLaunch(t *testing.T) {
+	source := checkout(t, "a")
+	commitFixture(t, source)
+	dir := filepath.Join(source, "evals")
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chmod(dir, 0755); err != nil {
+			t.Error(err)
+		}
+	}()
+	bin := t.TempDir()
+	write(t, bin, "claude", "#!/bin/bash\nset -euo pipefail\ntouch \"$0.launched\"\nexit 1\n")
+	if code, _, diag := invoke(t, source); code != 1 || !strings.Contains(diag, "writable") {
+		t.Errorf("preview: %d %s", code, diag)
+	}
+	input := cli.Invocation{EvalRun: true, EvalRunner: "claude-code", EvalRepeats: 3}
+	_, err := runInstalled(t.Context(), input, source, "fixture", filepath.Join(bin, "claude"), prepareClaude)
+	if err == nil || !strings.Contains(err.Error(), "writable") {
+		t.Errorf("run: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "claude.launched")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("unexpected CLI launch: %v", err)
+	}
+}
 
 func TestDirtyPreviewBeforeSpend(t *testing.T) {
 	src := checkout(t, "a")
