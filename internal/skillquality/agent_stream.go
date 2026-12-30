@@ -274,14 +274,14 @@ func activityName(name string) bool {
 	case "tool", "permission", "can_use_tool", "command_execution", "file_change", "web_search", "apply_patch",
 		"tool_user_requested", "tool_shell_output", "external_tool_requested", "external_tool_completed",
 		"input_json_delta", "tool_search_activated", "skill_invoked", "session_permission_recovery",
-		"files_persisted", "local_command_output", "todo_list", "interaction_query", "background_shell_timeout", "plugin_install", "background_tasks_changed":
+		"files_persisted", "local_command_output", "todo_list", "interaction_query", "background_shell_timeout", "plugin_install":
 		return true
 	}
 	name = "_" + name + "_"
 	for _, action := range []string{"tool_call", "tool_calls", "tool_use", "tool_result", "tool_requests", "tool_request", "tool_execution",
 		"tool_progress", "tool_started", "tool_completed", "tool_input", "tool_output", "function_call", "subagent", "sub_agent",
 		"permission_request", "permission_requested", "permission_denied", "request_permission", "request_approval",
-		"approval_request", "approval_requested", "hook", "task_started", "task_progress", "task_notification", "task_updated"} {
+		"approval_request", "approval_requested", "hook"} {
 		if strings.Contains(name, "_"+action+"_") {
 			return true
 		}

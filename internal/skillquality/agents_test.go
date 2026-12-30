@@ -32,10 +32,12 @@ func TestNativeFailureAdvice(t *testing.T) {
 		for _, tc := range []struct{ message, cause, advice string }{
 			{"quota exceeded", "quota exhausted", "another --runner"},
 			{"not logged in", "authentication failed", "sign in"},
+			{"credits required", "quota exhausted", "another --runner"},
+			{"Your access token could not be refreshed. Please log out and sign in again.", "authentication failed", "sign in"},
 			{"quota remaining: 10, unknown model", "unknown model", "omit --model"},
 		} {
 			for mode, stream := range map[string]string{"empty": "", "failed": agent.failed, "malformed": "{broken"} {
-				t.Run(agent.runner+"/"+tc.cause+"/"+mode, func(t *testing.T) {
+				t.Run(agent.runner+"/"+tc.message+"/"+mode, func(t *testing.T) {
 					t.Parallel()
 					bin, project := t.TempDir(), t.TempDir()
 					writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)

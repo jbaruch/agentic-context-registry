@@ -17,7 +17,7 @@ func TestReviewActivityInventory(t *testing.T) {
 		{"claude", `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"%s"}}}`, "input_json_delta"},
 		{"claude", `{"type":"%s"}`, "tool_progress tool_use_summary"},
 		{"claude", `{"type":"control_request","request":{"subtype":"%s"}}`, "can_use_tool"},
-		{"claude", `{"type":"system","subtype":"%s"}`, "permission_denied hook_started hook_progress hook_response task_started task_progress task_updated task_notification files_persisted local_command_output plugin_install background_tasks_changed"},
+		{"claude", `{"type":"system","subtype":"%s"}`, "permission_denied hook_started hook_progress hook_response files_persisted local_command_output plugin_install"},
 		{"claude", `{"type":"system","subtype":"informational","%s":"call"}`, "tool_use_id"},
 		{"claude", `{"type":"user","%s":{"content":"read"}}`, "tool_use_result"},
 		{"claude", `{"type":"%s","parent_tool_use_id":"agent"}`, "assistant user"},
@@ -29,7 +29,7 @@ func TestReviewActivityInventory(t *testing.T) {
 		// Cursor 2026.12.29-c9d2c23, dist-package/7675.index.js stream writer.
 		{"cursor", `{"type":"tool_call","subtype":"%s"}`, "started completed"},
 		{"cursor", `{"type":"interaction_query","subtype":"%s"}`, "request response"},
-		{"cursor", `{"type":"system","subtype":"%s"}`, "task_notification background_shell_timeout"},
+		{"cursor", `{"type":"system","subtype":"%s"}`, "background_shell_timeout"},
 		// Grok 1.0.122: https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md
 		{"grok", `{"type":"assistant","message":{"content":[{"type":"%s"}]}}`, "tool_use server_tool_use web_search_tool_result"},
 		{"grok", `{"type":"user","message":{"content":[{"type":"%s"}]}}`, "tool_result"},
@@ -82,5 +82,18 @@ func TestReviewToolCallFields(t *testing.T) {
 		if (err != nil) != tc.active || tc.active && !stopsReview(err) {
 			t.Errorf("%s: %v", tc.payload, err)
 		}
+	}
+}
+
+func TestReviewIgnoresClaudeBackgroundTasks(t *testing.T) {
+	for _, kind := range []string{"task_started", "task_updated", "task_notification", "background_tasks_changed"} {
+		review := agentReview{runner: "claude"}
+		if err := review.consume([]byte(`{"type":"system","subtype":"` + kind + `"}`)); err != nil {
+			t.Errorf("%s: %v", kind, err)
+		}
+	}
+	review := agentReview{runner: "claude"}
+	if err := review.consume([]byte(`{"type":"assistant","error":"rate_limit"}`)); err != nil || review.pending != attemptFailure("quota exhausted") {
+		t.Errorf("rate limit: %v, pending %v", err, review.pending)
 	}
 }
