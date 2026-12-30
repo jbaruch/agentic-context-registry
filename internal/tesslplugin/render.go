@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"go.yaml.in/yaml/v4"
 )
@@ -53,13 +54,31 @@ func writeManifest(root *os.Root, rendered []byte, dryRun bool) (wrote bool, err
 		if bytes.Equal(existing, rendered) {
 			return false, nil
 		}
-		fields := conflictingFields(existing, rendered)
-		detail := "delete agent-plugin.yaml and re-run"
-		if len(fields) != 0 {
-			detail = "fields that moved: " + strings.Join(fields, ", ") + "; delete agent-plugin.yaml and re-run"
+		conflict := conversionError(CodeManifestConflict, manifest.Filename,
+			"Your %s differs from the Tessl conversion. Nothing changed. Keep your manifest, or back it up before adopting the proposed changes.", manifest.Filename)
+		if !dryRun {
+			conflict.text += "\nUse --dry-run to compare the manifests."
+			return false, conflict
 		}
-		return false, conversionError(CodeManifestConflict, manifest.Filename,
-			"existing %s differs from conversion output (%s)", manifest.Filename, detail)
+		before := strings.Split(string(existing), "\n")
+		after := strings.Split(string(rendered), "\n")
+		for len(before) > 0 && len(after) > 0 && before[0] == after[0] {
+			before, after = before[1:], after[1:]
+		}
+		for len(before) > 0 && len(after) > 0 && before[len(before)-1] == after[len(after)-1] {
+			before, after = before[:len(before)-1], after[:len(after)-1]
+		}
+		var diff strings.Builder
+		for _, side := range []struct {
+			prefix string
+			lines  []string
+		}{{"- ", before}, {"+ ", after}} {
+			for _, line := range side.lines {
+				fmt.Fprintf(&diff, "\n%s%s", side.prefix, diagnostic.Escape(line))
+			}
+		}
+		conflict.text += diff.String()
+		return false, conflict
 	}
 	if dryRun {
 		return false, nil
@@ -119,82 +138,4 @@ func readExistingManifest(root *os.Root) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("read existing %s: %w", manifest.Filename, err)
 	}
 	return data, true, nil
-}
-
-func conflictingFields(existingBytes, rendered []byte) []string {
-	var existing, next manifest.Manifest
-	if err := yaml.Unmarshal(existingBytes, &existing); err != nil {
-		return nil
-	}
-	if err := yaml.Unmarshal(rendered, &next); err != nil {
-		return nil
-	}
-	var fields []string
-	if existing.SchemaVersion != next.SchemaVersion {
-		fields = append(fields, "schemaVersion")
-	}
-	if existing.Name != next.Name {
-		fields = append(fields, "name")
-	}
-	if existing.Version != next.Version {
-		fields = append(fields, "version")
-	}
-	if existing.Description != next.Description {
-		fields = append(fields, "description")
-	}
-	if existing.Source.Repository != next.Source.Repository {
-		fields = append(fields, "source.repository")
-	}
-	fields = append(fields, artifactFieldDiffs("rules", idsOfRules(existing.Artifacts.Rules), idsOfRules(next.Artifacts.Rules))...)
-	fields = append(fields, artifactFieldDiffs("skills", idsOfSkills(existing.Artifacts.Skills), idsOfSkills(next.Artifacts.Skills))...)
-	fields = append(fields, artifactFieldDiffs("hooks", idsOfHooks(existing.Artifacts.Hooks), idsOfHooks(next.Artifacts.Hooks))...)
-	return fields
-}
-
-func idsOfRules(values []manifest.RuleArtifact) []string {
-	ids := make([]string, 0, len(values))
-	for _, value := range values {
-		ids = append(ids, value.ID)
-	}
-	return ids
-}
-
-func idsOfSkills(values []manifest.SkillArtifact) []string {
-	ids := make([]string, 0, len(values))
-	for _, value := range values {
-		ids = append(ids, value.ID)
-	}
-	return ids
-}
-
-func idsOfHooks(values []manifest.HookArtifact) []string {
-	ids := make([]string, 0, len(values))
-	for _, value := range values {
-		ids = append(ids, value.ID)
-	}
-	return ids
-}
-
-func artifactFieldDiffs(kind string, existing, next []string) []string {
-	seen := make(map[string]struct{}, len(existing))
-	for _, id := range existing {
-		seen[id] = struct{}{}
-	}
-	nextSeen := make(map[string]struct{}, len(next))
-	for _, id := range next {
-		nextSeen[id] = struct{}{}
-	}
-	var fields []string
-	for _, id := range existing {
-		if _, ok := nextSeen[id]; !ok {
-			fields = append(fields, "artifacts."+kind+"."+id)
-		}
-	}
-	for _, id := range next {
-		if _, ok := seen[id]; !ok {
-			fields = append(fields, "artifacts."+kind+"."+id)
-		}
-	}
-	sort.Strings(fields)
-	return fields
 }

@@ -1327,7 +1327,7 @@ func TestFinalizeInspectsTheEntireExternalRetainedRoute(t *testing.T) {
 				if code == "" {
 					want := "Tessl finalization applied."
 					if dryRun {
-						want = "Tessl finalization dry-run."
+						want = "Preview only. Would remove "
 					}
 					if text := migrate.FormatCoexistenceText(report); !strings.Contains(text, want) {
 						t.Errorf("finalization text lacks %q: %s", want, text)

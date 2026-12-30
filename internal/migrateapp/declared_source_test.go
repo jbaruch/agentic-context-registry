@@ -1,7 +1,9 @@
 package migrateapp
 
 import (
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -88,5 +90,35 @@ func TestFinalizeKeepsLocalDeclarationPath(t *testing.T) {
 		if len(deps) != 1 || deps[0].Source != "github:example/orphan" || deps[0].Requested != dependency.RequestedLocal || deps[0].Path != "./package" && deps[0].Path != "package" {
 			t.Fatalf("dryRun=%t: declarations = %#v", dryRun, deps)
 		}
+	}
+}
+
+func TestRecoverDeclaredLocalDuringMigration(t *testing.T) {
+	app, root := declaredSourceApp(t, true)
+	lock := filepath.Join(root, dependency.LockFilename)
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"migrate", "tessl", "--project", root, "--non-interactive"}
+	before := hashTreeWithModes(t, root)
+	out, stderr, exit := runCLI(t, app, append(args, "--dry-run")...)
+	if exit != 0 || !strings.Contains(out, "Would rebuild .agents/registry.lock") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatalf("preview: %d %s %s", exit, out, stderr)
+	}
+	out, stderr, exit = runCLI(t, app, args...)
+	state, err := dependency.LoadState(root)
+	if exit != 0 || err != nil || len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Requested != dependency.RequestedLocal || !strings.Contains(out, "Rebuilt .agents/registry.lock") {
+		t.Fatalf("recovery: %d %s %s %v", exit, out, stderr, err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	_, stderr, exit = runCLI(t, app, args...)
+	if exit == 0 || !strings.Contains(stderr, "acr install ./package") {
+		t.Fatalf("copied declaration: %d %s", exit, stderr)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatalf("unauthorized lock: %v", err)
 	}
 }

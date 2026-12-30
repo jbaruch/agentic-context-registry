@@ -86,11 +86,12 @@ type Report struct {
 }
 
 type Error struct {
-	Code       string
-	Path       string
-	TextReason string
-	Reason     string
-	InputField string
+	RepositoryMismatch bool
+	Code               string
+	Path               string
+	TextReason         string
+	Reason             string
+	InputField         string
 }
 
 func (e *Error) Error() string {
@@ -144,11 +145,23 @@ func FormatText(r Report) string {
 		action = "Would convert"
 	}
 	fmt.Fprintf(&b, "%s %s %s → %s %s\nroot: %s\n", action, r.SourcePackage, r.SourceVersion, r.Package, r.Version, r.RepositoryRoot)
+	if r.DryRun && !r.Current {
+		b.WriteString("Tessl conversion preview. Nothing was written or published.\n")
+		for _, c := range r.Changes {
+			fmt.Fprintf(&b, "Would %s %s.\n", c.Operation, c.Path)
+		}
+	}
 	for _, n := range r.Notes {
 		fmt.Fprintln(&b, n)
 	}
 	for _, c := range r.Changes {
-		fmt.Fprintf(&b, "%s %s (mode %04o → %04o)\n%s", c.Operation, c.Path, c.BeforeMode, c.AfterMode, c.Diff)
+		if c.Path == ReceiptPath && r.DryRun && !r.Current {
+			continue
+		}
+		fmt.Fprintf(&b, "%s %s (mode %04o → %04o)\n", c.Operation, c.Path, c.BeforeMode, c.AfterMode)
+		if c.Path != ReceiptPath {
+			b.WriteString(c.Diff)
+		}
 		if c.Redacted {
 			switch {
 			case c.retiredExample:
@@ -160,7 +173,7 @@ func FormatText(r Report) string {
 			}
 		}
 	}
-	b.WriteString("Published files:\n")
+	b.WriteString("Package inventory:\n")
 	for _, f := range r.PublishedFiles {
 		fmt.Fprintf(&b, "  %s\n", f)
 	}

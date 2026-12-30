@@ -94,10 +94,10 @@ func TestRootSkillDiagnosticTokens(t *testing.T) {
 						wantMessage := "Tessl package " + migrate.DiagnosticToken(identity) + " requires manual migration; see Package inventory for the complete inventory and guidance"
 						blockerPath := ".tessl/plugins/" + identity
 						if format == "text" {
-							if len(stderr) > 64<<10 || strings.Contains(stderr, "\nFAKE-TRUSTED-GUIDANCE") || strings.ContainsRune(stderr, '\x1b') || strings.Count(stderr, strings.ReplaceAll(wantRemedy, "; ", "\n")) != 2 {
+							if len(stderr) > 64<<10 || strings.Contains(stderr, "\nFAKE-TRUSTED-GUIDANCE") || strings.ContainsRune(stderr, '\x1b') || strings.Count(stderr, "Ask the publisher") != 1 {
 								t.Fatalf("unsafe coexistence diagnostic (%d bytes)", len(stderr))
 							}
-							for _, want := range []string{strings.ReplaceAll(wantMessage, "; ", "\n"), "skill " + payload.artifact + "  unsupported", migrate.ReasonRootSkill + "  " + migrate.DiagnosticToken(blockerPath)} {
+							for _, want := range []string{migrate.DiagnosticToken(identity), "1 of 2 Tessl packages", "Then run acr migrate tessl"} {
 								if !strings.Contains(stderr, want) {
 									t.Errorf("coexistence diagnostic missing %q", want)
 								}
@@ -238,5 +238,40 @@ func TestRootSkillContinuesOtherPackages(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestTesslMigrationOutcomes(t *testing.T) {
+	app := &Application{service: newService(newMultiRepoGitHub(nil))}
+	root := t.TempDir()
+	args := []string{"migrate", "tessl", "--project", root, "--vendor-unmapped", "--non-interactive"}
+	out, stderr, exit := runCLI(t, app, args...)
+	if exit != 0 || !strings.Contains(out, "No Tessl installation") {
+		t.Errorf("empty: %d %s %s", exit, out, stderr)
+	}
+	root = seedRootSkillConsumer(t)
+	args[3] = root
+	_, stderr, exit = runCLI(t, app, args...)
+	if exit != 1 || !strings.Contains(stderr, "Wrote changes") || !strings.Contains(stderr, "registry.lock") {
+		t.Errorf("partial: %d %s", exit, stderr)
+	}
+	_, stderr, exit = runCLI(t, app, append(args, "--finalize", "--dry-run")...)
+	if exit != 4 || !strings.Contains(stderr, "Nothing was removed") || strings.Count(stderr, "Ask the publisher") != 1 || strings.Contains(stderr, "blockers[]") {
+		t.Errorf("refusal: %d %s", exit, stderr)
+	}
+	if err := os.RemoveAll(filepath.Join(root, ".tessl/plugins/finsi")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, ".codex/skills/tessl__codex-review")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, "tessl.json", []byte(`{"dependencies":{"zeta/normal":{"version":"1.0.0"}}}`), 0644)
+	out, stderr, exit = runCLI(t, app, args...)
+	if exit != 0 || !strings.Contains(out, "Already migrated for codex. No files changed.") || !strings.Contains(out, "--finalize --dry-run") {
+		t.Errorf("rerun: %d %s %s", exit, out, stderr)
+	}
+	out, stderr, exit = runCLI(t, app, append(args, "--finalize", "--dry-run")...)
+	if exit != 0 || !strings.Contains(out, "Nothing was written or removed.") || strings.Contains(out, "Removed:") {
+		t.Errorf("preview: %d %s %s", exit, out, stderr)
 	}
 }

@@ -405,15 +405,17 @@ func TestHostileEditedManifestIsRefusedNotOverwritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := hostileHashTree(t, root)
-	_, err := Convert(Options{PackageRoot: root})
-	conv := hostileConversionError(t, err)
-	if conv.Code != CodeManifestConflict {
-		t.Fatalf("code = %q want %q", conv.Code, CodeManifestConflict)
+	for _, preview := range []bool{false, true} {
+		_, err := Convert(Options{PackageRoot: root, DryRun: preview})
+		conv := hostileConversionError(t, err)
+		if conv.Code != CodeManifestConflict || strings.Contains(conv.Message, "delete") || !strings.Contains(conv.Message, "back it up") {
+			t.Fatalf("unsafe conflict guidance: %v", conv)
+		}
+		if preview && (!strings.Contains(conv.TextMessage(), "- version: 9.9.9") || !strings.Contains(conv.TextMessage(), "+ version:")) {
+			t.Fatalf("missing manifest comparison: %q", conv.TextMessage())
+		}
+		hostileAssertUnchanged(t, before, hostileHashTree(t, root))
 	}
-	if !strings.Contains(conv.Message, "version") {
-		t.Fatalf("conflict message does not name the moved field: %q", conv.Message)
-	}
-	hostileAssertUnchanged(t, before, hostileHashTree(t, root))
 }
 
 // Row: both manifests on disk, no duplicate published content.

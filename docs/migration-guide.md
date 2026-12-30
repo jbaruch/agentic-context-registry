@@ -304,57 +304,20 @@ Before finalizing, commit `tessl.json`, any vendored source, ACR state, and shar
 $ acr migrate tessl --finalize --dry-run --map example/alpha=github:example/alpha@v1.0.0
 # fixture: tessl-ready
 # exit: 0
-Tessl finalization dry-run.
-Removed: 5
-Retained: 0
+Preview only. Would remove 5 Tessl files. Nothing was written or removed.
 
-Selected agents
-  "codex"
-
-Planned realization effects
-  (none)
-
-Removed (rollback)
+Planned removals
   delete  ".tessl/RULES.md"  sha256:1b91b877fcdf100880f19c36a4d553538166847a64fdd408d25c03f3a5a0ead6
   delete  ".tessl/plugins/example/alpha/.tessl-plugin/plugin.json"  sha256:d2ff16943084693aa7196d8e35e34a715dbbe7d71578f3348ddd0517e4f4466c
   delete  ".tessl/plugins/example/alpha/rules/always.md"  sha256:0d27e6ca0cab3116cb162ce773e30af203f1f192dc880a7bad7a612fb42f857e
   delete  ".tessl/plugins/example/alpha/tile.json"  sha256:0f207e08919b52387afe7a3b7644497dd7d87db26dc44aa028d3f57d39376058
   delete  "tessl.json"  sha256:1e803810bc95587d2b50bb2c9b2ccd63f49931ba40de772f67bb336ba5223204
-
-Retained Tessl output
-  (none)
-
-Stale tracked references
-  (none)
-  The scan only covers Git-tracked files in this repository.
-
-Accepted reviewed changes
-  (none)
-
-Tool-owned
-  ".agents/registry.lock"  state
-  ".codex/config.toml"  structured-entry "freshness-session-start"
-  ".codex/hooks/acr-hook.py"  file "hook-translator"
-  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"  file "freshness-session-start"
-  "AGENTS.md"  managed-block "package-rules-079695046314d5b347dec80132e12540fa3ae12e7722722ebbf7aed212a13e6a"
-  "agents.yaml"  state
-
-Tessl-owned (frozen)
-  ".tessl/RULES.md"  path
-  ".tessl/plugins/example/alpha"  package
-  "tessl.json"  manifest
-
-Unmanaged (preserved)
-  ".codex/config.toml"  fragment
-  "AGENTS.md"  fragment
-
-Effective differences
-  (none)
 NOTE gitignored_state: ".agents/registry.lock"
     ignored by ".agents/.gitignore:3"
+Run acr migrate tessl --map example/alpha=github:example/alpha@v1.0.0 --finalize.
 ```
 
-`finalization_blocked` exits `4` until mappings, equivalence, recoverability, ambiguity, adapter coverage, the shared skill surface, and the Tessl MCP entry are all proven. A replacement package that differs on purpose is not an unmet gate to reconcile: the same preview lists every reviewable difference under `acceptance` with a token, and `--accept-reviewed-changes TOKEN` finalizes exactly those differences. See [reviewed change acceptance](migration.md#reviewed-change-acceptance). The failure carries the full report: `blockers[]` names each unmet gate with its path and the remedy that clears it, in the text diagnostic and in the JSON envelope's `result`. Apply the remedies, rerun the same dry-run, then remove Tessl-owned output by dropping `--dry-run`.
+`finalization_blocked` exits `4` until mappings, equivalence, recoverability, ambiguity, adapter coverage, the shared skill surface, and the Tessl MCP entry are all proven. A replacement package that differs on purpose is not an unmet gate to reconcile: the same preview lists every reviewable difference under `acceptance` with a token, and `--accept-reviewed-changes TOKEN` finalizes exactly those differences. See [reviewed change acceptance](migration.md#reviewed-change-acceptance). The failure carries the full report: `blockers[]` names each unmet gate with its path and the remedy that clears it, in the JSON envelope's `result`. Text groups related root-skill blockers into one decision. Apply the remedies, rerun the same dry-run, then remove Tessl-owned output by dropping `--dry-run`.
 
 Finalization removes only positively identified Tessl files, managed spans, and objects; preserves unrelated siblings and every MCP entry it cannot prove; re-anchors affected ledger `OutputHash` values; removes `tessl.json` last and writes `.agents/registry.lock` last.
 

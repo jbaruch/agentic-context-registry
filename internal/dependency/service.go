@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -729,14 +730,23 @@ func (service *Service) ResolveMissingTessl(ctx context.Context, state *State) e
 			pending.Project.Dependencies = append(pending.Project.Dependencies, declaration)
 		}
 	}
+	return service.resolveMissing(ctx, "", state, pending)
+}
+
+// RecoverLocalLock resolves a local declaration through the same machine authorization check as install.
+func (service *Service) RecoverLocalLock(ctx context.Context, root string, state *State, declaration Declaration) error {
+	return service.resolveMissing(ctx, root, state, State{Project: Project{Dependencies: []Declaration{declaration}}})
+}
+
+func (service *Service) resolveMissing(ctx context.Context, root string, state *State, pending State) error {
 	if len(pending.Project.Dependencies) == 0 {
 		return nil
 	}
-	resolved, _, err := service.resolveState(ctx, "", pending, nil)
+	resolved, _, err := service.resolveState(ctx, root, pending, nil)
 	if err != nil {
 		return err
 	}
-	state.Lock.Dependencies = append(state.Lock.Dependencies, resolved.Lock.Dependencies...)
+	state.Lock.Dependencies = slices.Concat(state.Lock.Dependencies, resolved.Lock.Dependencies)
 	state.Project.SchemaVersion = max(state.Project.SchemaVersion, resolved.Project.SchemaVersion)
 	state.Lock.SchemaVersion = max(state.Lock.SchemaVersion, resolved.Lock.SchemaVersion)
 	sortState(&state.Project, &state.Lock)

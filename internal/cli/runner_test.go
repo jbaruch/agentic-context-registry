@@ -1004,3 +1004,11 @@ func TestSessionMaintenanceOmitsDevelopmentBuild(t *testing.T) {
 		t.Fatalf("session notices = %q, want %q", got, want)
 	}
 }
+
+func TestProducerMigrationHelpDescribesRemoval(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	exit := New(&stdout, &stderr, nil, Build{}).Run(context.Background(), []string{"migrate", "tessl-plugin", "--help"})
+	if exit != 0 || !strings.Contains(stdout.String(), "remove supported Tessl metadata") || strings.Contains(stdout.String(), "--vendor-unmapped") {
+		t.Fatalf("help: %d %s %s", exit, &stdout, &stderr)
+	}
+}

@@ -3060,3 +3060,26 @@ func TestProducerModesPreserveEvals(t *testing.T) {
 		})
 	}
 }
+
+func TestPreviewNamesChangesAndReceiptRepository(t *testing.T) {
+	_, opts := fixture(t)
+	opts.DryRun = true
+	r, err := Convert(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := FormatText(r)
+	if !strings.Contains(text, "Would create "+ReceiptPath) || strings.Contains(text, "+++ b/"+ReceiptPath) || !strings.Contains(text, "Package inventory:") {
+		t.Error(text)
+	}
+	opts.DryRun = false
+	if _, err := Convert(opts); err != nil {
+		t.Fatal(err)
+	}
+	opts.Repository = "https://github.com/example/changed"
+	_, err = Convert(opts)
+	var refusal *Error
+	if !errors.As(err, &refusal) || !strings.Contains(refusal.TextReason, "--repository https://github.com/destination/nebula") || !strings.Contains(refusal.TextReason, opts.Repository) {
+		t.Fatalf("changed repository: %v", err)
+	}
+}
