@@ -42,7 +42,7 @@ const interruptReview = `kill -INT "$PPID"` + "\n"
 func TestReviewSelectionWithCursorHint(t *testing.T) {
 	project, bin := t.TempDir(), t.TempDir()
 	for _, name := range []string{"claude", "agent"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		if err := writeExecutable(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 1\n")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -71,7 +71,7 @@ func TestReviewRecognizesEveryNativeCLI(t *testing.T) {
 	}
 	for _, name := range []string{"claude", "codex", "cursor-agent", "agy", "grok", "copilot"} {
 		path := filepath.Join(bin, name)
-		if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\nprintf started > \"$0.started\"\n"), 0700); err != nil {
+		if err := writeExecutable(path, []byte("#!/bin/bash\nset -euo pipefail\nprintf started > \"$0.started\"\n")); err != nil {
 			t.Fatal(err)
 		}
 	}

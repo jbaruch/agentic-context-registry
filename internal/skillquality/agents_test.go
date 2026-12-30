@@ -51,7 +51,7 @@ echo 'private: %s' >&2
 printf '%%s' '%s'
 exit 29
 `
-					if err := os.WriteFile(filepath.Join(bin, agent.exe), []byte(fmt.Sprintf(script, tc.message, stream)), 0700); err != nil {
+					if err := writeExecutable(filepath.Join(bin, agent.exe), []byte(fmt.Sprintf(script, tc.message, stream))); err != nil {
 						t.Fatal(err)
 					}
 					code, out, stderr := runReviewFixture(t, bin, project, "", "SKILL.md", "--runner", agent.runner)
@@ -197,7 +197,7 @@ fi
 					stream = `{"type":"assistant.usage","data":{"model":"reported","inputTokens":17,"outputTokens":9}}
 {"type":"session.error"}
 {"type":"result","exitCode":0}`
-					wantError = "review_runner_unavailable"
+					wantError = "review_response_invalid"
 				case "second answer":
 					stream = `{"type":"assistant.message","data":{"content":"first answer"}}` + "\n" + stream
 					wantError = "review_response_invalid"
@@ -222,7 +222,7 @@ fi
 					if agent.name == "cursor" {
 						stream = `{"type":"usage","subtype":"model_call","usage":{"inputTokens":17,"outputTokens":9}}` + "\n" + stream
 					}
-					wantError = "review_runner_unavailable"
+					wantError = "review_response_invalid"
 				case "invalid answer":
 					stream = header + "\n" + fmt.Sprintf(agent.finish, `"{}"`)
 					wantError = "review_response_invalid"
@@ -240,7 +240,7 @@ fi
 					wantError = "review_response_invalid"
 				}
 				writeFile(t, exe+".events", stream)
-				if err := os.WriteFile(exe, []byte(body+"/bin/cat \"$0.events\"\n"), 0700); err != nil {
+				if err := writeExecutable(exe, []byte(body+"/bin/cat \"$0.events\"\n")); err != nil {
 					t.Fatal(err)
 				}
 				code, out, stderr := runReviewFixture(t, bin, project, mode, opts...)
@@ -362,7 +362,7 @@ func TestAmbiguousAgentExecutable(t *testing.T) {
 			writeFile(t, filepath.Join(project, "second/SKILL.md"), reviewSkill)
 			exe := filepath.Join(bin, "agent")
 			body := "#!/bin/bash\nset -euo pipefail\nif [[ $1 == --help ]]; then\necho help >> \"$0.probes\"\necho '" + tc.help + "'\nelse\necho started > \"$0.started\"\nexit 12\nfi\n"
-			if err := os.WriteFile(exe, []byte(body), 0700); err != nil {
+			if err := writeExecutable(exe, []byte(body)); err != nil {
 				t.Fatal(err)
 			}
 			code, out, stderr := runReviewFixture(t, bin, project, "")
@@ -418,7 +418,7 @@ func TestCursorProbeErrors(t *testing.T) {
 			case "probe timeout":
 				script += blockReview(t, exe)
 			}
-			if err := os.WriteFile(exe, []byte("#!/bin/bash\nset -euo pipefail\n"+script), 0700); err != nil {
+			if err := writeExecutable(exe, []byte("#!/bin/bash\nset -euo pipefail\n"+script)); err != nil {
 				t.Fatal(err)
 			}
 			exit, _, stderr := runFixtureCLI(t, bin, mode, []string{"TMPDIR=" + parent}, args...)
@@ -475,7 +475,7 @@ echo started > "$0.started"
 /bin/cat "$CURSOR_CONFIG_DIR/cli-config.json" > "$0.config"
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":` + strconv.Quote(goodAnswer) + `}'
 `
-			if err := os.WriteFile(exe, []byte(script), 0700); err != nil {
+			if err := writeExecutable(exe, []byte(script)); err != nil {
 				t.Fatal(err)
 			}
 			exit, out, stderr := runFixtureCLI(t, bin, "", env, "review", "--project", project, "--runner", "cursor", "--json", "SKILL.md")
@@ -544,15 +544,18 @@ echo 'malformed progress'
 echo '` + accounting + `'
 echo '` + tc.event + `'
 ` + block
-			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+			if err := writeExecutable(path, []byte(script)); err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			var usage runnerUsage
-			_, _, err := runNativeReview(ctx, nil, agentReview{runner: tc.runner}, path, []string{"review"}, nil, &usage)
-			if err == nil || !strings.Contains(err.Error(), tc.failure) || string(usage.Usage["tokens"]) != "7" {
-				t.Errorf("returned %v and usage %+v", err, usage)
+			var stream agentReview
+			if err := runNativeReview(ctx, nil, tc.runner, path, []string{"review"}, nil, &stream); err != nil {
+				t.Fatal(err)
+			}
+			err := stream.outcome(nil, &reviewResult{})
+			if err == nil || !strings.Contains(err.Error(), tc.failure) || string(stream.Usage["tokens"]) != "7" {
+				t.Errorf("returned %v and usage %+v", err, stream.Usage)
 			}
 			data, err := os.ReadFile(path + ".pids")
 			if err != nil {
@@ -578,152 +581,224 @@ echo '` + tc.event + `'
 	}
 }
 
-func TestProjectContinuesAfterToolWarning(t *testing.T) {
-	const assistantTool = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write"}]}}`
-	for _, tc := range []struct{ runner, exe, stream string }{
-		{"claude", "claude", claudeInit + "\n" + assistantTool},
-		{"claude-code", "claude", claudeInit + "\n" + assistantTool},
-		{"codex", "codex", `{"type":"thread.started"}
-{"type":"turn.started"}
-{"type":"item.started","item":{"type":"command_execution"}}`},
-		{"cursor", "cursor-agent", `{"type":"tool_call","subtype":"started"}`},
-		{"grok", "grok", `{"type":"tool_call"}`},
-		{"antigravity", "agy", `{"event":"step_update","step_update":{"step_type":"tool"}}`},
-		{"copilot", "copilot", `{"type":"assistant.message","data":{"toolRequests":[{"name":"write"}]}}`},
-	} {
-		t.Run(tc.runner, func(t *testing.T) {
-			t.Parallel()
-			bin, project := t.TempDir(), t.TempDir()
-			for _, dir := range []string{"first", "second"} {
-				writeFile(t, filepath.Join(project, dir, "SKILL.md"), reviewSkill)
-			}
-			script := `#!/bin/bash
-set -euo pipefail
-if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
-/bin/cat >/dev/null
-echo 'warning: MCP authentication failed' >&2
-echo '` + tc.stream + `'
+type matrixRunner func(*agentReview)
+
+func (f matrixRunner) run(_ context.Context, _ []byte, stream *agentReview) error {
+	f(stream)
+	return nil
+}
+
+const copilotCalls = `{"type":"session.usage_record","data":{"usage":{"model":"reported","inputTokens":31,"outputTokens":2,"accounting":{"sequence":1,"sourceSessionId":"s","usageId":"u1"}}}}
+{"type":"session.usage_record","data":{"usage":{"model":"reported","inputTokens":7,"outputTokens":2,"accounting":{"sequence":2,"sourceSessionId":"s","usageId":"u2"}}}}
 `
-			if err := os.WriteFile(filepath.Join(bin, tc.exe), []byte(script), 0700); err != nil {
-				t.Fatal(err)
-			}
-			exit, _, stderr := runReviewFixture(t, bin, project, "", "--runner", tc.runner)
-			rows := decodeQuality(t, stderr).Result.Skills
-			if exit != cli.ExitOperational || len(rows) != 2 {
-				t.Fatalf("exit %d: %s", exit, stderr)
-			}
-			for _, row := range rows {
-				if row.Error == nil || !strings.Contains(row.Error.Message, "tool") {
-					t.Fatalf("lost tool rejection: %s", stderr)
-				}
-			}
-		})
+
+func TestReviewUsage(t *testing.T) {
+	const usage = `"usage":{"input_tokens":38,"output_tokens":4}`
+	for _, tc := range []struct{ runner, events, input, output string }{
+		{"cursor", `{"type":"usage","subtype":"model_call","usage":{"inputTokens":31,"outputTokens":2}}
+{"type":"result","subtype":"success","usage":{"inputTokens":38,"outputTokens":4}}`, "inputTokens", "outputTokens"},
+		{"copilot", copilotCalls, "inputTokens", "outputTokens"},
+		{"copilot", `{"type":"assistant.usage","data":{"inputTokens":31,"outputTokens":2}}
+{"type":"assistant.usage","data":{"inputTokens":7,"outputTokens":2}}`, "inputTokens", "outputTokens"},
+		{"copilot", `{"type":"session.usage_checkpoint","data":{"providerModelMetrics":[{"metrics":{"usage":{"inputTokens":20,"outputTokens":1}}},{"metrics":{"usage":{"inputTokens":18,"outputTokens":3}}}]}}
+{"type":"assistant.usage","data":{"inputTokens":7,"outputTokens":2}}`, "inputTokens", "outputTokens"},
+		{"claude", claudeInit + "\n" + `{"type":"assistant","message":{"id":"m1",` + usage + `}}
+{"type":"result","subtype":"success","is_error":false,` + usage + `}`, "input_tokens", "output_tokens"},
+		{"grok", `{"type":"assistant","message":{"id":"m1",` + usage + `}}
+{"type":"result","subtype":"success","is_error":false,` + usage + `}`, "input_tokens", "output_tokens"},
+		{"antigravity", `{"event":"step_update","step_update":{"step_type":"agent_response",` + usage + `}}
+{"event":"result","result":{"status":"SUCCESS",` + usage + `}}`, "input_tokens", "output_tokens"},
+		{"codex", `{"type":"thread.started"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}
+{"type":"turn.completed",` + usage + `}`, "input_tokens", "output_tokens"},
+	} {
+		r := agentReview{runner: tc.runner}
+		if err := r.read(strings.NewReader(tc.events)); err != nil || string(r.Usage[tc.input]) != "38" || string(r.Usage[tc.output]) != "4" {
+			t.Errorf("%s: usage %s, error %v", tc.runner, r.Usage, err)
+		}
 	}
 }
 
-func TestProjectReviewFailureCause(t *testing.T) {
+func TestInterruptedReviewIsNotScored(t *testing.T) {
 	answer, err := json.Marshal(goodAnswer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := fmt.Sprintf(`{"type":"result","subtype":"success","is_error":false,"result":%s}`, answer)
-	for _, tc := range []struct{ runner, exe, success, failure string }{
-		{"claude", "claude", claudeInit + "\n" + result, `{"type":"result","subtype":"error","is_error":true}`},
-		{"claude-code", "claude", claudeInit + "\n" + result, `{"type":"result","subtype":"error","is_error":true}`},
-		{"codex", "codex", fmt.Sprintf("{\"type\":\"thread.started\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":%s}}\n{\"type\":\"turn.completed\"}", answer), `{"type":"turn.failed"}`},
-		{"copilot", "copilot", fmt.Sprintf("{\"type\":\"assistant.message\",\"data\":{\"content\":%s}}\n{\"type\":\"result\",\"exitCode\":0}", answer), `{"type":"session.error","data":{"errorType":"quota"}}`},
-		{"grok", "grok", result, `{"type":"system","subtype":"init"}`},
-		{"antigravity", "agy", fmt.Sprintf(`{"event":"result","result":{"status":"SUCCESS","response":%s}}`, answer), `{"event":"result","result":{"status":"ERROR"}}`},
-		{"cursor", "cursor-agent", result, `{"type":"error"}`},
+	r := agentReview{runner: "grok", deadline: context.Canceled}
+	r.streamErr = r.read(strings.NewReader(fmt.Sprintf(`{"type":"result","subtype":"success","is_error":false,"result":%s}`, answer)))
+	if err := r.outcome(strings.Split(reviewSkill, "\n"), &reviewResult{Runner: "grok"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a complete answer hid the interruption: %v", err)
+	}
+	r.deadline = nil
+	if err := r.outcome(strings.Split(reviewSkill, "\n"), &reviewResult{Runner: "grok"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProjectReviewOutcomes(t *testing.T) {
+	answer, err := json.Marshal(goodAnswer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const result = `{"type":"result","subtype":"success","is_error":false,"result":%s}`
+	const quota = `{"type":"result","subtype":"error_during_execution","errors":["quota exhausted"]}`
+	const assistantTool = `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write"}]}}`
+	project := t.TempDir()
+	for _, skill := range []string{"first", "middle", "third"} {
+		writeFile(t, filepath.Join(project, skill, "SKILL.md"), reviewSkill)
+	}
+	for _, a := range []struct{ name, init, answer, end, named, tool, diagnosis string }{
+		{"claude", claudeInit, result, "", `{"type":"assistant","error":"rate_limit"}`, assistantTool, "quota exhausted"},
+		{"cursor", "", result, "", `{"type":"error","message":"Authentication required"}`, `{"type":"tool_call","subtype":"started"}`, "authentication failed"},
+		{"grok", "", result, "", quota, `{"type":"tool_call"}`, "quota exhausted"},
+		{"antigravity", `{"event":"init"}`, `{"event":"result","result":{"status":"SUCCESS","response":%s}}`, "", `{"event":"result","result":{"status":"ERROR","error":"invalid model selection"}}`, `{"event":"step_update","step_update":{"step_type":"tool"}}`, "unknown model"},
+		{"codex", "{\"type\":\"thread.started\"}\n{\"type\":\"turn.started\"}", `{"type":"item.completed","item":{"type":"agent_message","text":%s}}`, `{"type":"turn.completed"}`, `{"type":"turn.failed","error":{"message":"Model not found"}}`, `{"type":"item.started","item":{"type":"command_execution"}}`, "unknown model"},
+		{"copilot", "", `{"type":"assistant.message","data":{"content":%s}}`, `{"type":"result","exitCode":0}`, `{"type":"session.error","data":{"errorType":"quota"}}`, `{"type":"assistant.message","data":{"toolRequests":[{"name":"write"}]}}`, "quota exhausted"},
 	} {
-		for _, scenario := range []string{"named", "duplicate", "unnamed", "crashed", "session error", "inventory"} {
-			if scenario == "inventory" && tc.exe != "claude" || scenario == "session error" && tc.exe != "copilot" {
-				continue
+		prefix := a.init
+		if prefix != "" {
+			prefix += "\n"
+		}
+		end := a.end
+		if end != "" {
+			end = "\n" + end
+		}
+		frame := fmt.Sprintf(a.answer, answer)
+		unterminated := prefix + frame
+		if end == "" {
+			unterminated = prefix + `{"type":"assistant","event":"step_update"}`
+		}
+		named := "malformed\n" + a.named
+		switch a.name {
+		case "cursor":
+			prefix = `{"type":"usage","subtype":"model_call","model_call_id":"call-31","usage":{"inputTokens":31,"outputTokens":2}}
+{"type":"usage","subtype":"model_call","model_call_id":"call-7","usage":{"inputTokens":7,"outputTokens":2}}
+`
+			frame = strings.TrimSuffix(frame, "}") + `,"usage":{"inputTokens":38,"outputTokens":4}}`
+			named = prefix + named
+		case "copilot":
+			prefix = copilotCalls + `{"type":"session.usage_checkpoint","data":{"totalNanoAiu":12,"providerModelMetrics":[{"modelId":"reported","provider":null,"metrics":{"requests":{"count":2,"cost":0.5},"tokenDetails":{"input":{"tokenCount":38}},"usage":{"inputTokens":38,"outputTokens":4,"cacheWriteTokens":0,"cacheReadTokens":0}}}]}}` + "\n"
+			end = "\n" + `{"type":"result","exitCode":0,"usage":{"premiumRequests":0.5}}`
+			named = prefix + named + "\n" + `{"type":"result","exitCode":1,"usage":{"premiumRequests":0.5}}`
+		}
+		full := prefix + frame + end
+		type scenario struct{ name, stream, warning, clean, failed string }
+		const score = "score"
+		const crash = "exited unsuccessfully"
+		const mcpWarning = "warning: authentication failed for MCP servers demo and docs: rate limited"
+		tests := []scenario{
+			{"empty", "", mcpWarning, "unexpected EOF", crash},
+			{"malformed", "{bad", "", "invalid native review response", crash},
+			{"unterminated", unterminated, mcpWarning, "unexpected EOF", crash},
+			{"partial", prefix + fmt.Sprintf(a.answer, `"{"`) + end, mcpWarning, "truncated JSON review", "truncated JSON review"},
+			{"partial with quota", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "quota exhausted", "truncated JSON review", "quota exhausted"},
+			{"partial with model", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "unknown model: mcp-review" + strings.Repeat(".", 65<<10), "truncated JSON review", "unknown model"},
+			{"partial with login", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "authentication failed for model mcp-review", "truncated JSON review", "authentication failed"},
+			{"invalid", prefix + fmt.Sprintf(a.answer, `"{}"`) + end, "", "missing field", crash},
+			{"duplicate", prefix + frame + "\n" + frame + end, "", "invalid native review response", crash},
+			{"full", full, mcpWarning, score, score},
+			{"tool", full + "\n" + a.tool, mcpWarning, "tool", "tool"},
+			{"named", named, "", a.diagnosis, a.diagnosis},
+			{"unusable retry", a.named + "\n" + prefix + fmt.Sprintf(a.answer, `"{}"`) + end, "", "missing field", a.diagnosis},
+			{"recovered", a.named + "\n" + full, "", score, score},
+			{"unnamed", `{"type":"error","event":"error"}`, "", "native review failed", crash},
+			{"oversized", strings.Repeat(" ", reviewStreamLimit+1), "", "stream too large", crash},
+		}
+		switch a.name {
+		case "cursor":
+			tests = append(tests, scenario{"login preflight", "", "Authentication required. Please run 'agent login' to authenticate.", "unexpected EOF", "authentication failed"})
+		case "grok":
+			for _, local := range []struct{ subtype, reason, message string }{
+				{"error_during_execution", "refusal", "refused"},
+				{"error_max_turns", "cancelled", "turn limit"},
+				{"error_during_execution", "max_tokens", "truncated output"},
+			} {
+				tests = append(tests, scenario{local.reason, fmt.Sprintf(`{"type":"result","subtype":%q,"stop_reason":%q,"is_error":true}`, local.subtype, local.reason), mcpWarning, local.message, local.message})
 			}
-			t.Run(tc.runner+"/"+scenario, func(t *testing.T) {
-				t.Parallel()
-				bin, project := t.TempDir(), t.TempDir()
-				for _, dir := range []string{"first", "second", "third"} {
-					writeFile(t, filepath.Join(project, dir, "SKILL.md"), reviewSkill)
-				}
-				path := filepath.Join(bin, tc.exe)
-				writeFile(t, path+".success", tc.success)
-				stream, warning, status := "malformed\n"+tc.failure, "not logged in", 1
-				wantCode := "review_runner_unavailable"
-				stops := scenario != "duplicate"
-				switch scenario {
-				case "duplicate":
-					// Repeat the answer frame within the same attempt.
-					frames := strings.Split(tc.success, "\n")
-					for i, frame := range frames {
-						if strings.Contains(frame, string(answer)) {
-							frames[i] = frame + "\n" + frame
+		case "claude":
+			tests = append(tests, scenario{"inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "", "inventory", "inventory"})
+		case "copilot":
+			tests = append(tests, scenario{"session error", "malformed\n" + `{"type":"session.error","data":{"message":"service interrupted"}}` + end, "", "native review failed", crash},
+				scenario{"no answer", a.end, "not logged in", "review is not JSON", "authentication failed"})
+		}
+		for _, tc := range tests {
+			for _, status := range []string{"clean", "exit 17", "deadline"} {
+				t.Run(a.name+"/"+tc.name+"/"+status, func(t *testing.T) {
+					calls := 0
+					app := application{runner: matrixRunner(func(r *agentReview) {
+						calls++
+						r.runner = a.name
+						events := full
+						if calls == 2 {
+							events = tc.stream
+							var stderr reviewStderr
+							for part := range slices.Chunk([]byte(tc.warning), max(20, len(tc.warning)/4)) {
+								stderr.Write(part)
+							}
+							r.stderr = stderr.diagnosis()
+							if status != "clean" {
+								r.exit = errors.New(status)
+							}
+							if status == "deadline" {
+								r.deadline = context.DeadlineExceeded
+							}
+						}
+						r.streamErr = r.read(strings.NewReader(events))
+					})}
+					want := tc.clean
+					if status != "clean" {
+						want = tc.failed
+					}
+					if status == "deadline" && want == crash {
+						want = "deadline exceeded"
+					}
+					exit := 1
+					if want == score {
+						exit = 0
+					}
+					out, stderr := runQuality(t, app, project, exit, "review", "--runner", a.name, "--json")
+					rows := decodeQuality(t, out+stderr).Result.Skills
+					if len(rows) != 3 || !strings.Contains(string(rows[0].Result), `"total":9`) {
+						t.Fatal(out, stderr)
+					}
+					middle := rows[1]
+					stop := want == crash || want == a.diagnosis || want == "quota exhausted" || want == "authentication failed" || want == "unknown model" || want == "inventory"
+					if stop {
+						if calls != 2 || rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "middle/SKILL.md") {
+							t.Fatal(stderr)
+						}
+					} else if calls != 3 || !strings.Contains(string(rows[2].Result), `"total":9`) {
+						t.Fatal(out, stderr)
+					}
+					if want == score {
+						var result reviewResult
+						if middle.Error != nil || json.Unmarshal(middle.Result, &result) != nil || result.Total == nil || *result.Total != 9 || (result.ExitWarning != "") != (status != "clean") {
+							t.Fatal(out, stderr)
+						}
+						if status != "clean" && !strings.Contains(renderReview(result), result.ExitWarning+"\n") {
+							t.Fatal(result.ExitWarning)
+						}
+					} else {
+						code := "review_response_invalid"
+						if stop || want == "deadline exceeded" || a.name == "codex" && want == "tool" {
+							code = "review_runner_unavailable"
+						}
+						if middle.Error == nil || middle.Error.Code != code || !strings.Contains(middle.Error.Message, want) {
+							t.Fatalf("want %s/%s: %+v", code, want, middle.Error)
 						}
 					}
-					stream, warning, status = strings.Join(frames, "\n"), "MCP authentication failed", 0
-					wantCode = "review_response_invalid"
-				case "inventory":
-					stream, warning = `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, ""
-				case "session error":
-					stream = "malformed\n" + `{"type":"session.error","data":{"message":"service interrupted"}}` + "\n" + `{"type":"result","exitCode":0}`
-					warning, status = "", 0
-				case "crashed":
-					stream, warning = "malformed", "connection reset"
-				case "unnamed":
-					stream, warning = `{"type":"error","event":"error","message":"service interrupted"}`, ""
-				case "named":
-					switch tc.runner {
-					case "claude", "claude-code":
-						stream, warning = "malformed\n"+`{"type":"assistant","error":"rate_limit"}`, ""
-					case "copilot":
-						stream, warning = "malformed\n"+`{"type":"model.call_failure","data":{"errorMessage":"Model not found","failureKind":"api"}}`, ""
-					case "antigravity":
-						stream, warning = "malformed\n"+`{"event":"result","result":{"status":"ERROR","error":"invalid model selection"}}`, ""
-					case "grok":
-						stream, warning = "malformed\n"+`{"type":"result","subtype":"error_during_execution","errors":["not logged in"]}`, ""
+					if (a.name == "copilot" || a.name == "cursor") && (tc.name == "full" || tc.name == "named") {
+						var receipt runnerUsage
+						if err := json.Unmarshal(middle.Result, &receipt); err != nil || string(receipt.Usage["inputTokens"]) != "38" || string(receipt.Usage["outputTokens"]) != "4" {
+							t.Fatal(string(middle.Result), err)
+						}
+						if a.name == "copilot" && (string(receipt.Usage["premiumRequests"]) != "0.5" || string(receipt.Usage["cacheReadTokens"]) != "0") {
+							t.Fatal(receipt.Usage)
+						}
 					}
-				}
-				writeFile(t, path+".failure", stream)
-				script := fmt.Sprintf(`#!/bin/bash
-set -euo pipefail
-if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
-/bin/cat >/dev/null
-echo review >> "$0.calls"
-if [[ -f "$0.first" && ! -f "$0.second" ]]; then
-  : > "$0.second"
-  echo '%s' >&2
-  /bin/cat "$0.failure"
-  exit %d
-fi
-: > "$0.first"
-/bin/cat "$0.success"
-`, warning, status)
-				if err := os.WriteFile(path, []byte(script), 0700); err != nil {
-					t.Fatal(err)
-				}
-				exit, _, stderr := runReviewFixture(t, bin, project, "", "--runner", tc.runner)
-				rows := decodeQuality(t, stderr).Result.Skills
-				if exit != 1 || len(rows) != 3 || !strings.Contains(string(rows[0].Result), `"total":9`) || rows[1].Error == nil ||
-					rows[1].Error.Code != wantCode || rows[2].Path != "third/SKILL.md" {
-					t.Fatalf("project result: %s", stderr)
-				}
-				wantCalls := 3
-				if stops {
-					wantCalls = 2
-					if rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "not reviewed") || !strings.Contains(rows[2].Error.Message, rows[1].Path) ||
-						scenario == "named" && tc.exe == "claude" && !strings.Contains(rows[1].Error.Message, "quota exhausted") {
-						t.Fatal(stderr)
-					}
-				} else if rows[2].Error != nil || !strings.Contains(string(rows[2].Result), `"total":9`) {
-					t.Fatal(stderr)
-				}
-				if scenario == "unnamed" && !strings.Contains(rows[1].Error.Message, "compatibility") {
-					t.Fatal(stderr)
-				}
-				if calls, err := os.ReadFile(path + ".calls"); err != nil || string(calls) != strings.Repeat("review\n", wantCalls) {
-					t.Fatalf("review invocations %q: %v", calls, err)
-				}
-			})
+				})
+			}
 		}
 	}
 }
@@ -744,7 +819,7 @@ set -euo pipefail
 echo '{"type":"result","subtype":"success","result":` + string(answer) + `}'
 /bin/rm "$0"
 `
-	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+	if err := writeExecutable(path, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	exit, _, stderr := runReviewFixture(t, bin, project, "", "--runner", "cursor")
@@ -776,7 +851,8 @@ func TestNativeReviewAttempts(t *testing.T) {
 				}
 				t.Run(fmt.Sprintf("%s/%s/fresh=%t", tc.runner, boundary, fresh), func(t *testing.T) {
 					t.Parallel()
-					events := []string{strings.Replace(tc.answer, "ANSWER", "stale", 1)}
+					freshAnswer := strings.Replace(goodAnswer, "The text is brief.", "The draft is concise.", 1)
+					events := []string{strings.Replace(tc.answer, `"ANSWER"`, strconv.Quote(goodAnswer), 1)}
 					if tc.init != "" {
 						events = append([]string{tc.init}, events...)
 					}
@@ -790,7 +866,7 @@ func TestNativeReviewAttempts(t *testing.T) {
 						}
 					}
 					if fresh {
-						events = append(events, strings.Replace(tc.answer, "ANSWER", "fresh", 1))
+						events = append(events, strings.Replace(tc.answer, `"ANSWER"`, strconv.Quote(freshAnswer), 1))
 					}
 					if !fresh && tc.end == "" {
 						events = append(events, strings.Replace(tc.answer, "ANSWER", "  ", 1))
@@ -798,20 +874,21 @@ func TestNativeReviewAttempts(t *testing.T) {
 					if tc.end != "" {
 						events = append(events, tc.end)
 					}
-					path := filepath.Join(t.TempDir(), "fake")
-					writeReviewEvents(t, path, strings.Join(events, "\n"))
-					answer, _, err := runNativeReview(t.Context(), nil, agentReview{runner: tc.runner}, path, []string{"review"}, nil, &runnerUsage{})
+					stream := agentReview{runner: tc.runner}
+					stream.streamErr = stream.read(strings.NewReader(strings.Join(events, "\n")))
+					var out reviewResult
+					err := stream.outcome(normalizedLines([]byte(reviewSkill)), &out)
 					switch {
 					case !fresh:
 						if !errors.Is(err, errAgentFailed) {
-							t.Fatalf("stale review returned %q, %v", answer, err)
+							t.Fatalf("stale answer accepted or failure lost: %v", err)
 						}
 					case boundary == "same attempt":
 						if !errors.Is(err, errInvalidResponse) {
-							t.Fatalf("conflicting answers returned %q, %v", answer, err)
+							t.Fatalf("conflicting answers: %v", err)
 						}
-					case err != nil || string(answer) != "fresh":
-						t.Fatalf("recovery returned %q, %v", answer, err)
+					case err != nil || out.Total == nil || *out.Total != 9 || out.Dimensions.Concision.Reason != "The draft is concise.":
+						t.Fatalf("recovery: %+v, %v", out, err)
 					}
 				})
 			}
@@ -827,12 +904,12 @@ func TestReviewNativeAdviceInBothFormats(t *testing.T) {
 		{"copilot", "authentication", "malformed\n" + `{"type":"session.error","data":{"errorType":"authentication"}}`, "sign in"},
 		{"codex", "activity", `{"type":"item.started","item":{"type":"command_execution"}}`, "compatibility"},
 		{"codex", "activity in progress", `{"type":"ui_progress","data":{"toolRequests":[{"name":"read"}]}}`, "compatibility"},
-		{"codex", "failed", `{"type":"turn.failed"}`, "login"},
-		{"codex", "interrupted", `{"type":"error"}`, "login"},
-		{"codex", "empty", "", "login"},
+		{"codex", "failed", `{"type":"turn.failed"}`, "native review failed"},
+		{"codex", "interrupted", `{"type":"error"}`, "native review failed"},
+		{"codex", "empty", "", "unexpected EOF"},
 		{"claude", "model failure before error result", claudeInit + "\n" + `{"type":"assistant","error":"model_not_found"}` + "\n" + `{"type":"result","subtype":"error_during_execution"}`, "omit --model"},
-		{"claude", "failed", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true}`, "login"},
-		{"claude", "incomplete", claudeInit, "restricted mode"},
+		{"claude", "failed", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true}`, "native review failed"},
+		{"claude", "incomplete", claudeInit, "unexpected EOF"},
 		{"claude", "inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "restricted mode"},
 		{"claude", "missing inventory", `{"type":"result","subtype":"success"}`, "compatibility"},
 	} {
@@ -853,6 +930,14 @@ func TestReviewNativeAdviceInBothFormats(t *testing.T) {
 	}
 }
 
+// A parallel test can fork while the file is open for writing, and Linux then
+// refuses to start it (ETXTBSY). Forks wait for this lock.
+func writeExecutable(path string, data []byte) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	return os.WriteFile(path, data, 0700)
+}
+
 func writeReviewEvents(t *testing.T, path, stream string) {
 	t.Helper()
 	const script = `#!/bin/bash
@@ -862,7 +947,7 @@ if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
 /bin/cat "$0.events"
 `
 	writeFile(t, path+".events", stream)
-	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+	if err := writeExecutable(path, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 }
