@@ -10,22 +10,30 @@ import (
 )
 
 type agentReview struct {
-	model string
-	text  string
-	done  bool
+	runner string
+	model  string
+	text   string
+	done   bool
 }
 
 var (
+	errQuota         = errors.New("quota exhausted")
 	errAgentActivity = fmt.Errorf("%w: native CLI reported a tool or unexpected activity", errInvalidResponse)
 	errAgentFailed   = errors.New("native review failed; check native login, quota and model access")
 )
 
-func readAgentReview(reader io.Reader, parse func([]byte, *agentReview) error) ([]byte, string, error) {
-	const limit = 2 << 20
-	input := &io.LimitedReader{R: reader, N: limit + 1}
-	s := bufio.NewScanner(input)
-	s.Buffer(nil, limit)
-	var review agentReview
+const reviewStreamLimit = 2 << 20
+
+func reviewScanner(reader io.Reader) (*bufio.Scanner, *io.LimitedReader) {
+	input := &io.LimitedReader{R: reader, N: reviewStreamLimit + 1}
+	lines := bufio.NewScanner(input)
+	lines.Buffer(nil, reviewStreamLimit)
+	return lines, input
+}
+
+func readAgentReview(reader io.Reader, runner string, parse func([]byte, *agentReview) error) ([]byte, string, error) {
+	s, input := reviewScanner(reader)
+	review := agentReview{runner: runner}
 	for s.Scan() {
 		if review.done || input.N == 0 {
 			return nil, "", errInvalidResponse
@@ -34,7 +42,7 @@ func readAgentReview(reader io.Reader, parse func([]byte, *agentReview) error) (
 			return nil, "", err
 		}
 	}
-	if input.N == limit+1 && s.Err() == nil {
+	if input.N == reviewStreamLimit+1 && s.Err() == nil {
 		return nil, "", fmt.Errorf("%w: %w", errAgentFailed, io.ErrUnexpectedEOF)
 	}
 	if !review.done && s.Err() == nil && input.N > 0 {
@@ -80,6 +88,11 @@ func cursorOrGrokEvent(line []byte, review *agentReview) error {
 		if e.Subtype != "reconnecting" && e.Subtype != "reconnected" {
 			return errAgentActivity
 		}
+	case "usage":
+		if review.runner != "cursor" || e.Subtype != "model_call" {
+			return errAgentActivity
+		}
+		return nil
 	case "thinking", "retry":
 	case "result":
 		if e.Error || e.Subtype != "success" {
@@ -189,7 +202,7 @@ func copilotEvent(line []byte, review *agentReview) error {
 		"session.mcp_servers_loaded", "session.tools_updated", "instruction.update":
 	case "session.error":
 		if e.Data.ErrorType == "quota" {
-			return errors.New("Copilot quota is used up. Choose another --runner or wait for the quota to reset")
+			return errQuota
 		}
 		return errAgentFailed
 	case "result":

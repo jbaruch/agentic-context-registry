@@ -1,7 +1,6 @@
 package skillquality
 
 import (
-	"bufio"
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -33,10 +32,7 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) ([]byte, string, e
 }
 
 func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
-	const maxStreamBytes = 2 << 20
-	input := &io.LimitedReader{R: stdout, N: maxStreamBytes + 1}
-	lines := bufio.NewScanner(input)
-	lines.Buffer(nil, maxStreamBytes)
+	lines, input := reviewScanner(stdout)
 	var initialized bool
 	var model string
 	var response []byte

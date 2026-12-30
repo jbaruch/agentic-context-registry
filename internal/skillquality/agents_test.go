@@ -17,6 +17,47 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
+func TestNativeFailureAdvice(t *testing.T) {
+	for _, agent := range []struct{ runner, exe, failed string }{
+		{"claude", "claude", `{"type":"result","subtype":"error","is_error":true}`},
+		{"codex", "codex", `{"type":"turn.failed"}`},
+		{"cursor", "cursor-agent", `{"type":"error"}`},
+		{"grok", "grok", `{"type":"result","subtype":"error"}`},
+		{"antigravity", "agy", `{"event":"result","result":{"status":"ERROR"}}`},
+		{"copilot", "copilot", `{"type":"session.error"}`},
+	} {
+		for _, tc := range []struct{ message, cause, advice string }{
+			{"quota exceeded", "quota exhausted", "another --runner"},
+			{"not logged in", "authentication failed", "sign in"},
+			{"quota remaining: 10, unknown model", "unknown model", "omit --model"},
+		} {
+			for mode, stream := range map[string]string{"empty": "", "failed": agent.failed} {
+				t.Run(agent.runner+"/"+tc.cause+"/"+mode, func(t *testing.T) {
+					t.Parallel()
+					bin, project := t.TempDir(), t.TempDir()
+					writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
+					script := `#!/bin/bash
+set -euo pipefail
+if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
+/bin/cat >/dev/null
+echo 'private: %s' >&2
+echo '%s'
+exit 29
+`
+					if err := os.WriteFile(filepath.Join(bin, agent.exe), []byte(fmt.Sprintf(script, tc.message, stream)), 0700); err != nil {
+						t.Fatal(err)
+					}
+					code, out, stderr := runReviewFixture(t, bin, project, "", "SKILL.md", "--runner", agent.runner)
+					if code != cli.ExitOperational || out != "" || !strings.Contains(stderr, "review_runner_unavailable") ||
+						!strings.Contains(stderr, tc.cause) || !strings.Contains(stderr, tc.advice) || strings.Contains(stderr, "private") {
+						t.Fatalf("exit %d, stdout %s, stderr %s", code, out, stderr)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestAgentReviews(t *testing.T) {
 	answer, err := json.Marshal(goodAnswer)
 	if err != nil {
@@ -32,6 +73,7 @@ func TestAgentReviews(t *testing.T) {
 			header: `{"type":"system","subtype":"init","model":"reported"}
 {"type":"connection","subtype":"reconnecting","attempt":1}
 {"type":"retry","subtype":"starting","attempt":1}
+{"type":"usage","subtype":"model_call"}
 {"type":"connection","subtype":"reconnected"}`, finish: result,
 			tool: `{"type":"tool_call","subtype":"started"}`, failed: `{"type":"error"}`,
 			flags: []string{"--trust", "--mode\nask", "--sandbox\nenabled", "--disable-project-configs", "--disable-indexing", "--disable-codebase-ref"},
@@ -61,6 +103,9 @@ func TestAgentReviews(t *testing.T) {
 		},
 	} {
 		scenarios := []string{"success", "requested model", "unreported model", "malformed", "missing login", "unknown model", "exit after init", "interrupt", "tool attempt"}
+		if agent.name == "cursor" || agent.name == "grok" {
+			scenarios = append(scenarios, "unknown usage")
+		}
 		if agent.name == "copilot" {
 			scenarios = append(scenarios, "unavailable inventory", "quota")
 		}
@@ -124,6 +169,13 @@ fi
 					wantError = "review_runner_unavailable"
 				case "malformed":
 					stream = "{broken\n"
+					wantError = "review_response_invalid"
+				case "unknown usage":
+					subtype := "unknown"
+					if agent.name == "grok" {
+						subtype = "model_call"
+					}
+					stream = fmt.Sprintf(`{"type":"usage","subtype":%q}`, subtype) + "\n" + stream
 					wantError = "review_response_invalid"
 				case "tool attempt":
 					stream = agent.tool + "\n" + stream

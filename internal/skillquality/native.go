@@ -117,12 +117,13 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	// A parser rejecting activity must stop the process immediately. At clean
 	// EOF, let Wait report the native exit status before classifying the stream.
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
+		ctxErr := ctx.Err()
 		cancel()
 		_ = cmd.Wait()
-		return nil, "", err
+		if ctxErr != nil {
+			return nil, "", ctxErr
+		}
+		return nil, "", nativeFailure(name, stderr.failure, err, nil)
 	}
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
@@ -133,25 +134,34 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 		waitErr = nil
 	}
 	if waitErr != nil || err != nil {
-		cause := stderr.failure
-		if cause == "" {
-			cause = "exited unsuccessfully"
-		}
-		advice := "check the native account, model and CLI compatibility"
-		if cause == "unknown model" {
-			advice = "choose an available --model or omit --model to use the default"
-		}
-		if waitErr != nil {
-			return nil, "", diagnostic.WithAdvice(fmt.Errorf("%s: %s (%w)", name, cause, waitErr), advice)
-		}
-		if cause == "unknown model" {
-			return nil, "", diagnostic.WithAdvice(errors.New(name+" reported an unknown model"), advice)
-		}
-	}
-	if err != nil {
-		return nil, "", err
+		return nil, "", nativeFailure(name, stderr.failure, err, waitErr)
 	}
 	return response, model, nil
+}
+
+func nativeFailure(name, cause string, streamErr, waitErr error) error {
+	if errors.Is(streamErr, errQuota) {
+		cause = "quota exhausted"
+	}
+	var advice string
+	switch cause {
+	case "quota exhausted":
+		advice = "quota is used up. Choose another --runner or wait for the quota to reset"
+	case "authentication failed":
+		advice = "sign in to the native CLI and try again"
+	case "unknown model":
+		advice = "choose an available --model or omit --model to use the default"
+	default:
+		if waitErr == nil {
+			return streamErr
+		}
+		cause = "exited unsuccessfully"
+		advice = "check the native account, model and CLI compatibility"
+	}
+	if waitErr != nil {
+		return diagnostic.WithAdvice(fmt.Errorf("%s: %s (%w)", name, cause, waitErr), advice)
+	}
+	return diagnostic.WithAdvice(errors.New(name+": "+cause), advice)
 }
 
 // Cursor reads cli-config.json from the first configured location. Carry only
@@ -213,14 +223,16 @@ func (s *reviewStderr) Write(p []byte) (int, error) {
 	}
 	text := s.tail + strings.ToLower(string(p))
 	switch {
-	case strings.Contains(text, "quota"):
+	case strings.Contains(text, "quota exceeded"), strings.Contains(text, "quota exhausted"),
+		strings.Contains(text, "exceeded your quota"), strings.Contains(text, "exceeded your monthly quota"),
+		strings.Contains(text, "insufficient_quota"):
 		s.failure = "quota exhausted"
 	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"):
 		s.failure = "unknown model"
 	case s.failure == "" && (strings.Contains(text, "not logged in") || strings.Contains(text, "authentication") || strings.Contains(text, "unauthorized")):
 		s.failure = "authentication failed"
 	}
-	const overlap = len("model not found") - 1
+	const overlap = len("exceeded your monthly quota") - 1
 	s.tail = strings.Clone(text[max(0, len(text)-overlap):])
 	return len(p), nil
 }

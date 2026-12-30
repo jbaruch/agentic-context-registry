@@ -159,6 +159,6 @@ func (r agentRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 		args = append(args, "--model", model)
 	}
 	return runNativeReview(ctx, r.input, name, path, args, prompt, func(reader io.Reader) ([]byte, string, error) {
-		return readAgentReview(reader, parse)
+		return readAgentReview(reader, name, parse)
 	})
 }

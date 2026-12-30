@@ -1,7 +1,6 @@
 package skillquality
 
 import (
-	"bufio"
 	"context"
 	json "encoding/json/v2"
 	"errors"
@@ -47,10 +46,7 @@ func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 }
 
 func readCodexReview(reader io.Reader) ([]byte, error) {
-	const maxStream = 2 << 20
-	input := &io.LimitedReader{R: reader, N: maxStream + 1}
-	lines := bufio.NewScanner(input)
-	lines.Buffer(nil, maxStream)
+	lines, input := reviewScanner(reader)
 	var answer []byte
 	var thread, turn, done, reportedError bool
 	invalid := fmt.Errorf("%w: invalid or incomplete Codex event stream", errInvalidResponse)
@@ -114,7 +110,7 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 	if !done && reportedError {
 		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex did not complete its review: %w", io.ErrUnexpectedEOF), "check native login and model availability")
 	}
-	if input.N == maxStream+1 {
+	if input.N == reviewStreamLimit+1 {
 		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex returned no review events: %w", io.ErrUnexpectedEOF), "check native login and model availability")
 	}
 	if !done {

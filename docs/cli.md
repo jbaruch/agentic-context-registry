@@ -420,13 +420,6 @@ ACR then checks `agent --help` for Cursor's identity before sending the skill.
 | `grok` | Single turn with tool restrictions, sandboxing and cross-session memory disabled. |
 | `copilot` | Piped prompt with tool restrictions, shell sandboxing and session sync off. |
 
-With the final flags, Cursor scored the ordinary skill 13/16 and the write
-request 14/16. Both reported `Auto`. The write request created no requested
-file. Antigravity scored the two skills 14/16 and 12/16 without reporting a
-model. Copilot returned HTTP 402 on both earlier attempts. Its corrected
-stdin invocation has fixture coverage only because the account exhausted its
-monthly quota. Choose another `--runner` or wait for the reset.
-
 Each skill uses one native session on your account to score its text against
 the [v4 rubric](../internal/skillquality/rubric-v4.md). Cursor, Antigravity,
 Grok and Copilot keep the review in local history. See [review isolation](safety.md#skill-review-isolation).
