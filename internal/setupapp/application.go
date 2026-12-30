@@ -75,7 +75,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	switch {
 	case changed != nil:
 		result.Notices = append(result.Notices, changed...)
-	case reportsUnselected(invocation.Command) && (err == nil || reportsDrift(err)):
+	case application.reportsUnselected(invocation) && ((err == nil && result.ExitCode == cli.ExitSuccess) || reportsDrift(err)):
 		contents := result.PackageContents
 		if firstPackage != nil {
 			contents = firstPackage // A lock-only first install also verified its package.
@@ -207,12 +207,15 @@ func realizesProject(command cli.Command) bool {
 	return false
 }
 
-// resume stops after writing state, check, outdated and verify only read, and
-// freshness runs from a session hook. They report unselected agents without
-// asking. list stays silent.
-func reportsUnselected(command cli.Command) bool {
+// Unattended update and realize are also called by installed session hooks.
+// Keep coverage available to explicit checks and structured status readers.
+func (application *Application) reportsUnselected(invocation cli.Invocation) bool {
+	command := invocation.Command
 	switch command {
-	case cli.CommandResume, cli.CommandCheck, cli.CommandOutdated, cli.CommandVerify, cli.CommandFreshness:
+	case cli.CommandUpdate, cli.CommandRealize:
+		return application.prompter.Interactive() || invocation.Output == cli.OutputJSON || invocation.NonInteractive ||
+			invocation.DryRun || invocation.LockOnly || invocation.Track || invocation.Source != "" || len(invocation.Agents) > 0
+	case cli.CommandResume, cli.CommandCheck, cli.CommandOutdated, cli.CommandVerify:
 		return true
 	}
 	return realizesProject(command)

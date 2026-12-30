@@ -18,6 +18,7 @@ func TestDevelopmentBuildNotice(t *testing.T) {
 		appErr  *Error
 	}{
 		{[]string{"list"}, "dev", true, nil},
+		{[]string{"freshness", "run"}, "dev", false, nil},
 		{[]string{"prepare-exclusion"}, "dev", true, nil},
 		{[]string{"list"}, "1.2.3", false, nil},
 		{[]string{"version"}, "dev", false, nil},

@@ -144,7 +144,14 @@ func TestLocalBuiltCLIJourney(t *testing.T) {
 	if err := (freshness.Store{BaseDirectory: project.stateHome}).Write(project.root, clock.Now().Add(-freshness.Window), freshness.PolicyInstall, freshness.OutcomeFailed); err != nil {
 		t.Fatal(err)
 	}
-	project.run(0, "freshness", "run", "--policy", "install")
+	updated := project.run(0, "freshness", "run", "--policy", "install")
+	if strings.Contains(updated.stderr, "local_dependency:") || !strings.Contains(updated.stderr, "refreshed .agents/registry.lock") {
+		t.Fatalf("local refresh: %s", updated.stderr)
+	}
+	clock.Advance(freshness.Window)
+	if result := project.run(0, "freshness", "run", "--policy", "install"); result.output() != "" {
+		t.Fatalf("unchanged local source produced session output: %q", result.output())
+	}
 	project.runBinary(binary, 0, "check")
 	// Uninstall needs neither the source nor the grant.
 	if err := os.RemoveAll(source); err != nil {

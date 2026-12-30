@@ -272,7 +272,7 @@ func TestVerifiedHookOnlySelection(t *testing.T) {
 	}
 }
 
-func TestVerifiedGrokSessionStartOffer(t *testing.T) {
+func TestVerifiedGrokOfferInExplicitStatus(t *testing.T) {
 	runner, root, stderr := firstInstallCLI(t, false, "", "claude", "cursor-agent", "grok")
 	if code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none", "--agent", "claude-code", "--agent", "cursor", "--lock-only"}); code != 0 {
 		t.Fatalf("install exit %d: %s", code, stderr)
@@ -280,13 +280,14 @@ func TestVerifiedGrokSessionStartOffer(t *testing.T) {
 	if !strings.Contains(stderr.String(), "acr init --agent claude-code --agent cursor --agent grok") {
 		t.Errorf("lock-only install lost its verified manifest: %s", stderr)
 	}
-	for _, tc := range []struct{ policy, want string }{
-		{"install", "acr init --agent claude-code --agent cursor --agent grok"},
-		{"none", "if a package ships skills"},
-	} {
+	for _, policy := range []string{"install", "none"} {
 		stderr.Reset()
-		if code := runner.Run(t.Context(), []string{"freshness", "run", "--project", root, "--policy", tc.policy}); code != 0 || !strings.Contains(stderr.String(), tc.want) {
-			t.Errorf("%s exit %d, want %q: %s", tc.policy, code, tc.want, stderr)
+		if code := runner.Run(t.Context(), []string{"freshness", "run", "--project", root, "--policy", policy}); code != 0 || strings.Contains(stderr.String(), "installed_agent_not_selected") {
+			t.Fatalf("freshness %s exit %d: %s", policy, code, stderr)
 		}
+	}
+	stderr.Reset()
+	if code := runner.Run(t.Context(), []string{"check", "--project", root}); code != 0 || !strings.Contains(stderr.String(), "acr init --agent claude-code --agent cursor --agent grok") {
+		t.Fatalf("explicit check exit %d: %s", code, stderr)
 	}
 }

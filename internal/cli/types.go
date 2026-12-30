@@ -4,6 +4,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"os"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -91,6 +92,7 @@ type Invocation struct {
 	ValidationPath        string
 	SkillProject          bool
 	SkillForce            bool
+	SkillReplaceEdited    bool
 	SkillReference        bool
 	SkillPath             string
 	SkillPackageRoot      string
@@ -117,6 +119,14 @@ type Invocation struct {
 	// OfferedAgents is an accepted setup offer pending the capability preflight.
 	OfferedAgents  []string
 	OfferedAgainst []byte
+}
+
+// SessionMaintenance reports a text command run by the installed session-start
+// policy, which exports SESSION_START_MODE to both its maintenance commands.
+func (invocation Invocation) SessionMaintenance() bool {
+	mode := os.Getenv("SESSION_START_MODE")
+	return (mode == "native" || mode == "portable") && invocation.Output != OutputJSON &&
+		(invocation.Command == CommandUpdate || invocation.Command == CommandRealize)
 }
 
 // AllAgents is the --agent value that stands for every detected agent. It is

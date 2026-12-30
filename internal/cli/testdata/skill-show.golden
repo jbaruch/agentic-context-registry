@@ -12,7 +12,7 @@ This skill is an action router — pick the step that matches the user's intent 
 
 Read the [CLI reference](references/cli.md) for usage, supported flags, and exit codes. Use `--json` for machine-readable results, `--dry-run` to preview changes, and `--non-interactive` to suppress prompts where those flags are supported.
 
-Read the exit status and the diagnostic code on stderr. In JSON, inspect `error.code` and follow `error.remedy` when present. Exit 4 means a refusal, such as an ownership conflict. One exception: `acr skill setup` over a foreign copy exits 4 with `"ok":false` and no `error`; look for `result.agents[].status` set to `foreign`.
+Read the exit status and the diagnostic code on stderr. In JSON, inspect `error.code` and follow `error.remedy` when present. Exit 4 means a refusal, such as an ownership conflict.
 
 Leave generated agent files, the managed blocks in instruction files, and the ownership ledger in `.agents/registry.lock` to ACR.
 

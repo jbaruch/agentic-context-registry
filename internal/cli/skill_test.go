@@ -33,7 +33,7 @@ func TestSkillShow(t *testing.T) {
 func TestSkillUsageRefusals(t *testing.T) {
 	for _, args := range [][]string{
 		{"show", "unknown"}, {"show", "--json"}, {"status", "--dry-run"},
-		{"remove", "--force"}, {"setup", "--project=elsewhere"}, {"setup", "--force=true"},
+		{"remove", "--force"}, {"remove", "--replace-edited"}, {"setup", "--replace-edited=true"}, {"setup", "--project=elsewhere"}, {"setup", "--force=true"},
 		{"setup", "--agent", "all"}, {"unknown"},
 	} {
 		var stdout, stderr bytes.Buffer

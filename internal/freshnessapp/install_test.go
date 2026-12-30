@@ -1,6 +1,7 @@
 package freshnessapp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -57,7 +58,6 @@ func (reconciler *fakeReconciler) ReconcileForFreshness(_ context.Context, _ str
 
 type fakeRealizer struct {
 	calls  int
-	mode   realize.Mode
 	result realizeapp.Result
 	err    error
 }
@@ -66,9 +66,8 @@ func (realizer *fakeRealizer) ApplyReconciled(context.Context, *os.Root, depende
 	return realizeapp.Result{}, errors.New("unexpected skills-sh transaction")
 }
 
-func (realizer *fakeRealizer) Run(_ context.Context, _ string, _ []string, mode realize.Mode) (realizeapp.Result, error) {
+func (realizer *fakeRealizer) ApplyResolved(context.Context, string, dependency.ChangeResult, bool) (realizeapp.Result, error) {
 	realizer.calls++
-	realizer.mode = mode
 	return realizer.result, realizer.err
 }
 
@@ -141,6 +140,15 @@ func TestInstallModeReportsMovedVersions(t *testing.T) {
 			text: "Restart affected agents to load freshness changes: claude-code\ngithub:example/alpha v1.0.0 -> v1.1.0"},
 		{name: "lock only", versions: []dependency.VersionChange{moved, unchanged}, plan: realize.Plan{LedgerChanged: true}, code: "freshness_updated",
 			text: "github:example/alpha v1.0.0 -> v1.1.0"},
+		{
+			name: "edited local files",
+			versions: []dependency.VersionChange{{
+				Source: moved.Source, From: "local ../alpha", To: "local ../alpha", Changed: true,
+				New: &dependency.LockedDependency{Kind: dependency.ResolutionLocal, Path: "../alpha"},
+			}},
+			plan: native, code: "restart_required",
+			text: "Restart affected agents to load freshness changes: claude-code\nUpdated github:example/alpha from ../alpha and refreshed .agents/registry.lock.",
+		},
 		{name: "nothing changed", versions: []dependency.VersionChange{unchanged}},
 	}
 	for _, test := range tests {
@@ -175,14 +183,51 @@ func TestInstallModeReportsMovedVersions(t *testing.T) {
 	}
 }
 
+func TestAutomaticLocalUpdateReportsNewSkippedHookOnce(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	project, source := t.TempDir(), t.TempDir()
+	state := dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"antigravity"}, Freshness: "install"},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+	}
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/json-existing/package")); err != nil {
+		t.Fatal(err)
+	}
+	now := runnerNow
+	app := NewApplication(offlineGitHub{}, WithClock(func() time.Time { return now }))
+	var stdout, stderr bytes.Buffer
+	if code := cli.New(&stdout, &stderr, app, cli.Build{}).Run(t.Context(), []string{"install", source, "--project", project}); code != 0 {
+		t.Fatalf("install exited %d: %s", code, &stderr)
+	}
+	path := filepath.Join(source, "agent-plugin.yaml")
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content = append(content, []byte("    - id: end\n      path: hooks/session-start.sh\n      event: session-end\n")...)
+	if err := os.WriteFile(path, content, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{1, 0} {
+		_, notices, code := runFreshnessCLI(t, app, project, "install", false)
+		if code != 0 || strings.Count(notices, adapter.CodeHookSkipped+":") != want || strings.Count(notices, `hook "end" (session-end)`) != want {
+			t.Fatalf("freshness exited %d, want %d skipped end hook notices: %s", code, want, notices)
+		}
+		now = now.Add(48 * time.Hour)
+	}
+}
+
 func TestInstallModeSurfacesRealizationNotices(t *testing.T) {
 	t.Parallel()
 
 	executor := installExecutor{
 		reconciler: &fakeReconciler{},
 		realizer: &fakeRealizer{result: realizeapp.Result{Notices: []adapter.Notice{{
-			Code: "shared_file_requires_commit", Message: "Commit AGENTS.md.",
-		}}}},
+			Code: adapter.CodeHookSkipped, Message: `Grok skipped github:jbaruch/agentic-context-registry hook "freshness-session-start" (session-start): no native hook.`,
+		}, {Code: "shared_file_requires_commit", Message: "Commit AGENTS.md."}}}},
 	}
 	project := t.TempDir()
 	writeFreshnessProjectState(t, project)
@@ -257,7 +302,7 @@ func TestSessionStartInstallModeRespectsHolds(t *testing.T) {
 	if !strings.Contains(result.Notices[0].Message, "acr resume github:owner/plugin") {
 		t.Fatalf("notice = %q, want the resume command", result.Notices[0].Message)
 	}
-	if text := result.Notices[0].TextMessage; !strings.HasSuffix(text, "\nReview it, then run 'acr resume github:owner/plugin' to resume latest.") || strings.Contains(text, "; ") {
+	if text := result.Notices[0].TextMessage; !strings.HasSuffix(text, "\nReview it, then run `acr resume github:owner/plugin` to resume latest.") || strings.Contains(text, "; ") {
 		t.Fatalf("notice text = %q, want the cause and resume advice on separate lines", text)
 	}
 }
