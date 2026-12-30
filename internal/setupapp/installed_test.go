@@ -1122,6 +1122,17 @@ func TestSelectionConflictMatrix(t *testing.T) {
 			// outcome as the independent expectation for the printed alternatives.
 			contents := cli.PackageContents{Rules: fixture.name == "rules", Skills: fixture.name == "skills", Scripts: fixture.name == "scripts"}
 			layout := projectLayout(t.Context(), root, setup.Selection{}, &contents, nil)
+			// Only standalone scripts limit a combination: Grok and Copilot
+			// cannot load them, and Antigravity needs a script producer.
+			compatible := func(agents []string) bool {
+				return fixture.name != "scripts" || !slices.Contains(agents, "grok") && !slices.Contains(agents, "copilot") &&
+					(!slices.Contains(agents, "antigravity") || slices.ContainsFunc(agents, func(id string) bool { return id == "codex" || id == "cursor" || id == "claude-code" }))
+			}
+			all := setup.Union(setup.SupportedAgents())
+			wantDefaults := slices.DeleteFunc(slices.Clone(all), func(id string) bool { return !compatible([]string{id, "codex"}) })
+			if defaults, _ := setup.CompatibleDefaults(nil, all, layout); !slices.Equal(defaults, wantDefaults) {
+				t.Errorf("%s: six detected agents preselect %v, want %v", fixture.name, defaults, wantDefaults)
+			}
 			valid := map[int]bool{}
 			for mask := 1; mask < 64; mask++ {
 				t.Run(fmt.Sprintf("%s/%s/%02d", fixture.name, command, mask), func(t *testing.T) {
@@ -1142,16 +1153,8 @@ func TestSelectionConflictMatrix(t *testing.T) {
 						}
 					}
 					_, msg, code := runSetupCLI(t, app, args...)
-					if code == cli.ExitUsage && strings.Contains(msg, "Antigravity needs sharedSkills enabled") {
-						_, retry, found := strings.Cut(msg, "run\n")
-						if !found {
-							t.Fatal(msg)
-						}
-						line, _, _ := strings.Cut(retry, "\n")
-						_, msg, code = runSetupCLI(t, app, printedSetupArgs(t, project, line)...)
-					}
 					conflicts := layout.Conflicts(requested)
-					if (code == 0) != (len(conflicts) == 0) {
+					if (code == 0) != compatible(requested) || (code == 0) != (len(conflicts) == 0) {
 						t.Fatalf("selection %v: conflicts %v, exit %d: %s", requested, conflicts, code, msg)
 					}
 					valid[mask] = code == 0

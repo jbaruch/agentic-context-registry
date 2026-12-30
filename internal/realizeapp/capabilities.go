@@ -76,7 +76,7 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 				case adapter.ConflictRootRuleHost, adapter.ConflictGrokRuleHost, adapter.ConflictCopilotRuleHost:
 					return true
 				}
-				return (c.AdapterID == "grok" || c.AdapterID == "copilot") && c.Kind == adapter.ArtifactSkill
+				return c.AdapterID == "grok" && c.Kind == adapter.ArtifactSkill
 			}) {
 				failure.ExitCode, failure.Code = cli.ExitUsage, "usage"
 			}

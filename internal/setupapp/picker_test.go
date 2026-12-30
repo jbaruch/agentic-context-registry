@@ -509,7 +509,7 @@ func TestEmptyEnterKeepsControls(t *testing.T) {
 		}
 		return len(frame), nil
 	})
-	_, err := keyPrompt("\r \r", out).Ask(t.Context(), agentQuestion(nil, nil, nil, setup.Layout{}, false))
+	_, err := keyPrompt("\r \r", out).Ask(t.Context(), agentQuestion(nil, nil, nil, setup.Layout{}))
 	if err != nil || len(frames) < 3 || !strings.Contains(frames[1], "Choose at least one") || !strings.Contains(frames[1], "Space toggle") || !strings.Contains(frames[1], "Enter") || strings.Contains(frames[2], "Choose at least one") {
 		t.Fatalf("frames %q: %v", frames, err)
 	}
@@ -579,7 +579,7 @@ func TestPickerRedrawOnResize(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	q := agentQuestion(nil, []string{"claude-code"}, nil, setup.Layout{}, false)
+	q := agentQuestion(nil, []string{"claude-code"}, nil, setup.Layout{})
 	q.action = "save and apply"
 	answer, err := p.Ask(ctx, q)
 	if err != nil || !answer.Cancelled || len(frames) != 4 {
@@ -631,7 +631,7 @@ func TestPickerShowsFocusedConflict(t *testing.T) {
 			selected, withheld := setup.Compatible([]string{"codex", test.partner}, []string{test.candidate}, layout)
 			agents := setup.Union(selected, []string{test.candidate})
 			screen.Reset()
-			_, err := p.Ask(t.Context(), agentQuestion(agents, selected, withheld, layout, false))
+			_, err := p.Ask(t.Context(), agentQuestion(agents, selected, withheld, layout))
 			frames := strings.Split(screen.String(), "\x1b[2J")
 			if err != nil || len(frames) <= first || !strings.Contains(frames[first], "> [ ] "+test.candidate) || !strings.Contains(frames[first], test.reason) {
 				t.Fatalf("missing conflict with %s: %v, %q", test.partner, err, frames)
@@ -691,7 +691,7 @@ func TestPickerFitsWholeQuestion(t *testing.T) {
 				}
 				return len(frame), nil
 			})
-			q := agentQuestion(nil, nil, nil, setup.Layout{}, false)
+			q := agentQuestion(nil, nil, nil, setup.Layout{})
 			answer, err := p.Ask(t.Context(), q)
 			large := size.Row == 24
 			if large {
@@ -731,7 +731,7 @@ func TestPickerGrokConflictAt60x10(t *testing.T) {
 		}
 		return len(frame), nil
 	})
-	q := agentQuestion(nil, nil, nil, setup.Layout{Contents: &cli.PackageContents{Skills: true}}, true)
+	q := agentQuestion(nil, nil, nil, setup.Layout{Contents: &cli.PackageContents{Skills: true}})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	answer, err := p.Ask(ctx, q)
@@ -797,7 +797,7 @@ func TestPickerShrink(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			if key == "grow" {
-				answer, err := p.Ask(ctx, agentQuestion(nil, nil, nil, setup.Layout{}, false))
+				answer, err := p.Ask(ctx, agentQuestion(nil, nil, nil, setup.Layout{}))
 				if err != nil || !reflect.DeepEqual(answer.Values, []string{"codex"}) || strings.Count(screen.String(), marker) != 2 || ignored != "" || !strings.Contains(screen.String(), "Enlarge") {
 					t.Fatalf("%+v, %v, screen %q", answer, err, screen.String())
 				}
@@ -1030,14 +1030,14 @@ func TestInstallConfirmationOnShortPTY(t *testing.T) {
 func TestAntigravityPickerRequirements(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                     string
-		contents                 *cli.PackageContents
-		lockOnly, sharing, rules bool
+		name            string
+		contents        *cli.PackageContents
+		lockOnly, rules bool
 	}{
-		{"empty init", nil, false, false, false},
-		{"skill install", &cli.PackageContents{Skills: true}, false, true, false},
-		{"skill lock only", &cli.PackageContents{Skills: true}, true, false, false},
-		{"rule install", &cli.PackageContents{Rules: true}, false, false, true},
+		{"empty init", nil, false, false},
+		{"skill install", &cli.PackageContents{Skills: true}, false, false},
+		{"skill lock only", &cli.PackageContents{Skills: true}, true, false},
+		{"rule install", &cli.PackageContents{Rules: true}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var screen bytes.Buffer
@@ -1049,7 +1049,7 @@ func TestAntigravityPickerRequirements(t *testing.T) {
 			_, err := app.chooseSetup(t.Context(), inv, false, tc.contents, nil)
 			_, row, found := strings.Cut(screen.String(), "] antigravity")
 			row, _, _ = strings.Cut(row, "\n")
-			if err == nil || !found || strings.Contains(row, "sharedSkills") != tc.sharing || strings.Contains(row, "AGENTS.md") != tc.rules {
+			if err == nil || !found || strings.Contains(row, "sharedSkills") || strings.Contains(row, "AGENTS.md") != tc.rules {
 				t.Fatalf("row %q, error %v, screen %q", row, err, screen.String())
 			}
 		})

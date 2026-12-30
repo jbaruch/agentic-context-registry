@@ -118,10 +118,8 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 		}
 	}
 
-	needsSharing := !invocation.LockOnly && !stored.SharedSkills && !invocation.SharedSkills && layout.Contents != nil && layout.Contents.Skills
-
 	if interactive && len(selected) == 0 {
-		question := agentQuestion(detected, preselected, withheld, layout, needsSharing)
+		question := agentQuestion(detected, preselected, withheld, layout)
 		question.action = saveAction(invocation)
 		if !invocation.DryRun && stored.Freshness == "" && !invocation.FreshnessExplicit {
 			question.action = "continue"
@@ -526,7 +524,7 @@ func detectProject(ctx context.Context, projectDirectory string) (detected []str
 	return setup.Detect(ctx, snapshot)
 }
 
-func agentQuestion(detected, preselected []string, withheld []setup.Withheld, layout setup.Layout, needsSharing bool) Question {
+func agentQuestion(detected, preselected []string, withheld []setup.Withheld, layout setup.Layout) Question {
 	question := Question{
 		ID:     "agents",
 		Prompt: "Which agents should this project realize context for?",
@@ -537,13 +535,8 @@ func agentQuestion(detected, preselected []string, withheld []setup.Withheld, la
 		current := layout.Conflicts(selected)
 		for _, agentID := range setup.SupportedAgents() {
 			option := Option{Value: agentID, Label: agentID, Selected: contains(selected, agentID)}
-			if agentID == "antigravity" {
-				if needsSharing {
-					option.Label += " - needs sharedSkills"
-				}
-				if layout.Contents != nil && layout.Contents.Rules {
-					option.Label += " - root AGENTS.md for rules"
-				}
+			if agentID == "antigravity" && layout.Contents != nil && layout.Contents.Rules {
+				option.Label += " - root AGENTS.md for rules"
 			}
 			held := slices.ContainsFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agentID })
 			if held && !option.Selected {
