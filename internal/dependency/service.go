@@ -568,31 +568,6 @@ func loadDependencyList(root string) (dependencyList, error) {
 	return describeDependencies(root, state), nil
 }
 
-func describeDependencies(root string, state State) dependencyList {
-	report := dependencyList{rows: make([]DependencyStatus, 0, len(state.Project.Dependencies))}
-	var unresolved int
-	for _, declaration := range state.Project.Dependencies {
-		status := DependencyStatus{Declaration: declaration, Locked: lockFor(state, declaration.Source)}
-		if declaration.Requested == RequestedLocal {
-			_, status.localAuthErr = authorizeLocal(root, declaration)
-		}
-		if status.Locked == nil || status.localAuthErr != nil {
-			unresolved++
-		}
-		report.rows = append(report.rows, status)
-	}
-	if unresolved > 1 {
-		report.recovery = projectRecovery(root, report.rows, state.Project.Freshness)
-	}
-	for i := range report.rows {
-		row := &report.rows[i]
-		if row.Declaration.Requested == RequestedLocal {
-			row.LocalAuthorization, row.localAuthorizationText = localNotice(row.Declaration, row.Locked != nil, row.localAuthErr)
-		}
-	}
-	return report
-}
-
 // OutdatedReport carries the rows an update would act on alongside the two
 // declaration counts a renderer needs to tell an empty project from one whose
 // latest dependencies were all checked and found current.
@@ -673,7 +648,9 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 				item.Status, item.Hold = OutdatedHeld, cloneHold(hold)
 				if tagStrictlyNewer(version, hold.Rejected) {
 					item.Status = OutdatedBeyondBarrier
-					item.describeResume(root)
+					if report.recovery == "" {
+						item.describeResume(root)
+					}
 				}
 			} else {
 				if err := checkVersionRegression(existing, version); err != nil {
@@ -721,9 +698,11 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			item.Hold = cloneHold(declaration.Hold)
 			if decision.Notice != "" {
 				item.Status = OutdatedBeyondBarrier
-				item.describeResume(root)
-				if !projectPolicy {
-					item.Notice, item.noticeText = decision.Notice, decision.NoticeText
+				if report.recovery == "" {
+					item.describeResume(root)
+					if !projectPolicy {
+						item.Notice, item.noticeText = decision.Notice, decision.NoticeText
+					}
 				}
 			}
 			result = append(result, item)

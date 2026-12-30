@@ -212,9 +212,11 @@ follow the [manual migration steps](preservation.md#migrate-project-instructions
 
 ## Keeping a workspace fresh from automation
 
-When several declarations need recovery, `acr list --json` and `acr outdated --json` include the project-wide instructions in `result.recovery`. Complete those steps before acting on individual rows.
+Check `result.recovery` in `acr list --json` and `acr outdated --json` first. One unauthorized or unavailable local source or a missing required Tessl pin can block the entire project. While blocked, ACR gives one recovery sequence and omits individual update, install and resume suggestions.
 
-Check `acr outdated --json` without writing. For `update` rows, run `acr update --json`. A `held` row has nothing to resume yet. Run `acr resume` only for `beyond-barrier` rows using their `resumeCommand`.
+Restore the reviewed lock first for missing Tessl pins. An explicit install accepts new content. A held dependency needs its reviewed lock to preserve the hold. For a missing local directory, restore it or remove its declaration with `acr uninstall SOURCE`. Before authorizing any local path, verify that its manifest name matches the declared source. Rerun `acr outdated` after recovery.
+
+Once `result.recovery` is absent, run `acr update --json` for `update` rows. A `held` row has nothing to resume yet. Run `acr resume` only for `beyond-barrier` rows using their `resumeCommand`.
 
 On a nonzero exit with `ok: false`, read `error.code` on stderr. On success (exit 0, `ok: true`), `result.changed` reports whether dependency state changed (or would change with `--dry-run`). It can be `true` with no moved rows. Realization can still run when it is `false`. In the JSON report, `--lock-only` omits only `result.realization`.
 
@@ -306,7 +308,7 @@ While a hold stands, `acr install`, `acr update`, and the session-start `install
 
 `acr resume SOURCE` is the only command that resumes `latest`: it deletes the hold from both files, resolves `latest` again, and writes through the same transaction as install. `--dry-run` reports the resolution it would write without touching any file. `acr install SOURCE@REF --pin` also ends a hold, by leaving `latest` behind for a permanent pin rather than returning to it.
 
-`acr list` shows the locked version and the rejected release, for example `github:example/alpha v1.0.0 (held after rolling back v2.0.0)`. `acr outdated` explains the hold and suggests `acr resume SOURCE` only when a newer stable release is available. Session start stays silent until then. In `acr outdated --json`, only `beyond-barrier` rows carry a `resumeCommand`.
+`acr list` shows the locked version and the rejected release, for example `github:example/alpha v1.0.0 (held after rolling back v2.0.0)`. `acr outdated` explains the hold and suggests `acr resume SOURCE` only when a newer stable release is available. Session start stays silent until then. In `acr outdated --json`, `beyond-barrier` rows carry a `resumeCommand` when the project can resolve.
 
 Rollback semantics and the `agents.yaml` shape are documented in [dependency declarations](dependencies.md#rollback-holds).
 

@@ -339,7 +339,7 @@ func outdatedMessage(report OutdatedReport, project string) string {
 			row := item.status.description() + "."
 			if item.Status == OutdatedBeyondBarrier {
 				row += " " + diagnostic.Escape(item.LatestTag) + " is available."
-				if report.recovery == "" {
+				if item.ResumeCommand != "" {
 					row += "\nRun " + item.ResumeCommand
 				}
 			} else {
@@ -356,7 +356,11 @@ func outdatedMessage(report OutdatedReport, project string) string {
 		case OutdatedLocal:
 			local = append(local, item.status.listRow(project, report.recovery == ""))
 		case OutdatedVendored:
-			vendored = append(vendored, item.status.listRow(project, report.recovery == "")+"\nTo track an upstream release, map this vendored package to its published repository with acr migrate tessl --map.")
+			row := item.status.listRow(project, report.recovery == "")
+			if report.recovery == "" {
+				row += "\nTo track an upstream release, map this vendored package to its published repository with acr migrate tessl --map."
+			}
+			vendored = append(vendored, row)
 		}
 	}
 	message := "All dependencies tracking 'latest' are current."
@@ -527,10 +531,7 @@ func (status DependencyStatus) listRow(project string, includeRemedy bool) strin
 func (status DependencyStatus) lockRemedy(project string) string {
 	d := status.Declaration
 	if strings.HasPrefix(d.Source, "tessl:") {
-		if d.Hold != nil {
-			return "Restore the reviewed lock to retain the rollback hold."
-		}
-		return "Restore the reviewed lock or run " + cli.ProjectCommand(project, cli.CommandInstall, d.Source+"@"+d.Requested)
+		return "Restore the reviewed lock or accept new content with " + cli.ProjectCommand(project, cli.CommandInstall, d.Source+"@"+d.Requested)
 	}
 	command := cli.ProjectCommand(project, cli.CommandInstall)
 	if d.Requested == "vendored" {
@@ -539,62 +540,74 @@ func (status DependencyStatus) lockRemedy(project string) string {
 	return "Run " + command
 }
 
-// An explicit remote install resolves every declaration. Only local path
-// installs can stage one authorization without checking the other packages.
-func projectRecovery(project string, rows []DependencyStatus, policy string) string {
-	policyName, _ := freshness.Resolve(policy, "", false)
-	var paths, pins []string
-	var storeUnavailable, missingLock, missingDirectory, missingTree bool
-	for i := range rows {
-		row := &rows[i]
-		d := row.Declaration
+// Even a targeted update or resume resolves the rest of the project.
+func describeDependencies(project string, state State) dependencyList {
+	list := dependencyList{rows: make([]DependencyStatus, len(state.Project.Dependencies))}
+	policy, _ := freshness.Resolve(state.Project.Freshness, "", false)
+	var paths, removals, pins, advice []string
+	var held, storeUnavailable bool
+	for i, d := range state.Project.Dependencies {
+		row := &list.rows[i]
+		row.Declaration, row.Locked = d, lockFor(state, d.Source)
+		if row.Locked == nil && strings.HasPrefix(d.Source, "tessl:") && (d.Hold != nil || d.Requested != "latest" || policy != freshness.PolicyInstall) {
+			held = held || d.Hold != nil
+			pins = append(pins, d.Source+"@"+d.Requested)
+		}
+		if d.Requested != RequestedLocal {
+			continue
+		}
+		_, row.localAuthErr = authorizeLocal(project, d)
 		var local *LocalSourceError
 		if errors.As(row.localAuthErr, &local) {
 			if local.cause == nil {
 				storeUnavailable = true
 			} else {
 				row.localAuthErr = &LocalSourceError{Code: local.Code, Err: local.cause}
-				paths = append(paths, localInstallArgument(d.Path))
-				missingDirectory = missingDirectory || local.Code == cli.CodeLocalSourceUnavailable
+				if _, err := localRoot(project, d.Path); err != nil {
+					removals = append(removals, d.Source)
+				} else {
+					paths = append(paths, localInstallArgument(d.Path))
+				}
 			}
-			continue
 		}
-		if row.Locked != nil {
-			continue
-		}
-		missingLock = true
-		missingTree = missingTree || d.Requested == "vendored"
-		if strings.HasPrefix(d.Source, "tessl:") && (d.Requested != "latest" || policyName != freshness.PolicyInstall) {
-			pins = append(pins, d.Source+"@"+d.Requested)
-		}
+		row.LocalAuthorization, row.localAuthorizationText = localNotice(d, row.Locked != nil, row.localAuthErr)
+	}
+
+	if len(pins) > 0 {
+		advice = append(advice, "Restore the reviewed lock ("+LockFilename+") first to preserve pins and holds for "+strings.Join(pins, ", ")+".")
 	}
 	if storeUnavailable {
-		return "Restore access to the machine authorization store, then run " + cli.ProjectCommand(project, cli.CommandList)
+		advice = append(advice, "Restore access to the machine authorization store.")
 	}
-	var advice []string
-	if missingDirectory {
-		advice = append(advice, "Restore the missing local directories first.")
+	if len(removals) > 0 {
+		advice = append(advice, "Restore the local directory for each missing source, or remove its declaration with the corresponding command.")
+		for i, source := range removals {
+			args := []string{source}
+			if i < len(removals)-1 || len(paths) > 0 || len(pins) > 0 {
+				args = append(args, "--lock-only")
+			}
+			advice = append(advice, cli.ProjectCommand(project, cli.CommandUninstall, args...))
+		}
 	}
-	if missingTree {
-		advice = append(advice, "Restore the complete reviewed vendored trees.")
+	if held || storeUnavailable || len(removals) > 0 {
+		list.recovery = strings.Join(append(advice, "Then recheck with "+cli.ProjectCommand(project, cli.CommandList)), "\n")
+		return list
 	}
-	var commands []string
+	if len(paths) > 0 {
+		advice = append(advice, "Before installing, verify each local manifest name matches the owner/package in its declared source. Restore the correct checkout or correct mismatches first.")
+	}
 	for i, path := range paths {
 		args := []string{path}
-		if i < len(paths)-1 || missingLock {
+		if i < len(paths)-1 || len(pins) > 0 {
 			args = append(args, "--lock-only")
 		}
-		commands = append(commands, cli.ProjectCommand(project, cli.CommandInstall, args...))
+		advice = append(advice, cli.ProjectCommand(project, cli.CommandInstall, args...))
 	}
-	if missingLock && len(pins) <= 1 {
-		commands = append(commands, cli.ProjectCommand(project, cli.CommandInstall, pins...))
+	if len(pins) == 1 {
+		advice = append(advice, "If you cannot restore the lock, an explicit install accepts new content from Tessl.", cli.ProjectCommand(project, cli.CommandInstall, pins[0]))
+	} else if len(pins) > 1 {
+		advice = append(advice, "An explicit install accepts new content from Tessl. Set aside the declarations missing Tessl pins, then restore and explicitly install them one at a time with their requested versions and settings.")
 	}
-	if len(commands) > 0 {
-		advice = append(advice, "Run these commands in order.")
-		advice = append(advice, commands...)
-	}
-	if len(pins) > 1 {
-		advice = append(advice, "Restore the complete reviewed "+LockFilename+" for the missing Tessl pins. Without a copy, set aside the unpinned Tessl declarations, then reintroduce and explicitly install them one at a time with their requested versions and settings.")
-	}
-	return strings.Join(advice, "\n")
+	list.recovery = strings.Join(advice, "\n")
+	return list
 }
