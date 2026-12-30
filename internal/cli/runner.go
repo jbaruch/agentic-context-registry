@@ -103,7 +103,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		}
 	}
 
-	if command == CommandReview && r.interactive && invocation.Output != OutputJSON && !invocation.NonInteractive {
+	if command == CommandEval && invocation.EvalRun || command == CommandReview && r.interactive && invocation.Output != OutputJSON && !invocation.NonInteractive {
 		invocation.Progress = func(line string) error {
 			_, err := writeAll(r.stderr, []byte(line+"\n"))
 			return err

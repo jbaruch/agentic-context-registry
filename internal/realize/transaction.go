@@ -507,6 +507,11 @@ var transactionChtimes = (*os.Root).Chtimes
 // transactionStagedModTime permits fixed staged-time injection.
 var transactionStagedModTime = func(info os.FileInfo) time.Time { return info.ModTime() }
 
+// ReplaceFile publishes complete bytes through a rooted rename, checking cancellation at commit.
+func ReplaceFile(ctx context.Context, root *os.Root, name string, data []byte, mode os.FileMode) error {
+	return replaceFileAtomic(root, name, data, mode, ctx.Err, nil)
+}
+
 func writeFileAtomic(root *os.Root, filename string, content []byte, mode os.FileMode) error {
 	return replaceFileAtomic(root, filename, content, mode, nil, nil)
 }

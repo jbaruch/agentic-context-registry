@@ -13,7 +13,12 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
+const antigravityNotice = "Antigravity uses GEMINI_API_KEY in a private home. The model is null when agy omits it from initialization. Unclassified failures stop all remaining calls."
+
+const cursorNotice = "The Cursor solver uses its configured model and cannot pin reasoning effort. Supply CURSOR_API_KEY. Its Ask judge can read files, and host writes are limited to the invocation directory."
+
 type preview struct {
+	Run             bool       `json:"run"`
 	Package         string     `json:"package"`
 	Version         string     `json:"version"`
 	Agent           *string    `json:"agent"`
@@ -33,25 +38,29 @@ type hook struct {
 	Event manifest.HookEvent `json:"event"`
 }
 
+func workload(scenarios, repeats int) (calls, minutes int) {
+	pairs := scenarios * repeats
+	return pairs * 4, pairs * 2 * (10 + 5)
+}
+
 func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli.Result {
-	pairs := len(scenarios) * input.EvalRepeats
+	calls, minutes := workload(len(scenarios), input.EvalRepeats)
 	p := preview{
 		Package: pkg.Name, Version: pkg.Version, Repeats: input.EvalRepeats,
-		Invocations:     pairs * 4,
-		MaxAgentMinutes: pairs * 2 * (10 + 5),
+		Invocations:     calls,
+		MaxAgentMinutes: minutes,
 		Scenarios:       scenarios, Runners: setup.InstalledExecutables(),
 		Hooks: []hook{},
 	}
 	var out strings.Builder
 	var notices []cli.Notice
 
-	fmt.Fprintf(&out, "Preview only. No agents or hooks ran.\n%s %s: %s × %d repeats × 4 = %d invocations, up to %d minutes of agent time.\n", pkg.Name, pkg.Version, count(len(scenarios), "scenario", "scenarios"), p.Repeats, p.Invocations, p.MaxAgentMinutes)
+	out.WriteString("Preview only. No agents or hooks ran.\n")
+	fmt.Fprintf(&out, "%s %s: %s × %d repeats × 4 = %d invocations, up to %d minutes of agent time.\n", pkg.Name, pkg.Version, count(len(scenarios), "scenario", "scenarios"), p.Repeats, p.Invocations, p.MaxAgentMinutes)
 	if input.EvalRunner != "" {
 		p.Agent = &input.EvalRunner
 		if slices.Contains(p.Runners, input.EvalRunner) {
 			fmt.Fprintf(&out, "Selected runner: %s (available).\n", input.EvalRunner)
-		} else if input.EvalRunner == "cursor" {
-			out.WriteString("Selected runner: cursor (undetected).\n")
 		} else {
 			fmt.Fprintf(&out, "Selected runner %s is unavailable on this machine.\n", input.EvalRunner)
 		}
@@ -70,27 +79,35 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 	notice := func(code, message string) {
 		notices = append(notices, cli.Notice{Code: code, Message: message, JSONOnly: true})
 	}
-	notice("eval_preview", "Solvers may be read-only. The judge model sees new answer files, including hook output. Keep secrets out.")
+	notice("eval_preview", "Each solver uses the CLI default model. For both arms and every repeat of a scenario, ACR requests the first solver’s reported model via --model. Without a usable first ID, the judge uses its CLI default. ACR reports each role’s model when available. Solvers may be read-only. The judge model sees new answer files, including hook output. Keep secrets out.")
 	if input.EvalRunner != "" {
-		notice("eval_activation_unverified", "Activation unverified: preview skips version checks.")
+		notice("eval_activation_unverified", "Skill activation unverified. Preview runs no agent.")
 	}
-	if input.EvalRunner != "" && input.EvalRunner != "claude-code" {
+	if input.EvalRunner == "copilot" {
+		notice("eval_preview", "Copilot uses an isolated home. Supply a Copilot token through COPILOT_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN.")
+	} else if input.EvalRunner == "" || input.EvalRunner == "claude-code" {
 		notice("eval_preview", "User settings and instructions may affect both solves.")
 	}
 	if input.EvalRunner == "codex" {
-		notice("eval_preview", "Codex may solve read-only. Its judge uses the default model and can read local files.")
+		notice("eval_preview", "Codex solves read-only. Both roles require CODEX_API_KEY.")
+	}
+	if input.EvalRunner == "grok" {
+		notice("eval_preview", "Grok requires XAI_API_KEY. Both solves trust the temporary project and have ten turns. Each judge has one turn.")
 	}
 	if input.EvalRunner == "cursor" {
-		if !slices.Contains(p.Runners, "cursor") {
-			notice("eval_preview", "Preview found neither cursor-agent nor cursor on PATH. Only acr review --runner cursor runs agent --help to identify the agent command.")
-		}
-		notice("eval_preview", "Cursor uses the configured model and cannot pin reasoning effort.")
+		notice("eval_preview", cursorNotice)
+	}
+	if input.EvalRunner == "cursor" && !slices.Contains(p.Runners, "cursor") {
+		notice("eval_preview", "Preview found neither cursor-agent nor cursor on PATH. Execution checks agent --help to identify the Cursor CLI.")
+	}
+	if input.EvalRunner == "antigravity" {
+		notice("eval_preview", antigravityNotice)
 	}
 	if input.EvalSkill != "" {
 		notice("eval_preview", "Only the selected skill and package hooks are included. Hooks that depend on other artifacts may fail.")
 	}
 	if len(pkg.Artifacts.Hooks) > 0 {
-		notice("eval_preview", "Hooks can run host code with your credentials, approve tools and incur extra costs. Detached processes may keep running.")
+		notice("eval_preview", "Hooks can run host code with your credentials, approve tools and incur extra costs. Hooks and their children running outside the agent’s supervised process group can survive completion or cancellation, even if a child never detaches itself.")
 		for _, h := range pkg.Artifacts.Hooks {
 			p.Hooks = append(p.Hooks, hook{ID: h.ID, Event: h.Event})
 			fmt.Fprintf(&out, "Hook %s (%s)\n", h.ID, h.Event)
@@ -111,6 +128,10 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 				out.WriteByte(' ')
 			}
 			out.WriteString(n.Message)
+		}
+		if input.EvalRunner != "" && slices.Contains(p.Runners, input.EvalRunner) {
+			input.EvalRun = true
+			fmt.Fprintf(&out, "\n\nStart these %d calls with %s", calls, input.AuthorCommand())
 		}
 		notices = nil
 	}

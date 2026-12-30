@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -99,7 +100,7 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, review agentRev
 	defer stdout.Close()
 	stop := context.AfterFunc(ctx, func() { stdout.Close() })
 	defer stop()
-	var stderr reviewStderr
+	stderr := agentexec.Stderr{Classify: agentexec.ReviewAccountCause}
 	cmd.Stderr = &stderr
 	cmd.Stdout = writer
 	err = cmd.Start()
@@ -129,7 +130,7 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, review agentRev
 		waitErr = nil
 	}
 	if waitErr != nil || err != nil {
-		return nil, "", nativeFailure(name, stderr.failure, err, waitErr)
+		return nil, "", nativeFailure(name, attemptFailure(stderr.Failure), err, waitErr)
 	}
 	return response, model, nil
 }
@@ -211,41 +212,9 @@ func copyCursorTeam(destination string) error {
 	return nil
 }
 
-// Keep only the overlap needed to recognize a diagnostic across writes.
-type reviewStderr struct {
-	tail    string
-	failure attemptFailure
-}
-
-func (s *reviewStderr) Write(p []byte) (int, error) {
-	if s.failure == "quota exhausted" {
-		return len(p), nil
-	}
-	text := s.tail + string(p)
-	if cause := classifyNativeFailure(text); cause != errAgentFailed && (s.failure == "" || cause != "authentication failed") {
-		s.failure = cause
-	}
-	const overlap = len("access token could not be refreshed") - 1
-	s.tail = strings.Clone(text[max(0, len(text)-overlap):])
-	return len(p), nil
-}
-
-// Classify native diagnostics only. Assistant answers can quote these messages.
 func classifyNativeFailure(text string) attemptFailure {
-	text = strings.ToLower(text)
-	switch {
-	case strings.Contains(text, "quota exceeded"), strings.Contains(text, "quota exhausted"),
-		strings.Contains(text, "exceeded your quota"), strings.Contains(text, "exceeded your monthly quota"),
-		strings.Contains(text, "insufficient_quota"), strings.Contains(text, "rate limit"), strings.Contains(text, "usage limit"),
-		strings.Contains(text, "credits required"), strings.Contains(text, "billing error"):
-		return "quota exhausted"
-	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"), strings.Contains(text, "invalid model selection"),
-		strings.Contains(text, "model is not supported"):
-		return "unknown model"
-	case strings.Contains(text, "not logged in") || strings.Contains(text, "authentication failed") ||
-		strings.Contains(text, "authentication failure") || strings.Contains(text, "unauthorized") ||
-		strings.Contains(text, "access token could not be refreshed"):
-		return "authentication failed"
+	if cause := agentexec.ReviewAccountCause(text); cause != "" {
+		return attemptFailure(cause)
 	}
 	return errAgentFailed
 }

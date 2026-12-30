@@ -5,13 +5,13 @@ package publish
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
-	"sync"
 	"syscall"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 )
 
 // gitPipeDrainBound is how long a publish or validate Git command may keep
@@ -70,10 +70,9 @@ func init() {
 // Helpers that do not leave the group remain members after Git exits. release
 // reaps the leader; signal refuses to run after that reap.
 type gitGroupAnchor struct {
-	command  *exec.Cmd
-	writer   *os.File
-	mu       sync.Mutex
-	released bool
+	command *exec.Cmd
+	signal  func() error
+	release func()
 }
 
 func startGitGroupAnchor() (*gitGroupAnchor, error) {
@@ -92,62 +91,9 @@ func startGitGroupAnchor() (*gitGroupAnchor, error) {
 		command = exec.Command(executable, gitGroupAnchorArg)
 		command.Env = []string{gitGroupAnchorEnv + "=1"}
 	}
-	reader, writer, err := os.Pipe()
+	signal, release, err := agentexec.StartGroup(command)
 	if err != nil {
 		return nil, err
 	}
-	null, err := os.Open(os.DevNull)
-	if err != nil {
-		reader.Close()
-		writer.Close()
-		return nil, err
-	}
-	command.Stdin = reader
-	command.Stdout = null
-	command.Stderr = null
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := command.Start(); err != nil {
-		reader.Close()
-		writer.Close()
-		null.Close()
-		return nil, err
-	}
-	reader.Close()
-	null.Close()
-	return &gitGroupAnchor{command: command, writer: writer}, nil
-}
-
-func (anchor *gitGroupAnchor) signal() error {
-	anchor.mu.Lock()
-	defer anchor.mu.Unlock()
-	if anchor.released {
-		return os.ErrProcessDone
-	}
-	return signalOwnedGitGroup(anchor.command.Process)
-}
-
-func (anchor *gitGroupAnchor) release() {
-	anchor.mu.Lock()
-	anchor.released = true
-	writer := anchor.writer
-	command := anchor.command
-	anchor.mu.Unlock()
-	writer.Close()
-	// The anchor's status is not the Git result. Cancellation kills it on purpose.
-	_ = command.Wait()
-}
-
-// signalOwnedGitGroup signals the process group whose leader is process.
-// Setpgid makes that process the leader, so the group id is its pid.
-// Kill(-1) would signal every process the caller may signal, so a missing or
-// implausible pid is refused instead of being negated.
-func signalOwnedGitGroup(process *os.Process) error {
-	if process == nil || process.Pid <= 1 {
-		return os.ErrInvalid
-	}
-	err := syscall.Kill(-process.Pid, syscall.SIGKILL)
-	if errors.Is(err, syscall.ESRCH) {
-		return os.ErrProcessDone
-	}
-	return err
+	return &gitGroupAnchor{command, signal, release}, nil
 }

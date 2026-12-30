@@ -24,6 +24,11 @@ func hasCarriedAntigravity(carried realize.Ledger) bool {
 	return false
 }
 
+// VerifyAntigravityTemplate checks the delegated surfaces in a fresh eval installation.
+func VerifyAntigravityTemplate(pkg adapter.Package, intents []realize.Intent, snapshot adapter.Snapshot) error {
+	return verifyAntigravitySurfaces([]adapter.Package{pkg}, intents, realize.Ledger{}, realize.Ledger{}, snapshot, []string{"antigravity"}, false)
+}
+
 // When Antigravity is selected, delegated rules must be produced in this run.
 // Carried ownership can cause duplicate delivery but cannot prove current delivery.
 func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Intent, scoped, carried realize.Ledger, snapshot adapter.Snapshot, selected []string, temporarySelection bool) error {

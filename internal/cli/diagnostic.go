@@ -35,6 +35,9 @@ func (in Invocation) AuthorCommand() diagnostic.CommandLine {
 		}
 	}
 	if in.Command == CommandEval {
+		if in.EvalRun {
+			args = append(args, "--run")
+		}
 		flag("--skill", in.EvalSkill)
 		flag("--runner", in.EvalRunner)
 	}

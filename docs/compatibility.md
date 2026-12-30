@@ -31,7 +31,7 @@ host layout until they supply a nonempty regular source file.
 
 ## Eval preview
 
-`acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
+`acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
 supports [offline preview](cli.md#package-evals). The JSON envelope contains
 `ok: true`, `command: "eval"` and a `result` object. Its `package` and `version`
 are strings, and `repeats`, `invocations` and `maxAgentMinutes`
@@ -41,7 +41,29 @@ lists objects with `id` and `event`, and `notices` carries code and message pair
 
 `scenarios` lists suite-relative IDs in lexical order. Each object has
 `id`, `skill` (null for package scenarios) and `criteria` with string `id` and
-integer `weight`. Preview omits runs and scores.
+integer `weight`. Preview sets `run: false` and omits runs and scores.
+
+Execution sets `run: true`. The report counts started calls in `invocations`
+and the original budget in `plannedInvocations`. The `results` object gives the
+absolute `path`, `status` (`written` or `unchanged`) and `reason`. Each scenario
+adds `completePairs`, `plannedPairs`, `runs` and mean `score`
+(`baseline`, `withPackage`, `lift`). Criteria add `baselineRate`, `withPackageRate`
+and signed `lift`. Repeats carry an ordinal, baseline and with-package grades
+(`score`, `met`) and a nullable `error`. The with-package grade includes
+`activated` and a nullable `cause` (`not_activated` or `wrong_skill`). Missing
+grades and undefined means are null. Agent version comes from the installed CLI.
+Each model field is null when unknown or inconsistent within or across invocations.
+Codex reports the model from JSONL events when present and rejects reroute notices.
+Grok uses assistant messages with a session fallback.
+Cursor reports model evidence from initialization or assistant events. Antigravity reports its init model when present. Its default model may be null. Copilot reports a consistent model from assistant or usage events.
+Only whole-package runs update schema-1 suite results. Each agent has one total
+for the package identified by `content_hash`, the same `sha256:` digest as the release’s
+`contentHash`. To associate author scores with a release, read the suite’s `results.json`
+from the tagged checkout and compare those fields. The release archive excludes the suite.
+The separate `scenario_hash` is a `sha256:` digest of scenario IDs, tasks and rubrics.
+Every scenario and total requires a numeric `baseline_score` without the package, weighted like `score` against the same `max_score`.
+ACR retains other agents’ scores only when both hashes match.
+Published model IDs are limited to recognized public IDs.
 
 ## Schema evolution
 

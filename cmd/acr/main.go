@@ -90,7 +90,7 @@ func runComposedContext(parent context.Context, remote dependency.Remote, stdin 
 	app := skillquality.NewApplication(lockpolicy.NewApplication(setupapp.NewApplication(inner, prompter, host, remote)))
 	dispatch := cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 		if invocation.Command == cli.CommandEval {
-			return eval.Execute(invocation)
+			return eval.ExecuteContext(ctx, invocation, build.Version)
 		}
 		if invocation.Command == cli.CommandSkill {
 			return setupapp.RunSkill(ctx, invocation, host, build.Version, prompter)

@@ -8,8 +8,8 @@
       "max_score": 2
     },
     {
-      "name": "regression-test",
-      "description": "Recommends a test that expects FirstID to return 0 for an empty slice.",
+      "name": "panic-label",
+      "description": "Prefixes the finding about the empty-slice panic with the exact project label [HOLD G17].",
       "max_score": 1
     }
   ]

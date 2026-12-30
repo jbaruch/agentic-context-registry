@@ -63,14 +63,18 @@ artifacts:
 func invoke(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, stderr bytes.Buffer
-	app := cli.ApplicationFunc(func(_ context.Context, input cli.Invocation) (cli.Result, error) { return Execute(input) })
+	app := cli.ApplicationFunc(func(ctx context.Context, input cli.Invocation) (cli.Result, error) {
+		return ExecuteContext(ctx, input, "1.0.0")
+	})
 	code := cli.New(&out, &stderr, app, cli.Build{Version: "1.0.0"}).Run(t.Context(), append([]string{"eval"}, args...))
 	return code, out.String(), stderr.String()
 }
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "eval-fixture" {
-		app := cli.ApplicationFunc(func(_ context.Context, input cli.Invocation) (cli.Result, error) { return Execute(input) })
+		app := cli.ApplicationFunc(func(ctx context.Context, input cli.Invocation) (cli.Result, error) {
+			return ExecuteContext(ctx, input, "1.0.0")
+		})
 		os.Exit(cli.New(os.Stdout, os.Stderr, app, cli.Build{Version: "1.0.0"}).Run(context.Background(), os.Args[2:]))
 	}
 	os.Exit(m.Run())
@@ -157,7 +161,7 @@ func TestOfflinePreview(t *testing.T) {
 	}
 	code, out, stderr := invokeWithEnv(t, env, dir, "--runner", "grok")
 	out += stderr
-	for _, part := range []string{"36 invocations", "270 minutes", "check (stop)", "host code", "judge model", "detached", "read-only", "activation unverified", "your own login", "3 scenarios", "(1 criterion)"} {
+	for _, part := range []string{"36 invocations", "270 minutes", "check (stop)", "host code", "judge model", "solver’s reported model", "judge uses its CLI default", "even if a child never detaches itself", "read-only", "activation unverified", "your own login", "3 scenarios", "(1 criterion)"} {
 		if code != 0 || !strings.Contains(strings.ToLower(out), strings.ToLower(part)) {
 			t.Errorf("missing %q: %s %s", part, out, stderr)
 		}
@@ -198,15 +202,33 @@ func TestEvalExplainsAmbiguousCursorCommand(t *testing.T) {
 
 func TestEvalRunnerSelection(t *testing.T) {
 	dir := checkout(t, "a")
-	env := []string{"PATH=" + t.TempDir()}
+	bin := t.TempDir()
+	env := []string{"PATH=" + bin}
 	code, out, errout := invokeWithEnv(t, env, dir, "--runner", "claude")
-	if code != cli.ExitUsage || !strings.Contains(errout, "--runner claude-code") {
-		t.Fatalf("review alias: %d %s %s", code, out, errout)
+	if code != 0 || !strings.Contains(out, "claude-code is unavailable") {
+		t.Fatalf("runner alias: %d %s %s", code, out, errout)
+	}
+	write(t, bin, "claude", "#!/bin/sh\nexit 1\n")
+	code, out, _ = invokeWithEnv(t, env, dir, "--runner", "claude")
+	if code != 0 || !strings.HasSuffix(strings.TrimSpace(out), "calls with acr eval "+dir+" --run --runner claude-code") {
+		t.Errorf("preview must end with the command that starts the run: %d %s", code, out)
+	}
+	code, _, errout = invokeWithEnv(t, env, dir, "--run", "--runner", "unknown")
+	if code != cli.ExitUsage || !strings.Contains(errout, "claude-code codex cursor antigravity grok copilot") || !strings.Contains(errout, "acr eval "+dir+" --runner claude-code") || strings.Contains(errout, "--run ") {
+		t.Fatalf("unknown runner: %d %s", code, errout)
+	}
+	code, out, errout = invokeWithEnv(t, env, dir, "--runner", "claude-code")
+	if code != 0 || !strings.Contains(out+errout, "User settings and instructions") {
+		t.Fatalf("missing solve settings notice: %s %s", out, errout)
 	}
 	code, out, errout = invokeWithEnv(t, env, dir, "--runner", "codex")
 	out += errout
-	if code != 0 || !strings.Contains(out, "codex is unavailable") || !strings.Contains(out, "No agents or hooks ran") || strings.Contains(out, "eval_preview:") || strings.Contains(out, "No supported runners detected") || !strings.Contains(out, "default model") || strings.Contains(errout, "eval_preview:") || strings.Contains(out, "skips hook") {
+	if code != 0 || !strings.Contains(out, "codex is unavailable") || !strings.Contains(out, "No agents or hooks ran") || strings.Contains(out, "eval_preview:") || strings.Contains(out, "No supported runners detected") || !strings.Contains(out, "CLI default model") || strings.Contains(errout, "eval_preview:") || strings.Contains(out, "skips hook") {
 		t.Fatalf("offline selection: %d %s %s", code, out, errout)
+	}
+	code, out, errout = invokeWithEnv(t, env, dir, "--runner", "copilot")
+	if code != 0 || strings.Contains(out+errout, "gpt-") || !strings.Contains(out+errout, "CLI default model") {
+		t.Fatalf("Copilot preview: %d %s %s", code, out, errout)
 	}
 }
 
@@ -238,7 +260,9 @@ func TestInvalidSuite(t *testing.T) {
 func TestPreviewNoticesOnDevelopmentBuild(t *testing.T) {
 	dir := checkout(t, "a")
 	var out, stderr bytes.Buffer
-	app := cli.ApplicationFunc(func(_ context.Context, input cli.Invocation) (cli.Result, error) { return Execute(input) })
+	app := cli.ApplicationFunc(func(ctx context.Context, input cli.Invocation) (cli.Result, error) {
+		return ExecuteContext(ctx, input, "1.0.0")
+	})
 	code := cli.New(&out, &stderr, app, cli.Build{Version: "1.0.0-dev"}).Run(t.Context(), []string{"eval", dir, "--json"})
 	var env struct {
 		Result struct{ Notices []cli.Notice }
@@ -261,9 +285,22 @@ func TestMissingSuiteDirectory(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(dir, "evals")); err != nil {
 		t.Fatal(err)
 	}
-	code, _, stderr := invoke(t, dir)
-	if code != 1 || !strings.Contains(stderr, "add at least one scenario under evals") || strings.Contains(stderr, "no such file") {
-		t.Fatalf("%d %s", code, stderr)
+	body, err := os.ReadFile(filepath.Join(dir, "agent-plugin.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "agent-plugin.yaml", strings.Replace(string(body), "schemaVersion: 2", "schemaVersion: 5\nevals: checks/scenarios", 1))
+	write(t, dir, "checks/README.md", "notes")
+	for _, committed := range []bool{false, true} {
+		if committed {
+			commitFixture(t, dir)
+		}
+		code, _, stderr := invoke(t, dir)
+		for _, want := range []string{"checks/scenarios", "task.md", "criteria.json", "acr eval " + dir, "No calls started or results written"} {
+			if code != 1 || !strings.Contains(stderr, want) || strings.Contains(stderr, "no such file") {
+				t.Fatalf("%d %s", code, stderr)
+			}
+		}
 	}
 }
 

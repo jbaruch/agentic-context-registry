@@ -31,6 +31,9 @@ type commandGitSource struct{}
 // treeEntry is an immutable record from the resolved commit's tree.
 type treeEntry struct{ Path, Mode, OID string }
 
+// GitObjects reads literal tree entries and blobs through the caller's bounded Git launcher.
+type GitObjects func(context.Context, string, ...string) ([]byte, error)
+
 func (commandGitSource) Clean(ctx context.Context, root string) (bool, error) {
 	output, err := runGit(ctx, root, "status", "--porcelain=v1", "--untracked-files=all")
 	if err != nil {
@@ -152,15 +155,20 @@ func (commandGitSource) Ignored(ctx context.Context, root, name string) (bool, e
 }
 
 func (commandGitSource) Tree(ctx context.Context, root, commit, relative string, recursive bool) ([]treeEntry, error) {
+	return GitObjects(runGit).Tree(ctx, root, commit, recursive, relative)
+}
+
+func (run GitObjects) Tree(ctx context.Context, root, commit string, recursive bool, paths ...string) ([]treeEntry, error) {
 	args := []string{"--literal-pathspecs", "ls-tree", "-z"}
 	if recursive {
 		args = append(args, "-r")
 	}
 	args = append(args, commit)
-	if relative != "." {
-		args = append(args, "--", relative)
+	if len(paths) != 1 || paths[0] != "." {
+		args = append(args, "--")
+		args = append(args, paths...)
 	}
-	output, err := runGit(ctx, root, args...)
+	output, err := run(ctx, root, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +208,11 @@ func validTreeRecord(fields []string) bool {
 }
 
 func (commandGitSource) Blob(ctx context.Context, root, oid string) ([]byte, error) {
-	return runGit(ctx, root, "cat-file", "blob", oid)
+	return GitObjects(runGit).Blob(ctx, root, oid)
+}
+
+func (run GitObjects) Blob(ctx context.Context, root, oid string) ([]byte, error) {
+	return run(ctx, root, "cat-file", "blob", oid)
 }
 
 // PackageListing selects Git's worktree inventory, or the legacy filesystem

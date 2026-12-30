@@ -299,6 +299,9 @@ func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 			if len(test.args) == 2 && test.args[1] == "--help" {
 				command := Command(test.args[0])
 				if command == CommandReview {
+					if !strings.Contains(stdout.String(), "native default") || strings.Contains(stdout.String(), "gpt-") {
+						t.Errorf("review help should defer to the runner: %s", stdout.String())
+					}
 					for _, field := range []string{"reason", "ambiguities", "highest_value_change"} {
 						if !strings.Contains(stdout.String(), field) {
 							t.Errorf("review help omits %s", field)

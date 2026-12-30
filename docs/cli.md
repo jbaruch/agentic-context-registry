@@ -26,7 +26,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
 | `acr review [PATH] [--runner AGENT [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
-| `acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Validate a package suite and preview the invocation count offline | Preview only |
+| `acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Preview a package suite or run a native comparison | All six native agents |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
 | `acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]` | Convert a Tessl plugin package to `agent-plugin.yaml` | Available |
@@ -506,30 +506,218 @@ per-skill errors.
 
 ## Package evals
 
-`acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
+`acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
 previews a [package suite](plugin-authoring.md#package-evals) on macOS or Linux.
 Use the package checkout, resolved under `--project` like `acr validate`.
-The preview reads local files and checks PATH for executables. It starts zero
-agents or hooks, uses no network and writes no files. Execution is planned.
+A Git-backed preview or run reads the committed package and suite into temporary storage.
+Selected files must match the committed bytes (including line endings) and executable modes.
+Staged changes and extra files in selected content, including Git-ignored files, require cleanup before a run.
+An unpacked package can still be previewed from its local files. Preview checks
+PATH for executables and runs offline without starting agents or hooks.
 
 The whole package includes package and skill scenarios. `--skill NAME` selects
 one declared skill's scenarios after validating the entire suite. Its comparison
 includes that skill and package hooks against an empty baseline. Hooks depending
 on other artifacts may fail. Select `--runner` by adapter ID, one of
 `claude-code`, `codex`, `cursor`, `antigravity`, `grok` and `copilot`.
-Preview reports whether the selected executable is available. It works with
+ACR accepts `claude` as an alias for `claude-code`. Preview reports whether the selected executable is available. It works with
 an absent runner. Human output groups execution risks below the plan.
 JSON preserves individual notices.
+
+Each solver uses its CLI’s configured default. For each scenario, ACR passes the first
+solver’s reported model ID to every judge with `--model`, across both arms and all
+repeats. If that first answer lacks a usable ID, every judge in the scenario uses
+the CLI default.
+Cursor and Antigravity report CLI constraints through `eval_runner_limits`.
+Preview leaves `model` and `judgeModel` null. A run reports the solver and judge separately
+in `model` and `judgeModel`. If the two consistent IDs differ, ACR reports
+`eval_model_mismatch`. Missing or mixed IDs give null for that role and trigger
+`eval_model_unverified`. Either notice lists the distinct IDs per role, with
+`unreported` when any call gave none or several. Scores still count.
 
 Each repeat plans a solve and a judge both without and with the package.
 Three scenarios at the default three repeats give 36 invocations and up to
 270 minutes of agent time, allowing ten minutes per solve and five per judge
 plus separate setup and cleanup. `--repeats` accepts 3, 4 or 5. Agent use
-would draw on your own login. Package code may incur additional costs.
-See the [JSON contract](compatibility.md#eval-preview).
+draws on your own login. Package code may incur additional costs.
+Run `acr eval PATH --run --runner AGENT` with an installed acr binary outside
+temporary directories and the Go build cache. Claude Code 2.1.314 or later supports
+the required [working-directory write restriction](https://code.claude.com/docs/en/permissions#block-file-tool-reads-and-writes-outside-the-working-directories).
 
-Only execute packages you trust. Hooks can run host code with your credentials
-and a detached process can survive cleanup. Solver edits may be restricted.
+For Codex, export `CODEX_API_KEY` and select `--runner codex`. ACR uses a fresh
+home for each solve and judgment. Before spending,
+ACR checks the CLI version under the host write limit and runs an offline
+`codex sandbox` read of a sample `SKILL.md` without credentials. A failed check
+stops the run with `eval_runner_unavailable`.
+
+- On macOS, Codex applies [Seatbelt](https://learn.chatgpt.com/docs/sandboxing)
+  to commands itself. The CLI needs its provider connection. ACR’s write limit
+  alone would also let commands connect, so ACR leaves the
+  [`--dangerously-bypass-approvals-and-sandbox` option](https://learn.chatgpt.com/docs/developer-commands?surface=cli#global-flags)
+  off. The preflight also requires denial of a sample write and a parent
+  directory listing. Solver and judge commands can read only their own workspace
+  and [minimal runtime paths](https://learn.chatgpt.com/docs/permissions).
+  Neither can write files, use the network or read the other workspace or your
+  home files. The CLI itself runs outside that command sandbox.
+- On Linux, ACR runs Codex under bubblewrap, including the offline sandbox read.
+  Codex also denies command writes and networking. Solver commands can read
+  the workspace and minimal runtime paths. Judge commands get workspace reads only.
+
+The solver returns its answer as text. The judge receives the evidence on stdin
+in a separate directory without the package.
+Treat it as capable of running commands within those limits. ACR requests disabled
+shell tools, but Codex 0.180.0 still reports `unified_exec=true`. ACR rejects
+reported judge tool activity and model reroutes. The judge has a five-minute
+deadline for one prompt. Codex JSONL may omit the model. A successful direct
+`cat` of an installed skill descriptor counts as activation. Other reads can leave activation unverified.
+
+Use only trusted packages. On macOS, ACR starts each generated Codex treatment
+hook through `codex sandbox`. Hooks can write the solve workspace and read it,
+the minimal runtime and `/Library/Developer/CommandLineTools` for Python.
+Network access is disabled. Hooks needing other paths or services may fail.
+ACR disables hooks for the macOS baseline and judge.
+
+For Grok, export `XAI_API_KEY` and select `--runner grok`. Each solve trusts only its
+temporary Git project, uses a fresh Grok home and allows up to ten turns of
+read-only tools. ACR removes Grok’s search and dispatch meta-tools from the
+solver. The one-turn judge starts without package files. ACR excludes the 24
+tools seen in Grok 1.0.122’s offline inventory by name and stops grading if any
+tool remains. Both roles use `streaming-messages-json` so ACR can check the
+reported skills, tools, MCP servers and model. [Grok headless formats and tool selection](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md).
+It counts a successful skill invocation or descriptor read as activation.
+Grok omits skills with `user-invocable: false` from its inventory. A package
+can include hidden helpers. A scenario targeting a hidden skill stops before
+the first solve. Check the installed Grok version and project trust if a
+visible skill is missing.
+
+All six runners use ten-minute solve and five-minute judge deadlines.
+Only Claude Code and Grok enforce a ten-turn solve limit. ACR sets no spending limit.
+A per-prompt timeout or a recognized turn or context limit excludes that pair
+and allows later repeats. Account failures and unclassified errors stop further launches. The
+runner classifies failures before redaction. In text, JSON and errors, ACR
+removes configured provider keys and withholds the rest of a native diagnostic
+from the first credential marker, including continuation lines. Other private
+text can still appear before a marker or in unmarked output.
+
+Preview and execution in a checkout use the same literal Git blobs at local
+HEAD. Commit package and suite changes before either command. Claude’s judge requests zero built-in tools and accepts only a session reporting empty tool and MCP inventories. Each Claude solve starts
+in a fresh Git checkout. ACR realizes the selected artifacts through the native Claude adapter
+for the with-package arm. Both solves use the same task, low effort, a ten-turn
+cap and the native approval policy. Shell, MCP and edits to agent configuration
+are denied. macOS uses `/usr/bin/sandbox-exec` and Linux uses
+`/usr/bin/bwrap` (bubblewrap with PID and mount namespaces). Agent commands cannot
+write files outside their invocation’s scratch directory.
+For every agent except Codex, this limit covers writes only. A command that the
+agent’s own tool rules allow can read other files and use the network.
+Trusted package hooks also have this write limit and may receive credentials.
+Hooks and their children running outside the agent’s supervised process group can survive completion or cancellation, even if a child never detaches itself.
+
+For GitHub Copilot, use `acr eval PATH --run --runner copilot` with Copilot CLI
+1.0.129 or later and a token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`.
+Each prompt gets a fresh home.
+The CLI parser preserves the judge’s empty tool allowlist. ACR rejects reported
+judge tool requests or executions. Copilot’s final model-visible inventory
+has not been observed offline. ACR stops if Copilot fails to confirm the package skills.
+
+For Cursor, select `--runner cursor` and export `CURSOR_API_KEY`. The solver uses the CLI's
+configured model in a private home. Cursor exposes no effort flag. The Ask judge receives the same
+evidence once on stdin in an empty workspace. It can read files.
+Cursor runs with its native sandbox disabled under the host write limit. Its judge can
+read outside the evidence workspace. An evidence-only host read policy would also
+have to admit the installed launcher, its Node runtime, modules and system files.
+Activation requires a completed successful read of a package skill descriptor.
+
+For Antigravity, select `--runner antigravity` and export `GEMINI_API_KEY`. ACR enables
+the Gemini provider inside each temporary CLI home. Both roles run
+with low effort and an embedded server. The solver can read package files. The judge denies
+file, command, URL and MCP actions through its permission settings and rejects reported tool or subagent activity. Its parser accepts those settings, but does not report the effective tool inventory. [Antigravity CLI permissions](https://antigravity.google/docs/permissions/?tab=cli). A native
+`WAITING` result excludes that pair. An unclassified failure stops the suite on that call.
+The partial report includes bounded CLI error text with the supplied key and recognizable
+credentials removed. [Antigravity headless protocol](https://antigravity.google/docs/cli/headless/)
+and [API-key authentication](https://antigravity.google/docs/install/).
+
+A fresh judge grades each final answer and its new text files
+using only the task and rubric. Keep secrets out of answers. Each scenario reports
+weighted scores, signed criterion lift and which package skills activated. A
+handoff reaching the expected skill counts as activation. A routing miss annotates
+the grade. ACR emits `eval_activation_unverified` when a package run lacks
+evidence of the target skill, or of any package skill for an untargeted scenario.
+
+Before the first solve, stderr shows the call count, time limit and whether ACR will save scores.
+One stderr line per call identifies the scenario, repeat, arm and role, including
+with `--json`. On failure the last stderr line in JSON mode is the error envelope.
+Preview `invocations` counts planned calls. A run reports calls started in `invocations`
+and the original budget in `plannedInvocations`. Each scenario gives `completePairs` out of `plannedPairs`.
+Only complete pairs contribute to the score and criterion rates. The run report's
+`results` gives the absolute `path`, `status` (`written` or `unchanged`) and `reason`.
+A single-skill run leaves the package file unchanged. An invalid judge verdict
+stops the command and the JSON error includes the partial report. Calibrate the
+judge against human grades before using scores for curation.
+
+| Runner | Model and activation reported by ACR | What a paid run can establish for the installed CLI |
+| --- | --- | --- |
+| `claude-code` | Assistant model or session fallback. Completed native `Skill` calls. | Login, discovered skills and the skill call emitted for this task. |
+| `codex` | Model from JSONL events when present, otherwise null. A completed direct read of the installed descriptor. | Model access, project trust and whether a real solve emits the recognized read. |
+| `cursor` | Consistent model from init or assistant events. Completed successful `readToolCall` on the descriptor. | Account model, native discovery, read-event shape and an Ask verdict on the supplied evidence. |
+| `antigravity` | Model from init when present, otherwise null. Completed successful descriptor read in the shared tree or the companion tree used by root rules. | Gemini key access, model-field presence, skill read steps and a verdict with judge tools denied. |
+| `grok` | Assistant model or session fallback. A successful skill invocation or descriptor read. | Project trust, model access and the skill inventory that the installed CLI emits. |
+| `copilot` | Consistent model from assistant or usage events. Native invocation of a loaded package skill. | Token access and which model, skill inventory and invocation events reach CLI JSONL. |
+
+### Offline runner checks
+
+These checks used the installed macOS binaries with networking denied. The parser received the arguments captured from each runner, in order, for baseline solve, treatment solve and judge. In the hook check, the registered treatment command wrote a file. The baseline and judge had neither the registration nor the project marker. Failure and event checks replayed native messages through ACR.
+
+| Agent and CLI version | Solve and judge arguments | Startup under the macOS write limit | Package hook in treatment only | Account and unknown failures stop on first call | Normal events and hidden skills |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code 2.1.352 | Proven. Parser reached an appended invalid option in both roles. | Proven for parser startup. Inference startup unproven. | Proven for the registered Stop command. | Proven for rejected quota, a terminal error and redacted credentials. | Proven for a limit warning, a trailing idle event and an omitted manual skill. |
+| Codex 0.180.0 | Proven with `exec --help` after the full argument list. | Both native profiles read a fixture and denied outside reads, file writes and loopback connections. | The sandboxed Stop command wrote an answer and could not write outside the solve. | Proven for spend limits, malformed streams and redacted stderr. | Proven for plan updates and an installed hidden helper beside the target. |
+| Cursor 2026.12.23-045d656 | Proven with `about --format json`. | Proven for `about` with native sandboxing disabled. | Proven for the registered stop command. | Proven for a string-valued rate-limit error and redacted stderr. | Proven for usage events and a hidden helper absent from activation evidence. |
+| Antigravity 1.6.6 | Proven. The parser rejected only the appended invalid option. | Proven for parser startup without the optional terminal sandbox. Embedded server startup unproven. | Proven for the Stop command launched from `.agent`. | Proven for quota in a waiting result and a redacted unknown error. | Proven for response steps and a hidden helper beside the target skill. |
+| Grok 1.0.122 | Proven with help and offline `inspect --json`. | Proven for inspection with native sandboxing off. | Proven for the registered Stop command. | Proven for team throttling, authentication, unknown events and redacted stderr. | Proven for an omitted hidden helper. A scenario targeting one is refused before launch. |
+| Copilot 1.0.129 | Proven with `skill list` following both argument lists. | Proven for native skill inspection inside each discovery root. | Proven for the registered agentStop command. | Proven for HTTP 429, quota, an unknown exit and a redacted session error. | Proven for hidden-skill listing, directory and descriptor paths, and builtin skill activity. |
+
+A live Claude Code check used `claude-opus-5-6` for both roles. All three
+package solves used the skill. Both arms diagnosed the panic every time.
+The skill’s required label accounted for the entire difference between 2/3
+and 3/3. This example demonstrates how an eval detects a project convention.
+Fake CLIs verify the model arguments for all six runners. Linux bubblewrap was cross-vetted only.
+
+From the ACR checkout, choose one command to check its runner on the single
+`empty-slice` scenario. It scores the panic diagnosis and the project’s required
+review label separately. The task omits the label so the second criterion tests
+whether the reviewer applied the skill’s house rule. Lift can vary.
+
+| Runner | Smallest paid check | Planned CLI calls |
+| --- | --- | --- |
+| `claude-code` | `acr eval examples/complete --skill review-change --runner claude-code --repeats 3 --run --json` | 12 |
+| `codex` | `acr eval examples/complete --skill review-change --runner codex --repeats 3 --run --json` | 12 |
+| `cursor` | `acr eval examples/complete --skill review-change --runner cursor --repeats 3 --run --json` | 12 |
+| `antigravity` | `acr eval examples/complete --skill review-change --runner antigravity --repeats 3 --run --json` | 12 |
+| `grok` | `acr eval examples/complete --skill review-change --runner grok --repeats 3 --run --json` | 12 |
+| `copilot` | `acr eval examples/complete --skill review-change --runner copilot --repeats 3 --run --json` | 12 |
+
+A complete run launches **12 paid CLI invocations** (three repeats × two arms × solve and judge).
+The six runs together launch 72. Check for three complete pairs, both role model fields,
+and `review-change` in the treatment activation evidence when the CLI observes it.
+A successful grade alone does not establish skill activation. The filtered check
+returns the report without publishing a results file. Provider request counts inside
+each CLI invocation can vary. A successful run cannot reproduce every account failure.
+
+After a graded whole-package run, ACR writes author-reported scores to `results.json` in the
+suite directory (default `evals/results.json`). Preview and execution check the suite path and whole-package results file before any agent starts.
+The eval package owns this file and sets `schema_version` to 1. Its `content_hash` matches
+the tested package’s `contentHash` in release metadata and `acr publish --dry-run --json`.
+Each entry in `agents` identifies the runner, solver model, ACR version,
+and UTC run date. An unknown, mixed or private model identifier is null.
+Each scenario and the agent’s total report weighted points with the package (`score`) and
+without it (`baseline_score`) against the same `max_score`. A filtered run returns its own report. A whole-package run replaces the selected
+agent’s row. The `scenario_hash` covers the sorted scenario IDs and the bytes of
+each `task.md` and `criteria.json`. ACR keeps other agents’ rows across commits
+only when both hashes match. If either hash differs or is missing, the report
+names the agents whose scores ACR dropped and explains why.
+Authors can commit the results before tagging a release. The suite is outside the package hash and release archive. See the [JSON contract](compatibility.md#eval-preview).
+
+Only execute packages you trust. Native approval settings may further restrict solver edits.
 The judge receives eligible new answer files, including files hooks write.
 Keep secrets out of those files.
 
