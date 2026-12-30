@@ -399,10 +399,8 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 		return ChangeResult{}, err
 	}
 	changed := beforeFiles[0].BeforeExists && !beforeFiles[1].BeforeExists || state.UpgradeFrom != 0 || !reflect.DeepEqual(before, state)
-	// The lock schema also covers retained ownership after a source is removed.
-	if apply != nil && (state.Project.SchemaVersion == NPMProjectSchemaVersion || state.Lock.SchemaVersion == NPMLockSchemaVersion ||
-		state.Project.SchemaVersion == SkillsSHProjectSchemaVersion || state.Lock.SchemaVersion == SkillsSHLockSchemaVersion ||
-		state.Project.SchemaVersion == TesslProjectSchemaVersion || state.Lock.SchemaVersion == TesslLockSchemaVersion) {
+	// Freshness publishes the proposed lock only after native output checks pass.
+	if apply != nil {
 		if err := apply(project, state, beforeFiles); err != nil {
 			return ChangeResult{}, err
 		}

@@ -767,8 +767,8 @@ func TestRebuiltLockMovesCodexSkillsToSharedTree(t *testing.T) {
 				}
 				before := hashProjectTree(t, root)
 				_, err := service.Run(ctx, root, nil, realize.ModeApply)
-				var conflict *realize.ConflictError
-				if !errors.As(err, &conflict) || !strings.Contains(err.Error(), ".codex"+skill+"SKILL.md") ||
+				var conflict *cli.Error
+				if !errors.As(err, &conflict) || conflict.ExitCode != cli.ExitConflict || !strings.Contains(err.Error(), ".codex"+skill+"SKILL.md: cannot verify the former codex skill file") ||
 					!reflect.DeepEqual(before, hashProjectTree(t, root)) {
 					t.Fatalf("expected unverified native skill to block migration before writes: %v", err)
 				}

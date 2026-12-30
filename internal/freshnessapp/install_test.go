@@ -52,10 +52,22 @@ type fakeReconciler struct {
 	err      error
 }
 
-func (reconciler *fakeReconciler) ReconcileForFreshness(_ context.Context, _ string, _ func(*os.Root, dependency.State, []realize.StateFile) error) (dependency.ChangeResult, error) {
+func (reconciler *fakeReconciler) ReconcileForFreshness(_ context.Context, project string, apply func(*os.Root, dependency.State, []realize.StateFile) error) (dependency.ChangeResult, error) {
 	reconciler.calls++
+	if reconciler.err != nil {
+		return dependency.ChangeResult{}, reconciler.err
+	}
 
-	return dependency.ChangeResult{Changed: true, Versions: reconciler.versions}, reconciler.err
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		return dependency.ChangeResult{}, err
+	}
+	defer root.Close()
+	state, before, err := dependency.LoadRootStateForEdit(root)
+	if err != nil {
+		return dependency.ChangeResult{}, err
+	}
+	return dependency.ChangeResult{Changed: true, Versions: reconciler.versions}, apply(root, state, before)
 }
 
 type fakeRealizer struct {
@@ -65,10 +77,6 @@ type fakeRealizer struct {
 }
 
 func (realizer *fakeRealizer) ApplyReconciled(context.Context, *os.Root, dependency.State, []realize.StateFile) (realizeapp.Result, error) {
-	return realizeapp.Result{}, errors.New("unexpected skills-sh transaction")
-}
-
-func (realizer *fakeRealizer) RefreshResolved(context.Context, string, dependency.ChangeResult) (realizeapp.Result, error) {
 	realizer.calls++
 	return realizer.result, realizer.err
 }
@@ -240,8 +248,8 @@ func TestAutomaticLocalUpdateReportsNewSkippedHookOnce(t *testing.T) {
 		name            string
 		withPinnedSkill bool
 	}{
-		{"RefreshResolved", false},
-		{"ApplyReconciled", true},
+		{"local package", false},
+		{"local package and pinned skill", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ACR_STATE_HOME", t.TempDir())

@@ -142,11 +142,6 @@ func (service *Service) ApplyResolved(ctx context.Context, projectDirectory stri
 	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, publishCache, &resolved, nil)
 }
 
-// RefreshResolved applies the session update using the persisted skill layout.
-func (service *Service) RefreshResolved(ctx context.Context, projectDirectory string, resolved dependency.ChangeResult) (Result, error) {
-	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, false, &resolved, &cli.Invocation{Command: cli.CommandFreshness})
-}
-
 func textOutput(invocation *cli.Invocation) bool {
 	return invocation != nil && invocation.Output == cli.OutputText
 }
@@ -806,12 +801,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	} else if install {
 		// A new package can also collide in a project that already has a ledger.
-		owned := make(map[string]bool, len(committed.Targets))
-		for _, target := range committed.Targets {
-			owned[target.Path] = true
-		}
-		unowned := slices.DeleteFunc(slices.Clone(intents), func(intent realize.Intent) bool { return owned[intent.Path] })
-		if err := checkRecoveryReceipt(root, realize.StateFile{}, realize.Ledger{}, blockers, unowned...); err != nil {
+		if err := checkUnownedIntents(root, committed, blockers, intents); err != nil {
 			return Result{}, err
 		}
 	}

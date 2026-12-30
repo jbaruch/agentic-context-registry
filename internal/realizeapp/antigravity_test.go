@@ -711,7 +711,9 @@ func TestAntigravityRefusesCarriedCursorHooks(t *testing.T) {
 
 func TestAntigravityRealizeEnablesSkills(t *testing.T) {
 	root, loader, service := sharedSkillFixture(t, []string{"antigravity"}, false, firstSource)
-	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("---\nname: skill0\ndescription: Example skill.\n---\n"), 0644)
+	body := []byte("---\nname: skill0\ndescription: Example skill.\n---\n")
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), body, 0644)
+	writeFixture(t, filepath.Join(root, ".agents/skills/acr__example__first__skill0/SKILL.md"), body, 0644)
 	initRepository(t, root)
 	_, stderr, exit := runCLI(t, &Application{service: service}, "realize", "--project", root)
 	state, err := dependency.LoadState(root)

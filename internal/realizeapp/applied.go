@@ -11,9 +11,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -227,6 +229,77 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 		return nil
 	}
 	return blockers.failure("", "")
+}
+
+// Verify whole-file destinations while resolution still holds the locked packages,
+// before it publishes the declaration, lock or a local source grant.
+func checkInstallOutputs(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, layout adapter.SkillLayout) error {
+	state, _, err := dependency.LoadRootStateForEdit(root)
+	if err != nil {
+		return err
+	}
+	ledger, err := realize.DecodeLedger(state.Lock.Realization)
+	if err != nil {
+		return err
+	}
+	adapters, ids, err := selectAdapters(project.Agents, layout)
+	if err != nil {
+		return err
+	}
+	if _, _, err := configureNativeHooks(ctx, root, adapters, ids, packages); err != nil {
+		return err
+	}
+
+	var intents []realize.Intent
+	if project.SharedSkills {
+		intents, err = adapter.SharedSkillIntents(packages)
+		if err != nil {
+			return err
+		}
+	}
+	policy, _ := freshness.Resolve(project.Freshness, "", false)
+	if hook, present := freshness.HookPackage(policy); present {
+		packages = append(slices.Clone(packages), hook)
+	}
+	snapshot := adapter.SnapshotFromRoot(root)
+	blockers := unownedOutputs{}
+	for _, native := range adapters {
+		plan, err := native.Plan(ctx, adapter.PlanRequest{Project: snapshot, Packages: packages, Previous: ledger})
+		if err != nil {
+			return err
+		}
+		outputs, err := native.Render(ctx, adapter.RenderRequest{Packages: packages, Plan: plan})
+		if err != nil {
+			return err
+		}
+		var files []adapter.CandidateFile
+		for _, output := range outputs {
+			if output.Kind != adapter.OutputGeneratedFile {
+				continue
+			}
+			intents = append(intents, realize.Intent{Path: output.Target, Content: output.File.Content, Mode: uint32(output.Mode.Perm()), Ownership: realize.OwnershipGenerated})
+			files = append(files, adapter.CandidateFile{Path: output.Target, Mode: output.Mode, Content: output.File.Content})
+		}
+		err = adapter.ValidateFileProjection(adapter.ValidateRequest{Project: snapshot, Plan: plan, Files: files, Previous: ledger}, adapter.OwnSkillTree(plan.Adapter.ID))
+		if extra, ok := errors.AsType[*adapter.ProjectionConflicts](err); ok {
+			maps.Copy(blockers, extra.Paths)
+		} else if err != nil {
+			return err
+		}
+	}
+	if err := checkUnownedIntents(root, ledger, blockers, intents); err != nil {
+		return blockers.failure("Nothing was written.", cli.RecoveryCommand(ctx, cli.CommandInstall, nil))
+	}
+	return nil
+}
+
+func checkUnownedIntents(root *os.Root, committed realize.Ledger, blockers unownedOutputs, intents []realize.Intent) error {
+	owned := make(map[string]bool, len(committed.Targets))
+	for _, target := range committed.Targets {
+		owned[target.Path] = true
+	}
+	unowned := slices.DeleteFunc(slices.Clone(intents), func(intent realize.Intent) bool { return owned[intent.Path] })
+	return checkRecoveryReceipt(root, realize.StateFile{}, realize.Ledger{}, blockers, unowned...)
 }
 
 type unownedOutputs map[string]string

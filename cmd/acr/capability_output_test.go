@@ -147,13 +147,9 @@ func TestInstallCapabilityOutput(t *testing.T) {
 				} else {
 					reverify2Put(t, p.root, skill, "User-owned copy\n", 0644)
 				}
+				before := p.snapshot()
 				run("occupied shared skill", "", 4, "install", "file:../ux-skills", "--non-interactive")
-				if _, err := os.Stat(p.path(".agents/registry.lock")); err != nil {
-					t.Fatal(err)
-				}
-				if scenario == "occupied" && readProjectText(t, p.root, skill) != "User-owned copy\n" {
-					t.Fatal("install changed the user-owned skill")
-				}
+				p.assertUnchanged(before, "refused install at an unowned shared skill")
 			case "edited":
 				lock("coding-policy")
 				selectAgents("codex, antigravity")

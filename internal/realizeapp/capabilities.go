@@ -93,7 +93,8 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		}
 	}
 	if skills > 0 && slices.Contains(project.Agents, "grok") {
-		if err := planGrokSkills(slices.Clone(packages), layout); err != nil {
+		packages = slices.Clone(packages)
+		if err := planGrokSkills(packages, layout); err != nil {
 			return err
 		}
 	}
@@ -102,6 +103,9 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		if skills > 0 && !originalSharing && command != cli.CommandInstall {
 			return checkNewSharedTrees(root, packages)
 		}
+	}
+	if command == cli.CommandInstall {
+		return checkInstallOutputs(ctx, root, *project, packages, layout)
 	}
 	return nil
 }
@@ -416,8 +420,7 @@ func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency
 	return resolver.CheckCapabilityPackages(ctx, root, state, cli.CommandInit, checkProjectCapabilities)
 }
 
-// Before selecting a newly enabled shared tree, refuse an occupied destination.
-// The realization planner independently checks ownership at apply time.
+// Check the same ownership evidence before enabling a shared tree or offering it as a remedy.
 func checkNewSharedTrees(root *os.Root, packages []adapter.Package) error {
 	state, _, err := dependency.LoadRootStateForEdit(root)
 	if err != nil {
@@ -427,33 +430,9 @@ func checkNewSharedTrees(root *os.Root, packages []adapter.Package) error {
 	if err != nil {
 		return err
 	}
-	owned := map[string]bool{}
-	for _, target := range ledger.Targets {
-		if target.Owner == realize.OwnerCoordinator {
-			owned[target.Path] = true
-		}
+	intents, err := adapter.SharedSkillIntents(packages)
+	if err != nil {
+		return err
 	}
-	for _, pkg := range packages {
-		targets, err := adapter.SharedSkillIntents([]adapter.Package{pkg})
-		if err != nil {
-			return err
-		}
-		for _, target := range targets {
-			file := target.Path
-			if owned[file] {
-				continue
-			}
-			if err := realize.ValidateParentDirectories(root, file); err != nil {
-				return err
-			}
-			_, err := root.Lstat(file)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return err
-			}
-			return cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Actionable: true}.WithMessage("ACR does not own %s. Move it out of the shared skill tree and retry. Nothing was written.", file)
-		}
-	}
-	return nil
+	return checkUnownedIntents(root, ledger, unownedOutputs{}, intents)
 }

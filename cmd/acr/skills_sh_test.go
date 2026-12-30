@@ -439,13 +439,27 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 	t.Run("unmanaged destinations before realization", func(t *testing.T) {
 		const parent = ".codex/skills/acr____skills-sh__acme__demo__advocate__advocate"
 		const target = parent + "/SKILL.md"
+		t.Run("matching locked output", func(t *testing.T) {
+			for _, args := range [][]string{{"realize"}, {"install"}, {"freshness", "run", "--policy", "install"}} {
+				root := t.TempDir()
+				t.Setenv("ACR_STATE_HOME", t.TempDir())
+				f := &skillFixture{Remote: dependencytest.NewRemote(), t: t, tip: strings.Repeat("a", 40)}
+				ffaRun(t, f, root, 0, "install", skillSource, "--agent", "codex", "--freshness", "install", "--non-interactive", "--lock-only")
+				body := "---\nname: advocate\ndescription: Selected skill fixture\n---\n" + f.tip + "\n"
+				writeDocsFile(t, root, target, []byte(body), 0640)
+				ffaRun(t, f, root, 0, args...)
+				ffaAssertFile(t, root, target, body, 0644)
+				ffaRun(t, f, root, 0, "check")
+			}
+		})
+
 		for _, tc := range []struct {
-			name, path string
-			directory  bool
+			name, path, reason string
+			directory          bool
 		}{
-			{"reserved skill", target, false},
-			{"directory at skill", target, true},
-			{"file at parent", parent, false},
+			{"reserved skill", target, "differs from what ACR would write", false},
+			{"directory at skill", target, "is a directory", true},
+			{"file at parent", parent, "expected a directory", false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				root := t.TempDir()
@@ -463,17 +477,9 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 				before := snapshotProjectTree(t, root)
 				f.tip = strings.Repeat("b", 40)
 
-				if tc.path == target && !tc.directory {
-					// The selected skill has an exact reserved destination. Without
-					// a ledger, a stale regular file there is recoverable.
-					run(0, "freshness", "run", "--policy", "install", "--json")
-					ffaAssertFile(t, root, target, "---\nname: advocate\ndescription: Selected skill fixture\n---\n"+f.tip+"\n", 0644)
-					run(0, "check")
-					return
-				}
 				output := run(4, "freshness", "run", "--policy", "install", "--json")
 				command := "acr realize --dry-run --project " + adapter.SingleQuote(root)
-				for _, want := range []string{"freshness_conflict", `\"` + tc.path + `\"`, command} {
+				for _, want := range []string{"freshness_conflict", tc.path + ": " + tc.reason, command} {
 					if !strings.Contains(output, want) {
 						t.Fatalf("freshness omitted %q: %s", want, output)
 					}
@@ -482,10 +488,12 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 					t.Fatalf("freshness recommended advancing the lock: %s", output)
 				}
 				assertTreeUnchanged(t, before, root, "freshness conflict")
-				if out := run(4, "realize", "--dry-run"); !strings.Contains(out, tc.path) {
-					t.Fatalf("dry-run omitted conflicting target: %s", out)
+				for _, args := range [][]string{{"realize", "--dry-run"}, {"realize"}, {"install"}} {
+					if out := run(4, args...); !strings.Contains(out, tc.path+": "+tc.reason) {
+						t.Fatalf("%v omitted conflict: %s", args, out)
+					}
+					assertTreeUnchanged(t, before, root, strings.Join(args, " "))
 				}
-				assertTreeUnchanged(t, before, root, command)
 			})
 		}
 	})

@@ -433,7 +433,7 @@ func TestMissingLockInstallRetry(t *testing.T) {
 				t.Fatal(diag)
 			}
 			diag := run(cli.ExitConflict, "install", operand)
-			if !strings.Contains(diag, "agents.yaml and .agents/registry.lock were written.") || strings.Contains(diag, "Nothing was written") || !strings.Contains(diag, "Move the listed files elsewhere, then run") {
+			if !strings.Contains(diag, "Nothing was written.") || !strings.Contains(diag, "Move the listed files elsewhere, then run") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 				t.Fatal(diag)
 			}
 			for path, reason := range map[string]string{skill: "differs from what ACR would write", hook: "mode 0644 differs from expected 0755", support: "symlink or special file"} {

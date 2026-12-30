@@ -3,6 +3,7 @@ package realizeapp
 import (
 	"bytes"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -77,14 +78,13 @@ func TestFreshCheckoutRealizesCommittedSharedAgents(t *testing.T) {
 		t.Parallel()
 		project, packageRoot, application := freshCheckout(t, committed)
 		writeFixture(t, filepath.Join(packageRoot, "rules", "guidance.md"), []byte("# Guidance v2\n"), 0o644)
-		if stdout, stderr, code := runCLI(t, application, "realize", "--project", project); code != cli.ExitSuccess {
-			t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+		before := hashProjectTree(t, project)
+		if _, stderr, code := runCLI(t, application, "realize", "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, "AGENTS.md: differs from what ACR would write") {
+			t.Fatalf("realize exit = %d, stderr = %q", code, stderr)
 		}
-		want := bytes.Replace(committed, []byte("# Guidance\n"), []byte("# Guidance v2\n"), 1)
-		if got := readFile(t, filepath.Join(project, "AGENTS.md")); !bytes.Equal(got, want) {
-			t.Fatalf("AGENTS.md = %q, want the block rewritten in place: %q", got, want)
+		if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+			t.Fatal("refusal changed the project")
 		}
-		requireSharedAgentsLedger(t, project)
 	})
 
 	t.Run("block for an undeclared package", func(t *testing.T) {

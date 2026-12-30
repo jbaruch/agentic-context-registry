@@ -28,7 +28,6 @@ type dependencyReconciler interface {
 
 type realizationService interface {
 	ApplyReconciled(context.Context, *os.Root, dependency.State, []realize.StateFile) (realizeapp.Result, error)
-	RefreshResolved(context.Context, string, dependency.ChangeResult) (realizeapp.Result, error)
 }
 
 type installExecutor struct {
@@ -37,30 +36,19 @@ type installExecutor struct {
 }
 
 func (executor installExecutor) execute(ctx context.Context, root string) (Result, error) {
-	state, err := dependency.LoadState(root)
-	if err != nil {
-		return Result{}, err
-	}
-	previous, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil {
-		return Result{}, err
-	}
+	var previous realize.Ledger
 	var realized realizeapp.Result
-	applied := false
 	reconciled, err := executor.reconciler.ReconcileForFreshness(ctx, root, func(project *os.Root, state dependency.State, before []realize.StateFile) error {
-		applied = true
 		var err error
+		previous, err = realize.DecodeLedger(state.Lock.Realization)
+		if err != nil {
+			return err
+		}
 		realized, err = executor.realizer.ApplyReconciled(ctx, project, state, before)
 		return err
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("reconcile latest dependencies: %w", err)
-	}
-	if !applied {
-		realized, err = executor.realizer.RefreshResolved(ctx, root, reconciled)
-		if err != nil {
-			return Result{}, fmt.Errorf("realize reconciled dependencies: %w", err)
-		}
 	}
 	result := Result{contents: realized.PackageContents, Agents: append([]string(nil), realized.Agents...), Outdated: []dependency.OutdatedDependency{}}
 	for i, notice := range reconciled.Notices {

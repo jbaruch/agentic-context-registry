@@ -21,7 +21,7 @@ import (
 func realizeAfterJourneys() []journeyCase {
 	return []journeyCase{
 		{leaf: "install", name: "realizes-unless-lock-only", kind: journeySuccess, run: journeyInstallRealizes},
-		{leaf: "install", name: "realization-fails-after-resolve", kind: journeyRefusal, run: journeyInstallRealizationFailure},
+		{leaf: "install", name: "occupied-file-blocks-resolution", kind: journeyRefusal, run: journeyInstallRefusesOccupiedFile},
 		{leaf: "install", name: "dry-run-previews-the-real-selection", kind: journeySuccess, run: journeyInstallPreviewsSelection},
 		{leaf: "install", name: "dry-run-keeps-other-local-refusals", kind: journeyRefusal, run: journeyInstallPreviewLocalRefusal},
 		{leaf: "update", name: "realizes-unless-lock-only", kind: journeySuccess, run: journeyUpdateRealizes},
@@ -247,17 +247,15 @@ func journeyInstallPreviewLocalRefusal(t *testing.T) int {
 	return 2
 }
 
-// journeyInstallRealizationFailure proves a realization refusal after a
-// successful resolve keeps the realization exit and code, says the state files
-// were written, and succeeds when repeated after the owner moves the reported file.
-func journeyInstallRealizationFailure(t *testing.T) int {
+// An occupied whole-file destination blocks dependency publication until moved.
+func journeyInstallRefusesOccupiedFile(t *testing.T) int {
 	github := newJourneyGitHub(t)
 	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
 	project := newJourneyProject(t, github)
 	project.run(0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 	occupied := ".cursor/hooks/acr-hook.py"
-	reverify2Put(t, project.root, occupied, "# Written by the operator\n", 0o644)
+	reverify2Put(t, project.root, occupied, "# Written by the operator\n", 0o755)
 
 	pin := alpha.source + "@" + alpha.commit
 	before := project.snapshot()
@@ -270,34 +268,10 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	refused := project.run(4, "install", pin, "--non-interactive", "--json")
 	failure := journeyError(t, refused.stderr)
 	message, _ := failure["message"].(string)
-	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written.") || !strings.Contains(message, "Move the listed files elsewhere, then run") {
-		t.Fatalf("install over an occupied target = %q, want the realization conflict naming the written state and the retry", refused.stderr)
+	if failure["code"] != "realization_conflict" || !strings.Contains(message, occupied+": differs from what ACR would write") || !strings.Contains(message, "Nothing was written.") {
+		t.Fatalf("install over an occupied target = %q", refused.stderr)
 	}
-	if journeyEnvelope(t, refused.stderr)["result"].(map[string]any)["changed"] != true {
-		t.Fatalf("failed install result = %q, want the committed dependency change", refused.stderr)
-	}
-	if len(loadJourneyState(t, project).Lock.Dependencies) != 1 {
-		t.Fatal("the resolved lock row was not kept after realization failed")
-	}
-	assertProjectFile(t, project, occupied, "# Written by the operator\n", 0o644)
-
-	// The same pin still writes state when only freshness changes.
-	before = project.snapshot()
-	dry := project.run(4, "install", pin, "--freshness", "outdated", "--dry-run", "--json")
-	if journeyEnvelope(t, dry.stderr)["result"].(map[string]any)["changed"] != true {
-		t.Errorf("missing prospective freshness change: %s", dry.stderr)
-	}
-	project.assertUnchanged(before, "freshness-only preview")
-	changed := project.run(4, "install", pin, "--freshness", "outdated", "--json")
-	if journeyEnvelope(t, changed.stderr)["result"].(map[string]any)["changed"] != true ||
-		!strings.Contains(changed.stderr, "agents.yaml and .agents/registry.lock were written.") ||
-		loadJourneyState(t, project).Project.Freshness != "outdated" {
-		t.Fatalf("missing committed freshness change: %s", changed.stderr)
-	}
-	repeated := project.run(4, "install", pin, "--freshness", "outdated", "--json")
-	if journeyEnvelope(t, repeated.stderr)["result"].(map[string]any)["changed"] != false || strings.Contains(repeated.stderr, "was written.") {
-		t.Fatalf("unchanged freshness reported a write: %s", repeated.stderr)
-	}
+	project.assertUnchanged(before, "install refused before publishing the pin")
 
 	backup := filepath.Join(t.TempDir(), "operator.py")
 	if err := os.Rename(project.path(occupied), backup); err != nil {
@@ -351,6 +325,24 @@ func journeyUpdateRealizes(t *testing.T) int {
 	assertProjectFile(t, project, guide, v3.body(t, "skills/advocate/references/guide.md"), 0o644)
 	project.run(0, "check")
 	return 3
+}
+
+func TestFreshnessPreservesLockOnUnownedGitHubSkill(t *testing.T) {
+	github := newInProcessJourneyGitHub(t)
+	project := newJourneyProject(t, github)
+	first := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(first.fullName, first.tag, first.commit, first.archive)
+	project.run(0, "install", first.source, "--agent", "codex", "--freshness", "install", "--non-interactive", "--lock-only")
+	skill := nativeSkillDirectory(".codex", first.fullName, "advocate") + "/SKILL.md"
+	reverify2Put(t, project.root, skill, "User skill\n", 0644)
+	next := newJourneyPackage(t, first.fullName, "2.0.0")
+	github.SeedRelease(next.fullName, next.tag, next.commit, next.archive)
+	before := project.snapshot()
+	out := project.run(4, "freshness", "run", "--policy", "install")
+	if !strings.Contains(out.stderr, skill+": differs from what ACR would write") {
+		t.Fatal(out.stderr)
+	}
+	project.assertUnchanged(before, "freshness refused before publishing the new lock")
 }
 
 func TestMissingLockAfterSkillUpdate(t *testing.T) {

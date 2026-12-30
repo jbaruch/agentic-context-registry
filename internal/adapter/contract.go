@@ -467,7 +467,7 @@ func (snapshot *RootSnapshot) withRegularFile(path string, open openSnapshotFile
 		return 0, nil, diagnostic.OpaqueError(err)
 	}
 	if !info.Mode().IsRegular() {
-		return 0, &NonRegularFileError{Path: path}, nil
+		return 0, &NonRegularFileError{Path: path, Directory: info.IsDir()}, nil
 	}
 	file, err := open(snapshot.root, path)
 	if errors.Is(err, fs.ErrNotExist) {
