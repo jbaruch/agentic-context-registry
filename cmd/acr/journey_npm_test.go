@@ -198,8 +198,8 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 		name, policy, requested, retry, lookup string
 		missingLock                            bool
 	}{
-		{"outdated latest", "outdated", "latest", "outdated", "look up stable versions", false},
-		{"install latest", "install", "latest", "outdated", "look up stable versions", false},
+		{"outdated latest", "outdated", "latest", "outdated --json", "look up stable versions", false},
+		{"install latest", "install", "latest", "outdated --json", "look up stable versions", false},
 		{"install exact", "install", "1.2.0", "check", "look up exact version", false},
 		{"install unresolved exact", "install", "1.2.0", "install --dry-run", "look up exact version", true},
 	} {
