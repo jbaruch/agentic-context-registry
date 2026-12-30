@@ -192,24 +192,9 @@ func (application *Application) detectAgents(ctx context.Context, projectDirecto
 //
 // init checks the project layout. First install checks the expanded set
 // after verifying the package, just like an explicitly named set.
-//
-// install reads --agent only on the first install of a SOURCE into a project
-// with no agents.yaml. Anywhere else all is dropped unexpanded, like the
-// agent names install ignores there, so detection cannot fail an install
-// whose selection it could not change.
 func (application *Application) expandAllAgents(ctx context.Context, invocation cli.Invocation) (cli.Invocation, error) {
 	if len(invocation.Agents) != 1 || invocation.Agents[0] != cli.AllAgents {
 		return invocation, nil
-	}
-	if invocation.Command == cli.CommandInstall {
-		configured, err := setup.Configured(invocation.ProjectDirectory)
-		if err != nil {
-			return invocation, err
-		}
-		if configured || invocation.Source == "" && invocation.LocalPath == "" {
-			invocation.Agents = nil
-			return invocation, nil
-		}
 	}
 	project, installed, err := application.detectAgents(ctx, invocation.ProjectDirectory)
 	if err != nil {

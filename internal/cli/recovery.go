@@ -25,6 +25,16 @@ func RecoveryCommand(ctx context.Context, command Command, agents []string) stri
 	return line.recoveryCommand(command, agents)
 }
 
+// InstallAfterSetupCommand retries the original install with the saved setup.
+func InstallAfterSetupCommand(ctx context.Context) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	line.options = slices.DeleteFunc(slices.Clone(line.options), func(option []string) bool {
+		name, _, _ := strings.Cut(option[0], "=")
+		return name == "--freshness"
+	})
+	return line.recoveryCommand(CommandInstall, []string{})
+}
+
 // ReviewSelectionCommand keeps the original scope when discovery suggests a runner.
 func ReviewSelectionCommand(ctx context.Context, runner string) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)

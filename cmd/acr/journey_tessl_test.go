@@ -600,6 +600,12 @@ func TestCLITesslLatestFreshClone(t *testing.T) {
 				projectYAML += "freshness: " + tc.stored + "\n"
 			}
 			reverify2Put(t, project.root, dependency.ProjectFilename, projectYAML, 0o644)
+			if tc.stored != tc.want && tc.stored != "" {
+				before := project.snapshot()
+				project.run(2, tc.args...)
+				project.assertUnchanged(before, "unconfirmed install policy")
+				project.run(0, "init", "--agent", "codex", "--freshness", tc.want, "--non-interactive")
+			}
 			project.run(0, tc.args...)
 			if got := loadJourneyState(t, project).Project.Freshness; got != tc.want {
 				t.Fatalf("stored policy %q, want %q", got, tc.want)
@@ -623,6 +629,10 @@ func TestCLITesslLatestFreshClone(t *testing.T) {
 			before := project.snapshot()
 			args := []string{"install"}
 			if policy == "freshness: install\n" {
+				project.run(2, "install", "--freshness", "outdated")
+				project.assertUnchanged(before, "unconfirmed policy on a reviewed dependency")
+				project.run(0, "init", "--agent", "codex", "--freshness", "outdated", "--non-interactive")
+				before = project.snapshot()
 				args = append(args, "--freshness", "outdated")
 			}
 			if got := project.run(cli.ExitOperational, args...).output(); !strings.Contains(got, "has no content pin") || len(registry.calls) != 0 {

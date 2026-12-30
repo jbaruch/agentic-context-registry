@@ -134,7 +134,7 @@ func ApplyOfferedAgents(project *Project, before realize.StateFile, invocation *
 	if invocation == nil || len(invocation.OfferedAgents) == 0 {
 		return nil
 	}
-	if !before.BeforeExists || !bytes.Equal(before.BeforeContent, invocation.OfferedAgainst) {
+	if before.BeforeExists != (invocation.OfferedAgainst != nil) || !bytes.Equal(before.BeforeContent, invocation.OfferedAgainst) {
 		return fmt.Errorf("agents.yaml changed after the agent selection was offered. Retry against the current selection")
 	}
 	project.Agents = invocation.OfferedAgents

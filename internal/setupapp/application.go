@@ -51,13 +51,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInit {
 		return application.initialize(ctx, invocation)
 	}
-	firstPackage, err := application.setupFirstInstall(ctx, &invocation)
+	firstPackage, err := application.setupInstall(ctx, &invocation)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
 	var accepted []string
 	var changed []cli.Notice
-	if firstPackage == nil {
+	if firstPackage == nil && invocation.OfferedAgents == nil {
 		// A first install just asked which agents to select, so the user chose.
 		accepted, changed, err = application.offerUnselected(ctx, &invocation)
 		if err != nil {
@@ -115,16 +115,21 @@ func (application *Application) chooseHost(ctx context.Context, kind realizeapp.
 	return answer.Values[0], nil
 }
 
-// setupFirstInstall binds setup to verification of the first dependency. The
-// installer commits the accepted answers and the dependency together.
-func (application *Application) setupFirstInstall(ctx context.Context, invocation *cli.Invocation) (*cli.PackageContents, error) {
-	if invocation.Command != cli.CommandInstall || (invocation.Source == "" && invocation.LocalPath == "") {
+func (application *Application) setupInstall(ctx context.Context, invocation *cli.Invocation) (*cli.PackageContents, error) {
+	if invocation.Command != cli.CommandInstall {
 		return nil, nil
 	}
 	configured, err := setup.Configured(invocation.ProjectDirectory)
-	if err != nil || configured {
+	if err != nil {
 		return nil, err
 	}
+	if configured || invocation.Reconcile {
+		if len(invocation.Agents) == 0 && !invocation.FreshnessExplicit {
+			return nil, nil
+		}
+		return nil, application.installSelection(ctx, invocation)
+	}
+	// Bind first setup to verification so the installer commits both together.
 	if err := dependency.ValidateInstallSource(*invocation); err != nil {
 		return nil, err
 	}
@@ -221,8 +226,7 @@ func (application *Application) reportsUnselected(invocation cli.Invocation) boo
 	return realizesProject(command)
 }
 
-// asks reports whether this run can realize additions and may prompt. On a
-// configured project --agent narrows realize but install ignores it.
+// asks reports whether this run can realize additions and may prompt.
 func (application *Application) asks(invocation cli.Invocation) bool {
 	narrowed := invocation.Command == cli.CommandRealize && len(invocation.Agents) != 0
 	return realizesProject(invocation.Command) && !invocation.DryRun && !invocation.LockOnly && !narrowed && application.interactive(invocation)

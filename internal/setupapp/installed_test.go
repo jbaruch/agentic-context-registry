@@ -540,45 +540,36 @@ func TestFirstSetupNamesAWithheldAntigravityWhenNothingElseIsDetected(t *testing
 	assertNoProjectFile(t, root)
 }
 
-// install reads --agent only on a first install of a SOURCE. Elsewhere all is
-// ignored like any agent name, so neither a failing detection nor a detected
-// conflict can refuse an install whose selection it could not change.
-func TestInstallIgnoresAgentAllWhereItSelectsNothing(t *testing.T) {
+func TestInstallExpandsAgentAllOnBareAndConfiguredInstalls(t *testing.T) {
 	t.Parallel()
-
-	tests := map[string]struct {
-		configured bool
-		args       []string
-	}{
-		"configured project":           {configured: true, args: []string{"install", "github:example/team-plugins"}},
-		"bare install, no agents.yaml": {args: []string{"install"}},
+	inner := succeeding()
+	app := installedApplication(inner, &recordingPrompter{}, []string{"codex"}, "claude")
+	_, stderr, code := runSetupCLI(t, app, "install", "--project", t.TempDir(), "--agent", "all")
+	if code != 0 || len(inner.calls) != 1 || !reflect.DeepEqual(inner.calls[0].OfferedAgents, []string{"claude-code", "codex"}) {
+		t.Fatalf("bare install --agent all: calls %+v, stderr %s", inner.calls, stderr)
 	}
-	for name, test := range tests {
-		test := test
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			if test.configured {
-				root = storedProject(t)
-			}
-			inner := succeeding()
-			application := NewApplication(inner, &recordingPrompter{interactive: true}, machineWith("claude", "grok"))
-			application.detect = (&failingDetector{}).detect
+	_, stderr, code = runSetupCLI(t, app, "install", "--project", storedProject(t), "--agent", "all")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "acr init --agent claude-code --agent codex") || len(inner.calls) != 1 {
+		t.Fatal(stderr)
+	}
+}
 
-			_, stderr, exitCode := runSetupCLI(t, application, append(test.args, "--project", root, "--agent", "all")...)
-
-			if exitCode != cli.ExitSuccess {
-				t.Fatalf("install exit = %d, stderr = %q", exitCode, stderr)
+func TestInstallRechecksPolicyAfterConfirmation(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	newer := "schemaVersion: 2\nagents: [cursor]\nfreshness: install\n"
+	prompt := &racingPrompter{
+		recordingPrompter: recordingPrompter{interactive: true, answers: map[string]Answer{"install-setup": {Values: []string{"change"}}}},
+		before: func() {
+			if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(newer), 0644); err != nil {
+				t.Fatal(err)
 			}
-			if len(inner.calls) != 1 || len(inner.calls[0].Agents) != 0 {
-				t.Fatalf("inner invocations = %#v, want one install with no agent override", inner.calls)
-			}
-			if test.configured {
-				if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
-					t.Fatalf("stored agents = %#v, want them unchanged", got)
-				}
-			}
-		})
+		},
+	}
+	app := installedApplication(dependency.NewApplication(nil), prompt, nil)
+	_, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--freshness", "none", "--lock-only")
+	if code == 0 || !strings.Contains(stderr, "agents.yaml changed") || loadedProject(t, root).Freshness != "install" {
+		t.Fatalf("stale approval: %d %s", code, stderr)
 	}
 }
 
@@ -697,8 +688,7 @@ func TestInteractiveNonInteractiveFlagReportsWithoutAsking(t *testing.T) {
 	}
 }
 
-// install --agent on a configured project ignores the override and realizes
-// the stored selection, so a yes applies and the offer is still made.
+// A matching request keeps the existing selection and the ordinary offer.
 func TestInstallAgentOverrideStillOffersUnselectedAgents(t *testing.T) {
 	t.Parallel()
 

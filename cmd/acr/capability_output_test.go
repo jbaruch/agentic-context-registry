@@ -244,6 +244,9 @@ func TestCapabilityRecoveryCommands(t *testing.T) {
 					reverify2Put(t, p.root, "CLAUDE.md", "@AGENTS.md\n", 0644)
 				}
 				if scenario == "install" {
+					// Reach capability preflight with an already selected policy.
+					settings := readProjectFile(t, p, "agents.yaml")
+					reverify2Put(t, p.root, "agents.yaml", strings.Replace(settings, "freshness: none", "freshness: outdated", 1), 0644)
 					capabilityPackage(t, filepath.Dir(p.root), "another", 1, 1, 0)
 					args = []string{"install", "file:../another", "--freshness", "outdated", "--non-interactive"}
 				} else if scenario == "mixed" {

@@ -228,10 +228,27 @@ func (result ChangeResult) PreviewContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, localPreviewKey{}, result.localPreview)
 }
 
+func previewLocal(ctx context.Context, source, path string) *localPreview {
+	preview, _ := ctx.Value(localPreviewKey{}).(*localPreview)
+	if preview != nil && preview.source == source && preview.path == path {
+		return preview
+	}
+	return nil
+}
+
+// LocalInstallNotice uses the same verified source and path as preview materialization.
+func LocalInstallNotice(ctx context.Context, project string, declaration Declaration) (message, text string) {
+	if preview := previewLocal(ctx, declaration.Source, declaration.Path); preview != nil {
+		message = fmt.Sprintf("Would authorize local directory %s on this machine. Nothing was written.", preview.path)
+		return message, diagnostic.Escape(message)
+	}
+	return LocalNotice(project, declaration)
+}
+
 func materializeLocal(ctx context.Context, project string, locked LockedDependency) (MaterializedPackage, func() error, error) {
 	declaration := Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path}
 	var root string
-	if preview, ok := ctx.Value(localPreviewKey{}).(*localPreview); ok && preview.source == locked.Source && preview.path == locked.Path {
+	if preview := previewLocal(ctx, locked.Source, locked.Path); preview != nil {
 		canonical, err := localRoot(project, preview.path)
 		if err != nil {
 			return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceUnavailable, declaration, err)
@@ -280,6 +297,10 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	}
 	root, err := localRoot(project, localPath)
 	if err != nil {
+		if invocation != nil && invocation.ChooseInstallSetup != nil {
+			return result, cli.Error{ExitCode: cli.ExitOperational, Code: cli.CodeLocalSourceUnavailable, Cause: err, Actionable: true}.WithMessage(
+				"Cannot open local directory %q: %v\nNothing was written. Check that the path names a directory, then retry\n%s", localPath, err, cli.RecoveryCommand(ctx, cli.CommandInstall, nil))
+		}
 		return result, localError(project, cli.CodeLocalSourceUnavailable, Declaration{Path: localPath}, err)
 	}
 	pkg, locked, cleanup, err := snapshotLocal(root)

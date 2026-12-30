@@ -116,7 +116,7 @@ type Invocation struct {
 
 	// ChooseInstallSetup selects agents after verifying the first package and before committing state.
 	ChooseInstallSetup func(PackageContents) (*InstallSetup, error) `json:"-"`
-	// OfferedAgents is an accepted setup offer pending the capability preflight.
+	// OfferedAgents stages a selection for preflight. A nil OfferedAgainst expects no agents.yaml.
 	OfferedAgents  []string
 	OfferedAgainst []byte
 }

@@ -132,12 +132,12 @@ func journeyInstallPreviewsSelection(t *testing.T) int {
 		t.Fatalf("previewed targets = %v, installed targets = %v", previewed, written)
 	}
 
-	// An install that changes the freshness policy previews the new policy.
+	// Preview the policy selected by the explicit setup step.
 	policy := newJourneyProject(t, github)
-	policy.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	policy.run(0, "init", "--agent", "claude-code", "--freshness", "outdated", "--non-interactive")
 	before = policy.snapshot()
 	preview = realization(policy.run(0, "install", alpha.source, "--freshness", "outdated", "--non-interactive", "--dry-run", "--json"))
-	policy.assertUnchanged(before, "an install preview that changes freshness")
+	policy.assertUnchanged(before, "an install preview with confirmed freshness")
 	applied = realization(policy.run(0, "install", alpha.source, "--freshness", "outdated", "--non-interactive", "--json"))
 	if loadJourneyState(t, policy).Project.Freshness != "outdated" {
 		t.Fatal("install --freshness outdated did not persist the policy")
@@ -276,20 +276,26 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	}
 	assertProjectFile(t, project, occupied, "# Written by the operator\n", 0o644)
 
-	// The same pin still writes state when only freshness changes.
+	// A missing policy defaults to install. Spelling out that same policy
+	// persists the default without changing a saved choice.
+	settings := readProjectFile(t, project, "agents.yaml")
+	if !strings.Contains(settings, "freshness: none\n") {
+		t.Fatal(settings)
+	}
+	reverify2Put(t, project.root, "agents.yaml", strings.Replace(settings, "freshness: none\n", "", 1), 0644)
 	before = project.snapshot()
-	dry := project.run(4, "install", pin, "--freshness", "outdated", "--dry-run", "--json")
+	dry := project.run(4, "install", pin, "--freshness", "install", "--dry-run", "--json")
 	if journeyEnvelope(t, dry.stderr)["result"].(map[string]any)["changed"] != true {
 		t.Errorf("missing prospective freshness change: %s", dry.stderr)
 	}
 	project.assertUnchanged(before, "freshness-only preview")
-	changed := project.run(4, "install", pin, "--freshness", "outdated", "--json")
+	changed := project.run(4, "install", pin, "--freshness", "install", "--json")
 	if journeyEnvelope(t, changed.stderr)["result"].(map[string]any)["changed"] != true ||
 		!strings.Contains(changed.stderr, "agents.yaml and .agents/registry.lock were written") ||
-		loadJourneyState(t, project).Project.Freshness != "outdated" {
+		loadJourneyState(t, project).Project.Freshness != "install" {
 		t.Fatalf("missing committed freshness change: %s", changed.stderr)
 	}
-	repeated := project.run(4, "install", pin, "--freshness", "outdated", "--json")
+	repeated := project.run(4, "install", pin, "--freshness", "install", "--json")
 	if journeyEnvelope(t, repeated.stderr)["result"].(map[string]any)["changed"] != false || !strings.Contains(repeated.stderr, "already current") {
 		t.Fatalf("unchanged freshness reported a write: %s", repeated.stderr)
 	}
