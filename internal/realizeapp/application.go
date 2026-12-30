@@ -200,7 +200,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	} else if invocation.DryRun {
 		realized, err = application.service.RunState(change.PreviewContext(ctx), invocation.ProjectDirectory, state, nil, mode)
 	} else {
-		realized, err = application.service.run(ctx, invocation.ProjectDirectory, nil, mode, false, true, &change, nil)
+		realized, err = application.service.ApplyResolved(ctx, invocation.ProjectDirectory, change, true)
 	}
 	if err != nil {
 		var concurrent *ConcurrentStateChangeError
