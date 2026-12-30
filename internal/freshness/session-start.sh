@@ -1,19 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# A launcher on PATH can be missing, old, broken or stalled. Stop a stalled one.
-usable=
+# A launcher on PATH can be missing, old, broken or stalled. Ask it for its
+# interpreter and run that directly.
+interpreter=
 for python in python3 /usr/bin/python3; do
-  { read -r probe && { read -r -t 2 usable || kill "$probe"; }; } 2>/dev/null < <(
-    exec /bin/sh -c 'echo $$; exec "$0" -I -' "$python" 2>/dev/null <<<'import sys; print(sys.version_info >= (3, 9))') || true
-  if [[ "$usable" == True ]]; then break; fi
+  exec 3< <(exec /bin/sh -c 'echo $$; exec "$0" -I -' "$python" 2>/dev/null \
+    <<<'import sys; print(sys.executable if sys.version_info >= (3, 9) else "")')
+  if read -r probe <&3 && ! read -r -t 2 interpreter <&3 && kill -0 "$probe" 2>/dev/null; then
+    if ! kill "$probe"; then
+      printf 'Could not stop %s (process %s)\n' "$python" "$probe" >&2
+    fi
+  fi
+  exec 3<&-
+  if [[ -n "$interpreter" ]]; then break; fi
 done
-if [[ "$usable" != True ]]; then
+if [[ -z "$interpreter" ]]; then
   trap 'exit 0' PIPE ERR
   printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not run Python 3.9 or later. Check python3 on the agent PATH or run acr freshness run directly."}}'
   exit 0
 fi
-exec "$python" -I - "$0" "$@" <<'PY'
+exec "$interpreter" -I - "$0" "$@" <<'PY'
 from contextlib import suppress
 import fcntl
 import hashlib

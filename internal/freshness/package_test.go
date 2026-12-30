@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
@@ -161,26 +162,28 @@ func session(t *testing.T, hook, acr string, policy Policy, env ...string) strin
 	return decodeSessionStartOutput(t, out)
 }
 
-func TestSessionReportsUnusablePython(t *testing.T) {
-	for name, launcher := range map[string]string{
-		"old":                "echo False",
-		"broken":             "exit 127",
-		"stalled":            "exec sleep 30",
-		"broken for scripts": `if [ "$2" = -c ]; then echo True; else exit 127; fi`,
+func TestSessionPythonLauncher(t *testing.T) {
+	const remedy = "Python 3.9 or later"
+	for _, test := range []struct{ name, launcher, want string }{
+		{"old", "/usr/bin/sed 's/(3, 9)/(99, 0)/' | /usr/bin/python3 -I -", remedy},
+		{"broken", "exit 127", remedy},
+		{"stalled", "exec /bin/sleep 30", remedy},
+		{"unable to run the hook", `if [ "$#" -gt 2 ]; then exit 127; fi; exec /usr/bin/python3 "$@"`, "freshness run --project"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			hook := installTestHook(t, root, ".claude", PolicyInstall, "")
 			editTestHook(t, hook, " /usr/bin/python3;", ";")
-			if err := os.WriteFile(filepath.Join(root, "python3"), []byte("#!/bin/sh\n"+launcher+"\n"), 0755); err != nil {
+			if err := os.WriteFile(filepath.Join(root, "python3"), []byte("#!/bin/sh\n"+test.launcher+"\n"), 0755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink("/bin/sleep", filepath.Join(root, "sleep")); err != nil {
-				t.Fatal(err)
+			start := time.Now()
+			out := session(t, hook, "/bin/echo", PolicyInstall, "PATH="+root)
+			if !strings.Contains(out, test.want) {
+				t.Fatalf("session = %q, want %q", out, test.want)
 			}
-			out := session(t, hook, "true", PolicyInstall, "PATH="+root)
-			if !strings.Contains(out, "Python 3.9 or later") {
-				t.Fatalf("unusable interpreter notice: %q", out)
+			if elapsed := time.Since(start); elapsed > 15*time.Second {
+				t.Fatalf("the launcher held the session for %s", elapsed)
 			}
 		})
 	}
