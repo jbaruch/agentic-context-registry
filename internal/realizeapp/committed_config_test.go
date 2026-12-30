@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // projectConfig is the project-authored content each shared config file holds
@@ -124,11 +128,17 @@ func TestFreshCheckoutRealizesCommittedSharedConfig(t *testing.T) {
 	})
 
 	refusals := []struct {
-		name, file, old, new, want string
+		name, file, old, new, tail, want string
 	}{
 		{
 			name: "field holding another value", file: ".cursor/hooks.json",
 			old: `"version":1`, new: `"version":2`, want: "requires root version 1",
+		},
+		{
+			name: "stale hook split by another table", file: ".codex/config.toml",
+			old: "__start/start.sh", new: "__start/old.sh",
+			tail: "[mcp_servers.docs]\ncommand = \"docs\"\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"mine\"\n",
+			want: "another table splits the hook",
 		},
 		{
 			name: "same shell command with args", file: ".claude/settings.json",
@@ -139,10 +149,11 @@ func TestFreshCheckoutRealizesCommittedSharedConfig(t *testing.T) {
 	for _, refusal := range refusals {
 		t.Run(refusal.name, func(t *testing.T) {
 			t.Parallel()
-			content := bytes.Replace(committed[refusal.file], []byte(refusal.old), []byte(refusal.new), 1)
+			content := bytes.ReplaceAll(committed[refusal.file], []byte(refusal.old), []byte(refusal.new))
 			if bytes.Equal(content, committed[refusal.file]) {
 				t.Fatalf("committed %s has no %s: %s", refusal.file, refusal.old, committed[refusal.file])
 			}
+			content = append(content, refusal.tail...)
 			project, _, application := hookCheckout(t)
 			writeFixture(t, filepath.Join(project, refusal.file), content, 0o644)
 			stdout, stderr, code := runCLI(t, application, "realize", "--project", project)
@@ -328,5 +339,83 @@ func TestPartialUninstallAfterUnmanagedRemoval(t *testing.T) {
 	}
 	if _, stderr, code := runCLI(t, application, "check", "--project", project); code != cli.ExitSuccess {
 		t.Fatalf("check after partial uninstall exit = %d, stderr = %q", code, stderr)
+	}
+}
+
+// Exercise the same rewritten files through realization, the finalize splice
+// guard, and uninstall (which has only the previous owner's digest).
+func TestRewrittenManagedHooks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		agents     []string
+		path, seed string
+	}{
+		{[]string{"claude-code"}, ".claude/settings.json", `{"permissions": {"deny": [], "allow": []}, "hooks": {"Stop": [{"hooks":[{"type":"command","command":"tessl hook run"}]}]}}`},
+		{[]string{"cursor"}, ".cursor/hooks.json", `{"version": 1, "hooks": {"stop": [{"command": "tessl hook run"}]}}`},
+		{[]string{"grok"}, ".grok/hooks/acr.json", `{"hooks": {"stop": []}, "note": [{"command": "tessl hook run"}]}`},
+		{[]string{"copilot"}, ".github/hooks/acr.json", `{"version": 1, "hooks": {"stop": []}, "note": [{"command": "tessl hook run"}]}`},
+		{[]string{"codex", "antigravity"}, ".agent/hooks.json", `{"note": {"b": 1, "a": [{"command": "tessl hook run"}]}}`},
+		{[]string{"codex"}, ".codex/config.toml", "[[hooks.Stop]]\nhooks = [{type='command',command='tessl hook run'}]\n"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			t.Parallel()
+			project, _, app := uninstallFixtureWithHooks(t, tc.agents, firstSource, secondSource)
+			if out, err := exec.Command("git", "-C", project, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v: %s", err, out)
+			}
+			path := filepath.Join(project, tc.path)
+			writeFixture(t, path, []byte(tc.seed), 0o644)
+			requireRealizedAndCurrent(t, app, project)
+			before := readFile(t, path)
+			var doc map[string]any
+			var rewritten []byte
+			var err error
+			format := adapter.ConfigJSON
+			if strings.HasSuffix(path, ".toml") {
+				format = adapter.ConfigTOML
+				if err := toml.Unmarshal(before, &doc); err != nil {
+					t.Fatal(err)
+				}
+				rewritten, err = toml.Marshal(doc)
+			} else {
+				if err := json.Unmarshal(before, &doc); err != nil {
+					t.Fatal(err)
+				}
+				rewritten, err = json.MarshalIndent(doc, "", "  ")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFixture(t, path, rewritten, 0o644)
+			requireRealizedAndCurrent(t, app, project)
+			if !bytes.Equal(readFile(t, path), rewritten) {
+				t.Fatal("realize changed the foreign layout")
+			}
+			switch tc.path {
+			case ".claude/settings.json", ".cursor/hooks.json", ".codex/config.toml":
+				var hashes []string
+				for _, target := range loadLedger(t, project).Targets {
+					if target.Path == tc.path {
+						for _, entry := range target.Entries {
+							hashes = append(hashes, entry.ManagedHash)
+						}
+					}
+				}
+				selectors, err := preserve.FindForeignConfigElementsContaining(format, tc.path, rewritten, []byte("example__first"))
+				if err != nil || len(selectors) != 1 {
+					t.Fatalf("expected one managed selector: %v, %v", selectors, err)
+				}
+				if _, _, err := preserve.RemoveForeignConfigEntries(format, tc.path, rewritten, selectors, hashes); err == nil || !strings.Contains(err.Error(), "refuse to remove ACR-managed") {
+					t.Fatalf("finalize splice guard: %v", err)
+				}
+			}
+			if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
+				t.Fatal(err)
+			}
+			got := readFile(t, path)
+			if bytes.Contains(got, []byte("example__first")) || !bytes.Contains(got, []byte("example__second")) || !bytes.Contains(got, []byte("tessl hook run")) {
+				t.Fatalf("partial uninstall lost a neighbor or kept the managed hook: %s", got)
+			}
+		})
 	}
 }
