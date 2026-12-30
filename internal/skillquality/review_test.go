@@ -17,12 +17,19 @@ import (
 )
 
 const goodAnswer = `{
- "dimensions": {
-   "description": {"score":0,"line":null,"reason":"No description names the job."},
-   "structure": {"score":3,"line":1,"reason":"The main path can be located."},
-   "concision": {"score":4,"line":2,"reason":"The text is brief."},
-   "clarity": {"score":2,"line":2,"reason":"The review branch is ambiguous."}
- },
+ "structure": {"score":3,"line":1,"reason":"The main path can be located."},
+ "description": {"related":"no","job":"no","selectable":"no","distinct":"no","line":1,"reason":"No description names the job."},
+ "concision": {"readable":"yes","focused":"yes","sections":[{"start":1,"needed":"yes"}],"lean":"yes","line":2,"reason":"The text is brief."},
+ "workflow": [
+     {"step":"Review",
+      "when":{"answer":"yes","line":1,"reason":"The title identifies the job."},
+      "action":{"answer":"yes","line":1,"reason":"Review the draft."},
+      "done":{"answer":"yes","line":2,"reason":"A result is ready."}},
+     {"step":"Deliver",
+      "when":{"answer":"yes","line":2,"reason":"After review."},
+      "action":{"answer":"no","line":2,"reason":"The recipient is unspecified."},
+      "done":{"answer":"yes","line":2,"reason":"The result has been sent."}}
+   ],
  "ambiguities": [{
    "severity":"branch consequential",
    "condition":"When reviewing.",
@@ -61,7 +68,7 @@ func TestReviewUsesOnlySkillAndCanonicalRubric(t *testing.T) {
 		}
 		var gotRubric string
 		var gotLines []sourceLine
-		if err := json.Unmarshal(evidence, &got); err != nil || len(got) != 2 ||
+		if err := json.Unmarshal(evidence, &got); err != nil || len(got) != 3 ||
 			json.Unmarshal(got["rubric"], &gotRubric) != nil || gotRubric != rubric ||
 			json.Unmarshal(got["skill_lines"], &gotLines) != nil || !slices.Equal(gotLines, wantLines) {
 			t.Fatalf("unexpected prompt evidence: %v", err)
@@ -85,10 +92,11 @@ func TestReviewUsesOnlySkillAndCanonicalRubric(t *testing.T) {
 	}
 	out := envelope.Result
 	if !envelope.OK || envelope.Command != "review" || out.Total == nil || *out.Total != 9 ||
-		out.Model != "fake-model" || out.Runner != "claude" || out.RubricVersion != "v4" || out.MaxTotal != 16 ||
+		out.Model != "fake-model" || out.Runner != "claude" || out.RubricVersion != "v5" || out.MaxTotal != 16 ||
 		out.InputDigest != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(reviewSkill))) ||
 		len(out.Ambiguities) != 1 || !slices.Equal(out.Ambiguities[0].Clauses, []clause{{2, "Send the result."}}) ||
-		string(out.Dimensions.Description.Score) != "0" {
+		string(out.Dimensions.Description.Score) != "0" || string(out.Dimensions.Clarity.Score) != "2" ||
+		string(out.Dimensions.Clarity.Line) != "2" || len(out.Checks.Workflow) != 2 || out.Dimensions.Clarity.Reason != "The recipient is unspecified." {
 		t.Fatalf("review envelope = %s", &stdout)
 	}
 	if !strings.Contains(renderReview(out), `line 2 — "Send the result."`) {
@@ -99,15 +107,18 @@ func TestReviewUsesOnlySkillAndCanonicalRubric(t *testing.T) {
 func TestReviewResponseRejections(t *testing.T) {
 	for _, tc := range []struct{ name, response string }{
 		{"not JSON", "plain text"},
-		{"duplicate", strings.Replace(goodAnswer, `"score":0`, `"score":0,"score":1`, 1)},
-		{"missing rating", strings.Replace(goodAnswer, `"description": {"score":0,"line":null,"reason":"No description names the job."},`, "", 1)},
-		{"score over limit", strings.Replace(goodAnswer, `"score":0`, `"score":5`, 1)},
+		{"duplicate", strings.Replace(goodAnswer, `"score":3`, `"score":3,"score":1`, 1)},
+		{"missing rating", strings.Replace(goodAnswer, `"structure": {"score":3,"line":1,"reason":"The main path can be located."},`, "", 1)},
+		{"score over limit", strings.Replace(goodAnswer, `"score":3`, `"score":5`, 1)},
 		{"out of range line", strings.Replace(goodAnswer, `"line":2`, `"line":99`, 1)},
-		{"missing line field", strings.Replace(goodAnswer, `"line":2,`, "", 1)},
+		{"missing line field", strings.Replace(goodAnswer, `"line":1,`, "", 1)},
 		{"no clause lines", withClauses(`[]`)},
+		{"uncited failed action", strings.Replace(goodAnswer, `"action":{"answer":"no","line":2,`, `"action":{"answer":"no",`, 1)},
+		{"blank workflow citation", strings.Replace(goodAnswer, `"done":{"answer":"yes","line":2`, `"done":{"answer":"yes","line":3`, 1)},
+		{"invalid checklist answer", strings.Replace(goodAnswer, `"related":"no"`, `"related":"implied"`, 1)},
 		{"blank clause line", withClauses(`[{"line":3}]`)},
 		{"invalid line after valid duplicate", withClauses(`[{"line":2},{"line":4},{"line":5},{"line":2},{"line":99}]`)},
-		{"model quote", withClauses(`[{"line":2,"quote":"Send the result."}]`)},
+		{"extra cannot replace required answer", strings.Replace(goodAnswer, `"readable":"yes"`, `"readability":"yes"`, 1)},
 		{"invalid UTF-8", strings.Replace(goodAnswer, "result", "\xff", 1)},
 		{"oversized response", goodAnswer + strings.Repeat(" ", maxResponseBytes)},
 	} {
@@ -117,15 +128,19 @@ func TestReviewResponseRejections(t *testing.T) {
 			}
 		})
 	}
-	unscored := strings.Replace(goodAnswer, `"score":0`, `"score":null`, 1)
+	unscored := strings.Replace(goodAnswer, `"score":3`, `"score":null`, 1)
 	if out, total, err := parseReview([]byte(unscored), normalizedLines([]byte(reviewSkill))); err != nil || total != nil ||
-		string(out.Dimensions.Description.Score) != "null" {
+		string(out.Dimensions.Structure.Score) != "null" {
 		t.Fatalf("unscored review produced a total or failed: total=%v, err=%v", total, err)
 	}
 }
 
 func withClauses(clauses string) string {
 	return strings.Replace(goodAnswer, `"clauses":[{"line":2}]`, `"clauses":`+clauses, 1)
+}
+
+func withSections(sections string) string {
+	return strings.Replace(goodAnswer, `"sections":[{"start":1,"needed":"yes"}]`, `"sections":`+sections, 1)
 }
 
 func TestAmbiguityQuoteResolution(t *testing.T) {
@@ -231,5 +246,183 @@ func TestReviewFailureEnvelopes(t *testing.T) {
 		if !strings.Contains(decodeQuality(t, stderr.String()).Error.Message, want) {
 			t.Errorf("missing retry %q in %s", want, &stderr)
 		}
+	}
+}
+
+func TestMeasuredClarity(t *testing.T) {
+	// Keep the same branch-consequential advice in every run.
+	for _, tc := range []struct {
+		action    string
+		both      bool
+		want, why string
+	}{
+		{"yes", false, "4", "Each main step"},
+		{"implied", false, "3", "recipient"},
+		{"unavailable", false, "null", "recipient"},
+		{"no", false, "2", "recipient"},
+		{"no", true, "1", "Review the draft"},
+	} {
+		raw := strings.Replace(goodAnswer, `"action":{"answer":"no"`, `"action":{"answer":"`+tc.action+`"`, 1)
+		if tc.both {
+			raw = strings.Replace(raw, `"action":{"answer":"yes"`, `"action":{"answer":"no"`, 1)
+		}
+		out, _, err := parseReview([]byte(raw), normalizedLines([]byte(reviewSkill)))
+		if err != nil || string(out.Dimensions.Clarity.Score) != tc.want || !strings.Contains(out.Dimensions.Clarity.Reason, tc.why) {
+			t.Errorf("want clarity %s with %q, got %+v, %v", tc.want, tc.why, out.Dimensions.Clarity, err)
+		}
+	}
+}
+
+func TestReviewChecklistBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		replacement any
+		valid       bool
+	}{
+		{"empty workflow", "workflow", []any{}, true},
+		{"missing workflow", "workflow", nil, false},
+		{"incomplete checklist", "concision", map[string]any{"readable": "yes"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fields map[string]any
+			if err := json.Unmarshal([]byte(goodAnswer), &fields); err != nil {
+				t.Fatal(err)
+			}
+			if tc.replacement == nil {
+				delete(fields, tc.field)
+			} else {
+				fields[tc.field] = tc.replacement
+			}
+			raw, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, total, err := parseReview(raw, normalizedLines([]byte(reviewSkill)))
+			if tc.valid {
+				if err != nil || string(out.Dimensions.Clarity.Score) != "0" || total == nil || *total != 7 {
+					t.Fatalf("empty workflow: %+v, %v, %v", out.Dimensions.Clarity, total, err)
+				}
+			} else if err == nil {
+				t.Fatal("incomplete checks accepted")
+			}
+		})
+	}
+}
+
+func TestSuppliedSectionRanges(t *testing.T) {
+	lines := []string{"---", "# metadata", "---", "Preface", "", "# Main", "````md", "# Example", "```", "````", "~~~", "## Example", "~~~", "", "Details", "=======", "### End"}
+	prompt, err := reviewPrompt(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, data, _ := bytes.Cut(prompt, []byte("\n"))
+	var evidence struct {
+		Sections []section `json:"sections"`
+	}
+	want := []section{{1, 5, 4}, {6, 14, 8}, {15, 16, 2}, {17, 17, 1}}
+	if err := json.Unmarshal(data, &evidence); err != nil || !slices.Equal(evidence.Sections, want) {
+		t.Fatalf("sections = %+v, want %+v, err = %v", evidence.Sections, want, err)
+	}
+}
+
+func TestConcisionNonblankShare(t *testing.T) {
+	lines := strings.Split("# Main\n"+strings.Repeat("Act.\n", 17)+"\n# First\n# Second", "\n")
+	c := concisionChecks{Readable: "yes", Focused: "yes", Lean: "yes", checkEvidence: checkEvidence{1, "Instructions are direct."}, Sections: []sectionAnswer{
+		{Start: 21, Needed: "no", Line: 21, Reason: "Second heading adds no action."},
+		{Start: 1, Needed: "yes"},
+		{Start: 20, Needed: "no", Line: 20, Reason: "First heading repeats the title."},
+	}}
+	assertScore := func(want string) {
+		t.Helper()
+		r, err := c.rating(lines)
+		if err != nil || string(r.Score) != want {
+			t.Fatalf("score = %s, want %s, err = %v", r.Score, want, err)
+		}
+	}
+	assertScore("2") // Two one-line sections together are exactly 10%.
+	c.Lean = ""
+	assertScore("2") // The share already decides the score.
+	c.Lean = "yes"
+	rendered := renderReview(reviewResult{reviewAnswer: reviewAnswer{Checks: reviewChecks{Concision: c}}})
+	for _, a := range c.Sections {
+		if a.Needed == "no" && !strings.Contains(rendered, a.Reason) {
+			t.Fatalf("lost advice for section %d", a.Start)
+		}
+	}
+	c.Sections[0] = sectionAnswer{Start: 21, Needed: "yes"}
+	assertScore("3")
+	c.Sections[2] = sectionAnswer{Start: 20, Needed: "yes"}
+	assertScore("4")
+	c.Lean = "no"
+	assertScore("3")
+	c.Focused = "no"
+	assertScore("1")
+	c.Readable = "no"
+	assertScore("0")
+}
+
+func TestTooManySectionsStopBeforeTheRunner(t *testing.T) {
+	project := t.TempDir()
+	skill := filepath.Join(project, "demo", "SKILL.md")
+	calls := 0
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		calls++
+		return nil, "", errors.New("runner reached")
+	})}
+	writeFile(t, skill, strings.Repeat("# A\n", 1200))
+	_, stderr := runQuality(t, app, project, 1, "review", "demo", "--runner", "claude")
+	if calls != 0 || !strings.Contains(stderr, "1200 headed sections are too many to review; split the skill or merge sections") {
+		t.Fatalf("%d runner calls, stderr %s", calls, stderr)
+	}
+	writeFile(t, skill, strings.Repeat("# A\n", 1000))
+	if _, stderr = runQuality(t, app, project, 1, "review", "demo", "--runner", "claude"); calls != 1 {
+		t.Fatalf("%d runner calls, stderr %s", calls, stderr)
+	}
+}
+
+func TestNeededSectionDropsBadCitation(t *testing.T) {
+	lines := []string{"# One", "Keep.", "", "# Two", "Also."}
+	const kept = `[{"start":1,"needed":"yes","line":2},{"start":4,"needed":"yes"}]`
+	const dropped = `[{"start":1,"needed":"yes"},{"start":4,"needed":"yes"}]`
+	for _, tc := range []struct{ name, line, want string }{
+		{"outside file", "99", dropped},
+		{"other section", "5", dropped},
+		{"blank line", "3", dropped},
+		{"inside section", "2", kept},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sections := `[{"start":1,"needed":"yes","line":` + tc.line + `},{"start":4,"needed":"yes"}]`
+			out, total, err := parseReview([]byte(withSections(sections)), lines)
+			raw, merr := json.Marshal(out.Checks.Concision.Sections)
+			if err != nil || merr != nil || total == nil || *total != 9 || string(raw) != tc.want {
+				t.Fatalf("sections %s, total %v, err %v", raw, total, err)
+			}
+		})
+	}
+}
+
+func TestConcisionRejectsInvalidSectionAdvice(t *testing.T) {
+	lines := []string{"Start", "", "# Next"}
+	yes := sectionAnswer{Start: 1, Needed: "yes"}
+	no := sectionAnswer{Start: 3, Needed: "no", Line: 3, Reason: "The heading repeats the preface."}
+	for _, tc := range []struct {
+		name    string
+		answers []sectionAnswer
+	}{
+		{"missing", []sectionAnswer{yes}},
+		{"extra", []sectionAnswer{yes, no, no}},
+		{"duplicate", []sectionAnswer{yes, yes}},
+		{"unknown", []sectionAnswer{yes, {Start: 2, Needed: "yes"}}},
+		{"outside section", []sectionAnswer{yes, {3, "no", 1, "Wrong section."}}},
+		{"blank line", []sectionAnswer{{1, "no", 2, "Blank citation."}, no}},
+		{"missing reason", []sectionAnswer{yes, {3, "no", 3, ""}}},
+		{"unknown verdict", []sectionAnswer{yes, {Start: 3, Needed: "possibly"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := concisionChecks{Readable: "no", Sections: tc.answers, checkEvidence: checkEvidence{1, "Unreadable."}}
+			if _, err := c.rating(lines); err == nil {
+				t.Fatal("accepted invalid section review despite early readability decision")
+			}
+		})
 	}
 }

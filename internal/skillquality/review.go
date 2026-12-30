@@ -18,14 +18,14 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
-//go:embed rubric-v4.md
+//go:embed rubric-v5.md
 var rubric string
 
 //go:embed review-schema.json
 var reviewSchema []byte
 
 const (
-	rubricVersion    = "v4"
+	rubricVersion    = "v5"
 	maxResponseBytes = 64 << 10
 )
 
@@ -71,13 +71,12 @@ type clauseCitation struct {
 	Line int `json:"line"`
 }
 
-type reviewResponse[C any] struct {
-	Dimensions   dimensions            `json:"dimensions"`
-	Ambiguities  []ambiguityFinding[C] `json:"ambiguities"`
-	HighestValue jsontext.Value        `json:"highest_value_change"`
+type reviewAnswer struct {
+	Dimensions   dimensions     `json:"dimensions"`
+	Checks       reviewChecks   `json:"checks"`
+	Ambiguities  []ambiguity    `json:"ambiguities"`
+	HighestValue jsontext.Value `json:"highest_value_change"`
 }
-
-type reviewAnswer = reviewResponse[clause]
 
 type reviewResult struct {
 	RubricVersion string `json:"rubric_version"`
@@ -148,18 +147,26 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 }
 
 func invalidReview(err error) error {
-	return cli.Error{ExitCode: cli.ExitOperational, Code: "review_response_invalid", Cause: err, Actionable: true}.WithMessage("Runner returned no usable review (%s)\ncheck CLI compatibility before rerunning", err)
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "review_response_invalid", Cause: err, Actionable: true}.WithMessage("Runner returned no usable review (%s)", err)
 }
 
 func reviewPrompt(lines []string) ([]byte, error) {
+	sections, answers := skillSections(lines), 0
+	for _, s := range sections {
+		answers += len(fmt.Sprintf(`{"start":%d,"needed":"yes"},`, s.Start))
+	}
+	if answers > maxResponseBytes/2 { // Leave half for reasons and the other answers.
+		return nil, fmt.Errorf("%d headed sections are too many to review; split the skill or merge sections", len(sections))
+	}
 	numbered := make([]sourceLine, len(lines))
 	for i, line := range lines {
 		numbered[i] = sourceLine{Line: i + 1, Text: line}
 	}
 	evidence, err := json.Marshal(struct {
-		Rubric string       `json:"rubric"`
-		Skill  []sourceLine `json:"skill_lines"`
-	}{rubric, numbered})
+		Rubric   string       `json:"rubric"`
+		Skill    []sourceLine `json:"skill_lines"`
+		Sections []section    `json:"sections"`
+	}{rubric, numbered, sections})
 	if err != nil {
 		return nil, err
 	}
@@ -169,27 +176,46 @@ func reviewPrompt(lines []string) ([]byte, error) {
 		"For each ambiguity, cite every nonblank source line containing any part of its clauses, including clauses that span multiple lines. " +
 		"List each line once, even if both clauses share it. " +
 		"Return only the line labels, not quotes. The CLI quotes the cited lines verbatim. " +
-		"Use null for unscored dimensions, absent line references, and no highest-value change. Do not calculate the total.\n"
+		"Return description, concision, structure, workflow, ambiguities and highest_value_change as top-level fields. " +
+		"For description answer the named questions in order through the first no or unavailable, with one line and reason for that answer or the full pass. " +
+		"For concision answer every supplied section exactly once using its start label, even when readability or focus fails. Each workflow array item has a step name and three answer objects: when, action, done. Each has answer, line and reason. " +
+		"Use the answer unavailable only for genuinely unavailable evidence. Use null for unavailable structure scores or lines and no highest-value change. ACR calculates the checklist scores and total.\n"
 	return append([]byte(policy), evidence...), nil
 }
 
 func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 	var answer reviewAnswer
-	if len(response) > maxResponseBytes {
-		return answer, nil, errors.New("response exceeds size limit")
+	var wire struct {
+		Structure    rating                             `json:"structure"`
+		Description  descriptionChecks                  `json:"description"`
+		Concision    concisionChecks                    `json:"concision"`
+		Workflow     []workflowStep                     `json:"workflow"`
+		Ambiguities  []ambiguityFinding[clauseCitation] `json:"ambiguities"`
+		HighestValue jsontext.Value                     `json:"highest_value_change"`
 	}
-	// v2 rejects duplicate keys and invalid UTF-8 by default, and uses exact
-	// field names. Do not pass decoder output through: it can echo model text.
-	var wire reviewResponse[clauseCitation]
-	if err := json.Unmarshal(response, &wire, json.RejectUnknownMembers(true)); err != nil {
-		return answer, nil, errors.New("expected one JSON object matching the review schema")
+	if err := decodeReview(response, &wire); err != nil {
+		return answer, nil, err
 	}
-	answer.Dimensions, answer.HighestValue = wire.Dimensions, wire.HighestValue
+	answer.Dimensions.Structure, answer.HighestValue = wire.Structure, wire.HighestValue
+	answer.Checks = reviewChecks{wire.Description, wire.Concision, wire.Workflow}
+	var err error
+	if answer.Dimensions.Description, err = wire.Description.rating(lines); err != nil {
+		return answer, nil, fmt.Errorf("description: %w", err)
+	}
+	if answer.Dimensions.Concision, err = wire.Concision.rating(lines); err != nil {
+		return answer, nil, fmt.Errorf("concision: %w", err)
+	}
+	if answer.Dimensions.Clarity, err = scoreWorkflow(answer.Checks.Workflow, lines); err != nil {
+		return answer, nil, err
+	}
 	sum, complete := 0, true
 	for _, field := range answer.ratings() {
 		r := field.rating
-		if !brief(r.Reason, 480) || !validRatingLine(r.Line, lines) {
-			return answer, nil, fmt.Errorf("invalid %s rating evidence", field.name)
+		if !brief(r.Reason, 480) {
+			return answer, nil, fmt.Errorf("invalid field %s.reason: expected a brief explanation", field.name)
+		}
+		if !validRatingLine(r.Line, lines) {
+			return answer, nil, fmt.Errorf("invalid field %s.line: expected a nonblank source line", field.name)
 		}
 		switch string(r.Score) {
 		case "null":
@@ -197,22 +223,22 @@ func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 		case "0", "1", "2", "3", "4":
 			sum += int(r.Score[0] - '0')
 		default:
-			return answer, nil, fmt.Errorf("invalid %s score", field.name)
+			return answer, nil, fmt.Errorf("invalid field %s.score: expected exactly 0, 1, 2, 3, 4 or null", field.name)
 		}
 	}
 	var change string
 	if string(answer.HighestValue) != "null" &&
 		(json.Unmarshal(answer.HighestValue, &change) != nil || !brief(change, 480)) {
-		return answer, nil, errors.New("invalid highest-value change")
+		return answer, nil, errors.New("invalid field highest_value_change: expected brief text or null")
 	}
-	if wire.Ambiguities == nil || len(wire.Ambiguities) > 16 {
-		return answer, nil, errors.New("expected an array of at most 16 ambiguity findings")
+	if len(wire.Ambiguities) > 16 {
+		return answer, nil, errors.New("invalid field ambiguities: expected at most 16 findings")
 	}
 	answer.Ambiguities = make([]ambiguity, 0, len(wire.Ambiguities))
-	for _, finding := range wire.Ambiguities {
-		resolved, ok := resolveAmbiguity(finding, lines)
-		if !ok {
-			return answer, nil, errors.New("invalid ambiguity evidence or line citation")
+	for i, finding := range wire.Ambiguities {
+		resolved, err := resolveAmbiguity(finding, lines)
+		if err != nil {
+			return answer, nil, fmt.Errorf("ambiguities.%d: %w", i, err)
 		}
 		answer.Ambiguities = append(answer.Ambiguities, resolved)
 	}
@@ -239,17 +265,20 @@ func validRatingLine(raw jsontext.Value, lines []string) bool {
 	return json.Unmarshal(raw, &line) == nil && validLine(line, lines)
 }
 
-func resolveAmbiguity(a ambiguityFinding[clauseCitation], lines []string) (ambiguity, bool) {
-	switch a.Severity {
-	case "normal-path blocking", "branch consequential", "minor":
-	default:
-		return ambiguity{}, false
+func resolveAmbiguity(a ambiguityFinding[clauseCitation], lines []string) (ambiguity, error) {
+	for _, field := range []struct{ name, text string }{
+		{"condition", a.Condition}, {"first_action", a.FirstAction},
+		{"second_action", a.SecondAction}, {"clarification", a.Clarification},
+	} {
+		if !brief(field.text, 480) {
+			return ambiguity{}, fmt.Errorf("invalid field %s: expected brief text", field.name)
+		}
 	}
-	if len(a.Clauses) == 0 || !brief(a.Condition, 480) ||
-		!brief(a.FirstAction, 480) || !brief(a.SecondAction, 480) ||
-		strings.EqualFold(strings.TrimSpace(a.FirstAction), strings.TrimSpace(a.SecondAction)) ||
-		!brief(a.Clarification, 480) {
-		return ambiguity{}, false
+	if len(a.Clauses) == 0 {
+		return ambiguity{}, errors.New("invalid field clauses: expected a source citation")
+	}
+	if strings.EqualFold(strings.TrimSpace(a.FirstAction), strings.TrimSpace(a.SecondAction)) {
+		return ambiguity{}, errors.New("invalid field second_action: expected a distinct action")
 	}
 	out := ambiguity{
 		Severity: a.Severity, Condition: a.Condition, FirstAction: a.FirstAction,
@@ -257,9 +286,9 @@ func resolveAmbiguity(a ambiguityFinding[clauseCitation], lines []string) (ambig
 		Clauses: make([]clause, 0, len(a.Clauses)),
 	}
 	seen := make(map[int]struct{}, len(a.Clauses))
-	for _, c := range a.Clauses {
+	for i, c := range a.Clauses {
 		if !validLine(c.Line, lines) || strings.TrimSpace(lines[c.Line-1]) == "" {
-			return ambiguity{}, false
+			return ambiguity{}, fmt.Errorf("invalid field clauses.%d.line: expected a nonblank source line", i)
 		}
 		if _, duplicate := seen[c.Line]; duplicate {
 			continue
@@ -267,7 +296,7 @@ func resolveAmbiguity(a ambiguityFinding[clauseCitation], lines []string) (ambig
 		seen[c.Line] = struct{}{}
 		out.Clauses = append(out.Clauses, clause{Line: c.Line, Quote: lines[c.Line-1]})
 	}
-	return out, true
+	return out, nil
 }
 
 type namedRating struct {
@@ -275,7 +304,7 @@ type namedRating struct {
 	rating rating
 }
 
-func (a reviewResponse[C]) ratings() [4]namedRating {
+func (a reviewAnswer) ratings() [4]namedRating {
 	return [4]namedRating{
 		{"description", a.Dimensions.Description}, {"structure", a.Dimensions.Structure},
 		{"concision", a.Dimensions.Concision}, {"clarity", a.Dimensions.Clarity},
@@ -304,6 +333,18 @@ func renderReview(result reviewResult) string {
 		out.WriteString("Total unscored\n")
 	} else {
 		fmt.Fprintf(&out, "Total %d/%d\n", *result.Total, result.MaxTotal)
+	}
+	for _, section := range result.Checks.Concision.Sections {
+		if section.Needed == "no" {
+			fmt.Fprintf(&out, "  Unneeded section starting at line %d (line %d) — %q\n", section.Start, section.Line, section.Reason)
+		}
+	}
+	for _, step := range result.Checks.Workflow {
+		for _, item := range step.questions() {
+			if item.check.Answer == "no" {
+				fmt.Fprintf(&out, "  %q — %s (line %d): %q\n", step.Step, item.name, item.check.Line, item.check.Reason)
+			}
+		}
 	}
 	var change string
 	if string(result.HighestValue) != "null" {
