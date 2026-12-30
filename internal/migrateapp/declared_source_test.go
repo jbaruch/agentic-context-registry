@@ -106,19 +106,46 @@ func TestMissingLocalLockProtectsEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := hashTreeWithModes(t, root)
-	for _, mode := range []string{"preview", "apply", "copied"} {
+	for _, mode := range []string{"preview", "apply"} {
 		args := []string{"migrate", "tessl", "--project", root, "--non-interactive"}
-		switch mode {
-		case "preview":
+		if mode == "preview" {
 			args = append(args, "--dry-run")
-		case "copied":
-			t.Setenv("ACR_STATE_HOME", t.TempDir())
 		}
 		_, stderr, exit := runCLI(t, app, args...)
-		requireCommandLine(t, stderr, args...)
-		if exit != cli.ExitOperational || !strings.Contains(stderr, "\nacr install ./package --project '"+root+"'\n") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
-			t.Errorf("missing lock %s: %d %s", mode, exit, stderr)
+		if exit != cli.ExitConflict || !strings.Contains(stderr, "CLAUDE.md") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
+			t.Fatalf("edited rule %s: %d %s", mode, exit, stderr)
 		}
+	}
+	// Without a receipt, the proposed managed bytes are the remaining proof.
+	if err := os.Remove(filepath.Join(root, ".agents", ".acr-applied.json")); err != nil {
+		t.Fatal(err)
+	}
+	before = hashTreeWithModes(t, root)
+	_, diag, code := runCLI(t, app, "migrate", "tessl", "--project", root, "--non-interactive")
+	if code != cli.ExitConflict || !strings.Contains(diag, "CLAUDE.md") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatalf("edited rule without receipt: %d %s", code, diag)
+	}
+	writeFile(t, root, "CLAUDE.md", content, 0644)
+	before = hashTreeWithModes(t, root)
+	args := []string{"migrate", "tessl", "--project", root, "--non-interactive"}
+	out, stderr, exit := runCLI(t, app, append(args, "--dry-run")...)
+	if exit != 0 || !strings.Contains(out, "Would rebuild .agents/registry.lock") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatalf("preview: %d %s %s", exit, out, stderr)
+	}
+	out, stderr, exit = runCLI(t, app, args...)
+	state, err := dependency.LoadState(root)
+	if exit != 0 || err != nil || len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Requested != dependency.RequestedLocal || !strings.Contains(out, "Rebuilt .agents/registry.lock") {
+		t.Fatalf("authorized recovery: %d %s %s %v", exit, out, stderr, err)
+	}
+	if err := os.Remove(filepath.Join(root, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	before = hashTreeWithModes(t, root)
+	_, stderr, exit = runCLI(t, app, args...)
+	requireCommandLine(t, stderr, args...)
+	if exit != cli.ExitOperational || !strings.Contains(stderr, "\nacr install file:package --project '"+root+"'\n") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatalf("copied declaration: %d %s", exit, stderr)
 	}
 }
 

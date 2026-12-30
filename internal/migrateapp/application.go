@@ -200,7 +200,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 		}
 		if len(report.Packages) == 0 && failure.Code == cli.CodeUnmappedPackage {
-			return cli.Result{Message: migrate.FormatCoexistenceNotes(report.Notes), Value: report}, failure
+			return cli.Result{Message: migrate.FormatCoexistenceNotes(report.Notes, report.Wrote), Value: report}, failure
 		}
 		return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, failure
 	}
@@ -264,7 +264,7 @@ func manualPackageSummary(report migrate.MigrationReport, inv cli.Invocation) st
 		if note.Code == "unsupported" && artifacts[note.Path] {
 			continue
 		}
-		text.WriteString(migrate.FormatCoexistenceNotes([]migrate.CoexistenceNote{note}))
+		text.WriteString(migrate.FormatCoexistenceNotes([]migrate.CoexistenceNote{note}, report.Wrote))
 	}
 	fmt.Fprintf(&text, "Still using Tessl:\n%s (root skill)\nAsk the publisher to move SKILL.md and its support files into a skill directory and reinstall through Tessl, or uninstall through Tessl and add the skill yourself.", strings.Join(manual, ", "))
 	return text.String()
@@ -329,6 +329,17 @@ func migrateCLIError(err error) *cli.Error {
 		// The field names a location, so it takes the token without its quotes.
 		field := cli.DiagnosticToken(conversionErr.Field)
 		return &cli.Error{ExitCode: cli.ExitOperational, Code: conversionErr.Code, TextMessage: conversionErr.TextMessage(), Message: diagnostic.Escape(conversionErr.Message), Field: field[1 : len(field)-1], Cause: err}
+	}
+	if failure, ok := errors.AsType[*cli.Error](err); ok {
+		return failure
+	}
+	if local := dependency.LocalCLIError(err); local != nil {
+		local.Actionable = true
+		local.TextMessage = diagnostic.AdviceText(err)
+		if source, ok := errors.AsType[*dependency.LocalSourceError](err); ok && source.Code == cli.CodeLocalSourceUnauthorized && source.InstallCommand != "" {
+			return local.WithMessage("Local authorization is required. Nothing was written. To authorize the directory, run\n%s", source.InstallCommand)
+		}
+		return local
 	}
 	var migrationErr *Error
 	if errors.As(err, &migrationErr) {

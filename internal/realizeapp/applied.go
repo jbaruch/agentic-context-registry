@@ -149,10 +149,30 @@ func CheckMissingLock(directory string) error {
 	if err != nil || !exists {
 		return err
 	}
-	ledger, err := realize.RecoveryLedger(file.Content)
-	conflict := cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: err}
-	if err != nil {
-		return conflict.WithMessage("Cannot verify %s: %v\nRestore the original lock from Git or a backup.", appliedPath, err)
+	return checkRecoveryReceipt(root, file, realize.Ledger{})
+}
+
+// Old or missing receipts may lack shared hosts. When recovering local pins,
+// verify unrecorded files against the proposed output before adopting them.
+func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realize.Ledger) error {
+	var ledger realize.Ledger
+	if file.BeforeExists {
+		var err error
+		ledger, err = realize.RecoveryLedger(file.Content)
+		if err != nil {
+			return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: err}.WithMessage("Cannot verify %s: %v\nRestore the original lock from Git or a backup.", appliedPath, err)
+		}
+	}
+	if len(proposed.Targets) != 0 {
+		recorded := make(map[string]bool, len(ledger.Targets))
+		for _, target := range ledger.Targets {
+			recorded[target.Path] = true
+		}
+		for _, target := range proposed.Targets {
+			if !recorded[target.Path] {
+				ledger.Targets = append(ledger.Targets, target)
+			}
+		}
 	}
 	configs := priorConfigOptions(ledger)
 	var edited []string
@@ -165,7 +185,7 @@ func CheckMissingLock(directory string) error {
 	if len(edited) == 0 {
 		return nil
 	}
-	return conflict.WithMessage("Nothing was written. Changed or unreadable outputs: %s\nRestore %s from Git or a backup, or move your edits and any personal content elsewhere and delete the listed files. Then run the same command again.", strings.Join(edited, ", "), dependency.LockFilename)
+	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("Nothing was written. Changed or unreadable outputs: %s\nRestore %s from Git or a backup, or move your edits and any personal content elsewhere and delete the listed files. Then run the same command again.", strings.Join(edited, ", "), dependency.LockFilename)
 }
 
 // Receipt-only paths can block a rebuild, but never authorize removing a file.

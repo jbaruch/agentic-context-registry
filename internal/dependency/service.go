@@ -734,18 +734,29 @@ func lockFor(state State, source string) *LockedDependency {
 	return &locked
 }
 
-// ResolveMissingTessl fills gaps in a migration plan without refreshing unrelated packages.
-func (service *Service) ResolveMissingTessl(ctx context.Context, state *State) error {
+// UnlockedLocalPaths lists declared directories that need a verified local pin.
+func (state State) UnlockedLocalPaths() []string {
+	var paths []string
+	for _, declaration := range state.Project.Dependencies {
+		if declaration.Requested == RequestedLocal && lockFor(state, declaration.Source) == nil {
+			paths = append(paths, declaration.Path)
+		}
+	}
+	return paths
+}
+
+// ResolveMissingMigrationLocks fills gaps in a migration plan without refreshing unrelated packages.
+func (service *Service) ResolveMissingMigrationLocks(ctx context.Context, root string, state *State) error {
 	pending := State{Project: Project{Freshness: state.Project.Freshness}}
 	for _, declaration := range state.Project.Dependencies {
-		if strings.HasPrefix(declaration.Source, "tessl:") && lockFor(*state, declaration.Source) == nil {
+		if (declaration.Requested == RequestedLocal || strings.HasPrefix(declaration.Source, "tessl:")) && lockFor(*state, declaration.Source) == nil {
 			pending.Project.Dependencies = append(pending.Project.Dependencies, declaration)
 		}
 	}
 	if len(pending.Project.Dependencies) == 0 {
 		return nil
 	}
-	resolved, _, err := service.resolveState(ctx, "", pending, nil)
+	resolved, _, err := service.resolveState(ctx, root, pending, nil)
 	if err != nil {
 		return err
 	}

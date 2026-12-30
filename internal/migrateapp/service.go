@@ -346,7 +346,8 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
-	if err := dependency.NewService(service.resolver).ResolveMissingTessl(ctx, &desired); err != nil {
+	localPaths := desired.UnlockedLocalPaths()
+	if err := dependency.NewService(service.resolver).ResolveMissingMigrationLocks(ctx, projectDirectory, &desired); err != nil {
 		return migrate.MigrationReport{}, err
 	}
 	desired.Project.Agents = selectedAgents(inventory)
@@ -382,6 +383,9 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	report, err = service.buildReport(ctx, projectDirectory, inventory, mappings, desired, preview, options.DryRun || options.Finalize)
 	if err != nil {
 		return migrate.MigrationReport{}, err
+	}
+	for _, path := range localPaths {
+		report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "local-lock-recovery", Path: path})
 	}
 	for _, plan := range vendorPlans {
 		report.Vendored = append(report.Vendored, migrate.VendoredPackage{Source: plan.Source, Destination: plan.Destination, Version: plan.Version, ContentHash: plan.ContentHash})
@@ -903,7 +907,7 @@ func (service *Service) resolveState(ctx context.Context, projectDirectory strin
 			state.Lock.Dependencies = append(state.Lock.Dependencies, locked)
 			continue
 		}
-		if scheme == dependency.SchemeTessl {
+		if scheme == dependency.SchemeTessl || requested == dependency.RequestedLocal {
 			continue
 		}
 		if candidate == nil {

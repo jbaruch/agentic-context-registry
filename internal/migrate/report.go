@@ -279,7 +279,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 	}
 	if report.Mode == "coexistence" && report.FinalizationReady && !report.Wrote && !report.DryRun {
 		fmt.Fprintf(&builder, "Already migrated for %s. No files changed.\n", strings.Join(report.Project.Agents, ", "))
-		builder.WriteString(FormatCoexistenceNotes(report.Notes))
+		builder.WriteString(FormatCoexistenceNotes(report.Notes, report.Wrote))
 		return builder.String()
 	}
 	state := "applied"
@@ -457,7 +457,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 		}
 	}
 	if removalPreview && len(report.EffectiveDiffs) == 0 {
-		builder.WriteString(FormatCoexistenceNotes(report.Notes))
+		builder.WriteString(FormatCoexistenceNotes(report.Notes, report.Wrote))
 		return builder.String()
 	}
 	writeOwnershipSection(&builder, "Tool-owned", report.ToolOwned)
@@ -470,14 +470,22 @@ func FormatCoexistenceText(report MigrationReport) string {
 	for _, diff := range report.EffectiveDiffs {
 		fmt.Fprintf(&builder, "  %s %s %s  %s\n", DiagnosticToken(diff.Package), diff.Kind, DiagnosticToken(diff.ID), diff.Reason)
 	}
-	builder.WriteString(FormatCoexistenceNotes(report.Notes))
+	builder.WriteString(FormatCoexistenceNotes(report.Notes, report.Wrote))
 	return builder.String()
 }
 
-// FormatCoexistenceNotes renders inventory guidance without implying a plan or apply.
-func FormatCoexistenceNotes(notes []CoexistenceNote) string {
+// FormatCoexistenceNotes describes planned or completed migration work.
+func FormatCoexistenceNotes(notes []CoexistenceNote, wrote bool) string {
 	var builder strings.Builder
 	for _, note := range notes {
+		if note.Code == "local-lock-recovery" {
+			verb := "Would rebuild"
+			if wrote {
+				verb = "Rebuilt"
+			}
+			fmt.Fprintf(&builder, "%s .agents/registry.lock from %s.\n", verb, DiagnosticToken(note.Path))
+			continue
+		}
 		if note.Code == "duplicate-effect" {
 			fmt.Fprintf(&builder, "WARNING duplicate-effect %s: %s + %s\n", note.Event, note.Tessl, DiagnosticToken(note.ACR))
 			continue

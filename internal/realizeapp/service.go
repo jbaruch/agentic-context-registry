@@ -953,6 +953,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			if err := checkReceiptCoverage(ctx, root, appliedBefore, merged); err != nil {
 				return nil, err
 			}
+			if len(live.UnlockedLocalPaths()) != 0 {
+				if err := checkRecoveryReceipt(root, appliedBefore, merged); err != nil {
+					return nil, err
+				}
+			}
 		}
 		nextState := state
 		completeTracked := tracked && len(selected) == 0
