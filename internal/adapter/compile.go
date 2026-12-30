@@ -159,7 +159,7 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 		var notices []Notice
 		switch kind {
 		case OutputGeneratedFile:
-			intent, err = compileGeneratedFile(project, previousTargetPtr, target, group)
+			intent, err = compileGeneratedFile(project, previousTargetPtr, target, group, len(previous.Targets) == 0)
 		case OutputMarkdownInclude:
 			intent, notices, err = compileMarkdown(ctx, project, compiler, target, group, previousTargetPtr)
 		case OutputConfigMerge:
@@ -311,7 +311,7 @@ func validateOutputShape(output Output) error {
 	return nil
 }
 
-func compileGeneratedFile(project Snapshot, previous *realize.Target, target string, group []taggedOutput) (realize.Intent, error) {
+func compileGeneratedFile(project Snapshot, previous *realize.Target, target string, group []taggedOutput, ledgerless bool) (realize.Intent, error) {
 	if len(group) != 1 {
 		return realize.Intent{}, &MalformedOutputError{Target: target, Reason: "more than one adapter rendered a generated-file output for the same target"}
 	}
@@ -336,6 +336,9 @@ func compileGeneratedFile(project Snapshot, previous *realize.Target, target str
 		Action: realize.ActionEnsure, Path: target, Content: file.Content,
 		Mode: uint32(tagged.output.Mode.Perm()), Ownership: realize.OwnershipGenerated,
 		Entries: []realize.Entry{entry}, ObservedHash: observed.Hash,
+		// Without any ledger, the reserved destination identifies ACR's older
+		// output. A ledger that omits the path means someone else wrote it.
+		RecoverGenerated: exists && ledgerless && namespacedOutput(tagged.descriptor.ID, target, file.Owner),
 	}, nil
 }
 

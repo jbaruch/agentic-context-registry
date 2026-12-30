@@ -260,12 +260,21 @@ func validateDesiredConfig(path string, format adapter.ConfigFormat, desired []a
 }
 
 // MatchesOutput checks whole generated files and only the managed parts of shared hosts.
+// A removed Markdown block loses nothing when ACR writes it again.
 func MatchesOutput(previous realize.Target, content []byte, format adapter.ConfigFormat) bool {
 	if len(previous.Entries) > 0 && previous.Entries[0].ArtifactKind == realize.ArtifactFile {
 		return hashBytes(content) == previous.OutputHash
 	}
 	if format == "" {
-		return VerifyMarkdownProjectOwnership(previous.Path, content, &previous) == nil
+		blocks, err := parseMarkdownBlocks(previous.Path, content)
+		recorded := make(map[string]string, len(previous.Entries))
+		for _, entry := range previous.Entries {
+			recorded[adapter.CanonicalMarkdownBlockID(adapter.OwnerRef{Source: entry.Source, ArtifactID: entry.ArtifactID}, entry.Adapter)] = entry.ManagedHash
+		}
+		return err == nil && !slices.ContainsFunc(blocks, func(block markdownBlock) bool {
+			hash, ok := recorded[block.id]
+			return ok && hash != hashBytes(block.raw)
+		})
 	}
 	document, err := parseConfigDocument(format, previous.Path, content, false)
 	if err != nil {

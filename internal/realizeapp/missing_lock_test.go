@@ -421,10 +421,10 @@ func TestMissingLockInstallRetry(t *testing.T) {
 			if err := os.Symlink(link, filepath.Join(root, support)); err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range []string{dependency.LockFilename, appliedPath} {
-				if err := os.Remove(filepath.Join(root, name)); err != nil {
-					t.Fatal(err)
-				}
+			// The receipt still identifies the owner's edit. Without it, the
+			// reserved destination marks the file as ACR's older output.
+			if err := os.Remove(filepath.Join(root, dependency.LockFilename)); err != nil {
+				t.Fatal(err)
 			}
 			t.Setenv("ACR_STATE_HOME", t.TempDir())
 			before := hashProjectTree(t, root)
@@ -447,7 +447,11 @@ func TestMissingLockInstallRetry(t *testing.T) {
 			if !reflect.DeepEqual(native, projectFiles(t, root)) || !strings.Contains(diag, "agents.yaml and .agents/registry.lock were written.") || !strings.Contains(diag, "Move the listed files elsewhere, then run") {
 				t.Fatal(diag)
 			}
-			for path, reason := range map[string]string{skill: "differs from what ACR would write", hook: "mode 0644 differs from expected 0755", support: "symlink or special file"} {
+			edited := "differs from its recorded output"
+			if tc.agent == "antigravity" {
+				edited = "differs from what ACR would write" // The shared tree has no reserved destination.
+			}
+			for path, reason := range map[string]string{skill: edited, hook: "mode 0644 differs from expected 0755", support: "symlink or special file"} {
 				if !strings.Contains(diag, "- "+path+": "+reason) {
 					t.Fatalf("unreported %s: %s", path, diag)
 				}

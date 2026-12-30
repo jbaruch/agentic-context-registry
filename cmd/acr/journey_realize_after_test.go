@@ -412,7 +412,7 @@ func TestFreshnessPreservesLockOnUnownedGitHubSkill(t *testing.T) {
 	}
 	reverify2Put(t, project.root, skill, "Personal edits\n", 0644)
 	out = project.run(4, "freshness", "run", "--policy", "install")
-	if !strings.Contains(out.stderr, skill+": differs from what ACR would write") || !strings.Contains(out.stderr, retry) {
+	if !strings.Contains(out.stderr, skill+": differs from its recorded output") || !strings.Contains(out.stderr, retry) {
 		t.Fatal(out.stderr)
 	}
 	if err := os.Rename(project.path(skill), project.path("edited.md")); err != nil {
@@ -742,20 +742,19 @@ func TestInstallDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 		assertProjectFile(t, project, ".claude/settings.json", settings, 0644)
 		project.run(0, "check")
 	})
-	t.Run("edited managed block without lock or receipt", func(t *testing.T) {
+	// Without a receipt too, the marker alone identifies an older block, as in a fresh clone.
+	t.Run("edited managed block without lock", func(t *testing.T) {
 		project := newJourneyProject(t, github)
 		project.run(0, "install", plugin.source, "--agent", "codex", "--freshness", "none", "--non-interactive")
-		for _, file := range []string{dependency.LockFilename, ".agents/.acr-applied.json"} {
-			if err := os.Remove(project.path(file)); err != nil {
-				t.Fatal(err)
-			}
+		if err := os.Remove(project.path(dependency.LockFilename)); err != nil {
+			t.Fatal(err)
 		}
 		body := readProjectFile(t, project, "AGENTS.md")
 		reverify2Put(t, project.root, "AGENTS.md", strings.Replace(body, "Verified facts only", "Personal edits", 1), 0644)
 		edited := readProjectFile(t, project, "AGENTS.md")
 		out := project.run(4, "install")
 		assertProjectFile(t, project, "AGENTS.md", edited, 0644)
-		if !strings.Contains(out.stderr, "AGENTS.md: differs from what ACR would write") {
+		if !strings.Contains(out.stderr, "AGENTS.md: differs from its recorded output") {
 			t.Fatal(out.stderr)
 		}
 	})

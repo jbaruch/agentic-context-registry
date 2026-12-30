@@ -646,6 +646,25 @@ func RebaseMarkdownReferences(content []byte, references SkillReferences) []byte
 	return packageref.RebaseMarkdownReferences(content, references)
 }
 
+// namespacedOutput checks the exact destination this adapter reserves for
+// the artifact. A similar name in a project directory proves nothing.
+func namespacedOutput(id, target string, owner OwnerRef) bool {
+	root := nativeRoot(id)
+	name, err := NativeArtifactName(owner.Source, owner.ArtifactID)
+	if root == "" || err != nil {
+		return false
+	}
+	switch owner.Kind {
+	case ArtifactSkill:
+		return strings.HasPrefix(target, root+"/skills/"+name+"/")
+	case ArtifactScript:
+		return id != "antigravity" && id != "grok" && id != "copilot" && target == root+"/scripts/"+name+"/"+SourceBasename(owner.SourcePath)
+	case ArtifactHook:
+		return target == root+"/hooks/"+name+"/"+SourceBasename(owner.SourcePath)
+	}
+	return false
+}
+
 func nativeRoot(id string) string {
 	switch id {
 	case "claude-code":

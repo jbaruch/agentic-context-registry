@@ -180,10 +180,12 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 		entry.recorded = target
 		outputs[target.Path] = entry
 	}
+	delivered := deliveredArtifacts{}
 	for i := range intents {
 		entry := outputs[intents[i].Path]
 		entry.intended = &intents[i]
 		outputs[intents[i].Path] = entry
+		delivered.add(intents[i].Entries)
 	}
 	for path, entry := range outputs {
 		if _, blocked := blockers[path]; blocked {
@@ -210,13 +212,13 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 			if bytes.Equal(live.Content, intent.Content) {
 				continue
 			}
-			if !intent.ManagedIntact {
+			// Markers, hook signatures and reserved paths identify ACR's older
+			// output. A receipt below can still show that the owner edited it.
+			if !intent.ManagedIntact && !intent.RecoverGenerated {
 				blockers[path] = "differs from what ACR would write"
+				continue
 			}
-			if !intent.ManagedIntact || intent.Ownership == realize.OwnershipShared {
-				continue // A shared merge keeps every byte outside ACR's entries.
-			}
-		} else if !entry.retiring && intents != nil && entry.recorded.Ownership == realize.OwnershipGenerated {
+		} else if !entry.retiring && intents != nil && entry.recorded.Ownership == realize.OwnershipGenerated && !delivered.has(entry.recorded) {
 			blockers[path] = "no longer selected"
 			continue
 		}
@@ -238,6 +240,20 @@ func checkUnownedIntents(root *os.Root, committed realize.Ledger, blockers adapt
 	}
 	unowned := slices.DeleteFunc(slices.Clone(intents), func(intent realize.Intent) bool { return owned[intent.Path] })
 	return checkRecoveryReceipt(root, realize.StateFile{}, realize.Ledger{}, blockers, unowned...)
+}
+
+// An artifact the same agent still receives under a new file name leaves its
+// old file unreferenced. Any other unrecorded output may still run.
+type deliveredArtifacts map[[3]string]bool
+
+func (d deliveredArtifacts) add(entries []realize.Entry) {
+	for _, e := range entries {
+		d[[3]string{e.Source, e.ArtifactID, e.Adapter}] = true
+	}
+}
+
+func (d deliveredArtifacts) has(target realize.Target) bool {
+	return slices.ContainsFunc(target.Entries, func(e realize.Entry) bool { return d[[3]string{e.Source, e.ArtifactID, e.Adapter}] })
 }
 
 func blockedFailure(paths adapter.BlockedOutputs, status, command string) *cli.Error {
@@ -263,8 +279,10 @@ func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.State
 		return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: err}.WithMessage("Cannot verify prior outputs from %s: %v\nRestore the original lock from backup before retrying.", appliedPath, err)
 	}
 	covered := make(map[string]bool, len(next.Targets))
+	delivered := deliveredArtifacts{}
 	for _, target := range next.Targets {
 		covered[target.Path] = true
+		delivered.add(target.Entries)
 	}
 	// A verified layout migration accounts for these files by retiring them.
 	for _, target := range retiring {
@@ -272,7 +290,7 @@ func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.State
 	}
 	var paths []string
 	for _, target := range previous.Targets {
-		if covered[target.Path] {
+		if covered[target.Path] || delivered.has(target) {
 			continue
 		}
 		if _, err := root.Lstat(target.Path); !errors.Is(err, os.ErrNotExist) {
