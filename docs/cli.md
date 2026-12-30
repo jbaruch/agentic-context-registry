@@ -509,8 +509,15 @@ temporary directories and the Go build cache. Claude Code 2.1.314 or later suppo
 the required [working-directory write restriction](https://code.claude.com/docs/en/permissions#block-file-tool-reads-and-writes-outside-the-working-directories).
 
 For Codex, export `CODEX_API_KEY` and select `--runner codex`. ACR uses a fresh home
-for each invocation and pins the skill review model for both roles. The solver
-can read package files and returns its answer as text. ACR requests disabled shell tools for the judge.
+for each invocation and pins the skill review model for both roles. Before
+any paid call, ACR runs an offline `codex sandbox` read of a sample `SKILL.md`
+inside ACR’s file-write sandbox. The solver has read access to the workspace
+and [minimal runtime paths](https://learn.chatgpt.com/docs/permissions).
+If the read fails, ACR stops with `eval_runner_unavailable`. On macOS with
+Codex 0.180.0, the nested sandbox failed with `sandbox_apply: Operation not permitted`.
+Choose another runner or a host where the probe succeeds.
+
+The solver returns its answer as text. ACR requests disabled shell tools for the judge.
 On Codex 0.180.0, the offline feature list reports `shell_tool=false` and
 `unified_exec=true` with both disable flags. The effective tool inventory is
 unverified. ACR rejects reported judge tool activity and model reroutes. Codex uses a wall-clock

@@ -108,6 +108,7 @@ func testNativeFailures(t *testing.T, cases []nativeFailureCase) {
 			write(t, dir, name, `#!/bin/bash
 set -euo pipefail
 if [[ "$1" == --version ]]; then echo "`+version+`"; exit 0; fi
+if [[ "$1" == sandbox ]]; then exec /bin/cat SKILL.md; fi
 /bin/cat >/dev/null
 if [[ -x "${0%/*}/hook" ]]; then exec "${0%/*}/hook"; fi
 /bin/cat "${0%/*}/stderr" >&2

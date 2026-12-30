@@ -23,17 +23,23 @@ func TestCodexEval(t *testing.T) {
 set -euo pipefail
 echo "$*" >> "$HOME/launch"
 if [[ "$1" == --version ]]; then echo 'codex-cli 0.180.0'; exit 0; fi
+reads='permissions.eval.filesystem={":workspace_roots"="read",":minimal"="read"}'
+if [[ "$1" == sandbox ]]; then
+  [[ "$*" == "sandbox -P eval -c permissions.eval.network.enabled=false -c $reads -- /bin/cat SKILL.md" && -z "${CODEX_API_KEY:-}" ]]
+  exec /bin/cat SKILL.md
+fi
 [[ "$CODEX_HOME" == "$PWD/.tmp/.codex" && "$HOME" == "$TMPDIR" && -z "${GIT_DIR:-}" ]]
 if [[ -d .git ]]; then
   prefix=(--dangerously-bypass-hook-trust --ask-for-approval never exec)
 else
+  reads='permissions.eval.filesystem={":workspace_roots"="read"}'
   prefix=(--ask-for-approval never exec --ignore-user-config --disable goals --disable remote_plugin --disable memories
           --disable tool_suggest --disable hooks --disable shell_tool --disable unified_exec --disable multi_agent_v2
           --disable browser_use --disable computer_use --disable code_mode -c project_doc_max_bytes=0 -c skills.include_instructions=false)
 fi
 expected=("${prefix[@]}" --ephemeral --ignore-rules --skip-git-repo-check --web-search disabled --no-read-memories --no-subagents
           --disable apps --disable plugins --disable image_generation -c 'mcp_servers={}' -c "shell_environment_policy.inherit='none'"
-          -c "default_permissions='eval'" -c permissions.eval.network.enabled=false -c 'permissions.eval.filesystem={":workspace_roots"="read"}'
+          -c "default_permissions='eval'" -c permissions.eval.network.enabled=false -c "$reads"
           --model gpt-6.2-sol --json -)
 [[ "$#" -eq "${#expected[@]}" ]]
 actual=("$@")
@@ -76,6 +82,26 @@ echo '{"type":"turn.completed","usage":{}}'
 	}
 	if _, err := os.Stat(filepath.Join(bin, "leak")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("escaped sandbox: %v", err)
+	}
+}
+
+func TestCodexSandboxUnavailable(t *testing.T) {
+	source := checkout(t, "a")
+	commitFixture(t, source)
+	bin := t.TempDir()
+	exe, prepare, _ := native("codex")
+	write(t, bin, exe, `#!/bin/bash
+set -euo pipefail
+case "$1" in
+  --version) echo 'codex-cli 0.180.0' ;;
+  sandbox) exit 71 ;;
+  *) echo 'unexpected paid launch' >&2; exit 1 ;;
+esac
+`)
+	input := cli.Invocation{EvalRun: true, EvalRunner: "codex", EvalRepeats: 3}
+	result, err := runInstalled(t.Context(), input, source, "fixture", filepath.Join(bin, exe), prepare)
+	if err == nil || !strings.Contains(err.Error(), "Codex sandbox") || result.Value != nil {
+		t.Fatalf("expected sandbox refusal before evaluation, got %+v, %v", result, err)
 	}
 }
 

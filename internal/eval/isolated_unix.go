@@ -67,6 +67,17 @@ func evalVersion(ctx context.Context, executable, template, name string) (string
 	if err != nil || len(fields) < 2 || fields[0] != name || !agentexec.SafeIdentifier(fields[1]) {
 		return "", failure("eval_runner_unavailable", "Check %s --version and host sandbox availability.", filepath.Base(executable))
 	}
+	if name == "codex-cli" {
+		// Starting the CLI alone does not exercise its nested command sandbox.
+		if err := os.WriteFile(filepath.Join(probe, "SKILL.md"), []byte("probe"), 0600); err != nil {
+			return "", err
+		}
+		exe, args := scratchCommand(probe, executable, []string{"sandbox", "-P", "eval", "-c", codexNetwork, "-c", codexSolverReads, "--", "/bin/cat", "SKILL.md"})
+		data, err := agentexec.Capture(ctx, probe, exe, append(env, "CODEX_HOME="+filepath.Join(probe, ".tmp")), 5, args...)
+		if err != nil || string(data) != "probe" {
+			return "", failure("eval_runner_unavailable", "Codex sandbox could not read SKILL.md inside ACR’s sandbox. Choose another runner or host.")
+		}
+	}
 	return fields[1], nil
 }
 

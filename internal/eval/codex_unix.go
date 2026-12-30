@@ -20,6 +20,8 @@ import (
 )
 
 const codexModel = "gpt-6.2-sol"
+const codexSolverReads = `permissions.eval.filesystem={":workspace_roots"="read",":minimal"="read"}`
+const codexNetwork = "permissions.eval.network.enabled=false"
 
 func prepareCodex(ctx context.Context, executable, dir string, rev revision, report *runReport) (runner, []cli.Notice, error) {
 	if err := rev.install(ctx, dir, codex.New()); err != nil {
@@ -32,17 +34,13 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 	report.AgentVersion = version
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
 		prefix := []string{"--ask-for-approval", "never", "exec"}
-		args := []string{"--ephemeral", "--ignore-rules",
-			"--skip-git-repo-check", "--web-search", "disabled", "--no-read-memories", "--no-subagents",
-			"--disable", "apps", "--disable", "plugins", "--disable", "image_generation",
-			"-c", "mcp_servers={}", "-c", "shell_environment_policy.inherit='none'",
-			"-c", "default_permissions='eval'", "-c", "permissions.eval.network.enabled=false",
-			"-c", `permissions.eval.filesystem={":workspace_roots"="read"}`, "--model", codexModel, "--json", "-"}
+		reads := codexSolverReads
 		home := filepath.Join(in.dir, ".tmp", ".codex")
 		if err := os.MkdirAll(home, 0700); err != nil {
 			return invocationResult{}, errors.Join(errWorkspace, err)
 		}
 		if in.role == judge {
+			reads = `permissions.eval.filesystem={":workspace_roots"="read"}`
 			prefix = append(prefix, "--ignore-user-config", "--disable", "goals", "--disable", "remote_plugin", "--disable", "memories", "--disable", "tool_suggest", "--disable", "hooks", "--disable", "shell_tool", "--disable", "unified_exec",
 				"--disable", "multi_agent_v2", "--disable", "browser_use", "--disable", "computer_use",
 				"--disable", "code_mode", "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false")
@@ -56,6 +54,11 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 				prefix = append([]string{"--dangerously-bypass-hook-trust"}, prefix...)
 			}
 		}
+		args := []string{"--ephemeral", "--ignore-rules",
+			"--skip-git-repo-check", "--web-search", "disabled", "--no-read-memories", "--no-subagents",
+			"--disable", "apps", "--disable", "plugins", "--disable", "image_generation",
+			"-c", "mcp_servers={}", "-c", "shell_environment_policy.inherit='none'",
+			"-c", "default_permissions='eval'", "-c", codexNetwork, "-c", reads, "--model", codexModel, "--json", "-"}
 		return runIsolated(ctx, executable, in, append(prefix, args...), []string{"CODEX_HOME=" + home, "CODEX_API_KEY=" + os.Getenv("CODEX_API_KEY")}, func(r io.Reader) (invocationResult, error) {
 			return readCodex(r, rev, in)
 		})
