@@ -298,19 +298,6 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		if identity, parseErr := dependency.ParseVendorSource(d.Source); parseErr == nil {
 			existingVendors[identity.FullName()] = true
 		}
-		if d.Requested == dependency.RequestedLocal {
-			if _, locked := lockBySource(existing.Lock.Dependencies, d.Source); locked {
-				continue
-			}
-			arg := d.Path
-			if !filepath.IsAbs(arg) && !strings.HasPrefix(arg, "../") {
-				arg = "./" + arg
-			}
-			install := cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "install", arg)
-			return migrate.MigrationReport{}, recoveryError(cli.CodeLocalSourceUnauthorized,
-				"Missing local entry in "+dependency.LockFilename+". Migration cannot verify managed edits.",
-				"Restore the original lock or back up your edits before running", nil, install)
-		}
 	}
 	policy, _ := freshness.Resolve(existing.Project.Freshness, string(freshness.PolicyInstall), options.InstallLatest)
 	base.Project.Freshness = string(policy)
