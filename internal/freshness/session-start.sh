@@ -123,6 +123,7 @@ if not (isinstance(message, str) and message and not busy_notice(message) and
     fcntl.flock(lock, fcntl.LOCK_UN)
     retry = " ".join(map(shlex.quote, args))
     failed = True
+    always_deliver = False
     try:
         check = subprocess.Popen(args, env=child_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, start_new_session=True)
@@ -152,20 +153,22 @@ if not (isinstance(message, str) and message and not busy_notice(message) and
                 output = b""
         failed = check.returncode != 0
         message = output.decode(errors="replace").rstrip("\n")
+        applied = any(line.startswith(("restart_required: ", "freshness_updated: ")) for line in message.split("\n"))
+        if timed_out and failed and not outdated and not applied:
+            message = ""  # The cause may describe inputs that have since changed.
         if timed_out and not message:
-            failed = True
+            failed = always_deliver = True
             message = f"The update check timed out. Check now with `{shlex.join([acr, 'outdated', '--project', str(root)])}`."
         elif timed_out and failed:
             message = "The update check timed out.\n" + message
         elif failed and not message:
             message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
         if timed_out and failed and not outdated:
-            # The install may have updated its own lock before cancellation.
-            fingerprint = inputs()
             message += f"\nIf an install was interrupted, recover with `{shlex.join([acr, 'realize', '--project', str(root)])}`."
-    # Outdated advice describes an observation. A successful install reports
-    # actions it already took, including any required restart.
-    bound_to_inputs = failed or outdated
+        always_deliver = not outdated and (always_deliver or applied)
+    # Changes already made and interrupted installs always need a notice. Any
+    # other result describes the inputs read when the check started.
+    bound_to_inputs = not always_deliver
     fcntl.flock(lock, fcntl.LOCK_EX)
     record = read_record()
     if record.get("pid") != owner["pid"] or record.get("start") != owner["start"]:
