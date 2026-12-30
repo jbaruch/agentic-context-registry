@@ -279,6 +279,7 @@ func StateTransactionCLIError(err error) *cli.Error {
 		code = cli.CodeUnsupportedJournalVersion
 	case errors.As(err, &busy):
 		code = cli.CodeTransactionBusy
+		actionable = busy.Actionable()
 	case errors.As(err, &unavailable):
 		code = cli.CodeTransactionLockUnavailable
 	default:
