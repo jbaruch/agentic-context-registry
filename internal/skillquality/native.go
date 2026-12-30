@@ -172,7 +172,8 @@ func copyCursorTeam(destination string) error {
 	return nil
 }
 
-// Keep only the overlap needed to recognize a diagnostic across writes.
+// Keep the unfinished line to recognize a diagnostic across writes. A line about
+// an MCP server says nothing about the agent's own account.
 type reviewStderr struct {
 	tail    string
 	failure attemptFailure
@@ -182,12 +183,17 @@ func (s *reviewStderr) Write(p []byte) (int, error) {
 	if s.failure == "quota exhausted" {
 		return len(p), nil
 	}
-	text := s.tail + string(p)
-	if cause := classifyNativeFailure(text); cause != errAgentFailed && (s.failure == "" || cause != "authentication failed") {
-		s.failure = cause
+	lines := strings.Split(s.tail+string(p), "\n")
+	for _, line := range lines {
+		if strings.Contains(strings.ToLower(line), "mcp") {
+			continue
+		}
+		if cause := classifyNativeFailure(line); cause != errAgentFailed && (s.failure == "" || cause != "authentication failed") {
+			s.failure = cause
+		}
 	}
-	const overlap = len("access token could not be refreshed") - 1
-	s.tail = strings.Clone(text[max(0, len(text)-overlap):])
+	last := lines[len(lines)-1]
+	s.tail = strings.Clone(last[max(0, len(last)-1024):])
 	return len(p), nil
 }
 

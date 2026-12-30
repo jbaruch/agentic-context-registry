@@ -192,9 +192,7 @@ func (r agentReview) outcome(lines []string, out *reviewResult) error {
 		}
 	}
 	cause := r.pending
-	// An agent that answered was signed in, so a login warning concerns something else.
-	unrelated := r.done && r.stderr == "authentication failed"
-	if r.exit != nil && r.stderr != "" && (cause == "" || cause == errAgentFailed) && !unrelated {
+	if r.exit != nil && r.stderr != "" && (cause == "" || cause == errAgentFailed) {
 		cause = r.stderr
 	}
 	advice := map[attemptFailure]string{

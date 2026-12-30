@@ -688,9 +688,9 @@ func TestProjectReviewOutcomes(t *testing.T) {
 		const crash = "exited unsuccessfully"
 		const mcpWarning = "warning: MCP authentication failed"
 		tests := []scenario{
-			{"empty", "", "", "unexpected EOF", crash},
+			{"empty", "", mcpWarning, "unexpected EOF", crash},
 			{"malformed", "{bad", "", "invalid native review response", crash},
-			{"unterminated", unterminated, "", "unexpected EOF", crash},
+			{"unterminated", unterminated, mcpWarning, "unexpected EOF", crash},
 			{"partial", prefix + fmt.Sprintf(a.answer, `"{"`) + end, mcpWarning, "truncated JSON review", "truncated JSON review"},
 			{"partial with quota", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "quota exhausted", "truncated JSON review", "quota exhausted"},
 			{"invalid", prefix + fmt.Sprintf(a.answer, `"{}"`) + end, "", "missing field", crash},
@@ -717,7 +717,8 @@ func TestProjectReviewOutcomes(t *testing.T) {
 		case "claude":
 			tests = append(tests, scenario{"inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "", "inventory", "inventory"})
 		case "copilot":
-			tests = append(tests, scenario{"session error", "malformed\n" + `{"type":"session.error","data":{"message":"service interrupted"}}` + end, "", "native review failed", crash})
+			tests = append(tests, scenario{"session error", "malformed\n" + `{"type":"session.error","data":{"message":"service interrupted"}}` + end, "", "native review failed", crash},
+				scenario{"no answer", a.end, "not logged in", "review is not JSON", "authentication failed"})
 		}
 		for _, tc := range tests {
 			for _, status := range []string{"clean", "exit 17", "deadline"} {
@@ -758,7 +759,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 						t.Fatal(out, stderr)
 					}
 					middle := rows[1]
-					stop := want == crash || want == a.diagnosis || want == "quota exhausted" || want == "inventory"
+					stop := want == crash || want == a.diagnosis || want == "quota exhausted" || want == "authentication failed" || want == "inventory"
 					if stop {
 						if calls != 2 || rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "middle/SKILL.md") {
 							t.Fatal(stderr)
