@@ -313,10 +313,20 @@ func (walk *grokSkillWalk) directory(visible, source string, ancestors map[strin
 		return err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 && entry.Name() != "SKILL.md" {
+		name := entry.Name()
+		// Grok opens SKILL.md by name, so on a case-insensitive disk any
+		// spelling of that same file counts.
+		if name != "SKILL.md" && strings.EqualFold(name, "SKILL.md") {
+			opened, openErr := root.Lstat(path.Join(source, "SKILL.md"))
+			listed, listErr := entry.Info()
+			if openErr == nil && listErr == nil && os.SameFile(opened, listed) {
+				name = "SKILL.md"
+			}
+		}
+		if !entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 && name != "SKILL.md" {
 			continue
 		}
-		if err := walk.directory(path.Join(visible, entry.Name()), path.Join(source, entry.Name()), ancestors, visit); err != nil {
+		if err := walk.directory(path.Join(visible, name), path.Join(source, name), ancestors, visit); err != nil {
 			return err
 		}
 	}
@@ -380,7 +390,7 @@ func grokSkillName(filename string, content []byte) (string, error) {
 		return strings.Trim(grokSkillSeparators.ReplaceAllString(strings.ToLower(value), "-"), "-")
 	}
 	first, header, _ := bytes.Cut(content, []byte("\n"))
-	if bytes.Equal(bytes.TrimSuffix(first, []byte("\r")), []byte("---")) {
+	if bytes.Equal(bytes.TrimRight(first, " \t\r"), []byte("---")) {
 		name, err := grokMetadataName(header)
 		if err != nil {
 			return "", cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Cause: err, Actionable: true}.WithMessage("cannot verify Grok skill name in %s: %v; correct the YAML frontmatter and retry", filename, err)

@@ -1467,6 +1467,27 @@ func TestGrokReadsNameBesideUnquotedDescription(t *testing.T) {
 	}
 }
 
+func TestGrokFindsOtherSkillFileSpellings(t *testing.T) {
+	for _, test := range []struct{ name, file, opening string }{
+		{"lowercase filename", "skill.md", "---"},
+		{"space after opening marker", "SKILL.md", "--- "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, app := grokSkillFixture(t, []string{"grok"}, false)
+			filename := filepath.Join(root, ".grok/skills/legacy", test.file)
+			writeFixture(t, filename, []byte(test.opening+"\nname: guide\n---\nOld revision.\n"), 0644)
+			if _, err := os.Stat(filepath.Join(filepath.Dir(filename), "SKILL.md")); err != nil {
+				t.Skip("this disk distinguishes skill.md from SKILL.md")
+			}
+			before := hashProjectTree(t, root)
+			_, stderr, status := runCLI(t, app, "check", "--project", root)
+			if status == cli.ExitSuccess || !strings.Contains(stderr, "Extra discovered skills would remain: .grok/skills/legacy/SKILL.md") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+				t.Fatalf("duplicate skill was missed: exit %d, %s", status, stderr)
+			}
+		})
+	}
+}
+
 func TestGrokNumericNameSurvivesDescriptionQuoting(t *testing.T) {
 	root, loader, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource)
 	skill := filepath.Join(loader.packages[firstSource].root, "skills/skill0")
