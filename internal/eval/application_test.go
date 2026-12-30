@@ -161,7 +161,7 @@ func TestOfflinePreview(t *testing.T) {
 	}
 	code, out, stderr := invokeWithEnv(t, env, dir, "--runner", "grok")
 	out += stderr
-	for _, part := range []string{"36 invocations", "270 minutes", "check (stop)", "host code", "judge model", "detached", "read-only", "activation unverified", "your own login", "3 scenarios", "(1 criterion)"} {
+	for _, part := range []string{"36 invocations", "270 minutes", "check (stop)", "host code", "judge model", "even if a child never detaches itself", "read-only", "activation unverified", "your own login", "3 scenarios", "(1 criterion)"} {
 		if code != 0 || !strings.Contains(strings.ToLower(out), strings.ToLower(part)) {
 			t.Errorf("missing %q: %s %s", part, out, stderr)
 		}
@@ -206,6 +206,10 @@ func TestEvalRunnerSelection(t *testing.T) {
 	code, out, errout := invokeWithEnv(t, env, dir, "--runner", "claude")
 	if code != cli.ExitUsage || !strings.Contains(errout, "--runner claude-code") {
 		t.Fatalf("review alias: %d %s %s", code, out, errout)
+	}
+	code, out, errout = invokeWithEnv(t, env, dir, "--runner", "claude-code")
+	if code != 0 || !strings.Contains(out+errout, "User settings and instructions") {
+		t.Fatalf("missing solve settings notice: %s %s", out, errout)
 	}
 	code, out, errout = invokeWithEnv(t, env, dir, "--runner", "codex")
 	out += errout

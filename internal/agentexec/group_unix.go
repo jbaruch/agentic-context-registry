@@ -56,6 +56,6 @@ func ownGroup(ctx context.Context, cmd *exec.Cmd) (*group, error) {
 		return nil, errors.Join(ErrStart, err)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: anchor.Process.Pid}
-	cmd.Cancel = signal
-	return &group{signal, release}, nil
+	cmd.Cancel = sync.OnceValue(signal)
+	return &group{cmd.Cancel, release}, nil
 }

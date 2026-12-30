@@ -43,11 +43,11 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(workspace)) }()
 	pinned := filepath.Join(workspace, "source")
-	commit, err := snapshot(ctx, dir, pinned)
+	rev, err := snapshot(ctx, dir, pinned)
 	if err != nil {
 		return result, err
 	}
-	pkg, scenarios, err := loadSuite(input, pinned)
+	pkg, scenarios, err := selectSuite(input, pinned, rev.pkg)
 	if err != nil {
 		return result, err
 	}
@@ -61,7 +61,7 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 	if err != nil {
 		return result, err
 	}
-	probe, args := solveCommand(probeDir, executable, []string{"--version"})
+	probe, args := scratchCommand(probeDir, executable, []string{"--version"})
 	infoBytes, err := agentexec.Capture(ctx, probeDir, probe, nil, 1024, args...)
 	if err != nil {
 		return result, failure("eval_runner_unavailable", "Enable %s to run Claude with scratch-only writes.", probe)
@@ -81,7 +81,7 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 		if pathErr != nil {
 			return result, pathErr
 		}
-		err = saveResults(ctx, dir, suitePath, commit, version, time.Now().UTC(), report)
+		err = saveResults(ctx, dir, suitePath, rev.commit, version, time.Now().UTC(), report)
 		if err == nil {
 			message += "\nResults written to " + filepath.Join(suitePath, "results.json") + "."
 		}

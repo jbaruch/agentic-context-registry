@@ -28,6 +28,10 @@ if [ "$1" = "--version" ]; then
 exit 0
 fi
 cat >/dev/null
+if [ -n "${EVAL_FIXTURE_SENTINEL:-}" ]; then
+  if (echo changed > "$EVAL_FIXTURE_SENTINEL") 2>/dev/null; then exit 4; fi
+  [ "$TMPDIR" = "$PWD/.tmp" ] && [ "$CLAUDE_CODE_TMPDIR" = "$TMPDIR" ] && touch "$TMPDIR/private" || exit 5
+fi
 case " $* " in
 *" --restricted "*)
 printf '%%s\n' '{"type":"system","subtype":"init","model":"judge","tools":[],"mcp_servers":[]}' %s '{"type":"result","subtype":"success","is_error":false,"result":"{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}"}'
@@ -246,15 +250,14 @@ func TestCaseAliasedExecutable(t *testing.T) {
 	}
 }
 
-func TestScratchOnlySolve(t *testing.T) {
+func TestScratchOnlySolveAndJudge(t *testing.T) {
 	src := checkout(t, "skills/search/a")
 	commitFixture(t, src)
 	outside := filepath.Join(t.TempDir(), "sentinel")
 	t.Setenv("EVAL_FIXTURE_SENTINEL", outside)
-	_, err := reviewFixture(t, src, versionOK, `["acr__example__routes__search"]`, `echo answer > answer.txt
-if (echo changed > "$EVAL_FIXTURE_SENTINEL") 2>/dev/null; then exit 4; fi`, "treatment")
+	_, err := reviewFixture(t, src, versionOK, `["acr__example__routes__search"]`, ":", "treatment")
 	if _, err := os.Stat(outside); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("solve wrote outside scratch")
+		t.Fatal("agent wrote outside scratch")
 	}
 	if err != nil {
 		t.Fatal(err)

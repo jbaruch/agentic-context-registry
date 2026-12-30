@@ -58,3 +58,41 @@ func TestSnapshotKeepsLiteralGitInputs(t *testing.T) {
 		t.Error("snapshot included an unrelated file")
 	}
 }
+
+func TestLiveSuiteBeforeProbe(t *testing.T) {
+	for _, what := range []string{"ancestor", "results"} {
+		t.Run(what, func(t *testing.T) {
+			src := checkout(t, "a")
+			body, err := os.ReadFile(filepath.Join(src, "agent-plugin.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, src, "agent-plugin.yaml", strings.Replace(string(body), "schemaVersion: 2", "schemaVersion: 5\nevals: checks/scenarios", 1))
+			write(t, src, "checks/scenarios/README.md", "suite")
+			if err := os.Rename(filepath.Join(src, "evals/a"), filepath.Join(src, "checks/scenarios/a")); err != nil {
+				t.Fatal(err)
+			}
+			commitFixture(t, src)
+			if code, _, diag := invoke(t, src); code != 0 {
+				t.Fatal(diag)
+			}
+			path, target := "checks/scenarios/results.json", "README.md"
+			if what == "ancestor" {
+				path, target = "checks", "moved"
+				if err := os.Rename(filepath.Join(src, path), filepath.Join(src, target)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(target, filepath.Join(src, path)); err != nil {
+				t.Fatal(err)
+			}
+			if code, _, diag := invoke(t, src); code != 1 || !strings.Contains(diag, "symlink") {
+				t.Errorf("preview: %d %s", code, diag)
+			}
+			_, err = reviewFixture(t, src, "exit 8", "[]", ":", "treatment")
+			if err == nil || !strings.Contains(err.Error(), "symlink") {
+				t.Errorf("expected refusal before version probe: %v", err)
+			}
+		})
+	}
+}

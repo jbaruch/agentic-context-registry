@@ -69,25 +69,31 @@ func previewSuite(ctx context.Context, input cli.Invocation, dir string) (pkg ma
 		return pkg, nil, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dest)) }()
-	if _, err = snapshot(ctx, dir, dest); err != nil {
+	rev, err := snapshot(ctx, dir, dest)
+	if err != nil {
 		return pkg, nil, err
 	}
-	return loadSuite(input, dest)
+	return selectSuite(input, dest, rev.pkg)
 }
 
-func snapshot(ctx context.Context, source, dest string) (string, error) {
+type revision struct {
+	commit string
+	pkg    manifest.Manifest
+}
+
+func snapshot(ctx context.Context, source, dest string) (revision, error) {
 	for _, key := range strings.Fields("GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_SHALLOW_FILE GIT_REPLACE_REF_BASE GIT_NAMESPACE") {
 		if _, ok := os.LookupEnv(key); ok {
-			return "", errors.New("Unset Git repository redirects before evaluating a checkout.")
+			return revision{}, errors.New("Unset Git repository redirects before evaluating a checkout.")
 		}
 	}
 	id, err := head(ctx, source)
 	if err != nil {
-		return "", err
+		return revision{}, err
 	}
 	root, err := os.OpenRoot(source)
 	if err != nil {
-		return "", err
+		return revision{}, err
 	}
 	defer root.Close()
 	const maxEntries = 10000
@@ -95,31 +101,39 @@ func snapshot(ctx context.Context, source, dest string) (string, error) {
 	objects := publish.GitObjects(gitOutput)
 	contents, err := objects.Blob(ctx, source, id+":./"+manifest.Filename)
 	if err != nil {
-		return "", errDirty
+		return revision{}, errDirty
 	}
 	pkg, files, err := manifest.SelectBoundedContent(root, contents, maxEntries)
 	if err != nil {
-		return "", errDirty
+		return revision{}, errDirty
 	}
 	suite, err := pkg.EvalsPath()
 	if err != nil {
-		return "", err
+		return revision{}, err
+	}
+	live, err := openSuite(root, suite)
+	if err != nil {
+		return revision{}, failure("invalid_evals", "Check the live suite: %v", err)
+	}
+	defer live.Close()
+	if info, err := live.Lstat("results.json"); err == nil && !info.Mode().IsRegular() {
+		return revision{}, failure("invalid_evals", "results.json must be a regular file without symlinks")
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return revision{}, err
 	}
 	skip := func(name string) bool {
 		return name == path.Join(suite, "results.json") || name == path.Join(suite, "README.md") ||
 			!strings.HasPrefix(name, suite+"/") && pkg.Excluded(name)
 	}
-	err = fs.WalkDir(manifest.EntryLimitedFS(root.FS(), maxEntries), suite, func(name string, d fs.DirEntry, err error) error {
-		if errors.Is(err, fs.ErrNotExist) && name == suite {
-			return nil // A committed package without a suite gets the usual invalid_evals diagnostic.
-		}
+	err = fs.WalkDir(manifest.EntryLimitedFS(live.FS(), maxEntries), ".", func(name string, d fs.DirEntry, err error) error {
+		name = path.Join(suite, name)
 		if err == nil && !d.IsDir() && !skip(name) {
 			files = append(files, name)
 		}
 		return err
 	})
 	if err != nil {
-		return "", errDirty
+		return revision{}, errDirty
 	}
 	paths := append(pkg.DeclaredFiles(), suite)
 	for _, skill := range pkg.Artifacts.Skills {
@@ -127,16 +141,16 @@ func snapshot(ctx context.Context, source, dest string) (string, error) {
 	}
 	staged, err := gitOutput(ctx, source, append([]string{"--literal-pathspecs", "diff", "--cached", "--relative", "--name-only", "--no-renames", "-z", id, "--"}, paths...)...)
 	if err != nil {
-		return "", err
+		return revision{}, err
 	}
 	for name := range strings.SplitSeq(string(staged), "\x00") {
 		if name != "" && !skip(name) {
-			return "", errDirty
+			return revision{}, errDirty
 		}
 	}
 	entries, err := objects.Tree(ctx, source, id, true, paths...)
 	if err != nil {
-		return "", err
+		return revision{}, err
 	}
 	remaining := int64(maxBytes)
 	wanted := map[string]bool{}
@@ -150,31 +164,34 @@ func snapshot(ctx context.Context, source, dest string) (string, error) {
 			continue
 		}
 		if !wanted[name] || len(entries) > maxEntries || (entry.Mode != "100644" && entry.Mode != "100755") {
-			return "", errDirty
+			return revision{}, errDirty
 		}
 		if err := occupied.Add(name, false); err != nil {
-			return "", err
+			return revision{}, err
 		}
 		delete(wanted, name)
-		data, err := objects.Blob(ctx, source, entry.OID)
-		if err != nil {
-			return "", err
+		data := contents
+		if name != manifest.Filename {
+			data, err = objects.Blob(ctx, source, entry.OID)
+			if err != nil {
+				return revision{}, err
+			}
 		}
 		remaining -= int64(len(data))
 		if remaining < 0 {
-			return "", errors.New("eval inputs exceed 256 MiB")
+			return revision{}, errors.New("eval inputs exceed 256 MiB")
 		}
 		local, mode, err := readRegular(root, name, int64(len(data)))
 		if err != nil || !bytes.Equal(local, data) || (mode&0111 != 0) != (entry.Mode == "100755") {
-			return "", errDirty
+			return revision{}, errDirty
 		}
 		file := publish.File{Path: name, Mode: mode, Content: data}
 		if err := file.Materialize(dest); err != nil {
-			return "", err
+			return revision{}, err
 		}
 	}
 	if len(wanted) > 0 {
-		return "", errDirty
+		return revision{}, errDirty
 	}
-	return id, nil
+	return revision{id, pkg}, nil
 }

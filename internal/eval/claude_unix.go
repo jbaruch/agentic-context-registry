@@ -56,21 +56,17 @@ func runClaude(ctx context.Context, executable string, in invocation) (invocatio
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if in.role == solve {
-		executable, args = solveCommand(in.dir, executable, args)
-	}
+	executable, args = scratchCommand(in.dir, executable, args)
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = in.dir
 	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
 	// This native override also bounds skill frontmatter and outranks --effort.
 	cmd.Env = append(cmd.Env, "CLAUDE_CODE_EFFORT_LEVEL=low")
-	if in.role == solve {
-		temp := filepath.Join(in.dir, ".tmp")
-		if err := os.Mkdir(temp, 0700); err != nil {
-			return invocationResult{}, errors.Join(errWorkspace, err)
-		}
-		cmd.Env = append(cmd.Env, "TMPDIR="+temp, "CLAUDE_CODE_TMPDIR="+temp)
+	temp := filepath.Join(in.dir, ".tmp")
+	if err := os.Mkdir(temp, 0700); err != nil {
+		return invocationResult{}, errors.Join(errWorkspace, err)
 	}
+	cmd.Env = append(cmd.Env, "TMPDIR="+temp, "CLAUDE_CODE_TMPDIR="+temp)
 	cmd.Stdin = bytes.NewReader(in.prompt)
 	var stderr agentexec.Stderr
 	cmd.Stderr = &stderr
@@ -104,7 +100,7 @@ func runClaude(ctx context.Context, executable string, in invocation) (invocatio
 }
 
 // Keep native approvals and inherited restrictions inside the OS file-write boundary.
-func solveCommand(dir, exe string, args []string) (string, []string) {
+func scratchCommand(dir, exe string, args []string) (string, []string) {
 	if runtime.GOOS == "darwin" {
 		const profile = `(version 1)(allow default)(deny file-write*)(allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))`
 		return "/usr/bin/sandbox-exec", append([]string{"-D", "SCRATCH=" + dir, "-p", profile, exe}, args...)

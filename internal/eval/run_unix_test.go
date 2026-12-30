@@ -37,10 +37,10 @@ args=" $* "
 input=$(/bin/cat)
 skill=acr__example__routes__search
 if [[ "$args" == *' --restricted '* ]]; then
-  echo "$PWD" >> "$bin/dirs"
+  [[ "$TMPDIR" == "$PWD/.tmp" && "$CLAUDE_CODE_TMPDIR" == "$TMPDIR" ]]
   solveDir=$(printf '%s' "$input" | /usr/bin/sed -n 's/.*"fixture-dir":"\([^"]*\)".*/\1/p')
   [[ -d "$solveDir/.git" ]]
-  echo "$solveDir" >> "$bin/dirs"
+  [[ "$solveDir" != "$PWD" ]]
   [[ "$args" == *' --max-turns 1 '* && ! -e .claude && ! -e .git ]]
   [[ "$input" == *'names a station'* && "$input" == *'Find a route.'* ]]
   [[ "$input" != *"$skill"* && "$input" != *'skills/search/b'* && "$input" != *'withPackage'* && "$input" != *'secret-setup'* ]]
@@ -100,7 +100,6 @@ func TestRunCommittedPackage(t *testing.T) {
 	}
 	write(t, source, "evals/skills/search/b/task.md", "dirty working tree")
 	bin := t.TempDir()
-	write(t, bin, "claude", fakeCLI)
 	input := cli.Invocation{Command: cli.CommandEval, EvalRun: true, EvalRunner: "claude-code", EvalRepeats: 3}
 	run := func() (cli.Result, error) {
 		return runInstalled(t.Context(), input, source, "acr-fixture", filepath.Join(bin, "claude"))
@@ -108,12 +107,10 @@ func TestRunCommittedPackage(t *testing.T) {
 	if _, err := run(); !errors.Is(err, errDirty) {
 		t.Fatalf("dirty worktree: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(bin, "dirs")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unexpected solve for dirty inputs: %v", err)
-	}
 	if _, err := gitOutput(t.Context(), source, "reset", "--hard", release); err != nil {
 		t.Fatal(err)
 	}
+	write(t, bin, "claude", fakeCLI)
 	result, err := run()
 	if err != nil {
 		t.Fatalf("%s: %v", result.Message, err)
@@ -138,16 +135,6 @@ func TestRunCommittedPackage(t *testing.T) {
 			t.Fatal(err)
 		}
 		return string(data)
-	}
-	dirs := strings.Split(strings.TrimSpace(read(filepath.Join(bin, "dirs"))), "\n")
-	slices.Sort(dirs)
-	if len(slices.Compact(dirs)) != 12 {
-		t.Fatalf("reused invocation directory %v", dirs)
-	}
-	for _, dir := range dirs {
-		if _, err := os.Stat(dir); !os.IsNotExist(err) {
-			t.Fatalf("scratch survives %s %v", dir, err)
-		}
 	}
 	path := filepath.Join(source, "evals", "results.json")
 	data := read(path)
@@ -186,7 +173,9 @@ func TestRoutingAndFailedPair(t *testing.T) {
 	s := scenario{ID: "route", Skill: &target, task: []byte("task"), rubric: []byte(rubric), Criteria: []criterion{{"transfer", 2}, {"format", 1}}}
 	report := &runReport{Repeats: 5}
 	n := 0
+	var dirs []string
 	native := func(_ context.Context, in invocation) (invocationResult, error) {
+		dirs = append(dirs, in.dir)
 		switch in.role {
 		case judge:
 			return invocationResult{answer: `{"criteria":[{"id":"format","met":false},{"id":"transfer","met":true}]}`}, nil
@@ -210,6 +199,15 @@ func TestRoutingAndFailedPair(t *testing.T) {
 	}
 	if err := report.evaluate(t.Context(), dir, template, nil, []scenario{s}, native); err != nil {
 		t.Fatal(err)
+	}
+	slices.Sort(dirs)
+	if len(slices.Compact(dirs)) != 19 {
+		t.Fatalf("reused scratch directory %v", dirs)
+	}
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("scratch survives %s: %v", dir, err)
+		}
 	}
 	row := report.Scenarios[0]
 	if *row.Score.WithPackage != 2.0/3 || *row.Criteria[0].WithPackageRate != 1 || *row.Score.Lift != 0 || len(row.Runs) != 5 {
@@ -282,5 +280,41 @@ func TestResultsRetainOtherAgents(t *testing.T) {
 	write(t, dir, "evals/results.json", `{"schema_version":2}`)
 	if err := saveResults(t.Context(), dir, "evals", id, "version", now, r); err == nil {
 		t.Fatal("overwrote future schema")
+	}
+}
+
+func TestTurnLimitPreservesLaterPairs(t *testing.T) {
+	src := checkout(t, "skills/search/a")
+	pkg, rows, err := loadSuite(cli.Invocation{}, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	template := filepath.Join(dir, "installed")
+	skills, err := install(t.Context(), template, src, pkg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "claude", fakeCLI)
+	write(t, dir, "limit", `#!/bin/sh
+set -eu
+cat >/dev/null
+echo '{"type":"system","subtype":"init","tools":[],"skills":[],"mcp_servers":[]}'
+echo '{"type":"result","subtype":"error_max_turns","is_error":true}'
+exec sleep 2
+`)
+	calls := 0
+	report := &runReport{Repeats: 3}
+	err = report.evaluate(t.Context(), dir, template, skills, rows, func(ctx context.Context, in invocation) (invocationResult, error) {
+		calls++
+		exe := "claude"
+		if calls == 1 {
+			exe = "limit"
+		}
+		return runClaude(ctx, filepath.Join(dir, exe), in)
+	})
+	runs := report.Scenarios[0].Runs
+	if err != nil || calls != 9 || len(runs) != 3 || runs[0].Error == nil || !strings.Contains(runs[0].Error.Message, "turn cap") || runs[1].Error != nil || runs[2].Error != nil {
+		t.Fatalf("calls=%d runs=%+v err=%v", calls, runs, err)
 	}
 }

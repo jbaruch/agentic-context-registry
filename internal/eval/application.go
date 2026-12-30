@@ -58,6 +58,10 @@ func loadSuite(input cli.Invocation, dir string) (manifest.Manifest, []scenario,
 		}
 		return pkg, nil, failure
 	}
+	return selectSuite(input, dir, pkg)
+}
+
+func selectSuite(input cli.Invocation, dir string, pkg manifest.Manifest) (manifest.Manifest, []scenario, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return pkg, nil, err

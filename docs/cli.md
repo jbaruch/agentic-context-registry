@@ -513,10 +513,9 @@ in a fresh Git checkout. ACR realizes the selected artifacts through the native 
 for the with-package arm. Both solves use the same task, low effort, a ten-turn
 cap and the native approval policy. Shell, MCP and edits to agent configuration
 are denied. macOS uses `/usr/bin/sandbox-exec` and Linux uses
-`/usr/bin/bwrap` (bubblewrap with PID and mount namespaces). Each solve can
-write host files only in its scratch directory. Trusted package hooks inherit
-this boundary and retain access to credentials. A hook descendant that leaves
-the supervised process group can survive cleanup.
+`/usr/bin/bwrap` (bubblewrap with PID and mount namespaces). Each solve and judge can
+write host files only in its own scratch directory. Trusted package hooks inherit
+this boundary and retain access to credentials. Hooks and their children running outside the agent’s supervised process group can survive completion or cancellation, even if a child never detaches itself.
 
 A fresh one-turn, tool-less judge grades each final answer and its new text files
 using only the task and rubric. Keep secrets out of answers. Each scenario reports

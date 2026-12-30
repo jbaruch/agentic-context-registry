@@ -68,6 +68,9 @@ func TestOwnedGroup(t *testing.T) {
 				_, err = io.Copy(io.Discard, b)
 				return err
 			})
+			if tc.want == parseErr && (errors.Is(err, ErrCleanup) || cmd.Cancel() != nil) {
+				t.Fatalf("reader rejection did not retain a single successful stop: %v", err)
+			}
 			if !errors.Is(err, tc.want) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				t.Fatalf("Run = %v, context = %v", err, ctx.Err())
 			}
