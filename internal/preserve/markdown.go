@@ -75,6 +75,7 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 		}
 		kept[block.id] = true
 	}
+	managedIntact := true
 	var candidate bytes.Buffer
 	managed := make([]adapter.ManagedResult, 0, len(desired))
 	used := make(map[string]bool, len(desired))
@@ -96,10 +97,18 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 		insertion, keep := desired[block.id]
 		if kept[block.id] {
 			candidate.Write(content[block.start:block.end])
-		} else if keep && !used[block.id] {
+		} else if keep && used[block.id] {
+			// The project block was rendered first.
+			if target.Previous == nil && !bytes.HasPrefix(candidate.Bytes(), block.raw) {
+				managedIntact = false
+			}
+		} else if keep {
 			raw, renderErr := renderMarkdownBlock(insertion, block.prefix, block.eol)
 			if renderErr != nil {
 				return adapter.SharedCompilation{}, renderErr
+			}
+			if target.Previous == nil && !bytes.Equal(raw, block.raw) {
+				managedIntact = false
 			}
 			candidate.Write(raw)
 			managed = append(managed, managedMarkdownResult(insertion, raw))
@@ -148,7 +157,7 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 		return adapter.SharedCompilation{}, conflict(CodeOwnershipConflict, target.Path, err.Error())
 	}
 	proof := adapter.PreservationProof{
-		ManagedIntact: true, PreservedContent: cloneFragments(fragments),
+		ManagedIntact: managedIntact, PreservedContent: cloneFragments(fragments),
 		ManagedOnly: ownership == realize.OwnershipShared && len(fragments) == 0,
 	}
 	mode := uint32(0o644)
@@ -189,16 +198,9 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 // bindMarkdownOwnership returns the blocks the ledger owns and refuses every
 // other block unless this run rewrites it.
 //
-// A ledger entry binds a block to the exact bytes ACR wrote, so an owned block
-// whose hash differs was edited and conflicts. A block without a ledger entry
-// is adopted only when a current insertion carries its ID: the ID hashes the
-// source, artifact and adapter the parser already checked against the marker,
-// so the span names the very contribution this run writes. That is the shared
-// file committed from another checkout, where the ledger is local and absent:
-// a fresh clone or linked worktree. Its body may be older package content, and
-// without a ledger nothing tells that apart from an edit inside the markers, so
-// adoption rewrites the span to the desired bytes. Text outside the markers is
-// preserved as always. A block no current insertion claims stays a conflict.
+// Ledger entries bind markers to exact managed bytes. Without a ledger, a
+// matching marker identifies the contributor. The renderer compares the
+// block bytes before granting any overwrite authority.
 func bindMarkdownOwnership(target adapter.SharedTarget, blocks []markdownBlock, desired map[string]adapter.MarkdownInsertion) (map[string]markdownBlock, error) {
 	byID := make(map[string]markdownBlock, len(blocks))
 	for _, block := range blocks {

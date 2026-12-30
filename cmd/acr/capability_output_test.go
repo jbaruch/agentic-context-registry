@@ -46,7 +46,7 @@ func capabilityPackage(t *testing.T, parent, name string, firstRule, rules, skil
 	reverify2Put(t, dir, "agent-plugin.yaml", m.String(), 0644)
 }
 
-func TestCapabilityOutput(t *testing.T) {
+func TestInstallCapabilityOutput(t *testing.T) {
 	for _, scenario := range []string{"owner", "host", "host-recovery", "init-recovery", "multiple", "occupied", "directory", "edited"} {
 		t.Run(scenario, func(t *testing.T) {
 			p := newJourneyProject(t, nil)
@@ -147,9 +147,13 @@ func TestCapabilityOutput(t *testing.T) {
 				} else {
 					reverify2Put(t, p.root, skill, "User-owned copy\n", 0644)
 				}
-				before := p.snapshot()
 				run("occupied shared skill", "", 4, "install", "file:../ux-skills", "--non-interactive")
-				p.assertUnchanged(before, "occupied skill")
+				if _, err := os.Stat(p.path(".agents/registry.lock")); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "occupied" && readProjectText(t, p.root, skill) != "User-owned copy\n" {
+					t.Fatal("install changed the user-owned skill")
+				}
 			case "edited":
 				lock("coding-policy")
 				selectAgents("codex, antigravity")

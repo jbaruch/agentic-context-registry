@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -161,7 +160,7 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 		var notices []Notice
 		switch kind {
 		case OutputGeneratedFile:
-			intent, err = compileGeneratedFile(project, previousTargetPtr, target, group, options[target])
+			intent, err = compileGeneratedFile(project, previousTargetPtr, target, group)
 		case OutputMarkdownInclude:
 			intent, notices, err = compileMarkdown(ctx, project, compiler, target, group, previousTargetPtr)
 		case OutputConfigMerge:
@@ -313,7 +312,7 @@ func validateOutputShape(output Output) error {
 	return nil
 }
 
-func compileGeneratedFile(project Snapshot, previous *realize.Target, target string, group []taggedOutput, options TargetOptions) (realize.Intent, error) {
+func compileGeneratedFile(project Snapshot, previous *realize.Target, target string, group []taggedOutput) (realize.Intent, error) {
 	if len(group) != 1 {
 		return realize.Intent{}, &MalformedOutputError{Target: target, Reason: "more than one adapter rendered a generated-file output for the same target"}
 	}
@@ -334,17 +333,9 @@ func compileGeneratedFile(project Snapshot, previous *realize.Target, target str
 		}
 		return realize.Intent{}, err
 	}
-	var recoverGenerated bool
 	if exists && previous != nil && previous.Ownership != realize.OwnershipGenerated {
 		return realize.Intent{}, malformedOutput(target, "a generated file cannot replace shared content",
 			"render it through a markdown-include or config-merge output instead")
-	}
-	if exists && previous == nil && !bytes.Equal(observed.Content, file.Content) {
-		recoverGenerated = options.AppliedHash != "" && observed.Hash == options.AppliedHash && namespacedOutput(tagged.descriptor.ID, target, file.Owner)
-		if !recoverGenerated {
-			return realize.Intent{}, malformedOutput(target, "the file differs from the package and ACR cannot verify its contents",
-				"move it outside the managed directory and retry")
-		}
 	}
 
 	entry := realize.Entry{
@@ -355,7 +346,7 @@ func compileGeneratedFile(project Snapshot, previous *realize.Target, target str
 	return realize.Intent{
 		Action: realize.ActionEnsure, Path: target, Content: file.Content,
 		Mode: uint32(tagged.output.Mode.Perm()), Ownership: realize.OwnershipGenerated,
-		Entries: []realize.Entry{entry}, RecoverGenerated: recoverGenerated, ObservedHash: observed.Hash,
+		Entries: []realize.Entry{entry}, ObservedHash: observed.Hash,
 	}, nil
 }
 

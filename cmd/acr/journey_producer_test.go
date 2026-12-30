@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -85,13 +86,14 @@ func journeyLintRefusal(t *testing.T) int {
 
 func journeyReviewRunners(t *testing.T) int {
 	project := newJourneyProject(t, nil)
-	t.Setenv("PATH", t.TempDir())
+	command := exec.Command(journeyBuiltBinary(t), "review", "--json", "--project", project.root)
+	command.Env = environmentWith("PATH", t.TempDir())
 	before := project.snapshot()
-	run := project.run(0, "review", "--json")
-	result := journeyResult(t, run.stdout)
+	stdout, stderr, exit := hostileRunCommand(t, command)
+	result := journeyResult(t, stdout)
 	if runners, ok := result["runners"].([]any); !ok || len(runners) != 0 ||
-		!strings.Contains(run.stdout, "acr review --runner AGENT") || run.stderr != "" {
-		t.Fatalf("runner discovery did not explain explicit selection: %q / %q", run.stdout, run.stderr)
+		!strings.Contains(stdout, "No review ran.") || !strings.Contains(stdout, "Install a supported CLI") || exit != 0 || stderr != "" {
+		t.Fatalf("runner discovery did not explain the missing CLI: %q / %q", stdout, stderr)
 	}
 	project.assertUnchanged(before, "acr review without --runner")
 	return 1

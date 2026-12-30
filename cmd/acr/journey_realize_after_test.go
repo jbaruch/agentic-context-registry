@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -247,7 +249,7 @@ func journeyInstallPreviewLocalRefusal(t *testing.T) int {
 
 // journeyInstallRealizationFailure proves a realization refusal after a
 // successful resolve keeps the realization exit and code, says the state files
-// were written, and is finished by plain realize once the cause is gone.
+// were written, and succeeds when repeated after the owner moves the reported file.
 func journeyInstallRealizationFailure(t *testing.T) int {
 	github := newJourneyGitHub(t)
 	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
@@ -260,7 +262,7 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	pin := alpha.source + "@" + alpha.commit
 	before := project.snapshot()
 	preview := project.run(4, "install", pin, "--non-interactive", "--dry-run", "--json")
-	if failure := journeyError(t, preview.stderr); failure["code"] != "realization_conflict" || !strings.Contains(failure["message"].(string), "nothing was written") {
+	if failure := journeyError(t, preview.stderr); failure["code"] != "realization_conflict" || !strings.Contains(failure["message"].(string), occupied) {
 		t.Fatalf("install --dry-run over an occupied target = %q", preview.stderr)
 	}
 	project.assertUnchanged(before, "a refused install preview")
@@ -268,8 +270,8 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	refused := project.run(4, "install", pin, "--non-interactive", "--json")
 	failure := journeyError(t, refused.stderr)
 	message, _ := failure["message"].(string)
-	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run acr realize --non-interactive --json --project '"+project.root+"'") {
-		t.Fatalf("install over an occupied target = %q, want the realization conflict naming the written state and plain realize", refused.stderr)
+	if failure["code"] != "realization_conflict" || !strings.Contains(message, ".agents/registry.lock was written.") || !strings.Contains(message, "run the same command again") {
+		t.Fatalf("install over an occupied target = %q, want the realization conflict naming the written state and the retry", refused.stderr)
 	}
 	if journeyEnvelope(t, refused.stderr)["result"].(map[string]any)["changed"] != true {
 		t.Fatalf("failed install result = %q, want the committed dependency change", refused.stderr)
@@ -288,19 +290,23 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	project.assertUnchanged(before, "freshness-only preview")
 	changed := project.run(4, "install", pin, "--freshness", "outdated", "--json")
 	if journeyEnvelope(t, changed.stderr)["result"].(map[string]any)["changed"] != true ||
-		!strings.Contains(changed.stderr, "agents.yaml and .agents/registry.lock were written") ||
+		!strings.Contains(changed.stderr, ".agents/registry.lock was written.") ||
 		loadJourneyState(t, project).Project.Freshness != "outdated" {
 		t.Fatalf("missing committed freshness change: %s", changed.stderr)
 	}
 	repeated := project.run(4, "install", pin, "--freshness", "outdated", "--json")
-	if journeyEnvelope(t, repeated.stderr)["result"].(map[string]any)["changed"] != false || !strings.Contains(repeated.stderr, "already current") {
+	if journeyEnvelope(t, repeated.stderr)["result"].(map[string]any)["changed"] != false || strings.Contains(repeated.stderr, "was written.") {
 		t.Fatalf("unchanged freshness reported a write: %s", repeated.stderr)
 	}
 
-	if err := os.Remove(project.path(occupied)); err != nil {
+	backup := filepath.Join(t.TempDir(), "operator.py")
+	if err := os.Rename(project.path(occupied), backup); err != nil {
 		t.Fatal(err)
 	}
-	project.run(0, "realize")
+	project.run(0, "install", pin, "--freshness", "outdated", "--json")
+	if data, err := os.ReadFile(backup); err != nil || string(data) != "# Written by the operator\n" {
+		t.Fatalf("moved file: %q, %v", data, err)
+	}
 	project.run(0, "check")
 	return 2
 }
@@ -345,6 +351,56 @@ func journeyUpdateRealizes(t *testing.T) int {
 	assertProjectFile(t, project, guide, v3.body(t, "skills/advocate/references/guide.md"), 0o644)
 	project.run(0, "check")
 	return 3
+}
+
+func TestMissingLockAfterSkillUpdate(t *testing.T) {
+	for _, tc := range []struct{ agent, tree string }{
+		{"claude-code", ".claude"}, {"codex", ".codex"}, {"cursor", ".cursor"},
+		{"antigravity", ".agents"}, {"grok", ".grok"}, {"copilot", ".github"},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			github := newInProcessJourneyGitHub(t)
+			project := newJourneyProject(t, github)
+			const name = "example/guide"
+			seed := func(version string) string {
+				body := "---\nname: guide\ndescription: Fixture.\n---\n" + version + "\n"
+				pkg := newJourneyPackageFrom(t, name, version, []journeyFile{
+					{path: "agent-plugin.yaml", body: "schemaVersion: 1\nname: " + name + "\nversion: " + version + "\nsource: {repository: https://github.com/example/guide}\nartifacts: {skills: [{id: guide, path: skills/guide}]}\n"},
+					{path: "skills/guide/SKILL.md", body: body},
+				})
+				github.SeedRelease(name, pkg.tag, pkg.commit, pkg.archive)
+				return body
+			}
+			skill := nativeSkillDirectory(tc.tree, name, "guide") + "/SKILL.md"
+			first := seed("1.0.0")
+			args := []string{"install", "github:" + name, "--agent", tc.agent, "--freshness", "none", "--non-interactive"}
+			if tc.agent == "antigravity" {
+				args = append(args, "--agent", "codex")
+			}
+			project.run(0, args...)
+			assertProjectFile(t, project, skill, first, 0644)
+			second := seed("2.0.0")
+			project.run(0, "update")
+			assertProjectFile(t, project, skill, second, 0644)
+			if err := os.Remove(project.path(dependency.LockFilename)); err != nil {
+				t.Fatal(err)
+			}
+			third := seed("3.0.0")
+			r := project.run(4, "install")
+			if !strings.Contains(r.stderr, "Changed or unreadable outputs: "+skill+"\n") {
+				t.Fatal(r.stderr)
+			}
+			backup := filepath.Join(t.TempDir(), "SKILL.md")
+			if err := os.Rename(project.path(skill), backup); err != nil {
+				t.Fatal(err)
+			}
+			project.run(0, "install")
+			assertProjectFile(t, project, skill, third, 0644)
+			if got, err := os.ReadFile(backup); err != nil || string(got) != second {
+				t.Fatalf("saved skill: %q, %v", got, err)
+			}
+		})
+	}
 }
 
 func journeyUninstallLockOnly(t *testing.T) int {
@@ -422,7 +478,7 @@ func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
 	before := project.snapshot()
 	refused := project.run(4, "install", alpha.source, "--non-interactive")
 	project.assertUnchanged(before, "unsupported package")
-	if !strings.Contains(refused.stderr, "Nothing was written.") || !strings.Contains(refused.stderr, "acr init --agent antigravity --agent codex") {
+	if !strings.Contains(refused.stderr, "acr init --agent antigravity --agent codex") {
 		t.Fatalf("install: %s", refused.stderr)
 	}
 	failed := project.run(4, "install", alpha.source, "--json")
@@ -455,7 +511,7 @@ func TestInitWithFullCapabilityAgentsWorksOffline(t *testing.T) {
 	}
 }
 
-func TestInstallRefusesOccupiedSharedSkillBeforeWriting(t *testing.T) {
+func TestInstallPreservesOccupiedSharedSkill(t *testing.T) {
 	github := newJourneyGitHub(t)
 	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
 	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
@@ -467,10 +523,9 @@ func TestInstallRefusesOccupiedSharedSkillBeforeWriting(t *testing.T) {
 			}
 			const skill = ".agents/skills/acr__example__alpha__advocate/SKILL.md"
 			reverify2Put(t, project.root, skill, "User-owned copy\n", 0644)
-			before := project.snapshot()
 			result := project.run(4, "install", plugin.source, "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
-			project.assertUnchanged(before, "first install with an occupied shared skill")
-			if !strings.Contains(result.stderr, "ACR does not own "+skill) {
+			assertProjectFile(t, project, skill, "User-owned copy\n", 0644)
+			if !strings.Contains(result.stderr, "Changed or unreadable outputs: "+skill) {
 				t.Fatal(result.stderr)
 			}
 		})
@@ -487,11 +542,10 @@ func TestSharedSkillPreflightChecksOnlyPackageFiles(t *testing.T) {
 	const guide = dir + "references/guide.md"
 	reverify2Put(t, project.root, note, "My notes\n", 0644)
 	reverify2Put(t, project.root, guide, "My guide\n", 0644)
-	before := project.snapshot()
 	args := []string{"install", plugin.source, "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive"}
 	out := project.run(4, args...)
-	project.assertUnchanged(before, "occupied support file")
-	if !strings.Contains(out.stderr, "ACR does not own "+guide) {
+	assertProjectFile(t, project, guide, "My guide\n", 0644)
+	if !strings.Contains(out.stderr, "Changed or unreadable outputs: "+guide) {
 		t.Fatal(out.stderr)
 	}
 	if err := os.Remove(project.path(guide)); err != nil {
@@ -602,7 +656,7 @@ func TestPulledGrokSelectionUsesLocalHookReceipt(t *testing.T) {
 	}
 }
 
-func TestDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
+func TestInstallDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 	github := newJourneyGitHub(t)
 	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
 	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
@@ -617,7 +671,7 @@ func TestDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 		for _, command := range []string{"install", "realize"} {
 			out := project.run(4, command, "--non-interactive")
 			project.assertUnchanged(before, command)
-			if !strings.Contains(out.stderr, "Nothing was written.") || !strings.Contains(out.stderr, tc.detail) ||
+			if !strings.Contains(out.stderr, tc.detail) ||
 				strings.Count(out.stderr, "run acr ") != 1 || !strings.Contains(out.stderr, "run acr "+command+" --non-interactive") {
 				t.Errorf("%s with %s: %s", command, tc.config, out.stderr)
 			}
@@ -630,13 +684,24 @@ func TestDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 	const duplicate = `{"hooks":{},"hooks":{}}`
 	reverify2Put(t, claude.root, ".claude/settings.json", duplicate, 0644)
 	partial := claude.run(4, "install", plugin.source, "--non-interactive")
-	if !strings.Contains(partial.stderr, "agents.yaml and .agents/registry.lock were written. No native files changed.") ||
+	if !strings.Contains(partial.stderr, "agents.yaml and .agents/registry.lock were written.") ||
 		strings.Contains(partial.stderr, "Nothing was written") || strings.Count(partial.stderr, "acr realize --non-interactive") != 1 {
 		t.Fatal(partial.stderr)
 	}
 	if len(loadJourneyState(t, claude).Lock.Dependencies) != 1 {
 		t.Fatal("install did not retain the published lock")
 	}
+	assertProjectFile(t, claude, ".claude/settings.json", duplicate, 0644)
+
+	const interrupted = "interrupted\n"
+	reverify2Put(t, claude.root, "rollback-me.md", interrupted, 0644)
+	journal := fmt.Sprintf(`{"schemaVersion":1,"id":"interrupted","entries":[{"path":"rollback-me.md","afterExists":true,"afterHash":"sha256:%x","afterMode":420}]}`, sha256.Sum256([]byte(interrupted)))
+	reverify2Put(t, claude.root, ".agents/.acr-transactions/interrupted/manifest.json", journal, 0600)
+	recovered := claude.run(4, "realize")
+	if !strings.Contains(recovered.stderr, "Rolled back the interrupted transaction.") || strings.Contains(recovered.stderr, "Nothing was written") {
+		t.Fatal(recovered.stderr)
+	}
+	assertProjectAbsent(t, claude, "rollback-me.md")
 	assertProjectFile(t, claude, ".claude/settings.json", duplicate, 0644)
 }
 

@@ -8,7 +8,7 @@ acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
   - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
   - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
   - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
-Nothing was written. Then retry: acr install --non-interactive --project '<project>'
+Then retry: acr install --non-interactive --project '<project>'
 
 Enter
 $ acr install
@@ -25,7 +25,7 @@ Answer with a number or a name: acr install: antigravity cannot load 1 script fr
   - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
   - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
   - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
-Nothing was written. Then retry: acr install --project '<project>'
+Then retry: acr install --project '<project>'
 
 Cancel
 $ acr install
@@ -42,7 +42,7 @@ Answer with a number or a name: acr install: antigravity cannot load 1 script fr
   - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
   - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
   - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
-Nothing was written. Then retry: acr install --project '<project>'
+Then retry: acr install --project '<project>'
 
 Codex
 $ acr install

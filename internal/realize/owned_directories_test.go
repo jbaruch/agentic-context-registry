@@ -221,7 +221,7 @@ func TestUninstallDirectoryCaseMatchRequiresIdentity(t *testing.T) {
 				}
 				return
 			}
-			receipt, err := encodeAppliedReceipt(root, Ledger{}, []directoryBinding{binding}, nil, nil)
+			receipt, err := encodeAppliedReceipt(root, Ledger{}, []directoryBinding{binding}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

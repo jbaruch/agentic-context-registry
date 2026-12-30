@@ -211,13 +211,18 @@ func (project Project) SchemaUpgradeCommands(directory string) []string {
 		return []string{cli.ProjectCommand(directory, "acr", "install")}
 	}
 	commands := make([]string, 0, len(paths))
+	reconcile := len(paths) > 1 && len(paths) < len(project.Dependencies)
 	for i, path := range paths {
 		args := []string{"acr", "install", localInstallArgument(path)}
-		if i < len(paths)-1 {
+		if reconcile || i < len(paths)-1 {
 			// Realization needs every local package's grant.
 			args = append(args, "--lock-only")
 		}
 		commands = append(commands, cli.ProjectCommand(directory, args...))
+	}
+	if reconcile {
+		// A path install locks only its own source.
+		commands = append(commands, cli.ProjectCommand(directory, "acr", "install"))
 	}
 	return commands
 }

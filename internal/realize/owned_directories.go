@@ -103,7 +103,7 @@ func directoryKey(name string) string { return norm.NFC.String(cases.Fold().Stri
 
 // AppliedReceiptState prepares the existing deferred receipt operation. Only
 // directories identified after successful creation add new directory evidence.
-func AppliedReceiptState(before StateFile, ledger, merged Ledger, localLock []byte) StateFile {
+func AppliedReceiptState(before StateFile, ledger, merged Ledger) StateFile {
 	before.Path, before.Mode = appliedReceiptPath, 0o644
 	before.Content = nil
 	before.afterApplyWithDirectories = func(root *os.Root, created []directoryBinding) ([]byte, error) {
@@ -130,7 +130,7 @@ func AppliedReceiptState(before StateFile, ledger, merged Ledger, localLock []by
 			}
 		}
 		slices.SortFunc(observed, func(a, b directoryBinding) int { return strings.Compare(a.Path, b.Path) })
-		return encodeAppliedReceipt(root, ledger, observed, shared, localLock)
+		return encodeAppliedReceipt(root, ledger, observed, shared)
 	}
 	return before
 }

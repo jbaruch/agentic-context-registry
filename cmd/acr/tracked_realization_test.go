@@ -169,6 +169,7 @@ func journeyTrackedVerifyRefusals(t *testing.T) int {
 		t.Fatalf("verify recovery options = %q", preview.stderr)
 	}
 	writeProjectText(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\ntrack_realized: true\n")
+	writeProjectText(t, project.root, dependency.LockFilename, "schemaVersion: 2\n")
 	if bad := project.run(cli.ExitOperational, "verify"); !strings.Contains(bad.stderr, "set schemaVersion 8") {
 		t.Fatalf("legacy schema silently accepted the opt-in: %s", bad.stderr)
 	}
@@ -595,6 +596,32 @@ func TestFirstInstallRecoveryAndRetry(t *testing.T) {
 				t.Fatalf("realization after setup did not use the saved selection: %s", applied.stdout)
 			}
 			project.runBinary(binary, 0, "check")
+		})
+	}
+}
+
+func TestMissingLockAfterRollback(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex", "cursor", "antigravity", "grok", "copilot"} {
+		t.Run(agent, func(t *testing.T) {
+			p := newGitJourneyProject(t)
+			reverify2Put(t, p.root, dependency.ProjectFilename, "schemaVersion: 2\nagents: ["+agent+"]\n", 0644)
+			if err := os.MkdirAll(p.path(".agents"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			interruptFirstInstall(t, p.root)
+			const skill = ".codex/skills/personal/SKILL.md"
+			reverify2Put(t, p.root, skill, "my edit\n", 0644)
+			result := p.run(cli.ExitOperational, "realize")
+			if !strings.Contains(result.stderr, "Rolled back the interrupted transaction.") || !strings.Contains(result.stderr, dependency.LockFilename+" is missing") || strings.Contains(result.stderr, "Nothing was written") {
+				t.Fatal(result.output())
+			}
+			if _, err := os.Stat(p.path(dependency.LockFilename)); !os.IsNotExist(err) {
+				t.Fatalf("rolled-back lock: %v", err)
+			}
+			p.run(0, "install")
+			if readProjectText(t, p.root, skill) != "my edit\n" {
+				t.Fatal("install changed the personal skill")
+			}
 		})
 	}
 }

@@ -382,7 +382,11 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	}
 	apply := func() error {
 		if setup == nil {
-			if _, err := realize.RecoverRootTransactions(ctx, opened); err != nil {
+			rolledBack, err := realize.RecoverRootTransactions(ctx, opened)
+			if rolledBack {
+				cli.ReportNotice(ctx, cli.Notice{Code: "transaction_rolled_back", Message: "Rolled back the interrupted transaction."})
+			}
+			if err != nil {
 				return err
 			}
 		}

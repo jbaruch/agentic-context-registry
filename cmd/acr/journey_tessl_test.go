@@ -191,7 +191,11 @@ func TestCLITesslExactMixedSourceJourney(t *testing.T) {
 		}
 		reverify2Put(t, project.root, draft.file, valid[:offset]+strings.Replace(valid[offset:], draft.from, draft.to, 1), 0o644)
 		before := project.snapshot()
-		if got := project.run(cli.ExitOperational, "realize"); !strings.Contains(got.output(), draft.want) {
+		command := "realize"
+		if draft.file == dependency.ProjectFilename {
+			command = "verify" // A writer can upgrade an older project schema.
+		}
+		if got := project.run(cli.ExitOperational, command); !strings.Contains(got.output(), draft.want) {
 			t.Fatalf("under-stamped or inconsistent Tessl state not refused: %s", got.output())
 		}
 		project.assertUnchanged(before, "invalid Tessl state")

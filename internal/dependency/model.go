@@ -409,6 +409,22 @@ func LoadProject(root string) (Project, error) {
 	return state.Project, err
 }
 
+// MissingProjectLock detects a configured checkout before reading or changing its state.
+func MissingProjectLock(root *os.Root) bool {
+	if _, err := root.Lstat(LockFilename); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	_, err := root.Stat(ProjectFilename)
+	return err == nil
+}
+
+// MissingLockError gives the recovery command for a configured checkout.
+func MissingLockError(project string) *cli.Error {
+	return cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Actionable: true}.WithMessage(
+		"%s is missing. Restore it from a backup if you have one. Otherwise, to resolve the declared packages (latest may select newer versions), run\n%s",
+		LockFilename, cli.ProjectCommand(project, "acr", "install"))
+}
+
 // LoadRootStateFiles reads state and its before-images from the selected checkout.
 func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error) {
 	return loadRootStateFiles(projectRoot, true, nil, false)

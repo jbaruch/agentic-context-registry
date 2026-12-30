@@ -385,14 +385,22 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			}
 		}
 	}
-	state, outcome, err := service.resolveState(ctx, root, state, refresh, selection)
+	resolved, outcome, err := service.resolveState(ctx, root, state, refresh, selection)
 	if err != nil {
+		if local, ok := errors.AsType[*LocalSourceError](err); ok && local.Code == cli.CodeLocalSourceUnauthorized && local.InstallCommand != "" {
+			commands := state.Project.SchemaUpgradeCommands(root)
+			if len(commands) > 1 {
+				return ChangeResult{}, &cli.Error{ExitCode: cli.ExitOperational, Code: local.Code, Cause: err, Actionable: true,
+					Message: "Authorize the local directories in order:\n" + strings.Join(commands, "\n")}
+			}
+		}
 		return ChangeResult{}, err
 	}
+	state = resolved
 	if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
 		return ChangeResult{}, err
 	}
-	changed := state.UpgradeFrom != 0 || !reflect.DeepEqual(before, state)
+	changed := beforeFiles[0].BeforeExists && !beforeFiles[1].BeforeExists || state.UpgradeFrom != 0 || !reflect.DeepEqual(before, state)
 	// The lock schema also covers retained ownership after a source is removed.
 	if apply != nil && (state.Project.SchemaVersion == NPMProjectSchemaVersion || state.Lock.SchemaVersion == NPMLockSchemaVersion ||
 		state.Project.SchemaVersion == SkillsSHProjectSchemaVersion || state.Lock.SchemaVersion == SkillsSHLockSchemaVersion ||
