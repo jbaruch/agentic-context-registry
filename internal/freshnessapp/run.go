@@ -35,13 +35,8 @@ const (
 	CodeStateUnwritable = "freshness_state_unwritable"
 )
 
-// Notice is one session-start diagnostic. The CLI maps it onto its notice
-// channel without writing a normal result message.
-type Notice struct {
-	TextMessage string `json:"-"`
-	Code        string `json:"code"`
-	Message     string `json:"message"`
-}
+// Notice is one session-start diagnostic.
+type Notice = cli.Notice
 
 // Result is one throttled freshness attempt.
 type Result struct {
