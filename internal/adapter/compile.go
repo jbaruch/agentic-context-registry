@@ -131,6 +131,7 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 
 	intents := make([]realize.Intent, 0, len(targets))
 	var allNotices []Notice
+	var blocked blockedFiles
 	for _, target := range targets {
 		group := byTarget[target]
 		previousTarget, owned := findLedgerTarget(previous, target)
@@ -167,11 +168,17 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 		default:
 			return nil, nil, &MalformedOutputError{Target: target, Reason: fmt.Sprintf("unsupported output kind %q", kind)}
 		}
+		if blocked.add(err) {
+			continue
+		}
 		if err != nil {
 			return nil, nil, err
 		}
 		intents = append(intents, intent)
 		allNotices = append(allNotices, notices...)
+	}
+	if blocked.err != nil {
+		return nil, nil, blocked.err
 	}
 	return intents, allNotices, nil
 }

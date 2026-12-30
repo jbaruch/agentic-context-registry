@@ -39,6 +39,26 @@ func (paths BlockedOutputs) Error() string {
 	return strings.Join(lines, "\n")
 }
 
+// blockedFiles reports every blocked file at once. A single failure keeps its own error.
+type blockedFiles struct {
+	err   error
+	paths BlockedOutputs
+}
+
+func (b *blockedFiles) add(err error) bool {
+	paths, ok := errors.AsType[BlockedOutputs](err)
+	if !ok {
+		return false
+	}
+	if b.paths == nil {
+		b.err, b.paths = err, BlockedOutputs{}
+	} else {
+		b.err = b.paths
+	}
+	maps.Copy(b.paths, paths)
+	return true
+}
+
 // ProjectionConflicts lists files that must be moved before applying a projection.
 // Intents are the compiled candidates for diagnosing other collisions only.
 type ProjectionConflicts struct {

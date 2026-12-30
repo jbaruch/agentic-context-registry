@@ -1082,6 +1082,33 @@ func canonicalJourneyTarget(t *testing.T, filename string) string {
 }
 
 func TestHookFileRecovery(t *testing.T) {
+	t.Run("several blocked files", func(t *testing.T) {
+		for _, kind := range []string{"directory", "malformed"} {
+			p := newGitJourneyProject(t)
+			parent := t.TempDir()
+			capabilityPackage(t, parent, "ux-hooks", 1, 1, 0)
+			blocked := []string{".agent/hooks.json", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json", ".grok/hooks/acr.json"}
+			for _, name := range blocked {
+				if kind == "directory" {
+					if err := os.MkdirAll(p.path(name), 0755); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					reverify2Put(t, p.root, name, "{", 0644)
+				}
+			}
+			args := []string{"install", filepath.Join(parent, "ux-hooks"), "--non-interactive", "--freshness", "none"}
+			for _, agent := range []string{"antigravity", "claude-code", "codex", "cursor", "grok"} {
+				args = append(args, "--agent", agent)
+			}
+			out := p.run(4, args...).output()
+			for _, name := range blocked {
+				if !strings.Contains(out, "- "+name+": ") {
+					t.Fatalf("%s: one refusal must list %s: %s", kind, name, out)
+				}
+			}
+		}
+	})
 	for _, tc := range []struct{ agent, path string }{
 		{"antigravity", ".agent/hooks.json"}, {"antigravity", ".agents/hooks.json"},
 		{"claude-code", ".claude/settings.json"}, {"codex", ".codex/config.toml"},

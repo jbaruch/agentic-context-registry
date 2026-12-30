@@ -120,11 +120,16 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 		observed = projectionSnapshot{project, &extra}
 	}
 	runs := make([]adapterRun, 0, len(coordinator.adapters))
+	var blocked blockedFiles
 	for _, candidate := range coordinator.adapters {
 		descriptor := candidate.Descriptor()
 		plan, err := candidate.Plan(ctx, PlanRequest{Project: observed, Packages: packages, Previous: previous})
 		if err != nil {
-			return nil, nil, fmt.Errorf("adapter %q plan: %w", descriptor.ID, err)
+			err = fmt.Errorf("adapter %q plan: %w", descriptor.ID, err)
+			if blocked.add(err) {
+				continue
+			}
+			return nil, nil, err
 		}
 		outputs, err := candidate.Render(ctx, RenderRequest{Packages: packages, Plan: plan})
 		if err != nil {
@@ -144,6 +149,9 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 		sources[index] = adapterRender{Descriptor: run.descriptor, Outputs: run.outputs}
 	}
 	intents, notices, err := compileOutputsAndNotices(ctx, observed, previous, coordinator.compiler, sources, targetOptions...)
+	if blocked.add(err) || blocked.err != nil {
+		return nil, nil, blocked.err
+	}
 	if err != nil {
 		return nil, nil, err
 	}
