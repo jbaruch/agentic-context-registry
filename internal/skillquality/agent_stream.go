@@ -1,11 +1,11 @@
 package skillquality
 
 import (
-	"bufio"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"io"
 )
 
@@ -22,32 +22,10 @@ var (
 	errAgentFailed   = errors.New("native review failed; check native login, quota and model access")
 )
 
-const reviewStreamLimit = 2 << 20
+const reviewStreamLimit = agentexec.StreamLimit
 
-type reviewStream struct {
-	*bufio.Scanner
-	input *io.LimitedReader
-}
-
-func reviewScanner(reader io.Reader) reviewStream {
-	input := &io.LimitedReader{R: reader, N: reviewStreamLimit + 1}
-	lines := bufio.NewScanner(input)
-	lines.Buffer(nil, reviewStreamLimit)
-	return reviewStream{lines, input}
-}
-
-func (s reviewStream) Scan() bool {
-	return s.Scanner.Scan() && s.input.N > 0
-}
-
-func (s reviewStream) Err() error {
-	if s.input.N == 0 || errors.Is(s.Scanner.Err(), bufio.ErrTooLong) {
-		return fmt.Errorf("%w: review event stream too large", errInvalidResponse)
-	}
-	if s.Scanner.Err() != nil {
-		return fmt.Errorf("%w: could not read complete review event stream", errInvalidResponse)
-	}
-	return nil
+func reviewScanner(reader io.Reader) agentexec.Stream {
+	return agentexec.NewStream(reader, errInvalidResponse)
 }
 
 func readAgentReview(reader io.Reader, runner string, parse func([]byte, *agentReview) error) ([]byte, string, error) {
@@ -64,7 +42,7 @@ func readAgentReview(reader io.Reader, runner string, parse func([]byte, *agentR
 	if err := s.Err(); err != nil {
 		return nil, "", err
 	}
-	if s.input.N == reviewStreamLimit+1 {
+	if s.Empty() {
 		return nil, "", fmt.Errorf("%w: %w", errAgentFailed, io.ErrUnexpectedEOF)
 	}
 	if !review.done {

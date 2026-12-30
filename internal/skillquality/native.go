@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -89,50 +90,31 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 			return nil, "", err
 		}
 	}
-	cmd.WaitDelay = time.Second
-	// Own the pipe so cancellation also interrupts reads if a descendant holds stdout.
-	stdout, writer, err := os.Pipe()
-	if err != nil {
-		return nil, "", diagnostic.WithAdvice(errors.New("cannot open review output pipe"), "check available file descriptors")
-	}
-	defer stdout.Close()
-	stop := context.AfterFunc(ctx, func() { stdout.Close() })
-	defer stop()
-	var stderr reviewStderr
+	var stderr agentexec.Stderr
 	cmd.Stderr = &stderr
-	cmd.Stdout = writer
-	err = cmd.Start()
-	writer.Close()
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, "", ctx.Err()
-		}
-		return nil, "", diagnostic.WithAdvice(errors.New("cannot start "+name), "check the native installation")
-	}
-	response, model, err = read(stdout)
-	// A parser rejecting activity must stop the process immediately. At clean
-	// EOF, let Wait report the native exit status before classifying the stream.
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		ctxErr := ctx.Err()
-		cancel()
-		_ = cmd.Wait()
-		if ctxErr != nil {
-			return nil, "", ctxErr
-		}
-		return nil, "", nativeFailure(name, stderr.failure, err, nil)
-	}
-	waitErr := cmd.Wait()
-	if ctx.Err() != nil {
+	var streamErr error
+	err = agentexec.Run(ctx, cmd, func(stdout io.Reader) error {
+		response, model, streamErr = read(stdout)
+		return streamErr
+	}, nil)
+	switch {
+	case ctx.Err() != nil:
 		return nil, "", ctx.Err()
+	case err == nil:
+		return response, model, nil
+	case errors.Is(err, agentexec.ErrPipe):
+		return nil, "", diagnostic.WithAdvice(err, "check available file descriptors")
+	case errors.Is(err, agentexec.ErrStart):
+		return nil, "", diagnostic.WithAdvice(errors.New("cannot start "+name), "check the native installation")
+	case errors.Is(err, agentexec.ErrExit):
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			err = exit
+		}
+		return nil, "", nativeFailure(name, stderr.Failure, streamErr, err)
+	default:
+		return nil, "", nativeFailure(name, stderr.Failure, err, nil)
 	}
-	if err == nil && errors.Is(waitErr, exec.ErrWaitDelay) {
-		// A successful runner can leave stderr open in a descendant.
-		waitErr = nil
-	}
-	if waitErr != nil || err != nil {
-		return nil, "", nativeFailure(name, stderr.failure, err, waitErr)
-	}
-	return response, model, nil
 }
 
 func nativeFailure(name, cause string, streamErr, waitErr error) error {
@@ -208,33 +190,6 @@ func copyCursorTeam(destination string) error {
 		return diagnostic.WithAdvice(diagnostic.WithContext("cannot write isolated Cursor cli-config.json", diagnostic.FilesystemCause(err)), "check temporary directory permissions")
 	}
 	return nil
-}
-
-// Keep only the overlap needed to recognize a diagnostic across writes.
-type reviewStderr struct {
-	tail    string
-	failure string
-}
-
-func (s *reviewStderr) Write(p []byte) (int, error) {
-	if s.failure == "quota exhausted" {
-		return len(p), nil
-	}
-	text := s.tail + strings.ToLower(string(p))
-	switch {
-	case strings.Contains(text, "quota exceeded"), strings.Contains(text, "quota exhausted"),
-		strings.Contains(text, "exceeded your quota"), strings.Contains(text, "exceeded your monthly quota"),
-		strings.Contains(text, "insufficient_quota"):
-		s.failure = "quota exhausted"
-	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"):
-		s.failure = "unknown model"
-	case s.failure == "" && (strings.Contains(text, "not logged in") || strings.Contains(text, "authentication failed") ||
-		strings.Contains(text, "authentication failure") || strings.Contains(text, "unauthorized")):
-		s.failure = "authentication failed"
-	}
-	const overlap = len("exceeded your monthly quota") - 1
-	s.tail = strings.Clone(text[max(0, len(text)-overlap):])
-	return len(p), nil
 }
 
 func outsideReviewTemp(parent string, input cli.Invocation) (string, error) {

@@ -111,7 +111,7 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 	if !done && reportedError {
 		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex did not complete its review: %w", io.ErrUnexpectedEOF), "check native login and model availability")
 	}
-	if lines.input.N == reviewStreamLimit+1 {
+	if lines.Empty() {
 		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex returned no review events: %w", io.ErrUnexpectedEOF), "check native login and model availability")
 	}
 	if !done {
