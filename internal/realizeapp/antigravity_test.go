@@ -122,26 +122,14 @@ func TestCompanionSubsetPreservesAntigravityRuleHost(t *testing.T) {
 	const host = "AGENTS.md"
 	original := string(readProjectFile(t, root, host))
 	writeFixture(t, filepath.Join(root, host), []byte(original+"\n@guide.md\n"), 0644)
-	before := hashProjectTree(t, root)
 	companion := []string{"codex"}
-	for _, mode := range []realize.Mode{realize.ModeDryRun, realize.ModeCheck, realize.ModeApply} {
-		_, err := service.Run(ctx, root, companion, mode)
-		if err == nil || !strings.Contains(err.Error(), `redirected to ["guide.md"]`) || !strings.Contains(err.Error(), "replace it with an ordinary Markdown link") {
-			t.Errorf("expected actionable refusal in %s, got %v", mode, err)
-		}
-		if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("%s changed files despite the redirect", mode)
-		}
-	}
-
-	writeFixture(t, filepath.Join(root, host), []byte(original+"\n[guide](guide.md)\n"), 0644)
 	writeFixture(t, rule, []byte("Updated package guidance\n"), 0644)
-	before = hashProjectTree(t, root)
+	before := hashProjectTree(t, root)
 	result, err := service.Run(ctx, root, companion, realize.ModeApply)
 	if err != nil || !result.Plan.HasChanges() {
 		t.Fatalf("expected root-host update, got %v", err)
 	}
-	if content := string(readProjectFile(t, root, host)); !strings.Contains(content, "Updated package guidance") || !strings.Contains(content, "[guide](guide.md)") {
+	if content := string(readProjectFile(t, root, host)); !strings.Contains(content, "Updated package guidance") || !strings.Contains(content, "@guide.md") {
 		t.Fatalf("root host missing the updated rule or preserved link: %q", content)
 	}
 	after := hashProjectTree(t, root)

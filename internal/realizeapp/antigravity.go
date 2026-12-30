@@ -115,13 +115,6 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 			return entry.ArtifactKind == realize.ArtifactManagedBlock && entry.Source == p.Source
 		})
 		if needsRoot && len(p.Manifest.Artifacts.Rules) > 0 && !slices.Contains(hosts[p.Source], adapter.AntigravityRuleFile) {
-			if slices.Contains(hosts[p.Source], "AGENTS.override.md") {
-				return fmt.Errorf("Antigravity reads package rules from root AGENTS.md. Create a regular root AGENTS.md if missing. Add @AGENTS.md to AGENTS.override.md, then run %s", cli.AgentProjectCommand(projectDirectory, override, "realize", "--dry-run"))
-			}
-			redirected := slices.ContainsFunc(hosts[p.Source], func(host string) bool { return host != "CLAUDE.md" && host != ".claude/CLAUDE.md" })
-			if redirected {
-				return fmt.Errorf("Antigravity rules from %s are redirected to %q. Copy any instructions that must still load automatically into root AGENTS.md, creating it if missing. For Claude Code, replace the standalone @imports in CLAUDE.md with @AGENTS.md, or in .claude/CLAUDE.md with @../AGENTS.md. If root AGENTS.md has a standalone @include that redirects package rules, replace it with an ordinary Markdown link. Then run %s", p.Source, hosts[p.Source], cli.AgentProjectCommand(projectDirectory, override, "realize", "--dry-run"))
-			}
 			return diagnostic.WithAdvice(fmt.Errorf("Antigravity rules from %s are planned in %q", p.Source, hosts[p.Source]), "run "+cli.ProjectCommand(projectDirectory, "acr", "realize")+" without --agent to refresh the owner of root AGENTS.md")
 		}
 		artifacts := p.Manifest.Artifacts

@@ -289,7 +289,7 @@ func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, compiler
 			if active[id] && triggersConflict {
 				refusal.Path = host
 			}
-			if !recorded[id] && (triggersConflict || !active[id]) {
+			if !recorded[id] {
 				refusal.UnrecordedBlocks = append(refusal.UnrecordedBlocks, host+" "+id)
 			}
 		}
@@ -414,13 +414,16 @@ func RealizeCommand(project Snapshot, args ...string) string {
 // RuleHostConflicts answers from it before any package is resolved.
 func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCompiler, candidates map[string][]byte, selected map[string]bool, configured []string) ([]ruleHost, error) {
 	var roots []instructionRoot
+	var claudeRoots []string
+	var codexHost string
 	if planned["claude-code"] {
-		claudeRoots, err := existingInstructionRoots(project, []string{".claude/CLAUDE.md", "CLAUDE.md"}, "CLAUDE.md")
+		var err error
+		claudeRoots, err = existingInstructionRoots(project, []string{"CLAUDE.md", ".claude/CLAUDE.md"}, "CLAUDE.md")
 		if err != nil {
 			return nil, err
 		}
-		for _, root := range claudeRoots {
-			roots = append(roots, instructionRoot{adapterID: "claude-code", path: root})
+		if candidates != nil && !slices.Contains(claudeRoots, "CLAUDE.md") {
+			claudeRoots = append(claudeRoots, "CLAUDE.md")
 		}
 	}
 	if planned["codex"] {
@@ -433,20 +436,15 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 				return nil, fmt.Errorf("move AGENTS.override.md instructions to AGENTS.source.md and remove the override so Codex loads AGENTS.md")
 			}
 		}
-		codexRoots, err := existingInstructionRoots(project, []string{"AGENTS.md", "AGENTS.override.md"}, "AGENTS.md")
+		codexRoots, err := existingInstructionRoots(project, []string{"AGENTS.override.md", "AGENTS.md"}, "AGENTS.md")
 		if err != nil {
 			return nil, err
 		}
-		// Codex reads its override first. Only another reader can require
-		// a shared root block that displaces Cursor's scoped rules.
-		if planned["cursor"] && slices.Contains(codexRoots, "AGENTS.override.md") {
-			codexRoots = []string{"AGENTS.override.md"}
-		} else if planned["antigravity"] && !slices.Contains(codexRoots, "AGENTS.md") {
-			codexRoots = append(codexRoots, "AGENTS.md")
+		codexHost = codexRoots[0]
+		if candidates != nil {
+			codexHost = "AGENTS.md" // Source mode leaves an empty override untouched.
 		}
-		for _, root := range codexRoots {
-			roots = append(roots, instructionRoot{adapterID: "codex", path: root})
-		}
+		roots = append(roots, instructionRoot{adapterID: "codex", path: codexHost})
 	}
 	// Grok loads every instruction file it finds. A second copy would show
 	// the same rules twice, so Grok adds a root only when it is the only
@@ -465,7 +463,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		}
 		roots = append(roots, instructionRoot{adapterID: "grok", path: root})
 	}
-	if planned["copilot"] && len(roots) == 0 {
+	if planned["copilot"] && len(roots) == 0 && len(claudeRoots) == 0 {
 		roots = append(roots, instructionRoot{adapterID: "copilot", path: "AGENTS.md"})
 	}
 	// A root AGENTS.md symlink is unsupported even when another reader
@@ -484,11 +482,8 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	if candidates != nil {
 		// The canonical host is planned even if only an alternate native root exists on disk.
 		roots = append(roots, instructionRoot{path: "AGENTS.md"})
-		if _, ok := candidates["CLAUDE.md"]; ok {
-			roots = append(roots, instructionRoot{adapterID: "claude-code", path: "CLAUDE.md"})
-		}
 	}
-	var selectedRoots []string
+	selectedRoots := slices.Clone(claudeRoots)
 	for _, root := range roots {
 		if !slices.Contains(selectedRoots, root.path) {
 			selectedRoots = append(selectedRoots, root.path)
@@ -502,9 +497,13 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	if err != nil {
 		return nil, err
 	}
+	claudeReads := func(host string) bool {
+		return slices.ContainsFunc(claudeRoots, func(root string) bool { return graph.Reachable(root, host) })
+	}
+	claudeReadsCodex := codexHost != "" && claudeReads(codexHost)
 	forward := false
 	needsSharedRoot := planned["cursor"] || planned["antigravity"] || (planned["grok"] || planned["copilot"]) && slices.Contains(selectedRoots, "AGENTS.md")
-	if candidates == nil && needsSharedRoot && planned["claude-code"] && slices.Contains(selectedRoots, "CLAUDE.md") && !graph.Reachable("CLAUDE.md", "AGENTS.md") {
+	if candidates == nil && needsSharedRoot && planned["claude-code"] && slices.Contains(claudeRoots, "CLAUDE.md") && !claudeReads("AGENTS.md") && !claudeReadsCodex {
 		claude, _, err := readRuleInstructionRoot(project, "CLAUDE.md")
 		missing := errors.Is(err, fs.ErrNotExist)
 		if err != nil && !missing {
@@ -536,14 +535,32 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		return nil, err
 	}
 
-	groups := groupInstructionRoots(roots, graph)
+	// Claude loads both roots and follows their imports. Other adapters read
+	// their native files directly, even when those files contain @ lines.
+	if len(claudeRoots) != 0 {
+		host, ok := graph.DeepestSharedHost(claudeRoots)
+		if !ok {
+			host, ok = graph.DeepestSharedHost(claudeRoots[:1])
+		}
+		if !ok {
+			return nil, fmt.Errorf("Claude instruction roots %q have no writable host", claudeRoots)
+		}
+		for _, root := range roots {
+			if claudeReads(root.path) {
+				host = root.path
+				break
+			}
+		}
+		roots = append(roots, instructionRoot{"claude-code", host})
+	}
+	groups := groupInstructionRoots(roots)
 	if planned["grok"] && len(groups) > 1 {
 		return nil, visibleRuleHostErrorf("grok", ConflictGrokRuleHost, roots, "Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run %s", selectedRoots, RealizeCommand(project, "--dry-run"))
 	}
 	if planned["copilot"] && len(groups) > 1 {
 		return nil, visibleRuleHostErrorf("copilot", ConflictCopilotRuleHost, roots, "Copilot loads the instruction files %q, so package rules realized into each would show twice in Copilot. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove copilot from agents.yaml, then run %s", selectedRoots, RealizeCommand(project, "--dry-run"))
 	}
-	if planned["cursor"] && planned["claude-code"] && slices.Contains(selectedRoots, "CLAUDE.md") && !graph.Reachable("CLAUDE.md", "AGENTS.md") {
+	if planned["cursor"] && planned["claude-code"] && slices.Contains(claudeRoots, "CLAUDE.md") && !claudeReads("AGENTS.md") && !claudeReadsCodex {
 		return nil, visibleRuleHostErrorf("cursor", ConflictRootRuleHost, roots, "Cursor loads independent instruction hosts %q. Make the Claude instruction host import AGENTS.md and run %s. No native files were written", selectedRoots, RealizeCommand(project))
 	}
 	if candidates != nil {
@@ -559,52 +576,30 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		}
 	}
 	var hosts []ruleHost
+	var claudeHost string
 	for _, group := range groups {
 		if len(group) == 1 && group[0].adapterID == "cursor" {
 			continue // Cursor can apply native glob activation when no other reader needs this host.
 		}
-		groupRoots := make([]string, len(group))
-		for index, root := range group {
-			groupRoots[index] = root.path
+		host := group[0].path
+		// Direct readers are in ownership order (Codex first). Claude can
+		// supply a shared host, subject to the carried-owner check.
+		ownerAdapter := group[0].adapterID
+		if slices.Contains(group, instructionRoot{"claude-code", host}) &&
+			(ownerAdapter != "codex" || selected["claude-code"] && !selected["codex"] && !forward) {
+			ownerAdapter = "claude-code"
 		}
-		host, ok := graph.DeepestSharedHost(groupRoots)
-		if !ok {
-			return nil, fmt.Errorf("selected instruction roots %q have no shared host", groupRoots)
-		}
-		if slices.ContainsFunc(group, func(root instructionRoot) bool {
-			return root.path == AntigravityRuleFile && (root.adapterID == "cursor" || root.adapterID == "antigravity")
-		}) {
-			host = "AGENTS.md"
-			for _, root := range group {
-				if !graph.Reachable(root.path, host) {
-					reader := "antigravity"
-					if planned["cursor"] {
-						reader = "cursor"
-					}
-					return nil, visibleRuleHostErrorf(root.adapterID, ConflictRootRuleHost, group, "%s reads root AGENTS.md. Make %s import AGENTS.md so both agents can load the package rules", agentNames[reader], root.path)
-				}
-			}
-		}
-		ownerAdapter := instructionHostOwner(group, host, graph)
-		// A Claude subset can supply its imported host. buildRuleBundles
-		// refuses to replace a block owned by an omitted adapter.
-		if !selected[ownerAdapter] && !forward {
-			for _, root := range group {
-				if root.adapterID == "claude-code" && selected[root.adapterID] && graph.Reachable(root.path, host) {
-					ownerAdapter = root.adapterID
-					break
-				}
-			}
-		}
-		if ownerAdapter == "grok" || ownerAdapter == "copilot" {
-			// Grok reads its root and not the files that root imports, so the
-			// block stays in the root and the user's imports stay as written.
-			host = group[0].path
-		} else if planned["grok"] && !slices.Contains(grokFiles, host) && !slices.Contains(grokInstructionNames, host) {
+		if planned["grok"] && !slices.Contains(grokFiles, host) && !slices.Contains(grokInstructionNames, host) {
 			return nil, visibleRuleHostErrorf("grok", ConflictGrokRuleHost, group, "Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run %s", host, ownerAdapter, RealizeCommand(project, "--dry-run"))
 		}
 		if planned["copilot"] && !slices.Contains(copilotFiles, host) && !CopilotInstructionHost(host) {
 			return nil, visibleRuleHostErrorf("copilot", ConflictCopilotRuleHost, group, "Copilot does not load %q, where package rules for %s are planned. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove copilot from agents.yaml, then run %s", host, ownerAdapter, RealizeCommand(project, "--dry-run"))
+		}
+		if claudeReads(host) {
+			if claudeHost != "" {
+				return nil, visibleRuleHostErrorf("claude-code", ConflictRootRuleHost, roots, "Claude Code loads package rules from both %s and %s. Keep a Claude import of only one rule host, then run %s", claudeHost, host, RealizeCommand(project, "--dry-run"))
+			}
+			claudeHost = host
 		}
 		hosts = append(hosts, ruleHost{owner: ownerAdapter, path: host})
 	}
@@ -648,26 +643,13 @@ func existingInstructionRoots(project Snapshot, candidates []string, fallback st
 	if len(roots) == 0 {
 		roots = []string{fallback}
 	}
-	sort.Strings(roots)
-	compact := roots[:0]
-	for _, root := range roots {
-		if len(compact) == 0 || compact[len(compact)-1] != root {
-			compact = append(compact, root)
-		}
-	}
-	return compact, nil
+	return roots, nil
 }
 
-func groupInstructionRoots(roots []instructionRoot, graph InstructionIncludeGraph) [][]instructionRoot {
+func groupInstructionRoots(roots []instructionRoot) [][]instructionRoot {
 	var groups [][]instructionRoot
 	for _, root := range roots {
-		matching := -1
-		for index, group := range groups {
-			if _, shared := graph.DeepestSharedHost([]string{root.path, group[0].path}); shared {
-				matching = index
-				break
-			}
-		}
+		matching := slices.IndexFunc(groups, func(group []instructionRoot) bool { return group[0].path == root.path })
 		if matching < 0 {
 			groups = append(groups, []instructionRoot{root})
 		} else {
@@ -675,28 +657,6 @@ func groupInstructionRoots(roots []instructionRoot, graph InstructionIncludeGrap
 		}
 	}
 	return groups
-}
-
-func instructionHostOwner(group []instructionRoot, host string, graph InstructionIncludeGraph) string {
-	for _, root := range group {
-		if root.adapterID == "codex" && graph.Reachable(root.path, host) {
-			return "codex"
-		}
-	}
-	for _, root := range group {
-		if root.adapterID == "claude-code" {
-			return "claude-code"
-		}
-	}
-	for _, root := range group {
-		if root.adapterID == "grok" || root.adapterID == "copilot" {
-			return root.adapterID
-		}
-	}
-	if slices.ContainsFunc(group, func(root instructionRoot) bool { return root.adapterID == "cursor" }) {
-		return "cursor"
-	}
-	return "antigravity"
 }
 
 var copilotInstructionNames = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", ".github/copilot-instructions.md"}

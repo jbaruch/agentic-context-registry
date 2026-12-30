@@ -65,7 +65,7 @@ func TestInstructionRootsKeepDistinctDirectoryEntries(t *testing.T) {
 			writeRuleBundleFile(t, project, "AGENTS.md", "# Instructions\n")
 			other := "agents.md"
 			if hardlinks {
-				other = "AGENTS.override.md"
+				other = "linked-instructions.md"
 				if err := os.Link(filepath.Join(project, "AGENTS.md"), filepath.Join(project, other)); err != nil {
 					t.Fatal(err)
 				}
@@ -325,7 +325,7 @@ func TestRuleBundlesRenderIncludeNextToOversizedSibling(t *testing.T) {
 	}
 
 	projectRoot := t.TempDir()
-	writeRuleBundleFile(t, projectRoot, "AGENTS.md", "@docs/included.md\n")
+	writeRuleBundleFile(t, projectRoot, "CLAUDE.md", "@docs/included.md\n")
 	writeRuleBundleFile(t, projectRoot, "docs/included.md", "# Included notes\n")
 	hugePath := filepath.Join(projectRoot, "docs", "huge.bin")
 	huge, err := os.Create(hugePath)
@@ -353,18 +353,18 @@ func TestRuleBundlesRenderIncludeNextToOversizedSibling(t *testing.T) {
 		reads:             make(map[string]int),
 	}
 
-	graph, err := preserve.DiscoverIncludeGraphSnapshot(snapshot, "AGENTS.md")
+	graph, err := preserve.DiscoverIncludeGraphSnapshot(snapshot, "CLAUDE.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !graph.Reachable("AGENTS.md", "docs/included.md") {
+	if !graph.Reachable("CLAUDE.md", "docs/included.md") {
 		t.Fatal("include next to oversized sibling did not resolve")
 	}
-	if host, ok := graph.DeepestSharedHost([]string{"AGENTS.md"}); !ok || host != "docs/included.md" {
+	if host, ok := graph.DeepestSharedHost([]string{"CLAUDE.md"}); !ok || host != "docs/included.md" {
 		t.Fatalf("DeepestSharedHost() = %q, %t, want docs/included.md", host, ok)
 	}
 
-	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), codex.New())
+	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), claudecode.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +385,7 @@ func TestRuleBundlesRenderIncludeNextToOversizedSibling(t *testing.T) {
 	if snapshot.reads["docs/huge.bin"] != 0 {
 		t.Fatalf("oversized sibling was opened: reads = %#v", snapshot.reads)
 	}
-	if snapshot.reads["docs/included.md"] == 0 || snapshot.reads["AGENTS.md"] == 0 {
+	if snapshot.reads["docs/included.md"] == 0 || snapshot.reads["CLAUDE.md"] == 0 {
 		t.Fatalf("reachable files were not read: reads = %#v", snapshot.reads)
 	}
 }

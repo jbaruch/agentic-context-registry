@@ -975,6 +975,8 @@ func TestSubsetReportsEveryOrphanClaudeBlock(t *testing.T) {
 	writeFixture(t, filepath.Join(root, nested), []byte(notes), 0644)
 	realizeProject(t, app, root)
 	original := string(readProjectFile(t, root, host))
+	// Earlier realizations wrote identical blocks to both independent Claude roots.
+	writeFixture(t, filepath.Join(root, nested), []byte(original), 0644)
 	ids := regexp.MustCompile(`<!-- acr:begin id=([0-9a-f]+) `).FindAllStringSubmatch(original, -1)
 	if len(ids) != 2 {
 		t.Fatalf("expected two rule blocks: %s", original)
@@ -988,24 +990,15 @@ func TestSubsetReportsEveryOrphanClaudeBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply)
-	for _, match := range ids {
-		if err == nil || !strings.Contains(err.Error(), host+" "+match[1]) {
-			t.Fatalf("missing reviewed span %s in refusal: %v", match[1], err)
-		}
-	}
-	nestedBody := string(readProjectFile(t, root, nested))
-	spans := regexp.MustCompile(`(?ms)^<!-- acr:begin id=([0-9a-f]+) source=([^ ]+) [^\n]+\n.*?^<!-- acr:end id=[0-9a-f]+ -->\n?`)
-	for _, span := range spans.FindAllStringSubmatch(nestedBody, -1) {
-		if span[2] == secondSource {
-			if !strings.Contains(err.Error(), nested+" "+span[1]) {
-				t.Fatalf("missing retired nested rule: %v", err)
+	for _, file := range []string{host, nested} {
+		for _, match := range ids {
+			if err == nil || !strings.Contains(err.Error(), file+" "+match[1]) {
+				t.Fatalf("missing reviewed span %s %s in refusal: %v", file, match[1], err)
 			}
-			nestedBody = strings.Replace(nestedBody, span[0], "", 1)
 		}
+		writeFixture(t, filepath.Join(root, file), []byte(notes), 0644)
 	}
-	writeFixture(t, filepath.Join(root, nested), []byte(nestedBody), 0644)
 	writeFixture(t, filepath.Join(root, "reviewed-backup.md"), []byte(original), 0644)
-	writeFixture(t, filepath.Join(root, host), []byte(notes), 0644)
 	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
@@ -1875,30 +1868,65 @@ func TestClaudeImportUsesRetainedRuleOwner(t *testing.T) {
 	}
 }
 
-func TestNativeRuleDeliveryForSinglesAndPairs(t *testing.T) {
-	roots := []string{"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", ".claude/CLAUDE.md"}
+func TestNativeRuleDeliveryAcrossLayouts(t *testing.T) {
+	const agents, override = "AGENTS.md", "AGENTS.override.md"
+	const claude, nested = "CLAUDE.md", ".claude/CLAUDE.md"
+	layouts := map[string]map[string]string{
+		"empty":                          {},
+		"override imports root":          {override: "@AGENTS.md\n", agents: "Notes\n"},
+		"root imports guide":             {agents: "@guide.md\n", "guide.md": "Notes\n"},
+		"Claude roots import same guide": {claude: "@guide.md\n", nested: "@../guide.md\n", "guide.md": "Notes\n"},
+		"nested Claude imports root":     {claude: "Notes\n", nested: "@../AGENTS.md\n", agents: "Notes\n"},
+		"Claude imports override":        {claude: "@AGENTS.override.md\n", override: "Notes\n"},
+	}
+	roots := []string{agents, override, claude, nested}
+	for i, file := range roots {
+		layouts[file] = map[string]string{file: "Notes\n"}
+		for _, other := range roots[i+1:] {
+			layouts[file+"+"+other] = map[string]string{file: "Notes\n", other: "Notes\n"}
+		}
+	}
 	for i, first := range sixAgents {
 		for _, last := range sixAgents[i:] {
 			selected := []string{first}
 			if last != first {
 				selected = append(selected, last)
 			}
-			t.Run(strings.Join(selected, "+"), func(t *testing.T) {
-				testNativeRuleDelivery(t, selected, nil)
-				for i, file := range roots {
-					for _, other := range roots[i+1:] {
-						t.Run(file+"+"+other, func(t *testing.T) {
-							testNativeRuleDelivery(t, selected, []string{file, other})
-						})
-					}
-				}
-			})
+			for layout, files := range layouts {
+				t.Run(strings.Join(selected, "+")+"/"+layout, func(t *testing.T) {
+					testNativeRuleDelivery(t, selected, layout, files)
+				})
+			}
 		}
+	}
+	for _, tc := range []struct {
+		name   string
+		agents []string
+		files  map[string]string
+	}{
+		{"project source with independent notes", sixAgents, map[string]string{
+			"AGENTS.source.md": committedProjectText, nested: "Personal notes\n",
+		}},
+		{"project source with nested import", sixAgents, map[string]string{
+			"AGENTS.source.md": committedProjectText, nested: "@../AGENTS.md\n",
+		}},
+		{"all six", sixAgents, map[string]string{claude: "Notes\n", nested: "@../AGENTS.md\n", agents: "Notes\n"}},
+		{"separate direct hosts", []string{"antigravity", "claude-code", "codex", "cursor"}, map[string]string{
+			claude: "Notes\n", nested: "@../AGENTS.md\n", override: "@AGENTS.md\n", agents: "Notes\n",
+		}},
+		{"two mandatory imports", []string{"antigravity", "claude-code", "codex"}, map[string]string{
+			claude: "@AGENTS.override.md\n", nested: "@../AGENTS.md\n", override: "Notes\n", agents: "Notes\n",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testNativeRuleDelivery(t, tc.agents, tc.name, tc.files) })
 	}
 }
 
-func testNativeRuleDelivery(t *testing.T, selected, files []string) {
+func testNativeRuleDelivery(t *testing.T, selected []string, layout string, files map[string]string) {
 	t.Helper()
+	const agents, override = "AGENTS.md", "AGENTS.override.md"
+	const claude, nested = "CLAUDE.md", ".claude/CLAUDE.md"
+	first, last := selected[0], selected[len(selected)-1]
 	root, pkg, state, value := realizationFixture(t)
 	policyPackage(t, pkg, &value)
 	value.Artifacts.Skills, value.Artifacts.Hooks = nil, nil
@@ -1906,17 +1934,22 @@ func testNativeRuleDelivery(t *testing.T, selected, files []string) {
 	if err := dependency.WriteState(root, state); err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range files {
-		writeFixture(t, filepath.Join(root, file), []byte("Notes\n"), 0o644)
+	for file, content := range files {
+		writeFixture(t, filepath.Join(root, file), []byte(content), 0644)
+	}
+	if files["AGENTS.source.md"] != "" {
+		initRepository(t, root)
 	}
 	service := NewService(fixtureLoader{root: pkg, manifest: value})
 	_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
-	first, last := selected[0], selected[len(selected)-1]
-	override := slices.Contains(files, "AGENTS.override.md")
-	nested := slices.Contains(files, ".claude/CLAUDE.md")
-	// Copilot and Grok miss the override and read both independent Claude blocks.
-	if (last == "copilot" || last == "grok") && (first == "codex" && override ||
-		first == "claude-code" && nested && slices.Contains(files, "CLAUDE.md")) {
+	if layout == "two mandatory imports" {
+		if err == nil || !strings.Contains(err.Error(), "Keep a Claude import of only one rule host") {
+			t.Fatalf("expected conflicting Claude imports, got %v", err)
+		}
+		return
+	}
+	if (last == "copilot" || last == "grok") && (first == "codex" && files[override] != "" ||
+		first == "claude-code" && (layout == "Claude roots import same guide" || layout == "Claude imports override")) {
 		if err == nil || !strings.Contains(err.Error(), "remove "+last+" from agents.yaml") {
 			t.Fatalf("expected %s host conflict, got %v", last, err)
 		}
@@ -1925,36 +1958,57 @@ func testNativeRuleDelivery(t *testing.T, selected, files []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if files["AGENTS.source.md"] != "" && string(readProjectFile(t, root, nested)) != files[nested] {
+		t.Fatal("realization changed the nested Claude instructions")
+	}
 	for _, agent := range selected {
 		hosts := hostDiscovery[agent].rules
-		if agent == "codex" && override {
-			hosts = []string{"AGENTS.override.md"}
-		}
-		if agent == "claude-code" {
-			hosts = []string{"CLAUDE.md"}
-			if countIn(t, root, hosts, "@AGENTS.md") != 0 {
-				hosts = append(hosts, "AGENTS.md")
+		switch agent {
+		case "claude-code":
+			hosts = []string{claude, nested}
+			for i := 0; i < len(hosts); i++ {
+				data, err := os.ReadFile(filepath.Join(root, hosts[i]))
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				for line := range strings.SplitSeq(string(data), "\n") {
+					if name, ok := strings.CutPrefix(line, "@"); ok {
+						host := filepath.Join(filepath.Dir(hosts[i]), name)
+						if !slices.Contains(hosts, host) {
+							hosts = append(hosts, host)
+						}
+					}
+				}
 			}
-			if nested && !slices.Contains(files, "CLAUDE.md") {
-				hosts = []string{".claude/CLAUDE.md"}
+		case "codex":
+			if files[override] != "" {
+				hosts = []string{override}
 			}
-		}
-		if agent == "copilot" || agent == "grok" {
-			hosts = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"}
+		case "grok":
+			hosts = []string{agents, claude, nested, ".cursor/rules"}
+		case "copilot":
+			hosts = []string{agents, claude, nested, ".github/copilot-instructions.md"}
+		case "cursor":
+			hosts = []string{agents, claude, ".cursor/rules"}
 		}
 		for _, marker := range []string{"rule-marker-always", "rule-marker-scoped"} {
 			if n := countIn(t, root, hosts, marker); n != 1 {
 				t.Errorf("%s sees %d copies of %s in %v", agent, n, marker, hosts)
 			}
-			// Claude also receives a block in its second independent root.
-			if agent == "claude-code" && nested && slices.Contains(files, "CLAUDE.md") &&
-				countIn(t, root, []string{".claude/CLAUDE.md"}, marker) != 1 {
-				t.Errorf("expected one copy of %s in .claude/CLAUDE.md", marker)
-			}
 		}
 	}
-	if last == "cursor" && (first == "cursor" || first == "codex" && override ||
-		first == "claude-code" && nested && !slices.Contains(files, "CLAUDE.md")) {
+	if layout == claude+"+"+nested && first == last && first == "claude-code" &&
+		string(readProjectFile(t, root, nested)) != files[nested] {
+		t.Error("independent Claude roots should use root CLAUDE.md")
+	}
+	if first == last && first == "codex" && files[override] != "" && countIn(t, root, []string{agents}, "rule-marker-") != 0 {
+		t.Error("Codex wrote package rules in its shadowed AGENTS.md")
+	}
+	if last == "cursor" && (first == "cursor" || first == "codex" && files[override] != "" ||
+		first == "claude-code" && files[nested] == "Notes\n" && files[claude] == "") {
 		rule := readProjectFile(t, root, ".cursor/rules/acr__example__all-agents__scoped.mdc")
 		if !bytes.HasPrefix(rule, []byte("---\nglobs: [\"skills/**\"]\nalwaysApply: false\n---\n")) {
 			t.Errorf("scoped Cursor rule = %q", rule)
