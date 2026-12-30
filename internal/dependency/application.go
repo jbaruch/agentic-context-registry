@@ -147,7 +147,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		result, err := application.service.Resume(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
 		var notHeld *NotHeldError
 		if errors.As(err, &notHeld) {
-			tracks := "pinned to " + diagnostic.Escape(notHeld.Requested)
+			tracks := "is pinned to " + diagnostic.Escape(notHeld.Requested)
 			if notHeld.Requested == "latest" {
 				tracks = "tracks latest"
 			}
