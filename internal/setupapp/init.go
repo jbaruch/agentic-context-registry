@@ -71,7 +71,7 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 		return setup.Selection{}, err
 	}
 	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills || invocation.SharedSkills, stored.Track || invocation.Track, contents)
-	agents, picked, err := application.chooseAgents(ctx, invocation, stored, layout, configured)
+	agents, prompted, err := application.chooseAgents(ctx, invocation, stored, layout, configured)
 	if err != nil {
 		return setup.Selection{}, err
 	}
@@ -80,7 +80,7 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 		return setup.Selection{}, err
 	}
 	selection := setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track, SharedSkills: invocation.SharedSkills}
-	if picked && invocation.Command == cli.CommandInit {
+	if prompted && invocation.Command == cli.CommandInit {
 		selection.Expected = &snapshot
 	}
 	return selection, nil
@@ -117,7 +117,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 		}
 	}
 
-	var picked bool
+	var prompted bool
 	needsSharing := !invocation.LockOnly && !layout.SharedSkills && layout.Contents != nil && layout.Contents.Skills
 	question := agentQuestion(detected, preselected, withheld, layout.Contents, needsSharing)
 	for {
@@ -133,7 +133,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 			if answer.Cancelled {
 				return nil, false, cancelledSetup()
 			}
-			selected, picked = answer.Values, answer.picked
+			selected, prompted = answer.Values, true
 		}
 		agents, err := supportedAgents(selected)
 		if layout.Contents != nil && err == nil {
@@ -168,7 +168,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 				cli.ReportNotice(ctx, withheldNotice(held, agents, layout))
 			}
 		}
-		return agents, picked, err
+		return agents, prompted, err
 	}
 }
 

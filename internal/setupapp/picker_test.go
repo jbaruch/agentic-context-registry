@@ -84,17 +84,23 @@ func TestFreshnessArrowChoosesOnePolicy(t *testing.T) {
 	}
 }
 
-func TestPickerRechecksSavedSettings(t *testing.T) {
+func TestInteractiveInitRechecksSavedSettings(t *testing.T) {
 	t.Parallel()
-	root := storedProject(t)
-	p := keyPrompt(" \r", io.Discard)
-	app := installedApplication(succeeding(), p, nil)
-	app.detect = func(context.Context, string) ([]string, error) {
-		return nil, os.WriteFile(filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 2\nagents: [cursor]\nfreshness: none\n"), 0644)
-	}
-	_, stderr, exit := runSetupCLI(t, app, "init", "--project", root)
-	if exit == 0 || !strings.Contains(stderr, "agents.yaml changed") || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"cursor"}) {
-		t.Fatalf("exit %d: %s", exit, stderr)
+	for name, prompt := range map[string]*TerminalPrompter{
+		"picker": keyPrompt(" \r", io.Discard),
+		"typed":  NewTerminalPrompter(strings.NewReader("claude-code\n"), io.Discard, true),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := storedProject(t)
+			app := installedApplication(succeeding(), prompt, nil)
+			app.detect = func(context.Context, string) ([]string, error) {
+				return nil, os.WriteFile(filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 2\nagents: [cursor]\nfreshness: none\n"), 0644)
+			}
+			_, stderr, exit := runSetupCLI(t, app, "init", "--project", root)
+			if exit == 0 || !strings.Contains(stderr, "agents.yaml changed") || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"cursor"}) {
+				t.Fatalf("exit %d: %s", exit, stderr)
+			}
+		})
 	}
 }
 
@@ -161,10 +167,19 @@ func TestInitAppliesLockedPluginAndExplainsFailure(t *testing.T) {
 	failed := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
 		return cli.Result{}, errors.New("disk full")
 	})
-	app = installedApplication(failed, keyPrompt(" \r", io.Discard), nil)
-	_, stderr, exit = runSetupCLI(t, app, "init", "--project", root)
+	edit := installedApplication(failed, NewTerminalPrompter(strings.NewReader("claude-code codex cursor\n"), io.Discard, true), nil)
+	_, stderr, exit = runSetupCLI(t, edit, "init", "--project", root)
 	if exit == 0 || !strings.Contains(stderr, "Saved claude-code, codex, cursor in agents.yaml") || !strings.Contains(stderr, "disk full") || !strings.Contains(stderr, "acr realize --project '"+root+"'") {
 		t.Fatalf("apply exit %d: %s", exit, stderr)
+	}
+	_, retry, _ := strings.Cut(stderr, "After fixing the error, run acr ")
+	flags, project, ok := strings.Cut(retry, " '")
+	project, _, _ = strings.Cut(project, "'")
+	if !ok || project != root {
+		t.Fatalf("unscoped retry %q", retry)
+	}
+	if _, stderr, exit = runSetupCLI(t, app, append(strings.Fields(flags), project)...); exit != 0 {
+		t.Fatalf("retry %q: %s", retry, stderr)
 	}
 }
 
@@ -482,7 +497,7 @@ func TestPickerShortTerminal(t *testing.T) {
 	inner := succeeding()
 	root := storedProject(t)
 	_, stderr, exit := runSetupCLI(t, installedApplication(inner, p, nil), "init", "--project", root)
-	if exit != 0 || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"cursor"}) || len(inner.calls) != 0 ||
+	if exit != 0 || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"cursor"}) || len(inner.calls) != 1 || inner.calls[0].Command != cli.CommandRealize ||
 		!strings.Contains(screen.String(), "Answer with numbers or names") || strings.Contains(screen.String(), "\x1b[") {
 		t.Fatalf("typed init exit %d: %s, calls %+v, prompt %q", exit, stderr, inner.calls, screen.String())
 	}

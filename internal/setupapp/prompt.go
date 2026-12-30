@@ -40,11 +40,8 @@ type Question struct {
 	action  string
 }
 
-// Answer is a parsed response. Cancelled reports an explicit cancel, an empty
-// answer to a question with no default, end of input, or answers the prompter
-// could not parse and stopped re-asking.
+// Answer is a parsed response. Cancelled reports refusal or exhausted input.
 type Answer struct {
-	picked    bool // The agent picker offered to apply the selection.
 	Values    []string
 	Cancelled bool
 }

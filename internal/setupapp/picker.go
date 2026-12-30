@@ -138,7 +138,7 @@ func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, err
 				feedback = "Choose at least one."
 				continue
 			}
-			return Answer{Values: values, picked: true, Cancelled: values[0] == q.Cancel}, nil
+			return Answer{Values: values, Cancelled: values[0] == q.Cancel}, nil
 		}
 	}
 }

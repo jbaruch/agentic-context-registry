@@ -182,7 +182,7 @@ func TestInitPreselectsDetectedAgentsOnAFreshProject(t *testing.T) {
 	root := t.TempDir()
 
 	// Project evidence (codex) and installed evidence (claude) are both offered.
-	stdout, stderr, exitCode := runSetupCLI(t, installedApplication(nil, prompter, []string{"codex"}, "claude"), "init", "--project", root)
+	stdout, stderr, exitCode := runSetupCLI(t, installedApplication(succeeding(), prompter, []string{"codex"}, "claude"), "init", "--project", root)
 
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, "Selected") {
 		t.Fatalf("init exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
@@ -203,7 +203,7 @@ func TestInitPreselectsDetectedAgentsOnAFreshProject(t *testing.T) {
 	prompter = &recordingPrompter{interactive: true, answers: map[string]Answer{"agents": {Values: []string{"codex"}}}}
 	root = storedProject(t)
 
-	_, stderr, exitCode = runSetupCLI(t, setupApplicationFor(nil, prompter, &detectorCounter{detected: []string{"claude-code"}}), "init", "--project", root)
+	_, stderr, exitCode = runSetupCLI(t, setupApplicationFor(succeeding(), prompter, &detectorCounter{detected: []string{"claude-code"}}), "init", "--project", root)
 
 	if exitCode != cli.ExitSuccess || stderr != "" {
 		t.Fatalf("configured init exit = %d, stderr = %q", exitCode, stderr)
@@ -301,7 +301,7 @@ func TestInitFreshnessPromptDefaultsToInstall(t *testing.T) {
 
 			root := t.TempDir()
 			var questions bytes.Buffer
-			application := NewApplication(nil, NewTerminalPrompter(strings.NewReader(test.input), &questions, true), setup.Host{})
+			application := NewApplication(succeeding(), NewTerminalPrompter(strings.NewReader(test.input), &questions, true), setup.Host{})
 			application.detect = func(context.Context, string) ([]string, error) { return []string{"codex"}, nil }
 			args := append([]string{"init", "--project", root}, test.args...)
 
@@ -410,7 +410,7 @@ func TestInitPreservesUnknownProjectFields(t *testing.T) {
 		"freshness": {Values: []string{"install"}},
 	}}
 
-	_, stderr, exitCode := runSetupCLI(t, setupApplicationFor(nil, prompter, &detectorCounter{}), "init", "--project", root)
+	_, stderr, exitCode := runSetupCLI(t, setupApplicationFor(succeeding(), prompter, &detectorCounter{}), "init", "--project", root)
 
 	if exitCode != cli.ExitSuccess || stderr != "" {
 		t.Fatalf("init exit = %d, stderr = %q", exitCode, stderr)

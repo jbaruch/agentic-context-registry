@@ -176,7 +176,7 @@ func TestFirstSetupPromptOffersWithheldGrokUnselected(t *testing.T) {
 				"freshness": {Values: []string{"outdated"}},
 			}}
 			root := t.TempDir()
-			application := installedApplication(nil, prompter, test.project, test.command)
+			application := installedApplication(succeeding(), prompter, test.project, test.command)
 
 			_, stderr, exitCode := runSetupCLI(t, application, "init", "--project", root)
 
