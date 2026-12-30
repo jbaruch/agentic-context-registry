@@ -314,7 +314,8 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 // the check stays operational, as a source read from stored state does.
 func (application *Application) uninstall(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	if invocation.Source == "" {
-		return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("usage: %s%s", cli.UsageLine(cli.CommandUninstall), installedSources(invocation.ProjectDirectory, "\n"))
+		return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true,
+			Message: "usage: " + cli.UsageLine(cli.CommandUninstall) + installedSources(invocation.ProjectDirectory, "\n")}
 	}
 	if _, err := dependency.SourceScheme(invocation.Source); err != nil {
 		var invalid *dependency.SourceSchemeError
@@ -333,6 +334,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		failure := uninstallError(ctx, err)
 		var undeclared *cli.Error
 		if errors.As(failure, &undeclared) && undeclared.Code == cli.CodeDependencyNotDeclared {
+			undeclared.Actionable = true
 			undeclared.Message += installedSources(invocation.ProjectDirectory, ". ")
 			undeclared.TextMessage += installedSources(invocation.ProjectDirectory, "\n")
 		}

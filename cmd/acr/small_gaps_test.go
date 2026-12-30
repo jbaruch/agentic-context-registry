@@ -38,7 +38,7 @@ func TestUninstallNamesInstalledSources(t *testing.T) {
 	before := project.snapshot()
 	for _, args := range [][]string{{"uninstall"}, {"uninstall", "github:example/absent"}} {
 		refusal := project.run(cli.ExitUsage, args...).stderr
-		if !strings.Contains(refusal, "Installed: "+alpha.source+".") {
+		if !strings.Contains(refusal, "\nInstalled: "+alpha.source+".") {
 			t.Fatalf("%v refusal = %q", args, refusal)
 		}
 		if !strings.Contains(project.run(cli.ExitUsage, append(args, "--json")...).stderr, "Installed: "+alpha.source+".") {
