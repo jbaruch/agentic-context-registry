@@ -673,11 +673,11 @@ func TestListRepair(t *testing.T) {
 						t.Fatal(err, got)
 					}
 					for _, notice := range envelope.Result.Notices {
-						if strings.HasSuffix(notice.Message, report) {
+						if strings.HasSuffix(notice.Message, strings.ReplaceAll(report, "\n", "; ")) {
 							return
 						}
 					}
-					if envelope.Result.FollowUp != report && !strings.HasSuffix(envelope.Error.Message, report) {
+					if envelope.Result.FollowUp != report && !strings.HasSuffix(envelope.Error.Message, strings.ReplaceAll(report, "\n", "; ")) {
 						t.Fatalf("%v JSON advice differs from list: %s", args, got)
 					}
 				}
@@ -705,8 +705,20 @@ func TestListRepair(t *testing.T) {
 				if tc.prerequisite != "" || strings.Contains(report, "To authorize and refresh") || tc.name == "local unauthorized" {
 					before := localStateBytes(t, project)
 					checkAdvice(1, "install")
+					if tc.name == "local unauthorized" || tc.name == "vendor missing" {
+						const source = "tessl:acme/new@1.2.3"
+						got := run(1, "install", source, "--dry-run")
+						if !strings.Contains(got, report) || strings.Count(got, source) != 1 ||
+							!strings.HasSuffix(got, "acr install --dry-run --project '"+project+"' -- "+source) {
+							t.Errorf("expected the on-disk repairs then the original install: %s", got)
+						}
+					}
 					checkJSON(1, "install", "--lock-only")
 					checkAdvice(1, "freshness", "run", "--policy", "install")
+					got := run(1, "freshness", "run", "--policy", "install")
+					if !strings.Contains(got, "The last update check failed. No new check ran.\n"+report) {
+						t.Errorf("throttled repair: %s", got)
+					}
 					checkJSON(1, "freshness", "run", "--policy", "install")
 					if after := localStateBytes(t, project); !slices.Equal(before, after) {
 						t.Fatalf("refusal changed dependency state: %v", after)

@@ -169,7 +169,8 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 			failure := previousFailure(prior.LastOutcome)
 			if prior.LastOutcome == freshness.OutcomeFailed {
 				if steps := dependency.RecoveryAdvice(root, state); steps != "" {
-					result.Notices = []Notice{{Code: failure.Code, Message: steps}}
+					text := failure.Err.Error() + " No new check ran.\n" + steps
+					result.Notices = []Notice{{Code: failure.Code, Message: strings.ReplaceAll(text, "\n", "; "), TextMessage: text}}
 					return result, failure
 				}
 			}
@@ -344,7 +345,7 @@ func failedLookup(err error) (source, command string) {
 func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	var repair *dependency.ProjectRepairError
 	if errors.As(failure.Err, &repair) {
-		return Notice{Code: failure.Code, Message: repair.Error()}
+		return Notice{Code: failure.Code, Message: repair.Error(), TextMessage: repair.TextMessage()}
 	}
 	var local *dependency.LocalSourceError
 	if errors.As(failure.Err, &local) || errors.Is(failure.Err, realizeapp.ErrNoAgentsSelected) {

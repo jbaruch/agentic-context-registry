@@ -215,7 +215,7 @@ func dependencyError(err error) *cli.Error {
 	var repair *ProjectRepairError
 	if errors.As(err, &repair) {
 		failure := dependencyError(repair.cause)
-		failure.Message, failure.TextMessage, failure.Actionable = repair.Error(), repair.Error(), true
+		failure.Message, failure.TextMessage, failure.Actionable = repair.Error(), repair.TextMessage(), true
 		return failure
 	}
 	if local := LocalCLIError(err); local != nil {
@@ -531,10 +531,11 @@ type ProjectRepairError struct {
 	cause error
 }
 
-func (err *ProjectRepairError) Error() string { return err.steps }
-func (err *ProjectRepairError) Unwrap() error { return err.cause }
+func (err *ProjectRepairError) Error() string       { return strings.ReplaceAll(err.steps, "\n", "; ") }
+func (err *ProjectRepairError) TextMessage() string { return err.steps }
+func (err *ProjectRepairError) Unwrap() error       { return err.cause }
 
-func repairError(project string, state State, cause error) error {
+func repairError(project string, state State, retry string, cause error) error {
 	advice := RecoveryAdvice(project, state)
 	if advice == "" {
 		return cause
@@ -542,6 +543,9 @@ func repairError(project string, state State, cause error) error {
 	var local *LocalSourceError
 	if errors.As(cause, &local) {
 		advice = local.Code + ": " + advice
+	}
+	if retry != "" {
+		advice += "\nThen retry: " + retry
 	}
 	return &ProjectRepairError{steps: advice, cause: cause}
 }

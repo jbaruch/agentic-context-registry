@@ -228,7 +228,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	result.RolledBack = rolledBack
 	// A healthy check already verified local packages during materialization.
 	var local *dependency.LocalSourceError
-	if mode == realize.ModeCheck && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
+	if mode == realize.ModeCheck && result.dependencyRecovery == "" && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
 		result.dependencyRecovery = dependency.RecoveryAdvice(root.Name(), state)
 	}
 	return result, err
@@ -481,7 +481,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	packages := make([]adapter.Package, 0, len(state.Lock.Dependencies))
 	var contents cli.PackageContents
 	var cleanups []func() error
-	var firstLocalFailure *MaterializationError
+	var firstLocalFailure error
 	defer func() {
 		for index := len(cleanups) - 1; index >= 0; index-- {
 			err = errors.Join(err, cleanups[index]())
@@ -511,7 +511,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 			if mode == realize.ModeCheck {
 				if missing := dependency.UnavailableLocalDirectories(projectDirectory, state.Project); missing != "" {
-					return Result{dependencyRecovery: diagnostic.Escape(failure.Error()) + "\n" + missing + "\nRestore the local directories and resolve the package error before retrying."}, failure
+					detail := diagnostic.Escape(failure.Error()) + "\n" + missing + "\nRestore the local directories and resolve the package error before retrying."
+					return Result{dependencyRecovery: detail}, errors.Join(firstLocalFailure, failure)
+				}
+				if firstLocalFailure != nil {
+					return Result{}, firstLocalFailure
 				}
 			}
 			return Result{}, failure

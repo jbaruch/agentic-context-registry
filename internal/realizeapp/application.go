@@ -150,8 +150,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		failure := realizationError(ctx, err, invocation.Command)
 		var scoped *cli.Error
 		if result.dependencyRecovery != "" && errors.As(failure, &scoped) {
-			scoped.Message = scoped.Code + ": " + result.dependencyRecovery
-			scoped.TextMessage, scoped.Actionable = scoped.Message, true
+			scoped.TextMessage = scoped.Code + ": " + result.dependencyRecovery
+			scoped.Message, scoped.Actionable = strings.ReplaceAll(scoped.TextMessage, "\n", "; "), true
 		}
 		return output, failure
 	}

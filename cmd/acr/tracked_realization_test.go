@@ -579,7 +579,7 @@ func TestFirstInstallRecoveryAndRetry(t *testing.T) {
 
 			ordinary := project.runBinary(binary, cli.ExitOperational, "realize", "--json")
 			if journeyError(t, ordinary.stderr)["code"] != "realization_failed" || !strings.Contains(ordinary.stderr, "no agent adapters selected") ||
-				!strings.Contains(ordinary.stderr, "pass --agent") || journeyEnvelope(t, ordinary.stderr)["result"] != nil {
+				!strings.Contains(ordinary.stderr, "run acr realize --agent NAME") || journeyEnvelope(t, ordinary.stderr)["result"] != nil {
 				t.Fatalf("journal-free realization changed the ordinary no-agent diagnostic: %s", ordinary.stderr)
 			}
 			project.assertUnchanged(wantRecovered, "journal-free realization without agents")

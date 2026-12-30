@@ -654,7 +654,7 @@ func TestCLITesslLatestMigration(t *testing.T) {
 			args := []string{"migrate", "tessl", "--map", old.fullName + "=" + old.source, "--vendor-unmapped", "--non-interactive"}
 			if policy == "outdated" {
 				before := project.snapshot()
-				if got := project.run(cli.ExitOperational, args...).output(); !strings.Contains(got, "has no content pin") || len(registry.calls) != 0 {
+				if got := project.run(cli.ExitOperational, args...).output(); !strings.Contains(got, "has no content pin\nrestore the reviewed lock") || len(registry.calls) != 0 {
 					t.Fatalf("expected reviewed pin refusal: %s, %v", got, registry.calls)
 				}
 				project.assertUnchanged(before, "missing reviewed Tessl pin during migration")

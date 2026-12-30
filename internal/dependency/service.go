@@ -260,6 +260,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	selection := resolveSelection{installSource: source, ifMissing: ifMissing, explicitHold: choice == DowngradeHold}
+	selection.before = &before
 	selection.pinOnly = invocation != nil && invocation.LockOnly && strings.HasPrefix(source, "tessl:") && !ifMissing
 	state, outcome, err := service.resolveState(ctx, root, state, map[string]bool{source: refresh}, selection)
 	if err != nil {
@@ -388,7 +389,7 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			if pin == nil && !selection.installLatest && state.Project.Freshness == string(cli.FreshnessInstall) {
 				refresh[declaration.Source] = true
 			} else if pin == nil {
-				return ChangeResult{}, repairError(cli.RecoveryProject(ctx, root), state, &TesslPinRequiredError{declaration.Source, declaration.Requested})
+				return ChangeResult{}, repairError(cli.RecoveryProject(ctx, root), state, "", &TesslPinRequiredError{declaration.Source, declaration.Requested})
 			}
 		}
 	}
@@ -777,6 +778,7 @@ type resolveOutcome struct {
 }
 
 type resolveSelection struct {
+	before            *State // Install resolves a proposed declaration before publishing it.
 	installLatest     bool
 	installSource     string
 	pinOnly           bool
@@ -792,6 +794,11 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 	var selection resolveSelection
 	if len(selections) > 0 {
 		selection = selections[0]
+	}
+	persisted, retry := state, ""
+	if selection.before != nil {
+		persisted = *selection.before
+		retry = cli.RecoveryCommand(ctx, cli.CommandInstall, nil)
 	}
 	for _, declaration := range state.Project.Dependencies {
 		if selection.ifMissing && selection.installSource != declaration.Source {
@@ -816,13 +823,13 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				continue
 			}
 			if existing != nil || selection.ifMissing || selection.allowTesslUpdates || !canResolve {
-				return State{}, resolveOutcome{}, repairError(project, state, &TesslPinRequiredError{declaration.Source, declaration.Requested})
+				return State{}, resolveOutcome{}, repairError(project, persisted, retry, &TesslPinRequiredError{declaration.Source, declaration.Requested})
 			}
 		}
 		if declaration.Requested == RequestedLocal {
 			sourceRoot, err := authorizeLocal(root, declaration)
 			if err != nil {
-				return State{}, resolveOutcome{}, repairError(project, state, err)
+				return State{}, resolveOutcome{}, repairError(project, persisted, retry, err)
 			}
 			existing := lockFor(state, declaration.Source)
 			if existing != nil && !refresh[declaration.Source] {
@@ -831,13 +838,13 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 			}
 			pkg, locked, cleanup, err := snapshotLocal(sourceRoot)
 			if err != nil {
-				return State{}, resolveOutcome{}, repairError(project, state, err)
+				return State{}, resolveOutcome{}, repairError(project, persisted, retry, err)
 			}
 			if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 				return State{}, resolveOutcome{}, err
 			}
 			if locked.Source != declaration.Source {
-				return State{}, resolveOutcome{}, repairError(project, state, localNameMismatch(declaration, locked.Source))
+				return State{}, resolveOutcome{}, repairError(project, persisted, retry, localNameMismatch(declaration, locked.Source))
 			}
 			locked.Path = declaration.Path
 			locks = append(locks, locked)
@@ -847,7 +854,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 		if scheme, _ := SourceScheme(declaration.Source); scheme == SchemeVendor {
 			_, locked, err := readVendor(root, declaration.Source, lockFor(state, declaration.Source))
 			if err != nil {
-				return State{}, resolveOutcome{}, repairError(project, state, err)
+				return State{}, resolveOutcome{}, repairError(project, persisted, retry, err)
 			}
 			locks = append(locks, locked)
 			continue
