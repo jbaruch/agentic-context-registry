@@ -695,8 +695,8 @@ The eval package owns this file and sets `schema_version` to 1. Its `content_has
 the tested package’s `contentHash` in release metadata and `acr publish --dry-run --json`.
 Each entry in `agents` identifies the runner, solver model, ACR version,
 and UTC run date. An unknown, mixed or private model identifier is null.
-The `scenarios` and `total` fields report with-package weighted points and
-maximum points. A filtered run returns its own report. A whole-package run replaces the selected
+Each scenario and the agent’s total report weighted points with the package (`score`) and
+without it (`baseline_score`) against the same `max_score`. A filtered run returns its own report. A whole-package run replaces the selected
 agent’s row. The `scenario_hash` covers the sorted scenario IDs and the bytes of
 each `task.md` and `criteria.json`. ACR keeps other agents’ rows across commits
 only when both hashes match. If either hash differs or is missing, the report

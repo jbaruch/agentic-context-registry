@@ -30,8 +30,9 @@ type publishedAgent struct {
 	Total      points              `json:"total"`
 }
 type points struct {
-	Score    float64 `json:"score"`
-	MaxScore int     `json:"max_score"`
+	Score         float64  `json:"score"`
+	BaselineScore *float64 `json:"baseline_score"`
+	MaxScore      int      `json:"max_score"`
 }
 type publishedScenario struct {
 	ID string `json:"id"`
@@ -45,6 +46,16 @@ func readResults(root *os.Root) (file resultsFile, err error) {
 		return file, nil
 	case err == nil && (json.Unmarshal(data, &file, json.RejectUnknownMembers(true)) != nil || file.SchemaVersion != 1):
 		return file, errors.New("check results.json: expected eval results schema_version 1")
+	}
+	for i, agent := range file.Agents {
+		if agent.Total.BaselineScore == nil {
+			return file, fmt.Errorf("check results.json: include baseline_score in agents[%d].total", i)
+		}
+		for j, scenario := range agent.Scenarios {
+			if scenario.BaselineScore == nil {
+				return file, fmt.Errorf("check results.json: include baseline_score in agents[%d].scenarios[%d]", i, j)
+			}
+		}
 	}
 	return file, err
 }

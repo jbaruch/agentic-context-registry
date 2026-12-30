@@ -158,8 +158,13 @@ func TestRunCommittedPackage(t *testing.T) {
 	path := filepath.Join(source, "evals", "results.json")
 	data := read(path)
 	var file resultsFile
-	if err = json.Unmarshal([]byte(data), &file); err != nil || file.ContentHash == "" || file.SchemaVersion != 1 || len(file.Agents) != 1 || file.Agents[0].Total != (points{0, 2}) || file.Agents[0].ACRVersion != "acr-fixture" || strings.Contains(data, source) {
+	if err = json.Unmarshal([]byte(data), &file); err != nil || file.ContentHash == "" || file.SchemaVersion != 1 || len(file.Agents) != 1 || len(file.Agents[0].Scenarios) != 1 || file.Agents[0].ACRVersion != "acr-fixture" || strings.Contains(data, source) {
 		t.Fatalf("results %s (%v)", data, err)
+	}
+	for _, p := range []points{file.Agents[0].Scenarios[0].points, file.Agents[0].Total} {
+		if p.Score != 0 || p.BaselineScore == nil || *p.BaselineScore != 2 || p.MaxScore != 2 {
+			t.Fatalf("expected 0 with package and 2 without out of 2: %s", data)
+		}
 	}
 	if code, _, diag := invoke(t, source, "--json"); code != 0 {
 		t.Fatalf("preview after writing results: %s", diag)
@@ -240,7 +245,7 @@ func TestRubricChangeDropsOtherAgents(t *testing.T) {
 		return file, result.Message
 	}
 	before, _ := run()
-	before.Agents = append(before.Agents, publishedAgent{ID: "cursor"}, publishedAgent{ID: "codex"})
+	before.Agents = append(before.Agents, publishedAgent{ID: "cursor", Total: before.Agents[0].Total}, publishedAgent{ID: "codex", Total: before.Agents[0].Total})
 	data, err := json.Marshal(before)
 	if err != nil {
 		t.Fatal(err)
@@ -367,6 +372,37 @@ func TestRunRefusals(t *testing.T) {
 	write(t, filepath.Dir(p), "acr", "")
 	if err := checkBinary(p); err == nil {
 		t.Fatal("accepted temporary executable")
+	}
+}
+
+func TestResultsRequireBaseline(t *testing.T) {
+	dir := checkout(t, "a")
+	commitFixture(t, dir)
+	id, err := head(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, row string
+		scenarios []scenarioReport
+	}{
+		{"missing total baseline", `{"total":{"score":1,"max_score":1}}`, nil},
+		{"missing scenario baseline", `{"total":{"baseline_score":0},"scenarios":[{"score":1,"max_score":1}]}`, nil},
+		{"null baseline", `{"total":{"baseline_score":null}}`, nil},
+		{"missing rate", `{"total":{"baseline_score":0}}`, []scenarioReport{{Criteria: []criterionReport{{WithPackageRate: new(1.0)}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := &runReport{Agent: "codex", Scenarios: tc.scenarios}
+			body := `{"schema_version":1,"agents":[` + tc.row + `]}`
+			write(t, dir, "evals/results.json", body)
+			err := saveResults(t.Context(), dir, revision{suite: "evals", commit: id}, "hash", "fixture", time.Unix(0, 0), report)
+			if err == nil || !strings.Contains(err.Error(), "baseline") {
+				t.Fatalf("expected baseline error, got %v", err)
+			}
+			if data, err := os.ReadFile(filepath.Join(dir, "evals/results.json")); err != nil || string(data) != body {
+				t.Fatalf("previous results changed: %s (%v)", data, err)
+			}
+		})
 	}
 }
 
