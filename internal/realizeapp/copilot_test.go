@@ -751,3 +751,42 @@ echo "$RESULT"
 		t.Fatalf("imported binding: %v %s", err, out)
 	}
 }
+
+func TestCopilotFreshnessMissingLockPreservesHookFile(t *testing.T) {
+	root := t.TempDir()
+	initRepository(t, root)
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	app := NewApplication(noRemote{})
+	writeFixture(t, filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 13\nagents: [copilot]\nfreshness: outdated\n"), 0600)
+	realizeProject(t, app, root)
+	if err := os.Remove(filepath.Join(root, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	original := readProjectFile(t, root, copilot.HooksConfig)
+	edited := bytes.Replace(original, []byte("set -euo pipefail"), []byte("echo local edit"), 1)
+	path := filepath.Join(root, copilot.HooksConfig)
+	writeFixture(t, path, edited, 0644)
+	if _, diag, code := runCLI(t, app, "install", "--project", root); code != cli.ExitConflict || !strings.Contains(diag, copilot.HooksConfig) {
+		t.Fatalf("managed command edit: exit %d: %s", code, diag)
+	}
+	requireExists(t, root, false, dependency.LockFilename)
+	if !bytes.Equal(edited, readFile(t, path)) {
+		t.Fatal("refusal rewrote the edited hook")
+	}
+
+	// A JSON editor can also reindent the managed command and spell & literally
+	// while registering a personal handler.
+	personal := bytes.Replace(original, []byte(`"sessionStart":[`), []byte(`"sessionStart":[{"type":"command","bash":"echo personal"},`), 1)
+	var formatted bytes.Buffer
+	if err := json.Indent(&formatted, bytes.ReplaceAll(personal, []byte(`\u0026`), []byte("&")), "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, path, formatted.Bytes(), 0644)
+	if _, diag, code := runCLI(t, app, "install", "--project", root); code != 0 {
+		t.Fatal(diag)
+	}
+	requireExists(t, root, true, dependency.LockFilename)
+	if !bytes.Equal(formatted.Bytes(), readFile(t, path)) {
+		t.Fatal("lock recovery rewrote the shared hook file")
+	}
+}
