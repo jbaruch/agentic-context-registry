@@ -45,6 +45,9 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if result.SharingNotice.Code != "" {
 		response.Notices = append(response.Notices, result.SharingNotice)
 	}
+	if notice := realizeapp.ManualFreshness(result.Agents, freshness.Policy(result.Freshness), cli.RecoveryProject(ctx, invocation.ProjectDirectory)); notice != nil {
+		response.Notices = append(response.Notices, cli.Notice{Code: notice.Code, Message: notice.Message})
+	}
 	return response, nil
 }
 

@@ -128,6 +128,26 @@ type Result struct {
 	dependencyRecovery string
 }
 
+// ManualFreshness names agents that rely on importing Claude Code's startup hook.
+func ManualFreshness(agents []string, policy freshness.Policy, project string) *adapter.Notice {
+	if policy == freshness.PolicyNone || slices.Contains(agents, "claude-code") {
+		return nil
+	}
+	var names []string
+	for _, agent := range agents {
+		switch agent {
+		case "grok":
+			names = append(names, "Grok")
+		case "copilot":
+			names = append(names, "Copilot")
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return &adapter.Notice{Code: adapter.CodeHookSkipped, Message: fmt.Sprintf("ACR cannot check for updates automatically at session start in %s. To check manually, run %s", strings.Join(names, " and "), cli.ProjectCommand(project, "acr", "freshness", "run"))}
+}
+
 // Run renders and executes one realization mode against the project's own
 // persisted dependency state.
 func (service *Service) Run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode) (Result, error) {
@@ -668,6 +688,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			render = coordinator.RenderForPublication
 		}
 		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
+		if command == cli.CommandCheck && policy != freshness.PolicyNone {
+			notices = slices.DeleteFunc(notices, func(n adapter.Notice) bool {
+				return n.Code == adapter.CodeHookSkipped && freshness.RoutineRealizationNotice(n)
+			})
+			if notice := ManualFreshness(agentIDs, policy, cli.RecoveryProject(ctx, projectDirectory)); notice != nil {
+				notices = append(notices, *notice)
+			}
+		}
 	}
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
 		return Result{}, bindingErr

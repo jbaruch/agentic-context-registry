@@ -16,6 +16,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/freshnessapp"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
@@ -109,6 +110,7 @@ func TestFirstSetupWithholdsConflictingAgentsAndNamesThem(t *testing.T) {
 		},
 		"grok beside codex with a root AGENTS.md": {
 			project: []string{"codex"}, commands: []string{"grok"}, files: map[string]string{"AGENTS.md": "Project notes.\n"}, wantAgents: []string{"codex", "grok"},
+			wantNotice: []string{"Grok", "acr freshness run"},
 		},
 	}
 	for name, test := range tests {
@@ -1301,5 +1303,45 @@ func TestPreviewOffersCommandsThatSaveTheOptionalAgents(t *testing.T) {
 	}
 	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
 		t.Fatalf("preview wrote selection %v", got)
+	}
+}
+
+func TestManualFreshnessAtInitAndCheck(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	for _, tc := range []struct {
+		agents []string
+		policy string
+		want   int
+	}{
+		{[]string{"grok"}, "install", 1},
+		{[]string{"copilot"}, "outdated", 1},
+		{[]string{"copilot", "grok"}, "outdated", 1},
+		{[]string{"claude-code", "copilot", "grok"}, "outdated", 0},
+		{[]string{"copilot"}, "none", 0},
+	} {
+		root := t.TempDir()
+		app := installedApplication(freshnessapp.NewApplication(nil), &recordingPrompter{}, nil)
+		args := []string{"init", "--freshness", tc.policy}
+		for _, agent := range tc.agents {
+			args = append(args, "--agent", agent)
+		}
+		for _, command := range [][]string{args, {"realize"}, {"check"}} {
+			out, diag, code := runSetupCLI(t, app, append(command, "--project", root)...)
+			if command[0] == "realize" && code == 0 {
+				continue
+			}
+			if code != 0 || strings.Count(diag, "acr freshness run") != tc.want || tc.want == 1 && !strings.Contains(diag, "automatically") {
+				t.Fatalf("%v %s %v: exit %d %s %s", tc.agents, tc.policy, command, code, out, diag)
+			}
+			if tc.want == 1 && command[0] == "check" {
+				_, advice, _ := strings.Cut(diag, "acr freshness run")
+				if !strings.Contains(advice, "--project '"+root+"'") {
+					t.Fatalf("unscoped: %s", diag)
+				}
+				if out, diag, code := runSetupCLI(t, app, "freshness", "run", "--project", root); code != 0 {
+					t.Fatalf("manual check: %s %s", out, diag)
+				}
+			}
+		}
 	}
 }
