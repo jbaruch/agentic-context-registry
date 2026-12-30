@@ -28,6 +28,11 @@ type LocalSourceError struct {
 func (err *LocalSourceError) Error() string { return err.Code + ": " + err.Err.Error() }
 func (err *LocalSourceError) Unwrap() error { return err.Err }
 
+// NeedsAuthorization reports whether granting the directory can repair this refusal.
+func (err *LocalSourceError) NeedsAuthorization() bool {
+	return err.Code == cli.CodeLocalSourceUnauthorized && !err.storeUnavailable
+}
+
 // LocalCLIError preserves local refusal codes across application boundaries.
 func LocalCLIError(err error) *cli.Error {
 	var local *LocalSourceError

@@ -356,12 +356,12 @@ func TestCopiedSchemaGrantSequence(t *testing.T) {
 		t.Fatalf("copied schema passed list: %s", diag)
 	}
 	_, installDiag, installCode := runCLI(t, app, "install", "--dry-run", "--project", root)
-	if installCode != cli.ExitOperational || strings.Count(installDiag, "acr install ") != len(commands) {
-		t.Fatalf("expected one grant sequence: %d %s", installCode, installDiag)
+	if installCode != cli.ExitOperational || !strings.Contains(installDiag, "`"+cli.ProjectCommand(root, append([]string{"acr"}, commands[0]...)...)+"`") {
+		t.Fatalf("expected the first grant: %d %s", installCode, installDiag)
 	}
 	for _, args := range commands {
 		command := cli.ProjectCommand(root, append([]string{"acr"}, args...)...)
-		if !strings.Contains(diag, "\n"+command+"\n") || !strings.Contains(installDiag, "\n"+command+"\n") {
+		if !strings.Contains(diag, "\n"+command+"\n") {
 			t.Fatalf("missing repair %q: %s", command, diag)
 		}
 		replayCommands(t, app, command, 1)

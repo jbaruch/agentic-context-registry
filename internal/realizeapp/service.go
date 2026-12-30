@@ -3,6 +3,7 @@
 package realizeapp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -146,6 +147,10 @@ func (service *Service) RefreshResolved(ctx context.Context, projectDirectory st
 	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, false, &resolved, &cli.Invocation{Command: cli.CommandFreshness})
 }
 
+func textOutput(invocation *cli.Invocation) bool {
+	return invocation != nil && invocation.Output == cli.OutputText
+}
+
 func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool, resolved *dependency.ChangeResult, invocation *cli.Invocation) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
@@ -252,7 +257,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	result.RolledBack = rolledBack
 	// A healthy check already verified local packages during materialization.
 	var local *dependency.LocalSourceError
-	if mode == realize.ModeCheck && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
+	if mode == realize.ModeCheck && textOutput(invocation) && result.dependencyRecovery == "" && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
 		result.dependencyRecovery = dependency.RecoveryAdvice(root.Name(), state)
 	}
 	return result, err
@@ -506,6 +511,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	packages := make([]adapter.Package, 0, len(state.Lock.Dependencies))
 	var contents cli.PackageContents
 	var cleanups []func() error
+	// JSON callers rely on the original first materialization failure.
+	textCheck := mode == realize.ModeCheck && textOutput(invocation)
 	var firstLocalFailure *MaterializationError
 	defer func() {
 		for index := len(cleanups) - 1; index >= 0; index-- {
@@ -527,16 +534,18 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 			failure := &MaterializationError{Source: locked.Source, Err: loadErr}
 			var local *dependency.LocalSourceError
-			if mode == realize.ModeCheck && errors.As(loadErr, &local) {
+			if textCheck && errors.As(loadErr, &local) {
 				// A removal suggestion also depends on the remaining packages.
 				if firstLocalFailure == nil {
 					firstLocalFailure = failure
 				}
 				continue
 			}
-			if mode == realize.ModeCheck {
+			if textCheck {
 				if missing := dependency.UnavailableLocalDirectories(projectDirectory, state.Project); missing != "" {
-					return Result{dependencyRecovery: diagnostic.Escape(failure.Error()) + "\n" + missing + "\nRestore the local directories and resolve the package error before retrying."}, failure
+					// Keep the first failure's CLI code while reporting both blockers.
+					advice := diagnostic.Escape(failure.Error()) + "\n" + missing + "\nRestore the local directories and resolve the package error before retrying."
+					return Result{dependencyRecovery: advice}, cmp.Or(firstLocalFailure, failure)
 				}
 			}
 			return Result{}, failure
@@ -1086,9 +1095,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		plan, runErr = engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
 	} else {
 		plan, runErr = engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
-	}
-	if runErr == nil && removal != nil {
-		removal.remaining = finalLedger
 	}
 	if runErr == nil && project != nil && mode == realize.ModeApply && !tracked {
 		cleanup := realize.UnneededDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan)

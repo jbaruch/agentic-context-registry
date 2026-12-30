@@ -161,7 +161,7 @@ func LocalNotice(ctx context.Context, project string, declaration Declaration) (
 }
 
 func localNotice(declaration Declaration, locked bool, err error) (message, text string) {
-	if local, ok := errors.AsType[*LocalSourceError](err); ok && local.Code == cli.CodeLocalSourceUnauthorized && !local.storeUnavailable {
+	if local, ok := errors.AsType[*LocalSourceError](err); ok && local.NeedsAuthorization() {
 		message := fmt.Sprintf("This machine has not authorized local directory %q.", declaration.Path)
 		return message, diagnostic.Escape(message)
 	}
@@ -199,7 +199,7 @@ func (project Project) UnavailableLocalPaths(directory string) []string {
 		if declaration.Requested == RequestedLocal {
 			if _, err := authorizeLocal(directory, declaration); err != nil {
 				local, ok := errors.AsType[*LocalSourceError](err)
-				if !ok || local.Code != cli.CodeLocalSourceUnauthorized || local.storeUnavailable {
+				if !ok || !local.NeedsAuthorization() {
 					continue
 				}
 				missing = append(missing, declaration.Path)

@@ -172,10 +172,11 @@ Undo is one command:
 
 ```text non-executable
 $ acr uninstall jbaruch/ffa-acr-dogfood
-Removed github:jbaruch/ffa-acr-dogfood@v0.9.39.
+Removed github:jbaruch/ffa-acr-dogfood@v0.9.39 from project dependencies.
 Agents: claude-code, codex, cursor
-Removed entries: …
-Remaining entries: …
+…
+Edited CLAUDE.md (package content removed, rest kept)
+…
 ```
 
 `CLAUDE.md` is back to your two lines, byte for byte.

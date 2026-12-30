@@ -1021,7 +1021,11 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 			authorizations := 0
 			switch scenario {
 			case "fresh machine without lock":
-				if err := os.Remove(project.path(dependency.LockFilename)); err != nil {
+				// A fresh checkout has declarations and sources, but no prior native outputs.
+				declarations := readProjectText(t, project.root, dependency.ProjectFilename)
+				project = newJourneyProject(t, github)
+				reverify2Put(t, project.root, dependency.ProjectFilename, declarations, 0644)
+				if err := os.CopyFS(project.path("first"), os.DirFS(dir)); err != nil {
 					t.Fatal(err)
 				}
 				authorizations = 1

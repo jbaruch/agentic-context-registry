@@ -355,11 +355,9 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	}
 	localPaths := desired.UnlockedLocalPaths()
 	if err := dependency.NewService(service.resolver).ResolveMissingPins(ctx, projectDirectory, &desired); err != nil {
-		if source, ok := errors.AsType[*dependency.LocalSourceError](err); ok && source.Code == cli.CodeLocalSourceUnauthorized {
+		if source, ok := errors.AsType[*dependency.LocalSourceError](err); ok && source.NeedsAuthorization() {
 			commands := desired.Project.SchemaUpgradeCommands(projectDirectory)
-			if len(commands) > 1 {
-				return migrate.MigrationReport{}, recoveryError(source.Code, "This machine has not authorized the following local directories.", "Run these commands in order:", err, commands...)
-			}
+			return migrate.MigrationReport{}, recoveryError(source.Code, "This machine has not authorized the following local directories.", "Run these commands in order:", err, commands...)
 		}
 		return migrate.MigrationReport{}, err
 	}

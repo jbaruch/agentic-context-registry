@@ -422,7 +422,7 @@ func changeMessage(ctx context.Context, invocation cli.Invocation, result Change
 			message = fmt.Sprintf("%s would update dependency state.\nRerun without --dry-run to write %s and %s", invocation.Command, ProjectFilename, LockFilename)
 		}
 	}
-	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
+	if !invocation.DryRun && invocation.LockOnly {
 		project := cli.RecoveryProject(ctx, invocation.ProjectDirectory)
 		message += lockFollowUp(project, result.proposed)
 	} else {
@@ -480,7 +480,7 @@ func lockFollowUp(project string, state *State) string {
 		}
 		_, err := authorizeLocal(project, declaration)
 		var local *LocalSourceError
-		if errors.As(err, &local) && local.Code == cli.CodeLocalSourceUnauthorized && !local.storeUnavailable {
+		if errors.As(err, &local) && local.NeedsAuthorization() {
 			return ".\nRun `" + declaration.authorizeCommand(project) + "` to authorize and refresh this directory."
 		}
 	}

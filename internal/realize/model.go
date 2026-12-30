@@ -181,6 +181,11 @@ type Operation struct {
 	installedGeneration *fileGeneration
 }
 
+// UnchangedFile identifies ownership changes that leave both bytes and permissions intact.
+func (operation Operation) UnchangedFile() bool {
+	return operation.beforeExists && operation.BeforeHash == operation.AfterHash && operation.beforeMode == operation.Mode
+}
+
 // DeletesFile distinguishes a removal of the path from relinquishing its ownership.
 func (operation Operation) DeletesFile() bool {
 	return operation.remove

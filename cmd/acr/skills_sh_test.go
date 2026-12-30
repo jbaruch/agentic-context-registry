@@ -525,7 +525,11 @@ func TestSkillsSHNumericIdentityRefusesUninstall(t *testing.T) {
 				}
 				before := snapshotProjectTree(t, root)
 				for _, args := range [][]string{{"list"}, {"uninstall", skillSource}} {
-					if out := ffaRun(t, remote, root, 1, args...); !strings.Contains(out, "requires a string") {
+					exit := cli.ExitOperational
+					if args[0] == "uninstall" && tc.requested == quoted {
+						exit = cli.ExitConflict // A damaged lock prevents safe removal.
+					}
+					if out := ffaRun(t, remote, root, exit, args...); !strings.Contains(out, "requires a string") {
 						t.Fatal(out)
 					}
 					assertTreeUnchanged(t, before, root, args[0])

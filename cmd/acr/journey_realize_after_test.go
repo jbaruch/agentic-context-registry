@@ -766,7 +766,7 @@ func TestMissingLockGrantCommands(t *testing.T) {
 				before := project.snapshot()
 				t.Chdir(project.root)
 				diag := project.runExact(1, "install").stderr
-				if !strings.Contains(diag, "This machine has not authorized") || strings.Contains(diag, "Report persistent failures") {
+				if !strings.Contains(diag, "To authorize and refresh this directory, run `") || strings.Contains(diag, "Report persistent failures") {
 					t.Fatal(diag)
 				}
 				commands := func(text string) []string {
@@ -778,16 +778,22 @@ func TestMissingLockGrantCommands(t *testing.T) {
 					}
 					return lines
 				}
-				sequence := commands(diag)
+				var sequence []string
 				for _, command := range []string{"check", "realize", "verify"} {
 					exit := cli.ExitOperational
 					if command == "verify" {
 						exit = cli.ExitChanges
 					}
 					got := project.runExact(exit, command).stderr
+					if sequence == nil {
+						sequence = commands(got)
+					}
 					if !reflect.DeepEqual(commands(got), sequence) {
 						t.Fatalf("%s recovery differs: %s", command, got)
 					}
+				}
+				if len(sequence) < 2 || !strings.Contains(diag, "`"+sequence[0]+"`") {
+					t.Fatal(diag, sequence)
 				}
 				project.assertUnchanged(before, "missing-grant diagnostics")
 				replay := func(line string) string {
@@ -808,10 +814,10 @@ func TestMissingLockGrantCommands(t *testing.T) {
 						if !strings.Contains(out, realizeFollowUp(project)) {
 							t.Fatal(out)
 						}
-						_, command, _ := strings.Cut(out, "Run '")
-						follow, _, _ := strings.Cut(command, "' to materialize")
+						_, command, _ := strings.Cut(out, "Run `")
+						follow, _, _ := strings.Cut(command, "` to materialize")
 						replay(follow)
-					} else if !strings.Contains(out, "\n"+sequence[i+1]) || strings.Contains(out, "acr realize") {
+					} else if !strings.Contains(out, "`"+sequence[i+1]+"`") || strings.Contains(out, "acr realize") {
 						t.Fatal(out)
 					}
 				}

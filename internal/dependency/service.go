@@ -391,11 +391,10 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			}
 		}
 	}
-	resolved, outcome, err := service.resolveState(ctx, root, state, refresh, selection)
+	state, outcome, err := service.resolveState(ctx, root, state, refresh, selection)
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	state = resolved
 	if err := service.checkInstall(ctx, project, &state, beforeFiles[0].BeforeContent); err != nil {
 		return ChangeResult{}, err
 	}

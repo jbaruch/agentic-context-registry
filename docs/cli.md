@@ -184,8 +184,8 @@ Realization would apply 0 change(s) for codex.
 $ acr uninstall github:example/alpha --dry-run
 # fixture: github-installed
 # exit: 0
-Would remove github:example/alpha@v1.0.0.
-Would delete 0 target(s) and splice 0 shared target(s) for codex.
+Would remove github:example/alpha@v1.0.0 from project dependencies.
+No prior ownership record. Review any previously generated files before removing them manually.
 ```
 
 ## Realization
@@ -730,6 +730,7 @@ Project operations are supported on macOS and Linux. WSL uses the Linux build. O
 $ acr install ./my-plugin --agent codex --freshness none --non-interactive
 # fixture: local-source
 # exit: 0
+Installed github:example/alpha 1.0.0 from my-plugin.
 Dependency state updated in agents.yaml and .agents/registry.lock.
 Applied realization. Native destinations:
 codex: AGENTS.md
