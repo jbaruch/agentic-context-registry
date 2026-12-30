@@ -149,7 +149,20 @@ func GitProjectPrefix(ctx context.Context, project *os.Root) (prefix string, fou
 	return layout.prefix, true, nil
 }
 
+type templateRootKey struct{}
+
+// NewTemplateRoot creates a fresh, private adapter target with no Git ownership.
+func NewTemplateRoot(ctx context.Context, dir string) (context.Context, error) {
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return nil, err
+	}
+	return context.WithValue(WithoutGitExclusion(ctx), templateRootKey{}, dir), nil
+}
+
 func discoverGitLayout(ctx context.Context, project *os.Root) (gitLayout, error) {
+	if dir, ok := ctx.Value(templateRootKey{}).(string); ok && dir == project.Name() {
+		return gitLayout{}, ctx.Err()
+	}
 	return discoverGitLayoutWithEnv(ctx, project, os.Environ())
 }
 

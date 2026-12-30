@@ -6,13 +6,10 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
-
-	"golang.org/x/mod/semver"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
@@ -21,11 +18,12 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"golang.org/x/mod/semver"
 )
 
 func runCheckout(ctx context.Context, input cli.Invocation, dir, version string) (result cli.Result, err error) {
-	executable, err := exec.LookPath("claude")
-	if err != nil || !filepath.IsAbs(executable) {
+	executable, err := agentexec.AbsoluteExecutable("claude")
+	if err != nil {
 		return result, failure("eval_runner_unavailable", "Install Claude Code on an absolute PATH entry and retry.")
 	}
 	binary, err := os.Executable()
@@ -59,13 +57,17 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 		return result, err
 	}
 	// Version is local metadata. Keep this separate from the paid invocation count.
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(probe, executable, "--version")
-	cmd.Dir = workspace
-	info, err := agentexec.Capture(probe, cmd.Dir, cmd.Path, cmd.Env, 1024, cmd.Args[1:]...)
-	fields := strings.Fields(string(info))
-	if err != nil || len(fields) == 0 || !semver.IsValid("v"+fields[0]) || semver.Compare("v"+fields[0], "v2.1.314") < 0 {
+	probeDir, err := os.MkdirTemp(workspace, "probe-*")
+	if err != nil {
+		return result, err
+	}
+	probe, args := solveCommand(probeDir, executable, []string{"--version"})
+	infoBytes, err := agentexec.Capture(ctx, probeDir, probe, nil, 1024, args...)
+	if err != nil {
+		return result, failure("eval_runner_unavailable", "Enable %s to run Claude with scratch-only writes.", probe)
+	}
+	fields := strings.Fields(string(infoBytes))
+	if len(fields) == 0 || !semver.IsValid("v"+fields[0]) || semver.Compare("v"+fields[0], "v2.1.314") < 0 {
 		return result, failure("eval_runner_unavailable", "Use Claude Code 2.1.314 or later for the working-directory write restriction. Check claude --version.")
 	}
 	report := newReport(pkg, input, fields[0])
@@ -74,7 +76,7 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 	}
 	err = report.evaluate(ctx, workspace, template, skills, scenarios, run)
 	message := report.text()
-	if err == nil {
+	if err == nil && report.Skill == nil {
 		suitePath, pathErr := pkg.EvalsPath()
 		if pathErr != nil {
 			return result, pathErr
@@ -84,7 +86,8 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 			message += "\nResults written to " + filepath.Join(suitePath, "results.json") + "."
 		}
 	}
-	return cli.Result{Value: report, Message: message, Notices: []cli.Notice{{Code: "eval_activation_unverified", Message: "Claude Code activation has been checked with fixtures only. Confirm native discovery on this CLI version."}}}, err
+	notices := []cli.Notice{{Code: "eval_activation_unverified", Message: "Confirm native skill discovery on this CLI version."}}
+	return cli.Result{Value: report, Message: message, Notices: notices}, err
 }
 
 func checkBinary(binary string) error {
@@ -96,35 +99,32 @@ func checkBinary(binary string) error {
 	if err != nil {
 		return err
 	}
-	for _, parent := range []string{os.TempDir(), os.Getenv("GOTMPDIR"), os.Getenv("GOCACHE"), filepath.Join(cache, "go-build"), "/tmp", "/var/tmp", "/var/folders"} {
-		if parent == "" {
-			continue
-		}
-		p, err := filepath.EvalSymlinks(parent)
+	var forbidden []os.FileInfo
+	for _, p := range []string{os.TempDir(), os.Getenv("GOTMPDIR"), os.Getenv("GOCACHE"), filepath.Join(cache, "go-build"), "/tmp", "/var/tmp", "/var/folders"} {
+		info, err := os.Stat(p)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(p, binary)
-		if err != nil {
-			return err
-		}
-		if filepath.IsLocal(rel) {
-			return errors.New("install acr outside temporary directories and the Go build cache before running evals")
-		}
+		forbidden = append(forbidden, info)
+	}
+	if _, err := agentexec.CheckAncestors(filepath.Dir(binary), false, forbidden...); err != nil {
+		return errors.New("install acr outside temporary directories and the Go build cache before running evals")
 	}
 	return nil
 }
 
-func install(ctx context.Context, dir, source string, pkg manifest.Manifest, skill string) (map[string]string, error) {
+func install(ctx context.Context, dir, source string, pkg manifest.Manifest, skill string) (skillSet, error) {
+	all := pkg.Artifacts.Skills
 	if skill != "" {
-		pkg.Artifacts.Skills = slices.DeleteFunc(pkg.Artifacts.Skills, func(s manifest.SkillArtifact) bool { return s.ID != skill })
+		pkg.Artifacts.Skills = slices.DeleteFunc(slices.Clone(all), func(s manifest.SkillArtifact) bool { return s.ID != skill })
 		pkg.Artifacts.Rules = nil
 		pkg.Artifacts.Scripts = nil
 	}
-	if err := os.Mkdir(dir, 0700); err != nil {
+	ctx, err := realize.NewTemplateRoot(ctx, dir)
+	if err != nil {
 		return nil, err
 	}
 	project, err := adapter.NewRootSnapshot(dir)
@@ -138,21 +138,46 @@ func install(ctx context.Context, dir, source string, pkg manifest.Manifest, ski
 	}
 	image := adapter.Package{Source: "github:" + pkg.Name, Root: os.DirFS(source), Manifest: pkg}
 	previous := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
-	intents, err := coordinator.Realize(ctx, project, []adapter.Package{image}, previous)
+	intents, messages, err := coordinator.RealizeWithNotices(ctx, project, []adapter.Package{image}, previous)
 	if err != nil {
 		return nil, err
 	}
-	_, err = realize.NewEngine().Run(dir, previous, intents, realize.ModeApply, func(realize.Ledger) error { return nil })
+	_, err = realize.NewEngine().RunStateFiles(ctx, dir, previous, previous, intents, realize.ModeApply, func(realize.Ledger) ([]realize.StateFile, error) { return nil, nil })
 	if err != nil {
 		return nil, err
 	}
-	names := map[string]string{}
-	for _, s := range pkg.Artifacts.Skills {
+	for _, n := range messages {
+		cli.ReportNotice(ctx, cli.Notice{Code: n.Code, Message: n.Message, TextMessage: n.TextMessage})
+	}
+	skills := skillSet{}
+	for _, s := range all {
 		name, err := adapter.NativeArtifactName(image.Source, s.ID)
 		if err != nil {
 			return nil, err
 		}
-		names[name] = s.ID
+		selected := skill == "" || s.ID == skill
+		descriptor := filepath.Join(source, s.Path, "SKILL.md")
+		if selected {
+			descriptor = filepath.Join(dir, ".claude", "skills", name, "SKILL.md")
+		}
+		content, err := os.ReadFile(descriptor)
+		if err != nil {
+			return nil, err
+		}
+		fields, _, err := adapter.ParseFrontmatter(content, "package skill")
+		if err != nil {
+			return nil, err
+		}
+		alias, _ := fields["name"].(string)
+		for _, n := range []string{name, alias} {
+			if n == "" {
+				continue
+			}
+			if old, ok := skills[n]; ok && old.id != s.ID {
+				return nil, errClaudeActivation
+			}
+			skills[n] = projectedSkill{s.ID, selected}
+		}
 	}
-	return names, nil
+	return skills, nil
 }

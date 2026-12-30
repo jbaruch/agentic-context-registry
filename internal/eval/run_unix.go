@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -24,10 +25,11 @@ const (
 )
 
 type invocation struct {
-	role   invocationRole
-	dir    string
-	prompt []byte
-	skills map[string]string
+	treatment bool
+	role      invocationRole
+	dir       string
+	prompt    []byte
+	skills    skillSet
 }
 type invocationResult struct {
 	answer, model string
@@ -48,7 +50,6 @@ type runReport struct {
 	Run          bool             `json:"run"`
 	Invocations  int              `json:"invocations"`
 	Scenarios    []scenarioReport `json:"scenarios"`
-	Notices      []cli.Notice     `json:"notices"`
 }
 type scenarioReport struct {
 	ID       string            `json:"id"`
@@ -89,16 +90,16 @@ type runError struct {
 }
 
 func newReport(pkg manifest.Manifest, input cli.Invocation, version string) *runReport {
-	r := &runReport{Package: pkg.Name, Version: pkg.Version, Agent: input.EvalRunner, AgentVersion: version, Repeats: input.EvalRepeats, Run: true, Notices: []cli.Notice{}}
+	r := &runReport{Package: pkg.Name, Version: pkg.Version, Agent: input.EvalRunner, AgentVersion: version, Repeats: input.EvalRepeats, Run: true}
 	if input.EvalSkill != "" {
 		r.Skill = &input.EvalSkill
 	}
 	return r
 }
 
-func (r *runReport) evaluate(ctx context.Context, workspace, template string, skills map[string]string, scenarios []scenario, invoke runner) error {
+func (r *runReport) evaluate(ctx context.Context, workspace, template string, skills skillSet, scenarios []scenario, invoke runner) error {
 	r.Invocations = 4 * r.Repeats * len(scenarios)
-	models := map[invocationRole]map[string]bool{solve: {}, judge: {}}
+	models := map[invocationRole]agentexec.Models{solve: {}, judge: {}}
 	defer func() { r.Model = singleModel(models[solve]); r.JudgeModel = singleModel(models[judge]) }()
 	call := func(ctx context.Context, in invocation) (invocationResult, error) {
 		out, err := invoke(ctx, in)
@@ -116,7 +117,7 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sk
 		var fatal error
 		for n := 1; n <= r.Repeats; n++ {
 			pair := repeatReport{Repeat: n}
-			base, err := gradeArm(ctx, workspace, "", nil, s, call)
+			base, err := gradeArm(ctx, workspace, "", skills, s, call)
 			if base != nil {
 				pair.Baseline = &base.grade
 			}
@@ -130,7 +131,7 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sk
 				switch {
 				case errors.Is(err, errVerdict):
 					code = "eval_response_invalid"
-				case errors.Is(err, agentexec.ErrRestrictedSession), errors.Is(err, errAccount), errors.Is(err, errRunnerPolicy), errors.Is(err, agentexec.ErrStart):
+				case errors.Is(err, agentexec.ErrRestrictedSession), errors.Is(err, agentexec.ErrAccount), errors.Is(err, errRunnerPolicy), errors.Is(err, agentexec.ErrStart):
 					code = "eval_runner_unavailable"
 				}
 				msg := fmt.Sprintf("%s: %v", stage, err)
@@ -159,42 +160,39 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sk
 	return nil
 }
 
-func singleModel(models map[string]bool) *string {
-	if len(models) == 1 {
-		for m := range models {
-			if m != "" {
-				return &m
-			}
-		}
+func singleModel(models agentexec.Models) *string {
+	if id := models.Single(""); id != "" {
+		return &id
 	}
 	return nil
 }
 
 var errWorkspace = errors.New("cannot prepare or clean the eval workspace")
 
-func gradeArm(ctx context.Context, parent, template string, skills map[string]string, s scenario, call runner) (out *packageGrade, err error) {
+func gradeArm(ctx context.Context, parent, template string, skills skillSet, s scenario, call runner) (out *packageGrade, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp(parent, "solve-*")
+	arm, err := os.MkdirTemp(parent, "arm-*")
 	if err != nil {
 		return nil, errors.Join(errWorkspace, err)
 	}
 	defer func() {
-		if e := os.RemoveAll(dir); e != nil {
-			err = errors.Join(err, errWorkspace, e)
+		if cleanup := os.RemoveAll(arm); cleanup != nil {
+			err = errors.Join(err, errWorkspace, cleanup)
 		}
 	}()
+	dir := filepath.Join(arm, "solve")
 	if template != "" {
 		if err := os.CopyFS(dir, os.DirFS(template)); err != nil {
 			return nil, errors.Join(errWorkspace, err)
 		}
 	}
 	// Give each solve an independent checkout, without user templates or hooks.
-	if _, err := gitOutput(ctx, dir, "init", "--quiet", "--template="); err != nil {
+	if _, err := gitOutput(ctx, arm, "init", "--quiet", "--template=", dir); err != nil {
 		return nil, errors.Join(errWorkspace, err)
 	}
-	response, err := call(ctx, invocation{role: solve, dir: dir, prompt: s.task, skills: skills})
+	response, err := call(ctx, invocation{role: solve, dir: dir, prompt: s.task, skills: skills, treatment: template != ""})
 	if err != nil {
 		return nil, fmt.Errorf("solve failed: %w", err)
 	}
@@ -202,15 +200,10 @@ func gradeArm(ctx context.Context, parent, template string, skills map[string]st
 	if err != nil {
 		return nil, err
 	}
-	blind, err := os.MkdirTemp(parent, "judge-*")
-	if err != nil {
+	blind := filepath.Join(arm, "judge")
+	if err := os.Mkdir(blind, 0700); err != nil {
 		return nil, errors.Join(errWorkspace, err)
 	}
-	defer func() {
-		if e := os.RemoveAll(blind); e != nil {
-			err = errors.Join(err, errWorkspace, e)
-		}
-	}()
 	judgment, err := call(ctx, invocation{role: judge, dir: blind, prompt: prompt})
 	if err != nil {
 		return nil, fmt.Errorf("judge failed: %w", err)
@@ -233,42 +226,33 @@ func gradeArm(ctx context.Context, parent, template string, skills map[string]st
 	return out, nil
 }
 
-func (s *scenarioReport) aggregate() {
+func (s scenarioReport) pairedScores(credit func(grade) float64) scores {
 	var n, base, with float64
-	for _, p := range s.Runs {
-		if p.Error != nil {
-			continue
+	for _, r := range s.Runs {
+		if r.Error == nil {
+			n++
+			base += credit(*r.Baseline)
+			with += credit(r.WithPackage.grade)
 		}
-		n++
-		base += p.Baseline.Score
-		with += p.WithPackage.Score
 	}
 	if n == 0 {
-		return
+		return scores{}
 	}
 	base /= n
 	with /= n
-	lift := with - base
-	s.Score = scores{&base, &with, &lift}
+	return scores{&base, &with, new(with - base)}
+}
+
+func (s *scenarioReport) aggregate() {
+	s.Score = s.pairedScores(func(g grade) float64 { return g.Score })
 	for i, c := range s.Criteria {
-		var b, w float64
-		for _, p := range s.Runs {
-			if p.Error != nil {
-				continue
+		rates := s.pairedScores(func(g grade) float64 {
+			if slices.Contains(g.Met, c.ID) {
+				return 1
 			}
-			if slices.Contains(p.Baseline.Met, c.ID) {
-				b++
-			}
-			if slices.Contains(p.WithPackage.Met, c.ID) {
-				w++
-			}
-		}
-		b /= n
-		w /= n
-		delta := w - b
-		s.Criteria[i].BaselineRate = &b
-		s.Criteria[i].WithPackageRate = &w
-		s.Criteria[i].Lift = &delta
+			return 0
+		})
+		s.Criteria[i].BaselineRate, s.Criteria[i].WithPackageRate, s.Criteria[i].Lift = rates.Baseline, rates.WithPackage, rates.Lift
 	}
 }
 

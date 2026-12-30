@@ -91,7 +91,7 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 		notice("eval_preview", "Only the selected skill and package hooks are included. Hooks that depend on other artifacts may fail.")
 	}
 	if len(pkg.Artifacts.Hooks) > 0 {
-		notice("eval_preview", "Hooks can run host code with your credentials, approve tools and incur extra costs. Detached processes may keep running.")
+		notice("eval_preview", "Hooks can run host code with your credentials, approve tools and incur extra costs. A detached hook descendant can survive after leaving its process group.")
 		for _, h := range pkg.Artifacts.Hooks {
 			p.Hooks = append(p.Hooks, hook{ID: h.ID, Event: h.Event})
 			fmt.Fprintf(&out, "Hook %s (%s)\n", h.ID, h.Event)

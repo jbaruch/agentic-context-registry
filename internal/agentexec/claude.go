@@ -14,6 +14,33 @@ import (
 // Reported IDs appear verbatim in the terminal, including context suffixes.
 var ReportedModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$`)
 
+// Models keeps disagreement across assistant messages and across invocations.
+type Models map[string]bool
+
+func (m Models) Single(fallback string) string {
+	if len(m) == 0 {
+		return fallback
+	}
+	if len(m) == 1 {
+		for id := range m {
+			if ReportedModel.MatchString(id) {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+var ErrAccount = errors.New("check the native account, quota and model availability")
+
+func TerminalAccountError(code string) bool {
+	switch code {
+	case "rate_limit", "authentication_failed", "billing_error", "oauth_org_not_allowed", "account_on_hold", "cloud_credential_error", "model_not_found":
+		return true
+	}
+	return false
+}
+
 var ErrRestrictedSession = errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory")
 
 func RestrictedClaudeArgs() []string {
@@ -25,10 +52,12 @@ func RestrictedClaudeArgs() []string {
 func ReadRestrictedClaude(stdout io.Reader, invalid error) ([]byte, string, error) {
 	lines := NewStream(stdout, invalid)
 	var initialized bool
-	var model string
+	var fallback string
+	models := Models{}
 	var response []byte
 	for lines.Scan() {
 		var event struct {
+			Error   string           `json:"error"`
 			Type    string           `json:"type"`
 			Subtype string           `json:"subtype"`
 			Model   string           `json:"model"`
@@ -53,10 +82,13 @@ func ReadRestrictedClaude(stdout io.Reader, invalid error) ([]byte, string, erro
 				return nil, "", diagnostic.WithAdvice(ErrRestrictedSession, "check restricted mode support")
 			}
 			initialized = true
-			model = event.Model
+			fallback = event.Model
 		case event.Type == "assistant":
+			if TerminalAccountError(event.Error) {
+				return nil, "", ErrAccount
+			}
 			if event.Message.Model != "" {
-				model = event.Message.Model
+				models[event.Message.Model] = true
 			}
 			for _, block := range event.Message.Content {
 				switch block.Type {
@@ -87,5 +119,5 @@ func ReadRestrictedClaude(stdout io.Reader, invalid error) ([]byte, string, erro
 	if response == nil {
 		return nil, "", diagnostic.WithAdvice(fmt.Errorf("Claude Code returned no successful result: %w", io.ErrUnexpectedEOF), "check login and restricted mode support")
 	}
-	return response, model, nil
+	return response, models.Single(fallback), nil
 }

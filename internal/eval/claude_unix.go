@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -19,19 +21,25 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 )
 
-var errAccount = errors.New("check the native account, quota and model availability")
 var errClaudeStream = errors.New("invalid Claude event stream; check CLI compatibility")
 var errClaudeActivation = errors.New("Claude skill evidence is incomplete; check CLI compatibility")
 var errRunnerPolicy = errors.New("Claude did not confirm the required tool inventory; check the installed CLI and project settings")
 
+type projectedSkill struct {
+	id       string
+	selected bool
+}
+type skillSet map[string]projectedSkill
+
 var solveTools = []string{"Read", "Glob", "Grep", "Skill", "Write", "Edit"}
 
 func runClaude(ctx context.Context, executable string, in invocation) (invocationResult, error) {
-	args := []string{"-p", "--verbose", "--output-format", "stream-json", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--effort", "low"}
+	var args []string
 	var timeout time.Duration
 	var limit int
 	switch in.role {
 	case solve:
+		args = []string{"-p", "--verbose", "--output-format", "stream-json", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--effort", "low"}
 		timeout, limit = 10*time.Minute, maxFileBytes
 		args = append(args, "--max-turns", "10", "--tools", strings.Join(solveTools, ","), "--settings", `{"permissions":{"blockReadsOutsideWorkingDirectories":true,"blockWritesOutsideWorkingDirectories":true}}`, "--disallowedTools", "Bash", "PowerShell", "mcp__*")
 		for _, path := range strings.Fields(".claude .codex .cursor .agents .agent _agent _agents .grok .github .copilot .gemini .git .mcp.json agents.yaml CLAUDE.md GEMINI.md AGENTS.md") {
@@ -48,11 +56,21 @@ func runClaude(ctx context.Context, executable string, in invocation) (invocatio
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if in.role == solve {
+		executable, args = solveCommand(in.dir, executable, args)
+	}
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = in.dir
 	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
 	// This native override also bounds skill frontmatter and outranks --effort.
 	cmd.Env = append(cmd.Env, "CLAUDE_CODE_EFFORT_LEVEL=low")
+	if in.role == solve {
+		temp := filepath.Join(in.dir, ".tmp")
+		if err := os.Mkdir(temp, 0700); err != nil {
+			return invocationResult{}, errors.Join(errWorkspace, err)
+		}
+		cmd.Env = append(cmd.Env, "TMPDIR="+temp, "CLAUDE_CODE_TMPDIR="+temp)
+	}
 	cmd.Stdin = bytes.NewReader(in.prompt)
 	var stderr agentexec.Stderr
 	cmd.Stderr = &stderr
@@ -63,7 +81,7 @@ func runClaude(ctx context.Context, executable string, in invocation) (invocatio
 			if err != nil {
 				return err
 			}
-			if len(answer) > 64<<10 || (model != "" && !agentexec.ReportedModel.MatchString(model)) {
+			if len(answer) > 64<<10 {
 				return errVerdict
 			}
 			result.answer = string(answer)
@@ -71,28 +89,27 @@ func runClaude(ctx context.Context, executable string, in invocation) (invocatio
 			return nil
 		}
 		var err error
-		result, err = readClaude(r, in.skills)
+		result, err = readClaude(r, in.skills, in.treatment)
 		return err
 	})
-	switch {
-	case errors.Is(err, agentexec.ErrCleanup):
-		return invocationResult{}, fmt.Errorf("%w; inspect the invocation directory before starting another run", err)
-	case ctx.Err() != nil:
-		return invocationResult{}, ctx.Err()
-	case err != nil && stderr.Failure != "":
-		return invocationResult{}, fmt.Errorf("%s: %w", stderr.Failure, errAccount)
-	case errors.Is(err, agentexec.ErrStart):
-		return invocationResult{}, fmt.Errorf("%w; check the Claude installation and working directory", err)
-	case errors.Is(err, agentexec.ErrExit):
-		return invocationResult{}, fmt.Errorf("%w; check native login and CLI compatibility", err)
-	case errors.Is(err, agentexec.ErrPipe):
-		return invocationResult{}, fmt.Errorf("%w; check available file descriptors", err)
-	case in.role == judge && errors.Is(err, io.ErrUnexpectedEOF):
-		return invocationResult{}, errors.Join(errVerdict, err)
-	case err != nil:
-		return invocationResult{}, err
+	if err != nil && ctx.Err() == nil && !errors.Is(err, agentexec.ErrCleanup) {
+		if stderr.Failure != "" {
+			return result, fmt.Errorf("%s: %w", stderr.Failure, agentexec.ErrAccount)
+		}
+		if in.role == judge && errors.Is(err, io.ErrUnexpectedEOF) {
+			return result, errors.Join(errVerdict, err)
+		}
 	}
-	return result, nil
+	return result, err
+}
+
+// Keep native approvals and inherited restrictions inside the OS file-write boundary.
+func solveCommand(dir, exe string, args []string) (string, []string) {
+	if runtime.GOOS == "darwin" {
+		const profile = `(version 1)(allow default)(deny file-write*)(allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))`
+		return "/usr/bin/sandbox-exec", append([]string{"-D", "SCRATCH=" + dir, "-p", profile, exe}, args...)
+	}
+	return "/usr/bin/bwrap", append([]string{"--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", dir, dir, "--", exe}, args...)
 }
 
 type claudeBlock struct {
@@ -106,9 +123,10 @@ type claudeBlock struct {
 	IsError   bool   `json:"is_error"`
 }
 
-func readClaude(r io.Reader, skills map[string]string) (invocationResult, error) {
+func readClaude(r io.Reader, skills skillSet, treatment bool) (invocationResult, error) {
 	lines := agentexec.NewStream(r, errClaudeStream)
 	var initialized, finished bool
+	models := agentexec.Models{}
 	result := invocationResult{activated: []string{}}
 	evidence := skillEvidence{calls: map[string]string{}, completed: map[string]bool{}}
 	for lines.Scan() {
@@ -118,7 +136,7 @@ func readClaude(r io.Reader, skills map[string]string) (invocationResult, error)
 		}
 		switch {
 		case event.Type == "system" && event.Subtype == "init":
-			if initialized || !event.validInventory(skills) {
+			if initialized || !event.validInventory(skills, treatment) {
 				return invocationResult{}, errRunnerPolicy
 			}
 			initialized = true
@@ -130,13 +148,15 @@ func readClaude(r io.Reader, skills map[string]string) (invocationResult, error)
 			if !initialized {
 				return invocationResult{}, errClaudeStream
 			}
-			if event.Message.Model != "" {
-				if !agentexec.ReportedModel.MatchString(event.Message.Model) {
-					return invocationResult{}, errClaudeStream
+			if event.Type == "assistant" {
+				if agentexec.TerminalAccountError(event.Error) {
+					return invocationResult{}, agentexec.ErrAccount
 				}
-				result.model = event.Message.Model
+				if event.Message.Model != "" {
+					models[event.Message.Model] = true
+				}
 			}
-			if err := evidence.observe(event, skills); errors.Is(err, errClaudeActivation) {
+			if err := evidence.observe(event, skills, treatment); errors.Is(err, errClaudeActivation) {
 				result.activationErr = err
 			} else if err != nil {
 				return invocationResult{}, err
@@ -155,9 +175,13 @@ func readClaude(r io.Reader, skills map[string]string) (invocationResult, error)
 			finished = true
 		}
 	}
+	if !initialized && lines.Err() == nil {
+		return invocationResult{}, fmt.Errorf("%w: Claude could not start a solve with scratch-only writes", agentexec.ErrStart)
+	}
 	if lines.Err() != nil || !finished {
 		return invocationResult{}, errClaudeStream
 	}
+	result.model = models.Single(result.model)
 	if result.activationErr != nil {
 		result.activated = nil
 		return result, nil
@@ -178,6 +202,7 @@ func readClaude(r io.Reader, skills map[string]string) (invocationResult, error)
 type claudeEvent struct {
 	Type    string           `json:"type"`
 	Subtype string           `json:"subtype"`
+	Error   string           `json:"error"`
 	Model   string           `json:"model"`
 	Tools   []string         `json:"tools"`
 	Skills  []string         `json:"skills"`
@@ -190,7 +215,7 @@ type claudeEvent struct {
 	} `json:"message"`
 }
 
-func (e claudeEvent) validInventory(skills map[string]string) bool {
+func (e claudeEvent) validInventory(skills skillSet, treatment bool) bool {
 	if e.MCP == nil || len(e.MCP) != 0 || e.Tools == nil {
 		return false
 	}
@@ -199,12 +224,24 @@ func (e claudeEvent) validInventory(skills map[string]string) bool {
 			return false
 		}
 	}
-	for name := range skills {
-		if !slices.Contains(e.Skills, name) {
+	if len(skills) > 0 && e.Skills == nil {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, name := range e.Skills {
+		if skill, ok := skills[name]; ok {
+			if !treatment || !skill.selected || seen[skill.id] {
+				return false
+			}
+			seen[skill.id] = true
+		}
+	}
+	for _, skill := range skills {
+		if treatment && skill.selected && !seen[skill.id] {
 			return false
 		}
 	}
-	return len(skills) == 0 || slices.Contains(e.Tools, "Skill")
+	return len(seen) == 0 || slices.Contains(e.Tools, "Skill")
 }
 
 // A tool request and its result can arrive in separate events. Keep request
@@ -215,7 +252,7 @@ type skillEvidence struct {
 	completed map[string]bool
 }
 
-func (s *skillEvidence) observe(e claudeEvent, skills map[string]string) error {
+func (s *skillEvidence) observe(e claudeEvent, skills skillSet, treatment bool) error {
 	if e.Type == "user" && e.Message.Content.Kind() == '"' {
 		return nil
 	}
@@ -237,15 +274,18 @@ func (s *skillEvidence) observe(e claudeEvent, skills map[string]string) error {
 				evidenceErr = errClaudeActivation
 				continue
 			}
-			id, owned := skills[b.Input.Skill]
+			skill, owned := skills[b.Input.Skill]
 			if !owned {
 				continue
+			}
+			if !treatment || !skill.selected {
+				return errRunnerPolicy
 			}
 			if _, dup := s.calls[b.ID]; dup {
 				evidenceErr = errClaudeActivation
 				continue
 			}
-			s.calls[b.ID] = id
+			s.calls[b.ID] = skill.id
 			s.order = append(s.order, b.ID)
 		case e.Type == "user" && b.Type == "tool_result":
 			if _, known := s.calls[b.ToolUseID]; !known {

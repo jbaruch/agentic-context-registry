@@ -486,8 +486,9 @@ response exits 1 with `review_response_invalid`. For project runs, read
 `acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
 previews a [package suite](plugin-authoring.md#package-evals) on macOS or Linux.
 Use the package checkout, resolved under `--project` like `acr validate`.
-The preview reads local files and checks PATH for executables. It starts zero
-agents or hooks, uses no network and writes no files.
+A Git-backed preview reads the committed package and suite into temporary storage.
+An unpacked package can still be previewed from its local files. Preview checks
+PATH for executables and runs offline without starting agents or hooks.
 
 The whole package includes package and skill scenarios. `--skill NAME` selects
 one declared skill's scenarios after validating the entire suite. Its comparison
@@ -506,17 +507,16 @@ draws on your own login. Package code may incur additional costs.
 Run `acr eval PATH --run --runner claude-code` with an installed acr binary outside
 temporary directories and the Go build cache. Claude Code 2.1.314 or later supports
 the required [working-directory write restriction](https://code.claude.com/docs/en/permissions#block-file-tool-reads-and-writes-outside-the-working-directories).
-Execution uses the committed package
-and suite at local Git HEAD. The offline preview reads the working tree, so commit
-changes to the inputs before comparing counts. Each solve starts in a fresh Git
-checkout. ACR realizes the selected artifacts through the native Claude adapter
+Preview and execution in a checkout use the same literal Git blobs at local
+HEAD. Commit package and suite changes before either command. Each solve starts
+in a fresh Git checkout. ACR realizes the selected artifacts through the native Claude adapter
 for the with-package arm. Both solves use the same task, low effort, a ten-turn
 cap and the native approval policy. Shell, MCP and edits to agent configuration
-are denied. Trusted package hooks execute on the host. ACR stops the process group
-and hook processes carrying the invocation identity, including in separate sessions.
-A hook that deliberately detaches and drops that identity can survive. On macOS,
-a hidden environment and an intermediate process that exits before observation
-can also leave a descendant without visible ownership evidence.
+are denied. macOS uses `/usr/bin/sandbox-exec` and Linux uses
+`/usr/bin/bwrap` (bubblewrap with PID and mount namespaces). Each solve can
+write host files only in its scratch directory. Trusted package hooks inherit
+this boundary and retain access to credentials. A hook descendant that leaves
+the supervised process group can survive cleanup.
 
 A fresh one-turn, tool-less judge grades each final answer and its new text files
 using only the task and rubric. Keep secrets out of answers. Each scenario reports
@@ -526,17 +526,17 @@ the grade. Failed pairs are excluded from both rates. An invalid judge verdict
 stops the command and the JSON error includes the partial report. Calibrate the
 judge against human grades before using scores for curation.
 
-After a graded run, ACR writes author-reported scores to `results.json` in the
+After a graded whole-package run, ACR writes author-reported scores to `results.json` in the
 suite directory (default `evals/results.json`). The eval package owns schema
 version 1. `schema_version` and `commit` identify the format and tested Git
 commit. Each entry in `agents` identifies the runner, solver model, ACR version,
-UTC run date and selected skill. Its `scenarios` and `total` report with-package
-weighted points and maximum points. Rerunning replaces the same agent and scope
-on that commit. A new commit starts a fresh file. Authors publish it by committing
+and UTC run date. An unknown, mixed or private model identifier is null.
+The `scenarios` and `total` fields report with-package weighted points and
+maximum points. A filtered run returns its own report. Only a whole-package
+run replaces the same agent’s published score for that commit. A new commit starts a fresh file. Authors publish it by committing
 it themselves. See the [JSON contract](compatibility.md#eval-preview).
 
-Only execute packages you trust. Hooks can run host code with your credentials
-and a detached process can survive cleanup. Solver edits may be restricted.
+Only execute packages you trust. Native approval settings may further restrict solver edits.
 The judge receives eligible new answer files, including files hooks write.
 Keep secrets out of those files.
 

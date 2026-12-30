@@ -33,10 +33,14 @@ args=" $* "
 [[ "$args" == *' --effort low '* && "$CLAUDE_CODE_EFFORT_LEVEL" == low ]]
 [[ "$args" == *' --strict-mcp-config '* ]]
 [[ "$args" != *'acceptEdits'* && "$args" != *'bypassPermissions'* ]]
-echo "$PWD" >> "$bin/dirs"
+
 input=$(/bin/cat)
 skill=acr__example__routes__search
 if [[ "$args" == *' --restricted '* ]]; then
+  echo "$PWD" >> "$bin/dirs"
+  solveDir=$(printf '%s' "$input" | /usr/bin/sed -n 's/.*"fixture-dir":"\([^"]*\)".*/\1/p')
+  [[ -d "$solveDir/.git" ]]
+  echo "$solveDir" >> "$bin/dirs"
   [[ "$args" == *' --max-turns 1 '* && ! -e .claude && ! -e .git ]]
   [[ "$input" == *'names a station'* && "$input" == *'Find a route.'* ]]
   [[ "$input" != *"$skill"* && "$input" != *'skills/search/b'* && "$input" != *'withPackage'* && "$input" != *'secret-setup'* ]]
@@ -55,6 +59,8 @@ if [[ "$args" == *' --restricted '* ]]; then
 else
   [[ "$args" == *' --max-turns 10 '* && "$args" == *'Edit(/.claude/**)'* ]]
   [[ -d .git && ! -e evals && ! -e answer.txt && "$input" == 'Find a route.' ]]
+  if (echo unexpected > "$bin/outside") 2>/dev/null; then exit 9; fi
+  printf '%s' "$PWD" > fixture-dir
   echo 'secret-setup' > .secret
   if [[ -d .claude ]]; then
     [[ -f ".claude/skills/$skill/SKILL.md" && -s .claude/settings.json ]]
@@ -65,7 +71,7 @@ else
     echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1"}]}}'
     echo -n county > answer.txt
   else
-    echo '{"type":"system","subtype":"init","model":"solver","tools":[],"mcp_servers":[]}'
+    echo '{"type":"system","subtype":"init","model":"solver","tools":[],"skills":[],"mcp_servers":[]}'
     echo -n station > answer.txt
   fi
   echo '{"type":"result","subtype":"success","is_error":false,"result":""}'
@@ -153,6 +159,12 @@ func TestRunCommittedPackage(t *testing.T) {
 	if code, _, diag := invoke(t, source, "--json"); code != 0 {
 		t.Fatalf("preview after writing results: %s", diag)
 	}
+	input.EvalSkill = "search"
+	filtered, err := run()
+	if err != nil || filtered.Value.(*runReport).Skill == nil || read(path) != data || strings.Contains(filtered.Message, "Results written") {
+		t.Fatalf("filtered run: %v %s", err, filtered.Message)
+	}
+	input.EvalSkill = ""
 	write(t, bin, "bad", "")
 	result, err = run()
 	var failure *cli.Error
@@ -180,7 +192,7 @@ func TestRoutingAndFailedPair(t *testing.T) {
 			return invocationResult{answer: `{"criteria":[{"id":"format","met":false},{"id":"transfer","met":true}]}`}, nil
 		default:
 			out := invocationResult{answer: "answer", activated: []string{}}
-			if in.skills != nil {
+			if in.treatment {
 				n++
 				switch n {
 				case 2:
@@ -196,7 +208,7 @@ func TestRoutingAndFailedPair(t *testing.T) {
 			return out, nil
 		}
 	}
-	if err := report.evaluate(t.Context(), dir, template, map[string]string{}, []scenario{s}, native); err != nil {
+	if err := report.evaluate(t.Context(), dir, template, nil, []scenario{s}, native); err != nil {
 		t.Fatal(err)
 	}
 	row := report.Scenarios[0]
@@ -242,7 +254,7 @@ func TestRunRefusals(t *testing.T) {
 	}
 }
 
-func TestResultsRetainOtherScopes(t *testing.T) {
+func TestResultsRetainOtherAgents(t *testing.T) {
 	dir := checkout(t, "a")
 	commitFixture(t, dir)
 	id, _ := head(t.Context(), dir)

@@ -4,15 +4,15 @@ package eval
 
 import (
 	"context"
-	"crypto/rand"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 type resultsFile struct {
@@ -25,7 +25,7 @@ type publishedAgent struct {
 	Model      *string             `json:"model"`
 	ACRVersion string              `json:"acr_version"`
 	RunDate    string              `json:"run_date"`
-	Skill      *string             `json:"skill"`
+	Skill      *string             `json:"skill,omitempty"`
 	Scenarios  []publishedScenario `json:"scenarios"`
 	Total      points              `json:"total"`
 }
@@ -51,20 +51,11 @@ func saveResults(ctx context.Context, dir, suite, commit, version string, date t
 		return err
 	}
 	defer root.Close()
-	for part := range strings.SplitSeq(suite, "/") {
-		info, err := root.Lstat(part)
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return errors.New("results require the committed suite directory without symlinks")
-		}
-		root, err = root.OpenRoot(part)
-		if err != nil {
-			return err
-		}
-		defer root.Close()
+	root, err = openSuite(root, suite)
+	if err != nil {
+		return err
 	}
+	defer root.Close()
 	// Lock the directory inode. An atomic replacement changes the file inode.
 	lock, err := root.Open(".")
 	if err != nil {
@@ -88,7 +79,7 @@ func saveResults(ctx context.Context, dir, suite, commit, version string, date t
 	if file.Commit != commit {
 		file = resultsFile{SchemaVersion: 1, Commit: commit}
 	}
-	a := publishedAgent{ID: r.Agent, Model: r.Model, Skill: r.Skill, ACRVersion: version, RunDate: date.UTC().Format(time.RFC3339)}
+	a := publishedAgent{ID: r.Agent, Model: publicModel(r.Model), ACRVersion: version, RunDate: date.UTC().Format(time.RFC3339)}
 	for _, s := range r.Scenarios {
 		p := points{}
 		for _, c := range s.Criteria {
@@ -100,8 +91,11 @@ func saveResults(ctx context.Context, dir, suite, commit, version string, date t
 		a.Total.MaxScore += p.MaxScore
 	}
 	file.Agents = slices.DeleteFunc(file.Agents, func(old publishedAgent) bool {
-		return old.ID == a.ID && (old.Skill == nil && a.Skill == nil || old.Skill != nil && a.Skill != nil && *old.Skill == *a.Skill)
+		return old.ID == a.ID || old.Skill != nil
 	})
+	for i := range file.Agents {
+		file.Agents[i].Model = publicModel(file.Agents[i].Model)
+	}
 	file.Agents = append(file.Agents, a)
 	data, err := json.Marshal(file)
 	if err != nil {
@@ -110,19 +104,19 @@ func saveResults(ctx context.Context, dir, suite, commit, version string, date t
 	if len(data)+1 > maxFileBytes {
 		return errors.New("eval results exceed 256 KiB")
 	}
-	tmp := ".results-" + rand.Text()
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, root.Remove(tmp))
+	return realize.ReplaceFile(ctx, root, name, append(data, '\n'), 0644)
+}
+
+// Only canonical, public API IDs can enter an author-published result.
+func publicModel(id *string) *string {
+	if id != nil {
+		switch *id {
+		case "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+			"claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5-20251101",
+			"claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6", "claude-sonnet-4-5-20250929",
+			"claude-haiku-5-5", "claude-haiku-4-5-20251001":
+			return id
 		}
-	}()
-	_, writeErr := f.Write(append(data, '\n'))
-	if err := errors.Join(writeErr, f.Close(), ctx.Err()); err != nil {
-		return err
 	}
-	return root.Rename(tmp, name)
+	return nil
 }

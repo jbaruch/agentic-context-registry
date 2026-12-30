@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf8"
+
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 var errVerdict = errors.New("invalid judge response; require one boolean verdict for each criterion")
@@ -65,16 +67,15 @@ func judgePrompt(dir, template string, s scenario, answer string) ([]byte, error
 	}
 	defer root.Close()
 	budget := maxFileBytes - len(answer)
-	entries := 0
-	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+
+	err = fs.WalkDir(manifest.EntryLimitedFS(root.FS(), 1025), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if name == "." {
 			return nil
 		}
-		entries++
-		if entries > 1024 || strings.Count(name, "/") > 32 {
+		if strings.Count(name, "/") > 32 {
 			return errors.New("answer directory exceeds entry or depth limit")
 		}
 		if strings.HasPrefix(path.Base(name), ".") || name == "_agent" || name == "_agents" {

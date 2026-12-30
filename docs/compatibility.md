@@ -49,7 +49,9 @@ and signed `lift`. Repeats carry an ordinal, baseline and with-package grades
 (`score`, `met`) and a nullable `error`. The with-package grade includes
 `activated` and a nullable `cause` (`not_activated` or `wrong_skill`). Missing
 grades and undefined means are null. Agent version comes from the installed CLI.
-Each model field is null when unknown or inconsistent across its invocations.
+Each model field is null when unknown or inconsistent within or across invocations.
+Only whole-package runs update schema-1 suite results. Each agent has one total
+for the tested commit. Published model IDs are limited to recognized public IDs.
 
 ## Schema evolution
 
