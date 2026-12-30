@@ -510,7 +510,7 @@ func TestInstallAfterLocalReport(t *testing.T) {
 				if err := os.RemoveAll(source); err != nil {
 					t.Fatal(err)
 				}
-				reason = "Restore it or remove the dependency with " + cli.ProjectCommand(project, "acr", "uninstall", "github:owner/plugin")
+				reason = "Restore it, or remove the dependency with " + cli.ProjectCommand(project, "acr", "uninstall", "github:owner/plugin")
 				fix = "Restore the local directory"
 			case "unauthorized":
 				t.Setenv("ACR_STATE_HOME", t.TempDir())
@@ -531,6 +531,17 @@ func TestInstallAfterLocalReport(t *testing.T) {
 			}
 			checkReportInstall(t, project, reason, fix)
 		})
+	}
+}
+
+func TestTwoMissingDirectoriesOfferNoUninstall(t *testing.T) {
+	t.Parallel()
+	declare := func(name string) Declaration {
+		return Declaration{Source: "github:owner/" + name, Requested: RequestedLocal, Path: name}
+	}
+	list := describeDependencies(t.TempDir(), State{Project: Project{Dependencies: []Declaration{declare("one"), declare("two")}}})
+	if strings.Count(list.recovery, "is unavailable. Restore it\n") != 2 || strings.Contains(list.recovery, "uninstall") {
+		t.Fatal(list.recovery)
 	}
 }
 

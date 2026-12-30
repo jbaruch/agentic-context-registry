@@ -500,6 +500,14 @@ func describeDependencies(project string, state State) dependencyList {
 			reasons = append(reasons, diagnostic.Escape(d.Source)+": "+reason)
 		}
 	}
+	if len(reasons) == 1 {
+		// Uninstall resolves the remaining packages, so it works only when they're healthy.
+		for _, row := range list.rows {
+			if row.directoryMissing {
+				reasons[0] += ", or remove the dependency with " + cli.ProjectCommand(project, "acr", "uninstall", row.Declaration.Source)
+			}
+		}
+	}
 	if len(reasons) != 0 {
 		closing := "If " + LockFilename + " was reviewed or committed, restore it first. Then run the installer, which stops at the first problem and names its fix: " + cli.ProjectCommand(project, "acr", "install")
 		list.recovery = strings.Join(append(reasons, closing), "\n")
@@ -518,7 +526,8 @@ func (status *DependencyStatus) healthProblem(project string) string {
 		status.LocalAuthorization, status.localAuthorizationText = localNotice(d, status.Locked != nil, err)
 		if err != nil {
 			if _, pathErr := localRoot(project, d.Path); pathErr != nil {
-				return "local directory " + cli.DiagnosticToken(d.Path) + " is unavailable. Restore it or remove the dependency with " + cli.ProjectCommand(project, "acr", "uninstall", d.Source)
+				status.directoryMissing = true
+				return "local directory " + cli.DiagnosticToken(d.Path) + " is unavailable. Restore it"
 			}
 			if local != nil && local.storeUnavailable {
 				return "this machine's local authorization store is unavailable"
