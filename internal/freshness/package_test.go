@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 )
 
 func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
@@ -580,5 +582,17 @@ func TestFreshnessPackageNoneContributesNothing(t *testing.T) {
 
 	if _, ok := HookPackage(PolicyNone); ok {
 		t.Fatal("HookPackage(none) returned a package")
+	}
+}
+
+func TestRoutineSkillLayoutNotices(t *testing.T) {
+	t.Parallel()
+	for message, routine := range map[string]bool{
+		"Cursor loads package skills only from .claude/skills, which it reads while the setting is on, the default.": true,
+		"Cursor skill settings could not be determined (permission denied). Using .cursor/skills.":                   false,
+	} {
+		if got := RoutineRealizationNotice(adapter.Notice{Code: adapter.CodeSkillLayout, Message: message}); got != routine {
+			t.Errorf("routine = %t for %q", got, message)
+		}
 	}
 }
