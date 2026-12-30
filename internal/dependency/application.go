@@ -431,20 +431,8 @@ func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.
 			message += "\n" + result.FollowUp
 		}
 	}
-	source := invocation.Source
-	if i := slices.IndexFunc(result.Dependencies, func(locked LockedDependency) bool {
-		return invocation.LocalPath != "" && locked.Kind == ResolutionLocal && locked.Path == invocation.LocalPath
-	}); i >= 0 {
-		source = result.Dependencies[i].Source
-	}
-	if invocation.Command == cli.CommandInstall && source != "" && result.proposed != nil {
-		if receipt := result.installReceipt(invocation, source); receipt != "" {
-			message = receipt + "\n" + message
-			// The receipt already describes this source's hold. Keep any sibling holds.
-			if index := slices.Index(result.Held, source); index >= 0 {
-				result.Held = slices.Delete(slices.Clone(result.Held), index, index+1)
-			}
-		}
+	if receipt := result.Receipt(invocation, false); receipt != "" {
+		message = receipt + "\n" + message
 	}
 	if details := result.Details(invocation.DryRun); details != "" {
 		message += "\n" + details
@@ -452,29 +440,36 @@ func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.
 	return cli.Result{Message: message, Value: result, Notices: notices}
 }
 
-// installReceipt names the installed package, its version and what it follows.
-func (result ChangeResult) installReceipt(invocation cli.Invocation, source string) string {
+// Receipt names the package an install put in place, its version and source.
+// It is empty for other commands. Only a repeat that wrote no lock row and, per
+// written, no native files says "Already".
+func (result ChangeResult) Receipt(invocation cli.Invocation, written bool) string {
+	source := invocation.Source
+	if i := slices.IndexFunc(result.Dependencies, func(locked LockedDependency) bool {
+		return invocation.LocalPath != "" && locked.Kind == ResolutionLocal && locked.Path == invocation.LocalPath
+	}); i >= 0 {
+		source = result.Dependencies[i].Source
+	}
+	if invocation.Command != cli.CommandInstall || source == "" || result.proposed == nil {
+		return ""
+	}
 	state := result.proposed
 	index, found := findDeclaration(state.Project.Dependencies, source)
 	if !found {
 		return ""
 	}
 	identity := DependencyStatus{Declaration: state.Project.Dependencies[index], Locked: lockFor(*state, source)}.description()
-	lockOnly := invocation.LockOnly || len(state.Project.Agents) == 0
-	switch {
-	case !result.Changed && lockOnly:
-		return "Already locked " + identity + "."
-	case !result.Changed:
-		return "Already installed " + identity + "."
-	case invocation.DryRun && lockOnly:
-		return "Would lock " + identity + "."
-	case invocation.DryRun:
-		return "Would install " + identity + "."
-	case lockOnly:
-		return "Locked " + identity + "."
-	default:
-		return "Installed " + identity + "."
+	verb, past := "install", "Installed"
+	if invocation.LockOnly || len(state.Project.Agents) == 0 {
+		verb, past = "lock", "Locked"
 	}
+	switch {
+	case !result.Changed && !written:
+		past = "Already " + strings.ToLower(past)
+	case invocation.DryRun:
+		past = "Would " + verb
+	}
+	return past + " " + identity + "."
 }
 
 // Details reports versions and barriers independently of the dependency write status.
@@ -531,15 +526,10 @@ func (list dependencyList) message() string {
 }
 
 func (status DependencyStatus) installed() string {
-	if status.Locked == nil {
-		return "not locked"
-	}
-	return status.Locked.Installed()
-}
-
-// Installed names the locked version the way list and install receipts do.
-func (locked LockedDependency) Installed() string {
+	locked := status.Locked
 	switch {
+	case locked == nil:
+		return "not locked"
 	case locked.Kind == ResolutionLocal:
 		return diagnostic.Escape(locked.PackageVersion)
 	case locked.Kind == ResolutionCommit && locked.PackageVersion != "":

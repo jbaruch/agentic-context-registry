@@ -21,8 +21,8 @@ func receiptProject(t *testing.T, github *journeyGitHub) *journeyProject {
 	return project
 }
 
-// receiptLine returns the line of output that starts with prefix.
-func receiptLine(t *testing.T, output, prefix string) string {
+// lineWithPrefix returns the line of output that starts with prefix.
+func lineWithPrefix(t *testing.T, output, prefix string) string {
 	t.Helper()
 	for _, line := range strings.Split(output, "\n") {
 		if strings.HasPrefix(line, prefix) {
@@ -33,16 +33,16 @@ func receiptLine(t *testing.T, output, prefix string) string {
 	return ""
 }
 
-// assertEachPathOnce fails when a destination in the receipt line is reported
-// again anywhere else in the same output.
-func assertEachPathOnce(t *testing.T, output, line string) {
+// destinationLine returns the one line that names where the run wrote.
+func destinationLine(t *testing.T, output string) string {
 	t.Helper()
-	_, destinations, _ := strings.Cut(line, " -> ")
-	for _, destination := range strings.Split(destinations, ", ") {
-		if strings.Count(output, destination) != 1 {
-			t.Errorf("%q is reported %d times in:\n%s", destination, strings.Count(output, destination), output)
+	for _, line := range strings.Split(output, "\n") {
+		if strings.HasPrefix(line, ".claude/ (") {
+			return line
 		}
 	}
+	t.Fatalf("no destination line in:\n%s", output)
+	return ""
 }
 
 func TestReceiptsNamePackageVersionAndDestination(t *testing.T) {
@@ -51,45 +51,67 @@ func TestReceiptsNamePackageVersionAndDestination(t *testing.T) {
 	v2 := newJourneyPackage(t, "example/alpha", "2.0.0")
 	github.SeedRelease(v1.fullName, v1.tag, v1.commit, v1.archive)
 	project := receiptProject(t, github)
-	skill := nativeSkillDirectory(".claude", v1.fullName, "advocate") + "/"
+	skill := nativeSkillDirectory(".claude", v1.fullName, "advocate")
 	project.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
 
 	installed := project.run(0, "install", v1.source, "--non-interactive").output()
-	for _, want := range []string{"Installed github:example/alpha v1.0.0 (tracks latest).", "github:example/alpha v1.0.0 -> "} {
-		if !strings.Contains(installed, want) {
-			t.Errorf("install receipt lacks %q:\n%s", want, installed)
-		}
+	if !strings.Contains(installed, "Installed github:example/alpha v1.0.0 (tracks latest).") {
+		t.Errorf("install receipt:\n%s", installed)
 	}
-	line := receiptLine(t, installed, "github:example/alpha v1.0.0 -> ")
-	if !strings.Contains(line, skill) {
-		t.Errorf("install receipt does not say where the skill went (%s): %s", skill, line)
+	line := destinationLine(t, installed)
+	if strings.Contains(installed, skill) {
+		t.Errorf("install lists a file instead of a count:\n%s", installed)
 	}
-	assertEachPathOnce(t, installed, line)
 
 	repeated := project.run(0, "install", v1.source, "--non-interactive").output()
-	if !strings.Contains(repeated, "Already installed github:example/alpha v1.0.0 (tracks latest).") || !strings.Contains(repeated, line) {
+	if !strings.Contains(repeated, "Already installed github:example/alpha v1.0.0 (tracks latest).") || strings.Contains(repeated, ".claude/ (") {
 		t.Errorf("repeated install receipt:\n%s", repeated)
 	}
-	assertEachPathOnce(t, repeated, line)
 
 	github.SeedRelease(v2.fullName, v2.tag, v2.commit, v2.archive)
 	updated := project.run(0, "update", "--non-interactive").output()
-	line = receiptLine(t, updated, "github:example/alpha v2.0.0 -> ")
-	if !strings.Contains(updated, "github:example/alpha v1.0.0 -> v2.0.0") || !strings.Contains(line, skill) {
+	if !strings.Contains(updated, "github:example/alpha v1.0.0 -> v2.0.0") || destinationLine(t, updated) == "" {
 		t.Errorf("update receipt:\n%s", updated)
 	}
-	assertEachPathOnce(t, updated, line)
 
 	removed := project.run(0, "uninstall", v1.source, "--non-interactive").output()
-	if !strings.Contains(removed, "Removed github:example/alpha@v2.0.0 for claude-code.") {
-		t.Errorf("uninstall receipt lacks the package and version:\n%s", removed)
+	if !strings.Contains(removed, "Removed github:example/alpha@v2.0.0 for claude-code.") || destinationLine(t, removed) != line {
+		t.Errorf("uninstall receipt:\n%s", removed)
 	}
-	deleted := receiptLine(t, removed, "Deleted: ")
-	if !strings.Contains(deleted, skill) {
-		t.Errorf("uninstall receipt does not say the skill was deleted (%s): %s", skill, deleted)
+	assertProjectAbsent(t, project, skill)
+}
+
+// A second package beside an existing one gets a receipt for its own content.
+func TestReceiptNamesOnlyTheInstalledPackage(t *testing.T) {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	beta := newJourneyPackage(t, "example/beta", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	github.SeedRelease(beta.fullName, beta.tag, beta.commit, beta.archive)
+	project := receiptProject(t, github)
+	project.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	first := destinationLine(t, project.run(0, "install", alpha.source, "--non-interactive").output())
+	installed := project.run(0, "install", beta.source, "--non-interactive").output()
+	if !strings.Contains(installed, "Installed github:example/beta v1.0.0") || strings.Contains(installed, "alpha") {
+		t.Errorf("second install receipt:\n%s", installed)
 	}
-	assertEachPathOnce(t, removed, strings.Replace(deleted, "Deleted: ", " -> ", 1))
-	assertProjectAbsent(t, project, strings.TrimSuffix(skill, "/"))
+	if got := destinationLine(t, installed); got != first {
+		t.Errorf("second package destinations = %q, want the same shape as %q", got, first)
+	}
+}
+
+// A plain realize reports only the change count, never a package receipt.
+func TestRealizeNamesNoDestinations(t *testing.T) {
+	github := newJourneyGitHub(t)
+	pkg := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+	project := receiptProject(t, github)
+	project.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	project.run(0, "install", pkg.source, "--lock-only", "--non-interactive")
+	realized := project.run(0, "realize", "--non-interactive").output()
+	if !strings.HasPrefix(realized, "Applied ") || strings.Contains(realized, ".claude/ (") {
+		t.Errorf("realize output:\n%s", realized)
+	}
 }
 
 // A lock-only install prints the command that finishes it. Run it from another
@@ -105,10 +127,9 @@ func TestReceiptRecoveryCommandRunsFromAnotherDirectory(t *testing.T) {
 	if !strings.Contains(locked, "Locked github:example/alpha v1.0.0 (tracks latest).") {
 		t.Fatalf("lock-only receipt:\n%s", locked)
 	}
-	command := strings.TrimSuffix(strings.TrimPrefix(receiptLine(t, locked, "Run `acr realize"), "Run `"), "` to materialize locked artifacts.")
+	command := strings.TrimSuffix(strings.TrimPrefix(lineWithPrefix(t, locked, "Run `acr realize"), "Run `"), "` to materialize locked artifacts.")
 	realized := runPrintedCommand(t, project, command)
-	line := receiptLine(t, realized, "github:example/alpha v1.0.0 -> ")
-	if !strings.Contains(line, nativeSkillDirectory(".claude", pkg.fullName, "advocate")+"/") {
+	if !strings.HasPrefix(realized, "Applied ") {
 		t.Errorf("printed realize command did not apply the package: %s", realized)
 	}
 }

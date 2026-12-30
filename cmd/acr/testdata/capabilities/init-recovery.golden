@@ -23,7 +23,6 @@ $ acr realize
 exit 0
 stdout
 Applied 11 realization change(s) for antigravity, codex.
-github:jbaruch/coding-policy 1.0.0 -> .agents/skills/ (4 items), .codex/skills/ (4 items), AGENTS.md
 stderr
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.

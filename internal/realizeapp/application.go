@@ -157,9 +157,6 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return output, failure
 	}
 	message := realizationMessage(mode, result)
-	if mode != realize.ModeCheck && changeCount(result.Plan) != 0 {
-		message = strings.Join(append([]string{message}, receiptLines(result)...), "\n")
-	}
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
@@ -227,8 +224,9 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		}
 		message += "\nWrote " + strings.Join(realized.setupFiles, " and ") + "."
 	}
-	if mode != realize.ModeCheck {
-		message = strings.Join(append([]string{message}, receiptLines(realized)...), "\n")
+	changes := changeCount(realized.Plan)
+	if destinations := receiptDestinations(realized.Plan.Operations); destinations != "" {
+		message += "\n" + destinations
 	}
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
@@ -237,13 +235,11 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
-	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changeCount(realized.Plan) != 0 {
-		if rest, repeat := strings.CutPrefix(result.Message, "Already installed "); repeat && changeCount(realized.Plan) != 0 {
+	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changes != 0 {
+		if receipt := change.Receipt(invocation, changes != 0); receipt != "" {
 			// Locked earlier, but this run put the package's files in place.
-			result.Message = "Installed " + rest
-			if invocation.DryRun {
-				result.Message = "Would install " + rest
-			}
+			_, rest, _ := strings.Cut(result.Message, "\n")
+			result.Message = receipt + "\n" + rest
 		}
 		result.Message += "\n" + message
 	}
@@ -389,9 +385,9 @@ func uninstallError(ctx context.Context, err error) error {
 	return realizationError(ctx, err, cli.CommandUninstall)
 }
 
-// uninstallMessage names the removed release, the native files it deleted, the
-// shared files it only edited, and the agents it covered. Under --lock-only
-// nothing was realized, so it names the follow-up instead.
+// uninstallMessage names the removed release, the agents it covered and where
+// it removed native files. Under --lock-only nothing was realized, so it names
+// the follow-up instead.
 func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	removed := result.Source
 	if result.Removed != nil {
@@ -411,39 +407,13 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 		}
 		return message
 	}
-	remaining := map[string]bool{}
-	for _, target := range result.Plan.NextLedger.Targets {
-		remaining[target.Path] = true
-	}
-	var deleted, spliced []string
-	for _, operation := range result.Plan.Operations {
-		destination := diagnostic.Escape(receiptPath(operation.Path))
-		switch {
-		case operation.Kind == realize.OperationRemove && operation.AfterHash == "":
-			if !slices.Contains(deleted, destination) {
-				deleted = append(deleted, destination)
-			}
-		case operation.Kind == realize.OperationRemove || operation.Kind == realize.OperationUpdate && remaining[operation.Path]:
-			spliced = append(spliced, destination)
-		}
-	}
 	message := fmt.Sprintf("%s %s", verb, removed)
 	if len(result.Agents) != 0 {
 		message += " for " + strings.Join(result.Agents, ", ")
 	}
 	message += "."
-	deletes, edits := "Deleted", "Edited"
-	if dryRun {
-		deletes, edits = "Would delete", "Would edit"
-	}
-	if len(deleted) != 0 {
-		message += "\n" + deletes + ": " + receiptList(deleted)
-	}
-	if len(spliced) != 0 {
-		message += "\n" + edits + " (other content kept): " + receiptList(spliced)
-	}
-	if len(deleted) == 0 && len(spliced) == 0 {
-		message += "\nNo native files to remove."
+	if destinations := receiptDestinations(result.Plan.Operations); destinations != "" {
+		message += "\n" + destinations
 	}
 	return message
 }

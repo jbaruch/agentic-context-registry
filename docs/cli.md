@@ -94,10 +94,10 @@ Would install github:example/alpha v1.0.0 (tracks latest).
 install would update dependency state.
 Rerun without --dry-run to write agents.yaml and .agents/registry.lock.
 Realization would apply 4 change(s) for codex.
-github:example/alpha v1.0.0 -> AGENTS.md
+AGENTS.md
 ```
 
-After `install`, `update` and `realize` change files, ACR names each package, its version and where its content went. A skill is named by its directory, a directory with three or more items by its item count, and a file several packages share once, on a `Shared by` line. A repeated install says `Already installed`, and `uninstall` lists what it deleted and the shared files it only edited.
+After `install`, `update` and `uninstall` change files, ACR names the package and version, then where the run wrote: an item count for each agent folder and each shared root file by name, in at most a few lines. A repeated `install` says `Already installed`. `realize` prints only the change count.
 
 GitHub is the default for dependency source arguments to `install`, `update`,
 `resume`, and `uninstall`. `owner/repository` and `github:owner/repository`
@@ -149,7 +149,7 @@ $ acr update github:example/alpha --dry-run
 Dependency state is already current.
 github:example/alpha v1.0.0 unchanged
 Realization would apply 3 change(s) for codex.
-github:example/alpha v1.0.0 -> AGENTS.md
+AGENTS.md
 ```
 
 `update` names the version it locked for each dependency it reports: `SOURCE OLD -> NEW` when the lock row moved, or `SOURCE VERSION unchanged` when it did not. A dependency that was declared but not locked reads `SOURCE none -> NEW`. The version is the release tag, pinned commit, npm or vendored package version, or `local PATH`. Without `SOURCE`, every locked dependency is reported; with `SOURCE`, that dependency and any other row that moved. `--json` carries the same rows in `result.versions`, each with `source`, `from`, `to`, and `changed`; `from` is omitted when there was no lock.
@@ -186,7 +186,6 @@ $ acr uninstall github:example/alpha --dry-run
 # fixture: github-installed
 # exit: 0
 Would remove github:example/alpha@v1.0.0 for codex.
-No native files to remove.
 ```
 
 ## Realization
@@ -773,7 +772,7 @@ Installed github:example/alpha 1.0.0 from my-plugin.
 Dependency state updated in agents.yaml and .agents/registry.lock.
 Applied 3 realization change(s) for codex.
 Wrote .agents/.gitignore and .agents/.acr-applied.json.
-github:example/alpha 1.0.0 -> AGENTS.md
+AGENTS.md
 ```
 
 The install realizes the locked inventory. After editing a declared
