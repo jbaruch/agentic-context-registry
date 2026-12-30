@@ -308,6 +308,7 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 	if readProjectText(t, project.root, gitExcludePath) != exclusion || readProjectText(t, project.root, exclusionJourneyFence) != fence {
 		t.Fatal("plain init changed the shared exclusion or fence")
 	}
+	var retry string
 	for _, flags := range [][]string{nil, {"--json"}} {
 		args := append([]string{"init", "--track", "--non-interactive"}, flags...)
 		result := owning.runBinary(binary, cli.ExitOperational, args...)
@@ -319,7 +320,13 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 			}
 			message, _ = failure["message"].(string)
 		}
-		for _, fragment := range []string{owner, gitExcludePath, "'acr realize --project '" + owner + "'' without --track", "with tracking disabled"} {
+		_, advice, starts := strings.Cut(message, "run '")
+		command, _, ends := strings.Cut(advice, "' without --track")
+		if !starts || !ends || (retry != "" && command != retry) {
+			t.Fatalf("inconsistent recovery command in %s", message)
+		}
+		retry = command
+		for _, fragment := range []string{owner, gitExcludePath, "with tracking disabled"} {
 			if !strings.Contains(message, fragment) {
 				t.Fatalf("init recovery guidance omitted %q: %s", fragment, result.stderr)
 			}
@@ -349,9 +356,9 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 	assertRefusal("realize")
 	// Finish recovery in the synthetic owner with its original default policy.
 	writeProjectText(t, owner, dependency.ProjectFilename, config)
-	recovered := owning.runBinary(binary, 0, "realize")
-	if !strings.Contains(recovered.stdout, "Rolled back the interrupted transaction.\n") || !strings.Contains(recovered.stdout, "for cursor.") {
-		t.Fatalf("configured exclusion recovery did not report rollback and realization separately: %s", recovered.stdout)
+	recovered := runExclusionAdvice(t, binary, project.root, retry)
+	if !strings.Contains(recovered, "Rolled back the interrupted transaction.\n") || !strings.Contains(recovered, "for cursor.") {
+		t.Fatalf("configured exclusion recovery did not report rollback and realization separately: %s", recovered)
 	}
 	owning.runBinary(binary, 0, "init", "--track", "--non-interactive")
 	if !loadJourneyState(t, &owning).Project.TrackRealized {

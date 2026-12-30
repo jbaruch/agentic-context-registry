@@ -20,6 +20,19 @@ import (
 const exclusionJourneyBefore = "keep-*.local\n"
 const exclusionJourneyFence = ".git/info/acr-exclusion-journal"
 
+// Run the recovery command as pasted, with the shipped fixture binary on the child's PATH.
+func runExclusionAdvice(t *testing.T, binary, dir, command string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", command)
+	cmd.Dir = dir
+	cmd.Env = environmentWith("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run %q in %s: %v\n%s", command, dir, err, out)
+	}
+	return string(out)
+}
+
 func journeyCrashedExclusion(t *testing.T) (*journeyProject, string) {
 	t.Helper()
 	binary := journeyBuiltBinary(t)
@@ -225,6 +238,7 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 	if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 85 {
 		t.Fatalf("failed to interrupt the authorized owner after state replacement: %v\n%s", err, out)
 	}
+	original := owner.root
 	moved := filepath.Join(worktrees, "moved")
 	runDocsGit(t, project.root, "worktree", "move", owner.root, moved)
 	owner.root = moved
@@ -238,6 +252,7 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 	beforeRepo := project.snapshot()
 	gitInfo := project.path(".git/info")
 	beforeShared := snapshotProjectTree(t, gitInfo)
+	var retry string
 	for _, format := range [][]string{nil, {"--json"}} {
 		refusal := owner.runBinary(binary, cli.ExitOperational, append([]string{"prepare-exclusion"}, format...)...)
 		if len(format) != 0 && (journeyError(t, refusal.stderr)["code"] != cli.CodeLocalSourceUnauthorized || journeyEnvelope(t, refusal.stderr)["result"] != nil) {
@@ -247,15 +262,21 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 			!strings.Contains(refusal.stderr, "preserve the owning worktree, journal and recovery record") ||
 			!strings.Contains(refusal.stderr, "original Git registration and matching authorization") ||
 			!strings.Contains(refusal.stderr, "leave the records intact and escalate") ||
-			strings.Count(refusal.stderr, "retry prepare-exclusion from that verified project") != 1 ||
+			strings.Count(refusal.stderr, "retry 'acr prepare-exclusion' there") != 1 ||
 			strings.Contains(refusal.stderr, "acr install") || strings.Contains(refusal.stderr, "acr uninstall") ||
 			strings.Contains(refusal.stderr, "retry the command") ||
 			strings.Contains(refusal.stderr, "git worktree remove") {
 			t.Fatalf("preparation gave the wrong refusal or removal guidance: %s", refusal.output())
 		}
+		_, advice, _ := strings.Cut(refusal.stderr, "retry '")
+		retry, _, _ = strings.Cut(advice, "' there")
 		owner.assertUnchanged(beforeOwner, "moved owner refused before rollback")
 		project.assertUnchanged(beforeRepo, "shared files and index after moved owner refusal")
 		assertTreeUnchanged(t, beforeShared, gitInfo, "fence and shared images after moved owner refusal")
+	}
+	runDocsGit(t, project.root, "worktree", "move", moved, original)
+	if out := runExclusionAdvice(t, binary, original, retry); !strings.Contains(out, "git worktree remove") {
+		t.Fatalf("restored owner was not prepared: %s", out)
 	}
 }
 
