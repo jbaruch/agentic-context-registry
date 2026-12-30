@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 func validationFixture(t *testing.T) (*journeyProject, string) {
@@ -101,15 +103,15 @@ func TestValidateEmptyMappingKeys(t *testing.T) {
 					t.Fatalf("written keys: stdout=%q stderr=%q", result.stdout, result.stderr)
 				}
 			} else {
-				message := fmt.Sprintf("validate package: decode %s: %s; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists", path, fixture.detail)
+				args := []string{"acr", "validate", root, "--project", project.root}
+				message := fmt.Sprintf("YAML error in %s: %s; Nothing was written. Fix the manifest, then run %s", path, fixture.detail, diagnostic.ShellCommand(append(args, "--json")...))
 				json := project.runBinary(binary, 1, "validate", root, "--json")
 				wantJSON := fmt.Sprintf("{\"ok\":false,\"command\":\"validate\",\"error\":{\"code\":\"operation_failed\",\"message\":%q}}\n", message)
 				if json.stdout != "" || json.stderr != wantJSON {
 					t.Fatalf("JSON refusal: stdout=%q stderr=%q, want %q", json.stdout, json.stderr, wantJSON)
 				}
 				plain := project.runBinary(binary, 1, "validate", root)
-				wantText := fmt.Sprintf("acr validate: validate package: decode %s: %s\n", path, fixture.detail) +
-					"retry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
+				wantText := fmt.Sprintf("acr validate: YAML error in %s: %s\nNothing was written. Fix the manifest, then run %s\n", path, fixture.detail, diagnostic.ShellCommand(args...))
 				if plain.stdout != "" || plain.stderr != wantText {
 					t.Fatalf("text refusal: stdout=%q stderr=%q, want %q", plain.stdout, plain.stderr, wantText)
 				}

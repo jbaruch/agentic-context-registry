@@ -17,22 +17,18 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
+var errExecutableUnavailable = errors.New("unavailable")
+
 func absoluteExecutable(name string) (string, error) {
 	path, err := exec.LookPath(name)
 	if err != nil || !filepath.IsAbs(path) {
-		return "", diagnostic.WithAdvice(errors.New(name+" unavailable"), "install "+name+" on an absolute PATH entry")
+		return "", diagnostic.WithAdvice(fmt.Errorf("%s %w", name, errExecutableUnavailable), "install "+name+" and add its directory to PATH using an absolute path")
 	}
 	return path, nil
 }
 
 func runNativeReview(ctx context.Context, input *cli.Invocation, review agentReview, executable string, args []string, prompt []byte, usage *runnerUsage) (response []byte, model string, err error) {
 	name := review.runner
-	if executable == "" {
-		executable, err = absoluteExecutable(name)
-		if err != nil {
-			return nil, "", err
-		}
-	}
 	parent := os.TempDir()
 	if input != nil {
 		parent, err = outsideReviewTemp(parent, *input)

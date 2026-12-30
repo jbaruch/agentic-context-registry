@@ -15,17 +15,11 @@ var errCodexActivity = errors.New("Codex reported a tool, error, or unexpected a
 var codexReroute = regexp.MustCompile(`^model rerouted: \S+ -> (\S+)`)
 
 type codexRunner struct {
-	input *cli.Invocation
+	input      *cli.Invocation
+	executable string
 }
 
 func (r codexRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage) ([]byte, string, error) {
-	// exec's thread.started event omits the model. Select one explicitly so the
-	// JSON result identifies the scorer.
-	model := r.input.SkillReviewModel
-	if model == "" {
-		// Recheck availability quarterly and when updating the supported Codex CLI.
-		model = "gpt-6.2-sol"
-	}
 	args := []string{"--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-user-config",
 		"--ignore-rules", "--skip-git-repo-check", "--web-search", "disabled",
 		"--no-read-memories", "--no-subagents", "--disable", "hooks", "--disable", "apps",
@@ -36,8 +30,12 @@ func (r codexRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage)
 		"-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false",
 		"-c", `mcp_servers={}`, "-c", `default_permissions="review"`,
 		"-c", `permissions.review.filesystem={":workspace_roots"="read"}`,
-		"-c", "permissions.review.network.enabled=false", "--model", model, "--json", "-"}
-	return runNativeReview(ctx, r.input, agentReview{runner: "codex", model: model}, "", args, prompt, usage)
+		"-c", "permissions.review.network.enabled=false"}
+	if model := r.input.SkillReviewModel; model != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, "--json", "-")
+	return runNativeReview(ctx, r.input, agentReview{runner: "codex"}, r.executable, args, prompt, usage)
 }
 
 func (r *agentReview) codexEvent(kind string, line []byte) error {

@@ -125,6 +125,11 @@ func (service *Service) Run(ctx context.Context, projectDirectory string, select
 	return service.run(ctx, projectDirectory, selected, mode, false, false, nil, nil)
 }
 
+// ApplyResolved realizes the dependencies a preceding resolution committed.
+func (service *Service) ApplyResolved(ctx context.Context, projectDirectory string, resolved dependency.ChangeResult, publishCache bool) (Result, error) {
+	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, publishCache, &resolved, nil)
+}
+
 func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool, resolved *dependency.ChangeResult, invocation *cli.Invocation) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {

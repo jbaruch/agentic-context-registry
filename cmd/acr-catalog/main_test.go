@@ -89,6 +89,10 @@ func TestRunRechecksThePriorCatalog(t *testing.T) {
 	if exit := run(context.Background(), []string{"-prior", prior, "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 0 {
 		t.Fatalf("exit = %d, stderr = %s", exit, &stderr)
 	}
+
+	if !strings.Contains(stderr.String(), "Wrote 1 entry") || !strings.Contains(stderr.String(), out) || !strings.Contains(stderr.String(), "Checked 2 of 2") {
+		t.Errorf("summary: %s", &stderr)
+	}
 	file, err := os.Open(out)
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +120,7 @@ func TestRunRefusesUnavailablePrior(t *testing.T) {
 	directory := t.TempDir()
 	out := filepath.Join(directory, "catalog.json")
 	for name, path := range map[string]string{
+		"spaces":      writePrior(t, t.TempDir(), "{\"schema_version\": 1,\"generated_at\":\"2025-12-24T03:17:00Z\",\"partial\":false,\"plugins\":[]}\n"),
 		"missing":     filepath.Join(directory, "missing.json"),
 		"corrupt":     writePrior(t, t.TempDir(), "{"),
 		"unsupported": writePrior(t, t.TempDir(), `{"schema_version":2,"generated_at":"2025-12-24T03:17:00Z","partial":false,"plugins":[]}`+"\n"),
@@ -124,7 +129,7 @@ func TestRunRefusesUnavailablePrior(t *testing.T) {
 		if exit := run(context.Background(), []string{"-prior", path, "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 1 {
 			t.Fatalf("%s: exit = %d", name, exit)
 		}
-		if !strings.Contains(stderr.String(), "Repair or restore it, or run an explicit -bootstrap") || stdout.Len() != 0 {
+		if !strings.Contains(stderr.String(), "Nothing was written") || !strings.Contains(stderr.String(), path) || (name == "spaces" && (!strings.Contains(stderr.String(), "generated catalog.json") || !strings.Contains(stderr.String(), "acr-catalog -prior"))) || stdout.Len() != 0 {
 			t.Fatalf("%s: stderr = %q, stdout = %q", name, &stderr, &stdout)
 		}
 	}
@@ -167,9 +172,26 @@ func TestRunReportsOutputFailures(t *testing.T) {
 	directory := t.TempDir()
 	prior := writePrior(t, directory, `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[]}`+"\n")
 	var stdout, stderr bytes.Buffer
-	if exit := run(context.Background(), []string{"-prior", prior, "-out", filepath.Join(directory, "absent", "catalog.json")}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 1 ||
-		!strings.Contains(stderr.String(), "write catalog") {
-		t.Fatalf("unwritable -out: exit = %d, stderr = %q", exit, &stderr)
+	out := filepath.Join(directory, "absent dir\t", "author's\nlist.json")
+	noncanonical := directory + "/./prior's copy\n.json"
+	if err := os.WriteFile(noncanonical, []byte(`{"schema_version": 1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[]}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"-prior", prior, "-out", out},
+		{"-bootstrap", "-out", out},
+		{"-out", out, "-prior=" + noncanonical},
+	} {
+		stderr.Reset()
+		exit := run(t.Context(), args, &fakeClock{now: fixtureNow}, &publicGitHub{}, &stdout, &stderr)
+		_, command, ok := strings.Cut(stderr.String(), "run acr-catalog ")
+		if exit != 1 || !ok || strings.Contains(stderr.String(), ".catalog-") {
+			t.Fatalf("exit=%d, stderr=%q", exit, &stderr)
+		}
+		parsed, err := exec.Command("sh", "-c", `printf '%s\0' `+command).Output()
+		if err != nil || string(parsed) != strings.Join(args, "\x00")+"\x00" {
+			t.Errorf("shell parsed %q, want %q: %v", parsed, args, err)
+		}
 	}
 
 	stderr.Reset()
@@ -181,7 +203,7 @@ func TestRunReportsOutputFailures(t *testing.T) {
 
 func TestRunHelp(t *testing.T) {
 	var out, diag bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, nil, nil, &out, &diag); code != 0 || !strings.Contains(diag.String(), "acr-catalog (-prior FILE | -bootstrap) -out FILE") || !strings.Contains(diag.String(), "dedicated") {
+	if code := run(context.Background(), []string{"--help"}, nil, nil, &out, &diag); code != 0 || !strings.Contains(diag.String(), "acr-catalog (-prior FILE | -bootstrap) -out FILE") || !strings.Contains(diag.String(), "dedicated") || !strings.Contains(diag.String(), "acr-catalog -prior catalog.json -out next.json") || !strings.Contains(diag.String(), "skipped") {
 		t.Fatalf("help returned %d, %q", code, &diag)
 	}
 }
@@ -196,6 +218,7 @@ func TestRunBootstrapsOnlyWhenAsked(t *testing.T) {
 	if exit := run(context.Background(), []string{"-bootstrap", "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 0 {
 		t.Fatalf("exit = %d, stderr = %s", exit, &stderr)
 	}
+
 	file, err := os.Open(out)
 	if err != nil {
 		t.Fatal(err)
@@ -296,3 +319,31 @@ func TestWriteAtomicCleansUpFailedRename(t *testing.T) {
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("stdout closed") }
+
+func TestFuturePriorExplainsClockBeforeCrawl(t *testing.T) {
+	directory := t.TempDir()
+	prior := writePrior(t, directory, `{"schema_version":1,"generated_at":"2025-12-24T03:17:00Z","partial":false,"plugins":[]}`+"\n")
+	out := filepath.Join(directory, "next.json")
+	github := &publicGitHub{}
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"-prior", prior, "-out", out}, &fakeClock{now: fixtureNow.Add(-time.Hour)}, github, &stdout, &stderr)
+	if code != 1 || len(github.requests) != 0 || !strings.Contains(stderr.String(), out) || !strings.Contains(stderr.String(), "generated_at") || strings.Contains(strings.ReplaceAll(strings.ReplaceAll(stderr.String(), prior, ""), out, ""), "live") {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+}
+
+type offlineTransport struct{}
+
+func (offlineTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("offline")
+}
+
+func TestBootstrapRefreshFailureNamesOnlyDestination(t *testing.T) {
+	t.Setenv(tokenVariable, "github_pat_fixture")
+	output := filepath.Join(t.TempDir(), "next.json")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"-bootstrap", "-out", output}, &fakeClock{now: fixtureNow}, offlineTransport{}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), output) || !strings.Contains(stderr.String(), "rate limit") || strings.Contains(stderr.String(), "\"\"") {
+		t.Fatalf("exit=%d %s", code, &stderr)
+	}
+}

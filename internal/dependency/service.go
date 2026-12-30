@@ -648,7 +648,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 				if tagStrictlyNewer(version, hold.Rejected) {
 					item.Status = OutdatedBeyondBarrier
 					item.ResumeCommand = "acr resume " + declaration.Source
-					item.Notice, item.noticeText = resumeSuggestion(declaration.Source, hold, version)
+					item.Notice, item.noticeText = resumeSuggestion(ctx, declaration.Source, hold, version)
 				}
 			} else {
 				if err := checkVersionRegression(existing, version); err != nil {
@@ -680,7 +680,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			// to discard it. Other policies decide for themselves.
 			decision.Skip = true
 			if beyondBarrier(release, existing, hold) {
-				decision.Notice, decision.NoticeText = resumeSuggestion(declaration.Source, hold, release.Tag)
+				decision.Notice, decision.NoticeText = resumeSuggestion(ctx, declaration.Source, hold, release.Tag)
 			}
 		} else {
 			decision, err = service.holds.Resolve(ctx, declaration, existing, release)
@@ -807,7 +807,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				return State{}, resolveOutcome{}, err
 			}
 			if locked.Source != declaration.Source {
-				return State{}, resolveOutcome{}, localError(cli.CodeLocalSourceChanged, declaration, fmt.Errorf("manifest identifies %s", cli.DiagnosticToken(locked.Source)))
+				return State{}, resolveOutcome{}, localError(root, cli.CodeLocalSourceChanged, declaration, fmt.Errorf("manifest identifies %s", cli.DiagnosticToken(locked.Source)))
 			}
 			locked.Path = declaration.Path
 			locks = append(locks, locked)

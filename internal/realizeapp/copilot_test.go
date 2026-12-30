@@ -314,6 +314,39 @@ func TestCopilotNativeHooks(t *testing.T) {
 	}
 }
 
+func TestCopilotReportsSkippedHooksInJSON(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	source, err := filepath.Abs("../preserve/testdata/json-existing/package")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	state := dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"copilot"}, Freshness: "none"},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+	}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApplication(noRemote{})
+	for _, args := range [][]string{{"install", source}, {"update"}} {
+		stdout, stderr, code := runCLI(t, app, append(args, "--project", root, "--json")...)
+		if code != cli.ExitSuccess {
+			t.Fatalf("%s exit %d: %s", args[0], code, stderr)
+		}
+		skipped := 0
+		for _, notice := range grokNotices(t, stdout) {
+			if notice.Code == adapter.CodeHookSkipped {
+				skipped++
+			}
+		}
+		if skipped != 1 || strings.Count(stderr, adapter.CodeHookSkipped+":") != 1 {
+			t.Errorf("%s: want one skipped hook in stderr and JSON: %s %s", args[0], stderr, stdout)
+		}
+		assertCopilotAbsent(t, root, copilot.HooksConfig)
+	}
+}
+
 func TestCopilotSkipsHooksOutsideGitRoot(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -325,15 +358,21 @@ func TestCopilotSkipsHooksOutsideGitRoot(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root, app := copilotHookFixture(t, []string{"copilot"})
 			test.layout(t, root)
-			stdout, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-			if code != cli.ExitSuccess || !strings.Contains(stderr, "ACR writes no Copilot hook") {
-				t.Fatalf("realize exit %d: %s", code, stderr)
-			}
-			notices := grokNotices(t, stdout)
-			if len(notices) != 6 || notices[0].Code != adapter.CodeHookSkipped {
-				t.Fatalf("hook notices = %+v", notices)
+			stdout, stderr, code := runCLI(t, app, "realize", "--project", root)
+			if code != cli.ExitSuccess || strings.Contains(stderr, adapter.CodeHookSkipped) {
+				t.Fatalf("current realize exit %d: %s %s", code, stdout, stderr)
 			}
 			assertCopilotAbsent(t, root, copilot.HooksConfig)
+			for _, command := range []string{"realize", "check"} {
+				stdout, stderr, code = runCLI(t, app, command, "--project", root, "--json")
+				if code != cli.ExitSuccess || !strings.Contains(stderr, "ACR writes no Copilot hook") {
+					t.Fatalf("%s exit %d: %s", command, code, stderr)
+				}
+				notices := grokNotices(t, stdout)
+				if len(notices) != 6 || notices[0].Code != adapter.CodeHookSkipped {
+					t.Fatalf("%s hook notices = %+v", command, notices)
+				}
+			}
 		})
 	}
 }

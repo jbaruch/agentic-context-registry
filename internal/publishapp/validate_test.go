@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -47,5 +48,34 @@ func TestValidateListsEveryInvalidDeclaration(t *testing.T) {
 		if exit != cli.ExitOperational || stdout.Len() != 0 || stderr.String() != expected {
 			t.Fatalf("validate output differs: exit=%d stdout=%q stderr=%q", exit, &stdout, &stderr)
 		}
+	}
+}
+
+// validatePackage checks a local package without credentials, remote calls or writes.
+func validatePackage(ctx context.Context, root string) (cli.Result, error) {
+	return validateAt(ctx, root, cli.Invocation{Command: cli.CommandValidate, ValidationPath: root})
+}
+
+func TestValidateCleanManifestArguments(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "examples", "complete", manifest.Filename)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ cwd, arg string }{
+		{root, path}, {root, "examples/complete/agent-plugin.yaml"},
+		{root, "./examples/complete/agent-plugin.yaml"}, {filepath.Dir(path), "../complete/agent-plugin.yaml"},
+	} {
+		exit, _, diag := authorCLI(t, tc.cwd, nil, "validate", tc.arg)
+		if exit != cli.ExitOperational || !strings.Contains(diag, "Run "+string(diagnostic.ShellCommand("acr", "validate", filepath.Dir(tc.arg)))+"\n") {
+			t.Fatalf("%s: %d %s", tc.arg, exit, diag)
+		}
+	}
+	exit, _, diag := authorCLI(t, root, nil, "validate", ".//examples/complete/agent-plugin.yaml")
+	if exit != cli.ExitOperational || strings.Contains(diag, "Run acr validate") {
+		t.Fatalf("unclean path: %d %s", exit, diag)
 	}
 }

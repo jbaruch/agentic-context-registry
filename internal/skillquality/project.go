@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -56,6 +57,16 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 	defer root.Close()
 	paths, err := projectSkills(root)
 	if err != nil {
+		var decode *manifest.DecodeError
+		if errors.As(err, &decode) {
+			var retry diagnostic.CommandLine
+			if invocation.Command == cli.CommandReview {
+				retry = diagnostic.CommandLine(cli.RecoveryCommand(ctx, cli.CommandReview, nil))
+			} else {
+				retry = invocation.AuthorCommand()
+			}
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "skill_discovery_failed", Cause: err, Actionable: true}.WithMessage("Cannot read skills from %s. YAML error: %s\nFix the manifest, then run %s", filepath.Join(invocation.ProjectDirectory, manifest.Filename), decode.Err, retry)
+		}
 		return cli.Result{}, discoveryError(err)
 	}
 
@@ -64,22 +75,25 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 			fmt.Sprintf("found %d skills (review limit %d); pass a skill path", len(paths), cli.MaxProjectReviewSkills), nil)
 	}
 
+	original := invocation
 	invocation.ProjectDirectory = dir
 	rows := make([]skillRow, 0, len(paths))
 	failed := false
 	var stopped error
-	for _, skill := range paths {
+	var firstMissing error
+	for i, skill := range paths {
 		invocation.SkillPath = skill
 		var result cli.Result
 		var err error
 		if ctx.Err() != nil {
 			err = cli.Error{ExitCode: cli.ExitOperational, Code: "skill_operation_cancelled", Cause: ctx.Err(), Actionable: true}.WithMessage("not processed after interruption\nrerun to process this skill")
-		} else if stopped != nil {
-			err = stopped
 		} else {
-			result, err = app.executeSkill(ctx, invocation, root)
+			result, err = app.executeSkill(ctx, invocation, root, i+1, len(paths), stopped)
+			if errors.Is(err, errExecutableUnavailable) && !slices.ContainsFunc(rows, func(row skillRow) bool { return row.Error == nil }) {
+				firstMissing = err
+			}
 			// A single skill can time out or provoke a tool attempt on a working runner.
-			if issue, ok := errors.AsType[*cli.Error](err); ok && issue.Code == "review_runner_unavailable" &&
+			if issue, ok := errors.AsType[*cli.Error](err); stopped == nil && ok && issue.Code == "review_runner_unavailable" &&
 				!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errCodexActivity) {
 				stopped = refusal(cli.ExitOperational, "review_runner_unavailable", "not reviewed because the selected runner failed for "+cli.DiagnosticToken(skill), nil)
 			}
@@ -90,11 +104,21 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 	result := cli.Result{Message: renderSkillRows(rows), Value: struct {
 		Skills []skillRow `json:"skills"`
 	}{rows}}
+	if firstMissing != nil && ctx.Err() == nil {
+		var repairs strings.Builder
+		for _, row := range rows {
+			if row.Error != nil && row.Error.Code == "skill_read_failed" {
+				fmt.Fprintln(&repairs, row.Error.Message)
+			}
+		}
+		result.Message = repairs.String()
+		return result, refusal(cli.ExitOperational, "skill_review_failed", fmt.Sprintf("0 of %d skills reviewed. %s, then retry: %s", len(rows), firstMissing, cli.RecoveryCommand(ctx, cli.CommandReview, nil)), nil)
+	}
 	if !failed {
 		return result, nil
 	}
 	if invocation.Command == cli.CommandLint {
-		return result, refusal(cli.ExitOperational, "skill_lint_failed", "correct the reported skill lint errors and rerun acr lint", nil)
+		return result, refusal(cli.ExitOperational, "skill_lint_failed", "correct the reported skill lint errors and rerun "+string(original.AuthorCommand()), nil)
 	}
 	retry := "address the reported skill review errors, then retry: " + cli.RecoveryCommand(ctx, cli.CommandReview, nil)
 	return result, refusal(cli.ExitOperational, "skill_review_failed", retry, nil)
@@ -149,6 +173,30 @@ func skipSkillDirectory(name string) bool {
 }
 
 func renderSkillRows(rows []skillRow) string {
+	var findings, checked int
+	for _, row := range rows {
+		if lint, ok := row.Result.(lintResult); ok {
+			checked++
+			findings += len(lint.Findings)
+		}
+	}
+	if findings > 0 {
+		var lines strings.Builder
+		fmt.Fprintf(&lines, "Total findings: %d. Skills checked: %d.\n", findings, checked)
+		for _, row := range rows {
+			if row.details != "" {
+				fmt.Fprintf(&lines, "%s\n%s\n", cli.DiagnosticToken(row.Path), row.details)
+			} else if row.Error != nil {
+				if row.Error.Code != "skill_read_failed" {
+					fmt.Fprintf(&lines, "%s\n", cli.DiagnosticToken(row.Path))
+				}
+				fmt.Fprintf(&lines, "%s: %s\n", row.Error.Code, row.Error.Message)
+			} else {
+				fmt.Fprintf(&lines, "%s: ok\n", cli.DiagnosticToken(row.Path))
+			}
+		}
+		return strings.TrimSpace(lines.String())
+	}
 	if len(rows) == 0 {
 		return "No project skills found."
 	}

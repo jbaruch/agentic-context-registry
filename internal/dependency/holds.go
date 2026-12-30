@@ -59,7 +59,7 @@ func (policy projectHolds) resolve(ctx context.Context, declaration Declaration,
 	hold := declaration.Hold
 	decision := HoldDecision{}
 	if newer {
-		decision.Notice, decision.NoticeText = resumeSuggestion(declaration.Source, hold, reference)
+		decision.Notice, decision.NoticeText = resumeSuggestion(ctx, declaration.Source, hold, reference)
 	}
 	if existing != nil && lockMatchesReference(*existing, hold.Pin) {
 		repaired, needsRewrite := repairHeldLock(declaration, *existing)
@@ -214,9 +214,9 @@ func semverForm(tag string) string {
 
 // resumeSuggestion returns the notice and its text form, which puts the
 // advice on its own line.
-func resumeSuggestion(source string, hold *Hold, candidateTag string) (message, text string) {
+func resumeSuggestion(ctx context.Context, source string, hold *Hold, candidateTag string) (message, text string) {
 	held := fmt.Sprintf("%s is held at %s after %s was rejected", source, hold.Pin, cli.DiagnosticToken(hold.Rejected))
 	newer := cli.DiagnosticToken(candidateTag) + " is newer than the barrier."
-	advice := fmt.Sprintf("Review it, then run 'acr resume %s' to resume latest.", source)
+	advice := fmt.Sprintf("Review it, then run `%s` to resume latest.", cli.ProjectCommand(cli.RecoveryProject(ctx, ""), "acr", "resume", source))
 	return held + "; " + newer + " " + advice, held + "\n" + newer + "\n" + advice
 }

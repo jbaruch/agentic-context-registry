@@ -196,7 +196,7 @@ func TestCLIUpgradesClaude014HooksToShell(t *testing.T) {
 			if err := json.Unmarshal(output, &result); err != nil {
 				t.Fatal(err)
 			}
-			if result.HookSpecificOutput.HookEventName != "SessionStart" || !strings.Contains(result.HookSpecificOutput.AdditionalContext, "freshness diagnostic") || !strings.Contains(result.HookSpecificOutput.AdditionalContext, "failed open") || stderr.Len() != 0 {
+			if result.HookSpecificOutput.HookEventName != "SessionStart" || !strings.Contains(result.HookSpecificOutput.AdditionalContext, "freshness diagnostic") || strings.Contains(result.HookSpecificOutput.AdditionalContext, "failed open") || stderr.Len() != 0 {
 				t.Fatalf("freshness status lost: %s, stderr %s", output, stderr.String())
 			}
 			physicalProject, err := filepath.EvalSymlinks(project)

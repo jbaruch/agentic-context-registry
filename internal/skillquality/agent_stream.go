@@ -133,6 +133,9 @@ func (r *agentReview) consume(kind string, line []byte) error {
 	}
 	switch r.runner {
 	case "codex":
+		if model, ok := fields["model"].(string); ok && model != "" {
+			r.model = model
+		}
 		return r.codexEvent(kind, line)
 	case "antigravity":
 		return r.antigravityEvent(kind, line)

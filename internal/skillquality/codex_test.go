@@ -25,8 +25,9 @@ func TestCodexNativeReview(t *testing.T) {
 		name, stream string
 		exit         int
 	}{
-		{"success", start + `{"type":"error","message":"Reconnecting... 1/5"}` + "\n" + string(message) + end, 0},
-		{"native reroute", start + `{"type":"item.completed","item":{"type":"error","message":"model rerouted: fixture-model -> fallback-model (HighRiskCyberActivity)"}}` + "\n" + string(message) + end, 0},
+		{"success", strings.Replace(start, `"thread_id"`, `"model":"native-model","thread_id"`, 1) + `{"type":"error","message":"Reconnecting... 1/5"}` + "\n" + string(message) + end, 0},
+		{"native reroute", strings.Replace(start, `"thread_id"`, `"model":"fixture-model","thread_id"`, 1) + `{"type":"item.completed","item":{"type":"error","message":"model rerouted: fixture-model -> fallback-model (HighRiskCyberActivity)"}}` + "\n" + string(message) + end, 0},
+		{"unconfirmed override", start + string(message) + end, 0},
 		{"default model", start + string(message) + end + `{"type":"ui_progress"}`, 0},
 		{"invalid answer", start + `{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}` + end, 0},
 		{"malformed", start + "{broken", 0},
@@ -68,12 +69,12 @@ printf '%s\n' "$@" > "$0.args"
 			model := "fixture-model"
 			options := []string{"SKILL.md", "--runner", "codex"}
 			if tc.name == "default model" {
-				model = "gpt-6.2-sol"
+				model = ""
 			} else {
 				options = append(options, "--model", model)
 			}
 			code, stdout, stderr := runReviewFixture(t, dir, project, mode, options...)
-			if tc.name != "success" && tc.name != "native reroute" && tc.name != "default model" {
+			if tc.name != "success" && tc.name != "native reroute" && tc.name != "default model" && tc.name != "unconfirmed override" {
 				expected := "review_runner_unavailable"
 				if (tc.name == "invalid answer" || tc.name == "tool attempt") && !strings.Contains(stderr, `"usage":{"cached_input_tokens":7}`) {
 					t.Fatal(stderr)
@@ -89,12 +90,16 @@ printf '%s\n' "$@" > "$0.args"
 				}
 				return
 			}
-			reported := model
+			reported := ""
+			if tc.name == "success" {
+				reported = "native-model"
+			}
 			if tc.name == "native reroute" {
 				reported = "fallback-model"
 			}
 			if code != 0 || len(stderr) != 0 || !strings.Contains(stdout, `"runner":"codex"`) ||
-				!strings.Contains(stdout, `"model":"`+reported+`"`) {
+				(reported == "" && strings.Contains(stdout, `"model":`)) ||
+				(reported != "" && !strings.Contains(stdout, `"model":"`+reported+`"`)) {
 				t.Fatalf("review returned %d: %s %s", code, stdout, stderr)
 			}
 			checkFixtureScores(t, json.RawMessage(stdout))
@@ -105,7 +110,13 @@ printf '%s\n' "$@" > "$0.args"
 			if strings.Contains(string(args), "--output-schema\n") {
 				t.Fatal("native schema validation enabled")
 			}
-			for _, flag := range []string{"--ask-for-approval\nnever", "--ephemeral", "--ignore-user-config", "--no-subagents", "--disable\nhooks", "--disable\napps", "--disable\nplugins", "--disable\nshell_tool", "permissions.review.network.enabled=false", `permissions.review.filesystem={":workspace_roots"="read"}`, "--model\n" + model} {
+			flags := []string{"--ask-for-approval\nnever", "--ephemeral", "--ignore-user-config", "--no-subagents", "--disable\nhooks", "--disable\napps", "--disable\nplugins", "--disable\nshell_tool", "permissions.review.network.enabled=false", `permissions.review.filesystem={":workspace_roots"="read"}`}
+			if model != "" {
+				flags = append(flags, "--model\n"+model)
+			} else if strings.Contains("\n"+string(args), "\n--model\n") {
+				t.Fatal("unexpected model override")
+			}
+			for _, flag := range flags {
 				if !strings.Contains("\n"+string(args), "\n"+flag+"\n") {
 					t.Errorf("missing %q in args", flag)
 				}
