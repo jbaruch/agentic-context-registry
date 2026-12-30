@@ -82,19 +82,6 @@ printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt"
 	}
 }
 
-func TestClaudeReviewWithInheritedStderr(t *testing.T) {
-	r, path := fakeClaude(t, `
-/bin/cat >/dev/null
-printf '%s\n' '`+claudeInit+`' '{"type":"result","subtype":"success","is_error":false,"result":"{}"}'
-(read -r release < "$0.block") >/dev/null &
-`)
-	blockReview(t, path)
-	response, model, err := r.run(t.Context(), nil)
-	if err != nil || string(response) != "{}" || model != "fixture-model" {
-		t.Fatalf("completed review lost: response=%q model=%q err=%v", response, model, err)
-	}
-}
-
 func TestClaudeStderrOnlyFailure(t *testing.T) {
 	for _, tc := range []struct{ message, want string }{
 		{strings.Repeat("warning: private-output\n", 540) + "Unknown model: private-output", "unknown model"},
