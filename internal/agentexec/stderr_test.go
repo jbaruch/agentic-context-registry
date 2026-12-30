@@ -25,4 +25,7 @@ func TestCleanDiagnostic(t *testing.T) {
 	if got := NativeFailure("cursor", "error", "password: fake\nquota exceeded"); got != ErrAccount {
 		t.Fatal(got)
 	}
+	if got := CleanDiagnostic("backend access token FAKE_VALUE_431"); got != "backend [rest withheld because it may contain a credential]" {
+		t.Errorf("access token diagnostic = %q", got)
+	}
 }

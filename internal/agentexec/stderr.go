@@ -75,7 +75,7 @@ func NativeFailure(agent, subtype, message string) error {
 
 // Discard the entire suffix. Neither quoting nor line breaks delimit a secret.
 var credential = regexp.MustCompile(`(?is)(?:[\w.-]*(?:api[ _-]?key|token(?:\s*[:=]|["'\\])|secret|password|authorization|cookie)|` +
-	`bearer|basic\s|AIza|sk-|xai-|key_|gh[pousr]_|github_pat_|ya29\.).*`)
+	`(?:access|auth|refresh|session|id|api) token|bearer|basic\s|AIza|sk-|xai-|key_|gh[pousr]_|github_pat_|ya29\.).*`)
 
 func CleanDiagnostic(message string) string {
 	for _, name := range []string{"CODEX_API_KEY", "XAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CURSOR_API_KEY", "GEMINI_API_KEY", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {

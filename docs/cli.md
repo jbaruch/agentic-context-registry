@@ -571,6 +571,8 @@ cap and the native approval policy. Shell, MCP and edits to agent configuration
 are denied. macOS uses `/usr/bin/sandbox-exec` and Linux uses
 `/usr/bin/bwrap` (bubblewrap with PID and mount namespaces). Agent commands cannot
 write files outside their invocation’s scratch directory.
+For every agent except Codex, this limit covers writes only. A command that the
+agent’s own tool rules allow can read other files and use the network.
 Trusted package hooks also have this write limit and may receive credentials.
 Hooks and their children running outside the agent’s supervised process group can survive completion or cancellation, even if a child never detaches itself.
 
