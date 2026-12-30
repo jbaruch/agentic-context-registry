@@ -106,7 +106,7 @@ ACR writes the rule as one block in `.agents/.gitignore`:
 
 Only `install` with tracking disabled writes `/registry.lock`. All other configurations write `!/registry.lock`, which is `!.agents/registry.lock` seen from inside the directory. It re-includes the lock under a rule that ignores the directory's contents, such as `.agents/*`. ACR never writes a rule that excludes the directory itself. Commit `.agents/.gitignore` so every clone gets the same rule. ACR uses this file and not `.git/info/exclude` because the exclude file is private to one checkout. A `.gitignore` beside the lock also outranks the root `.gitignore` for that path, so ACR never has to edit your rules.
 
-ACR applies the rule on `acr init`, when a command that fails after storing a policy, such as a first install that cannot resolve its dependency, leaves one behind, and when `acr install`, `acr realize`, `acr uninstall` or `acr migrate tessl` changes freshness or tracking. Dry runs write nothing. To apply it to an existing project, or after editing `freshness` by hand, run `acr init`.
+ACR applies the rule on `acr init` and when `acr install`, `acr realize`, `acr uninstall` or `acr migrate tessl` stores a new freshness or tracking policy, even if a later step fails. If the first install fails to resolve its source, ACR leaves the rule untouched and reports any malformed policy block alongside the source error. Dry runs write nothing. To apply it to an existing project, or after editing `freshness` by hand, run `acr init`.
 
 When a command writes the block, its JSON result includes `"changed": true` and `"lockPolicyPath": ".agents/.gitignore"`. An unchanged block adds no path.
 
@@ -263,7 +263,7 @@ agents:
 sharedSkills: true
 ```
 
-`sharedSkills` opts the project into the coordinator-owned `.agents/skills` surface described in [Realization](realization.md#shared-skill-surface). `acr migrate tessl` sets it when a Tessl consumer already had that surface; `acr init` never does.
+`sharedSkills` opts the project into the coordinator-owned `.agents/skills` surface described in [Realization](realization.md#shared-skill-surface). `acr migrate tessl` sets it when a Tessl consumer already had that surface. `acr init` enables it when Antigravity needs skills from locked packages.
 
 ## Resolution policy
 

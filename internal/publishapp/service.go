@@ -43,6 +43,13 @@ type Result struct {
 	ReleaseURL  string   `json:"releaseUrl,omitempty"`
 }
 
+// Publish validates and gates a package, probes immutable remote state, and
+// uploads through a draft that becomes visible only after byte verification.
+func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (Result, error) {
+	in := cli.Invocation{Command: cli.CommandPublish, PublicationPath: root, DryRun: dryRun}
+	return service.publish(ctx, root, in)
+}
+
 func (service *Service) publish(ctx context.Context, root string, invocation cli.Invocation) (Result, error) {
 	prepared, err := service.preparer.Prepare(ctx, root)
 	if err != nil {

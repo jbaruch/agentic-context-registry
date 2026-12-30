@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const rubric = `{"context":"route","type":"weighted_checklist","checklist":[{"name":"transfer","description":"names a station","max_score":2}]}`
@@ -65,12 +68,33 @@ func invoke(t *testing.T, args ...string) (int, string, string) {
 	return code, out.String(), stderr.String()
 }
 
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "eval-fixture" {
+		app := cli.ApplicationFunc(func(_ context.Context, input cli.Invocation) (cli.Result, error) { return Execute(input) })
+		os.Exit(cli.New(os.Stdout, os.Stderr, app, cli.Build{Version: "1.0.0"}).Run(context.Background(), os.Args[2:]))
+	}
+	os.Exit(m.Run())
+}
+
+func invokeWithEnv(t *testing.T, env []string, args ...string) (int, string, string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"eval-fixture", "eval"}, args...)...)
+	cmd.Env = append(os.Environ(), env...)
+	var out, diag bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &diag
+	if err := cmd.Run(); err != nil {
+		if _, ok := errors.AsType[*exec.ExitError](err); !ok {
+			t.Fatal(err)
+		}
+	}
+	return cmd.ProcessState.ExitCode(), out.String(), diag.String()
+}
+
 func TestOfflinePreview(t *testing.T) {
 	dir := checkout(t, "z", "skills/search/b", "a")
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "started")
-	t.Setenv("STARTED", marker)
-	t.Setenv("PATH", bin)
+	env := []string{"STARTED=" + marker, "PATH=" + bin}
 	for _, exe := range []string{"claude", "codex", "cursor-agent", "agy", "grok", "copilot"} {
 		write(t, bin, exe, "#!/bin/sh\necho agent >> \"$STARTED\"\n")
 	}
@@ -86,7 +110,7 @@ func TestOfflinePreview(t *testing.T) {
 		{[]string{"--skill", "search", "--runner", "grok"}, 12, "grok", "search"},
 	} {
 		args := append([]string{"--project", filepath.Dir(dir), filepath.Base(dir), "--json"}, tc.args...)
-		code, out, stderr := invoke(t, args...)
+		code, out, stderr := invokeWithEnv(t, env, args...)
 		var env struct {
 			OK      bool
 			Command string
@@ -131,7 +155,7 @@ func TestOfflinePreview(t *testing.T) {
 			t.Fatal(out)
 		}
 	}
-	code, out, stderr := invoke(t, dir, "--runner", "grok")
+	code, out, stderr := invokeWithEnv(t, env, dir, "--runner", "grok")
 	out += stderr
 	for _, part := range []string{"36 invocations", "270 minutes", "check (stop)", "host code", "judge model", "detached", "read-only", "activation unverified", "your own login", "3 scenarios", "(1 criterion)"} {
 		if code != 0 || !strings.Contains(strings.ToLower(out), strings.ToLower(part)) {
@@ -146,13 +170,12 @@ func TestOfflinePreview(t *testing.T) {
 func TestEvalRunnerAliases(t *testing.T) {
 	dir := checkout(t, "a")
 	bin := t.TempDir()
-	t.Setenv("PATH", bin)
-	t.Setenv("HOME", dir)
+	env := []string{"PATH=" + bin, "HOME=" + dir}
 	write(t, dir, ".codex/config.toml", "")
 	for _, exe := range []string{"cursor", "antigravity"} {
 		write(t, bin, exe, "#!/bin/sh\nexit 1\n")
 	}
-	code, out, stderr := invoke(t, dir, "--json")
+	code, out, stderr := invokeWithEnv(t, env, dir, "--json")
 	if code != 0 || !strings.Contains(out, `"runners":["cursor","antigravity"]`) {
 		t.Fatalf("executable aliases on PATH: %d %s %s", code, out, stderr)
 	}
@@ -160,12 +183,12 @@ func TestEvalRunnerAliases(t *testing.T) {
 
 func TestEvalRunnerSelection(t *testing.T) {
 	dir := checkout(t, "a")
-	t.Setenv("PATH", t.TempDir())
-	code, out, errout := invoke(t, dir, "--runner", "claude")
+	env := []string{"PATH=" + t.TempDir()}
+	code, out, errout := invokeWithEnv(t, env, dir, "--runner", "claude")
 	if code != cli.ExitUsage || !strings.Contains(errout, "--runner claude-code") {
 		t.Fatalf("review alias: %d %s %s", code, out, errout)
 	}
-	code, out, errout = invoke(t, dir, "--runner", "codex")
+	code, out, errout = invokeWithEnv(t, env, dir, "--runner", "codex")
 	out += errout
 	if code != 0 || !strings.Contains(out, "codex is unavailable") || !strings.Contains(out, "No agents or hooks ran") || strings.Contains(out, "eval_preview:") || strings.Contains(out, "No supported runners detected") || !strings.Contains(out, "default model") || strings.Contains(errout, "eval_preview:") || strings.Contains(out, "skips hook") {
 		t.Fatalf("offline selection: %d %s %s", code, out, errout)
@@ -199,7 +222,6 @@ func TestInvalidSuite(t *testing.T) {
 
 func TestPreviewNoticesOnDevelopmentBuild(t *testing.T) {
 	dir := checkout(t, "a")
-	t.Setenv("PATH", t.TempDir())
 	var out, stderr bytes.Buffer
 	app := cli.ApplicationFunc(func(_ context.Context, input cli.Invocation) (cli.Result, error) { return Execute(input) })
 	code := cli.New(&out, &stderr, app, cli.Build{Version: "1.0.0-dev"}).Run(t.Context(), []string{"eval", dir, "--json"})
@@ -231,9 +253,9 @@ func TestMissingSuiteDirectory(t *testing.T) {
 }
 
 func TestUnknownSkillSuggestsScenarioSelection(t *testing.T) {
-	t.Chdir(checkout(t, "skills/search/a"))
-	code, _, msg := invoke(t, ".", "--skill", "serach")
-	if code != 1 || !strings.Contains(msg, "Unknown skill") || !strings.Contains(msg, "acr eval . --skill search") || strings.Contains(msg, "fix the suite") {
+	dir := checkout(t, "skills/search/a")
+	code, _, msg := invoke(t, dir, "--skill", "serach")
+	if code != 1 || !strings.Contains(msg, "Unknown skill") || !strings.Contains(msg, string(diagnostic.ShellCommand("acr", "eval", dir, "--skill", "search"))) || strings.Contains(msg, "fix the suite") {
 		t.Fatal(msg)
 	}
 }

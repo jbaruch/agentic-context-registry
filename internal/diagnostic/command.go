@@ -14,7 +14,7 @@ type CommandLine string
 func ShellCommand(argv ...string) CommandLine {
 	words := make([]string, len(argv))
 	for i, arg := range argv {
-		if arg != "" && strings.Trim(arg, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._/=") == "" {
+		if arg != "" && arg[0] != '=' && strings.Trim(arg, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._/=") == "" {
 			words[i] = arg
 			continue
 		}

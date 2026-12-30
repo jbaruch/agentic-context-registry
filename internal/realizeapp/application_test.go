@@ -3,8 +3,10 @@ package realizeapp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -644,5 +646,21 @@ func writeFixture(t *testing.T, filename string, content []byte, mode os.FileMod
 	}
 	if err := os.Chmod(filename, mode); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRealizeReportsRollbackBeforeStaleAgentOffer(t *testing.T) {
+	root := t.TempDir()
+	after := []byte("schemaVersion: 2\nagents: [codex]\n")
+	writeFixture(t, filepath.Join(root, "agents.yaml"), after, 0644)
+	journal := fmt.Sprintf(`{"schemaVersion":1,"id":"interrupted","entries":[{"path":"agents.yaml","afterExists":true,"afterHash":"sha256:%x","afterMode":420}]}`, sha256.Sum256(after))
+	writeFixture(t, filepath.Join(root, ".agents/.acr-transactions/interrupted/manifest.json"), []byte(journal), 0600)
+	app := NewApplication(nil)
+	result, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandRealize, ProjectDirectory: root, OfferedAgainst: after, OfferedAgents: []string{"codex", "cursor"}})
+	if err == nil || !strings.Contains(err.Error(), "changed after") || result.Message != "Rolled back the interrupted transaction." {
+		t.Fatalf("recovery followed by stale offer: %+v, %v", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "agents.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("rolled-back setup file: %v", err)
 	}
 }

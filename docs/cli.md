@@ -25,7 +25,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr skill status [--agent NAME]... [--project] [--json]` | Inspect installed copies of the bundled skill | Available |
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
-| `acr review [PATH] [--runner claude] [--json]` | List detected runners or score project skills with an explicit runner | Available |
+| `acr review [PATH] [--runner AGENT [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
 | `acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Validate a package suite and preview the invocation count offline | Preview only |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
@@ -39,6 +39,8 @@ Domain commands outside the [bundled skill lifecycle](#bundled-agent-skill) supp
 `realize` and `check` use it for one invocation. Repeat the flag to select multiple agents. Supported values
 are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, and `copilot`. Without flags,
 `realize` and `check` use the sorted `agents` selection in `agents.yaml`.
+
+Install and update check the resolved plugins against the proposed selection before writing `agents.yaml` or `.agents/registry.lock`. When Antigravity needs shared skills, install, update, init with locked packages, and full realize set `sharedSkills: true` and report the change, including the previous value when present. A terminal run asks which agent should host rules in root `AGENTS.md`. With `--non-interactive` or `--json`, run one of the displayed setup commands. Each targets the original project, carries forward applicable flags, and keeps compatible agents. Update applies the setting even when all locked versions are current. Dry runs preview the change. `--lock-only` skips realization and its capability check.
 
 - **Detection.** `acr init` also detects Claude Code from `.claude/settings.local.json`
   and Grok from a regular `.grok/config.toml`. Selecting Grok requires schema version 7 or later
@@ -205,7 +207,7 @@ follow the [manual migration steps](preservation.md#migrate-project-instructions
 - `--lock-only` skips native realization. Local installs still authorize the source directory. Uninstall still revokes local authorization or deletes the entire vendor tree, including edits. `acr uninstall --lock-only` leaves the removed package's outputs for that `acr realize` to delete. If the selection is empty, uninstall names each remaining owner with `--agent NAME`. When only shared skills remain, plain `acr realize` reconciles them without selecting an adapter.
 - `--dry-run` previews both steps and writes nothing. A first install with no `agents.yaml` previews realization for the agents and freshness policy the real install would select, and `--freshness` previews the policy it would store. For `acr install PATH`, the preview reads the explicitly named directory without saving authorization. Every retained local dependency still requires machine authorization.
 - With no configured agents, install and update skip realization. An unchanged update that skips realization still refuses a pending transaction covering either state file. Run `acr realize` to recover it before retrying.
-- If resolution succeeds and realization fails, `agents.yaml` and the lock stay written. The exit code and error code are the realization failure's, the diagnostic says the state files were written, and plain `acr realize` finishes the work after the cause is fixed.
+- If install capability preflight refuses, neither state file is written. If native realization fails after a state commit, `agents.yaml` and the lock stay written. The exit code and error code are the realization failure's, the diagnostic says the state files were written, and plain `acr realize` finishes the work after the cause is fixed.
 - With `--json`, `install` and `update` add `result.realization`, with the agents, plan and rollback status. Notices appear only in `result.notices`. The realization is absent under `--lock-only` and when no agents are configured.
 
 ## Keeping a workspace fresh from automation
@@ -371,14 +373,28 @@ check the whole file against a positive line budget. There is no default line
 budget.
 
 Lint checks inline Markdown links relative to the skill directory. It skips
-external URLs, absolute paths, images, reference-style links, and code.
-Fragments and queries are not checked. With no `--root`, references outside the
+external URLs, absolute paths, images, and reference-style links.
+Fragments and queries are not checked. With no `--root`, link targets outside the
 skill directory are reported as `not_checked`. Set `--root PATH` to the package
 root to inspect shared files within that boundary. Lint does not follow
-symlinks out of the boundary. A missing in-scope target is an error. The
-`--json` result for one skill contains `lines` and the findings, each with
+symlinks out of the boundary. A missing in-scope target is an error.
+
+Lint also checks inline code spans containing only a literal path such as
+`scripts/check.sh` or `./references/guide.md`. It looks in the skill directory
+and then at the package root (`--root`, defaulting to the project directory).
+A path missing from both now produces `missing_reference`, so previously
+passing skills can fail. Use `scripts/` or `references/` with an optional leading `./`.
+Each component can contain letters, digits and `_ . + @ -`. Lint skips
+ellipsis components (`...`), commands, whitespace, placeholders, globs and
+fenced code blocks.
+
+The `--json` result for one skill contains `lines` and the findings, each with
 `level`, `code`, `detail`, and `line`. Any lint error or unreadable skill
 exits 1. Informational and unchecked findings alone exit 0.
+
+For missing inline paths, `detail` starts with the original path followed by
+` (checked skill folder … and package root …)`. Scripts can take the text
+before the first space to recover the path.
 
 Lint lists each file once when there are findings. A field's line points into
 the skill frontmatter. Missing fields point to the opening delimiter. Clean
@@ -389,34 +405,70 @@ With `--json`, project runs return a
 Successful JSON runs write to stdout. On failure the error envelope includes
 the available results on stderr. An empty project returns an empty list.
 
-Run `acr review` to list detected runners. It lists `claude` only when it finds
-the executable on an absolute `PATH` entry. Discovery does not launch Claude
-Code, check authentication, or select a runner for you.
+Run `acr review` to list installed review CLIs. Use any listed agent,
+for example `acr review demo/SKILL.md --runner cursor --json`. Omit the
+path to score up to 100 project skills. If discovery finds more, ACR asks
+you to pass a skill path before starting a session. If the CLI is missing,
+login or quota fails, or the model is unavailable, ACR stops, preserves
+finished results and lists each unreviewed skill. Skill-specific errors such
+as unreadable text or an invalid score leave the next skill eligible.
 
-Install Claude Code with support for `--restricted` and sign in through the
-installed CLI. ACR uses that existing login and does not require an API key.
-Discovery keeps the supplied skill path in the suggested command.
-Explicit reviews show progress on interactive stderr in text mode.
-Run `acr review --runner claude` to review all project skills or
-`acr review demo/SKILL.md --runner claude --json` for one skill.
+Listing runners only looks up unambiguous CLI names on absolute PATH entries.
+If Cursor is installed as just `agent`, use `--runner cursor` explicitly.
+ACR then checks `agent --help` for Cursor's identity before sending the skill.
+Discovery keeps the selected skill in the suggested command. Explicit reviews
+show progress on interactive stderr in text mode.
 
-Review supplies only the [v4 rubric](../internal/skillquality/rubric-v4.md)
-and the selected skill text as evidence, plus the response schema. Claude Code
-uses its own account connection for inference. ACR does not call a model API
-itself. The CLI runs in restricted mode in an empty temporary working
-directory, with setting sources and session persistence disabled. ACR only
-accepts a successful result after Claude Code reports a single session with
-empty tool and MCP inventories.
+| Runner | Native review mode |
+| --- | --- |
+| `claude-code` (alias `claude`) | Restricted print mode with empty tools and MCP, settings disabled and session persistence off. |
+| `codex` | Ephemeral execution with a read-only workspace and command networking disabled. |
+| `cursor` | Ask mode with the sandbox requested. ACR trusts its temporary workspace and removes the trust marker on return. |
+| `antigravity` | Plan mode with terminal sandboxing and permission denials. |
+| `grok` | Single turn with tool restrictions, sandboxing and cross-session memory disabled. |
+| `copilot` | Piped prompt with tool restrictions, shell sandboxing and session sync off. |
 
-Review records the rubric version, model reported by Claude Code, SHA-256 digest
-of the input, four writing ratings, and their evidence. ACR validates the
-structured response and adds the ratings out of 16. If any dimension is
-unscored, the total is also unscored. No lint findings, linked content,
-scripts, implementation, runtime evaluations, or publication thresholds
-inform the score. A valid low score still exits 0. An unavailable runner,
-failed invocation, or five-minute timeout exits 1 with
-`review_runner_unavailable`. An unusable response exits 1 with
-`review_response_invalid`. Neither failure returns a quality score.
+Each skill uses one native session on your account. ACR supplies the
+[v5 rubric](../internal/skillquality/rubric-v5.md), numbered skill text,
+section ranges and response schema. Cursor, Antigravity, Grok and Copilot
+keep the review in local history. Claude Code receives the schema in its
+prompt because its native `--json-schema` option adds a tool and can re-prompt on
+validation failure. ACR checks the response locally and gives a retry command
+when validation fails. See [Claude Code structured output](https://code.claude.com/docs/en/agent-sdk/structured-outputs#recognize-the-structuredoutput-tool-call) and [review isolation](safety.md#skill-review-isolation).
+
+Use `--model NAME` with an explicit runner. Codex defaults to `gpt-6.2-sol`.
+Other runners use their native default. Quote bracketed aliases such as
+`'sonnet[1m]'`. Names may contain up to 100 bytes, with no whitespace, control
+characters or leading hyphen.
+
+For a scripted gate, pin the ACR version, runner and model. Read the four
+scores under `result.dimensions`. Each dimension has a `score` (0–4), a
+`reason` and a one-based source `line` or `null`. ACR computes the total
+out of 16. An unscored dimension makes both its score and the total `null`.
+
+| Dimension | What the score measures |
+| --- | --- |
+| Description | Can a reader select this skill for the right job? ACR counts consecutive “yes” answers about its subject, job, activation and distinct scope in `checks.description`. |
+| Structure | The model rates how easily a reader can locate the procedure, its branches and supporting detail. |
+| Clarity | Can a reader tell when to act, what to do and when each main step is done? ACR computes the score from `checks.workflow`. No identifiable steps scores 0. A “no” on every step scores 1, and a “no” on some steps scores 2. If all steps are answerable, any implied answer scores 3 and all direct answers score 4. |
+| Concision | Can the reader find and follow the instructions, and does the wording earn its place? ACR computes the score from `checks.concision`. Unreadable prose scores 0 and unfocused prose scores 1. Otherwise, unneeded sections totaling at least 10% of nonblank lines score 2. A smaller positive share or a wordy passage scores 3. With neither, the score is 4. |
+
+Each unneeded section has a citation and advice, including small sections
+below the 10% threshold. Rare-case findings in `ambiguities` are advice.
+Their severity does not enter the score. Each finding includes the competing
+actions, cited source lines and a suggested clarification. `highest_value_change`
+gives the most useful edit or `null`.
+
+`rubric_version` identifies the rubric (currently `"v5"`). `runner` records
+the selected spelling. `model` is the reported name, falling back to the
+requested model when available. `input_digest` identifies the original
+SKILL.md bytes by SHA-256. Model judgments can vary across reviews of the
+same text, so read the cited evidence when a score is near your pass mark.
+
+Valid low scores exit 0. Apply your own threshold. Native failures and
+five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable
+response exits 1 with `review_response_invalid`. For project runs, read
+`result.skills[].result` and check for per-skill errors.
 
 ## Package evals
 
@@ -497,41 +549,41 @@ An agent is detected when the project tree shows evidence of it or when it is in
 
 The machine check only looks, and it cannot fail setup: a home directory that is unknown or unreadable is no evidence. A project that holds only Codex files on a machine that also has Claude Code therefore selects both.
 
-On a project with no `agents.yaml`, setup preselects compatible agents detected in the project or installed on the machine. First install checks the verified manifest for the default selection, a prompt answer, named agents and `--agent all`. A conflicting choice reopens the prompt with compatible defaults. Without a terminal, install exits 2 before writing either state file and prints a compatible command. Session-start advice uses manifests verified during that run. Standalone init and advice from a run that did not read the packages assume packages may ship skills or rules.
+On a project with no `agents.yaml`, setup preselects compatible agents detected in the project or installed on the machine. First install checks the verified manifest for the default selection, a prompt answer, named agents and `--agent all`. Setup reopens the agent prompt for incompatible selections such as two skill trees visible to Grok. Without a terminal it exits 2 and prints a compatible install command. When Antigravity needs a delivery agent or shares a rule host with Cursor, the capability preflight offers the verified alternatives. An unresolved choice exits 4 before either state file is written. Session-start advice uses manifests verified during that run. Standalone init and advice from a run that did not read the packages assume packages may ship skills or rules.
 
 - For a hook-only package, first install can preselect Grok with both Claude Code and Cursor. For a package with skills, setup leaves Grok out if it would read two of `.claude/skills`, `.cursor/skills` and the shared `.agents/skills`. If the project already uses Grok, setup prefers to leave out the newly detected companion that would add the second copy.
 - `grok` is left out when the project's instruction files put package rules in a file Grok does not load exactly once, such as a Codex project whose rules land in `AGENTS.override.md`. If the project shows Grok and only the machine shows Codex, setup leaves out Codex instead.
 - `copilot` is left out when the project would expose two package rule hosts, or an unreadable rule host. The selection follows the same layout checks as realization. [Copilot adapter](adapters.md#copilot)
-- `antigravity` can be preselected for a hook-only package. Antigravity loads package skills only with `sharedSkills: true`, which a project without `agents.yaml` does not have and setup never writes, and package rules only from a root `AGENTS.md` that Codex or Claude Code realizes.
+- `antigravity` can be preselected for a hook-only package. Antigravity loads package skills only with `sharedSkills: true`, which ACR enables when a selected plugin ships skills, and package rules only from a root `AGENTS.md` that Codex or Claude Code realizes.
 - `cursor` is left out beside an `antigravity` and rule host the project tree shows, because Cursor would load the package rules in `AGENTS.md` a second time from `.cursor/rules`.
 
 Setup reconsiders Cursor if it leaves out Antigravity. It also checks preserved root `AGENTS.md` content for Antigravity's 24,000-byte rule limit and inline includes. Realization checks the final content after it renders the package rules.
 
 Setup prefers agents the project tree shows when the instruction hosts and Grok skill directories allow it. A project whose tree shows both Grok and Claude Code keeps both when their rule host is compatible.
 
-The question still lists a withheld agent, unselected, with the reason. A selection that omits it reports the `detected_agent_not_selected` notice with the reason and an `acr init --agent` command that selects it together with the agents realization accepts beside it. `--agent` replaces the selection, so the notice says which agents that command leaves out and what else the layout needs, such as the `sharedSkills: true` line. The command is printed only when that whole selection, with the layout change, has no conflict left by the same rules. Otherwise the notice says realization would refuse it in this project layout and gives the reason instead of a command: `antigravity` detected alone still has no `codex` or `claude-code` to host its rules.
+The question still lists a withheld agent, unselected, with the reason. A selection that omits it reports the `detected_agent_not_selected` notice with the reason and an `acr init --agent` command that selects it together with the agents realization accepts beside it. `--agent` replaces the selection, so the notice says which agents that command leaves out and what else the layout needs, such as a root instruction host. The command is printed only when that whole selection, with the layout change, has no conflict left by the same rules. Otherwise the notice says realization would refuse it in this project layout and gives the reason instead of a command: `antigravity` detected alone still has no `codex` or `claude-code` to host its rules.
 
 On a project that already has one, the stored `agents` selection is pre-selected and detection only contributes candidates: a detected agent that is not stored is offered unselected, and a stored agent detection misses stays selected. An unchanged selection leaves the selection as stored. Absence of `agents.yaml`, not an empty `agents` list, triggers the first-install questions, so a project that deliberately selected nothing is never re-asked.
 
 Explicit `acr init` can also copy project prose from tracked root instruction hosts into `AGENTS.source.md` when `track_realized` is unset in a Git worktree. This runs even with an unchanged agent selection and reports `changed:true` when it creates the source. `--dry-run` previews the migration without writing. Init leaves the hosts and Git index in place and prints the commands to finish the [instruction migration](preservation.md#migrate-project-instructions-to-a-tracked-source). If the layout needs manual migration, init saves the requested selection and prints one `instruction_migration_skipped` notice with the reason and a link to the manual steps. When `AGENTS.source.md` already exists, init skips migration silently.
 
-For Antigravity and Codex, run `acr init --agent codex --agent antigravity --freshness outdated`. This sets `schemaVersion: 6` in `agents.yaml`. Add `sharedSkills: true` to that file, then run `acr realize` and `acr check`. Root `AGENTS.md` carries package rules, `.agents/skills/` carries shared skills and `.agent/hooks.json` registers Antigravity hooks. Setup detects root or workspace `GEMINI.md`, hook configs and distinctive customization directories. Setup ignores a `.agents`, `.agent`, `_agents` or `_agent` root that is a symlink or not a directory, and a `hooks.json`, `rules`, `workflows` or `skills` entry inside a real root that is a symlink or the wrong file type, without following either. Evidence at a real path still selects Antigravity. A path ACR cannot read still stops detection, naming the path and the `--agent` remedy. Root `AGENTS.md` or shared `.agents/skills/` alone leaves Antigravity unselected. [Antigravity discovery](https://antigravity.google/docs/customization-discovery)
+For Antigravity and Codex, run `acr init --agent codex --agent antigravity --freshness outdated`. This sets `schemaVersion: 6` in `agents.yaml`. When a locked package ships skills, setup enables `sharedSkills: true`. Run `acr realize` and `acr check`. Root `AGENTS.md` carries package rules, `.agents/skills/` carries shared skills and `.agent/hooks.json` registers Antigravity hooks. Setup detects root or workspace `GEMINI.md`, hook configs and distinctive customization directories. Setup ignores a `.agents`, `.agent`, `_agents` or `_agent` root that is a symlink or not a directory, and a `hooks.json`, `rules`, `workflows` or `skills` entry inside a real root that is a symlink or the wrong file type, without following either. Evidence at a real path still selects Antigravity. A path ACR cannot read still stops detection, naming the path and the `--agent` remedy. Root `AGENTS.md` or shared `.agents/skills/` alone leaves Antigravity unselected. [Antigravity discovery](https://antigravity.google/docs/customization-discovery)
 
 Antigravity hooks must join their children before returning. Foreground effects can complete after Antigravity acknowledges cancellation, and cleanup cannot undo completed effects. Keep hooks that require zero effects after acknowledgment out of deployment until Antigravity provides a usable cancellation notification and a native replay confirms cleanup. [Antigravity hook runtime](adapters.md#hook-delivery)
 
 Repeated `--agent NAME` flags bypass detection. On init they replace the stored selection. On first install they bypass the agent question when the verified package supports the requested selection. `--freshness outdated|install|none` does the same for the policy.
 
-`--agent all` stands for every detected agent on `init`, `install`, `realize`, and `check`. Pass it alone: `all` beside an agent name, or repeated, is refused with exit `2` and the code `usage`. When nothing is detected it is refused with `no_agent_selected`. On `init`, a detected set that conflicts as a whole is refused with exit `2` and the code `usage` before anything is written. That covers project and installed agents alike. Standalone init assumes packages can ship skills. Init checks the layout `agents.yaml` stores: with `sharedSkills: true`, an installed `antigravity` beside `codex` is accepted. The message gives the reason and, when a conflict-free subset exists, names the agents to pass instead. First install checks the expanded set against the verified package just as it checks named agents. `install` reads `--agent` only on the first install of a SOURCE into a project with no `agents.yaml`; anywhere else it ignores `all`, like an agent name, without running detection. On `realize` and `check` the packages are known, so `all` selects the whole detected set and realization's own refusals decide. There, as with any `--agent` list, it is an override for one invocation and does not rewrite `agents.yaml`.
+`--agent all` stands for every detected agent on `init`, `install`, `realize`, and `check`. Pass it alone: `all` beside an agent name, or repeated, is refused with exit `2` and the code `usage`. When nothing is detected it is refused with `no_agent_selected`. On `init`, a detected set that conflicts as a whole is refused with exit `2` and the code `usage` before anything is written. That covers project and installed agents alike. Standalone init assumes packages can ship skills. Init allows the shared skill layout ACR can enable for Antigravity. The message gives the reason and, when a conflict-free subset exists, names the agents to pass instead. First install checks the expanded set against the verified package just as it checks named agents. `install` reads `--agent` only on the first install of a SOURCE into a project with no `agents.yaml`; anywhere else it ignores `all`, like an agent name, without running detection. On `realize` and `check` the packages are known, so `all` selects the whole detected set and realization's own refusals decide. There, as with any `--agent` list, it is an override for one invocation and does not rewrite `agents.yaml`.
 
 After a successful `install`, `update`, `resume`, `uninstall`, `realize`, `check`, `outdated`, `verify` or `freshness run`, and after an `acr check` that exits `3` with `realization_changes`, the `installed_agent_not_selected` notice names every installed agent that `agents.yaml` does not select, including when its `agents` list is empty. It gives the `acr init --agent` command that adds the agents realization accepts beside the stored selection, by the same rules and in the stored layout. The command repeats the stored selection because `--agent` replaces it, and it carries no `--project`, so run it in the project directory. The command is printed only when the whole selection it names has no conflict: when the stored selection already conflicts, or an added agent would move package rules to a file a stored agent does not load, the notice says realization would refuse that selection and gives the reason instead. An agent realization would refuse beside the stored selection is named with the reason it is not in that command. `list` never reports it.
 
-In an interactive terminal, `install`, `update`, `uninstall` and `realize` ask whether to add compatible agents before they run. On yes, ACR writes only the `agents` field of `agents.yaml`, and only if `agents.yaml` is byte-for-byte what ACR read to build the offer and the live instruction files still allow the selection, then realizes the expanded selection in the same run. If anything changed `agents.yaml` while the question waited, ACR keeps that change and prints the live selection with the `acr init --agent` command instead; if the instruction files now make realization refuse the selection, it writes nothing and prints the reason. If it cannot load the project state (`agents.yaml` or the lock; the message names the file), it skips the offer and says so. If the command then fails, `agents.yaml` keeps the added agents and the `selected_agents_not_realized` notice says to run `acr realize` after fixing the error. If the live selection no longer includes every accepted agent by then, or `agents.yaml` cannot be read again, the `selected_agents_changed` notice reports that instead. If the file was deleted while ACR asked, the yes is not written. On no, the notice follows. On a configured project, `install --agent` ignores the override and still asks.
+In an interactive terminal, `install`, `update`, `uninstall` and `realize` ask whether to add compatible agents before they run. Install and realize carry a yes into their proposed project state and commit it after capability preflight. They stop if the selection proposal is stale. On update or uninstall, ACR writes only the `agents` field of `agents.yaml`, and only if `agents.yaml` is byte-for-byte what ACR read to build the offer and the live instruction files still allow the selection, then realizes the expanded selection in the same run. If anything changed `agents.yaml` while the question waited, ACR keeps that change and prints the live selection with the `acr init --agent` command instead; if the instruction files now make realization refuse the selection, it writes nothing and prints the reason. If it cannot load the project state (`agents.yaml` or the lock; the message names the file), it skips the offer and says so. If the command then fails, `agents.yaml` keeps the added agents and the `selected_agents_not_realized` notice says to run `acr realize` after fixing the error. If the live selection no longer includes every accepted agent by then, or `agents.yaml` cannot be read again, the `selected_agents_changed` notice reports that instead. If the file was deleted while ACR asked, the yes is not written. On no, the notice follows. On a configured project, `install --agent` ignores the override and still asks.
 
 `resume`, `check`, `outdated`, `verify`, `freshness run`, dry runs, `--lock-only` runs and `realize --agent` report the notice without asking. `resume` and `--lock-only` stop after writing state. `realize --agent` applies only to the named agents. A pending transaction that may restore `agents.yaml` also leaves the notice without a question, because `acr realize` recovers that transaction first. With `--non-interactive`, `--json` or no terminal, ACR also reports without asking. Under `--json`, the command appears in the notice message. The notice never changes the exit code and counts only agents installed on the machine.
 
 Selecting no agent is refused with exit `2` and the code `no_agent_selected` in every mode, because an `agents.yaml` that selects no adapter cannot realize anything. A configured project that cannot prompt returns its stored selection before detection runs at all, so a malformed detected agent file cannot fail an `acr init --non-interactive` that has nothing to decide.
 
-Declining a question exits `2` with the code `setup_cancelled` and writes nothing. Input that ends mid-question is declining: end of input is read before the answer line is parsed, so a preselected agent set or the preselected `install` never stands in for an answer nobody gave, and a partial line without its newline is not a submitted one.
+Cancelling the agent-selection or freshness question exits `2` with `setup_cancelled`. Cancelling a capability question about delivery agents exits `4` with `unsupported_adapter_capability`. Install, init and realize leave project files untouched on cancellation. Update retains any separate agent addition accepted earlier in the run. Input that ends mid-question is declining: end of input is read before the answer line is parsed, so a preselected agent set or the preselected `install` never stands in for an answer nobody gave, and a partial line without its newline is not a submitted one.
 
 `acr install SOURCE@VERSION` that rolls a `latest` dependency backwards asks whether to record a `--hold` or a `--pin`. The question costs nothing: the install refuses before it resolves anything and before it writes either state file. Declining — an explicit cancel, an empty answer, end of input, or three unparsable answers — exits `2` with the code `downgrade_cancelled` and writes nothing.
 

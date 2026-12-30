@@ -11,12 +11,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
 )
@@ -530,8 +532,8 @@ func TestPublishInspectAfterWrite(t *testing.T) {
 }
 
 func TestRejectedTargetCommit(t *testing.T) {
-	t.Chdir(t.TempDir())
-	if err := os.MkdirAll("work/pkg", 0700); err != nil {
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, "pkg"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	p := fixturePrepared(t)
@@ -540,18 +542,11 @@ func TestRejectedTargetCommit(t *testing.T) {
 	}}
 	app := newApplication(NewService(fakePreparer{prepared: p}, remote), nil)
 	var out, diag bytes.Buffer
-	exit := cli.New(&out, &diag, app, cli.Build{Version: "test"}).Run(t.Context(), []string{"publish", "pkg", "--project", "work"})
+	exit := cli.New(&out, &diag, app, cli.Build{Version: "test"}).Run(t.Context(), []string{"publish", "pkg", "--project", project})
 	got := diag.String()
-	if exit != 1 || !strings.Contains(got, "Use an approved commit.") || !strings.Contains(got, "acr publish pkg --project work") || strings.Contains(got, "pushed tag") {
+	if exit != 1 || !strings.Contains(got, "Use an approved commit.") || !strings.Contains(got, string(diagnostic.ShellCommand("acr", "publish", "pkg", "--project", project))) || strings.Contains(got, "pushed tag") {
 		t.Fatalf("commit rejection: %d %s", exit, got)
 	}
-}
-
-// Publish validates and gates a package, probes immutable remote state, and
-// uploads through a draft that becomes visible only after byte verification.
-func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (Result, error) {
-	in := cli.Invocation{Command: cli.CommandPublish, PublicationPath: root, DryRun: dryRun}
-	return service.publish(ctx, root, in)
 }
 
 type loopbackTransport struct{ target *url.URL }

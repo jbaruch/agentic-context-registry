@@ -49,6 +49,17 @@ var installations = []installation{
 	{agent: "copilot", commands: []string{"copilot"}, homeDir: ".copilot"},
 }
 
+// InstalledExecutables lists agents with an executable on an absolute PATH entry.
+func InstalledExecutables() []string {
+	return Installed(Host{LookPath: func(name string) (string, error) {
+		path, err := exec.LookPath(name)
+		if err == nil && !filepath.IsAbs(path) {
+			return "", exec.ErrDot
+		}
+		return path, err
+	}})
+}
+
 // Installed reports which supported agents the machine has, in SupportedAgents
 // order: an agent counts when one of its CLIs resolves on PATH or its home
 // configuration directory exists. It only looks, and it cannot fail. A home
@@ -88,8 +99,7 @@ func (host Host) hasHomeDirectory(name string) bool {
 // Layout is what setup knows of the project an agent selection is realized
 // into, including the verified package contents when available.
 type Layout struct {
-	// SharedSkills is the sharedSkills setting agents.yaml stores; a project
-	// without the file has none, and setup never writes it.
+	// SharedSkills is the sharedSkills setting stored in agents.yaml.
 	SharedSkills bool
 	// Contents is nil before a command has verified its packages.
 	Contents *cli.PackageContents
@@ -105,6 +115,9 @@ func (layout Layout) Conflicts(agents []string) []adapter.SelectionConflict {
 	selection := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Rules: true, Skills: true}
 	if layout.Contents != nil {
 		selection.Rules, selection.Skills, selection.Scripts = layout.Contents.Rules, layout.Contents.Skills, layout.Contents.Scripts
+		if selection.Skills && slices.Contains(agents, "antigravity") {
+			selection.SharedSkills = true
+		}
 	}
 	conflicts := selection.Conflicts()
 	if layout.RuleHosts != nil {

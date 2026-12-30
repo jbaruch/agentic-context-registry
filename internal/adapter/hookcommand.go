@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -42,15 +43,12 @@ func HookToolMatcher(adapterID, tool string) string {
 
 // ShellQuote quotes one argument for a POSIX shell command string.
 func ShellQuote(value string) string {
-	if value != "" && value[0] != '~' && value[0] != '#' && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {
-		return value
-	}
-	return SingleQuote(value)
+	return diagnostic.ShellQuote(value)
 }
 
 // SingleQuote renders a literal shell word, including in command position.
 func SingleQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+	return diagnostic.SingleQuote(value)
 }
 
 // ShellJoin appends arguments to command using POSIX shell quoting.

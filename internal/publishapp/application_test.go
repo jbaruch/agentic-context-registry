@@ -60,7 +60,7 @@ func TestValidationProjectPathPrecedence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Chdir(filepath.Join(root, "cwd"))
+	cwd := filepath.Join(root, "cwd")
 	before := validationInventory(t, root)
 	for _, c := range []struct {
 		name string
@@ -82,21 +82,18 @@ func TestValidationProjectPathPrecedence(t *testing.T) {
 				if jsonOutput {
 					args = append(args, "--json")
 				}
-				var stdout, stderr bytes.Buffer
-				// No service, remote or fallback is supplied: any such access fails the test.
-				app := newApplication(nil, nil)
-				exit := cli.New(&stdout, &stderr, app, cli.Build{Version: "test"}).Run(context.Background(), args)
+				exit, stdout, stderr := authorCLI(t, cwd, nil, args...)
 				if c.want == "" {
 					if exit != cli.ExitOperational {
 						t.Fatalf("invalid target exit=%d", exit)
 					}
 				} else {
-					if exit != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "example/"+c.want) {
-						t.Fatalf("selected package: exit=%d out=%s err=%s", exit, &stdout, &stderr)
+					if exit != 0 || stderr != "" || !strings.Contains(stdout, "example/"+c.want) {
+						t.Fatalf("selected package: exit=%d out=%s err=%s", exit, stdout, stderr)
 					}
 					if jsonOutput {
 						var doc map[string]any
-						if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+						if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -195,7 +192,24 @@ func validationInventory(t *testing.T, root string) map[string]string {
 // builder together. Every valid root can publish, so selecting the caller cannot
 // hide behind a missing manifest or an argument-ignoring fake preparer.
 func TestPublishProjectPathSelection(t *testing.T) {
-	root := t.TempDir()
+	// Start the path-selection matrix in its private caller directory so that
+	// default and relative operands exercise the same entry point as the CLI.
+	if len(os.Args) < 3 || os.Args[len(os.Args)-2] != "publish-path-fixture" {
+		root := t.TempDir()
+		for _, dir := range []string{"caller", "tmp"} {
+			if err := os.Mkdir(filepath.Join(root, dir), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPublishProjectPathSelection$", "--", "publish-path-fixture", root)
+		cmd.Dir = filepath.Join(root, "caller")
+		cmd.Env = append(cmd.Environ(), "TMPDIR="+filepath.Join(root, "tmp"))
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("publish path fixtures: %v\n%s", err, output)
+		}
+		return
+	}
+	root := os.Args[len(os.Args)-1]
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_AUTHOR_NAME", "Publication Fixture")
@@ -206,12 +220,11 @@ func TestPublishProjectPathSelection(t *testing.T) {
 	t.Setenv("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z")
 	// Read-only Git inspection must not opportunistically refresh the index.
 	t.Setenv("GIT_OPTIONAL_LOCKS", "0")
-	for _, dir := range []string{"tmp", "state", "invalid"} {
+	for _, dir := range []string{"state", "invalid"} {
 		if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("TMPDIR", filepath.Join(root, "tmp"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
 	packages := map[string]publicationPackage{}
 	for index, name := range []string{"caller", "caller/nested", "project", "project/nested", "absolute"} {
@@ -220,7 +233,6 @@ func TestPublishProjectPathSelection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "invalid", "agent-plugin.yaml"), []byte("schemaVersion: 999\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(filepath.Join(root, "caller"))
 	caller, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -603,21 +615,44 @@ func isolateAuthorGit(t *testing.T, dir string) {
 	}
 }
 
+// Run author commands with a private working directory and executable search path.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "author-cli" {
+		app := newApplication(NewService(publish.NewBuilder("test"), nil), skillquality.NewApplication(nil))
+		os.Exit(cli.New(os.Stdout, os.Stderr, app, cli.Build{Version: "test"}).Run(context.Background(), os.Args[2:]))
+	}
+	os.Exit(m.Run())
+}
+
+func authorCLI(t *testing.T, dir string, env []string, args ...string) (int, string, string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"author-cli"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), env...)
+	var out, diag bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &diag
+	if err := cmd.Run(); err != nil {
+		if _, ok := errors.AsType[*exec.ExitError](err); !ok {
+			t.Fatal(err)
+		}
+	}
+	return cmd.ProcessState.ExitCode(), out.String(), diag.String()
+}
+
 func TestAuthorRefusals(t *testing.T) {
 	dir := t.TempDir()
 	isolateAuthorGit(t, dir)
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
-	t.Chdir(dir)
 	run := func(args ...string) string {
 		t.Helper()
-		var out, diag bytes.Buffer
-		if code := cli.New(&out, &diag, newApplication(NewService(publish.NewBuilder("test"), nil), nil), cli.Build{Version: "test"}).Run(t.Context(), args); code != 1 || out.Len() != 0 {
-			t.Fatalf("%v: %d %s %s", args, code, &out, &diag)
+		code, out, diag := authorCLI(t, dir, nil, args...)
+		if code != 1 || out != "" {
+			t.Fatalf("%v: %d %s %s", args, code, out, diag)
 		}
-		return diag.String()
+		return diag
 	}
 	write := func(data string) {
-		if err := os.WriteFile("agent-plugin.yaml", []byte(data), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "agent-plugin.yaml"), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -637,10 +672,10 @@ func TestAuthorRefusals(t *testing.T) {
 			}
 		}
 	}
-	if err := os.MkdirAll("project/pkg", 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "project/pkg"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile("project/pkg/agent-plugin.yaml", []byte("name: [\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "project/pkg/agent-plugin.yaml"), []byte("name: [\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if got := run("validate", "project/pkg/agent-plugin.yaml"); !strings.Contains(got, "acr validate project/pkg\n") {
@@ -661,10 +696,10 @@ func TestAuthorRefusals(t *testing.T) {
 			t.Errorf("missing %q in %s", detail, gotSkill)
 		}
 	}
-	if err := os.Mkdir("check", 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "check"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile("check/SKILL.md", []byte("# Check\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "check/SKILL.md"), []byte("# Check\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	write(skills + "    - {id: check, path: check}\n    - {id: deploy, path: skills/deploy}\n")
@@ -716,11 +751,11 @@ func TestAuthorRefusals(t *testing.T) {
 		t.Errorf("issues: first=%+v last=%+v", first, last)
 	}
 	write(content)
-	if err := os.Mkdir("rules", 0755); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "rules"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 30; i++ {
-		if err := os.WriteFile(fmt.Sprintf("rules/guide-%d.md", i), []byte("Guide\n"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("rules/guide-%d.md", i)), []byte("Guide\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -730,7 +765,7 @@ func TestAuthorRefusals(t *testing.T) {
 	write(skills + "    - {id: check, path: check}\n")
 	publicationGit(t, dir, "init", "--quiet")
 	publicationGit(t, dir, "add", "-f", "--", "check/SKILL.md")
-	if err := os.Remove("check/SKILL.md"); err != nil {
+	if err := os.Remove(filepath.Join(dir, "check/SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
 	if got := run("validate"); strings.Count(got, "check/SKILL.md") != 1 || strings.Contains(got, "2 declared paths") {
@@ -741,11 +776,11 @@ func TestAuthorRefusals(t *testing.T) {
 	}
 	publicationGit(t, dir, "checkout", "--", "check/SKILL.md")
 	write(skills + "    - {id: check, path: check}\n  rules:\n    - {id: guide, path: rules/guide-1.md, activation: {mode: always}}\n")
-	if err := os.WriteFile("check/helper.md", []byte("helper"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "check/helper.md"), []byte("helper"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	publicationGit(t, dir, "add", "-f", "--", "check/helper.md")
-	if err := os.Remove("check/helper.md"); err != nil {
+	if err := os.Remove(filepath.Join(dir, "check/helper.md")); err != nil {
 		t.Fatal(err)
 	}
 	if got := run("validate"); !strings.Contains(got, "check/helper.md") || !strings.Contains(got, "stage") || strings.Contains(got, "remove the entry") {
@@ -787,7 +822,7 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shell, err := exec.LookPath("sh")
+	shell, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -796,10 +831,9 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 	if err := os.Symlink(root, alias); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(alias)
 	isolateAuthorGit(t, root)
 	t.Setenv("GIT_CEILING_DIRECTORIES", root)
-	project := "./author's project\t"
+	project := alias + "/./author's project\t"
 	target := "../package's files\nnext\x1b"
 	if err := os.Mkdir(project, 0700); err != nil {
 		t.Fatal(err)
@@ -873,7 +907,7 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 		{"Cannot read skills", []string{"lint", "--project", project, "--root", target, "--max-lines", "11"}, nil},
 		{"correct the reported skill lint errors", []string{"lint", skill, "--project", skills, "--root", ".", "--max-lines", "11"}, nil},
 		{"correct the reported skill lint errors", []string{"lint", "--project", skills}, nil},
-		{"Claude Code is unavailable", []string{"review", "--runner", "claude", "--project", skills}, nil},
+		{"0 of 1 skills reviewed", []string{"review", "--runner", "claude", "--project", skills}, nil},
 		{"address the reported skill review errors", []string{"review", "--runner", "claude", "--project", empty}, nil},
 		{"This package has scenarios for", []string{"eval", complete, "--skill", "typo", "--project", project}, []string{"eval", complete, "--skill", "review-change", "--project", project}},
 		{"has no scenarios", []string{"eval", general, "--skill", "review-change", "--project", project}, []string{"eval", general, "--project", project}},
@@ -884,15 +918,21 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 		{"preview publication with", []string{"publish", valid, "--project", project}, []string{"publish", valid, "--project", project, "--dry-run"}},
 	} {
 		t.Run(tc.args[0]+"/"+tc.diagnosis, func(t *testing.T) {
-			if tc.args[0] == "review" {
-				t.Setenv("PATH", t.TempDir())
-			}
 			runnerApp := app
 			if tc.args[0] == "publish" && tc.args[1] == valid {
 				runnerApp = newApplication(NewService(publish.NewBuilder("test"), nil), nil)
 			}
 			var stdout, stderr bytes.Buffer
-			if code := cli.New(&stdout, &stderr, runnerApp, cli.Build{Version: "1.0.0"}).Run(t.Context(), tc.args); code == 0 {
+			var code int
+			if tc.args[0] == "review" {
+				var out, diag string
+				code, out, diag = authorCLI(t, alias, []string{"PATH=" + t.TempDir()}, tc.args...)
+				stdout.WriteString(out)
+				stderr.WriteString(diag)
+			} else {
+				code = cli.New(&stdout, &stderr, runnerApp, cli.Build{Version: "1.0.0"}).Run(t.Context(), tc.args)
+			}
+			if code == 0 {
 				t.Fatalf("expected failure, got %s", stdout.String())
 			}
 			message := stderr.String()
@@ -909,7 +949,10 @@ func TestAuthorRecoveryCommands(t *testing.T) {
 			}
 			want := tc.want
 			if want == nil {
-				want = tc.args
+				want = slices.Clone(tc.args)
+				if want[0] == "review" {
+					want[len(want)-1] = filepath.Clean(want[len(want)-1])
+				}
 			}
 			_, cmd, found := strings.Cut(after, "acr "+want[0]+" ")
 			if !found {

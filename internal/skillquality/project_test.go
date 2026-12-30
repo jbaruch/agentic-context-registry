@@ -7,16 +7,62 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const lintableSkill = "---\nname: %s\ndescription: Demo.\n---\n"
+
+// Run discovery and native fixtures with a private environment per invocation.
+func TestMain(m *testing.M) {
+	if len(os.Args) < 3 || os.Args[1] != "review-fixture" {
+		os.Exit(m.Run())
+	}
+	ctx := context.Background()
+	if os.Args[2] == "interrupt" {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+		go func() {
+			<-ctx.Done()
+			// A stuck native runner must fail the fixture instead of waiting forever.
+			<-time.After(10 * time.Second)
+			fmt.Fprintln(os.Stderr, "reviewer failed to exit after interruption")
+			os.Exit(2)
+		}()
+	}
+	os.Exit(cli.New(os.Stdout, os.Stderr, NewApplication(nil), cli.Build{}).WithTerminalProgress(os.Args[2] == "interactive").Run(ctx, os.Args[3:]))
+}
+
+func runReviewFixture(t *testing.T, bin, project, mode string, args ...string) (int, string, string) {
+	t.Helper()
+	return runFixtureCLI(t, bin, mode, nil, append([]string{"review", "--project", project, "--json"}, args...)...)
+}
+
+func runFixtureCLI(t *testing.T, bin, mode string, env []string, args ...string) (int, string, string) {
+	t.Helper()
+	argv := append([]string{"review-fixture", mode}, args...)
+	cmd := exec.CommandContext(t.Context(), os.Args[0], argv...)
+	cmd.Env = append(os.Environ(), "PATH="+bin, "CURSOR_CONFIG_DIR="+filepath.Join(bin, "cursor-config"))
+	cmd.Env = append(cmd.Env, env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	return cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()
+}
 
 func runQuality(t *testing.T, app cli.Application, project string, exit int, args ...string) (string, string) {
 	t.Helper()
@@ -204,7 +250,7 @@ func TestProjectReviewContinuesAfterSkillFailures(t *testing.T) {
 		prompts = append(prompts, name)
 		switch name {
 		case "alpha":
-			return nil, "", errors.New("runner failure")
+			return nil, "", context.DeadlineExceeded
 		case "beta":
 			return []byte("not a review"), "fake-model", nil
 		default:
@@ -241,7 +287,7 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "agent-plugin.yaml"), "invalid: [")
 	bin := t.TempDir()
-	t.Setenv("PATH", bin)
+	env := []string{"PATHEXT=.EXE"}
 	codex := filepath.Join(bin, "codex")
 	codexContent := "#!/bin/bash\nset -euo pipefail\nprintf 'invoked\\n' > \"$0.invoked\"\n"
 	if runtime.GOOS == "windows" {
@@ -251,89 +297,98 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	if err := os.WriteFile(codex, []byte(codexContent), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
-		t.Fatal("review runner was called without explicit selection")
-		return nil, "", nil
-	})}
-	stdout, stderr := runQuality(t, app, project, 0, "review", "--json")
+	exit, stdout, stderr := runFixtureCLI(t, bin, "", env, "review", "--project", project, "--json")
 	out := decodeQuality(t, stdout)
-	if !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{}) ||
-		!strings.Contains(out.Result.Instructions, "--runner claude") {
+	if exit != 0 || !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{"codex"}) ||
+		!strings.Contains(out.Result.Instructions, "--runner codex") {
 		t.Fatalf("unexpected empty runner list: %q / %q", stdout, stderr)
 	}
 	demo := t.TempDir()
 	writeFile(t, filepath.Join(demo, "demo", "SKILL.md"), reviewSkill)
-	stdout, stderr = runQuality(t, NewApplication(nil), demo, 1, "review", "demo", "--runner", "claude", "--json")
-	if stdout != "" || !strings.Contains(stderr, `"code":"review_runner_unavailable"`) {
+	exit, stdout, stderr = runFixtureCLI(t, bin, "", env, "review", "--project", demo, "demo", "--runner", "claude", "--json")
+	if exit != 1 || stdout != "" || !strings.Contains(stderr, `"code":"review_runner_unavailable"`) {
 		t.Fatalf("missing Claude executable: %q / %q", stdout, stderr)
-	}
-	if runtime.GOOS == "windows" {
-		t.Setenv("PATHEXT", ".EXE")
 	}
 	executable := filepath.Join(bin, "claude")
 	if runtime.GOOS == "windows" {
 		executable += ".exe"
 	}
-	t.Setenv("ACR_REVIEW_TEST_PROBE", filepath.Join(bin, "invocation"))
+
 	content := "not a program"
 	if runtime.GOOS != "windows" {
-		content = "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" > \"$ACR_REVIEW_TEST_PROBE\"\n"
+		content = "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" > \"$0.invoked\"\n"
 	}
 	if err := os.WriteFile(executable, []byte(content), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr = runQuality(t, app, project, 0, "review", "nonexistent", "--json")
+	exit, stdout, stderr = runFixtureCLI(t, bin, "", env, "review", "--project", project, "nonexistent", "--json")
 	out = decodeQuality(t, stdout)
-	if !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{"claude"}) ||
+	if exit != 0 || !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{"claude-code", "codex"}) ||
 		!strings.Contains(out.Result.Instructions, "--runner claude") {
 		t.Fatalf("unexpected runner list: %q / %q", stdout, stderr)
 	}
-	stdout, stderr = runQuality(t, app, project, 0, "review")
-	if stderr != "" || !strings.Contains(stdout, "Detected review runners: claude") || !strings.Contains(stdout, "--runner claude") {
+	exit, stdout, stderr = runFixtureCLI(t, bin, "", env, "review", "--project", project)
+	if exit != 0 || stderr != "" || !strings.Contains(stdout, "Detected review runners: claude") || !strings.Contains(stdout, "--runner claude") {
 		t.Fatalf("missing runner selection text: %q / %q", stdout, stderr)
 	}
-	if _, err := os.Stat(filepath.Join(bin, "invocation")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(executable + ".invoked"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Claude Code was invoked or the invocation marker could not be checked: %v", err)
 	}
 	if _, err := os.Stat(codex + ".invoked"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unsupported executable was invoked or its marker could not be checked: %v", err)
+		t.Fatalf("Codex was invoked or its marker could not be checked: %v", err)
+	}
+}
+
+func TestProjectReviewLimitBeforeLaunch(t *testing.T) {
+	project := t.TempDir()
+	for i := range 100 {
+		writeFile(t, filepath.Join(project, fmt.Sprint(i), "SKILL.md"), reviewSkill)
+	}
+	calls := 0
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		calls++
+		return []byte(goodAnswer), "fixture", nil
+	})}
+	runQuality(t, app, project, 0, "review", "--runner", "claude")
+	if calls != 100 {
+		t.Fatalf("expected 100 reviews, got %d", calls)
+	}
+	writeFile(t, filepath.Join(project, "100", "SKILL.md"), reviewSkill)
+	calls = 0
+	for _, runner := range []string{"claude", "claude-code", "codex", "cursor", "grok", "antigravity", "copilot"} {
+		_, stderr := runQuality(t, app, project, 1, "review", "--runner", runner, "--json")
+		if calls != 0 || !strings.Contains(stderr, "pass a skill path") || !strings.Contains(stderr, "100") {
+			t.Fatalf("%s launched %d reviews: %s", runner, calls, stderr)
+		}
+	}
+	runQuality(t, app, project, 0, "review", "100", "--runner", "claude")
+	if calls != 1 {
+		t.Fatalf("explicit skill: got %d reviews", calls)
 	}
 }
 
 func TestAuthorDiagnostics(t *testing.T) {
-	root := t.TempDir()
-	caller := filepath.Join(root, "caller")
-	if err := os.Mkdir(caller, 0755); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(caller)
-	dir := "../lint"
+	dir, bin := t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(dir, "demo", "SKILL.md"), "---\nname: demo\n# a\n# b\n# c\ndescription: ''\n---\n")
 	_, errout := runQuality(t, application{}, dir, 1, "lint", "--root", ".", "--max-lines", "5")
-	if !strings.Contains(errout, "acr lint --project "+dir+" --root . --max-lines 5") {
+	if !strings.Contains(errout, string(diagnostic.ShellCommand("acr", "lint", "--project", dir, "--root", ".", "--max-lines", "5"))) {
 		t.Errorf("lint retry: %s", errout)
 	}
 	if !strings.Contains(errout, "line 6") || strings.Count(errout, "demo/SKILL.md") != 1 || !strings.Contains(errout, "when to use") {
 		t.Errorf("lint: %s", errout)
 	}
-	t.Setenv("PATH", t.TempDir())
-	out, _ := runQuality(t, application{}, dir, 0, "review", "demo")
-	if !strings.Contains(out, "acr review demo --runner claude --project "+dir) || !strings.Contains(out, "No review ran") {
-		t.Errorf("discovery: %s", out)
+	exit, out, diag := runFixtureCLI(t, bin, "", nil, "review", "demo", "--project", dir)
+	if exit != 0 || !strings.Contains(out, "acr review --runner AGENT --project "+diagnostic.SingleQuote(dir)+" -- demo") || !strings.Contains(out, "No review ran") {
+		t.Fatalf("discovery: %d %s %s", exit, out, diag)
 	}
 	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), reviewSkill)
-	var stdout, stderr bytes.Buffer
-	runner := cli.New(&stdout, &stderr, application{}, cli.Build{})
-	if runner.WithTerminalProgress(true).Run(t.Context(), []string{"review", "--runner", "claude", "--project", dir}) != 1 || strings.Contains(stderr.String(), "Reviewing") {
-		t.Errorf("missing runner progress: %s", &stderr)
+	exit, _, diag = runFixtureCLI(t, bin, "interactive", nil, "review", "--runner", "codex", "--project", dir)
+	if exit != 1 || strings.Contains(diag, "Reviewing") || strings.Count(diag, "to PATH using an absolute path") != 1 || !strings.Contains(diag, "0 of 2") || !strings.Contains(diag, "acr review --runner codex --project "+diagnostic.SingleQuote(dir)) {
+		t.Errorf("missing runner: %d %s", exit, diag)
 	}
-	errout = stderr.String()
-	if strings.Count(errout, "on PATH using an absolute path") != 1 || !strings.Contains(errout, "0 of 2") || !strings.Contains(errout, "acr review --runner claude --project "+dir) {
-		t.Errorf("review: %s", errout)
-	}
-	_, errout = runQuality(t, application{}, dir, 1, "review", "--runner", "claude", "--json")
-	if strings.Count(errout, "review_runner_unavailable") != 2 {
-		t.Errorf("lost rows: %s", errout)
+	exit, _, diag = runReviewFixture(t, bin, dir, "", "--runner", "codex")
+	if exit != 1 || strings.Count(diag, "review_runner_unavailable") != 2 {
+		t.Errorf("lost rows: %d %s", exit, diag)
 	}
 	writeFile(t, filepath.Join(dir, "agent-plugin.yaml"), "name: [\nfoo: [\n")
 	for _, args := range [][]string{{"lint"}, {"lint", "--json"}} {
@@ -341,5 +396,42 @@ func TestAuthorDiagnostics(t *testing.T) {
 		if !strings.Contains(errout, "line") || !strings.Contains(errout, "expected") || strings.Contains(errout, "truncated") || !strings.Contains(errout, "acr lint --project") {
 			t.Errorf("manifest: %s", errout)
 		}
+	}
+}
+
+func TestReviewStartsBeforeRunnerReturns(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "demo", "SKILL.md"), reviewSkill)
+	var out, progress bytes.Buffer
+	called := false
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		called = true
+		for _, want := range []string{"Reviewing 1 of 1", "demo/SKILL.md", "with codex"} {
+			if !strings.Contains(progress.String(), want) {
+				t.Errorf("missing %q before review: %s", want, &progress)
+			}
+		}
+		return []byte(goodAnswer), "fixture-model", nil
+	})}
+	runner := cli.New(&out, &progress, app, cli.Build{Version: "test"})
+	if code := runner.WithTerminalProgress(true).Run(t.Context(), []string{"review", "--project", dir, "--runner", "codex"}); code != 0 || !called {
+		t.Fatalf("review exit %d: %s", code, &progress)
+	}
+}
+
+func TestReviewProgressWriteFailurePreventsLaunch(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "SKILL.md"), reviewSkill)
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		t.Fatal("review started after progress output failed")
+		return nil, "", nil
+	})}
+	_, err := app.Execute(t.Context(), cli.Invocation{
+		Command: cli.CommandReview, ProjectDirectory: dir, SkillPath: ".", SkillReviewRunner: "codex",
+		Progress: func(string) error { return os.ErrClosed },
+	})
+	failure, ok := errors.AsType[*cli.Error](err)
+	if !ok || failure.Code != "output_failed" || !errors.Is(err, os.ErrClosed) || !strings.Contains(failure.Message, "stderr") {
+		t.Fatalf("progress write failure: %v", err)
 	}
 }

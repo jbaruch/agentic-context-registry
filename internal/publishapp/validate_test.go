@@ -69,17 +69,13 @@ func TestValidateCleanManifestArguments(t *testing.T) {
 		{root, path}, {root, "examples/complete/agent-plugin.yaml"},
 		{root, "./examples/complete/agent-plugin.yaml"}, {filepath.Dir(path), "../complete/agent-plugin.yaml"},
 	} {
-		t.Chdir(tc.cwd)
-		var out, diag bytes.Buffer
-		exit := cli.New(&out, &diag, newApplication(nil, nil), cli.Build{}).Run(t.Context(), []string{"validate", tc.arg})
-		if exit != cli.ExitOperational || !strings.Contains(diag.String(), "Run "+string(diagnostic.ShellCommand("acr", "validate", filepath.Dir(tc.arg)))+"\n") {
-			t.Fatalf("%s: %d %s", tc.arg, exit, &diag)
+		exit, _, diag := authorCLI(t, tc.cwd, nil, "validate", tc.arg)
+		if exit != cli.ExitOperational || !strings.Contains(diag, "Run "+string(diagnostic.ShellCommand("acr", "validate", filepath.Dir(tc.arg)))+"\n") {
+			t.Fatalf("%s: %d %s", tc.arg, exit, diag)
 		}
 	}
-	t.Chdir(root)
-	var out, diag bytes.Buffer
-	exit := cli.New(&out, &diag, newApplication(nil, nil), cli.Build{}).Run(t.Context(), []string{"validate", ".//examples/complete/agent-plugin.yaml"})
-	if exit != cli.ExitOperational || strings.Contains(diag.String(), "Run acr validate") {
-		t.Fatalf("unclean path: %d %s", exit, &diag)
+	exit, _, diag := authorCLI(t, root, nil, "validate", ".//examples/complete/agent-plugin.yaml")
+	if exit != cli.ExitOperational || strings.Contains(diag, "Run acr validate") {
+		t.Fatalf("unclean path: %d %s", exit, diag)
 	}
 }

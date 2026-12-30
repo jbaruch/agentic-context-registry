@@ -419,6 +419,9 @@ func TestFirstInstallWithoutAgentsYamlRunsInitQuestions(t *testing.T) {
 	if question, asked := prompter.question("freshness"); !asked || len(question.Options) == 0 || question.Options[0].Value != "install" || !question.Options[0].Selected {
 		t.Fatalf("first install freshness question = %#v, want install first and selected", question)
 	}
+	if _, err := os.Stat(filepath.Join(root, "agents.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("setup wrote before resolution: %v", err)
+	}
 	project := inner.chosen
 	if project == nil || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != "none" {
 		t.Fatalf("first install chose %#v", project)

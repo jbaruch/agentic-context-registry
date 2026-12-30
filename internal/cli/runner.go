@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/buildinfo"
@@ -57,7 +58,8 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	if !ok {
 		return r.renderError("", wantsJSON(args[1:]), usageError("unknown command %q\nrun 'acr help' to list available commands", args[0]))
 	}
-	invocation, help, err := parseInvocation(command, args[1:])
+	var original commandLine
+	invocation, help, err := parseInvocation(command, args[1:], &original)
 	if err != nil {
 		return r.renderError(string(command), wantsJSON(args[1:]), commandError(err))
 	}
@@ -79,6 +81,18 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		if err == nil {
 			err = root.Close()
 		}
+		if err == nil && command == CommandReview {
+			// Review cleans ".." before following symlinks for both single and project runs.
+			original.project, err = filepath.Abs(original.project)
+		}
+		if err == nil && !filepath.IsAbs(original.project) {
+			var cwd string
+			cwd, err = os.Getwd()
+			if err == nil {
+				// Resolve symlinks before collapsing any ".." in the caller's path.
+				original.project, err = filepath.EvalSymlinks(cwd + string(os.PathSeparator) + original.project)
+			}
+		}
 		if err != nil {
 			const fix = "restore directory access or verify --project"
 			return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
@@ -96,6 +110,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		}
 	}
 	var notices []Notice
+	ctx = context.WithValue(ctx, commandLineKey{}, original)
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
 	if r.build.IsDevelopment() {
@@ -305,10 +320,11 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 			Command string `json:"command,omitempty"`
 			Result  any    `json:"result,omitempty"`
 			Error   struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-				Field   string `json:"field,omitempty"`
-				Remedy  string `json:"remedy,omitempty"`
+				Code         string `json:"code"`
+				Message      string `json:"message"`
+				Field        string `json:"field,omitempty"`
+				Remedy       string `json:"remedy,omitempty"`
+				Combinations any    `json:"combinations,omitempty"`
 			} `json:"error"`
 		}{
 			OK:      false,
@@ -319,6 +335,7 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 		envelope.Error.Message = message
 		envelope.Error.Field = err.Field
 		envelope.Error.Remedy = err.Remedy
+		envelope.Error.Combinations = err.Combinations
 		var encoded bytes.Buffer
 		encoder := json.NewEncoder(&encoded)
 		encoder.SetEscapeHTML(false)

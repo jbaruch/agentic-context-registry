@@ -75,7 +75,7 @@ acr skill status
 acr skill remove
 acr lint
 acr review
-acr review --runner claude
+acr review --runner codex
 acr eval
 acr publish
 acr migrate tessl-plugin
@@ -110,7 +110,7 @@ Publish your own package:
 
 - `acr validate` checks an `agent-plugin.yaml` and the files it names, offline.
 - On macOS or Linux, `acr skill setup` installs ACR’s command guide for detected agents. Add `--project` for a single repository or use `acr skill show` to print the guide, the only skill command on Windows. See [Bundled agent skill](docs/cli.md#bundled-agent-skill).
-- `acr lint` checks project skills offline. `acr review` lists detected runners, and `acr review --runner claude` scores project skills with your signed-in Claude Code CLI. No API key is required. Add a path to check or score just one skill. See [Skill quality](docs/cli.md#skill-quality).
+- `acr lint` checks project skills offline. `acr review` lists detected runners, and `acr review --runner AGENT` scores project skills with your native login. Choose `claude-code`, `codex`, `cursor`, `antigravity`, `grok` or `copilot`. Add a path to check or score just one skill. See [Skill quality](docs/cli.md#skill-quality).
 - `acr publish` creates a GitHub Release for a tagged commit so others can install it.
 
 Move off Tessl:
@@ -191,7 +191,7 @@ Deleted 55 target(s) and spliced 1 shared target(s) for claude-code, codex, curs
 
 Under `.github`, agent realization manages only the Copilot paths listed above. The `<name>` directories use ACR’s namespaced artifact names. ACR writes it only with `copilot` selected and can remove its owned output when uninstalling a package or reconciling a changed selection. ACR leaves `.gemini`, `.vscode`, and `.openhands` untouched during consumer realization.
 
-Some tools read skills from a shared `.agents/skills/` folder rather than an agent-specific one. Set `sharedSkills: true` in `agents.yaml` and ACR also copies every package skill there, as `.agents/skills/acr__OWNER__REPO__<skill>`. Only skills are copied. Rules and hooks stay out, because a generic reader has no way to run hooks or scope rules. `acr migrate tessl` turns this on when the Tessl project already used that folder. `acr init` never does.
+Some tools read skills from a shared `.agents/skills/` folder rather than an agent-specific one. Set `sharedSkills: true` in `agents.yaml` and ACR also copies every package skill there, as `.agents/skills/acr__OWNER__REPO__<skill>`. Only skills are copied. Rules and hooks stay out, because a generic reader has no way to run hooks or scope rules. `acr migrate tessl` turns this on when the Tessl project already used that folder. `acr init` enables it when Antigravity needs skills from locked packages.
 
 ## Read more
 

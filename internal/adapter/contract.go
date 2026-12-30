@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -285,7 +286,8 @@ const maxSnapshotBytes = 32 << 20
 // and special files at the leaf, rejects symlinks in parent path components,
 // and caps the content returned by ReadFile.
 type RootSnapshot struct {
-	root *os.Root
+	root         *os.Root
+	removedHosts []string
 }
 
 // NewRootSnapshot opens dir as a root-confined project Snapshot. The caller
@@ -307,6 +309,12 @@ func SnapshotFromRoot(root *os.Root) Snapshot {
 	return &RootSnapshot{root: root}
 }
 
+// SnapshotAfterMigration previews the working tree after init's instructed
+// removal of tracked hosts. The coordinator receives their migrated source.
+func SnapshotAfterMigration(root *os.Root, hosts []string) Snapshot {
+	return &RootSnapshot{root: root, removedHosts: hosts}
+}
+
 // RootPath returns the absolute project directory for resolving native includes.
 // Reads still go through the confined snapshot methods using relative paths.
 func (snapshot *RootSnapshot) RootPath() string {
@@ -325,11 +333,17 @@ func (snapshot *RootSnapshot) Close() error {
 // pre/post Lstat with os.SameFile so a concurrent replacement is detected
 // rather than silently read past.
 func (snapshot *RootSnapshot) ReadFile(path string) (ObservedFile, error) {
+	if slices.Contains(snapshot.removedHosts, path) {
+		return ObservedFile{}, fs.ErrNotExist
+	}
 	return snapshot.readFile(path, openRegularFile)
 }
 
 // EntryExists implements EntrySnapshot without following a symlink leaf.
 func (snapshot *RootSnapshot) EntryExists(filename string) (bool, error) {
+	if slices.Contains(snapshot.removedHosts, filename) {
+		return false, nil
+	}
 	if err := realize.ValidateParentDirectories(snapshot.root, filename); err != nil {
 		return false, err
 	}
@@ -388,6 +402,9 @@ func (snapshot *RootSnapshot) ReadDir(directory string) (result []ObservedEntry,
 	}
 	result = make([]ObservedEntry, 0, len(entries))
 	for _, entry := range entries {
+		if directory == "." && slices.Contains(snapshot.removedHosts, entry.Name()) {
+			continue
+		}
 		mode, err := directoryEntryMode(entry)
 		if err != nil {
 			return nil, err

@@ -35,8 +35,8 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 		{"override", []string{"codex", "antigravity"}, true, "AGENTS.override.md", "user\n", "Create a regular root AGENTS.md if missing. Add @AGENTS.md to AGENTS.override.md", nil},
 		{"oversized rule host", []string{"codex", "antigravity"}, true, "AGENTS.md", strings.Repeat("é", 11_995) + "\n", "limit 24000 bytes", nil},
 		{"deeper host", []string{"codex", "antigravity"}, true, "AGENTS.md", "@guide.md\n", "redirected to [\"guide.md\"]. Copy any instructions that must still load automatically", nil},
-		{"missing rule producer", []string{"antigravity"}, true, "AGENTS.md", "user\n", "select Codex", nil},
-		{"disabled shared skills", []string{"codex", "antigravity"}, false, "AGENTS.md", "user\n", "Enable sharedSkills", nil},
+		{"missing rule producer", []string{"antigravity"}, true, "AGENTS.md", "user\n", "acr init --agent antigravity --agent codex", nil},
+		{"disabled shared skills", []string{"codex", "antigravity"}, false, "AGENTS.md", "user\n", "all selected agents, run acr realize", nil},
 		{"cursor rule duplicate", []string{"codex", "cursor", "antigravity"}, true, "AGENTS.md", "user\n", ".cursor/rules", nil},
 		{name: "planned root with carried Cursor", agents: []string{"codex", "antigravity"}, carried: []string{"cursor"}, want: ".cursor/rules"},
 		{name: "planned Cursor with carried root", agents: []string{"cursor"}, carried: []string{"codex", "antigravity"}, want: ".cursor/rules"},
@@ -95,7 +95,7 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 			if result, err := service.Run(ctx, root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
 				t.Fatalf("repeat check: %v", err)
 			}
-			if _, err := service.Run(ctx, root, []string{"antigravity"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "Run acr realize without --agent") || strings.Contains(err.Error(), "Enable sharedSkills") {
+			if _, err := service.Run(ctx, root, []string{"antigravity"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "all selected agents, run acr realize") || strings.Contains(err.Error(), "Enable sharedSkills") {
 				t.Fatalf("subset accepted stale outputs: %v", err)
 			}
 		})
@@ -413,7 +413,7 @@ func TestAntigravityRefusesUnreadableHookSibling(t *testing.T) {
 					_, err := app.service.Run(ctx, root, nil, mode)
 					prefix := adapter.CodeInvalidNativeEvent + ": " + malformed
 					if strings.Contains(tc.detail, `" and "`) {
-						prefix = adapter.CodeDuplicateConfigEntry + ": " + repeated + tc.detail + ", and Antigravity ignores letter case. Keep one spelling, then run acr realize --dry-run"
+						prefix = adapter.CodeDuplicateConfigEntry + ": " + repeated + tc.detail + ", and Antigravity ignores letter case. Keep one spelling."
 					}
 					var native *adapter.NativeValidationError
 					if !errors.As(err, &native) || !strings.HasPrefix(native.Error(), prefix) || !strings.Contains(native.Message, tc.detail) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
@@ -566,24 +566,14 @@ func TestAntigravityTemporaryDelegatedSelection(t *testing.T) {
 	}
 }
 
-func TestAntigravityUnsupportedSkillRefusal(t *testing.T) {
-	root, _, service := sharedSkillFixture(t, []string{"antigravity"}, false, firstSource)
+func TestAntigravityRealizeEnablesSkills(t *testing.T) {
+	root, loader, service := sharedSkillFixture(t, []string{"antigravity"}, false, firstSource)
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("---\nname: skill0\ndescription: Example skill.\n---\n"), 0644)
 	initRepository(t, root)
-	before := hashProjectTree(t, root)
-	for _, command := range []string{"realize", "check"} {
-		stdout, stderr, exit := runCLI(t, &Application{service: service}, command, "--project", root, "--json")
-		var reply struct {
-			Error struct{ Code, Message string }
-		}
-		if err := json.Unmarshal([]byte(stderr), &reply); err != nil {
-			t.Fatalf("%s: %v (%s)", command, err, stderr)
-		}
-		if exit != 4 || stdout != "" || reply.Error.Code != "unsupported_adapter_capability" || !strings.Contains(reply.Error.Message, "Enable sharedSkills: true") {
-			t.Fatalf("%s: exit %d, stdout %q, stderr %q", command, exit, stdout, stderr)
-		}
-		if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("%s changed project files after refusing the skill", command)
-		}
+	_, stderr, exit := runCLI(t, &Application{service: service}, "realize", "--project", root)
+	state, err := dependency.LoadState(root)
+	if exit != 0 || err != nil || !state.Project.SharedSkills || strings.Count(stderr, "Enabled shared skills") != 1 {
+		t.Fatalf("exit %d: %s, state %v, %v", exit, stderr, state.Project, err)
 	}
 }
 

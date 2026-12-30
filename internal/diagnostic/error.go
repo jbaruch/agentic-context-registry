@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -228,4 +229,28 @@ type textOperand struct{ value any }
 
 func (arg textOperand) Format(state fmt.State, verb rune) {
 	fmt.Fprint(state, Escape(fmt.Sprintf(fmt.FormatString(state, verb), arg.value)))
+}
+
+// Steps retains distinct remedies in the order their causes were reported.
+type Steps []string
+
+func (steps *Steps) Add(values ...string) {
+	for _, value := range values {
+		if value != "" && !slices.Contains(*steps, value) {
+			*steps = append(*steps, value)
+		}
+	}
+}
+
+// ShellQuote renders one literal shell argument, including zsh's =command syntax.
+func ShellQuote(value string) string {
+	if value != "" && !strings.ContainsRune("~#=", rune(value[0])) && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {
+		return value
+	}
+	return SingleQuote(value)
+}
+
+// SingleQuote renders a literal shell word even when quoting is optional.
+func SingleQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }

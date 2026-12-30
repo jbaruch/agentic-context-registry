@@ -2,8 +2,6 @@ package eval
 
 import (
 	"fmt"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -35,24 +33,13 @@ type hook struct {
 	Event manifest.HookEvent `json:"event"`
 }
 
-// Only executables count. A configuration directory can outlast its agent.
-func detectedRunners() []string {
-	return setup.Installed(setup.Host{LookPath: func(name string) (string, error) {
-		path, err := exec.LookPath(name)
-		if err == nil && !filepath.IsAbs(path) {
-			return "", exec.ErrDot
-		}
-		return path, err
-	}})
-}
-
 func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli.Result {
 	pairs := len(scenarios) * input.EvalRepeats
 	p := preview{
 		Package: pkg.Name, Version: pkg.Version, Repeats: input.EvalRepeats,
 		Invocations:     pairs * 4,
 		MaxAgentMinutes: pairs * 2 * (10 + 5),
-		Scenarios:       scenarios, Runners: detectedRunners(),
+		Scenarios:       scenarios, Runners: setup.InstalledExecutables(),
 		Hooks: []hook{},
 	}
 	var out strings.Builder

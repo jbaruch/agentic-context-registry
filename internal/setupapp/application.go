@@ -3,11 +3,13 @@ package setupapp
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -19,18 +21,29 @@ type Application struct {
 	prompter Prompter
 	detect   detector
 	host     setup.Host
+	check    setup.CapabilityCheck
 }
 
 // NewApplication wraps the shipped application boundary with the interactive
 // setup flow. host is the machine searched for installed agents: the binary
 // passes setup.LocalHost() and a test passes the machine it wants.
-func NewApplication(inner cli.Application, prompter Prompter, host setup.Host) *Application {
-	return &Application{inner: inner, prompter: prompter, detect: detectProject, host: host}
+func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, remotes ...dependency.GitHub) *Application {
+	app := &Application{inner: inner, prompter: prompter, detect: detectProject, host: host}
+	if len(remotes) > 0 {
+		resolver := dependency.NewResolver(remotes[0])
+		app.check = func(ctx context.Context, root *os.Root, state *dependency.State, prose []byte, hosts []string) error {
+			return realizeapp.CheckInitCapabilities(ctx, root, state, resolver, prose, hosts)
+		}
+	}
+	return app
 }
 
 // Execute asks whatever the invocation needs, then delegates. Eligible
 // commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	if application.interactive(invocation) && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
+		ctx = realizeapp.WithHostChoice(ctx, application.chooseHost)
+	}
 	invocation, err := application.expandAllAgents(ctx, invocation)
 	if err != nil {
 		return cli.Result{}, setupError(err)
@@ -46,7 +59,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	var changed []cli.Notice
 	if firstPackage == nil {
 		// A first install just asked which agents to select, so the user chose.
-		accepted, changed, err = application.offerUnselected(ctx, invocation)
+		accepted, changed, err = application.offerUnselected(ctx, &invocation)
 		if err != nil {
 			return cli.Result{}, setupError(err)
 		}
@@ -70,6 +83,36 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, contents)...)
 	}
 	return result, err
+}
+
+func (application *Application) chooseHost(ctx context.Context, kind realizeapp.Choice, options []realizeapp.SelectionOption, note string) (string, error) {
+	question := Question{ID: "delivery-agent", Prompt: "Which agent should deliver plugin scripts for Antigravity?", Kind: QuestionSingleChoice, Cancel: "cancel"}
+	if kind == realizeapp.RuleHost {
+		question.Prompt = "Which agent should write the root AGENTS.md that Antigravity reads?"
+	}
+	if kind == realizeapp.RuleConsumer {
+		question.Prompt = "Cursor would load rules twice alongside Antigravity. Which agent should ACR keep?"
+	}
+	if note != "" {
+		question.Prompt = note + "\n" + question.Prompt
+	}
+	for _, option := range options {
+		agent := option.Name
+		label := strings.Join(option.Agents, ", ")
+		if len(option.Agents) > 1 {
+			label = agent + " — select " + label
+		}
+		question.Options = append(question.Options, Option{Value: agent, Label: label})
+	}
+	question.Options = append(question.Options, Option{Value: "cancel", Label: "Cancel"})
+	answer, err := application.prompter.Ask(ctx, question)
+	if err != nil {
+		return "", err
+	}
+	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] == "cancel" {
+		return "", nil
+	}
+	return answer.Values[0], nil
 }
 
 // setupFirstInstall binds setup to verification of the first dependency. The
@@ -188,8 +231,8 @@ func (application *Application) asks(invocation cli.Invocation) bool {
 // yes wrote, or, when another acr init changed agents.yaml meanwhile, the
 // notice that replaces the usual one. A pending journal that blocks the write
 // leaves the offer to the notice: realization owns that recovery.
-func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) (accepted []string, changed []cli.Notice, err error) {
-	if !application.asks(invocation) {
+func (application *Application) offerUnselected(ctx context.Context, invocation *cli.Invocation) (accepted []string, changed []cli.Notice, err error) {
+	if !application.asks(*invocation) {
 		return nil, nil, nil
 	}
 	configured, err := setup.Configured(invocation.ProjectDirectory)
@@ -221,6 +264,11 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		return nil, nil, err
 	}
 	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
+		return nil, nil, nil
+	}
+	if invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandRealize {
+		invocation.OfferedAgents = offer.proposed
+		invocation.OfferedAgainst = snapshot.Content
 		return nil, nil, nil
 	}
 	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track, nil)

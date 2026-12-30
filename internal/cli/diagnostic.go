@@ -18,7 +18,7 @@ func (in Invocation) AuthorCommand() diagnostic.CommandLine {
 	switch in.Command {
 	case CommandPublish:
 		path = in.PublicationPath
-	case CommandLint, CommandReview:
+	case CommandLint:
 		path = in.SkillPath
 	}
 	if path != "" && !strings.HasPrefix(path, "-") {
@@ -34,10 +34,7 @@ func (in Invocation) AuthorCommand() diagnostic.CommandLine {
 			args = append(args, name, value)
 		}
 	}
-	switch in.Command {
-	case CommandReview:
-		flag("--runner", in.SkillReviewRunner)
-	case CommandEval:
+	if in.Command == CommandEval {
 		flag("--skill", in.EvalSkill)
 		flag("--runner", in.EvalRunner)
 	}
