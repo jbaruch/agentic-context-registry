@@ -289,8 +289,8 @@ func projectLayout(ctx context.Context, projectDirectory string, stored setup.Se
 			}
 		}
 		conflicts, err := adapter.RuleHostConflicts(snapshot, agents, preserve.NewCompiler(), source, preview)
-		if err != nil && len(agents) > 0 {
-			return []adapter.SelectionConflict{{Kind: adapter.ConflictRootRuleHost, Agents: agents, Detail: err.Error()}}
+		if err != nil {
+			return nil // Not a choice of agents; realization reports it.
 		}
 		return conflicts
 	}}
