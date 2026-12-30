@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -54,7 +53,6 @@ printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt"
 	writeFile(t, path+".result", string(result))
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
-	t.Setenv("TMPDIR", t.TempDir())
 	r.input = &cli.Invocation{ProjectDirectory: project, SkillPath: "demo"}
 	response, model, err := r.run(t.Context(), []byte(reviewSkill))
 	if err != nil || string(response) != goodAnswer || model != "native-scorer" {
@@ -85,23 +83,13 @@ printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt"
 }
 
 func TestClaudeReviewWithInheritedStderr(t *testing.T) {
-	r := claudeRunner{executable: claudeScript(t, `
+	r, path := fakeClaude(t, `
 /bin/cat >/dev/null
 printf '%s\n' '`+claudeInit+`' '{"type":"result","subtype":"success","is_error":false,"result":"{}"}'
-(read -r release < "$0.release") >/dev/null &
-`)}
-	if err := syscall.Mkfifo(r.executable+".release", 0600); err != nil {
-		t.Fatal(err)
-	}
-	release, err := os.OpenFile(r.executable+".release", os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release.Close()
+(read -r release < "$0.block") >/dev/null &
+`)
+	blockReview(t, path)
 	response, model, err := r.run(t.Context(), nil)
-	if _, writeErr := release.WriteString("done\n"); writeErr != nil {
-		t.Fatal(writeErr)
-	}
 	if err != nil || string(response) != "{}" || model != "fixture-model" {
 		t.Fatalf("completed review lost: response=%q model=%q err=%v", response, model, err)
 	}
@@ -184,7 +172,6 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 	writeFile(t, filepath.Join(checkout, ".git"), "gitdir: "+gitDir+"\n")
 	writeFile(t, filepath.Join(checkout, "scratch", "keep"), "")
 	_, executable := fakeClaude(t, "touch_marker=$0.started\nprintf started > \"$touch_marker\"")
-	t.Setenv("PATH", filepath.Dir(executable))
 	for _, tc := range []struct {
 		temp string
 		args []string
@@ -194,9 +181,8 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 		{filepath.Join(external, "demo"), []string{filepath.Join(external, "demo")}},
 		{filepath.Join(checkout, "scratch"), nil},
 	} {
-		t.Setenv("TMPDIR", tc.temp)
-		_, stderr := runQuality(t, application{}, project, 1, append([]string{"review", "--runner", "claude", "--json"}, tc.args...)...)
-		if !strings.Contains(stderr, "review_runner_unavailable") || !strings.Contains(stderr, "set TMPDIR") {
+		exit, _, stderr := runFixtureCLI(t, filepath.Dir(executable), "", []string{"TMPDIR=" + tc.temp}, append([]string{"review", "--project", project, "--runner", "claude", "--json"}, tc.args...)...)
+		if exit != 1 || !strings.Contains(stderr, "review_runner_unavailable") || !strings.Contains(stderr, "set TMPDIR") {
 			t.Fatalf("missing actionable temp refusal: %s", stderr)
 		}
 		if _, err := os.Stat(executable + ".started"); !errors.Is(err, os.ErrNotExist) {
@@ -205,13 +191,16 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 	}
 }
 
-func TestClaudeReviewDeadline(t *testing.T) {
+func TestClaudeReviewInterruption(t *testing.T) {
 	t.Parallel()
-	_, path := fakeClaude(t, "echo ready > \"$REVIEW_READY\"\nexec /bin/sleep 60")
+	path := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\n"+interruptReview+blockReview(t, path)), 0700); err != nil {
+		t.Fatal(err)
+	}
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
-	exit, _, stderr := runReviewFixture(t, filepath.Dir(path), project, "deadline", "SKILL.md", "--runner", "claude")
-	if exit != 1 || !strings.Contains(stderr, "deadline exceeded") {
-		t.Fatalf("timeout: %d %s", exit, stderr)
+	exit, _, stderr := runReviewFixture(t, filepath.Dir(path), project, "interrupt", "SKILL.md", "--runner", "claude")
+	if exit != 1 || !strings.Contains(stderr, "context canceled") {
+		t.Fatalf("interruption: %d %s", exit, stderr)
 	}
 }

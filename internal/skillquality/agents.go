@@ -34,13 +34,18 @@ func lookupReviewExecutable(agent string) (string, error) {
 }
 
 // Only explicit Cursor selection may execute an ambiguous binary to identify it.
-func reviewExecutable(ctx context.Context, agent string) (string, error) {
+func reviewExecutable(ctx context.Context, input cli.Invocation) (string, error) {
+	agent := input.SkillReviewRunner
 	path, err := lookupReviewExecutable(agent)
 	if err == nil || agent != "cursor" {
 		return path, err
 	}
 	if path, err = absoluteExecutable("agent"); err == nil {
-		matches, err := isCursorAgent(ctx, path)
+		parent, err := outsideReviewTemp(os.TempDir(), input)
+		if err != nil {
+			return "", err
+		}
+		matches, err := isCursorAgent(ctx, parent, path)
 		if err != nil {
 			return "", err
 		}
@@ -51,10 +56,10 @@ func reviewExecutable(ctx context.Context, agent string) (string, error) {
 	return "", diagnostic.WithAdvice(errors.New("Cursor Agent unavailable"), "install cursor-agent or the Cursor agent CLI on PATH")
 }
 
-func isCursorAgent(ctx context.Context, path string) (matches bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+func isCursorAgent(ctx context.Context, parent, path string) (matches bool, err error) {
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	dir, err := os.MkdirTemp("", "acr-cursor-help-*")
+	dir, err := os.MkdirTemp(parent, "acr-cursor-help-*")
 	if err != nil {
 		return false, diagnostic.WithAdvice(diagnostic.WithContext("cannot create Cursor probe directory", diagnostic.FilesystemCause(err)), "check the temporary directory and its permissions")
 	}
@@ -63,9 +68,12 @@ func isCursorAgent(ctx context.Context, path string) (matches bool, err error) {
 			err = errors.Join(err, diagnostic.WithAdvice(diagnostic.WithContext("cannot remove Cursor probe directory", diagnostic.FilesystemCause(cleanup)), "check temporary directory permissions"))
 		}
 	}()
-	help, err := nativeMetadata(ctx, dir, path, nil, "--help")
+	help, err := nativeMetadata(probe, dir, path, nil, "--help")
 	if ctx.Err() != nil {
 		return false, fmt.Errorf("Cursor identity check interrupted: %w", ctx.Err())
+	}
+	if probe.Err() != nil {
+		return false, diagnostic.WithAdvice(errors.New("Cursor identity check timed out"), "run agent --help and check that the Cursor CLI responds")
 	}
 	if err != nil {
 		return false, diagnostic.WithAdvice(diagnostic.WithContext("cannot run agent --help", diagnostic.PathCause(err)), "check the agent executable on PATH")
@@ -120,7 +128,7 @@ func disableCopilotMCP(ctx context.Context, cmd *exec.Cmd) error {
 
 func (r agentRunner) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
 	name := r.input.SkillReviewRunner
-	path, err := reviewExecutable(ctx, name)
+	path, err := reviewExecutable(ctx, *r.input)
 	if err != nil {
 		return nil, "", err
 	}

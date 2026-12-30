@@ -3,58 +3,40 @@
 package skillquality
 
 import (
-	"bytes"
-	"context"
-	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
-	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
-// Run the public CLI in a child so each fixture can supply its own PATH.
-func TestMain(m *testing.M) {
-	if len(os.Args) < 3 || os.Args[1] != "review-fixture" {
-		os.Exit(m.Run())
-	}
-	ctx := context.Background()
-	if os.Args[2] == "deadline" {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-	}
-	exit := cli.New(os.Stdout, os.Stderr, NewApplication(nil), cli.Build{}).Run(ctx, os.Args[3:])
-	if deadline, ok := ctx.Deadline(); ok {
-		ready, err := os.Stat(os.Getenv("REVIEW_READY"))
-		if err != nil || ready.ModTime().After(deadline) {
-			fmt.Fprintln(os.Stderr, "fake reviewer did not reach its blocking step before the deadline")
-			os.Exit(2)
-		}
-	}
-	os.Exit(exit)
-}
-
-func runReviewFixture(t *testing.T, bin, project, mode string, args ...string) (int, string, string) {
+// The fake process cannot finish until it is interrupted or the test releases it.
+func blockReview(t *testing.T, executable string) string {
 	t.Helper()
-	argv := append([]string{"review-fixture", mode, "review", "--project", project, "--json"}, args...)
-	cmd := exec.CommandContext(t.Context(), os.Args[0], argv...)
-	cmd.Env = append(os.Environ(), "PATH="+bin, "REVIEW_READY="+filepath.Join(bin, "review.ready"))
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
+	path := executable + ".block"
+	if err := syscall.Mkfifo(path, 0600); err != nil {
 		t.Fatal(err)
 	}
-	return cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()
+	release, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := release.WriteString("done\n"); err != nil {
+			t.Error(err)
+		}
+		if err := release.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return `read -r release < "$0.block"` + "\n"
 }
+
+const interruptReview = `kill -INT "$PPID"` + "\n"
 
 func TestReviewRecognizesEveryNativeCLI(t *testing.T) {
 	t.Parallel()

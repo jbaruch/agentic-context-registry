@@ -7,16 +7,61 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 const lintableSkill = "---\nname: %s\ndescription: Demo.\n---\n"
+
+// Run discovery and native fixtures with a private environment per invocation.
+func TestMain(m *testing.M) {
+	if len(os.Args) < 3 || os.Args[1] != "review-fixture" {
+		os.Exit(m.Run())
+	}
+	ctx := context.Background()
+	if os.Args[2] == "interrupt" {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+		go func() {
+			<-ctx.Done()
+			// A stuck native runner must fail the fixture instead of waiting forever.
+			<-time.After(10 * time.Second)
+			fmt.Fprintln(os.Stderr, "reviewer failed to exit after interruption")
+			os.Exit(2)
+		}()
+	}
+	os.Exit(cli.New(os.Stdout, os.Stderr, NewApplication(nil), cli.Build{}).Run(ctx, os.Args[3:]))
+}
+
+func runReviewFixture(t *testing.T, bin, project, mode string, args ...string) (int, string, string) {
+	t.Helper()
+	return runFixtureCLI(t, bin, mode, nil, append([]string{"review", "--project", project, "--json"}, args...)...)
+}
+
+func runFixtureCLI(t *testing.T, bin, mode string, env []string, args ...string) (int, string, string) {
+	t.Helper()
+	argv := append([]string{"review-fixture", mode}, args...)
+	cmd := exec.CommandContext(t.Context(), os.Args[0], argv...)
+	cmd.Env = append(os.Environ(), "PATH="+bin, "CURSOR_CONFIG_DIR="+filepath.Join(bin, "cursor-config"))
+	cmd.Env = append(cmd.Env, env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	return cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()
+}
 
 func runQuality(t *testing.T, app cli.Application, project string, exit int, args ...string) (string, string) {
 	t.Helper()
@@ -232,7 +277,7 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "agent-plugin.yaml"), "invalid: [")
 	bin := t.TempDir()
-	t.Setenv("PATH", bin)
+	env := []string{"PATHEXT=.EXE"}
 	codex := filepath.Join(bin, "codex")
 	codexContent := "#!/bin/bash\nset -euo pipefail\nprintf 'invoked\\n' > \"$0.invoked\"\n"
 	if runtime.GOOS == "windows" {
@@ -242,48 +287,41 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	if err := os.WriteFile(codex, []byte(codexContent), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
-		t.Fatal("review runner was called without explicit selection")
-		return nil, "", nil
-	})}
-	stdout, stderr := runQuality(t, app, project, 0, "review", "--json")
+	exit, stdout, stderr := runFixtureCLI(t, bin, "", env, "review", "--project", project, "--json")
 	out := decodeQuality(t, stdout)
-	if !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{"codex"}) ||
+	if exit != 0 || !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{"codex"}) ||
 		!strings.Contains(out.Result.Instructions, "--runner codex") {
 		t.Fatalf("unexpected empty runner list: %q / %q", stdout, stderr)
 	}
 	demo := t.TempDir()
 	writeFile(t, filepath.Join(demo, "demo", "SKILL.md"), reviewSkill)
-	stdout, stderr = runQuality(t, NewApplication(nil), demo, 1, "review", "demo", "--runner", "claude", "--json")
-	if stdout != "" || !strings.Contains(stderr, `"code":"review_runner_unavailable"`) {
+	exit, stdout, stderr = runFixtureCLI(t, bin, "", env, "review", "--project", demo, "demo", "--runner", "claude", "--json")
+	if exit != 1 || stdout != "" || !strings.Contains(stderr, `"code":"review_runner_unavailable"`) {
 		t.Fatalf("missing Claude executable: %q / %q", stdout, stderr)
-	}
-	if runtime.GOOS == "windows" {
-		t.Setenv("PATHEXT", ".EXE")
 	}
 	executable := filepath.Join(bin, "claude")
 	if runtime.GOOS == "windows" {
 		executable += ".exe"
 	}
-	t.Setenv("ACR_REVIEW_TEST_PROBE", filepath.Join(bin, "invocation"))
+
 	content := "not a program"
 	if runtime.GOOS != "windows" {
-		content = "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" > \"$ACR_REVIEW_TEST_PROBE\"\n"
+		content = "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" > \"$0.invoked\"\n"
 	}
 	if err := os.WriteFile(executable, []byte(content), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr = runQuality(t, app, project, 0, "review", "nonexistent", "--json")
+	exit, stdout, stderr = runFixtureCLI(t, bin, "", env, "review", "--project", project, "nonexistent", "--json")
 	out = decodeQuality(t, stdout)
-	if !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{"claude-code", "codex"}) ||
+	if exit != 0 || !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{"claude-code", "codex"}) ||
 		!strings.Contains(out.Result.Instructions, "--runner claude") {
 		t.Fatalf("unexpected runner list: %q / %q", stdout, stderr)
 	}
-	stdout, stderr = runQuality(t, app, project, 0, "review")
-	if stderr != "" || !strings.Contains(stdout, "Detected review runners: claude") || !strings.Contains(stdout, "--runner claude") {
+	exit, stdout, stderr = runFixtureCLI(t, bin, "", env, "review", "--project", project)
+	if exit != 0 || stderr != "" || !strings.Contains(stdout, "Detected review runners: claude") || !strings.Contains(stdout, "--runner claude") {
 		t.Fatalf("missing runner selection text: %q / %q", stdout, stderr)
 	}
-	if _, err := os.Stat(filepath.Join(bin, "invocation")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(executable + ".invoked"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Claude Code was invoked or the invocation marker could not be checked: %v", err)
 	}
 	if _, err := os.Stat(codex + ".invoked"); !errors.Is(err, os.ErrNotExist) {

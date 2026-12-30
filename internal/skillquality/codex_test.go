@@ -30,7 +30,7 @@ func TestCodexNativeReview(t *testing.T) {
 		{"missing login", "", 1},
 		{"unknown model", start + `{"type":"turn.failed","error":{"message":"private model detail"}}`, 1},
 		{"tool attempt", start + `{"type":"item.started","item":{"type":"command_execution","command":"touch marker"}}` + "\n" + string(message) + end, 0},
-		{"timeout", "", 0},
+		{"interrupt", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -47,16 +47,16 @@ printf '%s\n' "$@" > "$0.args"
 			if tc.exit != 0 {
 				body += "echo private-detail >&2\nexit 1\n"
 			}
-			if tc.name == "timeout" {
-				body += "echo ready > \"$REVIEW_READY\"\nexec /bin/sleep 60\n"
+			if tc.name == "interrupt" {
+				body += interruptReview + blockReview(t, path)
 			}
 			if err := os.WriteFile(path, []byte(body), 0700); err != nil {
 				t.Fatal(err)
 			}
 			writeFile(t, path+".events", tc.stream)
 			mode := ""
-			if tc.name == "timeout" {
-				mode = "deadline"
+			if tc.name == "interrupt" {
+				mode = "interrupt"
 			}
 			project := t.TempDir()
 			writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
@@ -76,7 +76,7 @@ printf '%s\n' "$@" > "$0.args"
 				if code != cli.ExitOperational || len(stdout) != 0 || !strings.Contains(stderr, expected) || strings.Contains(stderr, "private") {
 					t.Fatalf("expected %s, got exit %d: %s", expected, code, stderr)
 				}
-				if tc.name == "timeout" && !strings.Contains(stderr, "deadline exceeded") {
+				if tc.name == "interrupt" && !strings.Contains(stderr, "context canceled") {
 					t.Fatalf("timeout: %s", stderr)
 				}
 				return

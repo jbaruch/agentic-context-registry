@@ -59,6 +59,9 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 			return nil, "", diagnostic.WithAdvice(errors.New("cannot create Cursor workspace"), "check the temporary directory permissions")
 		}
 		data := filepath.Join(dir, "cursor")
+		if err := copyCursorTeam(data); err != nil {
+			return nil, "", err
+		}
 		cmd.Env = append(cmd.Environ(), "CURSOR_DATA_DIR="+data, "CURSOR_CONFIG_DIR="+data)
 	}
 	// Keep the schema in the prompt so the native session needs no output tool.
@@ -125,7 +128,7 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	if ctx.Err() != nil {
 		return nil, "", ctx.Err()
 	}
-	if errors.Is(waitErr, exec.ErrWaitDelay) {
+	if err == nil && errors.Is(waitErr, exec.ErrWaitDelay) {
 		// A successful runner can leave stderr open in a descendant.
 		waitErr = nil
 	}
@@ -151,6 +154,53 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	return response, model, nil
 }
 
+// Cursor reads cli-config.json from the first configured location. Carry only
+// the explicit team selection into the private configuration used for review.
+func copyCursorTeam(destination string) error {
+	dir := os.Getenv("CURSOR_CONFIG_DIR")
+	if strings.TrimSpace(dir) == "" {
+		if xdg := os.Getenv("XDG_CONFIG_HOME"); strings.TrimSpace(xdg) != "" {
+			dir = filepath.Join(xdg, "cursor")
+		} else {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return diagnostic.WithAdvice(errors.New("cannot locate Cursor cli-config.json"), "set CURSOR_CONFIG_DIR to the Cursor configuration directory")
+			}
+			dir = filepath.Join(home, ".cursor")
+		}
+	}
+	const filename = "cli-config.json"
+	source, err := os.ReadFile(filepath.Join(dir, filename))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return diagnostic.WithAdvice(diagnostic.WithContext("cannot read Cursor cli-config.json", diagnostic.FilesystemCause(err)), "check Cursor configuration permissions")
+	}
+	var config struct {
+		AuthInfo struct {
+			ActiveTeamID int64 `json:"activeTeamId"`
+		} `json:"authInfo"`
+	}
+	if err := json.Unmarshal(source, &config); err != nil {
+		return diagnostic.WithAdvice(errors.New("cannot read the active team from Cursor cli-config.json"), "check the Cursor CLI configuration and team selection")
+	}
+	if config.AuthInfo.ActiveTeamID <= 0 {
+		return nil
+	}
+	data, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	if err := os.Mkdir(destination, 0700); err != nil {
+		return diagnostic.WithAdvice(diagnostic.WithContext("cannot create the isolated Cursor configuration directory", diagnostic.FilesystemCause(err)), "check temporary directory permissions")
+	}
+	if err := os.WriteFile(filepath.Join(destination, filename), data, 0600); err != nil {
+		return diagnostic.WithAdvice(diagnostic.WithContext("cannot write isolated Cursor cli-config.json", diagnostic.FilesystemCause(err)), "check temporary directory permissions")
+	}
+	return nil
+}
+
 // Keep only the overlap needed to recognize a diagnostic across writes.
 type reviewStderr struct {
 	tail    string
@@ -158,11 +208,13 @@ type reviewStderr struct {
 }
 
 func (s *reviewStderr) Write(p []byte) (int, error) {
+	if s.failure == "quota exhausted" {
+		return len(p), nil
+	}
 	text := s.tail + strings.ToLower(string(p))
 	switch {
 	case strings.Contains(text, "quota"):
 		s.failure = "quota exhausted"
-	case s.failure == "quota exhausted":
 	case strings.Contains(text, "unknown model"), strings.Contains(text, "model not found"):
 		s.failure = "unknown model"
 	case s.failure == "" && (strings.Contains(text, "not logged in") || strings.Contains(text, "authentication") || strings.Contains(text, "unauthorized")):

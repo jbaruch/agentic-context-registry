@@ -3,13 +3,14 @@
 package skillquality
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -59,7 +60,7 @@ func TestAgentReviews(t *testing.T) {
 			flags: []string{"--available-tools=", "--deny-tool", "--sync-session=off", "--disable-builtin-mcps", "--disable-mcp-server=fixture", "--no-custom-instructions"},
 		},
 	} {
-		scenarios := []string{"success", "requested model", "unreported model", "malformed", "missing login", "unknown model", "exit after init", "timeout", "tool attempt"}
+		scenarios := []string{"success", "requested model", "unreported model", "malformed", "missing login", "unknown model", "exit after init", "interrupt", "tool attempt"}
 		if agent.name == "copilot" {
 			scenarios = append(scenarios, "unavailable inventory", "quota")
 		}
@@ -105,10 +106,10 @@ fi
 				switch scenario {
 				case "unavailable inventory":
 					body = strings.Replace(body, "  exit 0", "  exit 1", 1)
-				case "timeout":
-					mode = "deadline"
-					body += "echo ready > \"$REVIEW_READY\"\nexec /bin/sleep 60\n"
-					wantError = "deadline exceeded"
+				case "interrupt":
+					mode = "interrupt"
+					body += interruptReview + blockReview(t, exe)
+					wantError = "context canceled"
 				case "quota":
 					stream = `{"type":"session.error","data":{"errorType":"quota","statusCode":"402","message":"You have exceeded your monthly quota (Request ID: private)"}}` + "\n"
 					wantError = "review_runner_unavailable"
@@ -257,32 +258,113 @@ func TestAmbiguousAgentExecutable(t *testing.T) {
 
 func TestCursorProbeErrors(t *testing.T) {
 	for _, tc := range []struct{ name, script, want string }{
-		{"create", "", "cannot create Cursor probe directory"},
+		{"missing temp", "", "set TMPDIR"},
+		{"project temp", "", "set TMPDIR"},
 		{"exec", "exit 23", "exit status 23"},
 		{"cleanup", "/bin/mv \"$TMPDIR\" \"$TMPDIR.moved\"\n/bin/ln -s \"$TMPDIR\" \"$TMPDIR\"\necho 'Start the Cursor Agent'", "cannot remove Cursor probe directory"},
-		{"cancel", "", "context canceled"},
+		{"caller cancellation", "", "context canceled"},
+		{"probe timeout", "", "timed out"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			parent := filepath.Join(root, "tmp")
-			if tc.name != "create" {
-				if err := os.Mkdir(parent, 0700); err != nil {
-					t.Fatal(err)
-				}
+			t.Parallel()
+			bin, project := t.TempDir(), t.TempDir()
+			parent := t.TempDir()
+			writeFile(t, filepath.Join(project, "a/SKILL.md"), reviewSkill)
+			writeFile(t, filepath.Join(project, "b/SKILL.md"), reviewSkill)
+			exe := filepath.Join(bin, "agent")
+			mode := ""
+			args := []string{"review", "--project", project, "--runner", "cursor", "--json"}
+			script := "echo help >> \"$0.probes\"\n" + tc.script
+			switch tc.name {
+			case "missing temp":
+				parent = filepath.Join(parent, "absent")
+			case "project temp":
+				parent = project
+			case "caller cancellation":
+				mode = "interrupt"
+				args = append(args, "a")
+				script += interruptReview + blockReview(t, exe)
+			case "probe timeout":
+				script += blockReview(t, exe)
 			}
-			t.Setenv("TMPDIR", parent)
-			t.Setenv("PATH", root)
-			if err := os.WriteFile(filepath.Join(root, "agent"), []byte("#!/bin/bash\nset -euo pipefail\n"+tc.script), 0700); err != nil {
+			if err := os.WriteFile(exe, []byte("#!/bin/bash\nset -euo pipefail\n"+script), 0700); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			if tc.name == "cancel" {
-				cancel()
+			exit, _, stderr := runFixtureCLI(t, bin, mode, []string{"TMPDIR=" + parent}, args...)
+			if exit != 1 || !strings.Contains(stderr, tc.want) || strings.Contains(stderr, "install cursor-agent") {
+				t.Fatalf("probe failure: %d %s", exit, stderr)
 			}
-			_, err := reviewExecutable(ctx, "cursor")
-			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "install cursor-agent") || tc.name == "cancel" && !errors.Is(err, context.Canceled) {
-				t.Fatalf("probe error: %v", err)
+			calls, err := os.ReadFile(exe + ".probes")
+			if tc.name == "missing temp" || tc.name == "project temp" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("probe launched with unsafe TMPDIR: %q, %v", calls, err)
+				}
+			} else if err != nil || string(calls) != "help\n" {
+				t.Fatalf("probe invocations: %q, %v", calls, err)
+			}
+			if tc.name == "probe timeout" {
+				rows := decodeQuality(t, stderr).Result.Skills
+				if len(rows) != 2 || rows[1].Error == nil || !strings.Contains(rows[1].Error.Message, "not reviewed") {
+					t.Fatalf("remaining skills after probe timeout: %s", stderr)
+				}
+			}
+		})
+	}
+}
+
+func TestCursorReviewTeam(t *testing.T) {
+	for _, source := range []string{"explicit", "xdg", "home", "invalid"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			bin, project, home := t.TempDir(), t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
+			env := []string{"HOME=" + home, "CURSOR_CONFIG_DIR=", "XDG_CONFIG_HOME="}
+			dir := filepath.Join(home, ".cursor")
+			if source != "home" {
+				xdg := filepath.Join(home, "config")
+				env = append(env, "XDG_CONFIG_HOME="+xdg)
+				dir = filepath.Join(xdg, "cursor")
+			}
+			if source == "explicit" || source == "invalid" {
+				dir = filepath.Join(home, "selected")
+				env = append(env, "CURSOR_CONFIG_DIR="+dir)
+			}
+			config := `{"authInfo":{"activeTeamId":42,"teamId":7,"email":"private"},"approvalMode":"unrestricted"}`
+			if source == "invalid" {
+				config = "{private"
+			}
+			path := filepath.Join(dir, "cli-config.json")
+			writeFile(t, path, config)
+			exe := filepath.Join(bin, "cursor-agent")
+			script := `#!/bin/bash
+set -euo pipefail
+echo started > "$0.started"
+/bin/cat "$CURSOR_CONFIG_DIR/cli-config.json" > "$0.config"
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":` + strconv.Quote(goodAnswer) + `}'
+`
+			if err := os.WriteFile(exe, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			exit, out, stderr := runFixtureCLI(t, bin, "", env, "review", "--project", project, "--runner", "cursor", "--json", "SKILL.md")
+			if source == "invalid" {
+				if exit != 1 || !strings.Contains(stderr, "cli-config.json") || strings.Contains(stderr, "{private") {
+					t.Fatalf("invalid config: %d %s", exit, stderr)
+				}
+				if _, err := os.Stat(exe + ".started"); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("launched with unreadable team: %v", err)
+				}
+			} else {
+				if exit != 0 || !strings.Contains(out, `"total":9`) {
+					t.Fatalf("Cursor review: %d %s", exit, stderr)
+				}
+				captured, err := os.ReadFile(exe + ".config")
+				var got any
+				if err != nil || json.Unmarshal(captured, &got) != nil || !reflect.DeepEqual(got, map[string]any{"authInfo": map[string]any{"activeTeamId": float64(42)}}) {
+					t.Fatalf("isolated config: %s, %v", captured, err)
+				}
+			}
+			if original, err := os.ReadFile(path); err != nil || string(original) != config {
+				t.Fatalf("source config changed: %v", err)
 			}
 		})
 	}
