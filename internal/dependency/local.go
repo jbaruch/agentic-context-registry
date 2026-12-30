@@ -44,11 +44,33 @@ func localNameMismatch(declaration Declaration, source string) error {
 
 func localError(project, code string, declaration Declaration, err error) error {
 	local := &LocalSourceError{Code: code, path: declaration.Path, Err: fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)}
-	advice := "To authorize and refresh this directory, run " + repairCommand(project, local)
-	if code == cli.CodeLocalSourceUnavailable {
+	command := repairCommand(project, local)
+	advice := "To authorize and refresh this directory, run " + command
+	switch broken := localLoadError(project, declaration.Path); {
+	case code == cli.CodeLocalSourceUnavailable:
 		advice = "Restore the local directory first. " + advice
+	case broken != nil && code == cli.CodeLocalSourceUnauthorized:
+		// Say what is broken before the authorization step, which would refuse.
+		local.Err = fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, broken)
+		advice = "Nothing was written. Fix the local package, then run " + command
+	case broken != nil:
+		advice = "Nothing was written. Fix the local package first"
 	}
 	return diagnostic.WithAdvice(local, advice)
+}
+
+// localLoadError reports why the package in an existing local directory cannot
+// load, or nil when it loads or the directory itself is the problem.
+func localLoadError(project, value string) error {
+	root, err := localRoot(project, value)
+	if err != nil {
+		return nil
+	}
+	_, _, cleanup, err := snapshotLocal(root)
+	if err != nil {
+		return err
+	}
+	return cleanup()
 }
 
 func validateLocalPath(requested, value string) error {

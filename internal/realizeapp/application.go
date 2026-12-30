@@ -336,7 +336,7 @@ func uninstallError(ctx context.Context, err error) error {
 	}
 	var remaining *RemainingPackagesError
 	if errors.As(err, &remaining) {
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: "remaining_packages_unavailable", Message: err.Error(), Cause: err}
+		return &cli.Error{ExitCode: cli.ExitOperational, Code: "remaining_packages_unavailable", Message: err.Error(), TextMessage: remaining.TextMessage(), Actionable: true, Cause: err}
 	}
 	return realizationError(ctx, err, cli.CommandUninstall)
 }

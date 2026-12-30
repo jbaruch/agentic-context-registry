@@ -832,7 +832,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 			}
 			pkg, locked, cleanup, err := snapshotLocal(sourceRoot)
 			if err != nil {
-				return State{}, resolveOutcome{}, &packageRepair{diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), "Fix the local package before retrying")}
+				return State{}, resolveOutcome{}, &packageRepair{diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), "Nothing was written. Fix the local package first")}
 			}
 			if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 				return State{}, resolveOutcome{}, err
