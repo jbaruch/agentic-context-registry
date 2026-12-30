@@ -87,15 +87,13 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 		var err error
 		if ctx.Err() != nil {
 			err = cli.Error{ExitCode: cli.ExitOperational, Code: "skill_operation_cancelled", Cause: ctx.Err(), Actionable: true}.WithMessage("not processed after interruption\nrerun to process this skill")
-		} else if stopped != nil {
-			err = stopped
 		} else {
-			result, err = app.executeSkill(ctx, invocation, root, i+1, len(paths))
+			result, err = app.executeSkill(ctx, invocation, root, i+1, len(paths), stopped)
 			if i == 0 && errors.Is(err, errExecutableUnavailable) {
 				firstMissing = err
 			}
 			// A single skill can time out or provoke a tool attempt on a working runner.
-			if issue, ok := errors.AsType[*cli.Error](err); ok && issue.Code == "review_runner_unavailable" &&
+			if issue, ok := errors.AsType[*cli.Error](err); stopped == nil && ok && issue.Code == "review_runner_unavailable" &&
 				!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errCodexActivity) {
 				stopped = refusal(cli.ExitOperational, "review_runner_unavailable", "not reviewed because the selected runner failed for "+cli.DiagnosticToken(skill), nil)
 			}
@@ -107,7 +105,13 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 		Skills []skillRow `json:"skills"`
 	}{rows}}
 	if firstMissing != nil && ctx.Err() == nil {
-		result.Message = ""
+		var repairs strings.Builder
+		for _, row := range rows {
+			if row.Error != nil && row.Error.Code == "skill_read_failed" {
+				fmt.Fprintln(&repairs, row.Error.Message)
+			}
+		}
+		result.Message = repairs.String()
 		return result, refusal(cli.ExitOperational, "skill_review_failed", fmt.Sprintf("0 of %d skills reviewed. %s, then retry: %s", len(rows), firstMissing, cli.RecoveryCommand(ctx, cli.CommandReview, nil)), nil)
 	}
 	if !failed {

@@ -378,8 +378,8 @@ func TestAuthorDiagnostics(t *testing.T) {
 		t.Errorf("lint: %s", errout)
 	}
 	exit, out, diag := runFixtureCLI(t, bin, "", nil, "review", "demo", "--project", dir)
-	if exit != 0 || !strings.Contains(out, "acr review --runner AGENT --project "+diagnostic.SingleQuote(dir)+" -- demo") || !strings.Contains(out, "No review ran") {
-		t.Fatalf("discovery: %d %s %s", exit, out, diag)
+	if exit != 0 || strings.Contains(out, "--runner") || !strings.Contains(out, "Install") || !strings.Contains(out, "claude") || !strings.Contains(out, "PATH") || !strings.Contains(out, "No review ran") {
+		t.Errorf("discovery: %d %s %s", exit, out, diag)
 	}
 	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), reviewSkill)
 	exit, _, diag = runFixtureCLI(t, bin, "interactive", nil, "review", "--runner", "codex", "--project", dir)
@@ -389,6 +389,16 @@ func TestAuthorDiagnostics(t *testing.T) {
 	exit, _, diag = runReviewFixture(t, bin, dir, "", "--runner", "codex")
 	if exit != 1 || strings.Count(diag, "review_runner_unavailable") != 2 {
 		t.Errorf("lost rows: %d %s", exit, diag)
+	}
+	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), " \n")
+	exit, _, diag = runFixtureCLI(t, bin, "", nil, "review", "--runner", "codex", "--project", dir)
+	if exit != 1 || !strings.Contains(diag, "other/SKILL.md") || !strings.Contains(diag, "provide nonempty skill text") || strings.Count(diag, "to PATH") != 1 {
+		t.Errorf("missing file repair: %d %s", exit, diag)
+	}
+	exit, _, diag = runReviewFixture(t, bin, dir, "", "--runner", "codex")
+	rows := decodeQuality(t, diag).Result.Skills
+	if exit != 1 || len(rows) != 2 || rows[1].Path != "other/SKILL.md" || rows[1].Error == nil || rows[1].Error.Code != "skill_read_failed" || !strings.Contains(rows[1].Error.Message, "provide nonempty skill text") {
+		t.Errorf("missing file error row: %d %s", exit, diag)
 	}
 	writeFile(t, filepath.Join(dir, "agent-plugin.yaml"), "name: [\nfoo: [\n")
 	for _, args := range [][]string{{"lint"}, {"lint", "--json"}} {

@@ -181,6 +181,21 @@ func TestEvalRunnerAliases(t *testing.T) {
 	}
 }
 
+func TestEvalExplainsAmbiguousCursorCommand(t *testing.T) {
+	dir, bin := checkout(t, "a"), t.TempDir()
+	marker := filepath.Join(bin, "started")
+	write(t, bin, "agent", "#!/bin/sh\necho 'Start the Cursor Agent' > \"$0.started\"\n")
+	for _, args := range [][]string{nil, {"--json"}} {
+		code, out, stderr := invokeWithEnv(t, []string{"PATH=" + bin}, append([]string{dir, "--runner", "cursor"}, args...)...)
+		if code != 0 || !strings.Contains(out, "cursor-agent") || !strings.Contains(out, "PATH") || !strings.Contains(out, "agent --help") || strings.Contains(out, "(available)") {
+			t.Errorf("Cursor preview: %d %s %s", code, out, stderr)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("preview probed agent: %v", err)
+	}
+}
+
 func TestEvalRunnerSelection(t *testing.T) {
 	dir := checkout(t, "a")
 	env := []string{"PATH=" + t.TempDir()}

@@ -90,7 +90,7 @@ type reviewResult struct {
 
 var errInvalidResponse = errors.New("invalid native review response")
 
-func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root, index, skillCount int) (cli.Result, error) {
+func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root, index, skillCount int, stopped error) (cli.Result, error) {
 	if root == nil {
 		path, err := skillFile(invocation.ProjectDirectory, invocation.SkillPath)
 		if err != nil {
@@ -108,6 +108,9 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
 		return cli.Result{}, skillReadError(invocation.SkillPath, errors.New("provide nonempty skill text to review"))
+	}
+	if stopped != nil {
+		return cli.Result{}, stopped
 	}
 	lines := normalizedLines(data)
 	prompt, err := reviewPrompt(lines)

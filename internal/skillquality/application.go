@@ -47,7 +47,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	if invocation.SkillPath == "" {
 		return app.executeProject(ctx, invocation)
 	}
-	result, err := app.executeSkill(ctx, invocation, nil, 1, 1)
+	result, err := app.executeSkill(ctx, invocation, nil, 1, 1, nil)
 	if failure, ok := err.(*cli.Error); ok && invocation.Command == cli.CommandReview && !errors.Is(err, context.Canceled) {
 		retry := "after resolving the error, retry: " + cli.RecoveryCommand(ctx, cli.CommandReview, nil)
 		if failure.TextMessage == "" {
@@ -65,7 +65,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	return result, err
 }
 
-func (app application) executeSkill(ctx context.Context, invocation cli.Invocation, project *os.Root, index, total int) (cli.Result, error) {
+func (app application) executeSkill(ctx context.Context, invocation cli.Invocation, project *os.Root, index, total int, stopped error) (cli.Result, error) {
 	var scoped *os.Root
 	if project != nil {
 		var err error
@@ -78,7 +78,7 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 	if invocation.Command == cli.CommandLint {
 		return lintSkill(invocation, scoped, project)
 	}
-	return reviewOne(ctx, invocation, app.runner, scoped, index, total)
+	return reviewOne(ctx, invocation, app.runner, scoped, index, total, stopped)
 }
 
 func listReviewRunners(ctx context.Context, input cli.Invocation) cli.Result {
@@ -88,29 +88,22 @@ func listReviewRunners(ctx context.Context, input cli.Invocation) cli.Result {
 			runners = append(runners, agent)
 		}
 	}
-	example := "AGENT"
+	instructions := "No review ran. Install a supported CLI such as claude and add its directory to PATH using an absolute path."
+	message := "No supported runners detected. "
 	if len(runners) > 0 {
-		example = runners[0]
-	}
-	target := "all project skills"
-	if input.SkillPath != "" {
-		target = "only " + cli.DiagnosticToken(input.SkillPath)
-	}
-	selection := fmt.Sprintf("No review ran. To review %s, run %s", target, cli.ReviewSelectionCommand(ctx, example))
-	instructions := selection
-	message := "Detected review runners: " + strings.Join(runners, ", ") + "\n" + selection
-	if len(runners) == 0 {
-		instructions = "Install a native agent CLI and add its directory to PATH using an absolute path. " + selection
-		message = "No supported runners detected. " + instructions
+		target := "all project skills"
+		if input.SkillPath != "" {
+			target = "only " + cli.DiagnosticToken(input.SkillPath)
+		}
+		instructions = fmt.Sprintf("No review ran. To review %s, run %s", target, cli.ReviewSelectionCommand(ctx, runners[0]))
+		message = "Detected review runners: " + strings.Join(runners, ", ") + "\n"
 	}
 	if !slices.Contains(runners, "cursor") {
 		if _, err := absoluteExecutable("agent"); err == nil {
-			const hint = " If agent is your Cursor CLI, select --runner cursor."
-			message += hint
-			instructions += hint
+			instructions += "\nIf agent is your Cursor CLI, select --runner cursor."
 		}
 	}
-	return cli.Result{Message: message, Value: struct {
+	return cli.Result{Message: message + instructions, Value: struct {
 		Runners      []string `json:"runners"`
 		Instructions string   `json:"instructions"`
 	}{runners, instructions}}

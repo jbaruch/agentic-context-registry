@@ -50,6 +50,8 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 		p.Agent = &input.EvalRunner
 		if slices.Contains(p.Runners, input.EvalRunner) {
 			fmt.Fprintf(&out, "Selected runner: %s (available).\n", input.EvalRunner)
+		} else if input.EvalRunner == "cursor" {
+			out.WriteString("Selected runner: cursor (undetected).\n")
 		} else {
 			fmt.Fprintf(&out, "Selected runner %s is unavailable on this machine.\n", input.EvalRunner)
 		}
@@ -79,6 +81,9 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 		notice("eval_preview", "Codex may solve read-only. Its judge uses the default model and can read local files.")
 	}
 	if input.EvalRunner == "cursor" {
+		if !slices.Contains(p.Runners, "cursor") {
+			notice("eval_preview", "Preview found neither cursor-agent nor cursor on PATH. Only acr review --runner cursor runs agent --help to identify the agent command.")
+		}
 		notice("eval_preview", "Cursor uses the configured model and cannot pin reasoning effort.")
 	}
 	if input.EvalSkill != "" {
