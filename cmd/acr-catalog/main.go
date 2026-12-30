@@ -2,15 +2,17 @@
 //
 // Usage:
 //
+//	acr-catalog -check FILE
 //	acr-catalog (-prior FILE | -bootstrap) -out FILE
 //
-// It validates the prior catalog.json, runs one pass and writes the next
-// snapshot to -out atomically. A missing, corrupt or unsupported prior is
+// With -check it only validates the named snapshot. A refresh validates the
+// prior catalog.json, runs one pass and writes the next snapshot to -out
+// atomically. A missing, corrupt or unsupported prior is
 // unavailable: the command writes nothing and the live snapshot stays
 // published. Only an explicit -bootstrap starts from an empty catalog.
 //
 // Set ACR_CATALOG_TOKEN to a read-only token for a dedicated GitHub App
-// installation or a fine-grained token for a crawler-only account. In Actions,
+// installation or a fine-grained token for your GitHub account. In Actions,
 // when using an installation token, also expose github.token as GITHUB_TOKEN
 // so the crawler can reject the shared job credential before making a request.
 // core.used reports the crawler principal's usage in the current quota window.
@@ -52,9 +54,11 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: acr-catalog (-prior FILE | -bootstrap) -out FILE")
-		fmt.Fprintln(stderr, "Set ACR_CATALOG_TOKEN to a dedicated read-only crawler token.")
+		fmt.Fprintln(stderr, "       acr-catalog -check FILE")
+		fmt.Fprintln(stderr, "For a refresh, set ACR_CATALOG_TOKEN to a dedicated read-only crawler token.")
 		flags.PrintDefaults()
 	}
+	checkPath := flags.String("check", "", "validate a catalog.json without crawling or writing")
 	priorPath := flags.String("prior", "", "validated catalog.json from the previous pass")
 	outPath := flags.String("out", "", "where to write the refreshed catalog.json")
 	bootstrap := flags.Bool("bootstrap", false, "start from an empty catalog instead of -prior")
@@ -63,6 +67,17 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 			return 0
 		}
 		return 2
+	}
+	if *checkPath != "" {
+		if flags.NFlag() != 1 || flags.NArg() != 0 {
+			flags.Usage()
+			return 2
+		}
+		if _, err := readPrior(*checkPath); err != nil {
+			fmt.Fprintf(stderr, "error: invalid catalog: %v\nRepair or restore the published snapshot and retry.\n", err)
+			return 1
+		}
+		return 0
 	}
 	if *outPath == "" || flags.NArg() != 0 || (*priorPath == "") == !*bootstrap {
 		fmt.Fprintln(stderr, "usage: acr-catalog (-prior FILE | -bootstrap) -out FILE")
@@ -83,7 +98,7 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 		Limits:    catalog.DefaultLimits(),
 	})
 	if errors.Is(err, catalog.ErrCredentials) {
-		fmt.Fprintf(stderr, "error: %v\nSet %s to a read-only token for a dedicated GitHub App installation or a fine-grained token for a crawler-only account. In Actions, expose github.token as GITHUB_TOKEN for comparison when using an installation token.\n", err, tokenVariable)
+		fmt.Fprintf(stderr, "error: %v\nSet %s to a read-only token for a dedicated GitHub App installation or a fine-grained token for your GitHub account. In Actions, expose github.token as GITHUB_TOKEN for comparison when using an installation token.\n", err, tokenVariable)
 		return 1
 	}
 	if err != nil {

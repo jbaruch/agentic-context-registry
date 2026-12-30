@@ -12,6 +12,10 @@ Renovate tracks npm versions except the UI SDK, because Liquid Glass requires ex
 
 The [Website workflow](../.github/workflows/website.yml) builds and tests the site. Pull requests run the checks. Website pushes and manual runs on `main` copy the published `catalog.json` into the tested site before deploying to [context.supply](https://context.supply/).
 
-At 03:17 UTC daily, the workflow refreshes that snapshot with a crawler-only fine-grained PAT stored as `ACR_CATALOG_TOKEN` in [Actions secrets](https://github.com/jbaruch/agentic-context-registry/settings/secrets/actions). With the secret unset, the site still deploys. An HTTP 404 permits the first crawl. Other fetch errors, a corrupt prior, a failed crawl or an empty result stop publication. Check the Website run log for the crawler's request counts, remaining quota and alerts.
+The build job passes the tested static files to a separate catalog runner in a one-day Actions artifact. That runner validates the live snapshot with `acr-catalog -check` on carry-forward runs. Only HTTP 404 permits bootstrap. A fetch error, invalid prior, failed crawl or partial empty result stops deployment. A complete empty result publishes and removes the last listing.
+
+At 03:17 UTC daily, the catalog runner uses `ACR_CATALOG_TOKEN` for the crawl. Create a fine-grained PAT on your own GitHub account, choose **Public repositories (read-only)**, leave additional permissions empty and save it in [Actions secrets](https://github.com/jbaruch/agentic-context-registry/settings/secrets/actions). A separate account only isolates the quota. The daily pass allows up to 400 requests against the hourly core quota and four code-search requests against a separate minute quota, plus up to two quota probes. It slows down as headroom shrinks and reserves 100 core requests. The run log reports request counts, remaining quota and alerts. With the secret unset, the workflow carries forward the live snapshot or deploys without one before first publication.
+
+To retry a Pages failure after another publication, start a fresh Website run on `main` so it fetches the current catalog.
 
 Keep GitHub Actions as the Pages source and manage the custom domain and HTTPS in [Pages settings](https://github.com/jbaruch/agentic-context-registry/settings/pages). Vite uses relative asset URLs so the build also works under a project path.

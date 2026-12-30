@@ -215,6 +215,7 @@ func TestRunRejectsIncompleteUsage(t *testing.T) {
 		"bootstrap without out": {"-bootstrap"},
 		"parse":                 {"-unknown"},
 		"missing prior":         {"-out", "catalog.json"},
+		"check and refresh":     {"-check", "prior.json", "-bootstrap", "-out", "catalog.json"},
 		"missing out":           {"-prior", "prior.json"},
 		"extra argument":        {"-prior", "prior.json", "-out", "catalog.json", "extra"},
 	} {
