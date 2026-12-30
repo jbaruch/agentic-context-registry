@@ -155,6 +155,7 @@ $ acr resume github:example/alpha --dry-run
 # exit: 0
 resume would update dependency state.
 Rerun without --dry-run to write agents.yaml and .agents/registry.lock.
+github:example/alpha v1.0.0 -> v1.0.0
 Would resume latest for github:example/alpha and retire its rollback barrier.
 Realization would apply 4 change(s) for codex.
 ```

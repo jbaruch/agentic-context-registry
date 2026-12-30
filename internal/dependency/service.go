@@ -70,7 +70,7 @@ type ChangeResult struct {
 	Held         []string           `json:"held,omitempty"`
 	Resumed      []string           `json:"resumed,omitempty"`
 	Notices      []string           `json:"notices,omitempty"`
-	// Versions is reported by update and session-start freshness only.
+	// Versions reports the releases selected by update, resume or session freshness.
 	Versions []VersionChange `json:"versions,omitempty"`
 
 	tesslPins    []LockedDependency
@@ -550,7 +550,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Resumed: []string{source}, proposed: &state, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, tesslPins: outcome.tesslPins}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Resumed: []string{source}, Versions: versionChanges(before, state, source), proposed: &state, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, tesslPins: outcome.tesslPins}, nil
 }
 
 // List returns stable declaration and lock status without network access.

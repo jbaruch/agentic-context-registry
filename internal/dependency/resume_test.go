@@ -99,6 +99,9 @@ func TestResumeClearsTheHoldTransactionally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume() error = %v", err)
 	}
+	if message := changeMessage(cli.Invocation{Command: cli.CommandResume}, result); !strings.Contains(message, heldSource+" "+heldTag+" -> v1.4.1") {
+		t.Errorf("missing active release: %s", message)
+	}
 	if !result.Changed {
 		t.Fatal("Resume() Changed = false")
 	}
@@ -237,13 +240,14 @@ func TestResumeUsageAndJSONEnvelope(t *testing.T) {
 			OK      bool   `json:"ok"`
 			Command string `json:"command"`
 			Result  struct {
-				Changed bool `json:"changed"`
+				Changed  bool            `json:"changed"`
+				Versions []VersionChange `json:"versions"`
 			} `json:"result"`
 		}
 		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
 			t.Fatalf("decode %q: %v", stdout.String(), err)
 		}
-		if !envelope.OK || envelope.Command != "resume" || !envelope.Result.Changed {
+		if !envelope.OK || envelope.Command != "resume" || !envelope.Result.Changed || len(envelope.Result.Versions) != 1 || envelope.Result.Versions[0].To != "v1.4.1" {
 			t.Fatalf("resume envelope = %#v", envelope)
 		}
 		for name, digest := range before {
