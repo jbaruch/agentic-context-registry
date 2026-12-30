@@ -32,16 +32,16 @@ type failingLock struct {
 
 func (lock failingLock) Close() error { return lock.err }
 
-func (checker *fakeOutdatedChecker) Outdated(context.Context, string) ([]dependency.OutdatedDependency, error) {
+func (checker *fakeOutdatedChecker) SessionOutdated(context.Context, string) (dependency.OutdatedReport, error) {
 	checker.calls++
-	return append([]dependency.OutdatedDependency(nil), checker.outdated...), checker.err
+	return dependency.OutdatedReport{Dependencies: checker.outdated}, checker.err
 }
 
 func TestOutdatedTesslNoticeQuotesProjectPath(t *testing.T) {
 	t.Parallel()
 
 	checker := &fakeOutdatedChecker{outdated: []dependency.OutdatedDependency{{
-		Source: "tessl:example/plugin", CurrentTag: "1.0.0", LatestTag: "1.1.0",
+		Status: dependency.OutdatedUpdate, Source: "tessl:example/plugin", CurrentTag: "1.0.0", LatestTag: "1.1.0",
 	}}}
 	result, err := (outdatedExecutor{checker: checker}).execute(context.Background(), "/work/O'Brien Project")
 	if err != nil {

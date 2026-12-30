@@ -147,7 +147,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				})
 			}
 		}
-		return output, realizationError(ctx, err, invocation)
+		failure := realizationError(ctx, err, invocation)
+		var scoped *cli.Error
+		if result.dependencyRecovery != "" && errors.As(failure, &scoped) {
+			scoped.Message = scoped.Code + ": " + result.dependencyRecovery
+			scoped.TextMessage, scoped.Actionable = scoped.Message, true
+		}
+		return output, failure
 	}
 	message := realizationMessage(mode, result)
 	if result.RolledBack {

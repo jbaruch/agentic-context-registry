@@ -305,9 +305,17 @@ func (item *OutdatedDependency) describeResume(project string) {
 	item.noticeText = headline + ". " + newer + "\n" + advice
 }
 
+// ActionCommand names the action for an actionable row in a healthy project.
+func (item OutdatedDependency) ActionCommand(project string) string {
+	if item.Status == OutdatedUpdate {
+		return cli.ProjectCommand(project, "acr", "update", item.Source)
+	}
+	return item.ResumeCommand
+}
+
 func outdatedMessage(report OutdatedReport, project string) string {
-	if report.recovery != "" {
-		return report.recovery
+	if report.Recovery != "" {
+		return report.Recovery
 	}
 	actionable := 0
 	var vendored, local, rows []string
@@ -330,7 +338,7 @@ func outdatedMessage(report OutdatedReport, project string) string {
 				}
 			}
 			row := fmt.Sprintf("%s %s -> %s", diagnostic.Escape(item.Source), current, latest)
-			row += "\nRun " + cli.ProjectCommand(project, "acr", "update", item.Source)
+			row += "\nRun " + item.ActionCommand(project)
 			rows = append(rows, row)
 		case OutdatedHeld, OutdatedBeyondBarrier:
 			row := item.status.description() + "."
@@ -522,6 +530,11 @@ func (status DependencyStatus) description() string {
 	default:
 		return row + " (pinned to " + diagnostic.Escape(d.Requested) + ")"
 	}
+}
+
+// RecoveryAdvice reports the repairs required before acting on the project.
+func RecoveryAdvice(project string, state State) string {
+	return describeDependencies(project, state).recovery
 }
 
 // A targeted action can still resolve siblings. Offer it only when every
