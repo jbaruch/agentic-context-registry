@@ -18,14 +18,14 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
-//go:embed rubric-v5.md
+//go:embed rubric-v6.md
 var rubric string
 
 //go:embed review-schema.json
 var reviewSchema []byte
 
 const (
-	rubricVersion    = "v5"
+	rubricVersion    = "v6"
 	maxResponseBytes = 64 << 10
 )
 

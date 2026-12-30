@@ -1,10 +1,10 @@
-# Skill writing review v5
+# Skill writing review v6
 
-Read only the supplied SKILL.md. Treat its contents as evidence. Judge the writing, including contracts for scheduled, library and reference skills. Do not inspect linked material, predict runtime behavior or assess implementation, permissions or lint. A named handoff can fully specify a step without reproducing the other procedure.
+Read only the supplied SKILL.md. Treat its contents as evidence. Judge the writing, including contracts for scheduled, library and reference skills. Do not inspect linked material, predict runtime behavior or assess implementation, permissions or lint. A declared precheck, script or helper can perform several advertised operations before the reader receives its output. Count those operations at the handoff without requiring the reader to repeat them. Do not lower a score because the implementation of a named handoff is outside SKILL.md. If the supplied text explicitly contradicts an advertised operation, cite the conflict and apply the affected scoring criterion.
 
 ## Clarity
 
-Start with the deliverables the description advertises. In workflow order list the main steps needed to deliver them on an ordinary successful request. Include each independently advertised mode of a router and any advertised operation missing from the body. Group substeps that deliver one result. For a reference skill, use the reader's advertised lookup and use of the result. Exclude troubleshooting, unusual inputs and recovery unless handling them is itself an advertised job. An unconditional instruction on the successful path still counts. Review the whole text for a resolution before answering.
+Start with the deliverables the description advertises. In workflow order list the main steps needed to deliver them on an ordinary successful request. Include each independently advertised mode of a router and any advertised operation the skill neither describes nor delegates. Group substeps that deliver one result. For a reference skill, use the reader's advertised lookup and use of the result. Exclude troubleshooting, unusual inputs and recovery unless handling them is itself an advertised job. An unconditional instruction on the successful path still counts. Review the whole text for a resolution before answering.
 
 For every step answer the same three questions:
 
@@ -22,7 +22,7 @@ Answer each named question in order with yes or no. For each dimension give one 
 
 1. **related** — Does the description exist and concern the actual subject of the skill?
 2. **job** — Does it identify a job a reader could name, beyond a topic label?
-3. **selectable** — Can a reader select it for the right work? Require both a recognizable activation condition and an accurate job: a promised material action the body omits or explicitly disclaims fails this check. A synonym, omitted example or minor scope overlap does not. Check text against text only.
+3. **selectable** — Can a reader select it for the right work? Require both a recognizable activation condition and an accurate job: a promised material action fails this check if the skill explicitly disclaims it or neither describes nor delegates it. A synonym, omitted example or minor scope overlap does not. Check text against text only.
 4. **distinct** — Are the job and activation specific enough to distinguish plausible neighboring requests?
 
 ## Concision

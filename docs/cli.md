@@ -431,7 +431,7 @@ ACR then checks `agent --help` for Cursor's identity before sending the skill.
 | `copilot` | Piped prompt with tool restrictions, shell sandboxing and session sync off. |
 
 Each skill uses one native session on your account. ACR supplies the
-[v5 rubric](../internal/skillquality/rubric-v5.md), numbered skill text,
+[v6 rubric](../internal/skillquality/rubric-v6.md), numbered skill text,
 section ranges and response schema. Cursor, Antigravity, Grok and Copilot
 keep the review in local history. ACR validates every answer locally, including
 citations and the questions required to calculate each score. Cursor and
@@ -470,7 +470,10 @@ Their severity does not enter the score. Each finding includes the competing
 actions, cited source lines and a suggested clarification. `highest_value_change`
 gives the most useful edit or `null`.
 
-`rubric_version` identifies the rubric (currently `"v5"`). `runner` records
+`rubric_version` identifies the rubric (currently `"v6"`). V6 counts work delegated to a
+named precheck or helper even when its implementation is outside SKILL.md.
+A contradiction in the supplied skill can still lower the affected score.
+Compare scores within the same rubric version. `runner` records
 the selected spelling. `model` is the reported name, falling back to the
 requested model when available. `input_digest` identifies the original
 SKILL.md bytes by SHA-256. Model judgments can vary across reviews of the

@@ -94,7 +94,7 @@ done
 				!strings.Contains(stdout, `"model":"`+model+`"`) {
 				t.Fatalf("review returned %d: %s %s", code, stdout, stderr)
 			}
-			checkV5Scores(t, json.RawMessage(stdout))
+			checkFixtureScores(t, json.RawMessage(stdout))
 			args, err := os.ReadFile(path + ".args")
 			if err != nil {
 				t.Fatal(err)
