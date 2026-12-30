@@ -7,7 +7,7 @@ interpreter=
 for python in python3 /usr/bin/python3; do
   exec 3< <(exec /bin/sh -c 'echo $$; exec "$0" -I -' "$python" 2>/dev/null \
     <<<'import sys; print("acr:" + sys.executable if sys.version_info >= (3, 9) else "")')
-  if read -r probe <&3 && ! read -r -t 2 interpreter <&3; then
+  if read -r probe <&3 && ! read -r -t 5 interpreter <&3; then
     interpreter=
     # It may exit before the signal. Report only one that is still running.
     if ! kill "$probe" 2>/dev/null && kill -0 "$probe" 2>/dev/null; then
@@ -24,7 +24,8 @@ if [[ -z "$interpreter" ]]; then
   printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not run Python 3.9 or later. Check python3 on the agent PATH or run acr freshness run directly."}}'
   exit 0
 fi
-exec "${interpreter#acr:}" -I - "$0" "$@" 4<&0 <<'PY'
+{ exec 4<&0; } 2>/dev/null || exec 4</dev/null
+exec "${interpreter#acr:}" -I - "$0" "$@" <<'PY'
 from contextlib import suppress
 import fcntl
 import hashlib
@@ -130,16 +131,19 @@ attempted = False
 
 def runs_in_grok():
     env = os.environ.get
-    if not env("GROK_HOOK_EVENT"):
+    agent = Path(sys.argv[1]).absolute().parents[2].name
+    # Grok imports only these agents' hooks.
+    if agent not in (".claude", ".cursor") or not env("GROK_HOOK_EVENT"):
         return False
-    if not (env("CLAUDECODE") or env("CURSOR_VERSION")):
-        return True
-    # One agent started the other. Only Grok sends its own sessionId.
+    # One agent started the other. Claude Code can reuse Grok's session_id, but
+    # only Grok sends sessionId to its hooks. Cursor's hooks get session_id.
+    field = "session_id" if agent == ".cursor" else "sessionId"
     try:
         with open(4, "rb") as payload:
-            return json.load(payload)["sessionId"] == env("GROK_SESSION_ID")
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
+            return json.load(payload).get(field) == env("GROK_SESSION_ID")
+    except (OSError, ValueError, AttributeError) as error:
+        print(f"ACR could not identify the hook host: {error}. Check the hook's JSON input.", file=sys.stderr)
+        return True  # Keep the notice for a session that can show it.
 
 def emit(message):
     global attempted
