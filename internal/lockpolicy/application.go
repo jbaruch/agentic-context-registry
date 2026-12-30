@@ -93,7 +93,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return result, commandErr
 	}
 	notices, err := apply(ctx, root, after.Project, &result)
-	if result.LockPolicyPath != "" {
+	// Install may already have reported this file.
+	if result.LockPolicyPath != "" && !strings.Contains(result.Message, result.LockPolicyPath) {
 		confirmation := "Wrote " + result.LockPolicyPath + "."
 		switch {
 		case result.Message == "":
