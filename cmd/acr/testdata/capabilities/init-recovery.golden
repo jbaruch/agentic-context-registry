@@ -5,9 +5,7 @@ stdout
 stderr
 acr init: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
+  - Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor).
 Nothing was written.
 
 follow printed command
@@ -39,7 +37,5 @@ stdout
 stderr
 acr init: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
+  - Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor).
 Nothing was written.

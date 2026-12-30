@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 const (
@@ -770,16 +771,20 @@ func TestSkillEditedEntryPrompt(t *testing.T) {
 		{"yes", "y\n", true}, {"default", "\n", false}, {"incomplete", "y", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			project := t.TempDir()
-			skillProject(t, project)
-			file := filepath.Join(project, ".cursor/skills/acr/SKILL.md")
+			home := t.TempDir()
+			file := filepath.Join(home, ".cursor/skills/acr/SKILL.md")
 			markdown := cli.BundledSkill("1")
 			edited := markdown + "personal note\n"
 			writeTestFile(t, file, edited)
 			var prompt strings.Builder
 			tty := NewTerminalPrompter(strings.NewReader(tc.answer), &prompt, true)
-			inv := cli.Invocation{Subcommand: "setup", SkillProject: true, SkillForce: true, Agents: []string{"cursor"}}
-			if _, err := RunSkill(t.Context(), inv, machineWith(), "1", tty); err != nil {
+			inv := cli.Invocation{Subcommand: "setup", SkillForce: true, Agents: []string{"cursor"}}
+			result, err := RunSkill(t.Context(), inv, setup.Host{Home: home}, "1", tty)
+			if tc.name == "incomplete" {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("incomplete confirmation: %+v, %v", result, err)
+				}
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			if strings.Count(prompt.String(), "SKILL.md has your edits. Replace it with the new version? [y/N]") != 1 || !strings.Contains(prompt.String(), "installed lines: 1, bundled lines: 0") {

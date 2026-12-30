@@ -7,18 +7,17 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-type hostChoiceKey struct{}
-
+type selectionChoiceKey struct{}
 type initMigrationKey struct{}
 
 type initMigration struct {
@@ -26,24 +25,17 @@ type initMigration struct {
 	hosts  []string
 }
 
-type Choice string
-
-const (
-	ScriptHost   Choice = "script-host"
-	RuleConsumer Choice = "rule-consumer"
-)
-
 // SelectionOption is the complete configuration approved by the capability preflight.
 type SelectionOption struct {
-	Name   string
-	Agents []string
-	shared bool
+	Removed string
+	Agents  []string
+	shared  bool
 }
 
-type HostChoice func(context.Context, Choice, []SelectionOption, string) (string, error)
+type SelectionChoice func(context.Context, []SelectionOption, string) (*SelectionOption, error)
 
-func WithHostChoice(ctx context.Context, ask HostChoice) context.Context {
-	return context.WithValue(ctx, hostChoiceKey{}, ask)
+func WithSelectionChoice(ctx context.Context, ask SelectionChoice) context.Context {
+	return context.WithValue(ctx, selectionChoiceKey{}, ask)
 }
 
 func checkProjectCapabilities(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, command cli.Command) error {
@@ -59,33 +51,36 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
 	}
 	if len(refused.Combinations) > 0 {
-		choice, options, err := selectionOptions(ctx, root, *project, packages, refused, originalSharing, command)
+		options, err := selectionOptions(ctx, root, *project, packages, refused, originalSharing, command)
 		if err != nil {
 			return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
 		}
-		if ask, _ := ctx.Value(hostChoiceKey{}).(HostChoice); ask != nil && len(options) > 0 {
-			name, err := ask(ctx, choice, options, refused.SelectionNote)
+		if ask, _ := ctx.Value(selectionChoiceKey{}).(SelectionChoice); ask != nil && len(options) > 0 {
+			option, err := ask(ctx, options, refused.TextMessage())
 			if err != nil {
 				return err
 			}
-			for _, option := range options {
-				if option.Name == name {
-					project.Agents, project.SharedSkills = option.Agents, option.shared
-					layout = (adapter.Selection{Agents: option.Agents, SharedSkills: option.shared}).SkillLayout(ctx)
-					refused = nil
-					break
-				}
-			}
-		}
-		if refused != nil {
+			project.Agents, project.SharedSkills = option.Agents, option.shared
+			layout = (adapter.Selection{Agents: option.Agents, SharedSkills: option.shared}).SkillLayout(ctx)
+		} else {
 			if needsSkills && slices.ContainsFunc(refused.Combinations, func(c adapter.UnsupportedCombination) bool {
 				return c.AdapterID == "antigravity" && (c.Kind == adapter.ArtifactSkill || c.Kind == adapter.ArtifactScript)
 			}) {
 				refused.Skills = skills
 			}
-			refused.WouldEnableSharing = !originalSharing && choice == RuleConsumer && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
-			refused.Choices = selectionCommands(ctx, choice, options)
-			return capabilityError(ctx, refused, command, nil, true)
+			refused.WouldEnableSharing = !originalSharing && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
+			refused.Choices = SelectionCommands(ctx, options, refused.WouldEnableSharing)
+			failure := capabilityError(ctx, refused, command, nil, true)
+			if cli.IsFirstInstall(ctx) && len(options) > 0 && slices.ContainsFunc(refused.Combinations, func(c adapter.UnsupportedCombination) bool {
+				switch adapter.ConflictKind(c.Code) {
+				case adapter.ConflictRootRuleHost, adapter.ConflictGrokRuleHost, adapter.ConflictCopilotRuleHost:
+					return true
+				}
+				return (c.AdapterID == "grok" || c.AdapterID == "copilot") && c.Kind == adapter.ArtifactSkill
+			}) {
+				failure.ExitCode, failure.Code = cli.ExitUsage, "usage"
+			}
+			return failure
 		}
 	}
 	if skills > 0 && slices.Contains(project.Agents, "grok") {
@@ -96,7 +91,9 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	if project.SharedSkills {
 		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 		if skills > 0 && (!originalSharing || command == cli.CommandInstall) {
-			return checkNewSharedTrees(root, packages, originalSharing)
+			if err := checkNewSharedTrees(root, packages, originalSharing); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -135,144 +132,108 @@ func ProjectSkillLayout(ctx context.Context, agents []string, shared, skills boo
 	return layout, selection.SharedSkills
 }
 
-func selectionOptions(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, refused *adapter.UnsupportedError, sharing bool, command cli.Command) (Choice, []SelectionOption, error) {
-	choice, names := recoveryChoices(project.Agents, refused)
-	skills := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) > 0 })
+func selectionOptions(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, refused *adapter.UnsupportedError, sharing bool, command cli.Command) ([]SelectionOption, error) {
+	skills := slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Skills) > 0 })
+	requested := project.Agents
+	validate := func(ids []string) (valid, shared bool, err error) {
+		project.Agents = ids
+		valid, err = validSelection(ctx, root, &project, packages, refused, sharing, skills, command)
+		return valid, project.SharedSkills, err
+	}
+	options, err := VerifiedRemovals(requested, refused.Combinations[0].AdapterID, validate)
+	if err != nil || len(options) > 0 || !cli.IsFirstInstall(ctx) {
+		return options, err
+	}
+	// Antigravity needs a companion to deliver standalone scripts.
+	if !slices.ContainsFunc(refused.Combinations, func(c adapter.UnsupportedCombination) bool {
+		return c.AdapterID == "antigravity" && c.Kind == adapter.ArtifactScript
+	}) {
+		return nil, nil
+	}
+	ids := []string{"antigravity", "codex"}
+	valid, shared, err := validate(ids)
+	if err != nil || !valid {
+		return nil, err
+	}
+	return []SelectionOption{{Agents: ids, shared: shared}}, nil
+}
+
+// validSelection reports whether realization accepts project.Agents with the
+// layout it would choose, recording why not in refused.SelectionNote.
+func validSelection(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, refused *adapter.UnsupportedError, sharing, skills bool, command cli.Command) (bool, error) {
+	layout, check, err := fittingSelection(ctx, root, project, packages, sharing, skills, true)
+	grok := false
+	if err == nil && len(check.Combinations) == 0 && skills && slices.Contains(project.Agents, "grok") {
+		err, grok = planGrokSkills(slices.Clone(packages), layout), true
+	}
+	if err == nil && len(check.Combinations) == 0 && project.SharedSkills && skills && (!sharing || command == cli.CommandInstall) {
+		err, grok = checkNewSharedTrees(root, packages, sharing), false
+	}
+	var render *selectionRenderError
+	if errors.As(err, &render) && ctx.Err() == nil {
+		refused.SelectionNote = diagnostic.Escape(render.Error())
+		return false, nil
+	}
+	// Grok skill name collisions fail realization of this selection only.
+	var conflict *cli.Error
+	if errors.As(err, &conflict) && (conflict.Code == "realization_conflict" || grok && conflict.Code == "realization_failed") {
+		refused.SelectionNote = conflict.Message
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(check.Combinations) != 0 {
+		if check.SelectionNote != "" {
+			refused.SelectionNote = check.SelectionNote
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+// VerifiedRemovals keeps the requested agents together except for a single
+// removal. The caller validates the resulting selection for its operation.
+func VerifiedRemovals(requested []string, preferred string, validate func([]string) (valid, shared bool, err error)) ([]SelectionOption, error) {
+	if len(requested) < 2 {
+		return nil, nil
+	}
 	var options []SelectionOption
-	var unrenderable error
-	for _, name := range names {
-		option, note, err := closestSelection(ctx, root, project, packages, choice, name, sharing, skills)
+	for i, removed := range requested {
+		ids := slices.Delete(slices.Clone(requested), i, i+1)
+		valid, shared, err := validate(ids)
 		if err != nil {
-			var render *selectionRenderError
-			if !errors.As(err, &render) || ctx.Err() != nil {
-				return choice, nil, err
-			}
-			unrenderable = errors.Join(unrenderable, fmt.Errorf("cannot render %s selection: %w", name, err))
+			return nil, err
+		}
+		if !valid {
 			continue
 		}
-		if option == nil {
-			if note != "" && refused.SelectionNote == "" {
-				refused.SelectionNote = note
-			}
-			continue
+		options = append(options, SelectionOption{Removed: removed, Agents: ids, shared: shared})
+		// Preselect the option that drops the reader reporting the conflict.
+		if removed == preferred {
+			last := len(options) - 1
+			options[0], options[last] = options[last], options[0]
 		}
-		if option.shared && skills && (!sharing || command == cli.CommandInstall) {
-			if err := checkNewSharedTrees(root, packages, sharing); err != nil {
-				var conflict *cli.Error
-				if errors.As(err, &conflict) && conflict.Code == "realization_conflict" {
-					continue
-				}
-				return choice, nil, err
-			}
-		}
-		options = append(options, *option)
 	}
-	if len(options) == 0 && unrenderable != nil {
-		return choice, nil, unrenderable
-	}
-	return choice, options, nil
+	return options, nil
 }
 
 type selectionRenderError struct{ error }
 
 func (err *selectionRenderError) Unwrap() error { return err.error }
 
-func selectionCommands(ctx context.Context, choice Choice, options []SelectionOption) []string {
+// SelectionCommands renders each validated selection with its original command options.
+func SelectionCommands(ctx context.Context, options []SelectionOption, enableSharing bool) []string {
 	var commands []string
 	for _, option := range options {
-		label := "  - Run "
-		switch {
-		case choice == RuleConsumer && option.Name == "cursor":
-			label = "Remove Antigravity: "
-		case choice == RuleConsumer:
-			label = "Remove Cursor: "
-		case len(commands) > 0:
-			label = "  - Or run "
+		command := cli.SetupRecoveryCommand(ctx, option.Agents, enableSharing && option.shared)
+		label := "Retry with"
+		if option.Removed != "" {
+			label = "Remove " + option.Removed
 		}
-		command := cli.RecoveryCommand(ctx, cli.CommandInit, option.Agents)
-		commands = append(commands, label+command)
+		commands = append(commands, label+": "+command)
 	}
 	return commands
-}
-
-func recoveryChoices(agents []string, refused *adapter.UnsupportedError) (Choice, []string) {
-	if slices.Contains(agents, "cursor") && slices.Contains(agents, "antigravity") && slices.ContainsFunc(refused.Combinations, func(c adapter.UnsupportedCombination) bool {
-		return c.Code == string(adapter.ConflictAntigravityRuleContent) || c.Code == string(adapter.ConflictRootRuleHost)
-	}) {
-		return RuleConsumer, []string{"cursor", "antigravity"}
-	}
-	for _, c := range refused.Combinations {
-		if c.AdapterID == "antigravity" && c.Kind == adapter.ArtifactScript && c.Remedy == "" {
-			return ScriptHost, adapter.CompanionAgents(adapter.ArtifactScript)
-		}
-	}
-	return "", nil
-}
-
-// Search by edit count. For equally close selections, retain existing agents
-// and prefer removing an adapter that reported a conflict.
-func closestSelection(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, choice Choice, name string, sharing, skills bool) (*SelectionOption, string, error) {
-	agents := slices.Clone(project.Agents)
-	if choice == RuleConsumer {
-		agents = slices.DeleteFunc(agents, func(id string) bool { return id != name && (id == "cursor" || id == "antigravity") })
-	} else if !slices.Contains(agents, name) {
-		agents = append(agents, name)
-	}
-	queue := [][]string{agents}
-	seen := map[string]bool{}
-	var note string
-	for len(queue) > 0 {
-		ids := queue[0]
-		queue = queue[1:]
-		slices.Sort(ids)
-		key := strings.Join(ids, ",")
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		project.Agents = ids
-		layout, refused, err := fittingSelection(ctx, root, &project, packages, sharing, skills, true)
-		if err != nil {
-			return nil, "", err
-		}
-		if len(refused.Combinations) == 0 {
-			if skills && slices.Contains(ids, "grok") {
-				if err := planGrokSkills(slices.Clone(packages), layout); err != nil {
-					var collision *cli.Error
-					if !errors.As(err, &collision) || (collision.Code != "realization_failed" && collision.Code != "realization_conflict") {
-						return nil, "", err
-					}
-					queue = append(queue, slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == "grok" }))
-					continue
-				}
-			}
-			return &SelectionOption{Name: name, Agents: ids, shared: project.SharedSkills}, "", nil
-		}
-		if refused.SelectionNote != "" && note == "" {
-			note = refused.SelectionNote
-		}
-		if choice == RuleConsumer && name == "antigravity" {
-			for _, host := range adapter.CompanionAgents(adapter.ArtifactRule) {
-				if !slices.Contains(ids, host) {
-					queue = append(queue, append(slices.Clone(ids), host))
-				}
-			}
-		}
-		var other [][]string
-		for i, id := range ids {
-			if id == name || id == "antigravity" {
-				continue
-			}
-			smaller := slices.Delete(slices.Clone(ids), i, i+1)
-			if slices.ContainsFunc(refused.Combinations, func(c adapter.UnsupportedCombination) bool { return c.AdapterID == id }) {
-				queue = append(queue, smaller)
-			} else {
-				other = append(other, smaller)
-			}
-		}
-		queue = append(queue, other...)
-	}
-	return nil, note, nil
 }
 
 // selectionRefusal validates a proposed selection without prompting or changing it.

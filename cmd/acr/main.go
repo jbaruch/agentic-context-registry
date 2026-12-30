@@ -83,7 +83,10 @@ func runComposedContext(parent context.Context, remote dependency.Remote, stdin 
 		}
 	}
 	inner := migrateapp.NewApplication(remote, build.Version, freshnessOptions...)
-	prompter := setupapp.NewTerminalPrompter(stdin, stderr, interactiveStdin(stdin))
+	_, ci := os.LookupEnv("CI")
+	terminal := terminalWriter(stderr)
+	interactive := !ci && interactiveStdin(stdin) && terminal && terminalWriter(stdout)
+	prompter := setupapp.NewTerminalPrompter(stdin, stderr, interactive)
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	host := setup.LocalHost()
@@ -97,7 +100,7 @@ func runComposedContext(parent context.Context, remote dependency.Remote, stdin 
 		}
 		return app.Execute(ctx, invocation)
 	})
-	exitCode := cli.New(stdout, stderr, dispatch, build).WithTerminalProgress(terminalWriter(stderr)).Run(ctx, args)
+	exitCode := cli.New(stdout, stderr, dispatch, build).WithTerminalProgress(terminal).Run(ctx, args)
 	if eligible {
 		check.Refresh(ctx)
 	}

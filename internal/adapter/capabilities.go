@@ -97,18 +97,21 @@ func (err *UnsupportedError) TextMessage() string {
 				label += " (" + strings.Join(events, ", ") + ")"
 			}
 			kinds = append(kinds, label)
-			if len(err.Choices) > 0 {
-				continue
-			}
+			// A specific remedy can keep every agent, so it precedes any choices.
 			if remedies := g.remedies[kind]; len(remedies) > 0 {
 				steps.Add(remedies...)
+				continue
+			}
+			if len(err.Choices) > 0 {
 				continue
 			}
 			step := err.Guidance
 			if id == "antigravity" && step == "" {
 				switch kind {
-				case ArtifactRule, ArtifactScript:
+				case ArtifactRule:
 					step = "Select a compatible companion agent for Antigravity."
+				case ArtifactScript:
+					step = "Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor)."
 				case ArtifactSkill:
 					step = "Include the skill in a directory Antigravity loads."
 				}
@@ -127,7 +130,7 @@ func (err *UnsupportedError) TextMessage() string {
 		}
 		status := fmt.Sprintf("%d %s pending for Antigravity.", err.Skills, label)
 		if err.WouldEnableSharing && len(err.Choices) > 0 {
-			status += " Keeping Antigravity enables shared skills."
+			status += " To allow Antigravity to share plugin skills, pass --shared-skills."
 		}
 		lines = append(lines, status)
 	}
@@ -211,11 +214,4 @@ func sortedAndUnique[T ~string](values []T) bool {
 		}
 	}
 	return true
-}
-
-func CompanionAgents(kind ArtifactKind) []string {
-	if kind == ArtifactScript {
-		return []string{"codex", "claude-code", "cursor"}
-	}
-	return []string{"codex", "claude-code"}
 }

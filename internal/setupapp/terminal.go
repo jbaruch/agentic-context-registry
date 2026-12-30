@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -19,17 +21,20 @@ const maxPromptAttempts = 3
 
 // TerminalPrompter reads answers from an injected reader and writes questions
 // to an injected writer. It never touches os.Stdin, os.Stderr, or /dev/tty:
-// cmd/acr owns the one character-device probe and passes its result in, so a
-// test exercises every path without a terminal.
+// the picker checks the supplied files for terminal support.
 type TerminalPrompter struct {
 	reader      *bufio.Reader
 	writer      io.Writer
 	interactive bool
+	ask         func(context.Context, Question) (Answer, error)
 }
 
 // NewTerminalPrompter constructs a prompter over the supplied streams.
 func NewTerminalPrompter(reader io.Reader, writer io.Writer, interactive bool) *TerminalPrompter {
-	return &TerminalPrompter{reader: bufio.NewReader(reader), writer: writer, interactive: interactive}
+	p := &TerminalPrompter{reader: bufio.NewReader(reader), writer: writer, interactive: interactive}
+	p.ask = p.askTyped
+	p.enablePicker(reader, os.Getenv("TERM"))
+	return p
 }
 
 // Interactive reports whether this prompter may ask anything at all.
@@ -45,30 +50,33 @@ func (prompter *TerminalPrompter) Interactive() bool {
 // whatever the question offers. A stream that ends mid-question is an operator
 // who is not there, so a preselected default must not stand in for an answer
 // nobody gave, and a partial line without its newline is not a submitted one.
-// Cancelling there is also what keeps every path from blocking.
 func (prompter *TerminalPrompter) Ask(ctx context.Context, question Question) (Answer, error) {
 	if !prompter.interactive {
 		return Answer{Cancelled: true}, nil
 	}
-	for attempt := 0; attempt < maxPromptAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return Answer{}, err
-		}
+	return prompter.ask(ctx, question)
+}
+
+func (prompter *TerminalPrompter) askTyped(ctx context.Context, question Question) (Answer, error) {
+	for attempt := 0; attempt < maxPromptAttempts; {
 		if err := prompter.render(question); err != nil {
 			return Answer{}, err
 		}
-		line, readErr := prompter.reader.ReadString('\n')
-		if errors.Is(readErr, io.EOF) {
+		line, readErr := prompter.readLine(ctx)
+		if errors.Is(readErr, context.Canceled) || ctx.Err() != nil {
 			return Answer{Cancelled: true}, nil
 		}
 		if readErr != nil {
 			return Answer{}, diagnostic.WithAdvice(fmt.Errorf("read the answer to %q: %w", question.ID, readErr), "rerun with --non-interactive and pass the selection as flags")
 		}
-		answer, parsed := question.parse(line)
-		if parsed {
+		answer, feedback := question.parse(line)
+		if feedback == "" {
 			return answer, nil
 		}
-		if err := prompter.write("That is not one of the options.\n"); err != nil {
+		if strings.TrimSpace(line) != "" {
+			attempt++
+		}
+		if err := prompter.write(feedback + " Try 1.\n"); err != nil {
 			return Answer{}, err
 		}
 	}
@@ -97,7 +105,7 @@ func (prompter *TerminalPrompter) render(question Question) error {
 	if len(question.defaults()) != 0 {
 		builder.WriteString(", or press Enter to accept the selection")
 	}
-	builder.WriteString(": ")
+	builder.WriteString(", or type cancel to stop: ")
 	return prompter.write(builder.String())
 }
 
@@ -129,32 +137,39 @@ func (prompter *TerminalPrompter) confirmSkillEdits(ctx context.Context, edits [
 		return false, err
 	}
 
+	line, err := prompter.readLine(ctx)
+	if err != nil {
+		return false, diagnostic.WithAdvice(fmt.Errorf("read skill replacement choice: %w", err), "check terminal input and retry, or pass --replace-edited to replace your edits")
+	}
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes", nil
+}
+
+// readLine lets all typed questions return as soon as the command is cancelled.
+func (prompter *TerminalPrompter) readLine(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
 	// A terminal read can block through SIGINT. Only the read may outlive a
 	// cancelled command; it cannot apply a later answer.
-	type reply struct {
-		line string
-		err  error
-	}
-	replies := make(chan reply, 1)
+	var line string
+	var err error
+	done := make(chan struct{})
 	go func() {
-		line, err := prompter.reader.ReadString('\n')
-		replies <- reply{line, err}
+		line, err = prompter.reader.ReadString('\n')
+		close(done)
 	}()
 	select {
 	case <-ctx.Done():
-		return false, ctx.Err()
-	case response := <-replies:
+		return "", ctx.Err()
+	case <-done:
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return "", err
 		}
-		line, err := response.line, response.err
-		if errors.Is(err, io.EOF) {
-			return false, nil
+		if errors.Is(err, io.EOF) || errors.Is(err, syscall.EIO) {
+			return "", context.Canceled
 		}
-		if err != nil {
-			return false, diagnostic.WithAdvice(fmt.Errorf("read skill replacement choice: %w", err), "check terminal input and retry, or pass --replace-edited to replace your edits")
-		}
-		answer := strings.ToLower(strings.TrimSpace(line))
-		return answer == "y" || answer == "yes", nil
+		return line, err
 	}
 }

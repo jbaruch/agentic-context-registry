@@ -304,8 +304,9 @@ func ensureFinalizationTracked(projectDirectory string, state dependency.State) 
 		}
 	}
 	if !tracked["tessl.json"] {
-		const message = "tessl.json is not tracked by Git\nrun `git add tessl.json && git commit` first — the committed manifest is the only undo for finalization (`git checkout tessl.json && tessl install`)."
-		return true, &Error{Code: "finalization_blocked", Message: strings.ReplaceAll(message, "\n", "; "), TextMessage: message, Remedy: "git add tessl.json && git commit", Actionable: true}
+		remedy := cli.GitCommand(projectDirectory, "add", "tessl.json") + " && " + cli.GitCommand(projectDirectory, "commit")
+		message := "tessl.json is not tracked by Git\nrun `" + remedy + "` first so you can restore the committed manifest and reinstall Tessl in this project."
+		return true, &Error{Code: "finalization_blocked", Message: strings.ReplaceAll(message, "\n", "; "), TextMessage: message, Remedy: remedy, Actionable: true}
 	}
 	var untracked []string
 	for _, locked := range state.Lock.Dependencies {
@@ -348,10 +349,10 @@ func ensureFinalizationTracked(projectDirectory string, state dependency.State) 
 		if len(untracked) > 1 {
 			lines = append(lines, fmt.Sprintf("and %d more", len(untracked)-1))
 		}
-		remedy := "git add .agents/vendor && git commit"
+		remedy := cli.GitCommand(projectDirectory, "add", ".agents/vendor") + " && " + cli.GitCommand(projectDirectory, "commit")
 		if ignoredBy != "" {
 			lines = append(lines, "the surviving ignore pattern "+migrate.DiagnosticToken(ignoredBy)+" hides the vendor tree")
-			remedy = "replace the surviving .gitignore pattern identified above with /.agents/* and !/.agents/vendor/, then run git add .agents/vendor && git commit"
+			remedy = "replace the surviving .gitignore pattern identified above with /.agents/* and !/.agents/vendor/, then run " + remedy
 		} else {
 			lines = append(lines, "track the vendor tree before finalization")
 		}
@@ -440,7 +441,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 	// Build the registry.lock edit from the same exclusion snapshot that
 	// the transaction will apply, while holding the shared Git claim.
 	next := *state
-	retryFinalization := "review and reconcile the reported change, then preview with '" + cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize", "--dry-run") + "' and your original options before retrying finalization"
+	retryFinalization := "review and reconcile the reported change, then preview with `" + migrationCommand(projectDirectory, "--finalize", "--dry-run") + "` and your original mapping options before retrying finalization"
 	err = realize.ApplyFileTransactionWithGitExclusion(ctx, projectDirectory, ledger, func(ledger realize.Ledger) ([]realize.FileTransactionEdit, error) {
 		project, err := realize.OpenProjectRoot(projectDirectory)
 		if err != nil {
@@ -455,7 +456,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 			return nil, err
 		}
 		next.Lock.Realization = encoded
-		projectData, lockData, err := dependency.MarshalState(next)
+		_, lockData, err := dependency.MarshalState(next)
 		if err != nil {
 			return nil, err
 		}
@@ -474,14 +475,13 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 				BeforeMode: beforeMode, AfterMode: uint32(edit.Mode.Perm()), LinkTarget: edit.LinkTarget,
 			})
 		}
-		for i, after := range [][]byte{projectData, lockData} {
-			file := before[i]
-			if !file.BeforeExists || file.BeforeMode != 0o644 || !bytes.Equal(file.BeforeContent, after) {
-				transactionEdits = append(transactionEdits, realize.FileTransactionEdit{
-					Path: file.Path, Operation: "splice", Before: file.BeforeContent, After: after,
-					BeforeAbsent: !file.BeforeExists, BeforeMode: file.BeforeMode, AfterMode: 0o644,
-				})
-			}
+		// Finalization requires coexistence to be current and changes only the ledger.
+		lock := before[1]
+		if !lock.BeforeExists || lock.BeforeMode != 0o644 || !bytes.Equal(lock.BeforeContent, lockData) {
+			transactionEdits = append(transactionEdits, realize.FileTransactionEdit{
+				Path: lock.Path, Operation: "splice", Before: lock.BeforeContent, After: lockData,
+				BeforeAbsent: !lock.BeforeExists, BeforeMode: lock.BeforeMode, AfterMode: 0o644,
+			})
 		}
 		return transactionEdits, nil
 	}, func() error {
@@ -493,7 +493,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 			remedy := retryFinalization
 			var incomplete *realize.IncompleteRecoveryError
 			if errors.As(err, &incomplete) {
-				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then rerun '%s' with the same options to retry recovery", migrate.DiagnosticToken(incomplete.JournalDir), cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize"))
+				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then repeat the original finalization command to retry recovery", migrate.DiagnosticToken(incomplete.JournalDir))
 			}
 			return nil, recoveryError(cli.CodeFinalizationConflict, err.Error(), remedy, err)
 		}

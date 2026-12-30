@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
@@ -27,7 +28,7 @@ func realizeAfterJourneys() []journeyCase {
 }
 
 func realizeFollowUp(project *journeyProject) string {
-	return "Run 'acr realize --project '" + project.root + "'' to materialize locked artifacts"
+	return "Run `" + cli.ProjectCommand(project.root, "acr", "realize") + "` to materialize locked artifacts"
 }
 
 func journeyInstallRealizes(t *testing.T) int {
@@ -134,12 +135,12 @@ func journeyInstallPreviewsSelection(t *testing.T) int {
 		t.Fatalf("previewed targets = %v, installed targets = %v", previewed, written)
 	}
 
-	// An install that changes the freshness policy previews the new policy.
+	// Preview the policy selected by the explicit setup step.
 	policy := newJourneyProject(t, github)
-	policy.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	policy.run(0, "init", "--agent", "claude-code", "--freshness", "outdated", "--non-interactive")
 	before = policy.snapshot()
 	preview = realization(policy.run(0, "install", alpha.source, "--freshness", "outdated", "--non-interactive", "--dry-run", "--json"))
-	policy.assertUnchanged(before, "an install preview that changes freshness")
+	policy.assertUnchanged(before, "an install preview with confirmed freshness")
 	applied = realization(policy.run(0, "install", alpha.source, "--freshness", "outdated", "--non-interactive", "--json"))
 	if loadJourneyState(t, policy).Project.Freshness != "outdated" {
 		t.Fatal("install --freshness outdated did not persist the policy")
@@ -278,20 +279,26 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	}
 	assertProjectFile(t, project, occupied, "# Written by the operator\n", 0o644)
 
-	// The same pin still writes state when only freshness changes.
+	// A missing policy defaults to install. Spelling out that same policy
+	// persists the default without changing a saved choice.
+	settings := readProjectFile(t, project, "agents.yaml")
+	if !strings.Contains(settings, "freshness: none\n") {
+		t.Fatal(settings)
+	}
+	reverify2Put(t, project.root, "agents.yaml", strings.Replace(settings, "freshness: none\n", "", 1), 0644)
 	before = project.snapshot()
-	dry := project.run(4, "install", pin, "--freshness", "outdated", "--dry-run", "--json")
+	dry := project.run(4, "install", pin, "--freshness", "install", "--dry-run", "--json")
 	if journeyEnvelope(t, dry.stderr)["result"].(map[string]any)["changed"] != true {
 		t.Errorf("missing prospective freshness change: %s", dry.stderr)
 	}
 	project.assertUnchanged(before, "freshness-only preview")
-	changed := project.run(4, "install", pin, "--freshness", "outdated", "--json")
+	changed := project.run(4, "install", pin, "--freshness", "install", "--json")
 	if journeyEnvelope(t, changed.stderr)["result"].(map[string]any)["changed"] != true ||
 		!strings.Contains(changed.stderr, "agents.yaml and .agents/registry.lock were written") ||
-		loadJourneyState(t, project).Project.Freshness != "outdated" {
+		loadJourneyState(t, project).Project.Freshness != "install" {
 		t.Fatalf("missing committed freshness change: %s", changed.stderr)
 	}
-	repeated := project.run(4, "install", pin, "--freshness", "outdated", "--json")
+	repeated := project.run(4, "install", pin, "--freshness", "install", "--json")
 	if journeyEnvelope(t, repeated.stderr)["result"].(map[string]any)["changed"] != false || !strings.Contains(repeated.stderr, "already current") {
 		t.Fatalf("unchanged freshness reported a write: %s", repeated.stderr)
 	}
@@ -383,13 +390,18 @@ func journeyUninstallLockOnly(t *testing.T) int {
 		t.Fatalf("agents.yaml = %q, want a codex selection to clear", selection)
 	}
 	reverify2Put(t, emptied.root, "agents.yaml", cleared, 0o644)
+	t.Chdir(t.TempDir())
 	stranded := emptied.run(0, "uninstall", alpha.source, "--lock-only")
-	followUp := "Run 'acr realize --agent codex --project '" + emptied.root + "''"
+	followUp := cli.ProjectCommand(emptied.root, "acr", "realize", "--agent", "codex")
+	if refused := emptied.run(1, "realize"); !strings.Contains(refused.stderr, followUp) {
+		t.Fatal(refused.stderr)
+	}
 	if !strings.Contains(stranded.stdout, followUp) {
 		t.Fatalf("uninstall --lock-only without selected agents = %q, want %q", stranded.stdout, followUp)
 	}
 	assertProjectFile(t, emptied, guide, alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
-	emptied.run(0, "realize", "--agent", "codex")
+	executeReportedStep(t, emptied, stranded.stdout, followUp)
+	emptied.run(0, "check", "--agent", "codex")
 	assertProjectAbsent(t, emptied, guide)
 	if agents := loadJourneyState(t, emptied).Project.Agents; len(agents) != 0 {
 		t.Fatalf("agents after the follow-up = %v, want the empty selection kept", agents)
@@ -421,7 +433,7 @@ func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
 	before := project.snapshot()
 	refused := project.run(4, "install", alpha.source, "--non-interactive")
 	project.assertUnchanged(before, "unsupported package")
-	if !strings.Contains(refused.stderr, "Nothing was written.") || !strings.Contains(refused.stderr, "acr init --agent antigravity --agent codex") {
+	if !strings.Contains(refused.stderr, "Nothing was written.") || strings.Contains(refused.stderr, "acr init --agent") || !strings.Contains(refused.stderr, "companion agent") {
 		t.Fatalf("install: %s", refused.stderr)
 	}
 	failed := project.run(4, "install", alpha.source, "--json")
@@ -430,8 +442,8 @@ func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
 	if !ok || details["code"] != "unsupported_adapter_capability" || len(combos) != 1 || combos[0].(map[string]any)["source"] != alpha.source || combos[0].(map[string]any)["kind"] != "script" {
 		t.Fatalf("capability JSON: %s", failed.stderr)
 	}
-	project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
-	installed := project.run(0, "install", alpha.source, "--non-interactive")
+	installed := project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--shared-skills", "--non-interactive")
+	project.run(0, "install", alpha.source, "--non-interactive")
 	if !loadJourneyState(t, project).Project.SharedSkills || strings.Count(installed.stderr, "Enabled shared skills") != 1 {
 		t.Fatalf("auto-fix: %s", installed.stderr)
 	}
@@ -446,7 +458,7 @@ func TestInitWithFullCapabilityAgentsWorksOffline(t *testing.T) {
 	project.github = nil
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	out := project.run(0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
-	if !strings.Contains(out.stdout, "acr realize --non-interactive --project '"+project.root+"'") {
+	if !strings.Contains(out.stdout, cli.ProjectCommand(project.root, "acr", "realize", "--non-interactive")) {
 		t.Fatal(out.stdout)
 	}
 	if got := loadJourneyState(t, project).Project.Agents; !reflect.DeepEqual(got, []string{"cursor"}) {
@@ -496,6 +508,7 @@ func TestSharedSkillPreflightChecksOnlyPackageFiles(t *testing.T) {
 	if err := os.Remove(project.path(guide)); err != nil {
 		t.Fatal(err)
 	}
+	project.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--freshness", "none")
 	project.run(0, args...)
 	assertProjectFile(t, project, note, "My notes\n", 0644)
 }
@@ -531,7 +544,7 @@ func TestInitFollowupLoadsLockedPlugins(t *testing.T) {
 	project.run(0, "check")
 }
 
-func TestAutomaticSharingPreservesProjectYAML(t *testing.T) {
+func TestSharingOptInPreservesProjectYAML(t *testing.T) {
 	for _, command := range []string{"install", "init", "realize", "update"} {
 		t.Run(command, func(t *testing.T) {
 			github := newJourneyGitHub(t)
@@ -541,25 +554,21 @@ func TestAutomaticSharingPreservesProjectYAML(t *testing.T) {
 			project.run(0, "install", plugin.source, "--lock-only", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			const settings = "# Team routing\r\nschemaVersion: 6\r\nfreshness: none\r\nagents: [codex, antigravity]\r\nsharedSkills: false # Keep private\r\ndependencies:\r\n  - source: github:example/alpha\r\n    requested: latest\r\n"
 			reverify2Put(t, project.root, "agents.yaml", settings, 0644)
-			if command == "update" {
-				before := project.snapshot()
-				preview := project.run(0, command, "--dry-run", "--non-interactive")
-				project.assertUnchanged(before, "update preview")
-				if strings.Count(preview.stderr, "Would change sharedSkills from false to true") != 1 {
-					t.Fatal(preview.stderr)
-				}
+			before := project.snapshot()
+			refusal := project.run(2, command, "--non-interactive")
+			project.assertUnchanged(before, "saved sharing preference")
+			if !strings.Contains(refusal.stderr, "--shared-skills") {
+				t.Fatal(refusal.stderr)
 			}
-			changed := project.run(0, command, "--non-interactive")
-			if command == "update" && strings.Count(changed.stdout+changed.stderr, "acr realize") > 1 {
-				t.Fatalf("duplicate follow-up: %s%s", changed.stdout, changed.stderr)
-			}
+			changed := project.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--non-interactive")
 			if strings.Count(changed.stderr, "Changed sharedSkills from false to true in agents.yaml so Antigravity can load plugin skills.") != 1 {
 				t.Fatal(changed.stderr)
 			}
 			assertProjectFile(t, project, "agents.yaml", strings.Replace(settings, "sharedSkills: false", "sharedSkills: true", 1), 0644)
 			missing := strings.Replace(settings, "sharedSkills: false # Keep private\r\n", "", 1)
 			reverify2Put(t, project.root, "agents.yaml", missing, 0644)
-			enabled := project.run(0, command, "--non-interactive")
+			project.run(2, command, "--non-interactive")
+			enabled := project.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--non-interactive")
 			if strings.Count(enabled.stderr, "Enabled shared skills") != 1 {
 				t.Fatal(enabled.stderr)
 			}

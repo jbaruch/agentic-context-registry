@@ -2,6 +2,7 @@ package freshnessapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -58,6 +59,9 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 	if !applied {
 		realized, err = executor.realizer.RefreshResolved(ctx, root, reconciled)
 		if err != nil {
+			if reconciled.Changed && errors.Is(err, realizeapp.ErrNoAgentsSelected) {
+				return Result{}, fmt.Errorf("Updated %s. Realization still needs an agent: %w", dependency.LockFilename, err)
+			}
 			return Result{}, fmt.Errorf("realize reconciled dependencies: %w", err)
 		}
 	}

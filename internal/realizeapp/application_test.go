@@ -48,6 +48,61 @@ func TestCheckReportsChangesAndPackageCleanupFailure(t *testing.T) {
 	}
 }
 
+func TestInstallReportsEmptyLockAndReceiptOnce(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	app := NewApplication(noRemote{})
+	// Supply the selection the setup layer stages on a first bare install.
+	invocation := cli.Invocation{Command: cli.CommandInstall, ProjectDirectory: root, Reconcile: true, OfferedAgents: []string{"codex"}, Freshness: cli.FreshnessNone, FreshnessExplicit: true}
+	result, err := app.Execute(t.Context(), invocation)
+	if err != nil || !strings.Contains(result.Message, "No dependencies") || !strings.Contains(result.Message, appliedPath) || strings.Contains(result.Message, "already current") || !strings.Contains(result.Message, "codex") {
+		t.Errorf("first install: %s, %v", result.Message, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, appliedPath)); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := runCLI(t, app, "install", "--project", root)
+	if code != 0 || strings.Contains(out, appliedPath) {
+		t.Fatalf("repeat install: %d %s %s", code, out, stderr)
+	}
+}
+
+func TestInstallReplacementKeepsUserInstructions(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows realization supports only Codex")
+	}
+	root, pkg, state, value := realizationFixture(t)
+	state.Project.Agents = []string{"codex"}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: dependency.NewApplication(noRemote{})}
+	path := filepath.Join(root, "AGENTS.md")
+	writeFixture(t, path, []byte(committedProjectText), 0644)
+	if _, stderr, code := runCLI(t, app, "realize", "--project", root); code != 0 {
+		t.Fatal(stderr)
+	}
+	if content := readFile(t, path); !bytes.Contains(content, []byte("# Guidance")) {
+		t.Fatalf("missing Codex guidance: %q", content)
+	}
+	before, err := os.ReadFile(filepath.Join(root, dependency.ProjectFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = app.Execute(t.Context(), cli.Invocation{
+		Command: cli.CommandInstall, ProjectDirectory: root, Source: state.Project.Dependencies[0].Source,
+		RequestedVersion: "latest", IfMissing: true, OfferedAgents: []string{"cursor"}, OfferedAgainst: before,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content := readFile(t, path); strings.TrimSpace(string(content)) != strings.TrimSpace(committedProjectText) {
+		t.Fatalf("instructions after replacing Codex with Cursor: %q", content)
+	}
+}
+
 func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	t.Parallel()
 
@@ -411,9 +466,9 @@ func TestApplicationMixedIncludeGuidance(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			wantMessage := evidenceAndRepairs
 			if test.command == "realize" {
-				wantMessage += ", then retry the original realize command"
+				wantMessage += ", then retry your original command"
 			}
-			wantMessage += ", then run 'acr check --agent codex --project '" + projectRoot + "''"
+			wantMessage += ", then run `" + cli.ProjectCommand(projectRoot, "acr", "check") + "`"
 			args := append([]string{test.command, "--project", projectRoot, "--agent", "codex"}, test.flags...)
 			stdout, stderr, exitCode := runCLI(t, application, args...)
 			if exitCode != cli.ExitConflict || stdout != "" || stderr != "acr "+test.command+": "+strings.ReplaceAll(wantMessage, "; ", "\n")+"\n" {
@@ -482,9 +537,9 @@ func TestApplicationIncludeNormalizationFailures(t *testing.T) {
 			for _, command := range []string{"realize", "check"} {
 				wantGuidance := guidance[test.code]
 				if command == "realize" {
-					wantGuidance += ", then retry the original realize command"
+					wantGuidance += ", then retry your original command"
 				}
-				wantGuidance += ", then run 'acr check --agent codex --project '" + projectRoot + "''"
+				wantGuidance += ", then run `" + cli.ProjectCommand(projectRoot, "acr", "check") + "`"
 				for _, format := range []string{"text", "json"} {
 					t.Run(command+"/"+format, func(t *testing.T) {
 						args := []string{command, "--project", projectRoot, "--agent", "codex"}
@@ -518,9 +573,10 @@ func TestApplicationIncludeNormalizationFailures(t *testing.T) {
 						if strings.Contains(message, "resolve the conflicting managed content") {
 							t.Errorf("diagnostic includes generic guidance: %q", message)
 						}
-						outsideCommand := strings.Replace(message, "--project '"+projectRoot+"''", "--project PROJECT'", 1)
+						// Only the scoped check command may name the project.
+						scrubbed := strings.ReplaceAll(message, cli.ProjectCommand(projectRoot, "acr", "check"), "")
 						for _, prefix := range []string{filepath.Dir(projectRoot), filepath.Dir(canonicalRoot)} {
-							if strings.Contains(outsideCommand, filepath.ToSlash(prefix)) {
+							if strings.Contains(scrubbed, filepath.ToSlash(prefix)) {
 								t.Fatalf("diagnostic exposes machine prefix: %q", stderr)
 							}
 						}

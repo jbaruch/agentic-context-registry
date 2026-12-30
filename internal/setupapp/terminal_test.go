@@ -99,6 +99,47 @@ func TestTerminalPrompterReadsInjectedStreams(t *testing.T) {
 	}
 }
 
+func TestTypedEmptyAgentSelection(t *testing.T) {
+	t.Parallel()
+	q := multiChoiceQuestion()
+	q.Options[1].Selected = false
+	var out bytes.Buffer
+	p := NewTerminalPrompter(strings.NewReader("\n\n\n1\n"), &out, true)
+	answer, err := p.Ask(t.Context(), q)
+	if err != nil || !reflect.DeepEqual(answer.Values, []string{"claude-code"}) || !strings.Contains(out.String(), "Choose at least one") {
+		t.Fatalf("%+v, %v, %s", answer, err, out.String())
+	}
+}
+
+func TestTypedUnknownAgentKeepsSelection(t *testing.T) {
+	t.Parallel()
+	q := multiChoiceQuestion()
+	var out bytes.Buffer
+	p := NewTerminalPrompter(strings.NewReader("cursor,curzor\n\n"), &out, true)
+	answer, err := p.Ask(t.Context(), q)
+	if err != nil || !reflect.DeepEqual(answer.Values, []string{"codex"}) || !strings.Contains(out.String(), "curzor") {
+		t.Fatalf("%+v, %v, %s", answer, err, out.String())
+	}
+	_, example, found := strings.Cut(out.String(), "Try ")
+	word, _, _ := strings.Cut(example, ".")
+	retry, err := NewTerminalPrompter(strings.NewReader(word+"\n"), &bytes.Buffer{}, true).Ask(t.Context(), q)
+	if !found || err != nil || !reflect.DeepEqual(retry.Values, []string{"claude-code"}) {
+		t.Fatalf("invalid example %q: %+v, %v", word, retry, err)
+	}
+}
+
+func TestTypedCancel(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	before := hashTree(t, root)
+	var out bytes.Buffer
+	p := NewTerminalPrompter(strings.NewReader("cancel\ncursor\n"), &out, true)
+	_, stderr, exit := runSetupCLI(t, installedApplication(succeeding(), p, nil), "init", "--project", root)
+	if exit == 0 || !strings.Contains(stderr, "Nothing was written") || !strings.Contains(out.String(), "cancel") || !reflect.DeepEqual(before, hashTree(t, root)) {
+		t.Fatalf("cancel exit %d: %s, %s", exit, stderr, out.String())
+	}
+}
+
 func TestNonInteractivePrompterNeverReads(t *testing.T) {
 	t.Parallel()
 

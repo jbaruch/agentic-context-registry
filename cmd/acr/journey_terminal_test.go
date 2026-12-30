@@ -3,8 +3,8 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -22,26 +22,77 @@ func terminalJourneys() []journeyCase {
 	}
 }
 
+func (p *journeyProject) runTerminal(answer string, want int, args ...string) journeyRun {
+	t := p.t
+	t.Helper()
+	t.Setenv("CI", "")
+	if err := os.Unsetenv("CI"); err != nil {
+		t.Fatal(err)
+	}
+	master, stdin := openTerminalPair(t)
+	if _, err := master.WriteString(answer); err != nil {
+		t.Fatal(err)
+	}
+	output, stdout := openTerminalPair(t)
+	diagnostics, stderr := openTerminalPair(t)
+	out, messages := captureTerminal(t, output), captureTerminal(t, diagnostics)
+	full := append(args, "--project", p.root)
+	exit := runWith(p.composedClient(), stdin, stdout, stderr, full, p.freshness...)
+	const end = "<<end>>"
+	for _, stream := range []*os.File{stdout, stderr} {
+		if _, err := stream.WriteString(end); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := journeyRun{args: full, stdout: out.text(t, end), stderr: messages.text(t, end), exit: exit}
+	if exit != want {
+		t.Fatalf("%v exited %d, want %d: %s", args, exit, want, r.output())
+	}
+	return r
+}
+
+func TestInitUnattended(t *testing.T) {
+	for _, mode := range []string{"stdout", "stderr", "CI"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newJourneyProject(t, nil)
+			t.Setenv("CI", "")
+			if err := os.Unsetenv("CI"); err != nil {
+				t.Fatal(err)
+			}
+			master, slave := openTerminalPair(t)
+			if _, err := master.WriteString("codex\nnone\n"); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr io.Writer = slave, slave
+			switch mode {
+			case "stdout":
+				stdout = io.Discard
+			case "stderr":
+				stderr = io.Discard
+			case "CI":
+				t.Setenv("CI", "true")
+			}
+			before := p.snapshot()
+			exit := runWith(p.composedClient(), slave, stdout, stderr, []string{"init", "--project", p.root}, p.freshness...)
+			if exit != 2 {
+				t.Fatalf("%s: exit %d, expected unattended refusal", mode, exit)
+			}
+			p.assertUnchanged(before, mode)
+		})
+	}
+}
+
 // journeyInitTerminalSuccess answers the setup questions over a terminal, with
 // one unparsable answer first, and proves the selection that reaches
 // agents.yaml is the one that was typed.
 func journeyInitTerminalSuccess(t *testing.T) int {
 	project := newJourneyProject(t, nil)
-	master, slave := openTerminalPair(t)
-	if _, err := master.WriteString("not-an-agent\nclaude-code cursor\nnone\n"); err != nil {
-		t.Fatal(err)
+	stderr := project.runTerminal("not-an-agent\nclaude-code cursor\nnone\n", 0, "init").stderr
+	if !strings.Contains(stderr, "Which agents") {
+		t.Fatalf("the agent question was never asked: %q", stderr)
 	}
-
-	var stdout, stderr bytes.Buffer
-	exit := runWith(project.composedClient(), slave, &stdout, &stderr, []string{"init", "--project", project.root})
-	if exit != 0 {
-		t.Fatalf("interactive init exit = %d\nstdout: %s\nstderr: %s", exit, stdout.String(), stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "Which agents") {
-		t.Fatalf("the agent question was never asked: %q", stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "not one of the options") {
-		t.Fatalf("an unparsable answer was accepted silently: %q", stderr.String())
+	if !strings.Contains(stderr, `Unknown choice "not-an-agent"`) {
+		t.Fatalf("an unparsable answer was accepted silently: %q", stderr)
 	}
 	state := loadJourneyState(t, project)
 	if !reflect.DeepEqual(state.Project.Agents, []string{"claude-code", "cursor"}) {
@@ -53,28 +104,17 @@ func journeyInitTerminalSuccess(t *testing.T) int {
 	return len(state.Project.Agents)
 }
 
-// journeyInitTerminalCancel proves an empty answer to a question with no
-// default declines rather than choosing something nobody asked for.
+// journeyInitTerminalCancel cancels an unanswered agent selection before setup writes.
 func journeyInitTerminalCancel(t *testing.T) int {
 	project := newJourneyProject(t, nil)
-	master, slave := openTerminalPair(t)
-	if _, err := master.WriteString("\n"); err != nil {
-		t.Fatal(err)
-	}
 	before := project.snapshot()
-
-	// --json is itself a decision not to ask, so the declined answer is only
-	// reachable in text mode on a terminal.
-	var stdout, stderr bytes.Buffer
-	exit := runWith(project.composedClient(), slave, &stdout, &stderr, []string{"init", "--project", project.root})
-	if exit != 2 {
-		t.Fatalf("a declined setup exit = %d\nstdout: %s\nstderr: %s", exit, stdout.String(), stderr.String())
+	r := project.runTerminal("cancel\n", 2, "init")
+	stdout, stderr := r.stdout, r.stderr
+	if !strings.Contains(stderr, "setup cancelled") {
+		t.Fatalf("a declined setup = %q, want the cancellation refusal", stderr)
 	}
-	if !strings.Contains(stderr.String(), "setup cancelled") {
-		t.Fatalf("a declined setup = %q, want the cancellation refusal", stderr.String())
-	}
-	if stdout.String() != "" {
-		t.Fatalf("a declined setup wrote %q to stdout", stdout.String())
+	if stdout != "" {
+		t.Fatalf("a declined setup wrote %q to stdout", stdout)
 	}
 	project.assertUnchanged(before, "a declined interactive setup")
 	if _, err := os.Stat(project.path("agents.yaml")); err == nil {
@@ -96,11 +136,7 @@ func TestAntigravitySelectsItsOwnRuleHost(t *testing.T) {
 			} else {
 				project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			}
-			master, slave := openTerminalPair(t)
-			if _, err := master.WriteString("codex\n"); err != nil {
-				t.Fatal(err)
-			}
-			result := project.runStdin(slave, 0, append(args, "--agent", "antigravity", "--freshness", "none")...)
+			result := project.runTerminal("codex\n", 0, append(args, "--agent", "antigravity", "--freshness", "none")...)
 			state := loadJourneyState(t, project)
 			if strings.Contains(result.stderr, "Which agent") || strings.Count(result.stderr, "Enabled shared skills") != 1 || !state.Project.SharedSkills || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity"}) {
 				t.Fatalf("selection: %+v\n%s", state.Project, result.stderr)
@@ -121,11 +157,7 @@ func TestInitExplainsOversizedAntigravityBeforeChoices(t *testing.T) {
 	reverify2Put(t, project.root, "AGENTS.md", notes, 0644)
 	args := []string{"init", "--agent", "antigravity", "--agent", "cursor", "--freshness", "none"}
 	piped := project.run(4, append(args, "--non-interactive")...)
-	master, slave := openTerminalPair(t)
-	if _, err := master.WriteString("cursor\n"); err != nil {
-		t.Fatal(err)
-	}
-	terminal := project.runStdin(slave, 0, args...)
+	terminal := project.runTerminal("1\n", 0, args...)
 	// Measure the proposed two-agent host with notes short enough to realize.
 	probe := newJourneyProject(t, github)
 	const shortNotes = "s\n"
@@ -133,7 +165,7 @@ func TestInitExplainsOversizedAntigravityBeforeChoices(t *testing.T) {
 	probe.run(0, "install", plugin.source, "--agent", "antigravity", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 	size := len(readProjectFile(t, probe, "AGENTS.md")) + len(notes) - len(shortNotes)
 	want := fmt.Sprintf("AGENTS.md with package rules comes to %d,%03d bytes; Antigravity reads 24,000.", size/1000, size%1000)
-	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Remove Antigravity:"}, {terminal.stderr, "1) cursor"}} {
+	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Remove antigravity:"}, {terminal.stderr, "Which agents should ACR keep?"}} {
 		before, _, found := strings.Cut(tc.output, tc.choice)
 		if !found || !strings.Contains(before, want) {
 			t.Errorf("missing size and limit before %s: %s", tc.choice, tc.output)

@@ -8,6 +8,7 @@ antigravity: .agents/skills/, AGENTS.md
 claude-code: .claude/skills/, CLAUDE.md
 cursor: .agents/skills/, .claude/skills/, AGENTS.md
 shared skills: .agents/skills/
+Wrote .agents/.gitignore and .agents/.acr-applied.json.
 stderr
 shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific

@@ -56,13 +56,21 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	}
 	defer root.Close()
 	// State the command cannot load is the command's to refuse.
-	before, _, _ := dependency.LoadRootStateFiles(root)
+	before, _, beforeErr := dependency.LoadRootStateFiles(root)
 	result, commandErr := application.inner.Execute(ctx, invocation)
 	if err := realize.VerifyProjectRoot(root); err != nil {
 		return result, applyError(commandErr, err, invocation.ProjectDirectory)
 	}
 	after, files, err := dependency.LoadRootStateFiles(root)
 	if err != nil {
+		// Recovery has its own reader. Only collapse failures of the same live
+		// project file, so a new post-command failure still gets reported.
+		var repeated *dependency.ProjectDecodeError
+		failure, ok := errors.AsType[*cli.Error](commandErr)
+		if ok && errors.As(err, &repeated) && errors.Is(beforeErr, repeated) && errors.Is(commandErr, repeated) {
+			retry := cli.RecoveryCommand(ctx, invocation.Command, nil)
+			return result, cli.NewActionableError(*failure).WithMessage("Could not load %s: %s\nFix the YAML, then run %s.", dependency.ProjectFilename, repeated, retry)
+		}
 		return result, applyError(commandErr, err, invocation.ProjectDirectory)
 	}
 	// Resolution can now fail before first-install setup is stored. Report an
@@ -88,6 +96,18 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return result, commandErr
 	}
 	notices, err := apply(ctx, root, after.Project, &result)
+	// Install may already have reported this file.
+	if result.LockPolicyPath != "" && !strings.Contains(result.Message, result.LockPolicyPath) {
+		confirmation := "Wrote " + result.LockPolicyPath + "."
+		switch {
+		case result.Message == "":
+			result.Message = confirmation
+		case invocation.Command == cli.CommandInit:
+			result.Message = confirmation + "\n" + result.Message
+		default:
+			result.Message = strings.TrimRight(result.Message, "\n") + "\n" + confirmation
+		}
+	}
 	result.Notices = append(result.Notices, notices...)
 	return result, applyError(commandErr, err, invocation.ProjectDirectory)
 }
@@ -146,11 +166,6 @@ func apply(ctx context.Context, root *os.Root, project dependency.Project, resul
 		project, written, err = write(ctx, root)
 		if written {
 			result.LockPolicyPath = IgnorePath
-			result.Message = strings.TrimRight(result.Message, "\n")
-			if result.Message != "" {
-				result.Message += "\n"
-			}
-			result.Message += "Wrote " + IgnorePath + "."
 		}
 		if err != nil || project.Freshness == "" {
 			return nil, err

@@ -17,6 +17,7 @@ Applied realization. Native destinations:
 antigravity: .agents/skills/, AGENTS.md
 codex: .agents/skills/, .codex/scripts/, AGENTS.md
 shared skills: .agents/skills/
+Wrote .agents/.gitignore and .agents/.acr-applied.json.
 stderr
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.

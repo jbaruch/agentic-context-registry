@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -88,7 +87,7 @@ func checkSchemaVersion(filename string, version, maximum int) error {
 		return diagnostic.WithAdvice(fmt.Errorf("unsupported %s schemaVersion %d", filename, version), "upgrade acr to a version that supports it")
 	}
 	if version < MinimumSchemaVersion {
-		return cli.WithCommand(fmt.Errorf("unsupported %s schemaVersion %d", filename, version), "install with a supported project file", "install")
+		return diagnostic.WithAdvice(fmt.Errorf("unsupported %s schemaVersion %d", filename, version), "restore a supported project file before installing")
 	}
 	return nil
 }

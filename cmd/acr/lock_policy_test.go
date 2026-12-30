@@ -39,8 +39,8 @@ func TestInitWritesTheLockRuleForItsPolicy(t *testing.T) {
 	project := newLockPolicyProject(t)
 
 	run := project.run(0, "init", "--agent", "codex", "--freshness", "outdated", "--non-interactive")
-	if run.stderr != "" {
-		t.Fatalf("init reported: %s", run.stderr)
+	if run.stderr != "" || !strings.HasSuffix(strings.TrimSpace(run.stdout), " SOURCE") {
+		t.Fatalf("init reported: %s %s", run.stdout, run.stderr)
 	}
 	if got := readProjectFile(t, project, ".agents/.gitignore"); got != lockCommitBlock {
 		t.Fatalf(".agents/.gitignore = %q, want %q", got, lockCommitBlock)
@@ -109,7 +109,11 @@ func TestFirstInstallAndPolicyChangeKeepTheLockRuleCurrent(t *testing.T) {
 	}
 
 	// A later install that stores another policy flips the rule in place.
-	project.run(0, "install", source, "--freshness", "outdated", "--non-interactive")
+	project.run(2, "install", source, "--freshness", "outdated", "--non-interactive")
+	if lockCommittable(t, project) {
+		t.Fatal("unconfirmed install changed the lock rule")
+	}
+	confirmInstall(t, project, "1\n", 0, source, "--freshness", "outdated")
 	const want = lockCommitBlock + "/.acr-applied.json\n"
 	if got := readProjectFile(t, project, ".agents/.gitignore"); got != want {
 		t.Fatalf("after outdated: .agents/.gitignore = %q, want %q", got, want)

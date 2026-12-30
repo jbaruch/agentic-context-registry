@@ -7,10 +7,9 @@ acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
 copilot cannot load 1 script from jbaruch/coding-policy.
 grok cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
-Nothing was written. Then retry: acr install --non-interactive --project '<project>'
+  - Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor).
+  - Remove the unsupported selection or artifact.
+Nothing was written.
 
 multiple adapters
 $ acr install --non-interactive
@@ -18,5 +17,6 @@ exit 4
 stdout
 stderr
 acr install: grok cannot load 1 script from jbaruch/coding-policy.
-  - Remove the unsupported selection or artifact.
-Nothing was written. Then retry: acr install --non-interactive --project '<project>'
+Remove grok: acr init --agent antigravity --agent claude-code --agent cursor --shared-skills --non-interactive --project '<project>'
+Then retry: acr install --agent antigravity --agent claude-code --agent cursor --shared-skills --non-interactive --project '<project>'
+Nothing was written.

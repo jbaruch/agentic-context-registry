@@ -25,7 +25,7 @@ func (executor outdatedExecutor) execute(ctx context.Context, root string) (Resu
 		return Result{}, err
 	}
 	if report.Recovery != "" {
-		return Result{Notices: []Notice{{Code: "dependency_needs_attention", Message: report.Recovery, JSONOnly: true}}}, nil
+		return Result{Notices: []Notice{{Code: cli.CodeDependencyNeedsAttention, Message: report.Recovery, JSONOnly: true}}}, nil
 	}
 	// A held steady state is not a session-start finding: the barrier is
 	// working as declared, so only actionable rows reach the hook.

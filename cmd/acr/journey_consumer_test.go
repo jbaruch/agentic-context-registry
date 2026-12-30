@@ -288,10 +288,10 @@ func journeyInstallRefusals(t *testing.T) int {
 		want string
 	}{
 		{args: []string{"install", "", "--non-interactive"}, exit: 2, want: "source must not be empty"},
-		// A name that is not github:owner/repository is usage. The complete
-		// diagnostic includes usage guidance and the local-directory hint, and
-		// it does not ask the operator to file an issue.
-		{args: []string{"install", "not-a-source", "--non-interactive"}, exit: 2, want: "acr install: invalid source \"not-a-source\"\nuse github:owner/repository with lowercase canonical names\nreview the command usage and retry\nto install a local directory, use \"./not-a-source\"\n"},
+		// A name that is not github:owner/repository is usage. The diagnostic is
+		// one line with the local-directory form and does not ask the operator
+		// to file an issue.
+		{args: []string{"install", "not-a-source", "--non-interactive"}, exit: 2, want: "acr install: \"not-a-source\" is not a source. Use owner/repository (for example jbaruch/coding-policy) or \"./not-a-source\" for a local directory\n"},
 		{args: []string{"install", "github:example/missing", "--non-interactive"}, exit: 1, want: "github:example/missing"},
 		{args: []string{"install", "github:example/alpha", "--hold", "--non-interactive"}, exit: 2, want: "--hold"},
 	}

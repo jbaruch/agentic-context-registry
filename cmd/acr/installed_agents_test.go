@@ -224,7 +224,7 @@ func TestVerifiedGrokExplicitRefusal(t *testing.T) {
 	runner, root, stderr := firstInstallCLI(t, true, "")
 	addStandaloneScript(t, filepath.Join(root, "local package"))
 	code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none", "--non-interactive", "--agent", "claude-code", "--agent", "cursor", "--agent", "grok"})
-	if code != cli.ExitUsage {
+	if code != cli.ExitConflict {
 		t.Errorf("refusal exit %d: %s", code, stderr)
 	}
 	for _, path := range []string{dependency.ProjectFilename, dependency.LockFilename} {
@@ -232,13 +232,13 @@ func TestVerifiedGrokExplicitRefusal(t *testing.T) {
 			t.Errorf("after refusal %s: %v", path, err)
 		}
 	}
-	_, retry, ok := strings.Cut(stderr.String(), "Retry with acr install ")
+	_, retry, ok := strings.Cut(stderr.String(), "Remove grok: acr install ")
 	if !ok {
 		t.Fatalf("no retry in %q", stderr)
 	}
 	// Let the shell parse the command exactly as pasted, then run the
 	// recovered argv through the same CLI.
-	command := "acr() { printf '%s\\0' \"$@\"; }\nacr install " + strings.TrimSuffix(retry, "\n")
+	command := "acr() { printf '%s\\0' \"$@\"; }\nacr install " + strings.SplitN(retry, "\n", 2)[0]
 	output, err := exec.Command("/bin/sh", "-c", command).Output()
 	if err != nil {
 		t.Fatal(err)
@@ -300,7 +300,7 @@ func testVerifiedSelection(t *testing.T, skills bool, commands, want []string) {
 
 func TestVerifiedGrokOfferInExplicitStatus(t *testing.T) {
 	runner, root, stderr := firstInstallCLI(t, false, "", "claude", "cursor-agent", "grok")
-	if code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none", "--agent", "claude-code", "--agent", "cursor", "--lock-only"}); code != 0 {
+	if code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none", "--agent", "claude-code", "--agent", "cursor", "--lock-only", "--non-interactive"}); code != 0 {
 		t.Fatalf("install exit %d: %s", code, stderr)
 	}
 	if !strings.Contains(stderr.String(), "acr init --agent claude-code --agent cursor --agent grok") {
@@ -313,7 +313,7 @@ func TestVerifiedGrokOfferInExplicitStatus(t *testing.T) {
 		}
 	}
 	stderr.Reset()
-	if code := runner.Run(t.Context(), []string{"check", "--project", root}); code != 0 || !strings.Contains(stderr.String(), "acr init --agent claude-code --agent cursor --agent grok") {
+	if code := runner.Run(t.Context(), []string{"check", "--project", root}); code != 0 || !strings.Contains(stderr.String(), "Also installed here: grok. To choose agents, run acr init --project") {
 		t.Fatalf("explicit check exit %d: %s", code, stderr)
 	}
 }
@@ -363,7 +363,7 @@ func TestFirstInstallChecksRenderedAntigravityRoot(t *testing.T) {
 			}
 			status := runner.Run(t.Context(), args)
 			if tc.explicit {
-				if status != cli.ExitUsage || !strings.Contains(stderr.String(), "24,000") {
+				if status != cli.ExitConflict || !strings.Contains(stderr.String(), "24,000") || !strings.Contains(stderr.String(), "Remove antigravity: ") {
 					t.Fatalf("explicit selection: %d %s", status, stderr)
 				}
 				for _, name := range []string{"agents.yaml", ".agents/registry.lock", ".agents/.gitignore"} {

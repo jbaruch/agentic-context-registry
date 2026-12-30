@@ -5,113 +5,57 @@ stdout
 stderr
 acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
-Nothing was written. Then retry: acr install --non-interactive --project '<project>'
+  - Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor).
+Nothing was written.
 
 Enter
 $ acr install
 exit 4
 stdout
 stderr
-Which agent should deliver plugin scripts for Antigravity?
-  1) codex — select antigravity, codex
-  2) claude-code — select antigravity, claude-code
-  3) cursor — select antigravity, cursor
-  4) Cancel
-Answer with a number or a name: acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
+acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
-Nothing was written. Then retry: acr install --project '<project>'
+  - Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor).
+Nothing was written.
 
 Cancel
 $ acr install
 exit 4
 stdout
 stderr
-Which agent should deliver plugin scripts for Antigravity?
-  1) codex — select antigravity, codex
-  2) claude-code — select antigravity, claude-code
-  3) cursor — select antigravity, cursor
-  4) Cancel
-Answer with a number or a name: acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
+acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent claude-code --non-interactive --project '<project>'
-  - Or run acr init --agent antigravity --agent cursor --non-interactive --project '<project>'
-Nothing was written. Then retry: acr install --project '<project>'
+  - Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor).
+Nothing was written.
 
 Codex
-$ acr install
-exit 0
-stdout
-Dependency state updated in agents.yaml and .agents/registry.lock.
-Applied realization. Native destinations:
-antigravity: .agents/skills/, AGENTS.md
-codex: .agents/skills/, .codex/scripts/, AGENTS.md
-shared skills: .agents/skills/
-stderr
-Which agent should deliver plugin scripts for Antigravity?
-  1) codex — select antigravity, codex
-  2) claude-code — select antigravity, claude-code
-  3) cursor — select antigravity, cursor
-  4) Cancel
-Answer with a number or a name: shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
-local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
-do not commit this local row.
-
-Claude with import
-$ acr install
-exit 0
-stdout
-Dependency state updated in agents.yaml and .agents/registry.lock.
-Applied realization. Native destinations:
-antigravity: .agents/skills/, AGENTS.md
-claude-code: .claude/scripts/, .claude/skills/, AGENTS.md
-shared skills: .agents/skills/
-Obsolete native files removed: 1.
-stderr
-Which agent should deliver plugin scripts for Antigravity?
-  1) codex — select antigravity, codex
-  2) claude-code — select antigravity, claude-code
-  3) cursor — select antigravity, cursor
-  4) Cancel
-Answer with a number or a name: shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
-local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
-do not commit this local row.
-
-init host prompt
-$ acr init --agent antigravity --freshness none
+$ acr init --agent antigravity --agent codex
 exit 0
 stdout
 Selected agents in agents.yaml with freshness none:
 antigravity, codex
 To load the locked plugins, run acr realize --project '<project>'
 stderr
-Which agent should deliver plugin scripts for Antigravity?
-  1) codex — select antigravity, codex
-  2) claude-code — select antigravity, claude-code
-  3) cursor — select antigravity, cursor
-  4) Cancel
-Answer with a number or a name:\x20
-realize host prompt
+shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
+
+Claude with import
+$ acr init --agent antigravity --agent claude-code
+exit 0
+stdout
+Selected agents in agents.yaml with freshness none:
+antigravity, claude-code
+To load the locked plugins, run acr realize --project '<project>'
+stderr
+shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
+
+realize with host
 $ acr realize
 exit 0
 stdout
 Applied realization. Native destinations:
 antigravity: .agents/skills/, AGENTS.md
-codex: .agents/skills/, .codex/scripts/, AGENTS.md
+claude-code: .claude/scripts/, .claude/skills/, AGENTS.md
 shared skills: .agents/skills/
-Obsolete native files removed: 5.
 stderr
-Which agent should deliver plugin scripts for Antigravity?
-  1) codex — select antigravity, codex
-  2) claude-code — select antigravity, claude-code
-  3) cursor — select antigravity, cursor
-  4) Cancel
-Answer with a number or a name: local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
+local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.
-shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.

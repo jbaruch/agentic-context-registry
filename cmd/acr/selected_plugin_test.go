@@ -725,9 +725,14 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 			t.Fatalf("selected first install did not report the changed project: %s", refused.stderr)
 		}
 		project.assertUnchanged(configured, "selected first install after project state changed")
-		project.run(0, install...)
+		retry := project.run(cli.ExitUsage, install...)
+		if !strings.Contains(retry.stderr, "saved agents cursor") {
+			t.Fatalf("retry did not explain the concurrent selection: %s", retry.stderr)
+		}
+		project.assertUnchanged(configured, "retry with conflicting agent flags")
+		project.run(0, "install", source+"#alpha", "--non-interactive", "--lock-only")
 		state := loadJourneyState(t, project)
-		if len(state.Project.Dependencies) != 2 || len(state.Lock.Dependencies) != 2 {
+		if !slices.Equal(state.Project.Agents, []string{"cursor"}) || len(state.Project.Dependencies) != 2 || len(state.Lock.Dependencies) != 2 {
 			t.Fatalf("retry dropped a declaration or lock row: %#v", state)
 		}
 		for i, selector := range []string{"#alpha", "#beta"} {

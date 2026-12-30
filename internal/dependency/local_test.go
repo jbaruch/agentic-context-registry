@@ -164,7 +164,7 @@ func TestLocalInstallRefreshAndMachineBinding(t *testing.T) {
 	if err != nil || len(outdated.Dependencies) != 1 || outdated.Dependencies[0].Actionable() || outdated.Dependencies[0].Status != OutdatedLocal {
 		t.Fatalf("outdated report: %+v %v", outdated, err)
 	}
-	if message := outdatedMessage(outdated, "."); !strings.HasPrefix(message, "github:owner/plugin: local directory is not authorized") {
+	if message := outdatedMessage(outdated, "."); !strings.HasPrefix(message, "github:owner/plugin: local directory \""+source+"\" is not authorized on this machine") {
 		t.Fatalf("outdated message for local dependency: %q", message)
 	}
 	result, err = service.InstallLocal(ctx, project, source, false)
@@ -332,6 +332,26 @@ func TestLocalCanonicalDirectoryAndInvalidAuthorization(t *testing.T) {
 	}
 	_, _, err = service.resolver.MaterializeLockedAt(ctx, project, result.Dependencies[0])
 	requireLocalCode(t, err, cli.CodeLocalSourceUnavailable)
+}
+
+func TestLocalInstallIgnoresOtherStalePath(t *testing.T) {
+	project, source, service, _ := localFixture(t)
+	parent := filepath.Join(t.TempDir(), "parent")
+	moved := filepath.Join(parent, "other")
+	if err := ExtractPackageArchive(packageArchiveFor(t, "owner/other", "1.0.0", "other\n"), moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.InstallLocal(t.Context(), project, moved, false); err != nil {
+		t.Fatal(err)
+	}
+	// A file in place of the parent makes the old path fail with ENOTDIR.
+	if err := os.RemoveAll(parent); err != nil {
+		t.Fatal(err)
+	}
+	writeLocalTestFile(t, filepath.Dir(parent), "parent", "", 0o600)
+	if _, err := service.InstallLocal(t.Context(), project, source, false); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestLocalSchemaContractsAndDowngrade(t *testing.T) {
@@ -518,5 +538,20 @@ func TestDryRunLocalNoticeEscapesPathInText(t *testing.T) {
 	output := stdout.String() + stderr.String()
 	if exitCode != cli.ExitSuccess || strings.Contains(output, "\x1b") || !strings.Contains(output, `Would authorize local directory `+filepath.Dir(hostile)+`/src\u001b[31m on this machine.`) {
 		t.Fatalf("Run(install --dry-run) exit = %d, output = %q", exitCode, output)
+	}
+}
+
+func TestSwitchToLocalKeepsAuthoredProject(t *testing.T) {
+	project, source, service, _ := localFixture(t)
+	const before = "# owner\r\nschemaVersion: 5\r\nfreshness: none\r\nagents: [codex]\r\nsharedSkills: false # private\r\ntrack_realized: false\r\ndependencies:\r\n  - {source: 'github:zeta/plugin', requested: latest} # sibling\r\n  - source: github:owner/plugin # identity\r\n    requested: latest # version\r\n"
+	writeStateFixture(t, project, before, "schemaVersion: 5\n")
+	if _, err := service.InstallLocal(t.Context(), project, source, false); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestFile(t, filepath.Join(project, ProjectFilename))
+	// Only the two fields in the selected row may change.
+	want := strings.Replace(before, "requested: latest # version", "requested: local # version", 1)
+	if strings.Replace(got, "path: "+source+"\r\n    ", "", 1) != want {
+		t.Fatalf("switching to local changed unrelated bytes:\n%s", got)
 	}
 }

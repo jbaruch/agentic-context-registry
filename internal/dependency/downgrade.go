@@ -82,7 +82,7 @@ func applyDowngradeChoice(project string, previous Declaration, existing *Locked
 		return declaration, false, nil
 	}
 	if previous.Hold != nil && !provenNotNewerThanLock(existing, declaration.Requested) {
-		return Declaration{}, false, fmt.Errorf("%s is held at %s behind the %s barrier, and %s is not proven older than the held release; a held dependency moves forward only through '%s', so review the barrier and resume before installing %s",
+		return Declaration{}, false, fmt.Errorf("%s is held at %s behind the %s barrier, and %s is not proven older than the held release; a held dependency moves forward only through `%s`, so review the barrier and resume before installing %s",
 			declaration.Source, previous.Hold.Pin, cli.DiagnosticToken(previous.Hold.Rejected), declaration.Requested, cli.ProjectCommand(project, "acr", "resume", declaration.Source), declaration.Requested)
 	}
 	switch choice {

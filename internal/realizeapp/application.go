@@ -38,16 +38,20 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 		}
 	}
 	message := err.TextMessage()
-	if untouched && command == cli.CommandInit && len(err.Choices) != 0 {
-		message += "\nNothing was written."
-	} else if untouched {
-		retry := cli.RecoveryCommand(ctx, command, nil)
-		if command == cli.CommandCheck {
+	if untouched {
+		// Check refuses as realize does, so it names the realize retry.
+		retry := ""
+		switch {
+		case len(err.Choices) > 0 && command == cli.CommandCheck:
+			retry = cli.AfterSetupCommand(ctx, cli.CommandRealize)
+		case len(err.Choices) > 0:
+			retry = cli.AfterSetupCommand(ctx, command)
+		case command == cli.CommandCheck:
 			retry = cli.RecoveryCommand(ctx, cli.CommandRealize, agents)
 		}
 		completesCommand := strings.HasSuffix(message, "run "+retry)
 		message += "\nNothing was written."
-		if !completesCommand {
+		if retry != "" && !completesCommand {
 			message += " Then retry: " + retry
 		}
 	}
@@ -92,7 +96,7 @@ func NewWindowsApplication(github dependency.GitHub) cli.Application {
 func checkWindowsSource(invocation cli.Invocation) error {
 	scheme, err := dependency.SourceScheme(invocation.Source)
 	if err != nil || scheme != dependency.SchemeGitHub || invocation.LocalPath != "" || invocation.Reconcile ||
-		len(invocation.Agents) != 0 || invocation.FreshnessExplicit || invocation.IfMissing || invocation.Downgrade != cli.DowngradeUnset {
+		len(invocation.Agents) != 0 || invocation.SharedSkills || invocation.FreshnessExplicit || invocation.IfMissing || invocation.Downgrade != cli.DowngradeUnset {
 		return dependency.WindowsProjectRefusal("Windows install and uninstall require an explicit remote GitHub source and an existing Codex configuration\nsetup and pinning options are not available")
 	}
 	return nil
@@ -111,7 +115,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandCheck:
 		mode = realize.ModeCheck
 	case cli.CommandVerify:
-		return verify(invocation.ProjectDirectory)
+		return verify(cli.RecoveryProject(ctx, invocation.ProjectDirectory))
 	case cli.CommandUninstall:
 		return application.uninstall(ctx, invocation)
 	case cli.CommandInstall, cli.CommandUpdate:
@@ -120,7 +124,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		authorize := func(projectDirectory string) error {
 			err := dependency.AuthorizePendingLocalRecovery(projectDirectory)
 			if local := dependency.LocalCLIError(err); local != nil {
-				local.Message = local.Code + ": local recovery authorization could not be verified. To recover, preserve the owning worktree, journal and recovery record. Locate or restore the verified owning project with its original Git registration and matching authorization, then retry 'acr prepare-exclusion' there. If you cannot verify the owner or authorization, leave the records intact and escalate."
+				local.Message = local.Code + ": local recovery authorization could not be verified. To recover, preserve the owning worktree, journal and recovery record. Locate or restore the verified owning project with its original Git registration and matching authorization, then change to that restored project and retry with `" + cli.ProjectCommand(".", "acr", "prepare-exclusion") + "`. If you cannot verify the owner or authorization, leave the records intact and escalate."
 				local.Actionable = true
 				return local
 			}
@@ -153,7 +157,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		var output cli.Result
 		if result.RolledBack {
 			output = cli.Result{Message: rollbackMessage, Value: map[string]bool{"rolledBack": true}}
-			if errors.Is(err, errNoAgentsSelected) {
+			if errors.Is(err, ErrNoAgentsSelected) {
 				return output, cli.NewActionableError(cli.Error{
 					ExitCode: cli.ExitOperational, Code: "realization_failed", Cause: err,
 					Message: "Realization did not run because no agents are configured. Retry your original setup command.",
@@ -163,8 +167,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		failure := realizationError(ctx, err, invocation)
 		var scoped *cli.Error
 		if result.dependencyRecovery != "" && errors.As(failure, &scoped) {
-			scoped.Message = scoped.Code + ": " + result.dependencyRecovery
-			scoped.TextMessage, scoped.Actionable = scoped.Message, true
+			scoped.TextMessage = scoped.Code + ": " + result.dependencyRecovery
+			scoped.Message, scoped.Actionable = strings.ReplaceAll(scoped.TextMessage, "\n", "; "), true
 		}
 		return output, failure
 	}
@@ -200,7 +204,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		if invocation.DryRun {
 			outcome = "nothing would be realized"
 		}
-		result.Message += "\nNo agents are configured in " + dependency.ProjectFilename + ", so " + outcome + ".\nRun '" + cli.ProjectCommand(invocation.ProjectDirectory, "acr", "init") + "' to select agents."
+		result.Message += "\nNo agents are configured in " + dependency.ProjectFilename + ", so " + outcome + ".\nRun `" + cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "init") + "` to select agents."
 		return result, nil
 	}
 	mode := realize.ModeApply
@@ -230,6 +234,12 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		return result, afterResolveError(ctx, err, invocation, change.Changed)
 	}
 	message := realizationMessage(mode, realized)
+	if invocation.Command == cli.CommandInstall && len(realized.setupFiles) > 0 {
+		if changeCount(realized.Plan) == 0 {
+			message = "No native changes for " + strings.Join(realized.Agents, ", ") + "."
+		}
+		message += "\nWrote " + strings.Join(realized.setupFiles, " and ") + "."
+	}
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
@@ -319,6 +329,10 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 // SourceSchemeError is that argument's typed refusal. Any other error from
 // the check stays operational, as a source read from stored state does.
 func (application *Application) uninstall(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	if invocation.Source == "" {
+		return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true,
+			Message: "usage: " + cli.UsageLine(cli.CommandUninstall) + installedSources(invocation.ProjectDirectory, "\n")}
+	}
 	if _, err := dependency.SourceScheme(invocation.Source); err != nil {
 		var invalid *dependency.SourceSchemeError
 		if errors.As(err, &invalid) {
@@ -333,23 +347,47 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 				ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err,
 			})
 		}
-		return cli.Result{}, uninstallError(ctx, err, invocation)
+		failure := uninstallError(ctx, err, invocation)
+		var undeclared *cli.Error
+		if errors.As(failure, &undeclared) && undeclared.Code == cli.CodeDependencyNotDeclared {
+			undeclared.Actionable = true
+			undeclared.Message += installedSources(invocation.ProjectDirectory, ". ")
+			undeclared.TextMessage += installedSources(invocation.ProjectDirectory, "\n")
+		}
+		return cli.Result{}, failure
 	}
 	return cli.Result{
 		PackageContents: result.contents,
-		Message:         uninstallMessage(result, invocation.ProjectDirectory, invocation.DryRun, invocation.LockOnly),
+		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
 		Notices:         realizationNotices(invocation, result.Notices, false),
 	}, nil
 }
 
+// installedSources lists what uninstall can remove, so a wrong or missing
+// SOURCE leads to the right one.
+func installedSources(project, separator string) string {
+	state, err := dependency.LoadState(project)
+	if err != nil {
+		return ""
+	}
+	if len(state.Project.Dependencies) == 0 {
+		return separator + "No dependencies are installed."
+	}
+	sources := make([]string, 0, len(state.Project.Dependencies))
+	for _, declaration := range state.Project.Dependencies {
+		sources = append(sources, diagnostic.Escape(declaration.Source))
+	}
+	return separator + "Installed: " + strings.Join(sources, ", ") + "."
+}
+
 func uninstallError(ctx context.Context, err error, invocation cli.Invocation) error {
-	if notDeclared := dependency.NotDeclaredCLIError(err, invocation.ProjectDirectory); notDeclared != nil {
+	if notDeclared := dependency.NotDeclaredCLIError(cli.RecoveryProject(ctx, ""), err); notDeclared != nil {
 		return notDeclared
 	}
 	var remaining *RemainingPackagesError
 	if errors.As(err, &remaining) {
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: "remaining_packages_unavailable", Message: err.Error(), Cause: err}
+		return &cli.Error{ExitCode: cli.ExitOperational, Code: "remaining_packages_unavailable", Message: err.Error(), TextMessage: remaining.TextMessage(), Actionable: true, Cause: err}
 	}
 	return realizationError(ctx, err, invocation)
 }
@@ -357,7 +395,7 @@ func uninstallError(ctx context.Context, err error, invocation cli.Invocation) e
 // uninstallMessage names the removed release, how many targets were deleted
 // outright, how many kept unmanaged content, and the agents it covered. Under
 // --lock-only nothing was realized, so it names the follow-up instead.
-func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, lockOnly bool) string {
+func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	deleted, spliced := 0, 0
 	for _, operation := range result.Plan.Operations {
 		if operation.Kind != realize.OperationRemove {
@@ -380,16 +418,12 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 	if lockOnly && dryRun && result.VendorTreeRemoval != nil {
 		return fmt.Sprintf("Would remove %s from %s and %s and delete the entire vendor tree at %s.", removed, dependency.ProjectFilename, dependency.LockFilename, result.VendorTreeRemoval.Path)
 	}
-	if lockOnly && dryRun {
-		return fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
-	}
-	if lockOnly && len(result.unselected) != 0 {
-		// Plain realize selects nothing here; only --agent reaches the outputs.
-		return fmt.Sprintf("%s %s from %s and %s.\nRun '%s' to remove its native outputs.",
-			verb, removed, dependency.ProjectFilename, dependency.LockFilename, cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
-	}
 	if lockOnly {
-		return fmt.Sprintf("%s %s from %s and %s%s", verb, removed, dependency.ProjectFilename, dependency.LockFilename, dependency.RealizeFollowUp(projectDirectory))
+		message := fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
+		if result.followUp != "" {
+			message += "\n" + result.followUp
+		}
+		return message
 	}
 	effects := "Deleted %d target(s) and spliced %d shared target(s)"
 	if dryRun {
@@ -442,7 +476,7 @@ func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, s
 func realizationError(ctx context.Context, err error, invocation cli.Invocation) error {
 	command := invocation.Command
 	var usage *cli.Error
-	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_failed" || usage.Code == "realization_conflict") {
+	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "setup_cancelled" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
 		return usage
 	}
 	if duplicate := duplicateConfigRefusal(ctx, err, command, "Nothing was written."); duplicate != nil {
@@ -506,9 +540,9 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 				lines = append(lines, "resolve the conflicting managed content")
 			}
 			if command == cli.CommandRealize || command == cli.CommandUninstall {
-				lines[len(lines)-1] += ", then retry the original " + string(command) + " command"
+				lines[len(lines)-1] += ", then retry your original command"
 			}
-			lines[len(lines)-1] += ", then run '" + cli.AgentProjectCommand(invocation.ProjectDirectory, invocation.Agents, "check") + "'"
+			lines[len(lines)-1] += ", then run `" + cli.ProjectCommand(cli.RecoveryProject(ctx, ""), "acr", "check") + "`"
 			conflict.Actionable = true
 		}
 		conflict.TextMessage = strings.Join(lines, "\n")

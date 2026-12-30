@@ -74,7 +74,7 @@ func TestSharedSkillPathsKeepFittingAntigravityRoot(t *testing.T) {
 		strings.Replace(checked, "acr check:", "acr realize:", 1) != realized {
 		t.Fatalf("check exit %d:\n%s\nrealize exit %d:\n%s", checkStatus, checked, realizeStatus, realized)
 	}
-	for _, want := range []string{"AGENTS.md with package rules comes to 24,0", "bytes; Antigravity reads 24,000.", "\nRemove Antigravity: acr init --agent claude-code "} {
+	for _, want := range []string{"AGENTS.md with package rules comes to 24,0", "bytes; Antigravity reads 24,000.", "\nRemove antigravity: acr init --agent claude-code "} {
 		if !strings.Contains(realized, want) {
 			t.Errorf("refusal lacks %q:\n%s", want, realized)
 		}

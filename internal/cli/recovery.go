@@ -13,17 +13,90 @@ import (
 
 type commandLineKey struct{}
 type commandLine struct {
-	command  Command
-	project  string
-	options  [][]string
-	operands []string
+	firstInstall bool
+	command      Command
+	project      string
+	options      [][]string
+	operands     []string
 }
 
 // RecoveryCommand carries the caller's arguments to the recovery step. A new
 // command inherits only options its own parser accepts. A retry keeps its operands.
 func RecoveryCommand(ctx context.Context, command Command, agents []string) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
-	return line.recoveryCommand(command, agents)
+	return line.recoveryCommand(command, agents, false)
+}
+
+// InitAgentFlags carries the complete agent selection and its sharing opt-in.
+func InitAgentFlags(agents []string, shared bool) []string {
+	var args []string
+	for _, agent := range agents {
+		args = append(args, "--agent", agent)
+	}
+	if shared && slices.Contains(agents, "antigravity") {
+		args = append(args, "--shared-skills")
+	}
+	return args
+}
+
+// WithSetupPolicy keeps the chosen policy when a setup retry bypasses the picker.
+func WithSetupPolicy(ctx context.Context, command Command, policy string) context.Context {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	line.firstInstall = command == CommandInstall
+	if policy != "" && !slices.ContainsFunc(line.options, func(option []string) bool {
+		return option[0] == "--freshness" || strings.HasPrefix(option[0], "--freshness=")
+	}) {
+		line.options = append(slices.Clone(line.options), []string{"--freshness", policy})
+	}
+	return context.WithValue(ctx, commandLineKey{}, line)
+}
+
+// IsFirstInstall reports whether the install command can save setup and package together.
+func IsFirstInstall(ctx context.Context) bool {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	return line.firstInstall
+}
+
+// AfterSetupCommand finishes the original operation after applying a setup choice.
+// First-install choices already include their own install command.
+func AfterSetupCommand(ctx context.Context, command Command) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	switch {
+	case line.command == CommandInstall || command == CommandInit:
+		return ""
+	default:
+		return line.recoveryCommand(command, []string{}, false)
+	}
+}
+
+// SetupRecoveryCommand carries a verified selection through setup and the original install.
+func SetupRecoveryCommand(ctx context.Context, agents []string, shared bool) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	if line.firstInstall {
+		return line.recoveryCommand(CommandInstall, agents, shared)
+	}
+	setup := line.recoveryCommand(CommandInit, agents, shared)
+	if line.command != CommandInit {
+		apply := line
+		apply.options = slices.DeleteFunc(slices.Clone(line.options), func(option []string) bool { return option[0] == "--dry-run" })
+		if len(apply.options) != len(line.options) {
+			setup += "\nWhen ready to save this selection, run " + apply.recoveryCommand(CommandInit, agents, shared)
+		}
+	}
+	if line.command == CommandInstall {
+		setup += "\nThen retry: " + line.recoveryCommand(CommandInstall, agents, shared)
+	}
+	return setup
+}
+
+// InstallAfterSetupCommand retries the original install with the saved setup.
+func InstallAfterSetupCommand(ctx context.Context) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	line.options = slices.DeleteFunc(slices.Clone(line.options), func(option []string) bool {
+		name, _, _ := strings.Cut(option[0], "=")
+		return name == "--freshness"
+	})
+	return line.recoveryCommand(CommandInstall, []string{}, false)
 }
 
 // RealizeRecoveryCommand retains the effective project and preview mode even
@@ -36,7 +109,7 @@ func RealizeRecoveryCommand(ctx context.Context, project string, agents []string
 	if dryRun && !slices.ContainsFunc(line.options, func(option []string) bool { return option[0] == "--dry-run" }) {
 		line.options = append(slices.Clone(line.options), []string{"--dry-run"})
 	}
-	return line.recoveryCommand(CommandRealize, agents)
+	return line.recoveryCommand(CommandRealize, agents, false)
 }
 
 // ReviewSelectionCommand keeps the original scope when discovery suggests a runner.
@@ -49,14 +122,12 @@ func (line commandLine) withReviewRunner(runner string) string {
 	if runner != "" {
 		line.options = append([][]string{{"--runner", runner}}, line.options...)
 	}
-	return line.recoveryCommand(CommandReview, nil)
+	return line.recoveryCommand(CommandReview, nil, false)
 }
 
-func (line commandLine) recoveryCommand(command Command, agents []string) string {
+func (line commandLine) recoveryCommand(command Command, agents []string, shared bool) string {
 	args := []string{"acr", string(command)}
-	for _, agent := range agents {
-		args = append(args, "--agent", agent)
-	}
+	args = append(args, InitAgentFlags(agents, shared)...)
 	for _, option := range line.options {
 		name, _, _ := strings.Cut(option[0], "=")
 		if name == "--project" || name == "--agent" && (agents != nil || command != line.command) {
@@ -69,7 +140,7 @@ func (line commandLine) recoveryCommand(command Command, agents []string) string
 		}
 		args = append(args, option...)
 	}
-	if command == CommandInit && len(agents) > 0 && !slices.Contains(args, "--non-interactive") {
+	if (command == CommandInit || command == CommandInstall) && len(agents) > 0 && !slices.Contains(args, "--non-interactive") {
 		args = append(args, "--non-interactive")
 	}
 	if command != line.command {
@@ -78,12 +149,28 @@ func (line commandLine) recoveryCommand(command Command, agents []string) string
 	return renderProjectCommand(args, line.project, line.operands)
 }
 
-// RecoveryProject returns the original project directory for a continuation.
+// RecoveryProject returns the original project directory for a continuation:
+// an absolute path to the same directory that joins relative local paths the
+// same way, so it serves both file access and printed commands.
 func RecoveryProject(ctx context.Context, fallback string) string {
 	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok && line.project != "" {
 		return line.project
 	}
 	return fallback
+}
+
+// GitCommand directs Git to the selected checkout using its own directory option.
+func GitCommand(project string, args ...string) string {
+	return ProjectCommand("", append([]string{"git", "-C", project}, args...)...)
+}
+
+// RealizeCommand selects the recorded owners of native outputs when a project has no configured agents.
+func RealizeCommand(project string, agents []string) string {
+	words := []string{"acr", "realize"}
+	for _, agent := range agents {
+		words = append(words, "--agent", agent)
+	}
+	return ProjectCommand(project, words...)
 }
 
 // ProjectCommand quotes a command and its project for use from a shell.

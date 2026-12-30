@@ -110,14 +110,13 @@ func TestCapabilityOutput(t *testing.T) {
 				selectAgents("antigravity")
 				run("unattended", "", 4, "install", "--non-interactive")
 				run("Enter", "\n", 4, "install")
-				run("Cancel", "4\n", 4, "install")
-				run("Codex", "1\n", 0, "install")
+				run("Cancel", "2\n", 4, "install")
+				run("Codex", "", 0, "init", "--agent", "antigravity", "--agent", "codex")
 				selectAgents("antigravity")
+				reverify2Put(t, p.root, "AGENTS.md", "Project instructions.\n", 0644)
 				reverify2Put(t, p.root, "CLAUDE.md", "@AGENTS.md\n", 0644)
-				run("Claude with import", "2\n", 0, "install")
-				run("init host prompt", "1\n", 0, "init", "--agent", "antigravity", "--freshness", "none")
-				selectAgents("antigravity")
-				run("realize host prompt", "1\n", 0, "realize")
+				run("Claude with import", "", 0, "init", "--agent", "antigravity", "--agent", "claude-code")
+				run("realize with host", "", 0, "realize")
 			case "host-recovery":
 				lock("coding-policy")
 				selectAgents("antigravity")
@@ -192,7 +191,9 @@ func TestCapabilityOutput(t *testing.T) {
 	}
 }
 
-func recoveryProject(t *testing.T, mixed bool) *journeyProject {
+// Grok cannot load the package's standalone script, so removing it is the
+// one recovery that keeps Antigravity and Codex.
+func recoveryProject(t *testing.T) *journeyProject {
 	t.Helper()
 	p := newJourneyProject(t, nil)
 	parent := t.TempDir()
@@ -203,24 +204,28 @@ func recoveryProject(t *testing.T, mixed bool) *journeyProject {
 	capabilityPackage(t, parent, "ux-hooks", 1, 1, 1)
 	addStandaloneScript(t, filepath.Join(parent, "ux-hooks"))
 	p.run(0, "install", "file:../ux-hooks", "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
-	settings := "schemaVersion: 7\nagents: [antigravity"
-	if mixed {
-		settings += ", grok"
-	}
-	settings += "] # routing\nfreshness: none\ndependencies:\n  - {source: github:jbaruch/ux-hooks, requested: local, path: ../ux-hooks}\n# team notes\n"
+	settings := "schemaVersion: 7\nagents: [antigravity, grok, codex] # routing\nfreshness: none\ndependencies:\n  - {source: github:jbaruch/ux-hooks, requested: local, path: ../ux-hooks}\n# team notes\n"
 	reverify2Put(t, p.root, "agents.yaml", "# team header\n"+settings, 0644)
 	return p
 }
 
 func TestCapabilityRecoveryKeepsComments(t *testing.T) {
-	for _, answer := range []string{"1", "2"} {
+	t.Run("cancel", func(t *testing.T) {
+		p := recoveryProject(t)
+		before := p.snapshot()
+		cancelled := p.runTerminal("cancel\n", 2, "install")
+		if !strings.Contains(cancelled.stderr, "cancelled") || strings.Contains(cancelled.stderr, "Then retry:") {
+			t.Fatal(cancelled.stderr)
+		}
+		p.assertUnchanged(before, "cancelled recovery")
+	})
+	for _, answer := range []string{"1", "antigravity+codex"} {
 		t.Run(answer, func(t *testing.T) {
-			p := recoveryProject(t, false)
-			master, slave := openTerminalPair(t)
-			if _, err := master.WriteString(answer + "\n"); err != nil {
-				t.Fatal(err)
+			p := recoveryProject(t)
+			p.runTerminal(answer+"\n", 0, "install")
+			if got := loadJourneyState(t, p).Project.Agents; !slices.Equal(got, []string{"antigravity", "codex"}) {
+				t.Fatalf("choice %q saved %v", answer, got)
 			}
-			p.runStdin(slave, 0, "install")
 			data, err := os.ReadFile(p.path("agents.yaml"))
 			if err != nil {
 				t.Fatal(err)
@@ -235,108 +240,97 @@ func TestCapabilityRecoveryKeepsComments(t *testing.T) {
 }
 
 func TestCapabilityRecoveryCommands(t *testing.T) {
-	for _, scenario := range []string{"host", "mixed", "install"} {
-		for choice := range 3 {
-			t.Run(fmt.Sprintf("%s/%d", scenario, choice), func(t *testing.T) {
-				p := recoveryProject(t, scenario == "mixed")
-				invoking := t.TempDir()
-				paste := t.TempDir()
-				args := []string{"init", "--agent=antigravity", "--non-interactive"}
-				if scenario == "install" {
-					capabilityPackage(t, filepath.Dir(p.root), "another", 1, 1, 0)
-					args = []string{"install", "file:../another", "--freshness", "outdated", "--non-interactive"}
-				} else if scenario == "mixed" {
-					args = append(args, "--agent", "grok")
-					paste = p.root
-				} else {
-					args = append(args, "--freshness=outdated")
+	binary := journeyBuiltBinary(t)
+	for _, scenario := range []string{"keep", "install"} {
+		t.Run(scenario, func(t *testing.T) {
+			p := recoveryProject(t)
+			invoking := t.TempDir()
+			paste := t.TempDir()
+			args := []string{"init", "--agent=antigravity", "--agent", "grok", "--agent", "codex", "--freshness=outdated", "--non-interactive"}
+			if scenario == "install" {
+				// Reach capability preflight with an already selected policy.
+				settings := readProjectFile(t, p, "agents.yaml")
+				reverify2Put(t, p.root, "agents.yaml", strings.Replace(settings, "freshness: none", "freshness: outdated", 1), 0644)
+				capabilityPackage(t, filepath.Dir(p.root), "another", 1, 1, 0)
+				args = []string{"install", "file:../another", "--freshness", "outdated", "--non-interactive"}
+			}
+			target, err := filepath.Rel(invoking, p.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(binary, append(args, "--project", target)...)
+			cmd.Dir = invoking
+			output, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 4 {
+				t.Fatalf("capability refusal: %v: %s", err, output)
+			}
+			refusal := string(output)
+			var choices, retries []string
+			for line := range strings.SplitSeq(refusal, "\n") {
+				if _, command, ok := strings.Cut(line, "Then retry: "); ok {
+					retries = append(retries, command)
 				}
-				target, err := filepath.Rel(invoking, p.root)
-				if err != nil {
-					t.Fatal(err)
+				if _, command, ok := strings.Cut(line, "Remove grok: "); ok {
+					choices = append(choices, command)
 				}
-				cmd := exec.Command(journeyBuiltBinary(t), append(args, "--project", target)...)
-				cmd.Dir = invoking
-				var stderr strings.Builder
-				cmd.Stderr = &stderr
-				err = cmd.Run()
-				if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 4 {
-					t.Fatalf("expected refusal: %v\n%s", err, stderr.String())
+			}
+			if len(choices) != 1 {
+				t.Fatalf("expected one choice in %s", refusal)
+			}
+			saved := pasteRecovery(t, paste, choices[0])
+			project := loadJourneyState(t, p).Project
+			if project.Freshness != "outdated" {
+				t.Errorf("recovery saved freshness %q: %s", project.Freshness, saved)
+			}
+			if !slices.Equal(project.Agents, []string{"antigravity", "codex"}) {
+				t.Fatalf("recovery saved %v", project.Agents)
+			}
+			followup := ""
+			for line := range strings.SplitSeq(saved, "\n") {
+				if cmd, ok := strings.CutPrefix(line, "To load the locked plugins, run "); ok {
+					followup = cmd
 				}
-				var choices []string
-				var retry string
-				for line := range strings.SplitSeq(stderr.String(), "\n") {
-					if _, command, ok := strings.Cut(line, "Then retry: "); ok {
-						retry = command
-					}
-					if _, command, ok := strings.Cut(line, "acr init --agent"); ok {
-						choices = append(choices, "acr init --agent"+command)
-					}
+			}
+			if followup == "" {
+				t.Fatalf("missing realization command in %s", saved)
+			}
+			pasteRecovery(t, paste, followup)
+			if scenario == "install" {
+				if len(retries) != 1 {
+					t.Fatalf("missing install command in %s", refusal)
 				}
-				if len(choices) != 3 {
-					t.Fatalf("expected three choices in %s", stderr.String())
+				pasteRecovery(t, paste, retries[0])
+				if len(loadJourneyState(t, p).Project.Dependencies) != 2 {
+					t.Fatal("install retry lost its source")
 				}
-
-				output := pasteRecovery(t, paste, choices[choice])
-				project := loadJourneyState(t, p).Project
-				if scenario != "mixed" && project.Freshness != "outdated" {
-					t.Errorf("recovery saved freshness %q: %s", project.Freshness, output)
+			}
+			data, err := os.ReadFile(p.path("agents.yaml"))
+			if err != nil || !strings.Contains(string(data), "# team header\n") || !strings.Contains(string(data), "] # routing\n") || !strings.Contains(string(data), "# team notes\n") {
+				t.Errorf("recovery lost project layout: %s, %v", data, err)
+			}
+			for _, dir := range []string{invoking, paste} {
+				if _, err := os.Stat(filepath.Join(dir, "agents.yaml")); !os.IsNotExist(err) {
+					t.Errorf("unexpected caller state: %v", err)
 				}
-				want := []string{"antigravity", []string{"codex", "claude-code", "cursor"}[choice]}
-				if !slices.Equal(project.Agents, want) {
-					t.Errorf("recovery selected %v, want %v", project.Agents, want)
-				}
-				followup := ""
-				for line := range strings.SplitSeq(output, "\n") {
-					if cmd, ok := strings.CutPrefix(line, "To load the locked plugins, run "); ok {
-						followup = cmd
-					}
-				}
-				if followup == "" {
-					t.Fatalf("missing realization command in %s", output)
-				}
-				pasteRecovery(t, paste, followup)
-				if scenario == "install" {
-					if retry == "" {
-						t.Fatalf("missing install command in %s", stderr.String())
-					}
-					pasteRecovery(t, paste, retry)
-					if len(loadJourneyState(t, p).Project.Dependencies) != 2 {
-						t.Fatal("install retry lost its source")
-					}
-				}
-				data, err := os.ReadFile(p.path("agents.yaml"))
-				if err != nil || !strings.Contains(string(data), "# team header\n") || !strings.Contains(string(data), "] # routing\n") || !strings.Contains(string(data), "# team notes\n") {
-					t.Errorf("recovery lost project layout: %s, %v", data, err)
-				}
-				for _, dir := range []string{invoking, paste} {
-					if dir != p.root {
-						if _, err := os.Stat(filepath.Join(dir, "agents.yaml")); !os.IsNotExist(err) {
-							t.Errorf("unexpected caller state: %v", err)
-						}
-					}
-				}
-			})
-		}
+			}
+		})
 	}
 }
 
 func TestCapabilityRecoveryPreview(t *testing.T) {
-	p := recoveryProject(t, false)
+	p := recoveryProject(t)
 	before := p.snapshot()
-	r := p.run(4, "init", "--agent", "antigravity", "--track", "--dry-run", "--freshness", "outdated", "--json")
+	r := p.run(4, "init", "--agent", "grok", "--agent", "antigravity", "--agent", "codex", "--track", "--dry-run", "--freshness", "outdated", "--json")
 	message, ok := journeyError(t, r.stderr)["message"].(string)
 	if !ok {
 		t.Fatal(r.stderr)
 	}
-
 	var previews int
 	for line := range strings.SplitSeq(message, "\n") {
-		if !strings.Contains(line, "acr init --agent") {
+		if !strings.HasPrefix(line, "Remove ") {
 			continue
 		}
-		_, suffix, ok := strings.Cut(line, "acr init --agent")
-		cmd := "acr init --agent" + suffix
+		_, cmd, ok := strings.Cut(line, ": ")
 		if !ok {
 			t.Fatal(line)
 		}
@@ -354,8 +348,8 @@ func TestCapabilityRecoveryPreview(t *testing.T) {
 		p.assertUnchanged(before, cmd)
 		previews++
 	}
-	if previews != 3 {
-		t.Fatalf("expected three previews in %s", message)
+	if previews != 1 {
+		t.Fatalf("expected one preview in %s", message)
 	}
 }
 
@@ -374,10 +368,10 @@ func TestPreflightRenderedRuleLimit(t *testing.T) {
 			}
 			before := p.snapshot()
 			if command == "install" {
-				p.run(2, "install", plugin, "--agent", "codex", "--agent", "antigravity", "--freshness", "none", "--non-interactive")
+				p.run(4, "install", plugin, "--agent", "codex", "--agent", "antigravity", "--freshness", "none", "--non-interactive")
 			} else {
 				out := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--non-interactive")
-				if strings.Contains(out.stderr, "Remove Cursor:") || !strings.Contains(out.stderr, "Remove Antigravity:") {
+				if strings.Contains(out.stderr, "Remove cursor:") || !strings.Contains(out.stderr, "Remove antigravity:") {
 					t.Fatal(out.stderr)
 				}
 				p.run(4, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
@@ -432,31 +426,6 @@ func TestGrokRuleHostRefusal(t *testing.T) {
 				t.Fatalf("override refusal: %s", out.stderr)
 			}
 			p.assertUnchanged(before, "Grok host refusal")
-		})
-	}
-}
-
-func TestKeepCursorRecoveryDropsConflictingGrok(t *testing.T) {
-	for name, descriptor := range map[string]string{
-		"duplicate name":  "---\nname: skill-01\ndescription: Conflicting skill.\n---\nDifferent content.\n",
-		"unclosed header": "---\nname: skill-02\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			p := newJourneyProject(t, nil)
-			dir := t.TempDir()
-			capabilityPackage(t, dir, "large", 1, 1, 2)
-			plugin := filepath.Join(dir, "large")
-			reverify2Put(t, plugin, "rules/rule-01.md", strings.Repeat("a", 24001)+"\n", 0644)
-			reverify2Put(t, plugin, "skills/skill-02/SKILL.md", descriptor, 0644)
-			p.run(0, "install", plugin, "--agent", "cursor", "--lock-only", "--freshness", "none", "--non-interactive")
-			out := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--agent", "grok", "--non-interactive")
-			_, line, ok := strings.Cut(out.stderr, "Remove Antigravity: ")
-			line, _, _ = strings.Cut(line, "\n")
-			if !ok || !strings.Contains(line, "--agent cursor") || strings.Contains(line, "--agent grok") {
-				t.Fatal(out.stderr)
-			}
-			p.run(0, "init", "--agent", "cursor", "--non-interactive")
-			p.run(0, "realize")
 		})
 	}
 }
@@ -594,25 +563,40 @@ func TestInitExpandsAntigravityToAllSix(t *testing.T) {
 }
 
 func TestGrokScopedRecoveryCommands(t *testing.T) {
-
-	for _, command := range []string{"check", "init"} {
+	for _, command := range []string{"install", "check", "init"} {
 		t.Run(command, func(t *testing.T) {
 			p := newJourneyProject(t, nil)
 			dir := t.TempDir()
 			const manifest = "schemaVersion: 1\nname: example/scripts\nversion: 1.0.0\nsource: {repository: https://github.com/example/scripts}\nartifacts:\n  scripts: [{id: work, path: work.sh}]\n"
 			reverify2Put(t, dir, "agent-plugin.yaml", manifest, 0644)
 			reverify2Put(t, dir, "work.sh", "#!/bin/sh\nexit 0\n", 0755)
+			refusal := p.run(4, "install", dir, "--agent", "grok", "--agent", "antigravity", "--freshness", "none", "--non-interactive")
+			if command == "install" {
+				_, retry, found := strings.Cut(refusal.stderr, "acr install ")
+				if !found {
+					t.Fatal(refusal.stderr)
+				}
+				line, _, _ := strings.Cut(retry, "\n")
+				pasteRecovery(t, t.TempDir(), "acr install "+line)
+				if !slices.Equal(loadJourneyState(t, p).Project.Agents, []string{"antigravity", "codex"}) {
+					t.Fatal(refusal.stderr)
+				}
+				return
+			}
 			p.run(0, "install", dir, "--agent", "codex", "--freshness", "none", "--non-interactive")
 			out := p.run(4, command, "--agent", "grok", "--agent", "codex")
-			_, retry, ok := strings.Cut(out.stderr, "Then retry: ")
-			retry, _, _ = strings.Cut(retry, "\n")
-			if !ok || !strings.Contains(retry, "--agent grok --agent codex") {
+			if command == "init" {
+				_, line, ok := strings.Cut(out.stderr, "Remove grok: ")
+				if !ok {
+					t.Fatal(out.stderr)
+				}
+				line, _, _ = strings.Cut(line, "\n")
+				pasteRecovery(t, t.TempDir(), line)
+				if !slices.Equal(loadJourneyState(t, p).Project.Agents, []string{"codex"}) {
+					t.Fatal(out.stderr)
+				}
+			} else if strings.Contains(out.stderr, "Then retry: acr check --agent grok") {
 				t.Fatal(out.stderr)
-			}
-			p.run(0, "uninstall", "github:example/scripts", "--non-interactive")
-			pasteRecovery(t, t.TempDir(), retry)
-			if command == "init" && !slices.Equal(loadJourneyState(t, p).Project.Agents, []string{"codex", "grok"}) {
-				t.Fatal("retry lost requested agents")
 			}
 		})
 	}
@@ -630,7 +614,7 @@ func TestInitMigratedRuleLimit(t *testing.T) {
 	journeyGit(t, p.root, "add", "CLAUDE.md")
 	before := p.snapshot()
 	out := p.run(4, "init", "--agent", "cursor", "--agent", "antigravity", "--non-interactive")
-	if strings.Contains(out.stderr, "Remove Cursor:") || !strings.Contains(out.stderr, "Remove Antigravity:") {
+	if strings.Contains(out.stderr, "Remove cursor:") || !strings.Contains(out.stderr, "Remove antigravity:") {
 		t.Fatal(out.stderr)
 	}
 	p.run(4, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
@@ -684,7 +668,7 @@ func TestRuleRecoveryWithCodexOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := p.run(4, "realize", "--non-interactive")
-	if _, choices, found := strings.Cut(out.stderr, "Remove Antigravity: "); found {
+	if _, choices, found := strings.Cut(out.stderr, "Remove antigravity: "); found {
 		line, _, _ := strings.Cut(choices, "\n")
 		if strings.Contains(line, "--agent codex") {
 			t.Fatalf("recovery leaves Codex without rules: %s", line)
@@ -719,6 +703,33 @@ func TestRuleOverrideWithMissingUserImport(t *testing.T) {
 				}
 			}
 			p.assertUnchanged(before, cmd)
+		}
+	}
+}
+
+func TestFirstInstallConflictCommands(t *testing.T) {
+	p := newJourneyProject(t, nil)
+	parent := t.TempDir()
+	capabilityPackage(t, parent, "plugin", 1, 1, 1)
+	addStandaloneScript(t, filepath.Join(parent, "plugin"))
+	args := []string{"install", filepath.Join(parent, "plugin"), "--project", p.root, "--agent", "grok", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--dry-run", "--non-interactive"}
+	cmd := exec.Command(journeyBuiltBinary(t), args...)
+	output, err := cmd.CombinedOutput()
+	if err == nil || cmd.ProcessState.ExitCode() != 4 {
+		t.Fatalf("%v: %s", err, output)
+	}
+	// Removing Antigravity or Codex still leaves Grok without the script.
+	if strings.Contains(string(output), "Remove antigravity: ") || strings.Contains(string(output), "Remove codex: ") {
+		t.Fatal(string(output))
+	}
+	for removed, remaining := range map[string]string{"grok": "antigravity, codex"} {
+		_, tail, ok := strings.Cut(string(output), "Remove "+removed+": ")
+		if !ok {
+			t.Fatal(string(output))
+		}
+		line, _, _ := strings.Cut(tail, "\n")
+		if preview := pasteRecovery(t, parent, line); !strings.Contains(preview, remaining) {
+			t.Fatal(preview)
 		}
 	}
 }

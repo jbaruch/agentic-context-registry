@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -44,14 +43,17 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, r
 // commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (result cli.Result, err error) {
 	ctx = adapter.WithSkillSettings(ctx)
+	if invocation.Command == cli.CommandInstall && !invocation.Reconcile {
+		if err := dependency.ValidateInstallSource(ctx, invocation); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	if application.interactive(invocation) && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
-		ctx = realizeapp.WithHostChoice(ctx, application.chooseHost)
+		ctx = realizeapp.WithSelectionChoice(ctx, application.chooseSelection)
 	}
 	if invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandInit {
-		invocation.ProjectDirectory, err = filepath.Abs(invocation.ProjectDirectory)
-		if err != nil {
-			return cli.Result{}, setupError(realize.WrapProjectAccessError("resolve project directory", err))
-		}
+		// Detection, the rule preview and installation read one directory.
+		invocation.ProjectDirectory = cli.RecoveryProject(ctx, invocation.ProjectDirectory)
 	}
 	invocation, err = application.expandAllAgents(ctx, invocation)
 	if err != nil {
@@ -60,106 +62,101 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInit {
 		return application.initialize(ctx, invocation)
 	}
-	firstInstall, err := needsInstallSetup(invocation)
+	first, err := application.setupInstall(ctx, &invocation)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	var verified *cli.PackageContents
-	var lockOnlyPackage *dependency.SetupPackage
-	if firstInstall {
-		pkg := &dependency.SetupPackage{}
-		if invocation.LockOnly {
-			lockOnlyPackage = pkg
-		}
-		ctx = dependency.WithSetupPackage(ctx, pkg)
+	if first != nil {
+		ctx = dependency.WithSetupPackage(ctx, &first.pkg)
 		defer func() {
-			if cleanupErr := pkg.Close(); cleanupErr != nil {
+			if cleanupErr := first.pkg.Close(); cleanupErr != nil {
 				err = dependency.WithPackageCleanup(err, cleanupErr)
 			}
 		}()
-		invocation.ChooseInstallSetup = func(contents cli.PackageContents) (*cli.InstallSetup, error) {
-			verified = &contents
-			selection, err := application.chooseSetup(ctx, invocation, false, verified, pkg)
-			if err != nil {
-				return nil, setupError(err)
-			}
-			return &cli.InstallSetup{Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track}, nil
-		}
-	}
-	var accepted []string
-	var changed []cli.Notice
-	if !firstInstall {
-		// A first install just asked which agents to select, so the user chose.
-		accepted, changed, err = application.offerUnselected(ctx, &invocation)
-		if err != nil {
-			return cli.Result{}, setupError(err)
-		}
 	}
 	result, err = application.inner.Execute(ctx, invocation)
 	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
 		result, err = application.chooseDowngrade(ctx, invocation)
 	}
-	if err != nil && accepted != nil {
-		// The command's typed error renders alone, so the kept yes gets a notice.
-		result.Notices = append(result.Notices, application.notRealizedNotice(invocation.ProjectDirectory, accepted))
-	}
-	switch {
-	case changed != nil:
-		result.Notices = append(result.Notices, changed...)
-	case application.reportsUnselected(invocation) && ((err == nil && result.ExitCode == cli.ExitSuccess) || reportsDrift(err)) && (!firstInstall || len(invocation.Agents) > 0):
-		if verified == nil {
-			verified = result.PackageContents
+	// A first install without --agent just chose the selection.
+	if application.reportsUnselected(invocation) && ((err == nil && result.ExitCode == cli.ExitSuccess) || reportsDrift(err)) && (first == nil || len(invocation.Agents) > 0) {
+		contents := result.PackageContents
+		var lockOnly *dependency.SetupPackage
+		if first != nil && first.verified != nil {
+			contents = first.verified // A lock-only first install also verified its package.
+			if invocation.LockOnly {
+				lockOnly = &first.pkg
+			}
 		}
-		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, verified, lockOnlyPackage)...)
+		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, contents, lockOnly, application.interactive(invocation))...)
 	}
 	return result, err
 }
 
-func (application *Application) chooseHost(ctx context.Context, kind realizeapp.Choice, options []realizeapp.SelectionOption, note string) (string, error) {
-	question := Question{ID: "delivery-agent", Prompt: "Which agent should deliver plugin scripts for Antigravity?", Kind: QuestionSingleChoice, Cancel: "cancel"}
-	if kind == realizeapp.RuleConsumer {
-		question.Prompt = "Which agent should ACR keep for these rules?"
+func (application *Application) chooseSelection(ctx context.Context, options []realizeapp.SelectionOption, note string) (*realizeapp.SelectionOption, error) {
+	question := Question{ID: "delivery-agent", Prompt: note + "\nWhich agents should ACR keep?", Kind: QuestionSingleChoice}
+	for i, option := range options {
+		agents := strings.Join(option.Agents, "+")
+		question.Options = append(question.Options, Option{Value: agents, Label: agents, Selected: i == 0})
 	}
-	if note != "" {
-		question.Prompt = note + "\n" + question.Prompt
-	}
-	for _, option := range options {
-		agent := option.Name
-		label := strings.Join(option.Agents, ", ")
-		if len(option.Agents) > 1 {
-			label = agent + " — select " + label
-		}
-		question.Options = append(question.Options, Option{Value: agent, Label: label})
-	}
-	question.Options = append(question.Options, Option{Value: "cancel", Label: "Cancel"})
 	answer, err := application.prompter.Ask(ctx, question)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] == "cancel" {
-		return "", nil
-	}
-	return answer.Values[0], nil
-}
-
-// needsInstallSetup checks the first-install boundary before resolving a package.
-func needsInstallSetup(invocation cli.Invocation) (bool, error) {
-	if invocation.Command != cli.CommandInstall || (invocation.Source == "" && invocation.LocalPath == "") {
-		return false, nil
-	}
-	configured, err := setup.Configured(invocation.ProjectDirectory)
-	if err != nil || configured {
-		return false, err
-	}
-	if err := dependency.ValidateInstallSource(invocation); err != nil {
-		return false, err
-	}
-	if !invocation.DryRun {
-		if err := realize.CheckSetupMutation(invocation.ProjectDirectory, invocation.Track); err != nil {
-			return false, err
+	if !answer.Cancelled && len(answer.Values) == 1 {
+		for i, row := range question.Options {
+			if row.Value == answer.Values[0] {
+				return &options[i], nil
+			}
 		}
 	}
-	return true, nil
+	return nil, cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Actionable: true}.WithMessage("setup cancelled. Nothing was written.")
+}
+
+// firstInstall is the setup a first install binds to package verification:
+// the verified contents, once setup asked, and the package borrowed for the
+// rule preview until the command returns.
+type firstInstall struct {
+	verified *cli.PackageContents
+	pkg      dependency.SetupPackage
+}
+
+func (application *Application) setupInstall(ctx context.Context, invocation *cli.Invocation) (*firstInstall, error) {
+	if invocation.Command != cli.CommandInstall {
+		return nil, nil
+	}
+	invocation.CheckInstallSetup = func(original []byte, proposed cli.InstallSetup) error {
+		return application.checkInstallSetup(ctx, *invocation, original, proposed)
+	}
+	configured, err := setup.Configured(invocation.ProjectDirectory)
+	if err != nil {
+		return nil, err
+	}
+	if !configured && invocation.Reconcile && !invocation.LockOnly && !invocation.DryRun && !invocation.FreshnessExplicit && len(invocation.Agents) == 0 {
+		return nil, application.chooseBareInstallAgents(ctx, invocation)
+	}
+	if configured || invocation.Reconcile {
+		if len(invocation.Agents) == 0 && !invocation.FreshnessExplicit {
+			return nil, nil
+		}
+		return nil, application.installSelection(ctx, invocation)
+	}
+	// Bind first setup to verification so the installer commits both together.
+	if !invocation.DryRun {
+		if err := realize.CheckSetupMutation(invocation.ProjectDirectory, invocation.Track); err != nil {
+			return nil, err
+		}
+	}
+	first := &firstInstall{}
+	invocation.ChooseInstallSetup = func(contents cli.PackageContents) (*cli.InstallSetup, error) {
+		first.verified = &contents
+		selection, err := application.chooseSetup(ctx, *invocation, false, first.verified, &first.pkg)
+		if err != nil {
+			return nil, setupError(err)
+		}
+		return &cli.InstallSetup{Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track}, nil
+	}
+	return first, nil
 }
 
 // chooseDowngrade asks the three-option rollback question and re-invokes the
@@ -228,6 +225,9 @@ func realizesProject(command cli.Command) bool {
 // Keep coverage available to explicit checks and structured status readers.
 func (application *Application) reportsUnselected(invocation cli.Invocation) bool {
 	command := invocation.Command
+	if application.interactive(invocation) && command != cli.CommandCheck {
+		return false
+	}
 	switch command {
 	case cli.CommandUpdate, cli.CommandRealize:
 		return application.prompter.Interactive() || invocation.Output == cli.OutputJSON || invocation.NonInteractive ||
@@ -238,80 +238,9 @@ func (application *Application) reportsUnselected(invocation cli.Invocation) boo
 	return realizesProject(command)
 }
 
-// asks reports whether this run can realize additions and may prompt. On a
-// configured project --agent narrows realize but install ignores it.
-func (application *Application) asks(invocation cli.Invocation) bool {
-	narrowed := invocation.Command == cli.CommandRealize && len(invocation.Agents) != 0
-	return realizesProject(invocation.Command) && !invocation.DryRun && !invocation.LockOnly && !narrowed && application.interactive(invocation)
-}
-
-// offerUnselected asks to add installed agents the project does not select
-// and writes a yes before the command runs, changing only the agents field and
-// only if agents.yaml still holds the bytes read before asking. It returns the selection a
-// yes wrote, or, when another acr init changed agents.yaml meanwhile, the
-// notice that replaces the usual one. A pending journal that blocks the write
-// leaves the offer to the notice: realization owns that recovery.
-func (application *Application) offerUnselected(ctx context.Context, invocation *cli.Invocation) (accepted []string, changed []cli.Notice, err error) {
-	if !application.asks(*invocation) {
-		return nil, nil, nil
-	}
-	configured, err := setup.Configured(invocation.ProjectDirectory)
-	if err != nil || !configured {
-		return nil, nil, nil
-	}
-	stored, snapshot, err := setup.StoredSnapshot(invocation.ProjectDirectory)
-	if err != nil {
-		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix the reported problem, then run '" + cli.ProjectCommand(invocation.ProjectDirectory, "acr", "init") + "'."}}, nil
-	}
-	offer, ok := application.unselectedFrom(ctx, invocation.ProjectDirectory, stored, nil, nil)
-	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {
-		return nil, nil, nil
-	}
-	if realize.CheckSetupMutation(invocation.ProjectDirectory, false) != nil {
-		return nil, nil, nil
-	}
-	answer, err := application.prompter.Ask(ctx, Question{
-		ID:     "unselected-agents",
-		Prompt: "Installed but not selected in " + dependency.ProjectFilename + ": " + strings.Join(offer.missing, ", ") + ". Add to agents.yaml now?",
-		Kind:   QuestionSingleChoice,
-		Cancel: "no",
-		Options: []Option{
-			{Value: "yes", Label: "yes — select " + strings.Join(offer.proposed, ", ")},
-			{Value: "no", Label: "no — leave agents.yaml as it is", Selected: true},
-		},
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
-		return nil, nil, nil
-	}
-	if invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandRealize {
-		invocation.OfferedAgents = offer.proposed
-		invocation.OfferedAgainst = snapshot.Content
-		return nil, nil, nil
-	}
-	layout := projectLayout(ctx, invocation.ProjectDirectory, stored, nil, nil)
-	selected, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, snapshot, offer.proposed, layout)
-	if err != nil || selected.Written {
-		return selected.Stored, nil, err
-	}
-	changed = application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, nil, nil)
-	reason := dependency.ProjectFilename + " changed while ACR asked, so the yes was not written; it now selects " + selectionText(selected.Stored) + "."
-	if len(selected.Conflicts) != 0 {
-		reason = "the yes was not written, because " + refusedSelection(selected.Conflicts, "")
-	}
-	if len(changed) == 0 {
-		changed = []cli.Notice{{Code: "installed_agent_not_selected", Message: reason}}
-	} else {
-		changed[0].Message = reason + "\n" + changed[0].Message
-	}
-	return nil, changed, nil
-}
-
 // notRealizedNotice reports the live selection after a failed command. The
 // realize advice holds only while the accepted agents are still selected.
-func (application *Application) notRealizedNotice(projectDirectory string, accepted []string) cli.Notice {
+func (application *Application) notRealizedNotice(ctx context.Context, projectDirectory string, accepted []string) cli.Notice {
 	live, err := dependency.LoadProject(projectDirectory)
 	if err != nil {
 		return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: "could not re-read " + dependency.ProjectFilename + " after the error (" + err.Error() + "), so the accepted agents may no longer be selected; check which agents it selects before running '" + cli.ProjectCommand(projectDirectory, "acr", "realize") + "'."}
@@ -321,7 +250,7 @@ func (application *Application) notRealizedNotice(projectDirectory string, accep
 			return cli.Notice{Code: cli.CodeSelectedAgentsChanged, Message: dependency.ProjectFilename + " changed after you accepted " + strings.Join(accepted, ", ") + " and now selects " + selectionText(live.Agents) + "; the accepted agents are no longer all selected."}
 		}
 	}
-	return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: dependency.ProjectFilename + " now selects " + strings.Join(live.Agents, ", ") + "; run '" + cli.ProjectCommand(projectDirectory, "acr", "realize") + "' after fixing the error."}
+	return cli.Notice{Code: cli.CodeSelectedAgentsNotRealized, Message: "Saved " + strings.Join(live.Agents, ", ") + " in agents.yaml. After fixing the error, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)}
 }
 
 // selectionText names a selection, saying so when it is empty.
