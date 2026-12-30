@@ -152,7 +152,11 @@ func nativeFailure(name string, stderr attemptFailure, streamErr, waitErr error)
 		if detail, ok := errors.AsType[*diagnostic.AdviceError](streamErr); ok {
 			streamErr = detail.Diagnosis
 		}
-		return diagnostic.WithAdvice(fmt.Errorf("%s exited unsuccessfully: %w", name, errors.Join(waitErr, streamErr)), "check the native account, model and CLI compatibility")
+		if streamErr != nil {
+			// The exit is the failure. Only show what was wrong with the output.
+			waitErr = fmt.Errorf("%w\n%v", waitErr, streamErr)
+		}
+		return diagnostic.WithAdvice(fmt.Errorf("%s exited unsuccessfully: %w", name, waitErr), "check the native account, model and CLI compatibility")
 	}
 	if waitErr != nil {
 		return diagnostic.WithAdvice(fmt.Errorf("%s: %w (%w)", name, cause, waitErr), advice)
@@ -221,7 +225,7 @@ func (s *reviewStderr) Write(p []byte) (int, error) {
 	if cause := classifyNativeFailure(text); cause != errAgentFailed && (s.failure == "" || cause != "authentication failed") {
 		s.failure = cause
 	}
-	const overlap = len("exceeded your monthly quota") - 1
+	const overlap = len("access token could not be refreshed") - 1
 	s.tail = strings.Clone(text[max(0, len(text)-overlap):])
 	return len(p), nil
 }

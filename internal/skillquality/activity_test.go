@@ -75,6 +75,7 @@ func TestReviewToolCallFields(t *testing.T) {
 		{`{"toolCalls":[],"toolRequests":{},"tool_call_id":"","tool_use_id":null}`, false},
 		{`{"command":"summary","arguments":{"file":"report"},"input":{"tokenCount":17}}`, false},
 		{`{"serverTools":{"provider":"github","items":[]},"containsBuiltInFileEditRequest":false}`, false},
+		{`{"numToolCalls":1}`, true},
 		{`{"numToolCalls":0,"toolDefinitionsTokens":17,"finishReason":"stop"}`, false},
 	} {
 		review := agentReview{runner: "copilot"}

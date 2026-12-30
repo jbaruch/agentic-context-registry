@@ -83,7 +83,7 @@ printf '%s\n' "$@" > "$0.args"
 				if tc.name == "invalid answer" && !strings.Contains(stderr, `"usage":{"cached_input_tokens":7}`) {
 					t.Fatal(stderr)
 				}
-				if tc.name == "malformed" || tc.name == "incomplete with nonzero exit" || tc.name == "invalid answer" || tc.name == "two finals" {
+				if tc.name == "malformed" || tc.name == "invalid answer" || tc.name == "two finals" {
 					expected = "review_response_invalid"
 				}
 				if code != cli.ExitOperational || len(stdout) != 0 || !strings.Contains(stderr, expected) || strings.Contains(stderr, "private") {

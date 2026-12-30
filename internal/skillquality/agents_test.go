@@ -359,6 +359,7 @@ func TestAmbiguousAgentExecutable(t *testing.T) {
 			t.Parallel()
 			bin, project := t.TempDir(), t.TempDir()
 			writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
+			writeFile(t, filepath.Join(project, "second/SKILL.md"), reviewSkill)
 			exe := filepath.Join(bin, "agent")
 			body := "#!/bin/bash\nset -euo pipefail\nif [[ $1 == --help ]]; then\necho help >> \"$0.probes\"\necho '" + tc.help + "'\nelse\necho started > \"$0.started\"\nexit 12\nfi\n"
 			if err := os.WriteFile(exe, []byte(body), 0700); err != nil {
@@ -371,7 +372,7 @@ func TestAmbiguousAgentExecutable(t *testing.T) {
 			if _, err := os.Stat(exe + ".probes"); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("bare discovery ran agent --help: %v", err)
 			}
-			code, _, stderr = runReviewFixture(t, bin, project, "", "SKILL.md", "--runner", "cursor")
+			code, _, stderr = runReviewFixture(t, bin, project, "", "--runner", "cursor")
 			if code != 1 || !strings.Contains(stderr, "review_runner_unavailable") {
 				t.Fatal(stderr)
 			}
@@ -633,7 +634,7 @@ func TestProjectReviewFailureCause(t *testing.T) {
 		{"antigravity", "agy", fmt.Sprintf(`{"event":"result","result":{"status":"SUCCESS","response":%s}}`, answer), `{"event":"result","result":{"status":"ERROR"}}`},
 		{"cursor", "cursor-agent", result, `{"type":"error"}`},
 	} {
-		for _, scenario := range []string{"named", "duplicate", "unnamed", "inventory"} {
+		for _, scenario := range []string{"named", "duplicate", "unnamed", "crashed", "inventory"} {
 			if scenario == "inventory" && tc.exe != "claude" {
 				continue
 			}
@@ -661,6 +662,8 @@ func TestProjectReviewFailureCause(t *testing.T) {
 					wantCode = "review_response_invalid"
 				case "inventory":
 					stream, warning = `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, ""
+				case "crashed":
+					stream, warning = "malformed", "connection reset"
 				case "unnamed":
 					stream, warning = `{"type":"error","event":"error","message":"service interrupted"}`, ""
 				case "named":
