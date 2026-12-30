@@ -520,7 +520,10 @@ func TestPickerActions(t *testing.T) {
 			args = append(args, "file:"+t.TempDir())
 		}
 		_, stderr, exit := runSetupCLI(t, app, args...)
-		if !strings.Contains(frames.String(), "Enter "+test.action) || strings.Contains(frames.String(), "Enter save") || len(hashTree(t, root)) != 0 {
+		agents, freshness, _ := strings.Cut(frames.String(), "\x1b[?1049l")
+		action := "Enter " + test.action
+		if !strings.Contains(agents, action) || !strings.Contains(freshness, action) ||
+			strings.Contains(frames.String(), "Enter save") || len(hashTree(t, root)) != 0 {
 			t.Errorf("%s exit %d: %s, frames %s", test.command, exit, stderr, frames.String())
 		}
 	}
@@ -919,8 +922,8 @@ func TestPickerInstallPolicyConfirmation(t *testing.T) {
 			t.Fatalf("exit %d: %s, saved %+v", exit, stderr, saved)
 		}
 		frames := strings.Split(screen.String(), "\x1b[2J")
-		if len(frames) < 2 {
-			t.Fatalf("missing confirmation: %q", screen.String())
+		if len(frames) < 3 || !strings.Contains(frames[1], "> Cancel") || !strings.Contains(frames[len(frames)-1], "> Add") {
+			t.Fatalf("expected focus to move from Cancel to Add: %q", screen.String())
 		}
 		for _, frame := range frames[1:] {
 			if strings.Contains(frame, "freshness change from none to install.") != (policy == "install") || !strings.Contains(frame, "Which agents should this project use?") {
