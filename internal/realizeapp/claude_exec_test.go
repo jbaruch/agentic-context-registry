@@ -178,7 +178,7 @@ func TestCLIUpgradesClaude014HooksToShell(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		process := exec.Command("/bin/bash", "-c", hook.Command)
 		process.Dir = directory
-		process.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project, "GROK_HOOK_EVENT=", "ACR_BIN="+fakeACR, "ACR_TEST_CALL="+callPath)
+		process.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project, "ACR_BIN="+fakeACR, "ACR_TEST_CALL="+callPath)
 		process.Stdout, process.Stderr = &stdout, &stderr
 		err := process.Run()
 		output := stdout.Bytes()
