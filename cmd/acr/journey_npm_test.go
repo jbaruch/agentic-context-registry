@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -224,7 +225,6 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 				}
 			}
 			before := project.snapshot()
-			t.Setenv("PATH", tools)
 
 			// Only the seeded setup uses the in-process registry. The shipped
 			// binary and its realized hook encounter the same local outage.
@@ -240,14 +240,15 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			t.Setenv("HTTPS_PROXY", proxy.URL)
 			t.Setenv("NO_PROXY", "")
 			t.Setenv("no_proxy", "")
+			env := environmentWith("PATH", tools)
 			args := []string{"freshness", "run", "--project", project.root, "--json"}
 			if tc.requested != "latest" {
-				stdout, stderr, status := runACR(t, binary, append(args, "--policy", "outdated"), os.Environ())
+				stdout, stderr, status := runACR(t, binary, append(args, "--policy", "outdated"), env)
 				if status != 0 || stderr != "" || calls.Load() != 0 || len(journeyResult(t, stdout)["outdated"].([]any)) != 0 {
 					t.Fatalf("outdated exact pin exit %d, requests %d, stdout %q, stderr %q", status, calls.Load(), stdout, stderr)
 				}
 			}
-			stdout, stderr, status := runACR(t, binary, args, os.Environ())
+			stdout, stderr, status := runACR(t, binary, args, env)
 			message := strings.TrimSuffix(stderr, "\n")
 			if status != 1 || calls.Load() != 1 || !strings.HasPrefix(message, "freshness_offline: Freshness could not reach the public npm registry.") {
 				t.Fatalf("direct exit %d, requests %d, stderr %q", status, calls.Load(), stderr)
@@ -262,12 +263,19 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			// through both the immediate manual retry and the automatic retry.
 			store := freshness.Store{BaseDirectory: t.TempDir()}
 			t.Setenv("ACR_STATE_HOME", store.BaseDirectory)
-			stdout, stderr, status = runACR(t, "/bin/bash", []string{hook, "--policy", tc.policy}, os.Environ())
+			env = environmentWith("PATH", tools)
+			hookArgs := []string{"-c", journeySessionScript(t, hook), hook, "--policy", tc.policy}
+			stdout, stderr, status = runACR(t, "/bin/bash", hookArgs, env)
+			want := "Session-start status — freshness:\n"
+			if status == 0 && stdout == "" && stderr == "" && calls.Load() == 2 {
+				stdout, stderr, status = runACR(t, "/bin/bash", hookArgs, env)
+				want += "From an earlier session's check. The project may have changed since:\n"
+			}
 			var payload struct {
 				HookSpecificOutput struct{ HookEventName, AdditionalContext string }
 			}
 			if status != 0 || stderr != "" || json.Unmarshal([]byte(stdout), &payload) != nil || calls.Load() != 2 ||
-				payload.HookSpecificOutput.HookEventName != "SessionStart" || payload.HookSpecificOutput.AdditionalContext != "Session-start status — freshness:\n"+message {
+				payload.HookSpecificOutput.HookEventName != "SessionStart" || payload.HookSpecificOutput.AdditionalContext != want+message {
 				t.Fatalf("hook exit %d, requests %d, stdout %q, stderr %q", status, calls.Load(), stdout, stderr)
 			}
 			record, usable, err := store.Read(project.root)
@@ -279,12 +287,14 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			if !strings.Contains(retry, " "+tc.retry+" --project ") {
 				t.Fatalf("unexpected recovery command %q", retry)
 			}
-			_, stderr, status = runACR(t, "/bin/sh", []string{"-c", retry}, os.Environ())
+			_, stderr, status = runACR(t, "/bin/sh", []string{"-c", retry}, env)
 			if status != 1 || calls.Load() != 3 || !strings.Contains(stderr, tc.lookup) {
 				t.Fatalf("manual retry exit %d, requests %d, stderr %q", status, calls.Load(), stderr)
 			}
-			stdout, _, status = runACR(t, binary, args, os.Environ())
-			if status != 0 || calls.Load() != 3 || journeyResult(t, stdout)["throttled"] != true {
+			stdout, _, status = runACR(t, binary, args, env)
+			retryEnvelope := journeyEnvelope(t, stdout)
+			retryResult, ok := retryEnvelope["result"].(map[string]any)
+			if status != 1 || calls.Load() != 3 || retryEnvelope["ok"] != false || !ok || retryResult["throttled"] != true || retryResult["lastOutcome"] != "offline" {
 				t.Fatalf("automatic retry exit %d, requests %d, stdout %q", status, calls.Load(), stdout)
 			}
 			if after, usable, err := store.Read(project.root); err != nil || !usable || after != record {
@@ -292,6 +302,57 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			}
 			project.assertUnchanged(before, "offline freshness and immediate retry")
 		})
+	}
+}
+
+func TestTimedOutSessionRecordsAttempt(t *testing.T) {
+	project := newJourneyProject(t, nil)
+	npm := newJourneyNPMRegistry(t)
+	npm.seed("1.2.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "1.2.0", "fixture\n")))
+	project.run(0, "install", journeyNPMSource, "--agent", "codex", "--freshness", "outdated", "--non-interactive")
+	binary := journeyBuiltBinary(t)
+	t.Setenv("ACR_BIN", binary)
+
+	ready, request, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	defer request.Close()
+	var calls atomic.Int32
+	release := make(chan struct{})
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			if _, err := request.WriteString("ready"); err != nil {
+				t.Error(err)
+			}
+			<-release
+		}
+		http.Error(w, "offline fixture", http.StatusServiceUnavailable)
+	}))
+	defer proxy.Close()
+	defer close(release)
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	// Expire the deadline when the real CLI is waiting on the registry.
+	// An early CLI exit also wakes the supervisor so it can report the error.
+	hook := project.path(nativeHookExecutable(".codex", "jbaruch/agentic-context-registry", "freshness-session-start", "session-start.sh"))
+	source := journeySessionScript(t, hook)
+	source = strings.Replace(source, "CHECK_TIMEOUT = 60", "CHECK_TIMEOUT = 0", 1)
+	// Keep only the test's registry signal across detachment.
+	source = strings.Replace(source, "os.closerange(3, done)", "os.closerange(4, done)", 1)
+	source = strings.Replace(source, "start_new_session=True)", "start_new_session=True)\n        select.select([3, check.stdout], [], [])", 1)
+	command := exec.Command("/bin/bash", "-c", source, hook, "--policy", "outdated")
+	command.ExtraFiles = []*os.File{ready}
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("session hook: %s, %v", out, err)
+	}
+	repeat := project.runBinary(binary, 1, "freshness", "run", "--policy", "outdated", "--json")
+	result, ok := journeyEnvelope(t, repeat.stdout)["result"].(map[string]any)
+	if calls.Load() != 1 || !ok || result["throttled"] != true {
+		t.Fatalf("after timeout: %d registry requests, %s", calls.Load(), repeat.output())
 	}
 }
 
@@ -329,12 +390,14 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 			t.Fatalf("receipt ledger version = %d, want %d", receipt.Ledger.Version, wantLedger)
 		}
 	}
-	reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 4\nagents: [codex]\nfreshness: outdated\nsharedSkills: true\n", 0o644)
+	reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 4\nagents: [claude-code, codex]\nfreshness: outdated\nsharedSkills: true\n", 0o644)
 	project.run(0, "install", gitPkg.source)
 	project.run(0, "realize")
 	gitLock := npmJourneyLock(t, project, gitPkg.source)
-	gitSkill := ".codex/skills/acr___npm__acme__demo__advocate/references/guide.md"
-	gitSharedSkill := strings.Replace(gitSkill, ".codex/", ".agents/", 1)
+	gitSkill := ".claude/skills/acr___npm__acme__demo__advocate/references/guide.md"
+	gitSharedSkill := strings.Replace(gitSkill, ".claude/", ".agents/", 1)
+	// Beside the shared tree Codex loads .agents/skills, so Claude Code holds the native copy.
+	npmSkillDir := strings.Replace(journeyNPMSkillDir, ".codex/", ".claude/", 1)
 	npmSharedSkill := strings.Replace(journeyNPMSkillDir, ".codex/", ".agents/", 1)
 	gitInstructions := readProjectFile(t, project, "AGENTS.md")
 	if !strings.Contains(gitInstructions, " source=github:npm/acme#demo ") {
@@ -355,14 +418,14 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("npm version lock = %+v", row)
 	}
 	list := project.run(0, "list").stdout
-	if !strings.Contains(list, journeyNPMSource+"@latest -> 1.10.0") || !strings.Contains(list, gitPkg.source+"@latest -> "+gitPkg.commit) {
+	if !strings.Contains(list, journeyNPMSource+" 1.10.0 (tracks latest)") || !strings.Contains(list, gitPkg.source+" "+gitPkg.tag+" (tracks latest)") {
 		t.Fatalf("mixed list = %s", list)
 	}
 
 	npm.seed("2.0.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "2.0.0", "2.0.0\n")))
 	project.run(0, "realize")
 	npm.assertCalls(t, journeyNPMPackage+"/1.10.0", "/@acme/demo/-/demo-1.10.0.tgz")
-	assertProjectFile(t, project, journeyNPMSkillDir+"/references/guide.md", "1.10.0\n", 0o644)
+	assertProjectFile(t, project, npmSkillDir+"/references/guide.md", "1.10.0\n", 0o644)
 	assertProjectFile(t, project, gitSharedSkill, gitPkg.body(t, "skills/advocate/references/guide.md"), 0o644)
 	assertProjectFile(t, project, gitSkill, gitPkg.body(t, "skills/advocate/references/guide.md"), 0o644)
 	assertProjectFile(t, project, npmSharedSkill+"/references/guide.md", "1.10.0\n", 0o644)
@@ -409,7 +472,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 
 	project.run(0, "freshness", "run", "--policy", "install", "--json")
 	npm.assertCalls(t, journeyNPMPackage, "/@acme/demo/-/demo-2.0.0.tgz", journeyNPMPackage+"/2.0.0", "/@acme/demo/-/demo-2.0.0.tgz")
-	assertProjectFile(t, project, journeyNPMSkillDir+"/references/guide.md", "2.0.0\n", 0o644)
+	assertProjectFile(t, project, npmSkillDir+"/references/guide.md", "2.0.0\n", 0o644)
 	project.run(0, "install", journeyNPMSource+"@1.10.0", "--hold", "--non-interactive", "--lock-only")
 	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage+"/1.10.0", "/@acme/demo/-/demo-1.10.0.tgz")
 	row = npmJourneyLock(t, project, journeyNPMSource)
@@ -420,16 +483,21 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("equal barrier produced a resume suggestion: %s", output)
 	}
 	npm.seed("3.0.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "3.0.0", "3.0.0\n")))
+	outdatedJSON := journeyResult(t, project.run(0, "outdated", "--json").stdout)
+	rows := outdatedJSON["outdated"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["resumeCommand"] != "acr resume "+journeyNPMSource+" --project '"+project.root+"'" {
+		t.Fatalf("npm resume command in selected project: %v", rows)
+	}
 	if output := project.run(0, "update", journeyNPMSource, "--lock-only").output(); !strings.Contains(output, "acr resume "+journeyNPMSource) {
 		t.Fatalf("newer candidate did not produce a resume suggestion: %s", output)
 	}
-	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage)
+	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage, journeyNPMPackage)
 	if held := npmJourneyLock(t, project, journeyNPMSource); !reflect.DeepEqual(row, held) {
 		t.Fatalf("update moved held lock to %+v", held)
 	}
 	project.run(0, "resume", journeyNPMSource)
 	project.run(0, "realize")
-	assertProjectFile(t, project, journeyNPMSkillDir+"/references/guide.md", "3.0.0\n", 0o644)
+	assertProjectFile(t, project, npmSkillDir+"/references/guide.md", "3.0.0\n", 0o644)
 	project.run(0, "uninstall", journeyNPMSource)
 	checkReceiptVersion(3)
 	project.run(0, "check")
@@ -440,7 +508,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 	assertProjectFile(t, project, gitSharedSkill, gitPkg.body(t, "skills/advocate/references/guide.md"), 0o644)
 	assertProjectFile(t, project, gitSkill, gitPkg.body(t, "skills/advocate/references/guide.md"), 0o644)
 	files := project.snapshot()
-	for _, name := range []string{journeyNPMSkillDir + "/SKILL.md", journeyNPMSkillDir + "/references/guide.md", npmSharedSkill + "/SKILL.md", npmSharedSkill + "/references/guide.md"} {
+	for _, name := range []string{npmSkillDir + "/SKILL.md", npmSkillDir + "/references/guide.md", npmSharedSkill + "/SKILL.md", npmSharedSkill + "/references/guide.md"} {
 		if _, found := files[name]; found {
 			t.Fatalf("uninstall did not remove %s", name)
 		}

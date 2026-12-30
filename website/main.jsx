@@ -6,10 +6,9 @@ import { ArrowDown, Check, CircleAlert, Pause, Play, RotateCcw } from 'lucide-re
 import { GlassButton, GlassCard, GlassLens, GlassTabs } from '@/components/liquid-glass'
 
 const agents = [
-  ['Claude Code', '.claude/skills/'],
-  ['Cursor', '.cursor/skills/'],
-  ['Codex', '.codex/skills/'],
-  ['Grok, GitHub Copilot CLI and Antigravity', '.agents/skills/'],
+  ['Claude Code, Grok and Copilot CLI', '.claude/skills/'],
+  ['Codex and Cursor CLI', '.codex/skills/'],
+  ['Antigravity', '.agent/skills/'],
 ]
 const modes = [
   { value: 'manual', label: 'Without ACR' },
@@ -90,8 +89,8 @@ function Demo() {
         )}
       </div>
       <p>{packaged ? <>
-        The install includes support files for all four skills. One project uses Claude Code and Cursor.
-        The other uses Codex and enables <code>sharedSkills: true</code> for the shared tree.
+        The default install includes support files for all four skills. Cursor desktop merges
+        the Claude and Codex copies into one entry per skill.
       </> : 'SKILL.md tells the agent to run doctor.py, a script in another skill.'}</p>
       {progress}
     </div>

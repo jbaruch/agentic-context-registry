@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -94,23 +95,23 @@ func reverifyReadFile(t *testing.T, root, relative string) []byte {
 // take. Chained is what Tessl writes today (CLAUDE.md includes AGENTS.md), so
 // the two roots share one host and the block lands in AGENTS.md, which CLAUDE.md
 // still reaches through its preserved include. Sibling is the shape where each
-// agent root includes .tessl/RULES.md independently: after the fix excludes the
-// only common node, the roots no longer share a host and each receives its own
-// block instead of collapsing onto Tessl's file.
+// agent root includes .tessl/RULES.md independently. A managed @AGENTS.md
+// import gives Claude the ACR rules and leaves both Tessl imports intact.
 func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	for _, test := range []struct {
-		name          string
-		claude        []byte
-		claudeHosting bool
+		name        string
+		claude      []byte
+		needsImport bool
 	}{
 		{
 			name:   "chained CLAUDE.md",
 			claude: []byte("# Claude notes\n\n@AGENTS.md\n"),
 		},
 		{
-			name:          "sibling CLAUDE.md",
-			claude:        []byte("# Claude notes\n\n@.tessl/RULES.md\n"),
-			claudeHosting: true,
+			name:        "sibling CLAUDE.md",
+			claude:      []byte("# Claude notes\n\n@.tessl/RULES.md\n"),
+			needsImport: true,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -152,26 +153,25 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 			}
 
 			claudeAfter := reverifyReadFile(t, project, "CLAUDE.md")
-			if test.claudeHosting {
+			if !bytes.HasPrefix(claudeAfter, claudeBefore) || bytes.Count(claudeAfter, []byte("@AGENTS.md")) != 1 || bytes.Contains(claudeAfter, []byte("# Always")) {
+				t.Fatalf("Claude must retain its instructions and import the ACR rules once: %s", claudeAfter)
+			}
+			if test.needsImport {
 				if !bytes.Contains(claudeAfter, []byte("acr:begin")) {
-					t.Errorf("CLAUDE.md is its own host but carries no ACR managed block:\n%s", claudeAfter)
+					t.Error("missing managed rule import in CLAUDE.md")
 				}
-			} else {
-				// The chained root reaches the block through AGENTS.md, so the
-				// contract is that the include survives untouched.
-				if !bytes.Equal(claudeAfter, claudeBefore) {
-					t.Errorf("CLAUDE.md changed\nbefore=%q\nafter=%q", claudeBefore, claudeAfter)
-				}
-				if !bytes.Contains(claudeAfter, []byte("@AGENTS.md")) {
-					t.Errorf("CLAUDE.md no longer reaches the ACR block host:\n%s", claudeAfter)
-				}
+			} else if !bytes.Equal(claudeAfter, claudeBefore) {
+				t.Errorf("existing Claude import changed: %q", claudeAfter)
 			}
 
-			cursorRule := reverifyReadFile(t, project, ".cursor/rules/acr__example__alpha__always-rule.mdc")
-			if !bytes.Contains(cursorRule, []byte("# Always")) {
-				t.Errorf("Cursor host rule = %q, want the migrated rule body", cursorRule)
+			// Cursor still loads root rules with desktop skill imports off.
+			if !bytes.Contains(agents, []byte("# Always")) {
+				t.Errorf("AGENTS.md = %q, want the migrated rule body Cursor loads", agents)
 			}
 			tree := hashTreeWithModes(t, project)
+			if _, ok := tree[".cursor/rules/acr__example__alpha__always-rule.mdc"]; ok {
+				t.Error("Cursor kept a second copy of the root rule")
+			}
 			for _, native := range []string{
 				".claude/skills/acr__example__alpha__review-change/SKILL.md",
 				".codex/skills/acr__example__alpha__review-change/SKILL.md",
@@ -181,25 +181,22 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 					t.Errorf("agent tree lost its ACR native %s", native)
 				}
 			}
-			if !test.claudeHosting {
-				converged, err := application.service.realizer.Run(context.Background(), project, nil, realize.ModeDryRun)
-				if err != nil {
-					t.Fatalf("realize dry-run on the migrated consumer: %v", err)
-				}
-				reverifyAssertNoTesslOwnedOperation(t, "converged realize", converged.Plan)
-				if converged.Plan.HasChanges() {
-					t.Errorf("realize on the migrated consumer is not converged: %#v", converged.Plan.Operations)
-				}
-				if _, err := application.service.realizer.Run(context.Background(), project, nil, realize.ModeCheck); err != nil {
-					t.Fatalf("realize check on the migrated consumer: %v", err)
-				}
-
-				if after := reverifyTesslOwnedSurface(t, project); !mapsEqual(tesslBefore, after) {
-					t.Fatalf("realize changed Tessl-owned bytes or modes\nbefore=%v\nafter=%v", tesslBefore, after)
-				}
-				hostileAssertNoACRSpanUnderTessl(t, project)
-
+			converged, err := application.service.realizer.Run(context.Background(), project, nil, realize.ModeDryRun)
+			if err != nil {
+				t.Fatalf("realize dry-run on the migrated consumer: %v", err)
 			}
+			reverifyAssertNoTesslOwnedOperation(t, "converged realize", converged.Plan)
+			if converged.Plan.HasChanges() {
+				t.Errorf("realize on the migrated consumer is not converged: %#v", converged.Plan.Operations)
+			}
+			if _, err := application.service.realizer.Run(context.Background(), project, nil, realize.ModeCheck); err != nil {
+				t.Fatalf("realize check on the migrated consumer: %v", err)
+			}
+
+			if after := reverifyTesslOwnedSurface(t, project); !mapsEqual(tesslBefore, after) {
+				t.Fatalf("realize changed Tessl-owned bytes or modes\nbefore=%v\nafter=%v", tesslBefore, after)
+			}
+			hostileAssertNoACRSpanUnderTessl(t, project)
 		})
 	}
 	t.Run("first realization without migration", reverifyAssertUnrealizedPlanAvoidsTessl)
@@ -209,36 +206,48 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 // exclusion is scoped to Tessl-owned paths rather than to everything reachable
 // through one. A tessl__ instruction file outside .tessl/ is Tessl-owned and is
 // skipped, but the user rule it includes is deeper, unowned, and must still win
-// host selection -- otherwise the fix would push ACR's block back up to AGENTS.md
-// and silently ignore a legitimate candidate.
+// host selection for importing agents. Cursor requires the root itself.
 //
 // The include lives on a tessl__ native, the Tessl-owned shape outside .tessl/.
 func TestReverifyUserRuleBehindATesslOwnedFileStaysAHostCandidate(t *testing.T) {
-	project := seedDualManifestConsumer(t)
-	writeFile(t, project, "AGENTS.md",
-		[]byte("# User title\n\nUser prose lives here.\n\n## Agent Rules <!-- tessl-managed -->\n\n@.tessl/RULES.md\n\n@instructions/tessl__example__alpha.md\n"), 0o644)
-	writeFile(t, project, "instructions/tessl__example__alpha.md", []byte("# Tessl native\n\n@user-rules.md\n"), 0o644)
-	writeFile(t, project, "instructions/user-rules.md", []byte("# User rules\n"), 0o644)
-	tesslBefore := reverifyTesslOwnedSurface(t, project)
-	if _, ok := tesslBefore["instructions/tessl__example__alpha.md"]; !ok {
-		t.Fatal("the tessl__ native outside .tessl/ was not frozen")
-	}
+	adaptertest.DisableCursorImports(t)
+	for _, cursor := range []bool{false, true} {
+		name := "importing agents"
+		if cursor {
+			name = "Cursor reads root instructions"
+		}
+		t.Run(name, func(t *testing.T) {
+			project := seedDualManifestConsumer(t)
+			if !cursor {
+				if err := os.RemoveAll(filepath.Join(project, ".cursor")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFile(t, project, "AGENTS.md",
+				[]byte("# User title\n\nUser prose lives here.\n\n## Agent Rules <!-- tessl-managed -->\n\n@.tessl/RULES.md\n\n@instructions/tessl__example__alpha.md\n"), 0o644)
+			writeFile(t, project, "instructions/tessl__example__alpha.md", []byte("# Tessl native\n\n@user-rules.md\n"), 0o644)
+			writeFile(t, project, "instructions/user-rules.md", []byte("# User rules\n"), 0o644)
+			tesslBefore := reverifyTesslOwnedSurface(t, project)
+			if _, ok := tesslBefore["instructions/tessl__example__alpha.md"]; !ok {
+				t.Fatal("the tessl__ native outside .tessl/ was not frozen")
+			}
 
-	application := &Application{service: newService(reverifyFullConsumerGitHub(t)), fallback: cli.UnavailableApplication{}}
-	args := append([]string{"migrate", "tessl", "--json", "--project", project}, reverifyMapFlags()...)
-	if _, stderr, exitCode := runCLI(t, application, args...); exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("apply exit = %d, stderr = %q", exitCode, stderr)
-	}
+			application := &Application{service: newService(reverifyFullConsumerGitHub(t)), fallback: cli.UnavailableApplication{}}
+			args := append([]string{"migrate", "tessl", "--json", "--project", project}, reverifyMapFlags()...)
+			if _, stderr, exitCode := runCLI(t, application, args...); exitCode != cli.ExitSuccess || stderr != "" {
+				t.Fatalf("apply exit = %d, stderr = %q", exitCode, stderr)
+			}
 
-	if after := reverifyTesslOwnedSurface(t, project); !mapsEqual(tesslBefore, after) {
-		t.Fatalf("apply changed Tessl-owned bytes or modes\nbefore=%v\nafter=%v", tesslBefore, after)
-	}
-	hostileAssertNoACRSpanUnderTessl(t, project)
-	if userRule := reverifyReadFile(t, project, "instructions/user-rules.md"); !bytes.Contains(userRule, []byte("acr:begin")) {
-		t.Fatalf("the user rule behind the Tessl-owned include was dropped as a host candidate:\n%s", userRule)
-	}
-	if agents := reverifyReadFile(t, project, "AGENTS.md"); bytes.Contains(agents, []byte("acr:begin")) {
-		t.Errorf("host selection stopped at AGENTS.md instead of the deeper user rule:\n%s", agents)
+			if after := reverifyTesslOwnedSurface(t, project); !mapsEqual(tesslBefore, after) {
+				t.Fatalf("apply changed Tessl-owned bytes or modes\nbefore=%v\nafter=%v", tesslBefore, after)
+			}
+			hostileAssertNoACRSpanUnderTessl(t, project)
+			userRule := reverifyReadFile(t, project, "instructions/user-rules.md")
+			agents := reverifyReadFile(t, project, "AGENTS.md")
+			if bytes.Contains(userRule, []byte("acr:begin")) == cursor || bytes.Contains(agents, []byte("acr:begin")) != cursor {
+				t.Fatalf("expected one reachable host with cursor=%t: AGENTS.md=%s, included rule=%s", cursor, agents, userRule)
+			}
+		})
 	}
 }
 
@@ -279,7 +288,7 @@ func reverifyAssertUnrealizedPlanAvoidsTessl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	desired, _, err := service.resolveState(context.Background(), dependency.State{}, mappings, nil)
+	desired, _, err := service.resolveState(context.Background(), ".", dependency.State{}, mappings, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

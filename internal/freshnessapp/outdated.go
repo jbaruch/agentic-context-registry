@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
@@ -30,6 +29,9 @@ func (executor outdatedExecutor) execute(ctx context.Context, root string) (Resu
 	result := Result{Outdated: []dependency.OutdatedDependency{}}
 	for _, item := range outdated {
 		if item.Actionable() {
+			if item.ResumeCommand != "" {
+				item.ResumeCommand = cli.ProjectCommand(root, "acr", "resume", item.Source)
+			}
 			result.Outdated = append(result.Outdated, item)
 		}
 	}
@@ -48,11 +50,8 @@ func (executor outdatedExecutor) execute(ctx context.Context, root string) (Resu
 		if current == "" {
 			current = "not locked"
 		}
-		command := adapter.ShellJoin("acr install", []string{"--project", root})
-		if scheme, _ := dependency.SourceScheme(item.Source); scheme == dependency.SchemeTessl {
-			command = adapter.ShellJoin("acr update", []string{item.Source, "--project", root})
-		}
-		result.Notices = append(result.Notices, noticef(CodeOutdated, "%s is outdated: %s -> %s\nrun `%s` to apply latest dependencies.", item.Source, current, latest, command))
+		command := cli.ProjectCommand(root, "acr", "update", item.Source)
+		result.Notices = append(result.Notices, noticef(CodeOutdated, "%s is outdated: %s -> %s\nrun `%s` to update this plugin.", item.Source, current, latest, command))
 	}
 	return result, nil
 }

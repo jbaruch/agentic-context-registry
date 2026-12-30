@@ -18,6 +18,8 @@ const CodeUnsupportedAdapterCapability = "unsupported_adapter_capability"
 // CodeHookSkipped identifies a hook whose event has no native equivalent.
 const CodeHookSkipped = "adapter_hook_skipped"
 
+const CodeSkillLayout = "skill_layout"
+
 // IsBuiltinFreshnessHook distinguishes the synthetic advisory from package hooks.
 func IsBuiltinFreshnessHook(source, id, path string) bool {
 	return source == "github:jbaruch/agentic-context-registry" &&
@@ -108,7 +110,7 @@ func (err *UnsupportedError) TextMessage() string {
 				case ArtifactRule, ArtifactScript:
 					step = "Select a compatible companion agent for Antigravity."
 				case ArtifactSkill:
-					step = "Run acr realize without --agent to configure shared skills."
+					step = "Include the skill in a directory Antigravity loads."
 				}
 			}
 			if step == "" {
@@ -116,11 +118,7 @@ func (err *UnsupportedError) TextMessage() string {
 			}
 			steps.Add(step)
 		}
-		format := "%s cannot load %s from %s."
-		if len(err.Choices) > 0 && id == "cursor" {
-			format = "%s would load %s from %s twice."
-		}
-		lines = append(lines, diagnostic.Textf(format, id, strings.Join(kinds, ", "), strings.Join(slices.Sorted(maps.Keys(g.sources)), ", ")))
+		lines = append(lines, diagnostic.Textf("%s cannot load %s from %s.", id, strings.Join(kinds, ", "), strings.Join(slices.Sorted(maps.Keys(g.sources)), ", ")))
 	}
 	if err.Skills > 0 {
 		label := "skills"

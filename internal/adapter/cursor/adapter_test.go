@@ -45,7 +45,7 @@ func TestCursorDescriptorDetectionAndNativeProjection(t *testing.T) {
 	writeFixtureFile(t, projectRoot, ".cursor/hooks.json", existing, 0o644)
 	snapshot := adapter.NewFSSnapshot(os.DirFS(projectRoot))
 	native := cursor.New()
-	if got := native.Descriptor(); got.ID != "cursor" || got.Version != "1.1.2" || got.Boundary != adapter.CurrentBoundaryVersion {
+	if got := native.Descriptor(); got.ID != "cursor" || got.Version != "1.2.0" || got.Boundary != adapter.CurrentBoundaryVersion {
 		t.Fatalf("Descriptor() = %#v", got)
 	}
 	detection, err := native.Detect(context.Background(), adapter.DetectRequest{Project: snapshot})
@@ -63,8 +63,7 @@ func TestCursorDescriptorDetectionAndNativeProjection(t *testing.T) {
 	}
 	byPath := intentMap(intents)
 	for _, target := range []string{
-		".cursor/rules/acr__example__all-agents__always.mdc",
-		".cursor/rules/acr__example__all-agents__paths.mdc",
+		"AGENTS.md",
 		".cursor/skills/acr__example__all-agents__review/SKILL.md",
 		".cursor/skills/acr__example__all-agents__review/references/REFERENCE.md",
 		".cursor/skills/acr__example__all-agents__review/scripts/check.sh",
@@ -78,12 +77,6 @@ func TestCursorDescriptorDetectionAndNativeProjection(t *testing.T) {
 	}
 	if got := byPath[".cursor/skills/acr__example__all-agents__review/scripts/check.sh"].Mode; got != 0o755 {
 		t.Fatalf("skill script mode = %04o, want 0755", got)
-	}
-	if got := string(byPath[".cursor/rules/acr__example__all-agents__always.mdc"].Content); got != "---\nalwaysApply: true\n---\n# Always\n" {
-		t.Fatalf("always rule = %q", got)
-	}
-	if got := string(byPath[".cursor/rules/acr__example__all-agents__paths.mdc"].Content); got != "---\nglobs: [\"**/*.go\", \"scripts/**\"]\nalwaysApply: false\n---\n# Paths\n" {
-		t.Fatalf("paths rule = %q", got)
 	}
 	var hooks struct {
 		Version   int             `json:"version"`
@@ -142,7 +135,7 @@ func TestCursorCreatesOwnedVersionWhenAbsent(t *testing.T) {
 	}
 }
 
-func TestCursorValidateRejectsWrongCaseDuplicateVersionAndFrontmatter(t *testing.T) {
+func TestCursorValidateRejectsWrongEventDuplicateAndInvalidVersion(t *testing.T) {
 	t.Parallel()
 
 	native := cursor.New()
@@ -169,13 +162,6 @@ func TestCursorValidateRejectsWrongCaseDuplicateVersionAndFrontmatter(t *testing
 		})
 	}
 
-	ruleOwner := adapter.OwnerRef{Source: "github:example/all-agents", ArtifactID: "guidance", SourcePath: "rules/guidance.md", Kind: adapter.ArtifactRule}
-	rulePlan := adapter.NativePlan{Adapter: native.Descriptor(), Items: []adapter.PlanItem{{Owner: ruleOwner, Target: ".cursor/rules/acr__example__all-agents__guidance.mdc", Kind: adapter.OutputGeneratedFile, Mode: 0o644}}}
-	pkg := adapter.Package{Source: ruleOwner.Source, Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Rules: []manifest.RuleArtifact{{ID: ruleOwner.ArtifactID, Path: ruleOwner.SourcePath, Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}}}}}
-	err := native.Validate(context.Background(), adapter.ValidateRequest{Packages: []adapter.Package{pkg}, Plan: rulePlan, Files: []adapter.CandidateFile{{Path: rulePlan.Items[0].Target, Content: []byte("---\nalwaysApply: true\n---\n---\nother: true\n---\nbody\n"), Mode: 0o644}}})
-	if err == nil || !strings.Contains(err.Error(), adapter.CodeMalformedFrontmatter) {
-		t.Fatalf("Validate() malformed frontmatter error = %v", err)
-	}
 }
 
 func TestCursorRenderRejectsUnclosedAndAdjacentSourceFrontmatter(t *testing.T) {
@@ -185,11 +171,7 @@ func TestCursorRenderRejectsUnclosedAndAdjacentSourceFrontmatter(t *testing.T) {
 		packageRoot := t.TempDir()
 		writeFixtureFile(t, packageRoot, "rules/guidance.md", []byte(content), 0o644)
 		pkg := adapter.Package{Source: "github:example/all-agents", Root: os.DirFS(packageRoot), Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Rules: []manifest.RuleArtifact{{ID: "guidance", Path: "rules/guidance.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}}}}}
-		plan, err := cursor.New().Plan(context.Background(), adapter.PlanRequest{Project: adapter.NewFSSnapshot(os.DirFS(t.TempDir())), Packages: []adapter.Package{pkg}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = cursor.New().Render(context.Background(), adapter.RenderRequest{Packages: []adapter.Package{pkg}, Plan: plan})
+		_, err := realizeOnly(t, cursor.New(), t.TempDir(), []adapter.Package{pkg})
 		if err == nil || !strings.Contains(err.Error(), adapter.CodeMalformedFrontmatter) {
 			t.Fatalf("Render() error = %v", err)
 		}

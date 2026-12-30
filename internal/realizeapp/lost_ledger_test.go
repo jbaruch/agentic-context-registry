@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -218,6 +219,7 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 }
 
 func TestLostLedgerPreservesProjectContent(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code", "codex", "cursor"}, firstSource)
 	state := loadStateForRecovery(t, project)
 	state.Project.SchemaVersion = dependency.CurrentSchemaVersion
@@ -256,13 +258,15 @@ func TestLostLedgerPreservesProjectContent(t *testing.T) {
 		".agents/skills/acr__example__first__demo/SKILL.md",
 		".claude/skills/acr__example__first__demo/SKILL.md",
 		".codex/scripts/acr__example__first__run/run.sh",
-		".cursor/rules/acr__example__first__guidance.mdc",
-		"CLAUDE.md", "AGENTS.md", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json",
+		"AGENTS.md", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json",
 	} {
 		got := string(readProjectFile(t, project, name))
 		if strings.Contains(got, "older") || !strings.Contains(got, "newer") {
 			t.Fatalf("wrong release in %s", name)
 		}
+	}
+	if claude := string(readProjectFile(t, project, "CLAUDE.md")); strings.Count(claude, "@AGENTS.md") != 1 || strings.Contains(claude, "older") || strings.Contains(claude, "newer") {
+		t.Fatalf("Claude must import the current rule once: %s", claude)
 	}
 	if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
 		t.Fatal(err)

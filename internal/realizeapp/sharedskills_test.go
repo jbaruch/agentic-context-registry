@@ -77,7 +77,6 @@ func TestSharedSurfaceMaterializesCompleteSkillTrees(t *testing.T) {
 	roots := []string{
 		".agents/skills/acr__example__first__skill0",
 		".claude/skills/acr__example__first__skill0",
-		".codex/skills/acr__example__first__skill0",
 	}
 	for _, root := range roots {
 		for relative, wantExecutable := range map[string]bool{
@@ -228,7 +227,7 @@ func TestPersistedSelectionRederivesTheSharedSurface(t *testing.T) {
 }
 
 func TestRealizedPythonReplacementsInvalidateRetainedBytecode(t *testing.T) {
-	projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, true, firstSource)
+	projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex"}, true, firstSource)
 	initRepository(t, projectRoot)
 	helper := filepath.Join(loader.packages[firstSource].root, "skills", "skill0", "lib", "prune_result.py")
 	writeFixture(t, helper, []byte("VALUE = 'A'\n"), 0o644)
@@ -330,7 +329,7 @@ func TestRealizedPythonReplacementsInvalidateRetainedBytecode(t *testing.T) {
 func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 	policy := "github:example/policy"
 	other := "github:example/other"
-	projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, true, policy, other)
+	projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex"}, true, policy, other)
 	initRepository(t, projectRoot)
 	packageRoot := loader.packages[policy].root
 	writeFixture(t, filepath.Join(packageRoot, "skills", "skill0", "lib", "prune_result.py"), []byte("def prune():\n    return None\n"), 0o644)
@@ -366,7 +365,7 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 	}
 	assertCaches()
 	beforeSubset := hashProjectTree(t, projectRoot)
-	run("realize", "--agent", "codex")
+	run("realize", "--agent", "claude-code")
 	if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(after, beforeSubset) {
 		t.Fatal("selected-adapter realize changed an unselected surface")
 	}
@@ -382,7 +381,8 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 		}
 	}
 	assertCaches()
-	for _, root := range roots[:3] {
+	native, shared := roots[:len(roots)-1], roots[len(roots)-1]
+	for _, root := range native {
 		for _, relative := range []string{"lib/__pycache__/notes.txt", "extra.md"} {
 			filename := filepath.Join(projectRoot, filepath.FromSlash(root+"/"+relative))
 			writeFixture(t, filename, []byte("unexpected\n"), 0o644)
@@ -402,7 +402,7 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 		}
 	}
 	// Shared skill content keeps its baseline compatibility: no new tree walk.
-	sharedExtra := filepath.Join(projectRoot, filepath.FromSlash(roots[3]), "extra.md")
+	sharedExtra := filepath.Join(projectRoot, filepath.FromSlash(shared), "extra.md")
 	writeFixture(t, sharedExtra, []byte("shared user content\n"), 0o640)
 	current()
 	if got := string(readFile(t, sharedExtra)); got != "shared user content\n" {
@@ -464,7 +464,7 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 			}
 		}
 	}
-	readOnly := filepath.Join(projectRoot, filepath.FromSlash(otherRoots[3]))
+	readOnly := filepath.Join(projectRoot, filepath.FromSlash(otherRoots[len(otherRoots)-1]))
 	if err := os.Chmod(readOnly, 0o555); err != nil {
 		t.Fatal(err)
 	}
@@ -558,15 +558,13 @@ func assertRetiredSkill(t *testing.T, projectRoot, root string) {
 func skillRoots(name string) []string {
 	return []string{
 		".claude/skills/" + name,
-		".codex/skills/" + name,
-		".cursor/skills/" + name,
 		".agents/skills/" + name,
 	}
 }
 
 func TestPackageUpdatePreservesManagedBytecode(t *testing.T) {
 	source := "github:example/policy"
-	projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, true, source)
+	projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex"}, true, source)
 	initRepository(t, projectRoot)
 	packageRoot := loader.packages[source].root
 	sibling := filepath.Join(packageRoot, "skills", "skill0", "lib", "__pycache__", "sibling.pyc")
@@ -605,7 +603,7 @@ func TestRetiringSkillFilesPreservesTrackedBytecode(t *testing.T) {
 	for _, action := range []string{"uninstall", "package-update"} {
 		t.Run(action, func(t *testing.T) {
 			source := "github:example/policy"
-			projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, true, source)
+			projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex"}, true, source)
 			initRepository(t, projectRoot)
 			cache := filepath.Join(loader.packages[source].root, "skills", "skill0", "lib", "__pycache__")
 			writeFixture(t, filepath.Join(filepath.Dir(cache), "helper.py"), []byte("value = 42\n"), 0o644)
@@ -694,7 +692,7 @@ func TestSkillRemovalPreservesUnownedBytecode(t *testing.T) {
 			for _, modified := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/modified=%t", history, action, modified), func(t *testing.T) {
 					source := "github:example/policy"
-					projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, true, source)
+					projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex"}, true, source)
 					initRepository(t, projectRoot)
 					packageRoot := loader.packages[source].root
 					for _, directory := range []string{"lib", "disposable"} {

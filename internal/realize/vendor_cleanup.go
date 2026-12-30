@@ -154,21 +154,21 @@ func requireCommittedCleanupOwnership(root *os.Root, manifest journalManifest) e
 
 // A lower-level journal conflict does not know whether ownership committed.
 // Keep its observation and cause, not its rollback guidance.
-func guideJournalConflict(name string, err error) error {
+func guideJournalConflict(project, name string, err error) error {
 	var conflict *RecoveryConflictError
 	if strings.HasPrefix(name, committedVendorPrefix) && errors.As(err, &conflict) {
-		return committedCleanupConflict(name, err)
+		return committedCleanupConflict(project, name, err)
 	}
 	return err
 }
 
-func committedCleanupConflict(name string, err error) *RecoveryConflictError {
+func committedCleanupConflict(project, name string, err error) *RecoveryConflictError {
 	detail := err.Error()
 	var lower *RecoveryConflictError
 	if errors.As(err, &lower) {
 		detail = lower.Detail
 	}
-	return &RecoveryConflictError{ID: name, Detail: detail, cause: err, committedCleanup: true}
+	return &RecoveryConflictError{ID: name, Detail: detail, cause: err, committedCleanup: true, project: project}
 }
 
 func commitVendorCleanup(ctx context.Context, owner *transactionClaim, id string, mode vendorCleanupMode) error {
@@ -185,7 +185,7 @@ func commitVendorCleanup(ctx context.Context, owner *transactionClaim, id string
 func finishVendorCleanup(ctx context.Context, owner *transactionClaim, id string, mode vendorCleanupMode) error {
 	name := committedVendorPrefix + id
 	journalPath := path.Join(transactionDirectory, name)
-	conflict := func(err error) error { return committedCleanupConflict(name, err) }
+	conflict := func(err error) error { return committedCleanupConflict(owner.project.Name(), name, err) }
 	if !fenceBasename(id) || strings.HasPrefix(id, ".") {
 		return conflict(errors.New("invalid committed journal ID"))
 	}
@@ -212,7 +212,7 @@ func finishVendorCleanup(ctx context.Context, owner *transactionClaim, id string
 		// The original writer already holds any shared claim. Recovery must
 		// reacquire it before it can finish cleanup or retire the fence.
 		if _, err := owner.acquireJournalExclusion(context.WithoutCancel(ctx), manifest); err != nil {
-			return guideJournalConflict(name, err)
+			return guideJournalConflict(owner.project.Name(), name, err)
 		}
 	}
 	compensate := mode == finishVendorMigration

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"regexp"
@@ -166,7 +167,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandValidate: {
 		command:          CommandValidate,
-		usage:            "acr validate [PATH]",
+		usage:            "acr validate [PACKAGE_DIR]",
 		summary:          "Validate an authored package and its distribution files",
 		maximumArguments: 1,
 	},
@@ -202,7 +203,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandPublish: {
 		command:          CommandPublish,
 		usage:            "acr publish [PATH] [--dry-run]",
-		summary:          "Validate and publish an immutable package release",
+		summary:          "Publish an immutable release from a clean Git checkout tagged for the package version",
 		maximumArguments: 1,
 		allowDryRun:      true,
 	},
@@ -262,7 +263,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	if err != nil {
 		return Invocation{}, false, err
 	}
-	line := commandLine{command: command, project: flags.projectDirectory, options: flags.options, operands: positionals}
+	line := commandLine{command: command, project: cmp.Or(flags.projectDirectory, "."), options: flags.options, operands: positionals}
 	if len(capture) != 0 {
 		*capture[0] = line
 	}
@@ -282,21 +283,22 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	}
 
 	invocation := Invocation{
-		Command:           command,
-		ProjectDirectory:  flags.projectDirectory,
-		Output:            flags.output,
-		DryRun:            flags.dryRun,
-		LockOnly:          flags.lockOnly,
-		Track:             flags.track,
-		NonInteractive:    flags.nonInteractive,
-		IfMissing:         flags.ifMissing,
-		Agents:            flags.agents,
-		Freshness:         flags.freshness,
-		FreshnessExplicit: flags.freshnessExplicit,
-		MappingFile:       flags.mappingFile,
-		Mappings:          flags.mappings,
-		Finalize:          flags.finalize,
-		VendorUnmapped:    flags.vendorUnmapped,
+		Command:                command,
+		ProjectDirectory:       cmp.Or(flags.projectDirectory, "."),
+		explicitDefaultProject: flags.projectDirectory == ".",
+		Output:                 flags.output,
+		DryRun:                 flags.dryRun,
+		LockOnly:               flags.lockOnly,
+		Track:                  flags.track,
+		NonInteractive:         flags.nonInteractive,
+		IfMissing:              flags.ifMissing,
+		Agents:                 flags.agents,
+		Freshness:              flags.freshness,
+		FreshnessExplicit:      flags.freshnessExplicit,
+		MappingFile:            flags.mappingFile,
+		Mappings:               flags.mappings,
+		Finalize:               flags.finalize,
+		VendorUnmapped:         flags.vendorUnmapped,
 
 		AcceptReviewedChanges: flags.acceptReviewed,
 	}
@@ -335,8 +337,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 		invocation.SkillPackageRoot = flags.skillPackageRoot
 		invocation.SkillMaxLines = flags.skillMaxLines
 		if flags.skillReviewModel != "" && flags.skillReviewRunner == "" {
-			line.options = append([][]string{{"--runner", "AGENT"}}, line.options...)
-			return Invocation{}, false, usageError("--model requires --runner AGENT\nchoose AGENT from acr review, then run %s", line.recoveryCommand(command, nil))
+			return Invocation{}, false, usageError("--model requires --runner AGENT\nchoose AGENT from acr review, then run %s", line.withReviewRunner("AGENT"))
 		}
 		invocation.SkillReviewRunner = flags.skillReviewRunner
 		invocation.SkillReviewModel = flags.skillReviewModel
@@ -382,7 +383,8 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	case CommandEval:
 		invocation.EvalSkill = flags.evalSkill
 		invocation.EvalRunner = flags.evalRunner
-		invocation.EvalRepeats = flags.evalRepeats
+		invocation.EvalRepeats = cmp.Or(flags.evalRepeats, 3)
+		invocation.explicitDefaultRepeats = flags.evalRepeats == 3
 		fallthrough
 	case CommandValidate:
 		invocation.ValidationPath = "."
@@ -397,7 +399,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	case CommandMigrate:
 		if len(flags.agents) > 0 {
 			if positionals[0] == "tessl" {
-				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent\nafter migration, select realization agents in agents.yaml or with acr init --agent NAME.")
+				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent\nafter migration, select realization agents in agents.yaml or with %s.", ProjectCommand(flags.projectDirectory, "acr", "init", "--agent", "NAME"))
 			}
 			if len(flags.agents) == 1 && (flags.agents[0] == "codex" || flags.agents[0] == "claude") {
 				return Invocation{}, false, usageError("--agent is no longer supported by acr migrate tessl-plugin: ACR no longer runs agents. Rerun without --agent\nfiles that need manual migration are listed in the refusal.")
@@ -537,13 +539,7 @@ func dispatchableCommands() []Command {
 }
 
 func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) {
-	flags := parsedFlags{
-		output:           OutputText,
-		projectDirectory: ".",
-	}
-	if spec.command == CommandEval {
-		flags.evalRepeats = 3
-	}
+	flags := parsedFlags{output: OutputText}
 	positionals := make([]string, 0, len(args))
 
 	for index := 0; index < len(args); index++ {
@@ -959,10 +955,14 @@ func helpFor(command Command) string {
 		builder.WriteString("                      JSON omits the model if neither requested nor reported, as seen with Antigravity.\n")
 	}
 	if spec.allowDryRun {
-		builder.WriteString("  --dry-run           Plan without applying changes\n")
+		if command == CommandPublish {
+			builder.WriteString("  --dry-run           Build the package and check the tag and release on GitHub. Nothing is uploaded.\n")
+		} else {
+			builder.WriteString("  --dry-run           Plan without applying changes\n")
+		}
 	}
 	if spec.allowLockOnly {
-		builder.WriteString("  --lock-only         Skip native output changes. Run 'acr realize' later.\n")
+		builder.WriteString("  --lock-only         Update dependency state and defer native output changes.\n")
 		switch command {
 		case CommandInstall:
 			builder.WriteString("                      Local installs still authorize the source directory.\n")
@@ -1011,6 +1011,9 @@ func helpFor(command Command) string {
 		builder.WriteString("  --accept-reviewed-changes TOKEN  Finalize the reviewed differences a --finalize --dry-run preview listed under that token\n")
 	}
 	builder.WriteString("  -h, --help          Show command help\n")
+	if command == CommandInstall {
+		builder.WriteString("\nExample:\n  acr install jbaruch/coding-policy --dry-run\n")
+	}
 	if command == CommandReview {
 		builder.WriteString("\nEach score has a reason. The review lists ambiguities (conflicting instructions)\n")
 		builder.WriteString("and highest_value_change (the most useful edit, or null).\n")

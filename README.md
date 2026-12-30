@@ -33,18 +33,20 @@ For skills distributed through npm, use `acr install npm:scope/package@VERSION`.
 
 ## Supported agents
 
-| Agent (`--agent` name) | Version | Rules | Skills | Scripts | Hooks |
+| Agent (`--agent` name) | Version | Rules | [Skills](docs/adapters.md#skill-layout) | Scripts | Hooks |
 | --- | --- | --- | --- | --- | --- |
 | `claude-code` | `1.0.7` | Yes | Yes | Yes | Yes |
 | `codex` | `1.1.1` | Yes | Yes | Yes | Yes |
-| `cursor` | `1.1.2` | Yes | Yes | Yes | Yes |
+| `cursor` | `1.2.0` | Yes | Yes | Yes | Yes |
 | `grok` | `1.2.0` | Yes | Yes | No | Six events |
 | GitHub Copilot CLI (`copilot`, tested with 1.0.125) | `1.0.0` | Yes | Yes | No | Six events, with Claude Code hook reuse |
-| Antigravity (`antigravity`) | `1.0.0` | Shared root `AGENTS.md` from Codex or Claude Code | Shared `.agents/skills/` with `sharedSkills: true` | Shared from a script-producing adapter | Four events |
+| Antigravity (`antigravity`) | `1.1.0` | Root `AGENTS.md` | Yes | Shared from a script-producing adapter | Four events |
+
+**Skills** includes reuse of another selected agent’s tree. Cursor and Grok reuse enabled imports (the default). Run `acr realize` after changing imports. When the borrowed tree is unavailable, ACR writes the native copy unless the shared tree already serves the agent. If it cannot read the setting, it uses the shared tree when enabled or the native tree otherwise and reports `skill_layout`.
 
 The last four columns are the kinds of content a package can carry. Claude Code, Codex, and Cursor take all four. Grok and Copilot do not support package scripts. **Version** tracks changes to the file formats each adapter writes. ACR's CLI has its own release version. See [How ACR writes each agent's files](docs/adapters.md).
 
-Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop` package hooks in trusted Git checkouts on Linux or macOS. Hooks require `/bin/bash` and `python3` ≥ 3.9 on Grok's `PATH`. For a hook-only package, first install can preselect Grok, Claude Code, Cursor and Antigravity together. For a package with skills, Grok would load each skill twice if both Claude Code and Cursor wrote it. Grok runs each package hook once through its native binding, including when launched inside Claude Code or Cursor. When Copilot reuses Claude Code hooks alongside Cursor, launch Copilot from a shell with `CURSOR_VERSION` unset so those hooks run. See the [Grok adapter details](docs/adapters.md#grok).
+Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop` package hooks in trusted Git checkouts on Linux or macOS. Hooks require `/bin/bash` and `python3` ≥ 3.9 on Grok's `PATH`. First-time setup preselects installed Grok and Antigravity alongside the other agents when the package artifacts and project instruction files support the selection. Antigravity reads root `AGENTS.md` up to 24,000 bytes. With all six selected, the [default skill layout](docs/adapters.md#skill-layout) supplies one entry per agent without changing import settings. In a Grok session, the imported copies stand down and Grok runs its own hook. When Copilot reuses Claude Code hooks alongside Cursor, launch Copilot from a shell with `CURSOR_VERSION` unset so those hooks run. See the [Grok adapter details](docs/adapters.md#grok).
 
 ### Deferred capabilities
 
@@ -139,14 +141,17 @@ ACR writes the [lock rule](docs/dependencies.md#committing-the-lockfile) in `.ag
 
 ## What a real run looks like
 
-Before: a directory holding one file, `CLAUDE.md`, with two lines of your own notes.
+This example starts with a directory holding only `CLAUDE.md` and two lines of your own notes.
 
 The run pins the version, the agents (`--agent`), and the freshness policy (`--freshness`), so the output does not depend on which agents this machine has. Those flags are optional; without them, the first install selects agents as described under [Try it](#try-it).
 
 ```text non-executable
 $ acr install jbaruch/ffa-acr-dogfood@v0.9.39 --agent claude-code --agent codex --agent cursor --freshness none --non-interactive
 Dependency state updated in agents.yaml and .agents/registry.lock.
-Applied 58 realization change(s) for claude-code, codex, cursor.
+Applied realization. Native destinations:
+claude-code: .claude/hooks/, .claude/settings.json, .claude/skills/, CLAUDE.md
+codex: .codex/config.toml, .codex/hooks/, .codex/skills/, AGENTS.md
+cursor: .claude/skills/, .codex/skills/, .cursor/hooks.json, .cursor/hooks/, AGENTS.md
 ```
 
 After, trimmed to one line per kind of file:
@@ -154,10 +159,9 @@ After, trimmed to one line per kind of file:
 ```text
 agents.yaml              your request: which agents, which packages
 .agents/registry.lock    what was installed: release tag, commit, content hash
-CLAUDE.md                your two lines, plus a block of rules ACR manages   (Claude Code reads this)
-AGENTS.md                the same rules in a block ACR manages               (Codex reads this)
-.cursor/rules/*.mdc      the same rules, one file each                       (Cursor reads these)
-.claude/skills/  .codex/skills/  .cursor/skills/              the package's skills, one copy per agent
+CLAUDE.md                your two lines and a managed @AGENTS.md import
+AGENTS.md                one managed rule block for Claude Code, Codex and Cursor
+.claude/skills/  .codex/skills/                                the package's skills (Cursor reuses these copies)
 .claude/hooks/   .codex/hooks/   .cursor/hooks/               the package's hooks
 .claude/settings.json  .codex/config.toml  .cursor/hooks.json   hook wiring, merged into any settings you already have
 ```
@@ -169,7 +173,7 @@ Undo is one command:
 ```text non-executable
 $ acr uninstall jbaruch/ffa-acr-dogfood
 Removed github:jbaruch/ffa-acr-dogfood@v0.9.39.
-Deleted 55 target(s) and spliced 1 shared target(s) for claude-code, codex, cursor.
+Deleted … target(s) and spliced … shared target(s) for claude-code, codex, cursor.
 ```
 
 `CLAUDE.md` is back to your two lines, byte for byte.
@@ -186,12 +190,13 @@ Deleted 55 target(s) and spliced 1 shared target(s) for claude-code, codex, curs
 
 - Claude Code: rules go into a block ACR manages in `CLAUDE.md`. Skills, scripts, and hooks go under `.claude/`, and hooks are registered in `.claude/settings.json`.
 - Codex: rules go into a block ACR manages in `AGENTS.md`. Skills, scripts, and hooks go under `.codex/`, and hooks are registered in `.codex/config.toml`.
-- Cursor: rules go into `.cursor/rules/<name>.mdc`, one file per rule. Skills, scripts, and hooks go under `.cursor/`, and hooks are registered in `.cursor/hooks.json`.
+- Cursor: Cursor reads package rules from a managed block in root `AGENTS.md`. Skills, scripts, and hooks go under `.cursor/`, and hooks are registered in `.cursor/hooks.json`.
+- Package skills go into the trees each agent can discover with its current settings. See [skill layout](docs/adapters.md#skill-layout).
 - Copilot CLI uses a managed rule block in root `AGENTS.md` or reuses the instruction host that Claude Code, Codex, or Grok writes. Skills go in `.github/skills/<name>/` or reuse `.claude/skills/` or `.agents/skills/`. Native hooks use `.github/hooks/<name>/<basename>`, `.github/hooks/acr-hook.py`, and `.github/hooks/acr.json`. With Claude Code selected, Copilot reuses its hooks in `.claude/settings.json`. See [Copilot adapter details](docs/adapters.md#copilot).
 
 Under `.github`, agent realization manages only the Copilot paths listed above. The `<name>` directories use ACR’s namespaced artifact names. ACR writes it only with `copilot` selected and can remove its owned output when uninstalling a package or reconciling a changed selection. ACR leaves `.gemini`, `.vscode`, and `.openhands` untouched during consumer realization.
 
-Some tools read skills from a shared `.agents/skills/` folder rather than an agent-specific one. Set `sharedSkills: true` in `agents.yaml` and ACR also copies every package skill there, as `.agents/skills/acr__OWNER__REPO__<skill>`. Only skills are copied. Rules and hooks stay out, because a generic reader has no way to run hooks or scope rules. `acr migrate tessl` turns this on when the Tessl project already used that folder. `acr init` enables it when Antigravity needs skills from locked packages.
+Some tools read skills from a shared `.agents/skills/` folder rather than an agent-specific one. Set `sharedSkills: true` in `agents.yaml` and ACR also copies every package skill there, as `.agents/skills/acr__OWNER__REPO__<skill>`, and the agents that read that folder (Codex, Cursor, Grok, Copilot and Antigravity) normally reuse it. Cursor and Grok can use the shared copy even when ACR cannot read their import settings. Only skills are copied. Rules and hooks stay out, because a generic reader has no way to run hooks or scope rules. `acr migrate tessl` turns this on when the Tessl project already used that folder. ACR enables sharing for Antigravity when every selected agent can load one copy of each skill. Otherwise Antigravity uses its native `.agent/skills/` tree.
 
 ## Read more
 

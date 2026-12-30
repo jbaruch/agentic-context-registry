@@ -67,7 +67,7 @@ func TestFreshnessCLIJSONFailOpenTable(t *testing.T) {
 			checkCalls: true, wantCalls: 1, // the check ran before the record write failed
 			configure: func(_ *testing.T, _ string, store freshness.Store, checker *fakeOutdatedChecker) (*Runner, func()) {
 				runner := NewRunner(store, func() time.Time { return runnerNow }, checker)
-				runner.write = func(freshness.Store, string, time.Time, freshness.Policy, freshness.Outcome) error {
+				runner.write = func(freshness.Store, string, time.Time, freshness.Policy, freshness.Outcome, bool) error {
 					return errors.New("read-only state volume")
 				}
 				return runner, func() {}

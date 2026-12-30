@@ -299,7 +299,7 @@ func TestMigrateCLIErrorRequiresProducerGuidance(t *testing.T) {
 		t.Run("vendor/"+string(code), func(t *testing.T) {
 			original := &manifest.ValidationErrors{Issues: []manifest.ValidationError{{Code: code, Field: "artifacts", Message: "repair declaration"}}}
 			var converted *cli.Error
-			if !errors.As(migrateCLIError(classifyVendorError(original)), &converted) || !converted.Actionable || converted.Code != string(code) {
+			if !errors.As(migrateCLIError(classifyVendorError(".", original)), &converted) || !converted.Actionable || converted.Code != string(code) {
 				t.Fatalf("vendor validation lost recovery contract: %+v", converted)
 			}
 		})

@@ -29,7 +29,7 @@ func TestPrepareExclusionWithPendingJournalOnly(t *testing.T) {
 	}}}, nil)
 	message, err := PrepareExclusionRemoval(t.Context(), project, nil)
 	var pending *PendingTransactionError
-	if message != "" || !errors.As(err, &pending) || pending.ID != id || !pending.Actionable() || !strings.Contains(err.Error(), "run plain 'acr realize'") {
+	if message != "" || !errors.As(err, &pending) || pending.ID != id || !pending.Actionable() || !strings.Contains(err.Error(), "run plain 'acr realize --project "+diagnostic.SingleQuote(project)+"'") {
 		t.Fatalf("prepare with pending journal returned %q, %v", message, err)
 	}
 }

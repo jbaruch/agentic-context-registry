@@ -36,12 +36,21 @@ func (noHolds) Resolve(context.Context, Declaration, *LockedDependency, Release)
 // projectHolds enforces the rollback barrier declared in agents.yaml. It never
 // clears a hold: only an explicit acr resume or an explicit --pin does.
 type projectHolds struct {
+	project  string
 	resolver *Resolver
 }
 
 // NewHoldPolicy returns the rollback-hold policy backed by one resolver.
 func NewHoldPolicy(resolver *Resolver) HoldPolicy {
 	return projectHolds{resolver: resolver}
+}
+
+func (service *Service) holdsFor(project string) HoldPolicy {
+	if policy, ok := service.holds.(projectHolds); ok {
+		policy.project = project
+		return policy
+	}
+	return service.holds
 }
 
 // Resolve preserves the held known-good release for every candidate while the
@@ -59,7 +68,7 @@ func (policy projectHolds) resolve(ctx context.Context, declaration Declaration,
 	hold := declaration.Hold
 	decision := HoldDecision{}
 	if newer {
-		decision.Notice, decision.NoticeText = resumeSuggestion(declaration.Source, hold, reference)
+		decision.Notice, decision.NoticeText = resumeSuggestion(policy.project, declaration.Source, hold, reference)
 	}
 	if existing != nil && lockMatchesReference(*existing, hold.Pin) {
 		repaired, needsRewrite := repairHeldLock(declaration, *existing)
@@ -112,7 +121,7 @@ func (policy projectHolds) resolveHeldPin(ctx context.Context, declaration Decla
 	pinnedDeclaration := Declaration{Source: declaration.Source, Requested: hold.Pin}
 	locked, err := policy.resolver.Resolve(ctx, pinnedDeclaration)
 	if err != nil {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("resolve held %s for %s: %w", hold.Pin, declaration.Source, err), fmt.Sprintf("run 'acr resume %s' if the held release is gone", declaration.Source))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("resolve held %s for %s: %w", hold.Pin, declaration.Source, err), fmt.Sprintf("run %s if the held release is gone", cli.ProjectCommand(policy.project, "acr", "resume", declaration.Source)))
 	}
 	locked.Requested = declaration.Requested
 	locked.Hold = policy.barrierRecord(ctx, declaration.Source, existing, hold)
@@ -214,9 +223,9 @@ func semverForm(tag string) string {
 
 // resumeSuggestion returns the notice and its text form, which puts the
 // advice on its own line.
-func resumeSuggestion(source string, hold *Hold, candidateTag string) (message, text string) {
+func resumeSuggestion(project, source string, hold *Hold, candidateTag string) (message, text string) {
 	held := fmt.Sprintf("%s is held at %s after %s was rejected", source, hold.Pin, cli.DiagnosticToken(hold.Rejected))
 	newer := cli.DiagnosticToken(candidateTag) + " is newer than the barrier."
-	advice := fmt.Sprintf("Review it, then run 'acr resume %s' to resume latest.", source)
+	advice := fmt.Sprintf("Review it, then run `%s` to resume latest.", cli.ProjectCommand(project, "acr", "resume", source))
 	return held + "; " + newer + " " + advice, held + "\n" + newer + "\n" + advice
 }

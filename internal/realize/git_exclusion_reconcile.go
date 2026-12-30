@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io"
 	"os"
 	"path"
@@ -13,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 type gitFenceRepository struct {
@@ -305,14 +307,14 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 				claim.hasJournal = true
 				return nil
 			}
-			return claim.fenceBusy(original, pendingOwner+". In that project, run 'acr realize'")
+			return claim.fenceBusy(original, pendingOwner+". In that project, run '"+cli.ProjectCommand(".", "acr", "realize")+"'")
 		case fence.draftRetirement && !staged:
 			return claim.fenceBusy(original, draftRetirementDetail, draftRetirementAdvice)
 		case fence.Retirement != "" && !staged:
 			return claim.fenceBusy(original, "Already prepared. The linked worktree still exists.",
 				removalSteps(ownerPath, worktree, survivor, original.hash)...)
 		case staged:
-			return claim.fenceBusy(original, "Preparation was interrupted.", "run acr prepare-exclusion --project "+diagnostic.SingleQuote(ownerPath))
+			return claim.fenceBusy(original, "Preparation was interrupted.", "run "+cli.ProjectCommand(ownerPath, "acr", "prepare-exclusion"))
 		case reconcile:
 			return claim.fenceBusy(original, "the owning project is still live", "retry the interrupted mutating command only in the verified owning project")
 		default:

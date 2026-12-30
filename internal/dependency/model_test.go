@@ -261,7 +261,7 @@ func TestLoadStateRejectsInvalidDependencySourcesAndLocks(t *testing.T) {
 				ReleaseID: 1, Tag: "v1.0.0", Commit: strings.Repeat("a", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64),
 			},
 			want:  "not declared",
-			guide: "acr install",
+			guide: "restore the matching declaration",
 		},
 		{
 			name:    "requested mismatch",
@@ -299,8 +299,8 @@ func TestLoadStateRejectsInvalidDependencySourcesAndLocks(t *testing.T) {
 			}
 
 			_, err = LoadState(root)
-			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), test.guide) {
-				t.Fatalf("LoadState() error = %v, want %q and guidance %q", err, test.want, test.guide)
+			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), test.guide) || strings.Contains(err.Error(), "delete "+LockFilename) {
+				t.Fatalf("LoadState() error = %v, want %q and lock-preserving guidance %q", err, test.want, test.guide)
 			}
 		})
 	}

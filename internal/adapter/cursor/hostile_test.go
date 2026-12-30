@@ -3,9 +3,7 @@ package cursor_test
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -70,41 +68,7 @@ func assertCursorUserConfigPreserved(t *testing.T) {
 	}
 }
 
-func TestCursorSecondFrontmatterConflicts(t *testing.T) {
-	t.Parallel()
-
-	native := cursor.New()
-	twoBlocks := []byte("---\nalwaysApply: true\n---\n---\nother: true\n---\nbody\n")
-	ruleOwner := adapter.OwnerRef{Source: "github:example/all-agents", ArtifactID: "guidance", SourcePath: "rules/guidance.md", Kind: adapter.ArtifactRule}
-	rulePlan := adapter.NativePlan{Adapter: native.Descriptor(), Items: []adapter.PlanItem{{Owner: ruleOwner, Target: ".cursor/rules/acr__example__all-agents__guidance.mdc", Kind: adapter.OutputGeneratedFile, Mode: 0o644}}}
-	pkg := adapter.Package{Source: ruleOwner.Source, Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Rules: []manifest.RuleArtifact{{ID: ruleOwner.ArtifactID, Path: ruleOwner.SourcePath, Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}}}}}
-	err := native.Validate(context.Background(), adapter.ValidateRequest{Packages: []adapter.Package{pkg}, Plan: rulePlan, Files: []adapter.CandidateFile{{Path: rulePlan.Items[0].Target, Content: twoBlocks, Mode: 0o644}}})
-	if err == nil || !strings.Contains(err.Error(), adapter.CodeMalformedFrontmatter) {
-		t.Fatalf("Validate() error = %v, want %s", err, adapter.CodeMalformedFrontmatter)
-	}
-
-	packageRoot := t.TempDir()
-	writeFixtureFile(t, packageRoot, "rules/guidance.md", twoBlocks, 0o644)
-	source := adapter.Package{Source: "github:example/all-agents", Root: os.DirFS(packageRoot), Manifest: pkg.Manifest}
-	plan, err := native.Plan(context.Background(), adapter.PlanRequest{Project: adapter.NewFSSnapshot(os.DirFS(t.TempDir())), Packages: []adapter.Package{source}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = native.Render(context.Background(), adapter.RenderRequest{Packages: []adapter.Package{source}, Plan: plan})
-	if err == nil || !strings.Contains(err.Error(), adapter.CodeMalformedFrontmatter) {
-		t.Fatalf("Render() error = %v, want %s", err, adapter.CodeMalformedFrontmatter)
-	}
-
-	projectRoot := t.TempDir()
-	userRule := []byte("---\nalwaysApply: true\n---\n---\ntessl: true\n---\nUser rule\n")
-	writeFixtureFile(t, projectRoot, ".cursor/rules/user.mdc", userRule, 0o644)
-	applyNative(t, native, projectRoot, []adapter.Package{cursorAlwaysRulePackage(t)})
-	if got := readProjectFile(t, projectRoot, ".cursor/rules/user.mdc"); !bytes.Equal(got, userRule) {
-		t.Fatalf("unrelated two-block .mdc was rewritten: %s", got)
-	}
-}
-
-func TestCursorPathsGlobsFrontmatter(t *testing.T) {
+func TestCursorRootRuleActivation(t *testing.T) {
 	t.Parallel()
 
 	packageRoot := t.TempDir()
@@ -120,19 +84,10 @@ func TestCursorPathsGlobsFrontmatter(t *testing.T) {
 	projectRoot := t.TempDir()
 	intents := mustRealize(t, cursor.New(), projectRoot, []adapter.Package{pkg})
 	byPath := intentMap(intents)
-	always := string(byPath[".cursor/rules/acr__example__all-agents__always-rule.mdc"].Content)
-	paths := string(byPath[".cursor/rules/acr__example__all-agents__go-paths-rule.mdc"].Content)
-	if always != "---\nalwaysApply: true\n---\n# Always\n" {
-		t.Fatalf("always rule = %q", always)
-	}
-	if paths != "---\nglobs: [\"**/*.go\", \"scripts/**\"]\nalwaysApply: false\n---\n# Paths\n" {
-		t.Fatalf("paths rule = %q", paths)
-	}
-	if strings.Count(always, "---") != 2 || strings.Count(paths, "---") != 2 {
-		t.Fatalf("frontmatter is not exactly one document: always=%q paths=%q", always, paths)
-	}
-	if strings.Contains(always, "title:") {
-		t.Fatalf("source YAML leaked into Cursor frontmatter: %q", always)
+
+	body := string(byPath["AGENTS.md"].Content)
+	if !strings.Contains(body, "# Always") || !strings.Contains(body, "Apply only when a working path matches: **/*.go, scripts/**") || !strings.Contains(body, "# Paths") || strings.Contains(body, "title: discarded") {
+		t.Fatalf("root rule bundle = %q", body)
 	}
 }
 
@@ -152,27 +107,6 @@ func TestSkillScriptExecuteBitSurvives(t *testing.T) {
 	assertMode(t, projectRoot, ".cursor/skills/acr__example__all-agents__review-change/scripts/check.sh", 0o755)
 	assertMode(t, projectRoot, ".cursor/skills/acr__example__all-agents__review-change/SKILL.md", 0o644)
 	assertMode(t, projectRoot, ".cursor/skills/acr__example__all-agents__review-change/references/REFERENCE.md", 0o644)
-}
-
-func TestSelectedRuleNameIncludesMDCSuffixInLimit(t *testing.T) {
-	t.Parallel()
-
-	pkg := cursorAlwaysRulePackage(t)
-	pkg.Source = "github:example/repo#alpha"
-	const prefix = "acr___example__repo__alpha__"
-	for _, stemLength := range []int{251, 252} {
-		id := strings.Repeat("r", stemLength-len(prefix))
-		pkg.Manifest.Artifacts.Rules[0].ID = id
-		intents := mustRealize(t, cursor.New(), t.TempDir(), []adapter.Package{pkg})
-		want := prefix + id + ".mdc"
-		if stemLength == 252 {
-			want = fmt.Sprintf("acr____%x.mdc", sha256.Sum256([]byte(pkg.Source+"\x00"+id)))
-		}
-		intent, ok := intentMap(intents)[".cursor/rules/"+want]
-		if !ok || len(intent.Entries) != 1 || intent.Entries[0].ArtifactID != id || intent.Entries[0].Source != pkg.Source {
-			t.Fatalf("missing projected rule or owner for %d-byte stem: %v", stemLength, intents)
-		}
-	}
 }
 
 func TestUninstallLeavesUnrelatedHooks(t *testing.T) {

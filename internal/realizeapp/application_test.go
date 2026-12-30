@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -63,16 +64,22 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	}
 
 	stdout, stderr, exitCode = runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor", "--json")
-	if exitCode != cli.ExitChanges || stdout != "" || !strings.Contains(stderr, `"code":"realization_changes"`) {
+	if exitCode != cli.ExitChanges || stdout != "" || !strings.Contains(stderr, `"code":"realization_changes"`) ||
+		!strings.Contains(stderr, "apply the reported changes") || strings.Contains(stderr, "acr realize") {
 		t.Fatalf("check exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+	}
+	_, text, code := runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor")
+	if code != cli.ExitChanges || !strings.Contains(text, "Missing generated file: AGENTS.md") ||
+		!strings.Contains(text, "ownership ledger") || !strings.Contains(text, "acr realize --agent cursor --project '"+projectRoot+"'") {
+		t.Fatalf("initial check exit %d: %s", code, text)
 	}
 	stdout, stderr, exitCode = runCLI(t, application, "realize", "--project", projectRoot, "--agent", "cursor", "--json")
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"agents":["cursor"]`) {
 		t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}
-	target := filepath.Join(projectRoot, ".cursor", "rules", "acr__example__all-agents__guidance.mdc")
+	target := filepath.Join(projectRoot, "AGENTS.md")
 	content, err := os.ReadFile(target)
-	if err != nil || string(content) != "---\nalwaysApply: true\n---\n# Guidance\n" {
+	if err != nil || !strings.Contains(string(content), "# Guidance\n") {
 		t.Fatalf("realized rule = %q, %v", content, err)
 	}
 	loaded, err := dependency.LoadState(projectRoot)
@@ -80,7 +87,7 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	ledger, err := realize.DecodeLedger(loaded.Lock.Realization)
-	if err != nil || !ledgerHasTarget(ledger, ".cursor/rules/acr__example__all-agents__guidance.mdc") ||
+	if err != nil || !ledgerHasTarget(ledger, "AGENTS.md") ||
 		!ledgerHasTarget(ledger, ".cursor/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh") {
 		t.Fatalf("persisted ledger = %#v, %v", ledger, err)
 	}
@@ -90,6 +97,12 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	stdout, stderr, exitCode = runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor")
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, "current for cursor") {
 		t.Fatalf("second check exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+	}
+	writeFixture(t, filepath.Join(packageRoot, "rules", "guidance.md"), []byte("# Revised guidance\n"), 0644)
+	_, stderr, exitCode = runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor")
+	if exitCode != cli.ExitChanges || !strings.Contains(stderr, "File needs updating: AGENTS.md") ||
+		!strings.Contains(stderr, "acr realize --agent cursor --project '"+projectRoot+"'") {
+		t.Fatalf("changed rule check exit %d: %s", exitCode, stderr)
 	}
 }
 
@@ -410,9 +423,9 @@ func TestApplicationMixedIncludeGuidance(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			wantMessage := evidenceAndRepairs
 			if test.command == "realize" {
-				wantMessage += ", then retry your original 'acr realize' command"
+				wantMessage += ", then retry the original realize command"
 			}
-			wantMessage += ", then run 'acr check'"
+			wantMessage += ", then run 'acr check --agent codex --project '" + projectRoot + "''"
 			args := append([]string{test.command, "--project", projectRoot, "--agent", "codex"}, test.flags...)
 			stdout, stderr, exitCode := runCLI(t, application, args...)
 			if exitCode != cli.ExitConflict || stdout != "" || stderr != "acr "+test.command+": "+strings.ReplaceAll(wantMessage, "; ", "\n")+"\n" {
@@ -481,9 +494,9 @@ func TestApplicationIncludeNormalizationFailures(t *testing.T) {
 			for _, command := range []string{"realize", "check"} {
 				wantGuidance := guidance[test.code]
 				if command == "realize" {
-					wantGuidance += ", then retry your original 'acr realize' command"
+					wantGuidance += ", then retry the original realize command"
 				}
-				wantGuidance += ", then run 'acr check'"
+				wantGuidance += ", then run 'acr check --agent codex --project '" + projectRoot + "''"
 				for _, format := range []string{"text", "json"} {
 					t.Run(command+"/"+format, func(t *testing.T) {
 						args := []string{command, "--project", projectRoot, "--agent", "codex"}
@@ -517,8 +530,9 @@ func TestApplicationIncludeNormalizationFailures(t *testing.T) {
 						if strings.Contains(message, "resolve the conflicting managed content") {
 							t.Errorf("diagnostic includes generic guidance: %q", message)
 						}
+						outsideCommand := strings.Replace(message, "--project '"+projectRoot+"''", "--project PROJECT'", 1)
 						for _, prefix := range []string{filepath.Dir(projectRoot), filepath.Dir(canonicalRoot)} {
-							if strings.Contains(stderr, filepath.ToSlash(prefix)) {
+							if strings.Contains(outsideCommand, filepath.ToSlash(prefix)) {
 								t.Fatalf("diagnostic exposes machine prefix: %q", stderr)
 							}
 						}
@@ -545,6 +559,11 @@ func TestRealizeRecreatesDeletedGeneratedMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	_, stderr, code := runCLI(t, app, "check", "--project", project, "--agent", "codex")
+	if code != cli.ExitChanges || !strings.Contains(stderr, "Missing generated file: AGENTS.md") ||
+		!strings.Contains(stderr, "acr realize --agent codex --project '"+project+"'") || strings.Contains(stderr, "apply the reported changes") {
+		t.Fatalf("check exit %d: %s", code, stderr)
+	}
 	requireRealizedAndCurrent(t, app, project)
 	if got := readFile(t, target); !bytes.Equal(got, before) {
 		t.Fatalf("recreated %s = %q, want %q", name, got, before)
@@ -628,11 +647,17 @@ func realizationFixture(t *testing.T) (string, string, dependency.State, manifes
 	return projectRoot, packageRoot, state, value
 }
 
+func isolatedSkillContext(t *testing.T) context.Context {
+	t.Helper()
+	return adapter.WithGrokSystemFiles(t.Context(), t.TempDir())
+}
+
 func runCLI(t *testing.T, application cli.Application, args ...string) (string, string, int) {
 	t.Helper()
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(context.Background(), args)
+	ctx := isolatedSkillContext(t)
+	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(ctx, args)
 	return stdout.String(), stderr.String(), exitCode
 }
 
@@ -662,5 +687,243 @@ func TestRealizeReportsRollbackBeforeStaleAgentOffer(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "agents.yaml")); !os.IsNotExist(err) {
 		t.Fatalf("rolled-back setup file: %v", err)
+	}
+}
+
+func TestLockedInstallPreview(t *testing.T) {
+	for _, agents := range [][]string{nil, {"codex"}} {
+		root, _, app := uninstallFixture(t, agents, firstSource)
+		app.fallback = dependency.NewApplication(noRemote{})
+		if _, stderr, code := runCLI(t, app, "install", firstSource, "--if-missing", "--lock-only", "--non-interactive", "--project", root); code != 0 {
+			t.Fatal(stderr)
+		}
+		stdout, stderr, code := runCLI(t, app, "install", firstSource, "--if-missing", "--dry-run", "--non-interactive", "--project", root)
+		pending := "nothing would be realized"
+		if len(agents) > 0 {
+			pending = "Realization would apply"
+		}
+		if code != 0 || !strings.Contains(stdout, "Already locked "+firstSource) || strings.Contains(stdout, "installed") || !strings.Contains(stdout, pending) {
+			t.Errorf("agents %v: exit %d: %s %s", agents, code, stdout, stderr)
+		}
+	}
+}
+
+func TestNewLocalInstallPreview(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root, source := t.TempDir(), t.TempDir()
+	writeFixture(t, filepath.Join(source, manifest.Filename), []byte(`schemaVersion: 1
+name: owner/plugin
+version: 1.2.3
+source: {repository: https://github.com/owner/plugin}
+artifacts:
+  rules:
+    - {id: guidance, path: rules/guidance.md, activation: {mode: always}}
+`), 0o644)
+	writeFixture(t, filepath.Join(source, "rules/guidance.md"), []byte("# Guidance\n"), 0o644)
+	writeFreshnessState(t, root, "none")
+	stdout, stderr, code := runCLI(t, NewApplication(noRemote{}), "install", "file:"+source, "--dry-run", "--non-interactive", "--project", root)
+	if code != 0 || !strings.Contains(stdout, "Would install github:owner/plugin") || !strings.Contains(stdout, "Realization would apply") ||
+		strings.Count(stderr, "Would authorize") != 1 || strings.Contains(stderr, "installed") || strings.Contains(stderr, "acr uninstall") {
+		t.Fatalf("exit %d: %s %s", code, stdout, stderr)
+	}
+}
+
+func TestConvergedUpdateOmitsRealizationNotice(t *testing.T) {
+	root := t.TempDir()
+	writeFreshnessState(t, root, "outdated")
+	app := NewApplication(noRemote{})
+	if _, stderr, exit := runCLI(t, app, "realize", "--project", root); exit != 0 {
+		t.Fatal(stderr)
+	}
+	stdout, stderr, exit := runCLI(t, app, "update", "--project", root)
+	if exit != 0 || strings.Contains(stdout+stderr, "Realization is already current") {
+		t.Fatalf("exit %d: %s%s", exit, stdout, stderr)
+	}
+}
+
+func TestSessionMaintenanceNotices(t *testing.T) {
+	t.Setenv("SESSION_START_MODE", "")
+	root := t.TempDir()
+	state := dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex", "grok"}, Freshness: "outdated"},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+	}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApplication(noRemote{})
+	if _, stderr, exit := runCLI(t, app, "realize", "--project", root); exit != 0 || !strings.Contains(stderr, "adapter_hook_skipped") {
+		t.Fatalf("direct realize exit %d: %s", exit, stderr)
+	}
+	for _, mode := range []string{"native", "portable"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("SESSION_START_MODE", mode)
+			for _, command := range []string{"update", "realize"} {
+				if _, stderr, exit := runCLI(t, app, command, "--project", root); exit != 0 || stderr != "" {
+					t.Errorf("healthy session %s exit %d: %s", command, exit, stderr)
+				}
+			}
+		})
+	}
+}
+
+func TestSessionUpdateThenRealizeReportsSkippedHookOnChange(t *testing.T) {
+	source, err := filepath.Abs("../preserve/testdata/json-existing/package")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			t.Setenv("SESSION_START_MODE", "native")
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			root := t.TempDir()
+			state := dependency.State{
+				Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex", "grok"}, Freshness: "none"},
+				Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+			}
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			app := NewApplication(noRemote{})
+			if _, stderr, code := runCLI(t, app, "install", source, "--lock-only", "--project", root); code != 0 {
+				t.Fatal(stderr)
+			}
+			for i, command := range []string{"update", "realize", "update"} {
+				args := []string{command, "--project", root}
+				if format == "json" {
+					args = append(args, "--json")
+				}
+				stdout, stderr, code := runCLI(t, app, args...)
+				want := 0
+				if i == 0 || format == "json" {
+					want = 1
+				}
+				if code != 0 || strings.Count(stderr, "adapter_hook_skipped:") != want {
+					t.Errorf("%s exit %d, want %d skipped-hook notices on stderr: %s", command, code, want, stderr)
+				}
+				if format == "json" {
+					count := 0
+					for _, notice := range grokNotices(t, stdout) {
+						if notice.Code == "adapter_hook_skipped" {
+							count++
+						}
+					}
+					if count != want {
+						t.Errorf("%s result.notices has %d skipped-hook notices, want %d", command, count, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func runPrintedRecovery(t *testing.T, app *Application, project, stderr string) {
+	t.Helper()
+	_, command, found := strings.Cut(stderr, "run acr ")
+	command, _, _ = strings.Cut(command, "\n")
+	args, root, scoped := strings.Cut(command, " --project ")
+	if !found || !scoped || root != "'"+project+"'" {
+		t.Fatalf("missing project recovery command: %s", stderr)
+	}
+	if _, failure, code := runCLI(t, app, append(strings.Fields(args), "--project", project)...); code != 0 {
+		t.Fatalf("acr %s exited %d: %s", command, code, failure)
+	}
+}
+
+func TestManagedEditRecovery(t *testing.T) {
+	t.Parallel()
+	project, _, app := uninstallFixture(t, []string{"codex"}, "github:example/all-agents")
+	initRepository(t, project)
+	if _, stderr, code := runCLI(t, app, "realize", "--track", "--project", project); code != 0 {
+		t.Fatal(stderr)
+	}
+	path := filepath.Join(project, "AGENTS.md")
+	original := readFile(t, path)
+	edited := bytes.Replace(original, []byte("# Guidance from"), []byte("# My edit"), 1)
+	writeFixture(t, path, edited, 0644)
+	retry := "acr realize --project '" + project + "'"
+	for _, command := range []string{"realize", "verify"} {
+		want := cli.ExitChanges
+		if command == "realize" {
+			want = cli.ExitConflict
+		}
+		_, stderr, code := runCLI(t, app, command, "--project", project)
+		if code != want ||
+			!strings.Contains(stderr, "AGENTS.md") || !strings.Contains(stderr, "move") ||
+			!strings.Contains(stderr, retry) || !bytes.Equal(readFile(t, path), edited) {
+			t.Errorf("%s exit %d: %s", command, code, stderr)
+		}
+		if command == "realize" && (!strings.Contains(stderr, "github:example/all-agents") || !strings.Contains(stderr, "Nothing was overwritten") ||
+			strings.Contains(stderr, "ledger-owned marker")) {
+			t.Errorf("edited block: %s", stderr)
+		}
+	}
+	_, preview, exit := runCLI(t, app, "realize", "--dry-run", "--project", project)
+	if exit != cli.ExitConflict || !strings.Contains(preview, "move") || !bytes.Equal(readFile(t, path), edited) {
+		t.Fatalf("preview exit %d: %s", exit, preview)
+	}
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runCLI(t, app, "verify", "--project", project)
+	if code != cli.ExitChanges || !strings.Contains(stderr, "missing\nRun "+retry) || strings.Contains(stderr, "move") {
+		t.Errorf("missing file exit %d: %s", code, stderr)
+	}
+	runPrintedRecovery(t, app, project, preview)
+	if !bytes.Equal(readFile(t, path), original) || !bytes.Equal(readFile(t, path+".saved"), edited) {
+		t.Fatalf("recovery must regenerate the original and preserve the backup: %s", preview)
+	}
+}
+
+func TestUpdateChangedLocalRecovery(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	project, source := t.TempDir(), filepath.Join(t.TempDir(), "My Plugin")
+	writeFixture(t, filepath.Join(source, manifest.Filename), []byte("schemaVersion: 1\nname: owner/plugin\nversion: 1.0.0\nsource:\n  repository: https://github.com/owner/plugin\nartifacts:\n  rules:\n    - id: guidance\n      path: guidance.md\n      activation:\n        mode: always\n"), 0644)
+	rule := filepath.Join(source, "guidance.md")
+	writeFixture(t, rule, []byte("original\n"), 0644)
+	app := NewApplication(noRemote{})
+	if err := dependency.WriteState(project, dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex"}, Freshness: "none"},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := runCLI(t, app, "install", "file:"+source, "--project", project); code != 0 {
+		t.Fatal(stderr)
+	}
+	writeFixture(t, rule, []byte("changed\n"), 0644)
+	out, stderr, code := runCLI(t, app, "update", "--project", project)
+	if code != cli.ExitOperational || strings.Contains(out+stderr, "unchanged") || strings.Contains(stderr, "acr realize") ||
+		!strings.Contains(stderr, source) || !strings.Contains(stderr, "acr install --project '"+project+"'") {
+		t.Fatalf("update exit %d: %s%s", code, out, stderr)
+	}
+	_, preview, exit := runCLI(t, app, "update", "--dry-run", "--project", project)
+	if exit != cli.ExitOperational || !strings.Contains(preview, "No dependency changes were written") {
+		t.Fatalf("preview exit %d: %s", exit, preview)
+	}
+	runPrintedRecovery(t, app, project, preview)
+	if _, stderr, code := runCLI(t, app, "check", "--project", project); code != 0 {
+		t.Fatalf("check after recovery: %s", stderr)
+	}
+	if !strings.Contains(preview, "writes") {
+		t.Fatalf("missing write notice: %s", preview)
+	}
+}
+
+func TestSharedEditRecovery(t *testing.T) {
+	t.Parallel()
+	project, _, app := freshCheckout(t, []byte(committedProjectText))
+	initRepository(t, project)
+	if _, stderr, code := runCLI(t, app, "realize", "--track", "--project", project); code != 0 {
+		t.Fatal(stderr)
+	}
+	path := filepath.Join(project, "AGENTS.md")
+	original := readFile(t, path)
+	writeFixture(t, path, bytes.Replace(original, []byte("# Guidance"), []byte("# My edit"), 1), 0644)
+	for _, cmd := range []string{"realize", "verify"} {
+		_, stderr, code := runCLI(t, app, cmd, "--project", project)
+		if code == 0 || strings.Contains(stderr, "move") || !strings.Contains(stderr, "restore the reviewed managed blocks") {
+			t.Errorf("%s exit %d: %s", cmd, code, stderr)
+		}
 	}
 }

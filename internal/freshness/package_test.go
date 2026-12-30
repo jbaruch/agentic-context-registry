@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 )
 
 func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
@@ -31,7 +33,11 @@ func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
 		{
 			name: "failing child", policy: PolicyInstall, hookDir: ".claude", wantCall: true,
 			fakeBody:    "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >\"$ACR_TEST_CALL\"\nprintf 'simulated \"freshness\" failure\\n' >&2\nexit 4\n",
-			wantContext: []string{"simulated \"freshness\" failure", "failed open"},
+			wantContext: []string{"simulated \"freshness\" failure"},
+		},
+		{
+			name: "child exited without a diagnostic", policy: PolicyInstall, hookDir: ".codex",
+			fakeBody: "#!/usr/bin/env bash\nset -euo pipefail\nexit 27\n", wantContext: []string{"exited 27", "freshness run --project", "--policy install"},
 		},
 		{
 			name: "successful status under cursor", policy: PolicyOutdated, hookDir: ".cursor",
@@ -40,25 +46,18 @@ func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
 			wantContext: []string{"update available"},
 		},
 		{
+			name: "busy project", policy: PolicyInstall, hookDir: ".codex",
+			fakeBody: "#!/bin/sh\necho 'freshness_busy: Another ACR operation is active. No check ran.' >&2\n",
+		},
+		{
 			name: "successful empty status", policy: PolicyOutdated, hookDir: ".claude",
 			fakeBody: "#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n",
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			pkg, _ := HookPackage(test.policy)
-			body, err := fs.ReadFile(pkg.Root, SourcePath)
-			if err != nil {
-				t.Fatal(err)
-			}
 			root := t.TempDir()
-			path := filepath.Join(root, test.hookDir, "hooks", "owner", "session-start.sh")
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, body, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			path := installTestHook(t, root, test.hookDir, test.policy, "")
 			fakeACR := filepath.Join(root, "missing-acr")
 			if test.fakeBody != "" {
 				fakeACR = filepath.Join(root, "fake-acr")
@@ -67,19 +66,7 @@ func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
 				}
 			}
 			callPath := filepath.Join(root, "call.txt")
-			command := exec.Command("bash", path, "--policy", string(test.policy))
-			command.Env = append(append(os.Environ(), "ACR_BIN="+fakeACR, "ACR_TEST_CALL="+callPath), test.env...)
-			command.Stdin = strings.NewReader("")
-			var stdout bytes.Buffer
-			var stderr bytes.Buffer
-			command.Stdout = &stdout
-			command.Stderr = &stderr
-			if err := command.Run(); err != nil {
-				t.Fatalf("wrapper exit = %v, stderr = %q", err, stderr.String())
-			}
-			if stderr.Len() != 0 {
-				t.Fatalf("wrapper stderr = %q, want empty", stderr.String())
-			}
+			context := session(t, path, fakeACR, test.policy, append(test.env, "ACR_TEST_CALL="+callPath)...)
 			if test.wantCall {
 				call, err := os.ReadFile(callPath)
 				if err != nil {
@@ -95,13 +82,14 @@ func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
 				}
 			}
 			if test.wantContext == nil {
-				if stdout.Len() != 0 {
-					t.Fatalf("wrapper stdout without status = %q", stdout.String())
+				if context != "" {
+					t.Fatalf("wrapper stdout without status = %q", context)
 				}
 				return
 			}
-			output := decodeSessionStartOutput(t, stdout.Bytes())
-			context := output.HookSpecificOutput.AdditionalContext
+			if strings.Contains(context, "to diagnose it") || strings.Contains(context, "failed open") {
+				t.Fatalf("duplicate wrapper advice: %s", context)
+			}
 			if !strings.HasPrefix(context, "Session-start status — ") {
 				t.Fatalf("wrapper additionalContext = %q", context)
 			}
@@ -110,28 +98,254 @@ func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
 					t.Fatalf("wrapper additionalContext = %q, want %q", context, want)
 				}
 			}
-			if output.AdditionalContext != "" {
-				t.Fatalf("wrapper emitted non-canonical context = %q", output.AdditionalContext)
+		})
+	}
+}
+
+func decodeSessionStartOutput(t *testing.T, raw []byte) string {
+	t.Helper()
+	var output struct {
+		AdditionalContext  string `json:"additional_context"`
+		HookSpecificOutput struct {
+			HookEventName     string `json:"hookEventName"`
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+
+	if err := json.Unmarshal(raw, &output); err != nil || bytes.Count(raw, []byte("\n")) != 1 {
+		t.Fatalf("decode wrapper output %q: %v", raw, err)
+	}
+	if output.AdditionalContext != "" || output.HookSpecificOutput.HookEventName != "SessionStart" || output.HookSpecificOutput.AdditionalContext == "" {
+		t.Fatalf("non-canonical session output: %s", raw)
+	}
+	return output.HookSpecificOutput.AdditionalContext
+}
+
+func installTestHook(t *testing.T, root, agent string, policy Policy, mode string) string {
+	t.Helper()
+	path := filepath.Join(root, agent, "hooks/owner/session-start.sh")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	pkg, _ := HookPackage(policy)
+	body, err := fs.ReadFile(pkg.Root, SourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode == "replay" {
+		// Wait for publication between consecutive sessions, even after replay.
+		body = bytes.Replace(body, []byte("os.close(done)"), []byte("os.close(done); os.read(read, 1)"), 1)
+	} else if mode != "" {
+		// Expire the check after its child signals that the handler is ready.
+		body = bytes.Replace(body, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = 0"), 1)
+		body = bytes.Replace(body, []byte("CANCEL_GRACE = 5"), []byte("CANCEL_GRACE = "+mode), 1)
+		body = bytes.Replace(body, []byte("start_new_session=True)"), []byte("start_new_session=True)\n        os.read(check.stdout.fileno(), 6)"), 1)
+	}
+	if err := os.WriteFile(path, body, 0755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func session(t *testing.T, hook, acr string, policy Policy, env ...string) string {
+	t.Helper()
+	cmd := exec.Command("/bin/bash", hook, "--policy", string(policy))
+	cmd.Env = append(append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+acr), env...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil || stderr.Len() != 0 {
+		t.Fatalf("session: %s, %v", stderr.String(), err)
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return decodeSessionStartOutput(t, out)
+}
+
+func TestSessionReportsUnsupportedPython(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, ".claude", PolicyInstall, "")
+	shellEnv := filepath.Join(root, "old-python.sh")
+	// Run the version probe with the version tuple from an older interpreter.
+	const oldPython = `python3() {
+  if [[ "$2" == "-c" ]]; then command python3 -I -c "import sys; sys.version_info = (3, 8); $3"; else return 1; fi
+}
+`
+	if err := os.WriteFile(shellEnv, []byte(oldPython), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := session(t, hook, "true", PolicyInstall, "BASH_ENV="+shellEnv)
+	if !strings.Contains(out, "Python 3.9 or later") {
+		t.Fatalf("unsupported interpreter notice: %q", out)
+	}
+}
+
+func TestSavedNoticeAndCurrentCheckReachSuccessiveSessions(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, ".claude", PolicyInstall, "replay")
+	child := filepath.Join(root, "acr")
+	if err := os.WriteFile(child, []byte("#!/bin/sh\ncat \"$4/agents.yaml\" >&2\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(root, "agents.yaml")
+	if err := os.WriteFile(project, []byte("first failure"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Close the actual host reader for both first delivery and replay.
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	defer writer.Close()
+	for _, acr := range []string{child, "true"} {
+		cmd := exec.Command("/bin/bash", hook, "--policy", "install")
+		cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+acr)
+		cmd.Stdout = writer
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(project, []byte("second failure"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"first failure", "second failure"} {
+		context := session(t, hook, child, PolicyInstall)
+		if !strings.HasSuffix(context, "From an earlier session's check. The project may have changed since:\n"+want) {
+			t.Fatalf("session context = %q, want saved %q", context, want)
+		}
+		child = "true"
+	}
+	if out := session(t, hook, child, PolicyInstall); out != "" {
+		t.Fatalf("silent check left a notice: %s", out)
+	}
+}
+
+func TestDetachedSessionWorker(t *testing.T) {
+	for _, mode := range []string{"late", "killed"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			hook := installTestHook(t, root, ".claude", PolicyInstall, "")
+			child := filepath.Join(root, "acr")
+			const check = `#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+signal.alarm(15)
+root = Path(sys.argv[4])
+(root / "ready").write_text(str(os.getppid()) + "\n")
+with (root / "release").open() as gate:
+    gate.read(1)
+print("restart_required: Restart Codex.")
+`
+			if err := os.WriteFile(child, []byte(check), 0755); err != nil {
+				t.Fatal(err)
+			}
+			// Hold acr across the host deadline. The replacement must run even
+			// while the killed worker's child still has its descriptors open.
+			const host = `
+import fcntl, os, signal, subprocess, sys
+from pathlib import Path
+signal.alarm(15)
+root, hook, mode = sys.argv[1:]
+os.mkfifo("ready")
+os.mkfifo("release")
+gate = os.open("release", os.O_RDWR)
+ready = os.open("ready", os.O_RDWR)
+def session(acr):
+    return subprocess.Popen(["/bin/bash", "-c", 'exec 5>&1; exec /bin/bash "$1"', "bash", hook],
+        env=dict(os.environ, ACR_STATE_HOME=root, ACR_BIN=acr),
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+def finish(proc):
+    output, _ = proc.communicate(b"x" * 1048576, timeout=8)
+    assert proc.returncode == 0, proc.returncode
+    return output
+
+first = session(root + "/acr")
+worker = int(os.read(ready, 64))
+if mode == "late":
+    overlap = finish(session("/bin/echo"))
+    assert not overlap, overlap
+output = finish(first)
+assert not output, output
+lock, = Path("freshness").glob("*/*/worker.lock")
+with lock.open() as barrier:
+    if mode == "killed":
+        os.kill(worker, signal.SIGKILL)
+        fcntl.flock(barrier, fcntl.LOCK_EX)
+        fcntl.flock(barrier, fcntl.LOCK_UN)
+        print(finish(session("/bin/echo")).decode(), end="")
+        os.write(gate, b"x")
+    else:
+        os.write(gate, b"x")
+        fcntl.flock(barrier, fcntl.LOCK_EX)
+        print(finish(session("true")).decode(), end="")
+        repeat = finish(session("true"))
+        assert not repeat, repeat
+`
+			cmd := exec.Command("python3", "-I", "-c", host, root, hook, mode)
+			cmd.Dir = root
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("host: %s, %v", out, err)
+			}
+			got := decodeSessionStartOutput(t, out)
+			want := "freshness run --project"
+			if mode == "late" {
+				want = "From an earlier session's check. The project may have changed since:\nrestart_required: Restart Codex."
+			}
+			if !strings.Contains(got, want) {
+				t.Fatalf("session after %s worker: %q", mode, got)
 			}
 		})
 	}
 }
 
-type sessionStartOutput struct {
-	AdditionalContext  string `json:"additional_context"`
-	HookSpecificOutput struct {
-		HookEventName     string `json:"hookEventName"`
-		AdditionalContext string `json:"additionalContext"`
-	} `json:"hookSpecificOutput"`
+func TestStalledCheckReleasesNextSession(t *testing.T) {
+	root := t.TempDir()
+	path := installTestHook(t, root, ".claude", PolicyInstall, "0")
+	child := filepath.Join(root, "stalled")
+	const stalled = "#!/usr/bin/env python3\nimport signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint('ready\\nchild diagnostic', flush=True)\nsignal.pause()\n"
+	if err := os.WriteFile(child, []byte(stalled), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if out := session(t, path, child, PolicyInstall); !strings.Contains(out, "timed out") || !strings.Contains(out, "child diagnostic") {
+		t.Fatalf("timeout notice: %q", out)
+	}
+	installTestHook(t, root, ".claude", PolicyInstall, "")
+	if out := session(t, path, "/bin/echo", PolicyInstall); !strings.Contains(out, "freshness run --project") {
+		t.Fatalf("check after timeout: %q", out)
+	}
 }
 
-func decodeSessionStartOutput(t *testing.T, raw []byte) sessionStartOutput {
-	t.Helper()
-	var output sessionStartOutput
-	if err := json.Unmarshal(bytes.TrimSpace(raw), &output); err != nil {
-		t.Fatalf("decode wrapper output %q: %v", raw, err)
+func TestInstallTimeoutAfterLockWrite(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, ".claude", PolicyInstall, "5")
+	child := filepath.Join(root, "acr")
+	const install = `#!/usr/bin/env python3
+import signal
+import sys
+from pathlib import Path
+
+def cancel(signum, frame):
+    sys.exit("Archive download cancelled")
+
+signal.signal(signal.SIGTERM, cancel)
+lock = Path(sys.argv[4]) / ".agents" / "registry.lock"
+lock.parent.mkdir()
+lock.write_text("new lock\n")
+print("ready", flush=True)
+signal.pause()
+`
+	if err := os.WriteFile(child, []byte(install), 0755); err != nil {
+		t.Fatal(err)
 	}
-	return output
+	out := session(t, hook, child, PolicyInstall)
+	if !strings.Contains(out, "Archive download cancelled") ||
+		!strings.Contains(out, " outdated --project ") || !strings.Contains(out, " realize --project ") {
+		t.Fatalf("session after interrupted install: %q", out)
+	}
 }
 
 func TestFreshnessPackageNoneContributesNothing(t *testing.T) {
@@ -139,5 +353,59 @@ func TestFreshnessPackageNoneContributesNothing(t *testing.T) {
 
 	if _, ok := HookPackage(PolicyNone); ok {
 		t.Fatal("HookPackage(none) returned a package")
+	}
+}
+
+func editTestHook(t *testing.T, hook, old, new string) {
+	t.Helper()
+	body, err := os.ReadFile(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(body, []byte(old)) {
+		t.Fatalf("the hook has no %s", old)
+	}
+	if err := os.WriteFile(hook, bytes.Replace(body, []byte(old), []byte(new), 1), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionCheckWithUnlimitedOpenFiles(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "codex", PolicyOutdated, "")
+	editTestHook(t, hook, `os.sysconf("SC_OPEN_MAX")`, "2**63 - 1")
+	if out := session(t, hook, "/bin/echo", PolicyOutdated); !strings.Contains(out, "freshness run --project") {
+		t.Fatalf("session check: %q", out)
+	}
+}
+
+func TestSessionReportsUnusableWorkerLock(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "codex", PolicyOutdated, "")
+	session(t, hook, "true", PolicyOutdated)
+	locks, err := filepath.Glob(filepath.Join(filepath.Dir(hook), "freshness/*/*/worker.lock"))
+	if err != nil || len(locks) != 1 {
+		t.Fatalf("worker locks: %v, %v", locks, err)
+	}
+	if err := os.Remove(locks[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(locks[0], 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out := session(t, hook, "true", PolicyOutdated); !strings.Contains(out, "Check ACR_STATE_HOME permissions") {
+		t.Fatalf("session without a worker lock: %q", out)
+	}
+}
+
+func TestRoutineSkillLayoutNotices(t *testing.T) {
+	t.Parallel()
+	for message, routine := range map[string]bool{
+		"Cursor loads package skills only from .claude/skills, which it reads while the setting is on, the default.": true,
+		"Cursor skill settings could not be determined (permission denied). Using .cursor/skills.":                   false,
+	} {
+		if got := RoutineRealizationNotice(adapter.Notice{Code: adapter.CodeSkillLayout, Message: message}); got != routine {
+			t.Errorf("routine = %t for %q", got, message)
+		}
 	}
 }

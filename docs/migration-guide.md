@@ -42,7 +42,7 @@ Read the written `agent-plugin.yaml` now, and commit it beside `.tessl-plugin/pl
 $ acr publish --dry-run
 # fixture: publisher
 # exit: 0
-Release v1.0.0 is publishable with 3 assets.
+Release v1.0.0 is publishable with 3 assets. Nothing was uploaded.
 Rerun without --dry-run to upload it.
 ```
 

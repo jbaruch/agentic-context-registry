@@ -32,7 +32,7 @@ func TestIsolateHidesInstalledAgentsAndKeepsOtherTools(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	for _, name := range append([]string{isolatedMarker}, goEnvironment...) {
+	for _, name := range append([]string{isolatedMarker, "XDG_CONFIG_HOME", "CURSOR_USER_DATA_DIR", "GROK_HOME", "GROK_CURSOR_SKILLS_ENABLED", "GROK_CLAUDE_SKILLS_ENABLED"}, goEnvironment...) {
 		t.Setenv(name, os.Getenv(name))
 	}
 	if got := setup.Installed(setup.LocalHost()); len(got) == 0 {

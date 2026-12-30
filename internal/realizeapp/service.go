@@ -6,7 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"path"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -112,17 +115,29 @@ func (err *MaterializationError) Unwrap() error {
 
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
-	PackageContents *cli.PackageContents `json:"-"`
-	Agents          []string             `json:"agents"`
-	Plan            realize.Plan         `json:"plan"`
-	Notices         []adapter.Notice     `json:"notices,omitempty"`
-	RolledBack      bool                 `json:"rolledBack,omitempty"`
+	SkillAliases    map[string]map[string]string `json:"-"` // skill name -> discovery tree -> written tree
+	SkillLayout     adapter.SkillLayout          `json:"-"`
+	PackageContents *cli.PackageContents         `json:"-"`
+	Agents          []string                     `json:"agents"`
+	Plan            realize.Plan                 `json:"plan"`
+	Notices         []adapter.Notice             `json:"notices,omitempty"`
+	RolledBack      bool                         `json:"rolledBack,omitempty"`
 }
 
 // Run renders and executes one realization mode against the project's own
 // persisted dependency state.
 func (service *Service) Run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode) (Result, error) {
 	return service.run(ctx, projectDirectory, selected, mode, false, false, nil, nil)
+}
+
+// ApplyResolved realizes the dependencies a preceding resolution committed.
+func (service *Service) ApplyResolved(ctx context.Context, projectDirectory string, resolved dependency.ChangeResult, publishCache bool) (Result, error) {
+	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, publishCache, &resolved, nil)
+}
+
+// RefreshResolved applies the session update using the persisted skill layout.
+func (service *Service) RefreshResolved(ctx context.Context, projectDirectory string, resolved dependency.ChangeResult) (Result, error) {
+	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, false, &resolved, &cli.Invocation{Command: cli.CommandFreshness})
 }
 
 func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool, resolved *dependency.ChangeResult, invocation *cli.Invocation) (result Result, err error) {
@@ -325,7 +340,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
 	}
-	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil, nil)
+	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil, &cli.Invocation{Command: cli.CommandFreshness})
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -387,6 +402,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	retainedAgents, retainedShared := retainedOutputs(carried)
 	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
 	visible := adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
+	skillLayout := visible.SkillLayout(ctx)
 
 	// A shared-only ledger can be reconciled by the coordinator alone.
 	if len(agentIDs) == 0 {
@@ -395,29 +411,31 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, errNoAgentsSelected
 		}
 	}
-	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, visible)
+	adapters, agentIDs, err := selectAdapters(agentIDs, skillLayout)
 	if err != nil {
 		return Result{}, err
 	}
 	if err := refuseWithoutHostAgents(agentIDs, slices.Concat(state.Project.Agents, retainedAgents), "grok", "Grok reads the files that agent realizes", []string{"claude-code", "codex", "cursor"}); err != nil {
 		return Result{}, err
 	}
-	if err := refuseCopiesOfRetained(agentIDs, state.Project.SharedSkills && ownsShared, carried, "grok", "Grok", grok.SkillsRoot, []string{"claude-code", "codex"}, []string{"claude-code", "cursor"}); err != nil {
+	if err := refuseCopiesOfRetained(agentIDs, carried, "grok", "Grok", []string{"claude-code", "codex"}); err != nil {
 		return Result{}, err
 	}
 	if err := refuseWithoutHostAgents(agentIDs, slices.Concat(state.Project.Agents, retainedAgents), "copilot", "Copilot reads the files that agent realizes", []string{"claude-code", "codex", "grok"}); err != nil {
 		return Result{}, err
 	}
-	if err := refuseCopiesOfRetained(agentIDs, state.Project.SharedSkills && ownsShared, carried, "copilot", "Copilot", copilot.SkillsRoot,
-		[]string{"claude-code", "codex", "grok"}, []string{"claude-code"}); err != nil {
+	if err := refuseCopiesOfRetained(agentIDs, carried, "copilot", "Copilot", []string{"claude-code", "codex", "grok"}); err != nil {
+		return Result{}, err
+	}
+	if err := refuseRetiredSkillTrees(agentIDs, state.Project.SharedSkills && ownsShared, carried, skillLayout); err != nil {
 		return Result{}, err
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
-		return Result{}, diagnostic.WithAdvice(fmt.Errorf("not every declared dependency is locked"), "run 'acr install' before realization")
+		return Result{}, diagnostic.WithAdvice(fmt.Errorf("not every declared dependency is locked"), "run '"+cli.ProjectCommand(projectDirectory, "acr", "install")+"' before realization")
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
-	evidence, err := readCheckoutEvidence(ctx, root, committed, mode)
+	evidence, err := readCheckoutEvidence(ctx, root, committed, mode, selected)
 	if err != nil {
 		return Result{}, err
 	}
@@ -430,8 +448,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
+	retry := cli.RealizeRecoveryCommand(ctx, projectDirectory, selected, mode == realize.ModeDryRun)
 	receiptAdvice := []string{
-		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run 'acr realize'",
+		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run '" + retry + "'",
 		"preserve shared files and .agents/registry.lock (see docs/troubleshooting.md)",
 	}
 	defer func() {
@@ -496,26 +515,47 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, incompatible
 	}
 	var sharingNotice cli.Notice
-	if invocation != nil && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandUpdate) && len(selected) == 0 && slices.Contains(agentIDs, "antigravity") {
-		before := state.Project.SharedSkills
-		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, invocation.Command); err != nil {
+	command := cli.CommandRealize
+	if invocation != nil {
+		command = invocation.Command
+	}
+	autoAntigravity := invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate) && slices.Contains(agentIDs, "antigravity")
+	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(skillLayout.DuplicateSkills()) > 0
+	if conflictingSharing && command == cli.CommandFreshness {
+		persisted, _, err := dependency.LoadRootStateFiles(root)
+		if err != nil {
 			return Result{}, err
 		}
-		if state.Project.SharedSkills && !before {
-			sharingNotice, err = dependency.SharedSkillsNotice(expectedFiles[0].BeforeContent, mode != realize.ModeApply)
+		retry := "realize"
+		if len(persisted.Project.Dependencies) != len(persisted.Lock.Dependencies) {
+			retry = "install"
+		}
+		return Result{}, &realize.ConflictError{Operations: []realize.Operation{{
+			Kind: realize.OperationConflict, Path: dependency.ProjectFilename,
+			Reason: fmt.Sprintf("sharedSkills would load package skills twice with the current agent settings. Run %s to update the project layout", cli.ProjectCommand(projectDirectory, "acr", retry)),
+		}}}
+	}
+	if len(selected) == 0 && expectedFiles != nil && (autoAntigravity || conflictingSharing) {
+		before := state.Project.SharedSkills
+		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, command); err != nil {
+			return Result{}, err
+		}
+		if state.Project.SharedSkills != before {
+			sharingNotice, err = dependency.SharedSkillsNotice(expectedFiles[0].BeforeContent, state.Project.SharedSkills, mode != realize.ModeApply)
 			if err != nil {
 				return Result{}, err
 			}
 		}
 		projectAgents = slices.Concat(state.Project.Agents, retainedAgents)
 		visible = adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
-		adapters, agentIDs, err = selectAdapters(state.Project.Agents, state.Project.SharedSkills, visible)
+		skillLayout = visible.SkillLayout(ctx)
+		adapters, agentIDs, err = selectAdapters(state.Project.Agents, skillLayout)
 		if err != nil {
 			return Result{}, err
 		}
 	}
-	snapshot := adapter.SnapshotFromRoot(root)
-	engine := service.engine
+	snapshot := adapter.SnapshotFromRoot(root, selected...)
+	engine := service.engine.WithRecoveryCommand(retry)
 	var instructions []byte
 	if !tracked {
 		instructions, err = loadProjectInstructions(ctx, root, agentIDs)
@@ -545,9 +585,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	} else {
 		// The generated freshness hook is added after this check: it only
 		// reports stale packages and guards nothing.
-		if err := refuseGrokOverlap(visible, packages, carried, appliedCarried); err != nil {
-			return Result{}, err
-		}
 		if err := refuseCopilotOverlap(visible, agentIDs, state.Project.Agents, ownsShared, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
@@ -560,6 +597,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 					return Result{}, err
 				}
 			}
+		}
+		if err := refuseBorrowedOutputs(agentIDs, state.Project.Agents, projectAgents, state.Project.SharedSkills && ownsShared, packages, carried, skillLayout); err != nil {
+			return Result{}, err
 		}
 		if !service.publicationLayout {
 			grokHookLayout, copilotHookLayout, err = configureNativeHooks(ctx, root, adapters, agentIDs, packages)
@@ -596,11 +636,16 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if hookPackage, present := freshness.HookPackage(policy); present {
 			packages = append(packages, hookPackage)
 		}
+		if slices.Contains(agentIDs, "grok") {
+			if err := planGrokSkills(packages, skillLayout); err != nil {
+				return Result{}, err
+			}
+		}
 		coordinator, coordinatorErr := adapter.NewCoordinator(preserve.NewCompiler(), adapters...)
 		if coordinatorErr != nil {
 			return Result{}, coordinatorErr
 		}
-		coordinator.SeeAgents(projectAgents, state.Project.Agents)
+		coordinator.SeeAgents(projectAgents, state.Project.Agents, carried, skillLayout)
 		coordinator.ProjectInstructions = instructions
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
@@ -617,7 +662,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	for _, declaration := range state.Project.Dependencies {
 		if declaration.Requested == dependency.RequestedLocal {
-			message, text := dependency.LocalNotice(projectDirectory, declaration)
+			message, text := dependency.LocalNotice(ctx, projectDirectory, declaration)
 			notices = append(notices, adapter.Notice{Code: "local_dependency", Message: message, TextMessage: text})
 		}
 	}
@@ -642,7 +687,56 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				}
 			}
 		}
+		var required *adapter.RetainedRuleError
+		if errors.As(err, &required) {
+			return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s", required)
+		}
 		return Result{}, err
+	}
+	if incompatible == nil && state.Project.SharedSkills && ownsShared {
+		shared, err := adapter.SharedSkillIntents(packages)
+		if err != nil {
+			return Result{}, err
+		}
+		intents = append(intents, shared...)
+		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
+	}
+	var legacy realize.Ledger
+	var migrationConflicts realize.ConflictError
+	collectConflicts := func(err error) error {
+		var conflict *realize.ConflictError
+		if errors.As(err, &conflict) {
+			migrationConflicts.Operations = append(migrationConflicts.Operations, conflict.Operations...)
+			return nil
+		}
+		return err
+	}
+	if incompatible == nil {
+		legacy, err = migratedCursorRules(ctx, root, packages, committed, evidence.bound, intents, projectAgents)
+		if err := collectConflicts(err); err != nil {
+			return Result{}, err
+		}
+	}
+	if incompatible == nil && contents.Skills && len(selected) == 0 {
+		for _, agent := range agentIDs {
+			if skillLayout.Writes(agent) {
+				continue
+			}
+			skills, err := migratedSkillFiles(ctx, root, packages, committed, evidence.bound, intents, agent, skillLayout.Tree(agent))
+			if err := collectConflicts(err); err != nil {
+				return Result{}, err
+			}
+			legacy.Targets = append(legacy.Targets, skills...)
+		}
+	}
+	if len(migrationConflicts.Operations) != 0 {
+		return Result{}, &migrationConflicts
+	}
+	if len(legacy.Targets) != 0 {
+		scoped, err = realize.MergeLedgers(scoped, legacy)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	if len(instructions) > 0 {
 		for _, ledger := range []realize.Ledger{committed, applied} {
@@ -688,9 +782,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		case len(activeCompanions) > 0:
 			recovery = fmt.Sprintf(" ACR registers this hook for %s in this realization.", strings.Join(activeCompanions, ", "))
 		case slices.ContainsFunc(state.Project.Agents, deliversHooks):
-			recovery = " Run acr realize without --agent to register this hook for the compatible agents already in agents.yaml."
+			recovery = " Run " + cli.ProjectCommand(projectDirectory, "acr", "realize") + " without --agent to register this hook for the compatible agents already in agents.yaml."
 		default:
-			recovery = " Add claude-code, codex, or cursor to agents.yaml and run acr realize to register this hook for that agent."
+			recovery = " Add claude-code, codex, or cursor to agents.yaml and run " + cli.ProjectCommand(projectDirectory, "acr", "realize") + " to register this hook for that agent."
 		}
 		for i := range notices {
 			if notices[i].Code == adapter.CodeHookSkipped && strings.HasPrefix(notices[i].Message, "Antigravity skipped") {
@@ -698,16 +792,45 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 	}
-	if incompatible == nil && state.Project.SharedSkills && ownsShared {
-		shared, err := adapter.SharedSkillIntents(packages)
+	skillAliases := map[string]map[string]string{}
+	if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
+		skills, err := realizedSkillTrees(root, intents, carried)
 		if err != nil {
 			return Result{}, err
 		}
-		intents = append(intents, shared...)
-		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
+		if err := refuseStaleSkills(ctx, root, selected, scoped, skillLayout, skills, intents, skillAliases); err != nil {
+			return Result{}, err
+		}
+		for _, name := range slices.Sorted(maps.Keys(skills)) {
+			if strings.Contains(name, "/") {
+				continue
+			}
+			actual := skillLayout.VisibleTrees(skills[name])
+			if conflicts := actual.DuplicateSkills(); len(conflicts) > 0 {
+				conflict := conflicts[0]
+				if len(selected) == 0 {
+					return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s No native files were written.", conflict.Detail)
+				}
+				return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run %s", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "), cli.RecoveryCommand(ctx, cli.CommandRealize, []string{}))
+			}
+			noticeTrees := append(slices.Clone(skills[name]), slices.Sorted(maps.Keys(skillAliases[name]))...)
+			for _, notice := range skillLayout.VisibleTrees(noticeTrees).Notices(projectDirectory) {
+				if !slices.Contains(notices, notice) {
+					notices = append(notices, notice)
+				}
+			}
+		}
+	}
+	if incompatible == nil && selectedAntigravity && skillLayout.Tree("antigravity") == realize.SharedSurfaceRoot && !(state.Project.SharedSkills && ownsShared) &&
+		slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
+		return Result{}, fmt.Errorf("Antigravity loads package skills from %s, which this --agent selection leaves as it is. Run %s without --agent to use every agent in agents.yaml", realize.SharedSurfaceRoot, cli.ProjectCommand(projectDirectory, "acr", "realize"))
 	}
 	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
-		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity); err != nil {
+		preview := cli.AgentProjectCommand(projectDirectory, selected, "realize", "--dry-run")
+		if service.publicationLayout {
+			preview = "acr publish --dry-run in the package directory"
+		}
+		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity, projectDirectory, preview); err != nil {
 			return Result{}, err
 		}
 	}
@@ -747,7 +870,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			if !state.Project.SharedSkills || !ownsShared {
 				continue
 			}
-		} else if !enabledAgents[entry.Adapter] {
+		} else if !enabledAgents[entry.Adapter] && !(slices.Contains(projectAgents, "grok") && strings.HasPrefix(target.Path, ".cursor/rules/")) {
 			continue
 		}
 		if _, err := snapshot.ReadFile(target.Path); errors.Is(err, os.ErrNotExist) {
@@ -767,9 +890,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		for _, target := range candidates {
 			if tracked[target.Path] {
 				const advice = "review the file, remove it from Git and the working tree, and retry"
+				entry := target.Entries[0]
+				reason := "was dropped by an upgraded package"
+				if strings.HasPrefix(target.Path, ".cursor/rules/") || (!skillLayout.Writes(entry.Adapter) && strings.HasPrefix(target.Path, adapter.OwnSkillTree(entry.Adapter)+"/")) {
+					reason = "would remain in the previous discovery tree"
+				}
 				conflicts = append(conflicts, realize.Operation{
 					Kind: realize.OperationConflict, Path: target.Path,
-					Reason: fmt.Sprintf("%q is tracked by Git and was dropped by an upgraded package; its recorded managedHash is %s; %s", target.Path, target.Entries[0].ManagedHash, advice),
+					Reason: fmt.Sprintf("%q is tracked by Git and %s; its recorded managedHash is %s; %s", target.Path, reason, entry.ManagedHash, advice),
 					Advice: advice,
 				})
 			}
@@ -788,10 +916,15 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if mode == realize.ModeApply {
 			// Recheck file-incarnation evidence under the mutation claim. A
 			// change during compilation requires a fresh committed comparison.
-			if len(applied.Targets) != 0 {
+			if len(applied.Targets) != 0 || len(legacy.Targets) != 0 {
 				liveApplied, err := realize.BoundAppliedReceipt(root, appliedBefore.Content)
 				if err != nil {
 					return nil, err
+				}
+				for _, retired := range legacy.Targets {
+					if !slices.ContainsFunc(liveApplied.Targets, func(t realize.Target) bool { return reflect.DeepEqual(t, retired) }) {
+						return nil, fmt.Errorf("legacy file %s changed during realization; review it and retry", retired.Path)
+					}
 				}
 				_, eligible, err := realize.RootComparisonLedger(root, committed, liveApplied)
 				if err != nil {
@@ -805,7 +938,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				expectedFiles == nil && !reflect.DeepEqual(expected, live) {
 				return nil, &ConcurrentStateChangeError{}
 			}
-			if err := refuseTrackedApplied(ctx, root); err != nil {
+			if err := refuseTrackedApplied(ctx, root, selected); err != nil {
 				return nil, err
 			}
 		}
@@ -891,7 +1024,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "; "), TextMessage: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "\n")})
 	}
 	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && plan.HasChanges() {
-		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or 'acr verify --json') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
+		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or '" + cli.ProjectCommand(projectDirectory, "acr", "verify", "--json") + "') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
 	}
 	for _, note := range plan.TransactionNotes {
 		if note.Message != "" {
@@ -901,7 +1034,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
+	return Result{Agents: agentIDs, SkillAliases: skillAliases, SkillLayout: skillLayout, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {
@@ -1103,32 +1236,218 @@ func retainedOutputs(carried realize.Ledger) ([]string, bool) {
 	return agents, shared
 }
 
-// refuseCopiesOfRetained detects a subset that adds copies beside a retained
-// consumer's native rules or skills.
-func refuseCopiesOfRetained(selected []string, ownsSharedSkills bool, carried realize.Ledger, id, name, skillsRoot string, ruleProducers, skillProducers []string) error {
-	var rules, skills bool
+// Include a retained tree only if one of its recorded skills still exists
+// locally. A pulled lock can precede realization on this machine.
+func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize.Ledger) (map[string][]string, error) {
+	trees := map[string][]string{}
+	add := func(filename string) {
+		parts := strings.SplitN(filename, "/", 3)
+		if len(parts) != 3 || parts[1] != "skills" {
+			return
+		}
+		name, tree := path.Dir(parts[2]), strings.Join(parts[:2], "/")
+		if !slices.Contains(trees[name], tree) {
+			trees[name] = append(trees[name], tree)
+		}
+	}
+	for _, i := range intents {
+		if i.Action == realize.ActionEnsure && path.Base(i.Path) == "SKILL.md" {
+			add(i.Path)
+		}
+	}
 	for _, target := range carried.Targets {
-		for _, entry := range target.Entries {
-			if entry.Adapter != id {
+		if path.Base(target.Path) != "SKILL.md" {
+			continue
+		}
+		info, err := root.Lstat(target.Path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().IsRegular() {
+			add(target.Path)
+		}
+	}
+	return trees, nil
+}
+
+// After a lock or selection change, only an owned, untracked skill will
+// actually be retired. Report the other visible copies before applying.
+func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, layout adapter.SkillLayout, skills map[string][]string, intents []realize.Intent, aliases map[string]map[string]string) error {
+	candidates, err := grokSkillCopies(root, layout.UnownedRoots("grok", nil), skills, intents)
+	if err != nil {
+		return err
+	}
+	project, err := filepath.EvalSymlinks(root.Name())
+	if err != nil {
+		return err
+	}
+	planned := map[string]bool{}
+	for _, intent := range intents {
+		if intent.Action == realize.ActionEnsure {
+			file := filepath.Join(project, filepath.FromSlash(intent.Path))
+			planned[file] = false
+			for dir := filepath.Dir(file); dir != project; dir = filepath.Dir(dir) {
+				planned[dir] = true
+			}
+		}
+	}
+	for name, written := range skills {
+		for _, tree := range layout.UnownedRoots("cursor", written) {
+			filename := path.Join(tree, name, "SKILL.md")
+			// A missing descriptor can appear through a directory link when its writer repairs it.
+			_, statErr := os.Stat(filepath.Join(root.Name(), filepath.FromSlash(filename)))
+			missing := errors.Is(statErr, os.ErrNotExist)
+			if statErr != nil && !missing {
+				return statErr
+			}
+			resolved, err := plannedDiscoveryPath(filepath.Join(project, filepath.FromSlash(filename)), planned)
+			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			skills = skills || strings.HasPrefix(target.Path, skillsRoot+"/")
-			rules = rules || entry.ArtifactKind == realize.ArtifactManagedBlock
+			if err != nil {
+				return err
+			}
+			alias := false
+			for _, writer := range written {
+				source, err := plannedDiscoveryPath(filepath.Join(project, filepath.FromSlash(writer), name, "SKILL.md"), planned)
+				if err != nil {
+					return err
+				}
+				if source == resolved {
+					if aliases[name] == nil {
+						aliases[name] = map[string]string{}
+					}
+					aliases[name][tree] = writer
+					alias = true
+					break
+				}
+			}
+			if alias || missing {
+				continue
+			}
+			candidates = append(candidates, filename)
 		}
+	}
+	owned := map[string]bool{}
+	for _, target := range scoped.Targets {
+		owned[target.Path] = target.Ownership == realize.OwnershipGenerated
+	}
+	var extra, retiring []string
+	for _, filename := range candidates {
+		if owned[filename] {
+			retiring = append(retiring, filename)
+		} else {
+			extra = append(extra, filename)
+		}
+	}
+	if len(retiring) > 0 {
+		tracked, err := realize.RootTrackedPaths(ctx, root, retiring)
+		if err != nil {
+			return err
+		}
+		for _, filename := range retiring {
+			if tracked[filename] {
+				extra = append(extra, filename)
+			}
+		}
+	}
+	if len(extra) == 0 {
+		return nil
+	}
+	slices.Sort(extra)
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Move the listed skill directories outside the discovery roots (for a linked directory, remove the discovery link), then run:\n%s", strings.Join(slices.Compact(extra), ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
+}
+
+// Resolve the nearest existing component, including a dangling discovery
+// link whose target realization is about to create.
+func plannedDiscoveryPath(file string, planned map[string]bool) (string, error) {
+	var suffix []string
+	for dir := file; ; dir = filepath.Dir(dir) {
+		info, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) && filepath.Dir(dir) != dir {
+			suffix = append(suffix, filepath.Base(dir))
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		target, err := filepath.EvalSymlinks(dir)
+		if errors.Is(err, os.ErrNotExist) && info.Mode()&os.ModeSymlink != 0 {
+			remaining := 40
+			target, err = plannedSkillLink(dir, planned, &remaining)
+		}
+		if err != nil {
+			return "", err
+		}
+		slices.Reverse(suffix)
+		return plannedSkillSpelling(filepath.Join(append([]string{target}, suffix...)...), planned)
+	}
+}
+
+// A symlink to the same directory entry follows its replacement on update.
+// A hard link at a different path can retain the old revision.
+func sameSkillPath(root *os.Root, left, right string) (bool, error) {
+	resolve := func(file string) (string, error) {
+		return filepath.EvalSymlinks(filepath.Join(root.Name(), filepath.FromSlash(file)))
+	}
+	a, err := resolve(left)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	b, err := resolve(right)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return a == b, err
+}
+
+// refuseCopiesOfRetained detects a subset that adds copies beside a retained
+// consumer's native rules.
+func refuseCopiesOfRetained(selected []string, carried realize.Ledger, id, name string, ruleProducers []string) error {
+	rules := slices.ContainsFunc(carried.Targets, func(target realize.Target) bool {
+		return slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool {
+			return entry.Adapter == id && entry.ArtifactKind == realize.ArtifactManagedBlock
+		})
+	})
+	if !rules {
+		return nil
 	}
 	var copies []string
 	for _, producer := range selected {
-		if rules && slices.Contains(ruleProducers, producer) || skills && slices.Contains(skillProducers, producer) {
+		if slices.Contains(ruleProducers, producer) {
 			copies = append(copies, producer)
 		}
-	}
-	if skills && ownsSharedSkills {
-		copies = append(copies, "sharedSkills")
 	}
 	if len(copies) == 0 {
 		return nil
 	}
-	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("this --agent selection keeps the %s rules or skills already realized, and %s would add a second copy that %s also loads\nadd --agent %s or run without --agent", name, strings.Join(copies, " and "), name, id)
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("this --agent selection keeps the %s rules already realized, and %s would add a second copy that %s also loads\nadd --agent %s or run without --agent", name, strings.Join(copies, " and "), name, id)
+}
+
+// refuseRetiredSkillTrees refuses a subset that keeps an omitted agent's own
+// skill tree after the skill layout moved that agent to a tree this run
+// writes, so the agent would load each skill from both.
+func refuseRetiredSkillTrees(selected []string, ownsSharedSkills bool, carried realize.Ledger, layout adapter.SkillLayout) error {
+	for _, target := range carried.Targets {
+		for _, entry := range target.Entries {
+			own := adapter.OwnSkillTree(entry.Adapter)
+			if own == "" || layout.Writes(entry.Adapter) || slices.Contains(selected, entry.Adapter) || !strings.HasPrefix(target.Path, own+"/") {
+				continue
+			}
+			tree := layout.Tree(entry.Adapter)
+			writer := slices.ContainsFunc(selected, func(agent string) bool { return adapter.OwnSkillTree(agent) == tree })
+			if writer || tree == realize.SharedSurfaceRoot && ownsSharedSkills {
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("this --agent selection keeps the %s skills already realized in %s and would add the %s copy it also loads\nadd --agent %s or run without --agent", entry.Adapter, own, tree, entry.Adapter)
+			}
+		}
+	}
+	return nil
 }
 
 func hasGrokPackageEvent(packages []adapter.Package) bool {
@@ -1140,40 +1459,6 @@ func hasGrokPackageEvent(packages []adapter.Package) bool {
 		}
 	}
 	return false
-}
-
-// Grok also loads the skill trees other agents write. A subset can retain
-// one of them.
-//
-// visible is every agent whose outputs the project holds and its shared skill
-// layout. adapter.Selection decides which of them Grok cannot sit beside, the
-// same question setup asks before any package is known.
-func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, retained ...realize.Ledger) error {
-	grokVisible := slices.Contains(visible.Agents, "grok")
-	for _, ledger := range retained {
-		for _, target := range ledger.Targets {
-			if target.Path == grok.HooksConfig && slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool {
-				return entry.Adapter == "grok" && entry.ArtifactKind == realize.ArtifactStructuredEntry
-			}) {
-				grokVisible = true
-			}
-		}
-	}
-	if !grokVisible {
-		return nil
-	}
-	visible.Agents = append(slices.Clone(visible.Agents), "grok")
-	var skills []adapter.UnsupportedCombination
-	for _, pkg := range packages {
-		for _, skill := range pkg.Manifest.Artifacts.Skills {
-			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
-		}
-	}
-	visible.Skills = len(skills) != 0
-	if visible.Refuses(adapter.ConflictGrokSkillTrees) {
-		return &adapter.UnsupportedError{Combinations: skills, Guidance: fmt.Sprintf("Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", strings.Join(visible.GrokSkillTrees(), " and "))}
-	}
-	return nil
 }
 
 func loadProjectInstructions(ctx context.Context, root *os.Root, agents []string) ([]byte, error) {
@@ -1232,20 +1517,14 @@ func refuseRetainedCopilotRules(project adapter.Snapshot, intents []realize.Inte
 	return nil
 }
 
-// refuseCopilotOverlap protects against mismatched hook ownership and stale or duplicate skill trees.
+// refuseCopilotOverlap protects against mismatched hook ownership and a stale shared skill tree.
 func refuseCopilotOverlap(visible adapter.Selection, selected, configured []string, ownsShared bool, packages []adapter.Package, retained ...realize.Ledger) error {
 	if !slices.Contains(visible.Agents, "copilot") {
 		return nil
 	}
-	var skills []adapter.UnsupportedCombination
 	hasHooks := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 })
+	hasSkills := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 })
 	claudeWritesHooks := slices.Contains(selected, "claude-code") && hasHooks
-	for _, pkg := range packages {
-		for _, skill := range pkg.Manifest.Artifacts.Skills {
-			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "copilot", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
-		}
-	}
-	visible.Skills = len(skills) != 0
 	var retainedSharedSkills bool
 	for _, ledger := range retained {
 		for _, target := range ledger.Targets {
@@ -1259,12 +1538,9 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 			}
 		}
 	}
-	if visible.Refuses(adapter.ConflictCopilotSkillTrees) {
-		return &adapter.UnsupportedError{Combinations: skills, Guidance: fmt.Sprintf("Copilot loads %s. Keep only one of claude-code and sharedSkills beside copilot", strings.Join(visible.CopilotSkillTrees(), " and "))}
-	}
 	// The coordinator refreshes shared skills only when all configured agents
 	// are selected, including when the last shared skill needs to be removed.
-	if !ownsShared && (retainedSharedSkills || visible.Skills && visible.SharedSkills) {
+	if !ownsShared && (retainedSharedSkills || hasSkills && visible.SharedSkills) {
 		return refuseWithoutHostAgents(selected, configured, "copilot", "Copilot reads the files that agent realizes", configured)
 	}
 	return nil
@@ -1272,7 +1548,119 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 
 var errNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters selected"), "set agents in "+dependency.ProjectFilename+" or pass --agent")
 
-func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Selection) ([]adapter.Adapter, []string, error) {
+// refuseBorrowedOutputs refuses a subset whose agent loads package skills or
+// rules another agent writes while leaving that agent out: nothing would
+// refresh them for the locked packages, or write them on a fresh checkout.
+func refuseBorrowedOutputs(selected, configured, visible []string, writesShared bool, packages []adapter.Package, carried realize.Ledger, layout adapter.SkillLayout) error {
+	writers := map[string]bool{realize.SharedSurfaceRoot: writesShared}
+	for _, id := range selected {
+		if layout.Writes(id) {
+			writers[layout.Tree(id)] = true
+		}
+	}
+	var writing []string
+	for tree, enabled := range writers {
+		if enabled {
+			writing = append(writing, tree)
+		}
+	}
+	// The CLI resolves each skill ID independently. A shared copy of one
+	// skill cannot shadow a retained Codex copy of a different skill.
+	wanted := map[string]bool{}
+	retained := map[string]map[string]bool{}
+	for _, pkg := range packages {
+		for _, skill := range pkg.Manifest.Artifacts.Skills {
+			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
+			if err != nil {
+				return err
+			}
+			wanted[name] = true
+		}
+	}
+	for _, target := range carried.Targets {
+		if path.Base(target.Path) == "SKILL.md" {
+			dir := path.Dir(target.Path)
+			name := path.Base(dir)
+			if retained[name] == nil {
+				retained[name] = map[string]bool{}
+			}
+			retained[name][path.Dir(dir)] = true
+			if _, ok := wanted[name]; !ok {
+				wanted[name] = false
+			}
+		}
+	}
+	visible = slices.Compact(slices.Sorted(slices.Values(visible)))
+	for _, name := range slices.Sorted(maps.Keys(wanted)) {
+		present := slices.Concat(writing, slices.Sorted(maps.Keys(retained[name])))
+		if err := refuseBorrowedSkill(selected, configured, visible, wanted[name], present, writers, retained[name], layout); err != nil {
+			return err
+		}
+	}
+	if !slices.Contains(selected, "cursor") {
+		return nil
+	}
+	for _, target := range carried.Targets {
+		if target.Path != adapter.AntigravityRuleFile {
+			continue
+		}
+		for _, entry := range target.Entries {
+			if entry.ArtifactKind == realize.ArtifactManagedBlock && adapter.IsPackageRulesID(entry.ArtifactID) && !slices.Contains(selected, entry.Adapter) {
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent cursor also needs %s because cursor loads package rules from %s, which %s writes\nrun without --agent or add --agent %s", entry.Adapter, target.Path, entry.Adapter, entry.Adapter)
+			}
+		}
+	}
+	return nil
+}
+
+func refuseBorrowedSkill(selected, configured, visible []string, skills bool, present []string, writers, retained map[string]bool, layout adapter.SkillLayout) error {
+	for _, id := range visible {
+		chosen := slices.Contains(selected, id)
+		trees := layout.SubsetTrees(id, present)
+		if !chosen && !slices.ContainsFunc(trees, func(tree string) bool { return writers[tree] }) {
+			continue
+		}
+		preferred := layout.Tree(id)
+		if chosen && skills && !slices.Contains(trees, preferred) {
+			trees = append(slices.Clone(trees), preferred)
+		}
+		for _, tree := range trees {
+			if !retained[tree] && (!skills || !chosen || tree != preferred) {
+				continue
+			}
+			if tree == realize.SharedSurfaceRoot {
+				if writers[realize.SharedSurfaceRoot] {
+					continue
+				}
+				missing := slices.DeleteFunc(slices.Clone(configured), func(agent string) bool { return slices.Contains(selected, agent) })
+				if len(missing) == 0 {
+					continue
+				}
+				if !chosen {
+					return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s loads package skills from %s and would also see refreshed skills. Run without --agent or add --agent %s", id, tree, strings.Join(missing, " --agent "))
+				}
+				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which only a run selecting every configured agent writes\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), id, tree, strings.Join(missing, " --agent "))
+			}
+			for _, owner := range adapter.SkillTreeOwners(tree) {
+				if !slices.Contains(selected, owner) {
+					if !chosen {
+						return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("%s would load refreshed skills and retained skills from %s; add --agent %s or run without --agent", id, tree, owner)
+					}
+					client := id
+					if id == "cursor" && !slices.Contains(layout.Loaded(id), tree) {
+						client = "Cursor CLI"
+					}
+					return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s loads package skills from %s, which %s writes\nrun without --agent or add --agent %s", id, owner, client, tree, owner, owner)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// selectAdapters builds the adapters for agentIDs. Each loads package skills
+// from the tree layout gives it, which may be another agent's.
+func selectAdapters(agentIDs []string, layout adapter.SkillLayout) ([]adapter.Adapter, []string, error) {
 	ids := append([]string(nil), agentIDs...)
 	sort.Strings(ids)
 	var adapters []adapter.Adapter
@@ -1282,26 +1670,18 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 		}
 		switch id {
 		case "antigravity":
-			selection := adapter.Selection{Agents: ids}
-			adapters = append(adapters, antigravity.Adapter{Rules: len(selection.AntigravityRuleProducers()) != 0, Skills: sharedSkills, Scripts: selection.AntigravityScripts()})
+			scripts := (adapter.Selection{Agents: ids}).AntigravityScripts()
+			adapters = append(adapters, antigravity.Adapter{Skills: layout.Tree(id), Scripts: scripts})
 		case "claude-code":
 			adapters = append(adapters, claudecode.New())
 		case "codex":
-			adapters = append(adapters, codex.New())
+			adapters = append(adapters, codex.Adapter{Skills: layout.Tree(id)})
 		case "cursor":
-			adapters = append(adapters, cursor.New())
+			adapters = append(adapters, cursor.Adapter{Skills: layout.Tree(id)})
 		case "grok":
-			skills := grok.SkillsRoot
-			if grokTrees := visible.GrokSkillTrees(); len(grokTrees) != 0 {
-				skills = grokTrees[0]
-			}
-			adapters = append(adapters, grok.Adapter{Skills: skills})
+			adapters = append(adapters, grok.Adapter{Skills: layout.Tree(id)})
 		case "copilot":
-			native := copilot.New()
-			if trees := visible.CopilotSkillTrees(); len(trees) != 0 {
-				native.Skills = trees[0]
-			}
-			adapters = append(adapters, native)
+			adapters = append(adapters, copilot.Adapter{Skills: layout.Tree(id)})
 		default:
 			return nil, nil, diagnostic.WithAdvice(fmt.Errorf("unsupported agent adapter %q", id), "use claude-code, codex, cursor, antigravity, grok, or copilot")
 		}
@@ -1366,6 +1746,68 @@ func realizationMessage(mode realize.Mode, result Result) string {
 		if changes == 0 {
 			return fmt.Sprintf("Realization is already current for %s.", selection)
 		}
-		return fmt.Sprintf("Applied %d realization change(s) for %s.", changes, selection)
+		return destinationSummary(result)
 	}
+}
+
+// destinationSummary groups the realized ledger by agent and artifact directory.
+// Skill readers can use a different agent's files without writing a second copy.
+func destinationSummary(result Result) string {
+	destinations := map[string][]string{}
+	var skillRoots []string
+	var rootRules bool
+	for _, target := range result.Plan.NextLedger.Targets {
+		if target.Path == adapter.AntigravityRuleFile {
+			rootRules = true
+		}
+		dir := path.Dir(target.Path)
+		if path.Base(target.Path) == "SKILL.md" {
+			root := path.Dir(dir)
+			if !slices.Contains(skillRoots, root) {
+				skillRoots = append(skillRoots, root)
+			}
+		}
+		parts := strings.Split(target.Path, "/")
+		if len(parts) > 2 && parts[1] == "skills" {
+			continue
+		}
+		dest := target.Path
+		if len(parts) > 2 {
+			dest = strings.Join(parts[:2], "/") + "/"
+		}
+		for _, entry := range target.Entries {
+			if !slices.Contains(destinations[entry.Adapter], dest) {
+				destinations[entry.Adapter] = append(destinations[entry.Adapter], dest)
+			}
+		}
+	}
+	lines := []string{"Applied realization. Native destinations:"}
+	for _, agent := range result.Agents {
+		paths := destinations[agent]
+		if rootRules && adapter.ReadsSharedRootRules(agent) && !slices.Contains(paths, adapter.AntigravityRuleFile) {
+			paths = append(paths, adapter.AntigravityRuleFile)
+		}
+		for _, root := range result.SkillLayout.SubsetTrees(agent, skillRoots) {
+			paths = append(paths, root+"/")
+		}
+		slices.Sort(paths)
+		value := strings.Join(paths, ", ")
+		if value == "" {
+			value = "no separate native files"
+		}
+		lines = append(lines, agent+": "+value)
+	}
+	if slices.Contains(skillRoots, realize.SharedSurfaceRoot) {
+		lines = append(lines, "shared skills: "+realize.SharedSurfaceRoot+"/")
+	}
+	removed := 0
+	for _, op := range result.Plan.Operations {
+		if op.Kind == realize.OperationRemove && op.AfterHash == "" {
+			removed++
+		}
+	}
+	if removed > 0 {
+		lines = append(lines, fmt.Sprintf("Obsolete native files removed: %d.", removed))
+	}
+	return strings.Join(lines, "\n")
 }

@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 )
@@ -25,7 +28,7 @@ type dependencyReconciler interface {
 
 type realizationService interface {
 	ApplyReconciled(context.Context, *os.Root, dependency.State, []realize.StateFile) (realizeapp.Result, error)
-	Run(context.Context, string, []string, realize.Mode) (realizeapp.Result, error)
+	RefreshResolved(context.Context, string, dependency.ChangeResult) (realizeapp.Result, error)
 }
 
 type installExecutor struct {
@@ -54,7 +57,7 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 		return Result{}, fmt.Errorf("reconcile latest dependencies: %w", err)
 	}
 	if !applied {
-		realized, err = executor.realizer.Run(ctx, root, nil, realize.ModeApply)
+		realized, err = executor.realizer.RefreshResolved(ctx, root, reconciled)
 		if err != nil {
 			return Result{}, fmt.Errorf("realize reconciled dependencies: %w", err)
 		}
@@ -64,9 +67,12 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 		result.Notices = append(result.Notices, Notice{Code: cli.CodeDependencyHoldResumable, Message: notice, TextMessage: reconciled.NoticeText(i)})
 	}
 	for _, notice := range realized.Notices {
-		// Successful apply already repaired auxiliary evidence. It is not
-		// freshness drift and needs no session-start report.
-		if notice.Code == "applied_evidence_unavailable" {
+		// Successful materialization verified local sources and repaired auxiliary
+		// evidence. Only changes and outstanding problems need a session notice.
+		if notice.Code == adapter.CodeHookSkipped && !reconciled.Changed && !realized.Plan.HasChanges() {
+			continue
+		}
+		if freshness.RoutineRealizationNotice(notice) {
 			continue
 		}
 		result.Notices = append(result.Notices, Notice{Code: notice.Code, Message: notice.Message})
@@ -80,8 +86,11 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 	args := make([]any, len(result.Versions))
 	for i, version := range result.Versions {
 		args[i] = version
+		if version.New != nil && version.New.Kind == dependency.ResolutionLocal && version.From == version.To {
+			args[i] = fmt.Sprintf("Updated %s from %s and refreshed %s.", version.Source, version.New.Path, dependency.LockFilename)
+		}
 	}
-	affected := affectedAgents(realized.Plan, previous)
+	affected := affectedAgents(realized, previous)
 	if len(affected) != 0 {
 		result.RestartRequired = true
 		result.RestartAgents = affected
@@ -96,11 +105,62 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 	return result, nil
 }
 
-func affectedAgents(plan realize.Plan, previous realize.Ledger) []string {
+func affectedAgents(result realizeapp.Result, previous realize.Ledger) []string {
+	plan := result.Plan
 	set := make(map[string]struct{})
+	// Cursor CLI uses the highest-priority tree for each skill ID.
+	// Compare both layouts so a removed winning copy also triggers a restart.
+	loaded := map[string]map[string]bool{}
+	importsRoot := false
+	for _, ledger := range []realize.Ledger{previous, plan.NextLedger} {
+		roots := map[string][]string{}
+		for _, target := range ledger.Targets {
+			parts := strings.Split(target.Path, "/")
+			if len(parts) == 4 && parts[1] == "skills" && parts[3] == "SKILL.md" {
+				roots[parts[2]] = append(roots[parts[2]], strings.Join(parts[:2], "/"))
+			}
+			if target.Path == "CLAUDE.md" {
+				for _, entry := range target.Entries {
+					if entry.Adapter == "claude-code" && entry.Source == adapter.ProjectBlockSource && (entry.ArtifactID == "shared-rule-import" || entry.ArtifactID == "project-instructions-import") {
+						importsRoot = true
+					}
+				}
+			}
+		}
+		for name, trees := range roots {
+			aliases := result.SkillAliases[name]
+			for alias, writer := range aliases {
+				if slices.Contains(trees, writer) {
+					trees = append(trees, alias)
+				}
+			}
+			for _, agent := range result.Agents {
+				for _, tree := range result.SkillLayout.SubsetTrees(agent, trees) {
+					if writer, linked := aliases[tree]; linked {
+						tree = writer
+					}
+					if loaded[tree+"/"+name] == nil {
+						loaded[tree+"/"+name] = map[string]bool{}
+					}
+					loaded[tree+"/"+name][agent] = true
+				}
+			}
+		}
+	}
 	for _, operation := range plan.Operations {
 		if operation.Kind == realize.OperationPreserve {
 			continue
+		}
+		parts := strings.SplitN(operation.Path, "/", 4)
+		if len(parts) == 4 && parts[1] == "skills" {
+			for reader := range loaded[strings.Join(parts[:3], "/")] {
+				set[reader] = struct{}{}
+			}
+		}
+		for _, agent := range result.Agents {
+			if operation.Path == adapter.AntigravityRuleFile && (adapter.ReadsSharedRootRules(agent) || agent == "claude-code" && importsRoot) {
+				set[agent] = struct{}{}
+			}
 		}
 		if agent := nativePathAgent(operation.Path); agent != "" {
 			set[agent] = struct{}{}
@@ -136,7 +196,9 @@ func addLedgerAgents(set map[string]struct{}, ledger realize.Ledger, path string
 			continue
 		}
 		for _, entry := range target.Entries {
-			set[entry.Adapter] = struct{}{}
+			if entry.Adapter != realize.OwnerCoordinator {
+				set[entry.Adapter] = struct{}{}
+			}
 		}
 	}
 }

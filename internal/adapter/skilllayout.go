@@ -1,0 +1,351 @@
+package adapter
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
+)
+
+// skillReaders lists the project skill trees each agent loads, its own tree
+// first, from each host's discovery docs and the installed CLIs (2026-12-24):
+//
+//   - Claude Code 2.1.352 loads .claude/skills only.
+//     https://code.claude.com/docs/en/skills
+//   - Codex 0.180.0 loads .codex/skills and .agents/skills (codex debug
+//     prompt-input). https://learn.chatgpt.com/docs/build-skills
+//   - Copilot 1.0.129 loads .github/skills, .agents/skills and .claude/skills
+//     (copilot skill list).
+//     https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills
+//   - Cursor desktop loads .cursor/skills and .agents/skills, and
+//     .claude/skills, .codex/skills and .grok/skills while its third-party
+//     setting is on, the default.
+//     https://docs.grok.com/build/agents-window/skills
+//   - Grok 1.0.116 loads .grok/skills, .agents/skills, .claude/skills and
+//     .cursor/skills (grok inspect).
+//     https://docs.grok.com/build/features/skills-plugins-marketplaces.md
+//   - Antigravity 1.6.4 loads .agent/skills and .agents/skills (agy listed a
+//     skill from each). https://antigravity.google/docs/skills
+var skillReaders = map[string][]string{
+	"claude-code": {".claude/skills"},
+	"codex":       {".codex/skills", realize.SharedSurfaceRoot},
+	"copilot":     {".github/skills", realize.SharedSurfaceRoot, ".claude/skills"},
+	"cursor":      {".cursor/skills", realize.SharedSurfaceRoot, ".claude/skills", ".codex/skills", ".grok/skills"},
+	"grok":        {".grok/skills", realize.SharedSurfaceRoot, ".claude/skills", ".cursor/skills"},
+	"antigravity": {".agent/skills", realize.SharedSurfaceRoot},
+}
+
+// skillSwitches are the user settings that stop an agent loading some trees.
+// No project file sets them.
+var skillSwitches = map[string][]skillSwitch{
+	"cursor": {{
+		setting: `Cursor's "Include Third-Party Plugins, Skills, and Other Configs" setting`,
+		trees:   []string{".claude/skills", ".codex/skills", ".grok/skills"},
+	}},
+	"grok": {
+		{setting: "[compat.claude] skills (overridden by GROK_CLAUDE_SKILLS_ENABLED)", trees: []string{".claude/skills"}},
+		{setting: "[compat.cursor] skills (overridden by GROK_CURSOR_SKILLS_ENABLED)", trees: []string{".cursor/skills"}},
+	},
+}
+
+type skillSwitch struct {
+	setting string
+	trees   []string
+}
+
+var agentNames = map[string]string{
+	"claude-code": "Claude Code", "codex": "Codex", "copilot": "Copilot",
+	"cursor": "Cursor", "grok": "Grok", "antigravity": "Antigravity",
+}
+
+// SkillLayout is where package skills land for one agent set.
+type SkillLayout struct {
+	// loaded maps each agent to the written trees it loads, its own first.
+	readers   map[string][]string
+	loaded    map[string][]string
+	problems  map[string]error
+	cursorCLI string
+}
+
+// OwnSkillTree is the tree agent writes when the layout gives it one, or ""
+// for an agent without skills.
+func OwnSkillTree(agent string) string {
+	if trees := skillReaders[agent]; len(trees) != 0 {
+		return trees[0]
+	}
+	return ""
+}
+
+// SkillTreeOwners names the agents whose own tree is tree.
+func SkillTreeOwners(tree string) []string {
+	var owners []string
+	for _, agent := range slices.Sorted(maps.Keys(skillReaders)) {
+		if OwnSkillTree(agent) == tree {
+			owners = append(owners, agent)
+		}
+	}
+	return owners
+}
+
+// Tree is the tree agent reads package skills from, and links them to.
+func (layout SkillLayout) Tree(agent string) string {
+	if trees := layout.loaded[agent]; len(trees) != 0 {
+		return trees[0]
+	}
+	return OwnSkillTree(agent)
+}
+
+// Writes reports whether agent writes its own tree.
+func (layout SkillLayout) Writes(agent string) bool {
+	return layout.Tree(agent) == OwnSkillTree(agent)
+}
+
+// SkillLayout chooses the written trees so that every agent loads each
+// package skill, never writing a copy into a tree a selected agent already
+// loads another copy from when one copy can serve. Among layouts with the
+// fewest duplicate deliveries it prefers fewer discoverable copies, then
+// agents reading their copy without depending on such a setting, then fewer
+// trees. The shared surface is written whenever sharedSkills is on.
+func (selection Selection) SkillLayout(ctx context.Context) SkillLayout {
+	return selection.skillLayout(ctx, "/etc/grok")
+}
+
+func (selection Selection) skillLayout(ctx context.Context, grokSystemDir string) SkillLayout {
+	agents := slices.DeleteFunc(slices.Clone(selection.Agents), func(agent string) bool { return skillReaders[agent] == nil })
+	slices.Sort(agents)
+	agents = slices.Compact(agents)
+	readers, problems := skillDiscovery(ctx, agents, grokSystemDir)
+	var best []string
+	var bestScore [4]int
+	for mask := 0; mask < 1<<len(agents); mask++ {
+		var written []string
+		if selection.SharedSkills {
+			written = append(written, realize.SharedSurfaceRoot)
+		}
+		for index, agent := range agents {
+			if mask&(1<<index) != 0 {
+				written = append(written, OwnSkillTree(agent))
+			}
+		}
+		score, ok := scoreSkillLayout(agents, written, readers)
+		if ok && (best == nil || slices.Compare(score[:], bestScore[:]) < 0) {
+			best, bestScore = written, score
+		}
+	}
+	// Unknown settings require an unconditional delivery path, but a host might
+	// still see retained imports. Include them in subset checks.
+	for agent := range problems {
+		readers[agent] = skillReaders[agent]
+	}
+	return (SkillLayout{readers: readers, problems: problems}).VisibleTrees(best)
+}
+
+// VisibleTrees filters this settings snapshot to the trees actually present.
+func (layout SkillLayout) VisibleTrees(written []string) SkillLayout {
+	layout.loaded = make(map[string][]string)
+	layout.cursorCLI = ""
+	if layout.readers["cursor"] != nil {
+		layout.cursorCLI = cursorCLISkillTree(written)
+	}
+	for agent, reads := range layout.readers {
+		if loaded := loadedTrees(reads, written); len(loaded) > 0 {
+			layout.loaded[agent] = loaded
+		}
+	}
+	return layout
+}
+
+// SubsetTrees includes every project tree that can supply the running client.
+// Cursor CLI 2026.12.23-045d656 (3978.index.js, loadCommandsAndSkills)
+// constructs the loader without the desktop setting. In 140.index.js,
+// loadCommands defaults imports on and loadSkillsFromDirectory replaces
+// earlier entries with the same skill ID. A retained tree can win.
+func (layout SkillLayout) SubsetTrees(agent string, written []string) []string {
+	trees := loadedTrees(layout.readers[agent], written)
+	if agent == "cursor" {
+		if tree := cursorCLISkillTree(written); tree != "" && !slices.Contains(trees, tree) {
+			trees = append(trees, tree)
+		}
+	}
+	return trees
+}
+
+// UnownedRoots returns absent discovery trees that can duplicate or mask an ACR skill.
+// Desktop merges enabled roots by relative path. The CLI picks the first
+// available root in its own precedence order regardless of desktop settings.
+func (layout SkillLayout) UnownedRoots(agent string, written []string) []string {
+	if layout.readers[agent] == nil {
+		return nil
+	}
+	var roots []string
+	for _, tree := range layout.readers[agent] {
+		if !slices.Contains(written, tree) {
+			roots = append(roots, tree)
+		}
+	}
+	if agent != "cursor" {
+		return roots
+	}
+	for _, tree := range cursorCLISkillRoots {
+		if slices.Contains(written, tree) {
+			break
+		}
+		if !slices.Contains(roots, tree) {
+			roots = append(roots, tree)
+		}
+	}
+	return roots
+}
+
+var cursorCLISkillRoots = []string{realize.SharedSurfaceRoot, ".grok/skills", ".codex/skills", ".claude/skills", ".cursor/skills"}
+
+func cursorCLISkillTree(written []string) string {
+	for _, tree := range cursorCLISkillRoots {
+		if slices.Contains(written, tree) {
+			return tree
+		}
+	}
+	return ""
+}
+
+// DuplicateSkills reports confirmed duplicate delivery by clients whose
+// current settings are known. Cursor CLI selects one entry per skill ID.
+func (layout SkillLayout) DuplicateSkills() []SelectionConflict {
+	var conflicts []SelectionConflict
+	for _, agent := range slices.Sorted(maps.Keys(layout.loaded)) {
+		trees := layout.Loaded(agent)
+		// Cursor desktop coalesces workspace copies by their path below
+		// the agent root. Its CLI coalesces them by skill ID. Copilot
+		// CLI lists one entry per name across its project roots.
+		if agent == "cursor" || agent == "copilot" || len(trees) < 2 || layout.problems[agent] != nil {
+			continue
+		}
+		agents := []string{agent}
+		for _, tree := range trees {
+			for _, owner := range SkillTreeOwners(tree) {
+				if owner != agent {
+					agents = append(agents, owner)
+				}
+			}
+		}
+		conflict := SelectionConflict{Kind: ConflictSkillCopies, Agents: agents, Trees: trees}
+		conflict.Detail = layout.duplicateSkillRemedy(conflict)
+		conflicts = append(conflicts, conflict)
+	}
+	return conflicts
+}
+
+func (layout SkillLayout) duplicateSkillRemedy(conflict SelectionConflict) string {
+	agent := conflict.Agents[0]
+	var parts []string
+	for _, id := range slices.Sorted(maps.Keys(layout.problems)) {
+		parts = append(parts, fmt.Sprintf("Cannot determine %s skill settings: %v.", agentNames[id], layout.problems[id]))
+	}
+	parts = append(parts, fmt.Sprintf("%s loads %s.", agentNames[agent], strings.Join(conflict.Trees, " and ")))
+	var switches []string
+	for _, tree := range conflict.Trees {
+		if setting := switchFor(agent, tree); setting != "" {
+			switches = append(switches, fmt.Sprintf("%s for %s", setting, tree))
+		}
+	}
+	if len(switches) != 0 {
+		parts = append(parts, "Disable one import: "+strings.Join(switches, " or ")+".")
+		if agent == "grok" {
+			parts = append(parts, "A switch pinned in requirements.toml requires a policy change.")
+		}
+		return strings.Join(parts, " ")
+	}
+	return strings.Join(append(parts, "Remove one of the tree producers from agents.yaml."), " ")
+}
+
+// SingleDelivery reports whether each selected client presents exactly one
+// copy, including clients that coalesce copies across discovery directories.
+func (layout SkillLayout) SingleDelivery() bool {
+	for agent := range layout.readers {
+		if len(layout.Loaded(agent)) == 0 || len(layout.Loaded(agent)) > 1 && agent != "cursor" && agent != "copilot" {
+			return false
+		}
+	}
+	return true
+}
+
+// Loaded returns the chosen skill trees an agent discovers, in priority order.
+func (layout SkillLayout) Loaded(agent string) []string { return layout.loaded[agent] }
+
+func loadedTrees(reads, written []string) []string {
+	return slices.DeleteFunc(slices.Clone(reads), func(tree string) bool { return !slices.Contains(written, tree) })
+}
+
+// scoreSkillLayout counts duplicate deliveries, extra discoverable copies,
+// agents whose only copy a user setting removes, and written trees. A layout
+// where some agent loads nothing fails.
+func scoreSkillLayout(agents, written []string, readers map[string][]string) ([4]int, bool) {
+	score := [4]int{3: len(written)}
+	for _, agent := range agents {
+		loaded := loadedTrees(readers[agent], written)
+		switch {
+		case len(loaded) == 0:
+			return score, false
+		case len(loaded) > 1:
+			score[1] += len(loaded) - 1
+			if agent != "cursor" && agent != "copilot" {
+				score[0] += len(loaded) - 1
+			}
+		case switchFor(agent, loaded[0]) != "":
+			score[2]++
+		}
+	}
+	return score, true
+}
+
+// switchFor names the setting that stops agent loading tree.
+func switchFor(agent, tree string) string {
+	for _, candidate := range skillSwitches[agent] {
+		if slices.Contains(candidate.trees, tree) {
+			return candidate.setting
+		}
+	}
+	return ""
+}
+
+// Notices explains where clients find a skill and when delivery depends on
+// a setting. A required pair of trees can still expose duplicates.
+func (layout SkillLayout) Notices(projectDirectory string) []Notice {
+	var notices []Notice
+	for _, agent := range slices.Sorted(maps.Keys(layout.loaded)) {
+		loaded, name := layout.loaded[agent], agentNames[agent]
+		if agent == "cursor" && len(loaded) == 1 && layout.cursorCLI != "" && layout.cursorCLI != loaded[0] {
+			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("Cursor CLI uses %s while Cursor desktop uses %s. Both paths contain the same skill ID.", layout.cursorCLI, loaded[0])})
+		}
+		if err := layout.problems[agent]; err != nil {
+			tree := OwnSkillTree(agent)
+			if slices.Contains(loaded, realize.SharedSurfaceRoot) {
+				tree = realize.SharedSurfaceRoot
+			}
+			if !slices.Contains(loaded, tree) {
+				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Run %s without --agent to provide %s.", name, err, cli.ProjectCommand(projectDirectory, "acr", "realize"), tree)})
+				continue
+			}
+			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. Extra copies may be visible.", name, err, tree)})
+			continue
+		}
+		if agent == "cursor" && len(loaded) > 1 {
+			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("Cursor desktop lists one skill per ID across %s. Cursor CLI reads %s.", strings.Join(loaded, " and "), layout.cursorCLI)})
+			continue
+		}
+		if agent == "copilot" && len(loaded) > 1 {
+			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("Copilot lists one entry per skill name across %s.", strings.Join(loaded, " and "))})
+			continue
+		}
+		if len(loaded) == 1 {
+			if setting := switchFor(agent, loaded[0]); setting != "" {
+				notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s loads package skills only from %s, which it reads while %s is on, the default.", name, loaded[0], setting)})
+			}
+		}
+	}
+	return notices
+}

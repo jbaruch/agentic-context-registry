@@ -29,15 +29,9 @@ type initMigration struct {
 type Choice string
 
 const (
-	RuleHost     Choice = "rule-host"
 	ScriptHost   Choice = "script-host"
 	RuleConsumer Choice = "rule-consumer"
 )
-
-func consumerConflict(agents []string, packages []adapter.Package) bool {
-	return slices.Contains(agents, "cursor") && slices.Contains(agents, "antigravity") &&
-		slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Rules) != 0 })
-}
 
 // SelectionOption is the complete configuration approved by the capability preflight.
 type SelectionOption struct {
@@ -58,16 +52,17 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	for _, pkg := range packages {
 		skills += len(pkg.Manifest.Artifacts.Skills)
 	}
-	autoShare := skills > 0 && slices.Contains(project.Agents, "antigravity")
-	project.SharedSkills = originalSharing || autoShare
-	refused, err := selectionRefusal(ctx, root, *project, packages, len(packages) != 0 && (command == cli.CommandInit || command == cli.CommandUpdate || autoShare))
+	needsSkills := skills > 0 && slices.Contains(project.Agents, "antigravity")
+	layout, shared := ProjectSkillLayout(ctx, project.Agents, originalSharing, skills > 0)
+	project.SharedSkills = shared
+	refused, err := selectionRefusal(ctx, root, *project, packages, layout, len(packages) != 0 && (command == cli.CommandInit || command == cli.CommandUpdate || needsSkills))
 	if err != nil {
-		return realizationError(ctx, err, command)
+		return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
 	}
 	if len(refused.Combinations) > 0 {
 		choice, options, err := selectionOptions(ctx, root, *project, packages, refused, originalSharing, command)
 		if err != nil {
-			return realizationError(ctx, err, command)
+			return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
 		}
 		if ask, _ := ctx.Value(hostChoiceKey{}).(HostChoice); ask != nil && len(options) > 0 {
 			name, err := ask(ctx, choice, options, refused.SelectionNote)
@@ -77,18 +72,24 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			for _, option := range options {
 				if option.Name == name {
 					project.Agents, project.SharedSkills = option.Agents, option.shared
+					layout = (adapter.Selection{Agents: option.Agents, SharedSkills: option.shared}).SkillLayout(ctx)
 					refused = nil
 					break
 				}
 			}
 		}
 		if refused != nil {
-			if autoShare {
+			if needsSkills {
 				refused.Skills = skills
 			}
 			refused.WouldEnableSharing = !originalSharing && choice == RuleConsumer && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
 			refused.Choices = selectionCommands(ctx, choice, options)
 			return capabilityError(ctx, refused, command, true)
+		}
+	}
+	if skills > 0 && slices.Contains(project.Agents, "grok") {
+		if err := planGrokSkills(slices.Clone(packages), layout); err != nil {
+			return err
 		}
 	}
 	if project.SharedSkills {
@@ -100,8 +101,20 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	return nil
 }
 
+// ProjectSkillLayout selects the shared or native folders for a full project selection.
+func ProjectSkillLayout(ctx context.Context, agents []string, shared, skills bool) (adapter.SkillLayout, bool) {
+	preferShared := skills && slices.Contains(agents, "antigravity")
+	selection := adapter.Selection{Agents: agents, SharedSkills: shared || preferShared}
+	layout := selection.SkillLayout(ctx)
+	if (!shared && preferShared && !layout.SingleDelivery()) || (shared && skills && len(layout.DuplicateSkills()) > 0) {
+		selection.SharedSkills = false
+		layout = selection.SkillLayout(ctx)
+	}
+	return layout, selection.SharedSkills
+}
+
 func selectionOptions(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, refused *adapter.UnsupportedError, sharing bool, command cli.Command) (Choice, []SelectionOption, error) {
-	choice, names := recoveryChoices(project.Agents, packages, refused)
+	choice, names := recoveryChoices(project.Agents, refused)
 	skills := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) > 0 })
 	var options []SelectionOption
 	var unrenderable error
@@ -116,7 +129,7 @@ func selectionOptions(ctx context.Context, root *os.Root, project dependency.Pro
 			continue
 		}
 		if option == nil {
-			if note != "" {
+			if note != "" && refused.SelectionNote == "" {
 				refused.SelectionNote = note
 			}
 			continue
@@ -160,18 +173,15 @@ func selectionCommands(ctx context.Context, choice Choice, options []SelectionOp
 	return commands
 }
 
-func recoveryChoices(agents []string, packages []adapter.Package, refused *adapter.UnsupportedError) (Choice, []string) {
-	if consumerConflict(agents, packages) {
+func recoveryChoices(agents []string, refused *adapter.UnsupportedError) (Choice, []string) {
+	if slices.Contains(agents, "cursor") && slices.Contains(agents, "antigravity") && slices.ContainsFunc(refused.Combinations, func(c adapter.UnsupportedCombination) bool {
+		return c.Code == string(adapter.ConflictAntigravityRuleContent) || c.Code == string(adapter.ConflictRootRuleHost)
+	}) {
 		return RuleConsumer, []string{"cursor", "antigravity"}
 	}
-	for _, kind := range []adapter.ArtifactKind{adapter.ArtifactRule, adapter.ArtifactScript} {
-		for _, c := range refused.Combinations {
-			if c.AdapterID == "antigravity" && c.Kind == kind && c.Remedy == "" {
-				if kind == adapter.ArtifactRule {
-					return RuleHost, adapter.CompanionAgents(kind)
-				}
-				return ScriptHost, adapter.CompanionAgents(kind)
-			}
+	for _, c := range refused.Combinations {
+		if c.AdapterID == "antigravity" && c.Kind == adapter.ArtifactScript && c.Remedy == "" {
+			return ScriptHost, adapter.CompanionAgents(adapter.ArtifactScript)
 		}
 	}
 	return "", nil
@@ -199,12 +209,23 @@ func closestSelection(ctx context.Context, root *os.Root, project dependency.Pro
 		}
 		seen[key] = true
 		project.Agents = ids
-		project.SharedSkills = sharing || skills && slices.Contains(ids, "antigravity")
-		refused, err := selectionRefusal(ctx, root, project, packages, true)
+		layout, shared := ProjectSkillLayout(ctx, ids, sharing, skills)
+		project.SharedSkills = shared
+		refused, err := selectionRefusal(ctx, root, project, packages, layout, true)
 		if err != nil {
 			return nil, "", err
 		}
 		if len(refused.Combinations) == 0 {
+			if skills && slices.Contains(ids, "grok") {
+				if err := planGrokSkills(slices.Clone(packages), layout); err != nil {
+					var collision *cli.Error
+					if !errors.As(err, &collision) || (collision.Code != "realization_failed" && collision.Code != "realization_conflict") {
+						return nil, "", err
+					}
+					queue = append(queue, slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == "grok" }))
+					continue
+				}
+			}
 			return &SelectionOption{Name: name, Agents: ids, shared: project.SharedSkills}, "", nil
 		}
 		if refused.SelectionNote != "" && note == "" {
@@ -235,13 +256,20 @@ func closestSelection(ctx context.Context, root *os.Root, project dependency.Pro
 }
 
 // selectionRefusal validates a proposed selection without prompting or changing it.
-func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, candidate bool) (*adapter.UnsupportedError, error) {
+func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, layout adapter.SkillLayout, candidate bool) (*adapter.UnsupportedError, error) {
 	visible := adapter.Selection{Agents: project.Agents, SharedSkills: project.SharedSkills}
-	adapters, ids, err := selectAdapters(project.Agents, project.SharedSkills, visible)
+	adapters, ids, err := selectAdapters(project.Agents, layout)
 	if err != nil {
 		return nil, err
 	}
 	var refused adapter.UnsupportedError
+	for _, conflict := range layout.DuplicateSkills() {
+		for _, pkg := range packages {
+			for _, skill := range pkg.Manifest.Artifacts.Skills {
+				refused.Combinations = append(refused.Combinations, adapter.UnsupportedCombination{AdapterID: conflict.Agents[0], Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill, Remedy: conflict.Detail})
+			}
+		}
+	}
 
 	policy, _ := freshness.Resolve(project.Freshness, "", false)
 	withFreshness := packages
@@ -249,7 +277,7 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 		withFreshness = append(slices.Clone(packages), hook)
 	}
 	_, capErr := adapter.CheckCapabilities(adapters, withFreshness)
-	for _, check := range []error{capErr, refuseGrokOverlap(visible, packages), refuseCopilotOverlap(visible, ids, ids, true, packages)} {
+	for _, check := range []error{capErr, refuseCopilotOverlap(visible, ids, ids, true, packages)} {
 		if check == nil {
 			continue
 		}
@@ -262,13 +290,13 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 			refused.Combinations = append(refused.Combinations, combo)
 		}
 	}
-	if err := checkSelectionLayout(ctx, root, project, packages, withFreshness, adapters, candidate, &refused); err != nil {
+	if err := checkSelectionLayout(ctx, root, project, packages, withFreshness, adapters, layout, candidate, &refused); err != nil {
 		return nil, err
 	}
 	return &refused, nil
 }
 
-func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency.Project, packages, withFreshness []adapter.Package, adapters []adapter.Adapter, candidate bool, refused *adapter.UnsupportedError) error {
+func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency.Project, packages, withFreshness []adapter.Package, adapters []adapter.Adapter, layout adapter.SkillLayout, candidate bool, refused *adapter.UnsupportedError) error {
 	ids := project.Agents
 	rules := slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Rules) > 0 })
 	checkHosts := rules && slices.ContainsFunc(ids, func(id string) bool { return id == "antigravity" || id == "grok" || id == "copilot" })
@@ -290,16 +318,14 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 	compiler := preserve.NewCompiler()
 	var conflicts []adapter.SelectionConflict
 	if checkHosts {
-		conflicts, err = adapter.RuleHostConflicts(snapshot, ids, compiler, source)
+		conflicts, err = adapter.RuleHostConflicts(snapshot, ids, compiler, source, nil)
 		if err != nil {
 			return err
 		}
 		// This preflight can render the complete file, including the package
 		// rules. Report its final size even when the root alone is oversized.
 		conflicts = slices.DeleteFunc(conflicts, func(c adapter.SelectionConflict) bool { return c.Kind == adapter.ConflictAntigravityRuleContent })
-		if (adapter.Selection{Agents: ids, Rules: true}).Refuses(adapter.ConflictCursorRules) {
-			conflicts = append(conflicts, adapter.SelectionConflict{Kind: adapter.ConflictCursorRules, Agents: []string{"cursor"}})
-		}
+
 	}
 	if len(conflicts) == 0 && len(refused.Combinations) == 0 && (candidate || slices.Contains(ids, "antigravity")) {
 		state, _, err := dependency.LoadRootStateFiles(root)
@@ -310,7 +336,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		if err != nil {
 			return err
 		}
-		evidence, err := readCheckoutEvidence(ctx, root, previous, realize.ModeDryRun)
+		evidence, err := readCheckoutEvidence(ctx, root, previous, realize.ModeDryRun, nil)
 		if err != nil {
 			return err
 		}
@@ -321,7 +347,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		if err != nil {
 			return err
 		}
-		coordinator.SeeAgents(ids, ids)
+		coordinator.SeeAgents(ids, ids, realize.Ledger{}, layout)
 		coordinator.ProjectInstructions = source
 		intents, err := coordinator.Realize(ctx, snapshot, withFreshness, evidence.comparison, priorConfigOptions(previous))
 		if err != nil {
@@ -344,7 +370,8 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 					}
 					intents = append(intents, shared...)
 				}
-				if err := verifyAntigravitySurfaces(packages, intents, previous, realize.Ledger{}, snapshot, ids, false); err != nil {
+				preview := cli.AgentProjectCommand(root.Name(), nil, "realize", "--dry-run")
+				if err := verifyAntigravitySurfaces(packages, intents, previous, realize.Ledger{}, snapshot, ids, false, root.Name(), preview); err != nil {
 					return &selectionRenderError{err}
 				}
 			}
@@ -353,12 +380,10 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 	for _, conflict := range conflicts {
 		remedy := ""
 		switch conflict.Kind {
-		case adapter.ConflictAntigravityRuleHost:
+		case adapter.ConflictRootRuleHost:
 			remedy = "Configure the selected rule host to write root AGENTS.md. For Claude Code, import @AGENTS.md from CLAUDE.md."
 		case adapter.ConflictAntigravityRuleContent:
 			remedy = "Shorten the package rules or root instructions so the rendered AGENTS.md fits in 24,000 bytes, and replace inline includes with ordinary links."
-		case adapter.ConflictCursorRules:
-			remedy = "Select either Cursor or Antigravity. Cursor loads package rules twice when it also reads them from root AGENTS.md."
 		default:
 			remedy = "Select one instruction host this agent loads, or have the other instruction hosts import it."
 		}

@@ -173,14 +173,18 @@ func TestHoldRestoresADeletedLockWithoutCrossingTheBarrier(t *testing.T) {
 	heldCommit := strings.Repeat("7", 40)
 	rejectedCommit := strings.Repeat("8", 40)
 	remote := &fakeGitHub{
-		latest:   Release{ID: 1024, Tag: rejectedTag},
+		latest:   Release{ID: 2048, Tag: "v1.4.1"},
 		releases: map[string]Release{heldTag: {ID: 987, Tag: heldTag}, rejectedTag: {ID: 1024, Tag: rejectedTag}},
 		commits:  map[string]string{"refs/tags/" + heldTag: heldCommit, "refs/tags/" + rejectedTag: rejectedCommit},
 		archives: map[string][]byte{heldCommit: packageArchive(t, "1.3.2", "known good\n")},
 	}
 
-	if _, err := NewService(NewResolver(remote)).Reconcile(context.Background(), root, false); err != nil {
+	result, err := NewService(NewResolver(remote)).Reconcile(context.Background(), root, false)
+	if err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
+	}
+	if len(result.Notices) != 1 || !strings.Contains(result.NoticeText(0), "acr resume "+heldSource+" --project '"+root+"'") {
+		t.Errorf("rebuilt lock resume notice = %v", result.Notices)
 	}
 	loaded, err := LoadState(root)
 	if err != nil {
@@ -254,8 +258,8 @@ func TestOutdatedHeldWithoutLockDownloadsNothing(t *testing.T) {
 	if remote.downloadCalls != 0 {
 		t.Fatalf("outdated downloaded %d archives, want none", remote.downloadCalls)
 	}
-	if len(report.Dependencies) != 1 || report.Dependencies[0].Status != OutdatedBeyondBarrier || report.Dependencies[0].Notice == "" {
-		t.Fatalf("report = %#v, want a beyond-barrier row with a resume notice", report.Dependencies)
+	if len(report.Dependencies) != 1 || report.Dependencies[0].Status != OutdatedBeyondBarrier || report.Dependencies[0].ResumeCommand != "" || report.recovery == "" {
+		t.Fatalf("report = %#v, want a beyond-barrier row awaiting project recovery", report.Dependencies)
 	}
 }
 

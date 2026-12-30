@@ -263,7 +263,7 @@ agents:
 sharedSkills: true
 ```
 
-`sharedSkills` opts the project into the coordinator-owned `.agents/skills` surface described in [Realization](realization.md#shared-skill-surface). `acr migrate tessl` sets it when a Tessl consumer already had that surface. `acr init` enables it when Antigravity needs skills from locked packages.
+`sharedSkills` opts the project into the coordinator-owned `.agents/skills` surface described in [Realization](realization.md#shared-skill-surface). `acr migrate tessl` sets it when a Tessl consumer already had that surface. When a plugin supplies skills and Antigravity is selected, ACR enables sharing if each selected agent can load one copy. Otherwise Antigravity uses its native `.agent/skills/` directory.
 
 ## Resolution policy
 
@@ -284,7 +284,7 @@ An ACR-published release includes `acr-package.json`. When that asset is present
 
 ## Authentication
 
-Public repositories work without authentication. For private repositories and higher API limits, ACR checks `GH_TOKEN`, then `GITHUB_TOKEN`, then reuses `gh auth token`, and finally Git's configured HTTPS credential helper. Tokens are sent only to GitHub API requests and the allowlisted `https://codeload.github.com` archive origin; they are never written to project state or diagnostics. Release asset redirects are restricted to `https://objects.githubusercontent.com` and `https://release-assets.githubusercontent.com` and carry no bearer token.
+Public repositories work without authentication. For private repositories and higher API limits, ACR checks `GH_TOKEN`, then `GITHUB_TOKEN`, then reuses `gh auth token`, and finally Git's configured HTTPS credential helper. Tokens are sent only to `https://api.github.com` and, when publishing, `https://uploads.github.com`; they are never written to project state or diagnostics. A redirect within the API, such as for a renamed repository, keeps the token. Outside the API, archives may redirect only to `https://codeload.github.com`, and release assets only to `https://objects.githubusercontent.com` and `https://release-assets.githubusercontent.com`; those requests carry no token.
 
 ## Local path declarations
 

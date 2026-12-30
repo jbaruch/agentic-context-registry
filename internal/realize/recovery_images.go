@@ -100,6 +100,6 @@ func (pending *PendingTransactionError) CommittedLockDecodeConflict(contents []b
 		return nil
 	}
 	return &RecoveryConflictError{
-		ID: pending.ID, Detail: committedLockMismatch(pending.committedLockHash), cause: decodeErr, committedCleanup: true,
+		ID: pending.ID, project: pending.project, Detail: committedLockMismatch(pending.committedLockHash), cause: decodeErr, committedCleanup: true,
 	}
 }

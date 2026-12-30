@@ -204,6 +204,27 @@ func excludePatterns(t *testing.T, projectRoot string) []string {
 	return patterns
 }
 
+func TestUninstallLockOnlyWithoutOutputs(t *testing.T) {
+	for _, agents := range [][]string{nil, {"cursor"}} {
+		root, _, app := uninstallFixtureWithHooks(t, agents, firstSource)
+		stdout, stderr, code := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", root)
+		if code != 0 || !strings.Contains(stdout, "Removed "+firstSource) || strings.Contains(stdout, "hooks") || strings.Contains(stdout, "acr realize") {
+			t.Errorf("agents %v: exit %d: %s %s", agents, code, stdout, stderr)
+		}
+	}
+}
+
+func TestUninstallLockOnlyWarnsAboutHooks(t *testing.T) {
+	root, _, app := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource)
+	realizeProject(t, app, root)
+	stdout, stderr, code := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", root)
+	if code != 0 || !strings.Contains(stdout, "hooks") || !strings.Contains(stdout, "still on disk") ||
+		!strings.Contains(stdout, "acr realize --project '"+root+"'") || !strings.Contains(stdout, "to remove") {
+		t.Fatalf("uninstall exit %d: %s %s", code, stdout, stderr)
+	}
+	readFile(t, filepath.Join(root, ".cursor/hooks/acr__example__first__session/session.sh"))
+}
+
 // TestUninstallRemovesDeclarationLockHoldAndOutputs asserts the whole
 // preserve half of its row, not only the removal half: the agent selection,
 // the freshness policy, both files' unknown top-level fields, and the
@@ -785,7 +806,7 @@ func TestUninstallIncludeRefusalGuidesRetryBeforeCheck(t *testing.T) {
 	args := []string{"uninstall", firstSource, "--project", projectRoot}
 	const invalidDiagnostic = "invalid_include: AGENTS.md:1: include path escapes the project"
 	const invalidRepair = "point the invalid import at a regular file inside the project or remove it"
-	const retryAndCheck = ", then retry your original 'acr uninstall' command, then run 'acr check'"
+	retryAndCheck := ", then retry the original uninstall command, then run 'acr check --project '" + projectRoot + "''"
 
 	for _, test := range []struct {
 		name, imports, diagnostics, repairs string
@@ -913,7 +934,9 @@ func TestUninstallCoversEveryLedgerAgentNotOnlyDeclaredAgents(t *testing.T) {
 func TestUninstallOnlyTouchesLedgerAndStatePaths(t *testing.T) {
 	t.Parallel()
 
-	projectRoot, _, application := uninstallFixture(t, []string{"codex", "cursor"}, firstSource, secondSource)
+	// Each package has its own generated hook script, which plans the
+	// exclude update.
+	projectRoot, _, application := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource, secondSource)
 	initRepository(t, projectRoot)
 	realizeProject(t, application, projectRoot)
 	unmanaged := map[string]string{
@@ -974,14 +997,14 @@ func TestUninstallOnlyTouchesLedgerAndStatePaths(t *testing.T) {
 func TestUninstallPrunesOnlyTheRemovedTargetFromTheGitExcludeBlock(t *testing.T) {
 	t.Parallel()
 
-	projectRoot, _, application := uninstallFixture(t, []string{"cursor"}, firstSource, secondSource)
+	projectRoot, _, application := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource, secondSource)
 	initRepository(t, projectRoot)
 	excludeFile := filepath.Join(projectRoot, filepath.FromSlash(gitExcludeFile))
 	writeFixture(t, excludeFile, []byte("# operator exclusion\nbuild/\n"), 0o644)
 	realizeProject(t, application, projectRoot)
 
-	removed := "/.cursor/rules/acr__example__first__guidance.mdc"
-	surviving := "/.cursor/rules/acr__example__second__guidance.mdc"
+	removed := "/.cursor/hooks/acr__example__first__session/session.sh"
+	surviving := "/.cursor/hooks/acr__example__second__session/session.sh"
 	patternsBefore := excludePatterns(t, projectRoot)
 	if !contains(patternsBefore, removed) || !contains(patternsBefore, surviving) {
 		t.Fatalf("exclusion block before uninstall = %#v, want both packages' targets", patternsBefore)

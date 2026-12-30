@@ -52,6 +52,44 @@ func TestApplicationInstallDefaultsToLatestAndWritesLock(t *testing.T) {
 	}
 }
 
+func TestNamedInstallReceipt(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	commit := strings.Repeat("a", 40)
+	release := Release{ID: 10, Tag: "v1.0.0"}
+	app := NewApplication(&fakeGitHub{
+		latest:   release,
+		releases: map[string]Release{release.Tag: release},
+		commits:  map[string]string{"refs/tags/v1.0.0": commit},
+		archives: map[string][]byte{commit: packageArchive(t, "1.0.0", "installed\n")},
+	})
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"owner/plugin", "--dry-run"}, "Would install github:owner/plugin v1.0.0 (tracks latest)"},
+		{[]string{"owner/plugin@v1.0.0", "--lock-only"}, "Locked github:owner/plugin v1.0.0 (pinned)"},
+		{[]string{"owner/plugin", "--if-missing"}, "Already installed github:owner/plugin v1.0.0 (pinned)"},
+		{[]string{"owner/plugin"}, "Installed github:owner/plugin v1.0.0 (tracks latest)"},
+	} {
+		stdout, stderr, code := runApplication(t, app, append([]string{"install", "--project", root, "--non-interactive"}, tc.args...)...)
+		if code != 0 || !strings.Contains(stdout, tc.want) {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q, want %q", tc.args, code, stdout, stderr, tc.want)
+		}
+	}
+}
+
+func TestLocalInstallReceipt(t *testing.T) {
+	root, source, _, remote := localFixture(t)
+	for _, flag := range []string{"--dry-run", "--lock-only"} {
+		stdout, stderr, code := runApplication(t, NewApplication(remote), "install", "file:"+source, "--project", root, flag, "--non-interactive")
+		if code != 0 || !strings.Contains(stdout, "github:owner/plugin 1.0.0 from "+source) || strings.Contains(stdout, "(pinned") ||
+			flag == "--dry-run" && strings.Contains(stdout, "(authorized on this machine)") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", flag, code, stdout, stderr)
+		}
+	}
+}
+
 func TestChangeFollowUp(t *testing.T) {
 	for _, tc := range []struct {
 		command                           cli.Command
@@ -60,11 +98,11 @@ func TestChangeFollowUp(t *testing.T) {
 		{cli.CommandInstall, true, false, false, false},
 		{cli.CommandUpdate, false, true, false, true},
 		{cli.CommandInstall, true, true, true, false},
-		{cli.CommandResume, true, false, false, true},
+		{cli.CommandResume, true, false, false, false},
 		{cli.CommandResume, false, false, false, false},
 	} {
-		message := changeMessage(cli.Invocation{Command: tc.command, LockOnly: tc.lockOnly, DryRun: tc.dryRun}, ChangeResult{Changed: tc.changed})
-		if strings.Contains(message, "Run 'acr realize'") != tc.follow {
+		message := changeMessage(cli.Invocation{ProjectDirectory: "test project", Command: tc.command, LockOnly: tc.lockOnly, DryRun: tc.dryRun}, ChangeResult{Changed: tc.changed})
+		if strings.Contains(message, "Run 'acr realize --project 'test project''") != tc.follow {
 			t.Errorf("%+v: got %q", tc, message)
 		}
 	}

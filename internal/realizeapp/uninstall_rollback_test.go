@@ -90,8 +90,9 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 			application := NewApplication(noRemote{})
 			for _, name := range []string{"example/first", "example/second"} {
 				source := t.TempDir()
-				plugin := fmt.Sprintf("schemaVersion: 1\nname: %s\nversion: 1.0.0\nsource:\n  repository: https://github.com/%s\nartifacts:\n  rules:\n    - id: guidance\n      path: guidance.md\n      activation:\n        mode: always\n", name, name)
+				plugin := fmt.Sprintf("schemaVersion: 1\nname: %s\nversion: 1.0.0\nsource:\n  repository: https://github.com/%s\nartifacts:\n  rules:\n    - id: guidance\n      path: guidance.md\n      activation:\n        mode: always\n  scripts:\n    - id: helper\n      path: helper.sh\n", name, name)
 				writeFixture(t, filepath.Join(source, "agent-plugin.yaml"), []byte(plugin), 0o644)
+				writeFixture(t, filepath.Join(source, "helper.sh"), []byte("#!/bin/sh\n"), 0755)
 				writeFixture(t, filepath.Join(source, "guidance.md"), []byte("# Guidance from "+name+"\n"), 0o644)
 				if _, err := deps.InstallLocal(context.Background(), project, source, false, "none"); err != nil {
 					t.Fatal(err)

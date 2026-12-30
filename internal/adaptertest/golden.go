@@ -1,6 +1,7 @@
 package adaptertest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -212,6 +213,15 @@ func assertGoldenPlan(t *testing.T, wantDir string, plan realize.Plan) {
 func assertGoldenFiles(t *testing.T, wantDir, projectDir string) {
 	t.Helper()
 	want := readTree(t, filepath.Join(wantDir, "files"))
+	// Keep generated rule instructions outside the tracked agent file. Its
+	// existing bytes are the operator-owned prefix of the expected result.
+	if suffix, err := os.ReadFile(filepath.Join(wantDir, "AGENTS.md.append")); err == nil {
+		file := want["AGENTS.md"]
+		file.content += string(suffix)
+		want["AGENTS.md"] = file
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
 	got := readTree(t, projectDir)
 	for path, wantFile := range want {
 		gotFile, ok := got[path]
@@ -243,6 +253,17 @@ func normalizedGoldenMode(mode fs.FileMode) fs.FileMode {
 
 func updateCase(t *testing.T, wantDir, errorPath string, realizeErr error, projectDir string, previous realize.Ledger, intents []realize.Intent) {
 	t.Helper()
+	appendRoot, err := fileExists(filepath.Join(wantDir, "AGENTS.md.append"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rootPrefix []byte
+	if appendRoot {
+		rootPrefix, err = os.ReadFile(filepath.Join(wantDir, "files", "AGENTS.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.RemoveAll(wantDir); err != nil {
 		t.Fatalf("clear %s: %v", wantDir, err)
 	}
@@ -268,6 +289,23 @@ func updateCase(t *testing.T, wantDir, errorPath string, realizeErr error, proje
 	}
 	if err := copyTree(projectDir, filepath.Join(wantDir, "files")); err != nil {
 		t.Fatalf("write want/files: %v", err)
+	}
+	if appendRoot {
+		root := filepath.Join(wantDir, "files", "AGENTS.md")
+		data, err := os.ReadFile(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, found := bytes.CutPrefix(data, rootPrefix)
+		if !found {
+			t.Fatal("generated instructions replaced the golden user's text")
+		}
+		if err := os.WriteFile(filepath.Join(wantDir, "AGENTS.md.append"), block, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(root, rootPrefix, 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

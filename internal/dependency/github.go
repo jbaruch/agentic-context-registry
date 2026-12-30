@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -556,14 +557,14 @@ func (client *GitHubClient) ArchiveAccessible(ctx context.Context, repository Re
 }
 
 func (client *GitHubClient) archiveHTTPClient() *http.Client {
-	return client.redirectHTTPClient("archive", client.trustedArchiveOrigins, true)
+	return client.redirectHTTPClient("archive", client.trustedArchiveOrigins)
 }
 
 func (client *GitHubClient) releaseAssetHTTPClient() *http.Client {
-	return client.redirectHTTPClient("release asset", client.trustedReleaseAssetOrigins, false)
+	return client.redirectHTTPClient("release asset", client.trustedReleaseAssetOrigins)
 }
 
-func (client *GitHubClient) redirectHTTPClient(resource string, trustedOrigins map[string]struct{}, forwardAuthorization bool) *http.Client {
+func (client *GitHubClient) redirectHTTPClient(resource string, trustedOrigins map[string]struct{}) *http.Client {
 	downloadClient := *client.httpClient
 	configuredRedirect := downloadClient.CheckRedirect
 	downloadClient.CheckRedirect = func(request *http.Request, via []*http.Request) error {
@@ -578,11 +579,9 @@ func (client *GitHubClient) redirectHTTPClient(resource string, trustedOrigins m
 				return diagnostic.OpaqueError(err)
 			}
 		}
-		if forwardAuthorization {
-			if authorization := via[0].Header.Get("Authorization"); authorization != "" {
-				request.Header.Set("Authorization", authorization)
-			}
-		} else {
+		// GitHub's download URLs carry their own access. A renamed repository
+		// redirects within the API first, and that request still needs the token.
+		if urlOrigin(request.URL) != urlOrigin(via[0].URL) {
 			request.Header.Del("Authorization")
 		}
 		return nil
@@ -678,7 +677,8 @@ func (client *GitHubClient) newRequest(ctx context.Context, method, requestURL s
 func (client *GitHubClient) responseError(response *http.Response, repository Repository) error {
 	contents, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	var payload struct {
-		Message string `json:"message"`
+		Message string            `json:"message"`
+		Errors  []json.RawMessage `json:"errors"`
 	}
 	if readErr == nil {
 		_ = json.Unmarshal(contents, &payload)
@@ -691,6 +691,28 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 		message = response.Status
 	}
 	message = cli.DiagnosticToken(message)
+	var validation []GitHubFieldError
+	if response.StatusCode == http.StatusUnprocessableEntity {
+		var details []string
+		if payload.Message != "" {
+			details = append(details, diagnostic.Escape(payload.Message))
+		}
+		for _, entry := range payload.Errors {
+			var field GitHubFieldError
+			if err := json.Unmarshal(entry, &field); err != nil {
+				if err := json.Unmarshal(entry, &field.Message); err != nil {
+					continue
+				}
+			}
+			if detail := field.Describe(""); detail != "" {
+				validation = append(validation, field)
+				details = append(details, detail)
+			}
+		}
+		if len(details) > 0 {
+			message = diagnostic.BoundedText(strings.Join(details, "; "))
+		}
+	}
 	var advice string
 	switch response.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
@@ -704,19 +726,15 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 		message = fmt.Sprintf("%s was not found or is inaccessible", target)
 		advice = "verify the source or run 'gh auth login' for private repositories"
 	default:
+		message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
 		switch {
 		case response.StatusCode == http.StatusUnprocessableEntity && strings.HasPrefix(payload.Message, "No commit found"):
 			// The commits endpoint answers 422 for a tag or commit that does not exist.
-			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
 			advice = "verify the tag or commit exists in the repository"
 		case response.StatusCode >= http.StatusInternalServerError:
-			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
 			advice = "retry the request"
 		case response.StatusCode >= http.StatusBadRequest:
-			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
 			advice = "the request will not succeed unchanged"
-		default:
-			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
 		}
 	}
 	text := ""
@@ -724,10 +742,20 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 		text = diagnostic.Escape(message) + "\n" + advice
 		message += "; " + advice
 	}
-	return &RemoteError{
-		StatusCode: response.StatusCode,
-		Err:        &GitHubAPIError{text: text, StatusCode: response.StatusCode, Message: message, RateLimited: gitHubRateLimited(response, payload.Message)},
+	api := &GitHubAPIError{text: text, StatusCode: response.StatusCode, Message: message, RateLimited: gitHubRateLimited(response, payload.Message)}
+	if api.RateLimited {
+		delay := response.Header.Get("Retry-After")
+		if seconds, err := strconv.ParseUint(delay, 10, 64); err == nil {
+			api.ResumeAfter = fmt.Sprintf("%d seconds", seconds)
+		} else if at, err := http.ParseTime(delay); err == nil {
+			api.ResumeAfter = at.UTC().Format(time.RFC3339)
+		} else if reset, err := strconv.ParseInt(response.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && response.Header.Get("X-RateLimit-Remaining") == "0" {
+			api.ResumeAfter = time.Unix(reset, 0).UTC().Format(time.RFC3339)
+		}
 	}
+	api.Summary = diagnostic.BoundedText(payload.Message)
+	api.Validation = validation
+	return &RemoteError{StatusCode: response.StatusCode, Err: api}
 }
 
 func gitHubRateLimited(response *http.Response, message string) bool {
@@ -806,7 +834,7 @@ func isCommitRequest(requested string) bool {
 
 func validateRequested(requested string) error {
 	if requested == RequestedLocal {
-		return diagnostic.WithAdvice(errors.New("local is reserved for path installs"), "use acr install ./my-plugin")
+		return cli.WithCommand(errors.New("local is reserved for path installs"), "install the package from its local path", "install", "./my-plugin")
 	}
 	if requested == "latest" || isCommitRequest(requested) {
 		return nil

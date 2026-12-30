@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 )
@@ -222,6 +223,7 @@ func acceptanceArchiveModes(t *testing.T, github *journeyGitHub, fullName, prefi
 // realization for all three adapters, and direct helper execution with an
 // empty PATH. Nothing is edited, chmodded or prefixed between steps.
 func TestAcceptanceCleanRootPackageThroughAllAdapters(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	binary := journeyBuiltBinary(t)
 	github := newJourneyGitHub(t)
 	producer := newJourneyProject(t, github)

@@ -110,7 +110,7 @@ func TestSuiteFiles(t *testing.T) {
 			}
 			defer root.Close()
 			pkg := manifest.Manifest{Evals: "evals", SchemaVersion: 5}
-			_, err = discover(root, pkg, "")
+			_, err = discover(root, pkg)
 			if (err == nil) != tc.valid {
 				t.Fatalf("valid=%t, error=%v", tc.valid, err)
 			}

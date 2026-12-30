@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 )
 
 // TestRenamedProducerPublishRoundtrip walks the complete supported sequence a
@@ -22,6 +24,7 @@ import (
 // realized content instructs an agent to run, so the documented procedure in
 // docs/migration-producer.md cannot drift from what the CLI accepts.
 func TestRenamedProducerPublishRoundtrip(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	const tesslIdentity = "legacy-workspace/advocate-plugin"
 	for _, test := range []struct {
 		name, published string
@@ -173,13 +176,14 @@ func TestRenamedProducerPublishRoundtrip(t *testing.T) {
 				}
 
 			}
-			for _, host := range []string{"CLAUDE.md", "AGENTS.md", ".cursor/rules/" + nativeArtifactName(published, "always") + ".mdc"} {
-				commands := referenceCommands(t, readProjectFile(t, consumer, host))
-				if len(commands) != 1 {
-					t.Fatalf("%s carries %d rule commands (%v), want one", host, len(commands), commands)
-				}
-				assertRenamedHelper(t, consumer.root, commands[0], "own:--rule\n")
+			if body := readProjectFile(t, consumer, "CLAUDE.md"); !strings.Contains(body, "\n@AGENTS.md\n") || len(referenceCommands(t, body)) != 0 {
+				t.Fatalf("CLAUDE.md must import the rule command: %s", body)
 			}
+			commands := referenceCommands(t, readProjectFile(t, consumer, "AGENTS.md"))
+			if len(commands) != 1 {
+				t.Fatalf("AGENTS.md carries %d rule commands (%v), want one", len(commands), commands)
+			}
+			assertRenamedHelper(t, consumer.root, commands[0], "own:--rule\n")
 		})
 	}
 }

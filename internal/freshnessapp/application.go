@@ -61,32 +61,27 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command != cli.CommandFreshness {
 		return application.fallback.Execute(ctx, invocation)
 	}
-	storedPolicy := ""
-	state, loadErr := dependency.LoadState(invocation.ProjectDirectory)
-	if loadErr == nil {
-		storedPolicy = state.Project.Freshness
+	root := cli.RecoveryProject(ctx, invocation.ProjectDirectory)
+	var requested freshness.Policy
+	if invocation.FreshnessExplicit {
+		requested = freshness.Policy(invocation.Freshness)
 	}
-	// The runner reads project state again while executing the attempt. A failed
-	// policy probe falls back to the flag/default so that Run can classify the
-	// project-state failure and record it in the throttle state.
-	policy, _ := freshness.Resolve(storedPolicy, string(invocation.Freshness), invocation.FreshnessExplicit)
+	policy, _ := configuration(root, requested)
 	if policy == freshness.PolicyInstall {
 		if err := realizeapp.CheckMissingLock(invocation.ProjectDirectory); err != nil {
 			return cli.Result{}, err
 		}
 	}
 	if application.setupErr != nil {
+		policy, _ := configuration(root, requested)
 		result := Result{
 			Policy:   policy,
 			Outdated: []dependency.OutdatedDependency{},
-			Notices:  []Notice{failureNotice(CodeStateUnwritable, invocation.ProjectDirectory, policy)},
+			Notices:  []Notice{failureNotice(CodeStateUnwritable, root, policy)},
 		}
 		return cli.Result{Value: result, Notices: freshnessNotices(result.Notices), ExitCode: cli.ExitOperational}, nil
 	}
-	result, err := application.runner.Run(ctx, invocation.ProjectDirectory, policy)
-	if err == nil && loadErr != nil && policy == freshness.PolicyNone {
-		result.Notices = append(result.Notices, projectStateLoadNotice(invocation.ProjectDirectory))
-	}
+	result, err := application.runner.Run(ctx, root, requested)
 	cliResult := cli.Result{PackageContents: result.contents, Value: result, Notices: freshnessNotices(result.Notices)}
 	if err == nil {
 		return cliResult, nil

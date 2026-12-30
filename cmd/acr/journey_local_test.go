@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -27,6 +28,7 @@ func TestLocalInstallManifestVersionAdvice(t *testing.T) {
 }
 
 func TestLocalBuiltCLIJourney(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	binary := journeyBuiltBinary(t)
 	t.Run("refuse bare name then install explicit path", func(t *testing.T) {
 		project := newJourneyProject(t, nil)
@@ -144,7 +146,14 @@ func TestLocalBuiltCLIJourney(t *testing.T) {
 	if err := (freshness.Store{BaseDirectory: project.stateHome}).Write(project.root, clock.Now().Add(-freshness.Window), freshness.PolicyInstall, freshness.OutcomeFailed); err != nil {
 		t.Fatal(err)
 	}
-	project.run(0, "freshness", "run", "--policy", "install")
+	updated := project.run(0, "freshness", "run", "--policy", "install")
+	if strings.Contains(updated.stderr, "local_dependency:") || !strings.Contains(updated.stderr, "refreshed .agents/registry.lock") {
+		t.Fatalf("local refresh: %s", updated.stderr)
+	}
+	clock.Advance(freshness.Window)
+	if result := project.run(0, "freshness", "run", "--policy", "install"); result.output() != "" {
+		t.Fatalf("unchanged local source produced session output: %q", result.output())
+	}
 	project.runBinary(binary, 0, "check")
 	// Uninstall needs neither the source nor the grant.
 	if err := os.RemoveAll(source); err != nil {
@@ -167,6 +176,7 @@ func TestLocalBuiltCLIJourney(t *testing.T) {
 }
 
 func TestLocalMatchesReleaseNativeOutput(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	remote := newJourneyGitHub(t)
 	pkg := newJourneyPackage(t, "local/parity", "1.0.0")
 	remote.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)

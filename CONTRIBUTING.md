@@ -42,7 +42,7 @@ package through ACR, run
 1. Fork the repository and create a focused branch named `<type>/<description>`, such as `feat/add-manifest-parser`.
 2. Keep one logical change per commit. Use an imperative commit subject no longer than 72 characters.
 3. Add outcome-based, deterministic tests for every shipped Go module.
-4. Install Git and ensure `git` is on `PATH`; realization integration tests require it and never skip.
+4. Put `git` and `sqlite3` on `PATH`. Realization tests use Git repositories, and Cursor skill-layout tests create temporary desktop profiles with SQLite.
 5. Install `jq` and ensure it is on `PATH`; the release workflow tests execute the workflow's own jq programs and never skip.
 6. Ensure `python3` ≥ 3.9 is on `PATH` for hook translator execution tests; these tests never skip. Install Python 3.11 or later and the pinned development diagnostics in an isolated environment:
 

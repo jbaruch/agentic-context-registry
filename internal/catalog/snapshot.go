@@ -72,6 +72,9 @@ var (
 	unsafeDescription = regexp.MustCompile(`(?i)gh[opsur]_[0-9a-z]{20,}|github_pat_|glpat-[0-9a-z_-]{20,}|xox[abprs]-|\bA[KS]IA[0-9A-Z]{12,}|\bAIza[0-9a-z_-]{30,}|\b(?:npm|hf)_[0-9a-z]{30,}|\beyJ[0-9a-z_-]{8,}\.eyJ|-----BEGIN|\bsk-[0-9a-z_-]{16,}|//[^/@?#\s]*:[^/@?#\s]*@|file:/|(?:^|[^0-9a-z/<])(?:/[^/\s]|~[a-z0-9._-]*/|\$HOME/|\\\\[^\\\s]+\\|[a-z]:\\)`)
 )
 
+// ErrNonCanonical identifies valid snapshot data encoded differently from Encode.
+var ErrNonCanonical = errors.New("catalog is not in canonical form")
+
 // Decode reads and validates one catalog document. Any failure means the
 // snapshot is unavailable; it is never repaired. Only the exact bytes Encode
 // writes are accepted, so a case-variant or duplicate key, an extra array
@@ -93,7 +96,7 @@ func Decode(reader io.Reader) (Catalog, error) {
 		return Catalog{}, err
 	}
 	if !bytes.Equal(canonical, contents) {
-		return Catalog{}, errors.New("catalog is not in canonical form")
+		return Catalog{}, ErrNonCanonical
 	}
 	return value, nil
 }

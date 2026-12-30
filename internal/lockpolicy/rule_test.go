@@ -43,8 +43,8 @@ func TestRewriteRefusesMarkersThatAreNotOneBlock(t *testing.T) {
 			if err == nil {
 				t.Fatalf("Rewrite = %q, want a refusal", got)
 			}
-			if !strings.Contains(err.Error(), IgnorePath) || !strings.Contains(err.Error(), "acr init") {
-				t.Fatalf("error = %v, want the file and the retry command", err)
+			if !strings.Contains(err.Error(), IgnorePath) || !strings.Contains(err.Error(), "remove the stray") {
+				t.Fatalf("error = %v, want the file and the marker repair", err)
 			}
 		})
 	}

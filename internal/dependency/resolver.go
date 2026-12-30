@@ -82,7 +82,7 @@ func (candidate resolutionCandidate) packageVersion() string {
 
 func (resolver *Resolver) candidate(ctx context.Context, declaration Declaration) (resolutionCandidate, error) {
 	if strings.HasPrefix(declaration.Source, "tessl:") {
-		if err := validateInstallSource(declaration.Source, declaration.Requested); err != nil {
+		if err := validateInstallSource(".", declaration.Source, declaration.Requested); err != nil {
 			return resolutionCandidate{}, err
 		}
 		version := declaration.Requested
@@ -411,7 +411,7 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 		return MaterializedPackage{}, nil, err
 	}
 	if len(locked.Commit) != 40 || !isCommitRequest(locked.Commit) {
-		return MaterializedPackage{}, nil, diagnostic.WithAdvice(fmt.Errorf("locked commit %q for %s is invalid", locked.Commit, locked.Source), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
+		return MaterializedPackage{}, nil, cli.WithCommand(fmt.Errorf("locked commit %q for %s is invalid", locked.Commit, locked.Source), fmt.Sprintf("regenerate %s from the project declarations", LockFilename), "install")
 	}
 	cache, enabled := ctx.Value(archiveCacheContextKey{}).(*archiveCache)
 	access, canCheck := resolver.github.(interface {
@@ -471,7 +471,7 @@ func materializeVerifiedLock(ctx context.Context, archive []byte, repository Rep
 		return MaterializedPackage{}, nil, err
 	}
 	if pkg.Manifest.Version != locked.PackageVersion {
-		mismatch := diagnostic.WithAdvice(fmt.Errorf("locked package version mismatch for %s: expected %s, downloaded %s", locked.Source, cli.DiagnosticToken(locked.PackageVersion), cli.DiagnosticToken(pkg.Manifest.Version)), fmt.Sprintf("remove %s and run 'acr install'", LockFilename))
+		mismatch := cli.WithCommand(fmt.Errorf("locked package version mismatch for %s: expected %s, downloaded %s", locked.Source, cli.DiagnosticToken(locked.PackageVersion), cli.DiagnosticToken(pkg.Manifest.Version)), fmt.Sprintf("remove %s and repeat installation", LockFilename), "install")
 		return MaterializedPackage{}, nil, errors.Join(mismatch, remove())
 	}
 	if contentHash != locked.ContentHash {
@@ -550,7 +550,7 @@ func (resolver *Resolver) latestIdentity(ctx context.Context, source string) (re
 // exist (422 "No commit found"; any other 422 keeps its diagnostic). The user named no tag, so only the publisher can fix it.
 func untaggedLatest(err error, source, tag string) error {
 	var api *GitHubAPIError
-	if !errors.As(err, &api) || api.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(api.Message, "No commit found") {
+	if !errors.As(err, &api) || api.StatusCode != http.StatusUnprocessableEntity || !strings.HasPrefix(api.Summary, "No commit found") {
 		return err
 	}
 	return diagnostic.WithAdvice(&untaggedLatestError{display: fmt.Sprintf("latest release %s of %s has no matching tag", cli.DiagnosticToken(tag), cli.DiagnosticToken(source)), original: err}, "ask the publisher to re-tag the release or publish a new one")

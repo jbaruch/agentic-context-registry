@@ -26,12 +26,13 @@ type checkoutEvidence struct {
 	file       realize.StateFile
 	comparison realize.Ledger
 	eligible   realize.Ledger
+	bound      realize.Ledger
 	problem    string
 }
 
-func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.Ledger, mode realize.Mode) (checkoutEvidence, error) {
+func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.Ledger, mode realize.Mode, selected []string) (checkoutEvidence, error) {
 	evidence := checkoutEvidence{comparison: committed, eligible: realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}}
-	if err := refuseTrackedApplied(ctx, root); err != nil {
+	if err := refuseTrackedApplied(ctx, root, selected); err != nil {
 		return evidence, err
 	}
 	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
@@ -42,7 +43,7 @@ func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.
 			return evidence, err
 		}
 		if mode != realize.ModeCheck && mode != realize.ModeDryRun {
-			return evidence, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry 'acr realize'"), "preserve .agents/registry.lock")
+			return evidence, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry '"+cli.AgentProjectCommand(root.Name(), selected, "realize")+"'"), "preserve .agents/registry.lock")
 		}
 	} else if !exists {
 		evidence.problem = appliedPath + " is missing last-applied evidence"
@@ -54,7 +55,7 @@ func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.
 			var comparison, eligible realize.Ledger
 			comparison, eligible, err = realize.RootComparisonLedger(root, committed, decoded)
 			if err == nil {
-				evidence.comparison, evidence.eligible = comparison, eligible
+				evidence.comparison, evidence.eligible, evidence.bound = comparison, eligible, decoded
 				return evidence, nil
 			}
 		}
@@ -73,7 +74,7 @@ func generatedLedger(ledger realize.Ledger) realize.Ledger {
 	return generated
 }
 
-func refuseTrackedApplied(ctx context.Context, root *os.Root) error {
+func refuseTrackedApplied(ctx context.Context, root *os.Root, selected []string) error {
 	tracked, err := realize.TrackedPathAliases(ctx, root, appliedPath)
 	if err != nil {
 		return err
@@ -97,7 +98,7 @@ func refuseTrackedApplied(ctx context.Context, root *os.Root) error {
 		// A missing potential alias cannot establish that creating the reserved
 		// spelling is safe on this filesystem. Refuse without changing the index.
 		if normalized == appliedPath || alias || receiptErr != nil || err != nil {
-			return diagnostic.WithAdvice(fmt.Errorf("%s is tracked by Git", indexed), fmt.Sprintf("run 'git rm --cached -- %s' to keep last-applied evidence local, then retry 'acr realize'", indexed))
+			return diagnostic.WithAdvice(fmt.Errorf("%s is tracked by Git", indexed), fmt.Sprintf("run 'git rm --cached -- %s' to keep last-applied evidence local, then retry '%s'", indexed, cli.AgentProjectCommand(root.Name(), selected, "realize")))
 		}
 	}
 	return nil

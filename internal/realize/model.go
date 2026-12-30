@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"go.yaml.in/yaml/v4"
 
@@ -234,49 +235,67 @@ func (plan Plan) HasConflicts() bool {
 
 // ConflictError reports all paths that require human or adapter intervention.
 type ConflictError struct {
+	retry      string
 	Operations []Operation
 }
 
-func (err *ConflictError) Error() string {
-	paths := make([]string, 0, len(err.Operations))
-	for _, operation := range err.Operations {
-		paths = append(paths, operation.Path+": "+operation.Reason)
-	}
-	return "realization conflicts: " + strings.Join(paths, "; ")
-}
+const editedCursorAdvice = "Move the edited files outside .cursor/rules to keep them, or delete them."
 
-// TextMessage puts each advised conflict's remedy on its own line.
-func (err *ConflictError) TextMessage() string {
-	lines := make([]string, 0, len(err.Operations))
-	modified := 0
-	for _, op := range err.Operations {
-		if strings.TrimSuffix(op.Reason, "; "+op.Advice) == editedGenerated {
-			modified++
-		}
-	}
-	if modified > 1 {
-		lines = append(lines, fmt.Sprintf("%d generated files have local edits.", modified))
-	}
+func (err *ConflictError) Error() string       { return err.message(false) }
+func (err *ConflictError) TextMessage() string { return err.message(true) }
+
+func (err *ConflictError) message(human bool) string {
+	var lines, edited []string
 	var steps diagnostic.Steps
-	for _, operation := range err.Operations {
-		cause := strings.TrimSuffix(operation.Reason, "; "+operation.Advice)
-		if modified > 1 && cause == editedGenerated {
-			lines = append(lines, "  "+diagnostic.Escape(operation.Path))
-		} else {
-			lines = append(lines, diagnostic.Escape(operation.Path+": "+cause))
+	modified := 0
+	if human {
+		for _, op := range err.Operations {
+			if strings.TrimSuffix(op.Reason, "; "+op.Advice) == editedGenerated {
+				modified++
+			}
 		}
-		if operation.Advice != "" {
-			steps.Add(diagnostic.Escape(operation.Advice))
+		if modified > 1 {
+			lines = append(lines, fmt.Sprintf("%d generated files have local edits.", modified))
 		}
 	}
-	if len(steps) == 0 {
+	for _, op := range err.Operations {
+		if op.Advice == editedCursorAdvice {
+			edited = append(edited, diagnostic.Escape(op.Path))
+			continue
+		}
+		if !human {
+			lines = append(lines, op.Path+": "+op.Reason)
+			continue
+		}
+		cause := strings.TrimSuffix(op.Reason, "; "+op.Advice)
+		if modified > 1 && cause == editedGenerated {
+			lines = append(lines, "  "+diagnostic.Escape(op.Path))
+		} else {
+			lines = append(lines, diagnostic.Escape(op.Path+": "+cause))
+		}
+		if op.Advice != "" {
+			steps.Add(diagnostic.Escape(op.Advice))
+		}
+	}
+	if len(edited) != 0 {
+		noun := "rules"
+		if len(edited) == 1 {
+			noun = "rule"
+		}
+		lines = append(lines, fmt.Sprintf("%d edited Cursor %s preserved: %s. No native files were written. %s", len(edited), noun, strings.Join(edited, ", "), editedCursorAdvice+" Then run "+err.retry+"."))
+	}
+	if human && len(steps) == 0 && len(edited) == 0 {
 		return ""
 	}
-	message := strings.Join(append(lines, steps...), "\n")
-	if modified > 1 {
-		return message
+	separator := "; "
+	if human {
+		separator = "\n"
+		lines = append(lines, steps...)
+		if modified > 1 {
+			return strings.Join(lines, separator)
+		}
 	}
-	return "realization conflicts: " + message
+	return "realization conflicts: " + strings.Join(lines, separator)
 }
 
 // ChangesError is returned by check mode when a conflict-free plan is non-empty.
@@ -300,7 +319,11 @@ func (err *ChangesError) message(human bool) string {
 	for _, operation := range err.Plan.Operations {
 		if operation.Kind != OperationPreserve {
 			changes++
-			paths = append(paths, operation.Path)
+			name := operation.Path
+			if human {
+				name = operation.changeLabel() + diagnostic.Escape(name)
+			}
+			paths = append(paths, name)
 		}
 	}
 	message := fmt.Sprintf("realization has %d unapplied change(s)", changes)
@@ -321,15 +344,26 @@ func (err *ChangesError) message(human bool) string {
 		suffix += " and the ownership ledger"
 	}
 	if human {
-		for i, path := range named {
-			named[i] = diagnostic.Escape(path)
-		}
 		if suffix != "" {
 			suffix = "\n" + strings.TrimPrefix(suffix, " and ")
 		}
 		return message + ":\n" + strings.Join(named, "\n") + suffix
 	}
 	return message + " for " + strings.Join(named, ", ") + suffix
+}
+
+func (operation Operation) changeLabel() string {
+	if operation.stateFile || operation.GitExclusion {
+		return ""
+	}
+	switch operation.Kind {
+	case OperationCreate:
+		return "Missing generated file: "
+	case OperationUpdate, OperationMerge:
+		return "File needs updating: "
+	default:
+		return ""
+	}
 }
 
 // DecodeLedger validates the realization value decoded from registry.lock.
@@ -345,7 +379,7 @@ func DecodeLedger(value map[string]any) (Ledger, error) {
 	decoder.KnownFields(true)
 	var ledger Ledger
 	if err := decoder.Decode(&ledger); err != nil {
-		return Ledger{}, diagnostic.WithAdvice(fmt.Errorf("decode realization ledger: %w", err), "delete the invalid realization property and run 'acr realize'")
+		return Ledger{}, cli.WithCommand(fmt.Errorf("decode realization ledger: %w", err), "delete the invalid realization property and repeat realization", "realize")
 	}
 	if err := ValidateLedger(ledger); err != nil {
 		return Ledger{}, err

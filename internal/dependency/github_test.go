@@ -417,35 +417,40 @@ func TestGitHubClientHTTPErrorGuidance(t *testing.T) {
 	}
 }
 
-func TestGitHubClientForwardsAuthenticationToTrustedArchiveRedirect(t *testing.T) {
+func TestPrivateArchiveRedirectKeepsTokenWithinAPI(t *testing.T) {
 	t.Parallel()
-
-	const token = "placeholder"
-	archiveAuthorization := make(chan string, 1)
-	archiveServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		archiveAuthorization <- request.Header.Get("Authorization")
-		writeTestResponse(t, writer, "private archive")
-	}))
-	defer archiveServer.Close()
-	archiveOrigin := strings.Replace(archiveServer.URL, "127.0.0.1", "localhost", 1)
-	apiServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		http.Redirect(writer, request, archiveOrigin+"/owner/plugin.tar.gz", http.StatusFound)
-	}))
-	defer apiServer.Close()
-	client := newGitHubClient(apiServer.URL, apiServer.Client())
-	client.trustedArchiveOrigins[archiveOrigin] = struct{}{}
-	client.token = token
-	client.tokenOnce.Do(func() {})
-
-	contents, err := client.DownloadArchive(context.Background(), Repository{Owner: "owner", Name: "plugin"}, strings.Repeat("a", 40))
-	if err != nil {
-		t.Fatalf("DownloadArchive() error = %v", err)
-	}
-	if string(contents) != "private archive" {
-		t.Fatalf("DownloadArchive() = %q, want private archive", contents)
-	}
-	if authorization := <-archiveAuthorization; authorization != "Bearer "+token {
-		t.Fatalf("redirect Authorization = %q, want bearer token", authorization)
+	commit := strings.Repeat("a", 40)
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		authorized := request.Header.Get("Authorization") == "Bearer placeholder"
+		switch request.URL.String() {
+		case "https://api.github.com/repos/owner/old-name/tarball/" + commit:
+			http.Redirect(response, request, "https://api.github.com/repositories/1/tarball/"+commit, http.StatusMovedPermanently)
+		case "https://api.github.com/repos/owner/plugin/tarball/" + commit, "https://api.github.com/repositories/1/tarball/" + commit:
+			if !authorized {
+				http.NotFound(response, request)
+				break
+			}
+			http.Redirect(response, request, "https://codeload.github.com/owner/plugin/legacy.tar.gz/"+commit+"?token=signed", http.StatusFound)
+		case "https://codeload.github.com/owner/plugin/legacy.tar.gz/" + commit + "?token=signed":
+			// GitHub answers 404 here when it receives an unusable token.
+			if request.Header.Get("Authorization") != "" {
+				http.NotFound(response, request)
+				break
+			}
+			writeTestResponse(t, response, "private archive")
+		default:
+			t.Errorf("unexpected request %s", request.URL)
+		}
+		return response.Result(), nil
+	})
+	for _, name := range []string{"plugin", "old-name"} {
+		client := NewGitHubClient(WithHTTPClient(&http.Client{Transport: transport}))
+		client.tokenProvider = func(context.Context) string { return "placeholder" }
+		contents, err := client.DownloadArchive(t.Context(), Repository{Owner: "owner", Name: name}, commit)
+		if err != nil || string(contents) != "private archive" {
+			t.Errorf("%s: archive = %q, %v", name, contents, err)
+		}
 	}
 }
 
@@ -711,13 +716,14 @@ func TestResolveLatestWithoutTagAdvisesPublisher(t *testing.T) {
 func TestResolveLatestOtherUnprocessableKeepsGenericDiagnostic(t *testing.T) {
 	t.Parallel()
 
+	summary := "Validation Failed " + strings.Repeat("x", 65536)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/repos/owner/plugin/releases/latest" {
 			writeTestResponse(t, writer, `{"id":42,"tag_name":"v1.2.3"}`)
 			return
 		}
 		writer.WriteHeader(http.StatusUnprocessableEntity)
-		writeTestResponse(t, writer, `{"message":"Validation Failed"}`)
+		writeTestResponse(t, writer, fmt.Sprintf(`{"message":%q,"errors":[{"field":"target_commitish","code":"custom","message":"No commit found under this repository rule"}]}`, summary))
 	}))
 	defer server.Close()
 	client := newGitHubClient(server.URL, server.Client())
@@ -727,4 +733,9 @@ func TestResolveLatestOtherUnprocessableKeepsGenericDiagnostic(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "has no matching tag") || !strings.Contains(err.Error(), "Validation Failed") {
 		t.Fatalf("Resolve(latest) error = %v, want the generic 422 diagnostic", err)
 	}
+	var api *GitHubAPIError
+	if !errors.As(err, &api) || len(api.Summary) >= len(summary) || len(err.Error()) >= len(summary) || !strings.Contains(err.Error(), "[truncated]") {
+		t.Fatal("expected bounded GitHub diagnostics with a truncation marker")
+	}
+
 }

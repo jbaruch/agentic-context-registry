@@ -3,10 +3,10 @@ package dependency
 import (
 	"errors"
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"os"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"go.yaml.in/yaml/v4"
 )
@@ -103,7 +103,7 @@ func authorizeRootRecovery(root *os.Root, pendingOnly bool) (err error) {
 					return conflict
 				}
 			}
-			return diagnostic.WithAdvice(fmt.Errorf("inspect %s before recovery: %w", name, decodeErr), "for a local plugin run 'acr install file:PATH' to authorize and repair explicitly")
+			return diagnostic.WithAdvice(fmt.Errorf("inspect %s before recovery: %w", name, decodeErr), "for a local plugin run '"+cli.ProjectCommand(root.Name(), "acr", "install", "file:PATH")+"' to authorize and repair explicitly")
 		}
 		if err := authorizeRecoveryDeclarations(project, declarations); err != nil {
 			return err
@@ -144,7 +144,7 @@ func recoveryLocalDeclarations(contents []byte) ([]Declaration, error) {
 func authorizeRecoveryDeclarations(project string, declarations []Declaration) error {
 	for _, declaration := range declarations {
 		if err := validateLocalPath(RequestedLocal, declaration.Path); err != nil {
-			return localError(cli.CodeLocalSourceUnauthorized, declaration, err)
+			return localError(project, cli.CodeLocalSourceUnauthorized, declaration, err)
 		}
 		if _, err := authorizeLocal(project, declaration); err != nil {
 			return err

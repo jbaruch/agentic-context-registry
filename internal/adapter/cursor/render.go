@@ -7,44 +7,30 @@ import (
 	"io/fs"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
+func (candidate Adapter) skills(pkg adapter.Package) []manifest.SkillArtifact {
+	var skills []manifest.SkillArtifact
+	if candidate.SkillsRoot() == SkillsRoot {
+		skills = append(skills, pkg.Manifest.Artifacts.Skills...)
+		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
+	}
+	return skills
+}
+
 func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
 	var outputs []adapter.Output
 	var entries []adapter.ConfigEntry
 	for _, pkg := range adapter.SortedPackages(request.Packages) {
-		references, err := adapter.PackageSkillReferences(pkg, ".cursor/skills")
+		references, err := adapter.PackageSkillReferences(pkg, candidate.SkillsRoot())
 		if err != nil {
 			return nil, err
 		}
-		for _, rule := range sortedRules(pkg.Manifest.Artifacts.Rules) {
-			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
-			if err != nil {
-				return nil, err
-			}
-			file, err := adapter.ReadPackageFile(pkg, rule.Path)
-			if err != nil {
-				return nil, fmt.Errorf("read rule %q from %s: %w", rule.ID, pkg.Source, err)
-			}
-			body, err := adapter.StripLeadingFrontmatter(file.Content)
-			if err != nil {
-				return nil, fmt.Errorf("rule %q from %s: %w", rule.ID, pkg.Source, err)
-			}
-			content, err := cursorRuleContent(rule.Activation, adapter.RebaseMarkdownReferences(body, references))
-			if err != nil {
-				return nil, fmt.Errorf("rule %q from %s: %w", rule.ID, pkg.Source, err)
-			}
-			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule}
-			outputs = append(outputs, adapter.GeneratedOutput(path.Join(".cursor/rules", name), 0o644, owner, content))
-		}
-		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
-		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
-		for _, skill := range skills {
+		for _, skill := range candidate.skills(pkg) {
 			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
 			if err != nil {
 				return nil, err
@@ -53,7 +39,7 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 			if err != nil {
 				return nil, fmt.Errorf("read skill %q from %s: %w", skill.ID, pkg.Source, err)
 			}
-			nativeRoot := path.Join(".cursor/skills", name)
+			nativeRoot := path.Join(SkillsRoot, name)
 			for _, file := range files {
 				relative := strings.TrimPrefix(strings.TrimPrefix(file.Path, skill.Path), "/")
 				mode := fs.FileMode(0o644)
@@ -121,23 +107,6 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 		return adapter.OutputOwnerKey(outputs[left]) < adapter.OutputOwnerKey(outputs[right])
 	})
 	return outputs, nil
-}
-
-func cursorRuleContent(activation manifest.RuleActivation, body []byte) ([]byte, error) {
-	var header string
-	switch activation.Mode {
-	case manifest.ActivationAlways:
-		header = "---\nalwaysApply: true\n---\n"
-	case manifest.ActivationPaths:
-		quoted := make([]string, len(activation.Paths))
-		for index, value := range activation.Paths {
-			quoted[index] = strconv.Quote(value)
-		}
-		header = "---\nglobs: [" + strings.Join(quoted, ", ") + "]\nalwaysApply: false\n---\n"
-	default:
-		return nil, adapter.NativeError(adapter.CodeMalformedFrontmatter, "unsupported activation mode %q", activation.Mode)
-	}
-	return append([]byte(header), body...), nil
 }
 
 // HookCommand renders the translated invocation and its host guards.

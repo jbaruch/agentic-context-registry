@@ -3,6 +3,7 @@ package freshness
 import (
 	"embed"
 	"io/fs"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -19,6 +20,21 @@ const (
 
 //go:embed session-start.sh
 var embedded embed.FS
+
+// RoutineRealizationNotice identifies successful housekeeping that does not
+// need attention at session start. A skipped package hook still matters.
+func RoutineRealizationNotice(notice adapter.Notice) bool {
+	switch notice.Code {
+	case "local_dependency", "applied_evidence_unavailable":
+		return true
+	case adapter.CodeSkillLayout:
+		// Where skills load from is routine; unreadable settings are not.
+		return !strings.Contains(notice.Message, "could not be determined")
+	case adapter.CodeHookSkipped:
+		return strings.Contains(notice.Message, Source+` hook "`+ArtifactID+`"`)
+	}
+	return false
+}
 
 // HookPackage returns the synthetic package rendered through every selected
 // native adapter. PolicyNone intentionally contributes no package.

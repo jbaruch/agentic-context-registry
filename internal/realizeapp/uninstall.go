@@ -37,7 +37,7 @@ type UninstallResult struct {
 	deferred   bool
 }
 
-var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original 'acr uninstall' command with the same arguments")
+var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original uninstall command with the same arguments")
 
 // RemainingPackagesError reports that re-rendering the packages surviving an
 // uninstall needs sources this run could not reach. Only the last dependency
@@ -293,7 +293,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
 	if lockOnly {
 		result.deferred = slices.ContainsFunc(ledger.Targets, func(target realize.Target) bool {
-			return slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return entry.Source == source })
+			return slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return removedEntry(entry, source, false) })
 		})
 	}
 	if lockOnly || len(agents) == 0 && !shared {

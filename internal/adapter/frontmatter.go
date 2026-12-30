@@ -64,20 +64,6 @@ func markerLineSpansForFrontmatter(content []byte) []frontmatterLine {
 	return lines
 }
 
-// ValidateSingleCursorFrontmatter checks the exact typed activation metadata
-// Cursor accepts and returns the remaining Markdown body.
-func ValidateSingleCursorFrontmatter(content []byte) (map[string]any, []byte, error) {
-	values, body, err := ParseFrontmatter(content, "Cursor rule")
-	if err != nil {
-		return nil, nil, err
-	}
-	adjacent := bytes.TrimLeft(body, "\r\n")
-	if bytes.HasPrefix(adjacent, []byte("---\n")) || bytes.HasPrefix(adjacent, []byte("---\r\n")) || bytes.Equal(adjacent, []byte("---")) {
-		return nil, nil, NativeError(CodeMalformedFrontmatter, "Cursor rule contains a second adjacent frontmatter document")
-	}
-	return values, body, nil
-}
-
 // ParseFrontmatter reads a single leading YAML mapping from native Markdown.
 func ParseFrontmatter(content []byte, subject string) (map[string]any, []byte, error) {
 	lines := markerLineSpansForFrontmatter(content)

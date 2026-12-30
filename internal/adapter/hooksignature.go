@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -59,7 +59,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 				return false, nil
 			}
 			if value[len(quoted):] != "" || !claudeShellArgs.MatchString(words[len(word):]) {
-				return false, diagnostic.WithAdvice(fmt.Errorf("invalid Claude command handler shape for %q", command), "remove the stale entry, then run 'acr realize'")
+				return false, cli.WithRealizeRetry(fmt.Errorf("invalid Claude command handler shape for %q", command), "remove the stale entry, then repeat realization")
 			}
 			return true, nil
 		}
@@ -69,7 +69,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 		}
 		vector, ok := strings.CutPrefix(value[len(quoted):], `,"args":`)
 		if !ok || stringArgs([]byte(vector)) == nil {
-			return false, diagnostic.WithAdvice(fmt.Errorf("invalid Claude command handler shape for %q", command), "remove the stale entry, then run 'acr realize'")
+			return false, cli.WithRealizeRetry(fmt.Errorf("invalid Claude command handler shape for %q", command), "remove the stale entry, then repeat realization")
 		}
 		return true, nil
 	}
@@ -135,7 +135,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 	// executable starts in this directory, repeated words can be arguments.
 	if !strings.HasPrefix(strings.TrimPrefix(oldRest, "'"), directory) &&
 		strings.Contains(oldPrefix, "ACR hook "+directory) && strings.Contains(oldRest, invocation) {
-		return false, diagnostic.WithAdvice(fmt.Errorf("ambiguous hook invocation in %q", directory), "remove the stale entry, then run 'acr realize'")
+		return false, cli.WithRealizeRetry(fmt.Errorf("ambiguous hook invocation in %q", directory), "remove the stale entry, then repeat realization")
 	}
 	word := literalWord.FindString(oldRest)
 	if word == "" {
@@ -152,7 +152,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 	// Once the invocation identifies this handler, treating it as unrelated
 	// would append a second active command.
 	stale := func() error {
-		return diagnostic.WithAdvice(fmt.Errorf("cannot verify hook handler %q", oldTarget), "remove the stale entry, then run 'acr realize'")
+		return cli.WithRealizeRetry(fmt.Errorf("cannot verify hook handler %q", oldTarget), "remove the stale entry, then repeat realization")
 	}
 	_, suffix, ok := strings.Cut(rest, end)
 	if !ok {

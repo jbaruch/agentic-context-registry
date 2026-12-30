@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -31,11 +32,7 @@ func removalSteps(project, worktree, survivor, digest string) []string {
 }
 
 func reconcileCommand(digest, survivor string) string {
-	reconcile := "acr reconcile-exclusion " + digest
-	if survivor != "" {
-		reconcile += " --project " + diagnostic.SingleQuote(survivor)
-	}
-	return reconcile
+	return cli.ProjectCommand(survivor, "acr", "reconcile-exclusion", digest)
 }
 
 // PrepareExclusionRemoval returns the verified next steps only after durable cleanup.
@@ -121,7 +118,7 @@ func PrepareExclusionRemoval(ctx context.Context, projectDirectory string, autho
 	if canonical && (fence.Retirement != "" || staged) {
 		return "", claim.fenceBusy(original, fmt.Sprintf("live journal %q contradicts retirement evidence at %q or in the recovery record", canonicalDir, retiredDir), "preserve the original records before retrying")
 	}
-	_, err = inspectTransactionDirectory(projectClaim.directory)
+	_, err = inspectTransactionDirectory(projectClaim.project.Name(), projectClaim.directory)
 	var pending *PendingTransactionError
 	if err != nil && !(canonical && errors.As(err, &pending) && pending.ID == fence.Journal) {
 		return "", err
@@ -190,7 +187,7 @@ func PrepareExclusionRemoval(ctx context.Context, projectDirectory string, autho
 		if err := verifyOwner(); err != nil {
 			return err
 		}
-		if _, err := inspectTransactionDirectory(projectClaim.directory); err != nil {
+		if _, err := inspectTransactionDirectory(projectClaim.project.Name(), projectClaim.directory); err != nil {
 			return err
 		}
 		if staged {
@@ -266,7 +263,7 @@ func PrepareExclusionRemoval(ctx context.Context, projectDirectory string, autho
 }
 
 func unpreparedProject(claim *transactionClaim) (string, error) {
-	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+	if _, err := inspectTransactionDirectory(claim.project.Name(), claim.directory); err != nil {
 		return "", err
 	}
 	return "There is no interrupted update here to prepare. Nothing was written.", nil

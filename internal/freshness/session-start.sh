@@ -1,36 +1,169 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/../../.." && pwd -P)"
-acr="${ACR_BIN:-acr}"
-
-emit_status() {
-  local message="$1"
-  local encoded="$message"
-  encoded="${encoded//\\/\\\\}"
-  encoded="${encoded//\"/\\\"}"
-  encoded="${encoded//$'\b'/\\b}"
-  encoded="${encoded//$'\f'/\\f}"
-  encoded="${encoded//$'\n'/\\n}"
-  encoded="${encoded//$'\r'/\\r}"
-  encoded="${encoded//$'\t'/\\t}"
-
-  printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$encoded"
-}
-
-if ! command -v "$acr" >/dev/null 2>&1; then
-  emit_status "Session-start status — freshness: ACR could not find $acr; install acr or set ACR_BIN to its executable path."
+python=python3
+if ! command -v "$python" >/dev/null; then
+  python=/usr/bin/python3
+fi
+# A stalled launcher must not hold up the session.
+supported=
+if command -v "$python" >/dev/null; then
+  IFS= read -r -t 2 supported < <(exec </dev/null 2>/dev/null; "$python" -I -c 'import sys; print(sys.version_info >= (3, 9))') || supported=
+fi
+if [[ "$supported" != True ]]; then
+  trap 'exit 0' PIPE ERR
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not start Python 3.9 or later within two seconds. Check python3 on the agent PATH or run acr freshness run directly."}}'
   exit 0
 fi
+exec "$python" -I - "$0" "$@" <<'PY'
+from contextlib import suppress
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import select
+import shlex
+import signal
+import subprocess
+import sys
 
-if output=$("$acr" freshness run --project "$root" "$@" 2>&1); then
-  if [[ -n "$output" ]]; then
-    emit_status "Session-start status — freshness:"$'\n'"$output"
-  fi
-elif [[ $'\n'"$output" == *$'\nfreshness_offline: '* ]]; then
-  emit_status "Session-start status — freshness:"$'\n'"$output"
-else
-  emit_status "Session-start status — freshness:"$'\n'"$output"$'\n'"ACR freshness check failed open; run \`acr freshness run --project $root $*\` to diagnose it."
-fi
+HOOK_TIMEOUT = 3
+CHECK_TIMEOUT = 60
+CANCEL_GRACE = 5
 
-exit 0
+# Bound slow state access and output. The forked worker inherits no timer.
+signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
+signal.setitimer(signal.ITIMER_REAL, HOOK_TIMEOUT)
+
+root = Path(sys.argv[1]).absolute().parents[3].resolve()
+acr = os.environ.get("ACR_BIN") or "acr"
+args = [acr, "freshness", "run", "--project", str(root), *sys.argv[2:]]
+cache = (Path.home() / "Library/Caches" if sys.platform == "darwin"
+         else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"))
+base = Path(os.environ.get("ACR_STATE_HOME") or cache / "acr")
+key = hashlib.sha256(os.fsencode(root) + b"\0" + b"\0".join(map(os.fsencode, sys.argv[2:]))).hexdigest()
+directory = base / "freshness" / "delivery-v4" / key
+pending = directory / "notice"
+
+def check_project():
+    try:
+        check = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as error:
+        return f"Could not run {acr}: {error.strerror}. Please install acr or set ACR_BIN to its executable path."
+    timed_out = False
+    try:
+        output, _ = check.communicate(timeout=max(0, CHECK_TIMEOUT - CANCEL_GRACE))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        # Give acr time to finish its transaction and save the throttle
+        # record. The unreaped leader pins the group until cleanup ends.
+        with suppress(ProcessLookupError):  # The group may already be gone.
+            os.killpg(check.pid, signal.SIGTERM)
+        try:
+            output, _ = check.communicate(timeout=CANCEL_GRACE)
+        except subprocess.TimeoutExpired as timeout:
+            with suppress(ProcessLookupError):  # The group may already be gone.
+                os.killpg(check.pid, signal.SIGKILL)
+            check.wait()
+            if check.stdout.closed:
+                # communicate reached EOF before timing out on the process.
+                output, _ = check.communicate()
+            else:
+                # An escaped descendant may still hold a copy of the pipe.
+                os.set_blocking(check.stdout.fileno(), False)
+                output = (timeout.output or b"") + (check.stdout.read() or b"")
+                check.stdout.close()
+    failed = check.returncode != 0
+    message = output.decode(errors="replace").rstrip("\n")
+    if timed_out and (failed or not message):
+        failed = True
+        advice = f"The update check timed out. Check now with `{shlex.join([acr, 'outdated', '--project', str(root)])}`."
+        message = "\n".join(filter(None, (advice, message)))
+    elif failed and not message:
+        message = f"The update check exited {check.returncode} without details. Retry with `{shlex.join(args)}`."
+    if timed_out and failed and sys.argv[2:] != ["--policy", "outdated"]:
+        message += f"\nIf an install was interrupted, recover with `{shlex.join([acr, 'realize', '--project', str(root)])}`."
+    if not failed and message.startswith("freshness_busy: ") and "\n" not in message:
+        return ""
+    return message
+
+def notice_lock():
+    # Serialize showing and removing a notice with replacing it.
+    lock = (directory / "notice.lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+def worker(done):
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+    # Only the private completion pipe survives detachment. Python opens
+    # both it and the worker lock non-inheritable by the check.
+    os.closerange(3, done)
+    # An unlimited limit does not fit closerange.
+    os.closerange(done + 1, min(os.sysconf("SC_OPEN_MAX"), 65536))
+    with (directory / "worker.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        message = check_project()
+        if message:
+            staged = directory / "notice.tmp"
+            staged.write_text(json.dumps({"schema_version": 4, "message": message}))
+            with notice_lock():
+                staged.replace(pending)
+
+attempted = False
+
+def emit(message):
+    global attempted
+    attempted = True
+    if sys.stdout is None:
+        raise BrokenPipeError
+    context = "Session-start status — freshness:\n" + message
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                            "additionalContext": context}}), flush=True)
+
+def deliver(earlier):
+    with notice_lock():
+        try:
+            record = json.loads(pending.read_bytes())
+            message = record.get("message") if isinstance(record, dict) and record.get("schema_version") == 4 else None
+            if not isinstance(message, str) or not message:
+                return
+            if earlier:
+                message = "From an earlier session's check. The project may have changed since:\n" + message
+            emit(message)
+            pending.unlink()
+        except (OSError, ValueError, RecursionError):
+            return  # Nothing saved, or not shown: the next session reads it again.
+
+try:
+    mask = os.umask(0o077)
+    directory.mkdir(parents=True, exist_ok=True)
+    os.umask(mask)
+    deliver(earlier=True)
+    read, done = os.pipe()
+    if os.fork() == 0:
+        try:
+            worker(done)
+        except OSError:
+            os.write(done, b"x")  # Let the waiting hook report it.
+        os._exit(0)
+    os.close(done)
+    if not attempted:
+        poll = select.poll()
+        poll.register(read, select.POLLIN)
+        if poll.poll(2000) and os.read(read, 1):
+            raise OSError("worker could not use its state")
+        deliver(earlier=False)
+except OSError:
+    if not attempted:
+        with suppress(OSError):  # The host may also have closed its output.
+            emit("Freshness could not deliver its result. Check ACR_STATE_HOME permissions and run acr freshness run directly.")
+os._exit(0)  # Never retry a failed stdout flush during interpreter shutdown.
+PY

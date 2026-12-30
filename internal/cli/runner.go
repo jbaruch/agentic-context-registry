@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/jbaruch/agentic-context-registry/internal/buildinfo"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -22,16 +23,23 @@ const developmentBuildCode = "development_build"
 
 // Runner parses commands, invokes the application boundary, and renders output.
 type Runner struct {
-	stdout io.Writer
-	stderr io.Writer
-	app    Application
-	build  buildinfo.Build
+	interactive bool
+	stdout      io.Writer
+	stderr      io.Writer
+	app         Application
+	build       buildinfo.Build
 }
 
 // New returns a command runner using the supplied application boundary.
 // A nil application allows help and version but refuses all project commands.
 func New(stdout, stderr io.Writer, app Application, build buildinfo.Build) *Runner {
 	return &Runner{stdout: stdout, stderr: stderr, app: app, build: build}
+}
+
+// WithTerminalProgress enables live progress when stderr is a terminal.
+func (r *Runner) WithTerminalProgress(terminal bool) *Runner {
+	r.interactive = terminal
+	return r
 }
 
 // Run executes one acr command and returns its stable process exit code.
@@ -96,11 +104,24 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		}
 	}
 
+	interactiveText := r.interactive && invocation.Output != OutputJSON && !invocation.NonInteractive
+	if command == CommandReview && interactiveText {
+		invocation.Progress = func(line string) error {
+			_, err := writeAll(r.stderr, []byte(line+"\n"))
+			return err
+		}
+	}
+	if interactiveText {
+		original.wait = sync.OnceValue(func() error {
+			_, err := writeAll(r.stderr, []byte("Waiting for another ACR command in this project. Press Ctrl-C to stop waiting.\n"))
+			return err
+		})
+	}
 	var notices []Notice
 	ctx = context.WithValue(ctx, commandLineKey{}, original)
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
-	if r.build.IsDevelopment() {
+	if r.build.IsDevelopment() && command != CommandFreshness && !invocation.SessionMaintenance() {
 		result.Notices = append(result.Notices, Notice{
 			Code:    developmentBuildCode,
 			Message: fmt.Sprintf("Running development build %s.", r.build.Version),
@@ -111,7 +132,13 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		return ExitOperational
 	}
 	if err != nil {
-		return r.renderApplicationError(string(command), jsonOutput, result, installSourceError(invocation, err))
+		failure := installSourceError(invocation, err)
+		if retry := errorRecoveryCommand(err, invocation.ProjectDirectory, invocation.Agents); retry != "" {
+			failure.TextMessage = failure.humanMessage() + "\n" + diagnostic.Escape(retry)
+			failure.Message += "; " + retry
+			failure.recovery = false
+		}
+		return r.renderApplicationError(string(command), jsonOutput, result, failure)
 	}
 	exitCode := result.ExitCode
 	if exitCode != ExitSuccess && !isFailureExitCode(exitCode) {
@@ -270,6 +297,9 @@ func (envelope resultEnvelope) MarshalJSON() ([]byte, error) {
 
 func (r *Runner) renderNotices(notices []Notice, human bool) int {
 	for _, notice := range notices {
+		if !human && notice.JSONOnly {
+			continue
+		}
 		message := notice.Message
 		if human && notice.TextMessage != "" {
 			message = notice.TextMessage

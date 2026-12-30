@@ -630,9 +630,11 @@ func checkFreshnessDispatch(t *testing.T, root, probe string, agents []string, p
 				t.Fatal(err)
 			}
 			for _, command := range freshnessCommands(t, path, data) {
-				cmd := exec.Command("sh", "-c", command)
+				// The hook may return before its worker. Keep a copy of the output
+				// pipe in the worker so CombinedOutput waits for its dispatch.
+				cmd := exec.Command("sh", "-c", "exec 3>&1\n"+command)
 				cmd.Dir = root
-				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ACR_BIN=" + probe, "dispatch_log=" + log}
+				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ACR_BIN=" + probe, "dispatch_log=" + log, "ACR_STATE_HOME=" + filepath.Join(root, "state")}
 				if host.env != "" {
 					cmd.Env = append(cmd.Env, host.env)
 				}

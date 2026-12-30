@@ -24,6 +24,8 @@ type Coordinator struct {
 	compiler            SharedCompiler
 	visible             []string
 	configured          []string
+	carried             realize.Ledger
+	skillLayout         SkillLayout
 }
 
 // NewCoordinator validates adapters via Register and returns a Coordinator
@@ -41,9 +43,11 @@ func NewCoordinator(compiler SharedCompiler, adapters ...Adapter) (*Coordinator,
 // coordinator's adapters: configured agents and agents an --agent subset
 // leaves in place. Grok and Copilot read their instruction files, so rule hosts are
 // planned and refused across them; only the coordinator's adapters write.
-func (coordinator *Coordinator) SeeAgents(agents, configured []string) {
+func (coordinator *Coordinator) SeeAgents(agents, configured []string, carried realize.Ledger, layout SkillLayout) {
 	coordinator.visible = agents
 	coordinator.configured = configured
+	coordinator.carried = carried
+	coordinator.skillLayout = layout
 }
 
 type adapterRun struct {
@@ -102,7 +106,7 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 	if err != nil {
 		return nil, nil, err
 	}
-	ruleBundles, err := buildRuleBundles(project, packages, coordinator.adapters, coordinator.visible, coordinator.configured, coordinator.compiler, coordinator.ProjectInstructions)
+	ruleBundles, err := coordinator.buildRuleBundles(ctx, project, packages)
 	if err != nil {
 		return nil, nil, diagnostic.WithContext("plan shared instruction hosts", err)
 	}
