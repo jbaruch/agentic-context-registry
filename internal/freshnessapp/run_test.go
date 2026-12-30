@@ -32,7 +32,7 @@ type failingLock struct {
 
 func (lock failingLock) Close() error { return lock.err }
 
-func (checker *fakeOutdatedChecker) SessionOutdated(context.Context, string) (dependency.OutdatedReport, error) {
+func (checker *fakeOutdatedChecker) OutdatedReport(context.Context, string) (dependency.OutdatedReport, error) {
 	checker.calls++
 	return dependency.OutdatedReport{Dependencies: checker.outdated}, checker.err
 }
