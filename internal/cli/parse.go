@@ -922,8 +922,14 @@ func commandFor(value string) (Command, bool) {
 // UsageLine returns the one-line usage of a command.
 func UsageLine(command Command) string { return commandSpecs[command].usage }
 
-func helpFor(command Command) string {
+func helpFor(command Command, operands ...string) string {
 	spec := commandSpecs[command]
+	producer := command == CommandMigrate && len(operands) > 0 && operands[0] == "tessl-plugin"
+	if producer {
+		_, spec.usage, _ = strings.Cut(spec.usage, "\n  ")
+		spec.summary = "Convert a Tessl plugin package"
+		spec.allowMigration, spec.allowNonInteractive = false, false
+	}
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "Usage:\n  %s\n\n%s.\n\nOptions:\n", spec.usage, spec.summary)
 	if command == CommandSkill {
@@ -985,7 +991,7 @@ func helpFor(command Command) string {
 	if spec.allowAgents && command == CommandInit {
 		builder.WriteString("                      Replaces the saved list. Name every agent to keep.\n")
 	}
-	if spec.command == CommandMigrate {
+	if spec.command == CommandMigrate && !producer {
 		builder.WriteString("  --freshness install  Resolve migrated Tessl versions as latest (consumer only)\n")
 	} else if spec.allowFreshness {
 		builder.WriteString("  --freshness POLICY  Use install, outdated, or none (default install)\n")
@@ -1005,7 +1011,7 @@ func helpFor(command Command) string {
 	}
 	if spec.allowRepository {
 		builder.WriteString("  --repository URL    Target identity in --acr-only mode; otherwise fill omitted source.repository\n")
-		builder.WriteString("  --acr-only          Plan a clean producer conversion; requires explicit --repository\n")
+		builder.WriteString("  --acr-only          Convert the package and remove supported Tessl metadata. Requires --repository URL. Add --dry-run to preview changes.\n")
 		builder.WriteString("  --package-version SEMVER  Override source version in --acr-only mode\n")
 		builder.WriteString("  --conversion-input PATH   Apply reviewed, source-bound replacements in --acr-only mode\n")
 	}
@@ -1017,6 +1023,9 @@ func helpFor(command Command) string {
 		builder.WriteString("  --accept-reviewed-changes TOKEN  Finalize the reviewed differences a --finalize --dry-run preview listed under that token\n")
 	}
 	builder.WriteString("  -h, --help          Show command help\n")
+	if command == CommandInstall {
+		builder.WriteString("\nExample:\n  acr install jbaruch/coding-policy --dry-run\n")
+	}
 	if command == CommandReview {
 		builder.WriteString("\nEach score has a reason. The review lists ambiguities (conflicting instructions)\n")
 		builder.WriteString("and highest_value_change (the most useful edit, or null).\n")

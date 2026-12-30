@@ -56,7 +56,7 @@ func Configured(root string) (bool, error) {
 // Stored returns the selections the project already records. A project with no
 // agents.yaml reports an empty selection.
 func Stored(root string) (Selection, error) {
-	state, err := dependency.LoadState(root)
+	state, _, err := dependency.LoadStateForEdit(root)
 	if err != nil {
 		return Selection{}, err
 	}
@@ -81,7 +81,7 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 	var checkedMigration instructionMigration
 	var before []realize.StateFile
 	plan := func(root *os.Root) (dependency.State, Result, instructionMigration, error) {
-		state, files, err := dependency.LoadRootStateFiles(root)
+		state, files, err := dependency.LoadRootStateForEdit(root)
 		if err != nil {
 			return dependency.State{}, Result{}, instructionMigration{}, err
 		}
@@ -125,7 +125,7 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 			InstructionNotice: migration.notice,
 			SharingNotice:     sharingNotice,
 			HasLockedPackages: len(state.Lock.Dependencies) > 0,
-			Changed:           sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
+			Changed:           state.UpgradeFrom != 0 || sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
 			Agents:            agents,
 			Previous:          project.Agents,
 			Freshness:         selection.Freshness,
@@ -187,7 +187,7 @@ type Snapshot struct {
 // StoredSnapshot returns the selection and its agents.yaml bytes together
 // so Initialize can detect edits made while the user chose agents.
 func StoredSnapshot(root string) (Selection, Snapshot, error) {
-	state, files, err := dependency.LoadStateFiles(root)
+	state, files, err := dependency.LoadStateForEdit(root)
 	if err != nil {
 		return Selection{}, Snapshot{}, err
 	}

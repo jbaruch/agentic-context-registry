@@ -195,6 +195,7 @@ func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cl
 
 	ordered := append([]PackageReport(nil), packages...)
 	sort.Slice(ordered, func(left, right int) bool { return ordered[left].TesslIdentity < ordered[right].TesslIdentity })
+	var missing []error
 	result := make([]Mapping, 0, len(ordered))
 	for _, pkg := range ordered {
 		var tiers []Mapping
@@ -217,7 +218,8 @@ func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cl
 		}
 		if len(tiers) == 0 {
 			if !installLatest {
-				return nil, &UnmappedPackageError{Package: pkg.TesslIdentity, Candidate: pkg.MappingCandidate}
+				missing = append(missing, &UnmappedPackageError{Package: pkg.TesslIdentity, Candidate: pkg.MappingCandidate})
+				continue
 			}
 			tiers = append(tiers, Mapping{From: pkg.TesslIdentity, Source: "tessl:" + pkg.TesslIdentity, Origin: MappingOriginManifest})
 		}
@@ -235,6 +237,9 @@ func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cl
 		}
 		sort.Strings(selected.Overrides)
 		result = append(result, selected)
+	}
+	if len(missing) != 0 {
+		return nil, errors.Join(missing...)
 	}
 	return result, nil
 }

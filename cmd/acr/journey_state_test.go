@@ -492,7 +492,7 @@ func journeyResumeSuccess(t *testing.T) int {
 	}
 
 	dry := project.run(0, "resume", v1.source, "--dry-run")
-	if !strings.Contains(dry.stdout, v1.source) {
+	if !strings.Contains(dry.stdout, v1.source) || !strings.Contains(dry.stdout, "Realization would apply") {
 		t.Fatalf("acr resume --dry-run = %q", dry.stdout)
 	}
 	project.assertUnchanged(settled, "acr resume --dry-run")
@@ -508,11 +508,16 @@ func journeyResumeSuccess(t *testing.T) int {
 	if commit := lockedCommits(t, project)[beta.source]; commit != beta.commit {
 		t.Fatalf("resume moved the pinned sibling to %s", commit)
 	}
-	project.run(0, "realize")
 	assertProjectFile(t, project, nativeSkillDirectory(".codex", v3.fullName, "advocate")+"/references/guide.md",
 		v3.body(t, "skills/advocate/references/guide.md"), 0o644)
 	project.run(0, "check")
-	return 3
+	beforeRepeat := project.snapshot()
+	repeat := project.run(0, "resume", v1.source, "--json")
+	if journeyEnvelope(t, repeat.stdout)["ok"] != true {
+		t.Fatalf("repeat resume: %s", repeat.stdout)
+	}
+	project.assertUnchanged(beforeRepeat, "repeat resume")
+	return 4
 }
 
 func journeyResumeRefusals(t *testing.T) int {
@@ -1022,7 +1027,11 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 			authorizations := 0
 			switch scenario {
 			case "fresh machine without lock":
-				if err := os.Remove(project.path(dependency.LockFilename)); err != nil {
+				// A fresh checkout has declarations and sources, but no prior native outputs.
+				declarations := readProjectText(t, project.root, dependency.ProjectFilename)
+				project = newJourneyProject(t, github)
+				reverify2Put(t, project.root, dependency.ProjectFilename, declarations, 0644)
+				if err := os.CopyFS(project.path("first"), os.DirFS(dir)); err != nil {
 					t.Fatal(err)
 				}
 				authorizations = 1

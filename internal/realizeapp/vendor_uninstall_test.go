@@ -71,6 +71,26 @@ func vendorUninstallFixture(t *testing.T) (string, *Application) {
 	return project, application
 }
 
+func TestVendorUninstallRequiresUsableLockBeforeCleanup(t *testing.T) {
+	for _, status := range []string{"missing", "damaged"} {
+		t.Run(status, func(t *testing.T) {
+			project, application := vendorUninstallFixture(t)
+			lock := filepath.Join(project, dependency.LockFilename)
+			if status == "damaged" {
+				writeFixture(t, lock, []byte("dependencies: ["), 0644)
+			} else if err := os.Remove(lock); err != nil {
+				t.Fatal(err)
+			}
+			writeFixture(t, filepath.Join(project, ".agents/.acr-transactions/.staging-old/file"), []byte("staged"), 0600)
+			before := hashProjectTree(t, project)
+			_, stderr, exit := runCLI(t, application, "uninstall", vendorUninstallSource, "--project", project)
+			if exit != cli.ExitConflict || !strings.Contains(stderr, "Nothing was written") || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+				t.Fatalf("uninstall with %s lock: %d %s", status, exit, stderr)
+			}
+		})
+	}
+}
+
 func TestVendorUninstallRemovesHandEditedOwnedTreeLast(t *testing.T) {
 	const relative = ".agents/vendor/example/orphan"
 	for _, tc := range []struct {

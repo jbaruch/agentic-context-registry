@@ -647,11 +647,8 @@ func RebaseMarkdownReferences(content []byte, references SkillReferences) []byte
 // the artifact. A similar name in a project directory proves nothing.
 func namespacedOutput(id, target string, owner OwnerRef) bool {
 	root := nativeRoot(id)
-	if root == "" {
-		return false
-	}
 	name, err := NativeArtifactName(owner.Source, owner.ArtifactID)
-	if err != nil {
+	if root == "" || err != nil {
 		return false
 	}
 	switch owner.Kind {

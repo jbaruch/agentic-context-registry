@@ -405,15 +405,32 @@ func TestHostileEditedManifestIsRefusedNotOverwritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := hostileHashTree(t, root)
-	_, err := Convert(Options{PackageRoot: root})
-	conv := hostileConversionError(t, err)
-	if conv.Code != CodeManifestConflict {
-		t.Fatalf("code = %q want %q", conv.Code, CodeManifestConflict)
+	for _, preview := range []bool{false, true} {
+		_, err := Convert(Options{PackageRoot: root, DryRun: preview})
+		conv := hostileConversionError(t, err)
+		if conv.Code != CodeManifestConflict || strings.Contains(conv.Message, "delete") || !strings.Contains(conv.Message, "Nothing was written.") {
+			t.Fatalf("unsafe conflict guidance: %v", conv)
+		}
+		if conv.Backup != manifest.Filename+".bak" {
+			t.Fatalf("backup name = %q, want a free name beside the manifest", conv.Backup)
+		}
+		// The run itself, not only the preview, shows what differs.
+		if !strings.Contains(conv.TextMessage(), "- version: 9.9.9") || !strings.Contains(conv.TextMessage(), "+ version:") {
+			t.Fatalf("missing manifest comparison: %q", conv.TextMessage())
+		}
+		if !strings.Contains(conv.Message, "- version: 9.9.9") || !strings.Contains(conv.Message, "+ version: 1.0.0") {
+			t.Fatalf("JSON error message lost the proposed version change: %q", conv.Message)
+		}
+		// Lines both manifests share are not reported as changes.
+		for _, unchanged := range []string{"source:", "artifacts:", "  rules:", "repository: https://github.com/example/alpha"} {
+			for _, marked := range []string{"- ", "+ "} {
+				if strings.Contains(conv.TextMessage(), "\n"+marked+unchanged) {
+					t.Fatalf("unchanged line %q marked %q: %q", unchanged, marked, conv.TextMessage())
+				}
+			}
+		}
+		hostileAssertUnchanged(t, before, hostileHashTree(t, root))
 	}
-	if !strings.Contains(conv.Message, "version") {
-		t.Fatalf("conflict message does not name the moved field: %q", conv.Message)
-	}
-	hostileAssertUnchanged(t, before, hostileHashTree(t, root))
 }
 
 // Row: both manifests on disk, no duplicate published content.

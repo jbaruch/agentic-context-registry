@@ -1776,6 +1776,18 @@ func TestPlannerAdoptsUnownedOutputAlreadyHoldingRenderedBytes(t *testing.T) {
 		assertConflict(t, plan, "existing unmanaged target requires a shared merge")
 	})
 
+	t.Run("executable bit removed", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		writeFile(t, root, "hook.sh", "managed\n")
+		intent := testIntent("hook.sh", "managed\n", OwnershipGenerated)
+		intent.Mode = 0o755
+		plan, err := newPlanner(fakeGitInspector{}).Plan(root, Ledger{SchemaVersion: 1}, []Intent{intent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertConflict(t, plan, "mode 0644 differs from expected 0755")
+	})
 	t.Run("mode is restored", func(t *testing.T) {
 		t.Parallel()
 		plan := adopt(t, 0o600, testIntent("rules.md", "managed\n", OwnershipGenerated))

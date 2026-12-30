@@ -122,6 +122,11 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	if exitCode != cli.ExitChanges || stdout != "" || !strings.Contains(stderr, `"code":"realization_changes"`) {
 		t.Fatalf("check exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}
+	_, text, code := runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor")
+	if code != cli.ExitChanges || !strings.Contains(text, "Missing generated file: AGENTS.md") ||
+		!strings.Contains(text, "ownership ledger") || !strings.Contains(text, "acr realize --agent cursor --project '"+projectRoot+"'") {
+		t.Fatalf("initial check exit %d: %s", code, text)
+	}
 	stdout, stderr, exitCode = runCLI(t, application, "realize", "--project", projectRoot, "--agent", "cursor", "--json")
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"agents":["cursor"]`) {
 		t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
@@ -146,6 +151,12 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	stdout, stderr, exitCode = runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor")
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, "current for cursor") {
 		t.Fatalf("second check exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+	}
+	writeFixture(t, filepath.Join(packageRoot, "rules", "guidance.md"), []byte("# Revised guidance\n"), 0644)
+	_, stderr, exitCode = runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor")
+	if exitCode != cli.ExitChanges || !strings.Contains(stderr, "File needs updating: AGENTS.md") ||
+		!strings.Contains(stderr, "acr realize --agent cursor --project '"+projectRoot+"'") {
+		t.Fatalf("changed rule check exit %d: %s", exitCode, stderr)
 	}
 }
 
@@ -603,6 +614,11 @@ func TestRealizeRecreatesDeletedGeneratedMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	_, stderr, code := runCLI(t, app, "check", "--project", project, "--agent", "codex")
+	if code != cli.ExitChanges || !strings.Contains(stderr, "Missing generated file: AGENTS.md") ||
+		!strings.Contains(stderr, "acr realize --agent codex --project '"+project+"'") || strings.Contains(stderr, "apply the reported changes") {
+		t.Fatalf("check exit %d: %s", code, stderr)
+	}
 	requireRealizedAndCurrent(t, app, project)
 	if got := readFile(t, target); !bytes.Equal(got, before) {
 		t.Fatalf("recreated %s = %q, want %q", name, got, before)
@@ -715,6 +731,7 @@ func writeFixture(t *testing.T, filename string, content []byte, mode os.FileMod
 
 func TestRealizeReportsRollbackBeforeStaleAgentOffer(t *testing.T) {
 	root := t.TempDir()
+	writeFixture(t, filepath.Join(root, dependency.LockFilename), []byte("schemaVersion: 2\n"), 0644)
 	after := []byte("schemaVersion: 2\nagents: [codex]\n")
 	writeFixture(t, filepath.Join(root, "agents.yaml"), after, 0644)
 	journal := fmt.Sprintf(`{"schemaVersion":1,"id":"interrupted","entries":[{"path":"agents.yaml","afterExists":true,"afterHash":"sha256:%x","afterMode":420}]}`, sha256.Sum256(after))
@@ -726,6 +743,25 @@ func TestRealizeReportsRollbackBeforeStaleAgentOffer(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "agents.yaml")); !os.IsNotExist(err) {
 		t.Fatalf("rolled-back setup file: %v", err)
+	}
+}
+
+func TestLockedInstallPreview(t *testing.T) {
+	for _, agents := range [][]string{nil, {"codex"}} {
+		root, _, app := uninstallFixture(t, agents, firstSource)
+		app.fallback = dependency.NewApplication(noRemote{})
+		if _, stderr, code := runCLI(t, app, "install", firstSource, "--if-missing", "--lock-only", "--non-interactive", "--project", root); code != 0 {
+			t.Fatal(stderr)
+		}
+		stdout, stderr, code := runCLI(t, app, "install", firstSource, "--if-missing", "--dry-run", "--non-interactive", "--project", root)
+		// The receipt says what the run would do; only native changes make it an install.
+		pending, receipt := "nothing would be realized", "Already locked "+firstSource
+		if len(agents) > 0 {
+			pending, receipt = "Realization would apply", "Would install "+firstSource
+		}
+		if code != 0 || !strings.Contains(stdout, receipt) || strings.Contains(stdout, "installed") || !strings.Contains(stdout, pending) {
+			t.Errorf("agents %v: exit %d: %s %s", agents, code, stdout, stderr)
+		}
 	}
 }
 
@@ -815,5 +851,165 @@ func TestSessionUpdateThenRealizeReportsSkippedHookOnChange(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func runPrintedRecovery(t *testing.T, app *Application, project, stderr string) {
+	t.Helper()
+	_, command, found := strings.Cut(stderr, "run acr ")
+	command, _, _ = strings.Cut(command, "\n")
+	args, root, scoped := strings.Cut(command, " --project ")
+	if !found || !scoped || root != "'"+project+"'" {
+		t.Fatalf("missing project recovery command: %s", stderr)
+	}
+	if _, failure, code := runCLI(t, app, append(strings.Fields(args), "--project", project)...); code != 0 {
+		t.Fatalf("acr %s exited %d: %s", command, code, failure)
+	}
+}
+
+func TestManagedEditRecovery(t *testing.T) {
+	t.Parallel()
+	project, _, app := uninstallFixture(t, []string{"codex"}, "github:example/all-agents")
+	initRepository(t, project)
+	if _, stderr, code := runCLI(t, app, "realize", "--track", "--project", project); code != 0 {
+		t.Fatal(stderr)
+	}
+	path := filepath.Join(project, "AGENTS.md")
+	original := readFile(t, path)
+	edited := bytes.Replace(original, []byte("# Guidance from"), []byte("# My edit"), 1)
+	writeFixture(t, path, edited, 0644)
+	retry := "acr realize --project '" + project + "'"
+	for _, command := range []string{"realize", "verify"} {
+		want := cli.ExitChanges
+		if command == "realize" {
+			want = cli.ExitConflict
+		}
+		_, stderr, code := runCLI(t, app, command, "--project", project)
+		if code != want ||
+			!strings.Contains(stderr, "AGENTS.md") || !strings.Contains(stderr, "move") ||
+			!strings.Contains(stderr, retry) || !bytes.Equal(readFile(t, path), edited) {
+			t.Errorf("%s exit %d: %s", command, code, stderr)
+		}
+		if command == "realize" && (!strings.Contains(stderr, "github:example/all-agents") || !strings.Contains(stderr, "Nothing was overwritten") ||
+			strings.Contains(stderr, "ledger-owned marker")) {
+			t.Errorf("edited block: %s", stderr)
+		}
+	}
+	_, preview, exit := runCLI(t, app, "realize", "--dry-run", "--project", project)
+	if exit != cli.ExitConflict || !strings.Contains(preview, "move") || !bytes.Equal(readFile(t, path), edited) {
+		t.Fatalf("preview exit %d: %s", exit, preview)
+	}
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runCLI(t, app, "verify", "--project", project)
+	if code != cli.ExitChanges || !strings.Contains(stderr, "missing\nRun "+retry) || strings.Contains(stderr, "move") {
+		t.Errorf("missing file exit %d: %s", code, stderr)
+	}
+	runPrintedRecovery(t, app, project, preview)
+	if !bytes.Equal(readFile(t, path), original) || !bytes.Equal(readFile(t, path+".saved"), edited) {
+		t.Fatalf("recovery must regenerate the original and preserve the backup: %s", preview)
+	}
+}
+
+func TestUpdateChangedLocalRecovery(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	project, source := t.TempDir(), filepath.Join(t.TempDir(), "My Plugin")
+	writeFixture(t, filepath.Join(source, manifest.Filename), []byte("schemaVersion: 1\nname: owner/plugin\nversion: 1.0.0\nsource:\n  repository: https://github.com/owner/plugin\nartifacts:\n  rules:\n    - id: guidance\n      path: guidance.md\n      activation:\n        mode: always\n"), 0644)
+	rule := filepath.Join(source, "guidance.md")
+	writeFixture(t, rule, []byte("original\n"), 0644)
+	app := NewApplication(noRemote{})
+	if err := dependency.WriteState(project, dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex"}, Freshness: "none"},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := runCLI(t, app, "install", "file:"+source, "--project", project); code != 0 {
+		t.Fatal(stderr)
+	}
+	writeFixture(t, rule, []byte("changed\n"), 0644)
+	out, stderr, code := runCLI(t, app, "update", "--project", project)
+	if code != cli.ExitOperational || strings.Contains(out+stderr, "unchanged") || strings.Contains(stderr, "acr realize") ||
+		!strings.Contains(stderr, source) || !strings.Contains(stderr, "acr install --project '"+project+"'") {
+		t.Fatalf("update exit %d: %s%s", code, out, stderr)
+	}
+	_, preview, exit := runCLI(t, app, "update", "--dry-run", "--project", project)
+	if exit != cli.ExitOperational || !strings.Contains(preview, "No dependency changes were written") {
+		t.Fatalf("preview exit %d: %s", exit, preview)
+	}
+	runPrintedRecovery(t, app, project, preview)
+	if _, stderr, code := runCLI(t, app, "check", "--project", project); code != 0 {
+		t.Fatalf("check after recovery: %s", stderr)
+	}
+	if !strings.Contains(preview, "writes") {
+		t.Fatalf("missing write notice: %s", preview)
+	}
+}
+
+func TestSharedEditRecovery(t *testing.T) {
+	t.Parallel()
+	project, _, app := freshCheckout(t, []byte(committedProjectText))
+	initRepository(t, project)
+	if _, stderr, code := runCLI(t, app, "realize", "--track", "--project", project); code != 0 {
+		t.Fatal(stderr)
+	}
+	path := filepath.Join(project, "AGENTS.md")
+	original := readFile(t, path)
+	writeFixture(t, path, bytes.Replace(original, []byte("# Guidance"), []byte("# My edit"), 1), 0644)
+	for _, cmd := range []string{"realize", "verify"} {
+		_, stderr, code := runCLI(t, app, cmd, "--project", project)
+		if code == 0 || strings.Contains(stderr, "move") || !strings.Contains(stderr, "restore the reviewed managed blocks") {
+			t.Errorf("%s exit %d: %s", cmd, code, stderr)
+		}
+	}
+}
+
+func TestVerifyJSONFileRepair(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{false, true} {
+		project, _, app := uninstallFixture(t, []string{"codex"}, firstSource)
+		initRepository(t, project)
+		if _, stderr, code := runCLI(t, app, "realize", "--track", "--project", project); code != 0 {
+			t.Fatal(stderr)
+		}
+		path := filepath.Join(project, "AGENTS.md")
+		original := readFile(t, path)
+		if missing {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			writeFixture(t, path, bytes.Replace(original, []byte("# Guidance from"), []byte("# My edit to"), 1), 0644)
+		}
+		_, human, code := runCLI(t, app, "verify", "--project", project)
+		if code != cli.ExitChanges {
+			t.Fatal(human)
+		}
+		stdout, stderr, code := runCLI(t, app, "verify", "--json", "--project", project)
+		var envelope struct{ Error struct{ Message string } }
+		if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		message := envelope.Error.Message
+		command := cli.ProjectCommand(project, "acr", "realize")
+		action := "move \"AGENTS.md\" to an unused backup name, then run " + command
+		if missing {
+			action = "Run " + command + " to regenerate it."
+		}
+		jsonCommand := cli.ProjectCommand(project, "acr", "realize", "--json")
+		if code != cli.ExitChanges || !strings.Contains(message, strings.Replace(action, command, jsonCommand, 1)) || !strings.Contains(human, action) {
+			t.Fatalf("human %s; JSON %s%s", human, stdout, stderr)
+		}
+		if !missing {
+			if err := os.Rename(path, path+".saved"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := strings.Index(message, jsonCommand)
+		runPrintedRecovery(t, app, project, "run "+message[start:start+len(jsonCommand)])
+		if !bytes.Equal(readFile(t, path), original) {
+			t.Fatal("repair did not restore the tracked file")
+		}
 	}
 }

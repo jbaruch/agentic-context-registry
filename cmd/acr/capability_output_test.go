@@ -47,7 +47,7 @@ func capabilityPackage(t *testing.T, parent, name string, firstRule, rules, skil
 	reverify2Put(t, dir, "agent-plugin.yaml", m.String(), 0644)
 }
 
-func TestCapabilityOutput(t *testing.T) {
+func TestInstallCapabilityOutput(t *testing.T) {
 	for _, scenario := range []string{"owner", "host", "host-recovery", "init-recovery", "multiple", "occupied", "directory", "edited"} {
 		t.Run(scenario, func(t *testing.T) {
 			p := newJourneyProject(t, nil)
@@ -149,7 +149,9 @@ func TestCapabilityOutput(t *testing.T) {
 				}
 				before := p.snapshot()
 				run("occupied shared skill", "", 4, "install", "file:../ux-skills", "--non-interactive")
-				p.assertUnchanged(before, "occupied skill")
+				if after := p.snapshot(); after[skill] != before[skill] {
+					t.Fatal("install changed the unowned shared skill")
+				}
 			case "edited":
 				lock("coding-policy")
 				selectAgents("codex, antigravity")

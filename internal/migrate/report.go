@@ -117,6 +117,7 @@ type MigrationReport struct {
 	SchemaVersion     int                 `json:"schemaVersion"`
 	DryRun            bool                `json:"dryRun"`
 	Wrote             bool                `json:"wrote"`
+	RolledBack        bool                `json:"rolledBack,omitempty"`
 	Mode              string              `json:"mode"`
 	FinalizationReady bool                `json:"finalizationReady"`
 	Mappings          []Mapping           `json:"mappings"`
@@ -136,6 +137,9 @@ type MigrationReport struct {
 	Blockers          []Blocker           `json:"blockers"`
 	AcceptedChanges   []AcceptedChange    `json:"acceptedChanges"`
 	Acceptance        *Acceptance         `json:"acceptance,omitempty"`
+	// AgentsSchemaFrom is the schemaVersion agents.yaml had before this run,
+	// zero when the file did not exist. Text output reports a change.
+	AgentsSchemaFrom int `json:"-"`
 	// Packages retains the complete inventory when a package needs manual migration,
 	// including when another package subsequently fails mapping or resolution.
 	Packages []PackageReport `json:"packages,omitempty"`
@@ -263,14 +267,112 @@ func DiagnosticToken(value string) string {
 	return cli.DiagnosticToken(value)
 }
 
-// FormatCoexistenceText renders ownership, diffs, and safety notes.
-func FormatCoexistenceText(report MigrationReport) string {
+// RecoveryMessage describes a rollback that completed before migration planning.
+func (report MigrationReport) RecoveryMessage() string {
+	if report.RolledBack {
+		return "Rolled back the interrupted transaction.\n"
+	}
+	return ""
+}
+
+// coexistenceNotice renders the reports that carry no migration to describe.
+func coexistenceNotice(report MigrationReport) (string, bool) {
 	if report.finalizationSkipped() && report.Blockers[0].Path == "" {
 		blocker := report.Blockers[0]
 		advice := diagnostic.WithAdvice(errors.New(blocker.Detail), blocker.Remedy)
-		return fmt.Sprintf("Tessl finalization skipped, nothing to finalize (%s).\n%s", blocker.Code, diagnostic.AdviceText(advice))
+		return report.RecoveryMessage() + fmt.Sprintf("Tessl finalization skipped, nothing to finalize (%s).\n%s", blocker.Code, diagnostic.AdviceText(advice)), true
+	}
+	if report.Mode == "coexistence" && len(report.Notes) == 1 && report.Notes[0].Code == CodeTesslNotInstalled {
+		if report.RolledBack {
+			return report.RecoveryMessage() + "Found tessl.json but the .tessl installation is missing. Restore the Tessl installation and retry.\n", true
+		}
+		return "Found tessl.json but the .tessl installation is missing. Nothing was written.\nTo migrate this project, restore the Tessl installation and retry.\n", true
+	}
+	if report.Mode == "coexistence" && len(report.Project.Agents) == 0 && len(report.Notes)+len(report.Blockers)+len(report.Packages) == 0 {
+		return report.RecoveryMessage() + "No Tessl installation found in this project. Nothing to migrate or write.\n", true
+	}
+	return "", false
+}
+
+// FormatMigrated renders a successful, non-preview coexistence run: what was
+// migrated, what was written, and what needs attention. The full ownership
+// inventory stays in the JSON report and in the finalization preview.
+func FormatMigrated(report MigrationReport) string {
+	if text, ok := coexistenceNotice(report); ok {
+		return text
+	}
+	migrated := len(report.Mappings)
+	var builder strings.Builder
+	builder.WriteString(report.RecoveryMessage())
+	if report.Wrote {
+		fmt.Fprintf(&builder, "Migrated %d of %d Tessl packages. Tessl files are untouched.\n", migrated, max(migrated, len(report.Packages)))
+		if from := report.AgentsSchemaFrom; from != 0 && from != report.Project.SchemaVersion {
+			fmt.Fprintf(&builder, "agents.yaml schemaVersion changed from %d to %d.\n", from, report.Project.SchemaVersion)
+		}
+	} else {
+		fmt.Fprintf(&builder, "Already migrated %d of %d Tessl packages. No files changed.\n", migrated, max(migrated, len(report.Packages)))
+	}
+	for _, vendored := range report.Vendored {
+		fmt.Fprintf(&builder, "Local copy: %s.\n", DiagnosticToken(vendored.Destination))
+	}
+	builder.WriteString(FormatCoexistenceNotes(WithoutOwnIgnore(report.Notes), report.Wrote))
+	return builder.String()
+}
+
+// WithoutOwnIgnore drops the notice that ACR's own lock policy ignores the
+// lock: it reports a decision ACR made, not a surprise.
+func WithoutOwnIgnore(notes []CoexistenceNote) []CoexistenceNote {
+	return slices.DeleteFunc(slices.Clone(notes), func(note CoexistenceNote) bool {
+		return note.Code == "gitignored_state" && strings.HasPrefix(note.IgnoredBy, ".agents/.gitignore:")
+	})
+}
+
+// WrittenSummary names what a run wrote in one short line.
+func (report MigrationReport) WrittenSummary() string {
+	var project, lock bool
+	others := 0
+	for _, op := range report.Plan.Operations {
+		switch {
+		case op.Kind == "preserve":
+		case op.Path == dependency.ProjectFilename:
+			project = true
+		case op.Path == dependency.LockFilename:
+			lock = true
+		default:
+			others++
+		}
+	}
+	var named []string
+	if project {
+		named = append(named, dependency.ProjectFilename)
+	}
+	if lock {
+		named = append(named, dependency.LockFilename)
+	}
+	if others > 0 {
+		named = append(named, fmt.Sprintf("%d more %s", others, map[bool]string{true: "file", false: "files"}[others == 1]))
+	}
+	switch len(named) {
+	case 0:
+		return ""
+	case 1:
+		return "Wrote " + named[0] + "."
+	}
+	return "Wrote " + strings.Join(named[:len(named)-1], ", ") + " and " + named[len(named)-1] + "."
+}
+
+// FormatCoexistenceText renders ownership, diffs, and safety notes.
+func FormatCoexistenceText(report MigrationReport) string {
+	if text, ok := coexistenceNotice(report); ok {
+		return text
 	}
 	var builder strings.Builder
+	builder.WriteString(report.RecoveryMessage())
+	if report.Mode == "coexistence" && report.FinalizationReady && !report.Wrote && !report.DryRun {
+		fmt.Fprintf(&builder, "Already migrated for %s. No files changed.\n", strings.Join(report.Project.Agents, ", "))
+		builder.WriteString(FormatCoexistenceNotes(report.Notes, report.Wrote))
+		return builder.String()
+	}
 	state := "applied"
 	if len(report.Packages) != 0 && !report.Wrote {
 		state = "incomplete"
@@ -292,12 +394,19 @@ func FormatCoexistenceText(report MigrationReport) string {
 		finalization = fmt.Sprintf("blocked (%d)", blocked)
 	}
 	finalizeMode := report.Mode == "finalize" || report.Mode == "finalized"
+	removalPreview := finalizeMode && report.DryRun && report.FinalizationReady
 	scanFailed := finalizeMode && slices.ContainsFunc(report.Blockers, func(blocker Blocker) bool {
 		return blocker.Code == BlockerStaleReferenceScanFailed
 	})
 	switch {
 	case scanFailed:
 		builder.WriteString("Tessl finalization refused. Stale-reference scan did not complete. No finalization edits were applied.\n")
+	case removalPreview:
+		unit := "files"
+		if slices.ContainsFunc(report.Removed, func(r RemovalRecord) bool { return r.Operation != "delete" }) {
+			unit = "items"
+		}
+		fmt.Fprintf(&builder, "Preview only. Would remove %d Tessl %s. Nothing was written or removed.\n", len(report.Removed), unit)
 	case finalizeMode:
 		fmt.Fprintf(&builder, "Tessl finalization %s.\nRemoved: %d\nRetained: %d\n", finalizationState(report), len(report.Removed), len(report.Retained))
 	default:
@@ -312,7 +421,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 			fmt.Fprintf(&builder, "Mapped %s → %s (%s)\n", DiagnosticToken(mapping.From), DiagnosticToken(mapping.Source), origin)
 		}
 	}
-	if report.DryRun && len(report.Project.Agents) != 0 {
+	if report.DryRun && !removalPreview && len(report.Project.Agents) != 0 {
 		builder.WriteString("\nSelected agents\n")
 		for _, agent := range report.Project.Agents {
 			fmt.Fprintf(&builder, "  %s\n", DiagnosticToken(agent))
@@ -339,21 +448,25 @@ func FormatCoexistenceText(report MigrationReport) string {
 		for _, pkg := range report.Packages {
 			fmt.Fprintf(&builder, "  %s (%s, %s)\n", DiagnosticToken(pkg.TesslIdentity), DiagnosticToken(pkg.Version), DiagnosticToken(pkg.Manifest))
 			if pkg.Reason != "" {
-				fmt.Fprintf(&builder, "    manual migration: %s\n    remedy: %s\n", pkg.Reason, manualRemedy(pkg.Reason, pkg.Remedy))
+				fmt.Fprintf(&builder, "    manual migration: %s\n", pkg.Reason)
 			}
 			for _, artifact := range pkg.Artifacts {
 				fmt.Fprintf(&builder, "    %s %s  %s\n", artifact.Kind, DiagnosticToken(artifact.ID), artifact.Classification)
 			}
 		}
 	}
-	if len(report.Vendored) != 0 {
+	if !removalPreview && len(report.Vendored) != 0 {
 		builder.WriteString("\nVendored packages\n")
 		for _, item := range report.Vendored {
 			fmt.Fprintf(&builder, "  %s  %s  %s\n", DiagnosticToken(item.Source), DiagnosticToken(item.Destination), item.ContentHash)
 		}
 	}
 	if finalizeMode && !scanFailed {
-		builder.WriteString("\nRemoved (rollback)\n")
+		if report.DryRun {
+			builder.WriteString("\nPlanned removals\n")
+		} else {
+			builder.WriteString("\nRemoved items\n")
+		}
 		for _, item := range report.Removed {
 			fmt.Fprintf(&builder, "  %s  %s  %s\n", item.Operation, DiagnosticToken(item.Path), item.Hash)
 			if item.Replacement != "" {
@@ -361,7 +474,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 			}
 		}
 	}
-	if finalizeMode {
+	if finalizeMode && (!removalPreview || len(report.Retained) != 0) {
 		builder.WriteString("\nRetained Tessl output\n")
 		if len(report.Retained) == 0 {
 			builder.WriteString("  (none)\n")
@@ -393,7 +506,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 			}
 		}
 	}
-	if finalizeMode && !scanFailed {
+	if finalizeMode && !scanFailed && (!removalPreview || len(report.StaleReferences) != 0) {
 		builder.WriteString("\nStale tracked references\n")
 		if len(report.StaleReferences) == 0 {
 			builder.WriteString("  (none)\n")
@@ -406,7 +519,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 		}
 		builder.WriteString("  The scan only covers Git-tracked files in this repository.\n")
 	}
-	if finalizeMode {
+	if finalizeMode && (!removalPreview || len(report.AcceptedChanges) != 0 || report.Acceptance != nil) {
 		writeAcceptanceSections(&builder, report)
 	}
 	if len(report.Blockers) != 0 {
@@ -434,6 +547,10 @@ func FormatCoexistenceText(report MigrationReport) string {
 			fmt.Fprintf(&builder, "    remedy: %s\n", remedy)
 		}
 	}
+	if removalPreview && len(report.EffectiveDiffs) == 0 {
+		builder.WriteString(FormatCoexistenceNotes(report.Notes, report.Wrote))
+		return builder.String()
+	}
 	writeOwnershipSection(&builder, "Tool-owned", report.ToolOwned)
 	writeOwnershipSection(&builder, "Tessl-owned (frozen)", report.TesslOwned)
 	writeOwnershipSection(&builder, "Unmanaged (preserved)", report.Unmanaged)
@@ -444,21 +561,24 @@ func FormatCoexistenceText(report MigrationReport) string {
 	for _, diff := range report.EffectiveDiffs {
 		fmt.Fprintf(&builder, "  %s %s %s  %s\n", DiagnosticToken(diff.Package), diff.Kind, DiagnosticToken(diff.ID), diff.Reason)
 	}
-	writeCoexistenceNotes(&builder, report.Notes)
+	builder.WriteString(FormatCoexistenceNotes(report.Notes, report.Wrote))
 	return builder.String()
 }
 
-// FormatCoexistenceNotes renders inventory guidance without implying a plan or apply.
-func FormatCoexistenceNotes(notes []CoexistenceNote) string {
+// FormatCoexistenceNotes describes planned or completed migration work.
+func FormatCoexistenceNotes(notes []CoexistenceNote, wrote bool) string {
 	var builder strings.Builder
-	writeCoexistenceNotes(&builder, notes)
-	return builder.String()
-}
-
-func writeCoexistenceNotes(builder *strings.Builder, notes []CoexistenceNote) {
 	for _, note := range notes {
+		if note.Code == "local-lock-recovery" {
+			verb := "Would rebuild"
+			if wrote {
+				verb = "Rebuilt"
+			}
+			fmt.Fprintf(&builder, "%s .agents/registry.lock from %s.\n", verb, DiagnosticToken(note.Path))
+			continue
+		}
 		if note.Code == "duplicate-effect" {
-			fmt.Fprintf(builder, "WARNING duplicate-effect %s: %s + %s\n", note.Event, note.Tessl, DiagnosticToken(note.ACR))
+			fmt.Fprintf(&builder, "WARNING duplicate-effect %s: %s + %s\n", note.Event, note.Tessl, DiagnosticToken(note.ACR))
 			continue
 		}
 		var evidence []string
@@ -481,11 +601,12 @@ func writeCoexistenceNotes(builder *strings.Builder, notes []CoexistenceNote) {
 			}
 			evidence = append(evidence, "paths="+strings.Join(paths, ","))
 		}
-		fmt.Fprintf(builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "\n    "))
+		fmt.Fprintf(&builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "\n    "))
 		if note.Remedy != "" {
-			fmt.Fprintf(builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
+			fmt.Fprintf(&builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
 		}
 	}
+	return builder.String()
 }
 
 // writeAcceptanceSections reports what an operator accepted and what remains

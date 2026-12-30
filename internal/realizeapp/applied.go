@@ -1,16 +1,21 @@
 package realizeapp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -126,4 +131,181 @@ func appliedIgnore(before realize.StateFile, exists bool) realize.StateFile {
 	}
 	before.Content, before.Mode = content, mode
 	return before
+}
+
+// CheckMissingLock rejects edits before dependency resolution can publish a replacement lock.
+// File bindings change on edit, so use recorded hashes even for unbound targets.
+func CheckMissingLock(directory string) error {
+	root, err := realize.OpenProjectRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	// Unreadable state belongs to transaction recovery. A failed read does
+	// not establish that the ledger is missing.
+	state, _, stateErr := dependency.LoadRootStateForEdit(root)
+	if stateErr != nil || len(state.Lock.Realization) != 0 {
+		return nil
+	}
+	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
+	if err != nil || !exists {
+		return err
+	}
+	return checkRecoveryReceipt(root, file, realize.Ledger{}, adapter.BlockedOutputs{})
+}
+
+// Old or missing receipts may lack shared hosts. When recovering local pins,
+// verify unrecorded files against the proposed output before adopting them.
+func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realize.Ledger, blockers adapter.BlockedOutputs, intents ...realize.Intent) error {
+	var ledger realize.Ledger
+	if file.BeforeExists {
+		var err error
+		ledger, err = realize.RecoveryLedger(file.Content)
+		if err != nil {
+			return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: err}.WithMessage("Cannot verify %s: %v\nRestore the original lock from Git or a backup.", appliedPath, err)
+		}
+	}
+	// The receipt can identify edits, but cannot authorize overwriting them.
+	type output struct {
+		recorded realize.Target
+		intended *realize.Intent
+		retiring bool
+	}
+	outputs := make(map[string]output)
+	for _, target := range proposed.Targets {
+		outputs[target.Path] = output{recorded: target, retiring: true}
+	}
+	for _, target := range ledger.Targets {
+		entry := outputs[target.Path]
+		entry.recorded = target
+		outputs[target.Path] = entry
+	}
+	delivered := deliveredArtifacts{}
+	for i := range intents {
+		entry := outputs[intents[i].Path]
+		entry.intended = &intents[i]
+		outputs[intents[i].Path] = entry
+		delivered.add(intents[i].Entries)
+	}
+	for path, entry := range outputs {
+		if _, blocked := blockers[path]; blocked {
+			continue
+		}
+		live, exists, err := realize.ReadRootStateFile(root, path)
+		if err != nil {
+			if entry, reason := realize.BlockingPath(path, err); entry != "" {
+				blockers[entry] = reason
+			} else {
+				blockers[path] = "could not be read"
+			}
+			continue
+		}
+		if !exists {
+			continue
+		}
+		intent := entry.intended
+		if intent != nil {
+			if reason := intent.UnownedModeConflict(live.Mode); reason != "" {
+				blockers[path] = reason
+				continue
+			}
+			if bytes.Equal(live.Content, intent.Content) {
+				continue
+			}
+			// Markers, hook signatures and reserved paths identify ACR's older
+			// output. A receipt below can still show that the owner edited it.
+			if !intent.ManagedIntact && !intent.RecoverGenerated {
+				blockers[path] = "differs from what ACR would write"
+				continue
+			}
+		} else if !entry.retiring && intents != nil && entry.recorded.Ownership == realize.OwnershipGenerated && !delivered.has(entry.recorded) {
+			blockers[path] = "no longer selected"
+			continue
+		}
+		target := entry.recorded
+		if target.Path != "" && (live.Mode&0o111 != target.Mode&0o111 || !preserve.MatchesOutput(target, live.Content, recordedConfigFormat(target))) {
+			blockers[path] = "differs from its recorded output"
+		}
+	}
+	if len(blockers) == 0 {
+		return nil
+	}
+	return blockedFailure(blockers, "", cli.ProjectCommand(root.Name(), "acr", "install"))
+}
+
+func checkUnownedIntents(root *os.Root, committed realize.Ledger, blockers adapter.BlockedOutputs, intents []realize.Intent) error {
+	owned := make(map[string]bool, len(committed.Targets))
+	for _, target := range committed.Targets {
+		owned[target.Path] = true
+	}
+	unowned := slices.DeleteFunc(slices.Clone(intents), func(intent realize.Intent) bool { return owned[intent.Path] })
+	return checkRecoveryReceipt(root, realize.StateFile{}, realize.Ledger{}, blockers, unowned...)
+}
+
+// An artifact the same agent still receives under a new file name leaves its
+// old file unreferenced. Any other unrecorded output may still run.
+type deliveredArtifacts map[[3]string]bool
+
+func (d deliveredArtifacts) add(entries []realize.Entry) {
+	for _, e := range entries {
+		d[[3]string{e.Source, e.ArtifactID, e.Adapter}] = true
+	}
+}
+
+func (d deliveredArtifacts) has(target realize.Target) bool {
+	return slices.ContainsFunc(target.Entries, func(e realize.Entry) bool { return d[[3]string{e.Source, e.ArtifactID, e.Adapter}] })
+}
+
+// blockedFailure opens with how many files are in the way and, when the caller
+// knows it, what was or was not written.
+func blockedFailure(paths adapter.BlockedOutputs, status, command string) *cli.Error {
+	message := fmt.Sprintf("%d files are in the way.", len(paths))
+	if len(paths) == 1 {
+		message = "1 file is in the way."
+	}
+	if status != "" {
+		message += " " + status
+	}
+	message += "\n" + paths.Error() + "\nMove the listed files elsewhere, then run\n" + command
+	return &cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: paths, Message: message}
+}
+
+// Receipt-only paths can block a rebuild, but never authorize removing a file.
+func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.StateFile, next realize.Ledger, retiring ...realize.Target) error {
+	if !file.BeforeExists {
+		return nil
+	}
+	previous, err := realize.DecodeAppliedReceipt(file.Content)
+	if err != nil {
+		if len(next.Targets) != 0 {
+			// A usable ledger already describes these outputs. The normal
+			// realization path reports an unusable receipt.
+			return nil
+		}
+		return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: err}.WithMessage("Cannot verify prior outputs from %s: %v\nRestore the original lock from backup before retrying.", appliedPath, err)
+	}
+	covered := make(map[string]bool, len(next.Targets))
+	delivered := deliveredArtifacts{}
+	for _, target := range next.Targets {
+		covered[target.Path] = true
+		delivered.add(target.Entries)
+	}
+	// A verified layout migration accounts for these files by retiring them.
+	for _, target := range retiring {
+		covered[target.Path] = true
+	}
+	var paths []string
+	for _, target := range previous.Targets {
+		if covered[target.Path] || delivered.has(target) {
+			continue
+		}
+		if _, err := root.Lstat(target.Path); !errors.Is(err, os.ErrNotExist) {
+			paths = append(paths, target.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	slices.Sort(paths)
+	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("%s lacks ownership records for these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents before running\n%s", dependency.LockFilename, appliedPath, strings.Join(paths, ", "), cli.ProjectCommand(cli.RecoveryProject(ctx, root.Name()), "acr", "install"))
 }

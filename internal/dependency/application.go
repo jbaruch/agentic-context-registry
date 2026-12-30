@@ -417,6 +417,9 @@ func outdatedMessage(report OutdatedReport, project string) string {
 const CurrentStateLine = "Dependency state is already current."
 
 func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.Notice) cli.Result {
+	if message := updatePreview(invocation, result); message != "" {
+		return cli.Result{Message: message, Value: result, Notices: notices}
+	}
 	message := strings.TrimSuffix(CurrentStateLine, ".")
 	if result.Changed {
 		message = fmt.Sprintf("Dependency state updated in %s and %s", ProjectFilename, LockFilename)
@@ -432,16 +435,19 @@ func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.
 		}
 	}
 	message += "."
-	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
+	if !invocation.DryRun && invocation.LockOnly {
 		result.FollowUp = LockFollowUp(invocation.ProjectDirectory, *result.proposed)
 		if result.FollowUp != "" {
 			message += "\n" + result.FollowUp
 		}
 	}
+	shown := result
 	if receipt := result.Receipt(invocation, false); receipt != "" {
 		message = receipt + "\n" + message
+		// The receipt already describes this source's hold. Keep any sibling holds.
+		shown.Held = slices.DeleteFunc(slices.Clone(result.Held), func(source string) bool { return source == invocation.Source })
 	}
-	if details := result.Details(invocation.DryRun); details != "" {
+	if details := shown.Details(invocation.DryRun); details != "" {
 		message += "\n" + details
 	}
 	return cli.Result{Message: message, Value: result, Notices: notices}
@@ -477,6 +483,26 @@ func (result ChangeResult) Receipt(invocation cli.Invocation, written bool) stri
 		past = "Would " + verb
 	}
 	return past + " " + identity + "."
+}
+
+// updatePreview lists an update preview's changed versions first.
+func updatePreview(invocation cli.Invocation, result ChangeResult) string {
+	if invocation.Command == cli.CommandUpdate && invocation.DryRun && result.Changed {
+		result.Versions = slices.Clone(result.Versions)
+		slices.SortStableFunc(result.Versions, func(a, b VersionChange) int {
+			if a.Changed == b.Changed {
+				return 0
+			}
+			if a.Changed {
+				return -1
+			}
+			return 1
+		})
+		if details := result.Details(true); details != "" {
+			return details + "\nNothing written. Rerun without --dry-run to apply."
+		}
+	}
+	return ""
 }
 
 // Details reports versions and barriers independently of the dependency write status.

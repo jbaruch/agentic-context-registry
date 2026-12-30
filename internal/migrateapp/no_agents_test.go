@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/dependencytest"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 	"github.com/jbaruch/agentic-context-registry/internal/setupapp"
@@ -192,6 +193,7 @@ func TestMigrationNoAgentsKeepsOtherCommandSelectionGuidance(t *testing.T) {
 				t.Fatalf("supported flag failed: %d %s %s", exit, stdout, stderr)
 			}
 			writeFile(t, root, "agents.yaml", []byte("schemaVersion: 2\nagents: [codex]\nfreshness: none\n"), 0o644)
+			writeFile(t, root, dependency.LockFilename, []byte("schemaVersion: 2\n"), 0o644)
 			stdout, stderr, exit = runCLI(t, app, args...)
 			if exit != cli.ExitSuccess && exit != cli.ExitChanges {
 				t.Fatalf("supported YAML recovery failed: %d %s %s", exit, stdout, stderr)

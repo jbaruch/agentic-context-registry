@@ -3,9 +3,12 @@ package realize
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 const projectClaimLabel = "project directory"
@@ -16,12 +19,18 @@ const projectClaimLabel = "project directory"
 func waitTransactionLock(ctx context.Context, attempt func() error) error {
 	const interval = 25 * time.Millisecond
 
+	start := time.Now()
 	for err := attempt(); ; err = attempt() {
 		if !isTransactionLockBusy(err) {
 			if canceled := ctx.Err(); err != nil && canceled != nil {
 				return canceled
 			}
 			return err
+		}
+		if time.Since(start) >= time.Second {
+			if writeErr := cli.ReportLockWait(ctx); writeErr != nil {
+				return fmt.Errorf("write wait notice: %w", writeErr)
+			}
 		}
 		timer := time.NewTimer(interval)
 		select {

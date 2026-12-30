@@ -1,9 +1,7 @@
 package adapter
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -133,6 +131,7 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 
 	intents := make([]realize.Intent, 0, len(targets))
 	var allNotices []Notice
+	var blocked blockedFiles
 	for _, target := range targets {
 		group := byTarget[target]
 		previousTarget, owned := findLedgerTarget(previous, target)
@@ -161,7 +160,7 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 		var notices []Notice
 		switch kind {
 		case OutputGeneratedFile:
-			intent, err = compileGeneratedFile(project, previous, target, group)
+			intent, err = compileGeneratedFile(project, previousTargetPtr, target, group, len(previous.Targets) == 0)
 		case OutputMarkdownInclude:
 			intent, notices, err = compileMarkdown(ctx, project, compiler, target, group, previousTargetPtr)
 		case OutputConfigMerge:
@@ -169,11 +168,17 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 		default:
 			return nil, nil, &MalformedOutputError{Target: target, Reason: fmt.Sprintf("unsupported output kind %q", kind)}
 		}
+		if blocked.add(err) {
+			continue
+		}
 		if err != nil {
 			return nil, nil, err
 		}
 		intents = append(intents, intent)
 		allNotices = append(allNotices, notices...)
+	}
+	if blocked.err != nil {
+		return nil, nil, blocked.err
 	}
 	return intents, allNotices, nil
 }
@@ -313,7 +318,7 @@ func validateOutputShape(output Output) error {
 	return nil
 }
 
-func compileGeneratedFile(project Snapshot, previous realize.Ledger, target string, group []taggedOutput) (realize.Intent, error) {
+func compileGeneratedFile(project Snapshot, previous *realize.Target, target string, group []taggedOutput, ledgerless bool) (realize.Intent, error) {
 	if len(group) != 1 {
 		return realize.Intent{}, &MalformedOutputError{Target: target, Reason: "more than one adapter rendered a generated-file output for the same target"}
 	}
@@ -322,27 +327,11 @@ func compileGeneratedFile(project Snapshot, previous realize.Ledger, target stri
 
 	observed, exists, err := readOptional(project, target)
 	if err != nil {
-		if strings.HasPrefix(file.Owner.Source, "skills-sh:") {
-			var leaf *NonRegularFileError
-			var parent *realize.NonDirectoryParentError
-			switch {
-			case errors.As(err, &leaf):
-				return realize.Intent{}, &MalformedOutputError{Target: leaf.Path, Reason: "generated file requires a regular file at this path"}
-			case errors.As(err, &parent):
-				return realize.Intent{}, &MalformedOutputError{Target: parent.Path, Reason: "generated file requires a directory at this path"}
-			}
-		}
 		return realize.Intent{}, err
 	}
-	var recoverGenerated bool
-	if exists {
-		ledgerTarget, owned := findLedgerTarget(previous, target)
-		recoverGenerated = !owned && namespacedOutput(tagged.descriptor.ID, target, file.Owner)
-		adoptable := recoverGenerated || (!owned && bytes.Equal(observed.Content, file.Content))
-		if !adoptable && (!owned || ledgerTarget.Ownership != realize.OwnershipGenerated) {
-			return realize.Intent{}, malformedOutput(target, "a whole-file generated-file output can never replace shared or unproven content",
-				"render it through a markdown-include or config-merge output instead. If ACR generated this file before the checkout lost its ledger, review it, delete it, and run '"+RealizeCommand(project)+"'")
-		}
+	if exists && previous != nil && previous.Ownership != realize.OwnershipGenerated {
+		return realize.Intent{}, malformedOutput(target, "a generated file cannot replace shared content",
+			"render it through a markdown-include or config-merge output instead")
 	}
 
 	entry := realize.Entry{
@@ -353,7 +342,10 @@ func compileGeneratedFile(project Snapshot, previous realize.Ledger, target stri
 	return realize.Intent{
 		Action: realize.ActionEnsure, Path: target, Content: file.Content,
 		Mode: uint32(tagged.output.Mode.Perm()), Ownership: realize.OwnershipGenerated,
-		Entries: []realize.Entry{entry}, RecoverGenerated: recoverGenerated, ObservedHash: observed.Hash,
+		Entries: []realize.Entry{entry}, ObservedHash: observed.Hash,
+		// Without any ledger, the reserved destination identifies ACR's older
+		// output. A ledger that omits the path means someone else wrote it.
+		RecoverGenerated: exists && ledgerless && namespacedOutput(tagged.descriptor.ID, target, file.Owner),
 	}, nil
 }
 
@@ -437,7 +429,7 @@ func compileConfig(ctx context.Context, project Snapshot, compiler SharedCompile
 			CanonicalEntryKey(desired[right].Container, desired[right].Kind, desired[right].Key)
 	})
 
-	sharedTarget, err := buildSharedTarget(project, target, previousTarget)
+	sharedTarget, err := buildSharedTarget(liveConfigSnapshot(project), target, previousTarget)
 	if err != nil {
 		return realize.Intent{}, nil, err
 	}

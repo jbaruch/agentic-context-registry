@@ -1,10 +1,14 @@
 package realizeapp
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"runtime"
 	"sort"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -38,8 +42,25 @@ func realizationHash(state dependency.State, ledger realize.Ledger) (string, err
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(append([]byte("acr tracked realization v1\x00"), material...))), nil
 }
 
-func verify(projectDirectory string) (cli.Result, error) {
-	state, files, err := dependency.LoadStateFiles(projectDirectory)
+func editRecovery(path string, shared bool, command string) string {
+	if shared {
+		return fmt.Sprintf("Save a copy of %q, restore the reviewed managed blocks in place, then run %s", path, command)
+	}
+	return fmt.Sprintf("To keep your edits, move %q to an unused backup name, then run %s\nCompare the files before restoring your own prose outside managed blocks.", path, command)
+}
+
+func verify(ctx context.Context, projectDirectory string) (cli.Result, error) {
+	root, err := realize.OpenProjectRoot(projectDirectory)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	defer root.Close()
+	if dependency.MissingProjectLock(root) {
+		failure := dependency.MissingLockError(projectDirectory, runtime.GOOS)
+		failure.Code, failure.ExitCode = "tracked_realization_unverified", cli.ExitChanges
+		return cli.Result{}, failure
+	}
+	state, files, err := dependency.LoadRootStateFiles(root)
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -74,7 +95,21 @@ func verify(projectDirectory string) (cli.Result, error) {
 		return cli.Result{}, verifyError(nil, "tracked realization evidence is stale or invalid for the current project settings, locked dependencies or inventory\nrestore the reviewed state or run a full `%s`", cli.ProjectCommand(projectDirectory, "acr", "realize"))
 	}
 	if err := realize.VerifyLedgerFiles(projectDirectory, ledger); err != nil {
-		return cli.Result{}, verifyError(err, "%v\nrestore the reviewed file or run a full `%s` after reviewing local edits", err, cli.ProjectCommand(projectDirectory, "acr", "realize"))
+		failure := verifyError(err, "%v\nrestore the reviewed file or run a full `%s` after reviewing local edits", err, cli.ProjectCommand(projectDirectory, "acr", "realize"))
+		var drift *realize.FileDrift
+		if errors.As(err, &drift) {
+			command := cli.RealizeRecoveryCommand(ctx, projectDirectory, nil, false)
+			advice := editRecovery(drift.Target.Path, drift.Target.Ownership == realize.OwnershipShared, command)
+			if drift.Missing {
+				advice = "Run " + command + " to regenerate it."
+				if drift.Target.Ownership == realize.OwnershipShared {
+					advice = "Restore the reviewed shared file first, then run " + command
+				}
+			}
+			failure.TextMessage = err.Error() + "\n" + advice
+			failure.Message = strings.ReplaceAll(failure.TextMessage, "\n", "; ")
+		}
+		return cli.Result{}, failure
 	}
 	paths := make([]string, 0, len(ledger.Targets))
 	for _, target := range ledger.Targets {

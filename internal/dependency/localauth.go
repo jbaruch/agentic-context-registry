@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -177,4 +178,21 @@ func ChangeLocalRemoval(project, source string, operation func() error) error {
 
 func changeLocalAuthorization(project, source string, next *localAuthorization, operation func() error) error {
 	return changeLocalAuthorizationWith(project, source, next, operation, writeAuthorization)
+}
+
+// SchemaUpgradeCommands lists the explicit grants needed to install a copied
+// project, then the install. A checkout with all its grants needs only the install.
+func (project Project) SchemaUpgradeCommands(directory string) []string {
+	var commands []string
+	for _, declaration := range project.Dependencies {
+		if declaration.Requested != RequestedLocal {
+			continue
+		}
+		_, err := authorizeLocal(directory, declaration)
+		if local, ok := errors.AsType[*LocalSourceError](err); ok && local.NeedsAuthorization() {
+			commands = append(commands, repairCommand(directory, local))
+		}
+	}
+	slices.Sort(commands)
+	return append(commands, cli.ProjectCommand(directory, "acr", "install"))
 }

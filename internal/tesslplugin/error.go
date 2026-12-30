@@ -14,6 +14,8 @@ type Error struct {
 	Code    string
 	Field   string
 	Message string
+	// Backup names the free file a conflicting manifest can be moved to.
+	Backup string
 	// Activation mapping and manifest validation share a public error code.
 	// Only mapping failures require a manual policy decision.
 	manualMigration bool

@@ -416,15 +416,18 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 func TestSelectedGitHubPluginRealizeValidatesRecoveredState(t *testing.T) {
 	const interrupted = "schemaVersion: 8\nagents: [codex]\ndependencies:\n  - source: github:example/team-plugins#alpha\n    requested: latest\n"
 	const journalDir = ".agents/.acr-transactions/interrupted"
+	const repo = "example/team-plugins"
+	github := newJourneyGitHub(t)
+	commit := journeyCommit(repo, "1.0.0")
+	github.SeedRelease(repo, "v1.0.0", commit, journeyGitHubArchive(t, journeyArchiveRoot(repo, commit), commit, selectedPluginFiles(repo, "1.0.0")))
 	for _, test := range []struct {
 		name, restored string
-		exit           int
 	}{
-		{"valid", "schemaVersion: 8\nagents: [cursor]\nfreshness: none\ntrack_realized: true\n", 0},
-		{"understated", strings.Replace(interrupted, "schemaVersion: 8", "schemaVersion: 7", 1), cli.ExitOperational},
+		{"valid", "schemaVersion: 8\nagents: [cursor]\nfreshness: none\ntrack_realized: true\n"},
+		{"understated", strings.Replace(interrupted, "schemaVersion: 8", "schemaVersion: 7", 1)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			project := newJourneyProject(t, nil)
+			project := newJourneyProject(t, github)
 			journal := fmt.Sprintf(`{"schemaVersion":1,"id":"interrupted","entries":[{
 				"path":"agents.yaml","beforeExists":true,"beforeImage":"before/000000",
 				"beforeHash":"sha256:%x","beforeSize":%d,"beforeMode":%d,
@@ -436,21 +439,25 @@ func TestSelectedGitHubPluginRealizeValidatesRecoveredState(t *testing.T) {
 			if _, err := dependency.LoadState(project.root); err == nil || !strings.Contains(err.Error(), "under schemaVersion 8; set schemaVersion 9") {
 				t.Fatalf("interrupted state did not fail admission as expected: %v", err)
 			}
-			recovered := project.run(test.exit, "realize", "--json")
+			recovered := project.run(cli.ExitOperational, "realize", "--json")
 			assertProjectAbsent(t, project, journalDir)
-			if test.exit == 0 {
-				result := journeyResult(t, recovered.stdout)
-				if result["rolledBack"] != true || !reflect.DeepEqual(result["agents"], []any{"cursor"}) || result["plan"] == nil {
-					t.Fatalf("expected rollback and realization for restored agent: %s", recovered.stdout)
-				}
+			assertProjectAbsent(t, project, dependency.LockFilename)
+			assertProjectFile(t, project, dependency.ProjectFilename, test.restored, 0o640)
+			result, _ := journeyEnvelope(t, recovered.stderr)["result"].(map[string]any)
+			if result["rolledBack"] != true || result["plan"] != nil {
+				t.Fatal(recovered.stderr)
+			}
+			if !strings.Contains(recovered.stderr, cli.ProjectCommand(project.root, "acr", "install")) {
+				t.Fatal(recovered.stderr)
+			}
+			project.run(0, "install")
+			if test.name == "valid" {
 				project.run(0, "verify")
 			} else {
-				result, _ := journeyEnvelope(t, recovered.stderr)["result"].(map[string]any)
-				if result["rolledBack"] != true || result["plan"] != nil || !strings.Contains(recovered.stderr, "under schemaVersion 7; set schemaVersion 9") {
-					t.Fatalf("expected rollback and refusal of restored schema: %s", recovered.stderr)
+				state := loadJourneyState(t, project)
+				if state.Project.SchemaVersion < 9 || len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Source != "github:"+repo+"#alpha" {
+					t.Fatalf("install failed to repair restored declaration: %+v", state.Project)
 				}
-				assertProjectFile(t, project, dependency.ProjectFilename, test.restored, 0o640)
-				assertProjectAbsent(t, project, dependency.LockFilename)
 			}
 		})
 	}

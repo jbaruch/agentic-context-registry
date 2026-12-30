@@ -222,7 +222,7 @@ func TestRealizeRefusesSiblingAfterGitWorktreeMove(t *testing.T) {
 	fenceBefore := readFence()
 	ownerBefore := snapshotClaudeUpgrade(t, owner)
 	siblingBefore := snapshotClaudeUpgrade(t, sibling)
-	refuseSibling := func() {
+	refuseSibling := func(verifiedOwner string) {
 		t.Helper()
 		for _, format := range []string{"text", "json"} {
 			message := operationalFailure(t, app, "realize", sibling, format, cli.CodeTransactionBusy)
@@ -230,6 +230,13 @@ func TestRealizeRefusesSiblingAfterGitWorktreeMove(t *testing.T) {
 				if !strings.Contains(message, want) {
 					t.Errorf("%s: diagnostic %q lacks %q", format, message, want)
 				}
+			}
+			if verifiedOwner != "" {
+				retry := cli.ProjectCommand(verifiedOwner, "acr", "realize")
+				if !strings.Contains(message, retry) {
+					t.Errorf("%s: missing verified retry %q in %q", format, retry, message)
+				}
+				message = strings.Replace(message, retry, "", 1)
 			}
 			for _, hidden := range []string{filepath.Base(owner), filepath.Base(moved), worktrees, repo, "lstat", "openat"} {
 				if strings.Contains(message, hidden) {
@@ -244,7 +251,7 @@ func TestRealizeRefusesSiblingAfterGitWorktreeMove(t *testing.T) {
 			t.Fatal("sibling refusal changed the sibling checkout")
 		}
 	}
-	refuseSibling()
+	refuseSibling(owner)
 	if !reflect.DeepEqual(ownerBefore, snapshotClaudeUpgrade(t, owner)) {
 		t.Fatal("sibling refusal changed the original checkout and journal")
 	}
@@ -252,7 +259,7 @@ func TestRealizeRefusesSiblingAfterGitWorktreeMove(t *testing.T) {
 	// Git can select the same common directory explicitly after a move.
 	t.Setenv("GIT_COMMON_DIR", filepath.Join(repo, ".git"))
 	ownerBefore = snapshotClaudeUpgrade(t, moved)
-	refuseSibling()
+	refuseSibling("")
 	if !reflect.DeepEqual(ownerBefore, snapshotClaudeUpgrade(t, moved)) {
 		t.Fatal("sibling refusal changed the moved checkout and journal")
 	}

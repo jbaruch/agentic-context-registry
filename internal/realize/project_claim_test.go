@@ -3,14 +3,18 @@
 package realize
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 func TestProjectClaimWaitsForLiveHolder(t *testing.T) {
@@ -342,6 +346,44 @@ func TestConvergedApplyRequiresSharedGitClaim(t *testing.T) {
 			}
 			if _, err := os.Lstat(staging); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("apply did not clean staging that appeared during planning: %v", err)
+			}
+		})
+	}
+}
+
+func TestProjectWaitNotice(t *testing.T) {
+	for _, tc := range []struct {
+		terminal, json bool
+		want           int
+	}{{true, false, 1}, {false, false, 0}, {true, true, 0}} {
+		synctest.Test(t, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			app := cli.ApplicationFunc(func(ctx context.Context, _ cli.Invocation) (cli.Result, error) {
+				for _, delay := range []time.Duration{100 * time.Millisecond, 2 * time.Second, 2 * time.Second} {
+					start := time.Now()
+					err := waitTransactionLock(ctx, func() error {
+						if time.Since(start) < delay {
+							return syscall.EWOULDBLOCK
+						}
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if delay < time.Second && stderr.Len() != 0 {
+						t.Errorf("short wait: %s", stderr.String())
+					}
+				}
+				return cli.Result{}, nil
+			})
+			args := []string{"realize"}
+			if tc.json {
+				args = append(args, "--json")
+			}
+			runner := cli.New(&stdout, &stderr, app, cli.Build{Version: "test"}).WithTerminalProgress(tc.terminal)
+			code := runner.Run(t.Context(), args)
+			if code != 0 || strings.Count(stderr.String(), "Waiting for another ACR command") != tc.want || strings.Contains(stdout.String(), "Waiting") {
+				t.Errorf("%+v exit %d: %s%s", tc, code, stdout.String(), stderr.String())
 			}
 		})
 	}

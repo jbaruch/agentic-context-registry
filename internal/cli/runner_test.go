@@ -267,6 +267,13 @@ func TestRunnerRecoveryAndGettingStartedHelp(t *testing.T) {
 	}
 }
 
+func TestInstallHelpShowsNamedPreview(t *testing.T) {
+	t.Parallel()
+	if !strings.Contains(helpFor(CommandInstall), "acr install jbaruch/coding-policy --dry-run") {
+		t.Fatal("install help needs a copyable preview for a registry package")
+	}
+}
+
 func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 	t.Parallel()
 
@@ -1045,5 +1052,13 @@ func TestSessionMaintenanceOmitsDevelopmentBuild(t *testing.T) {
 	}
 	if got, want := stderr.String(), first.Code+": "+first.Message+"\n"+second.Code+": "+second.Message+"\n"; got != want {
 		t.Fatalf("session notices = %q, want %q", got, want)
+	}
+}
+
+func TestProducerMigrationHelpDescribesRemoval(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	exit := New(&stdout, &stderr, nil, Build{}).Run(context.Background(), []string{"migrate", "tessl-plugin", "--help"})
+	if exit != 0 || !strings.Contains(stdout.String(), "remove supported Tessl metadata") || strings.Contains(stdout.String(), "--vendor-unmapped") {
+		t.Fatalf("help: %d %s %s", exit, &stdout, &stderr)
 	}
 }

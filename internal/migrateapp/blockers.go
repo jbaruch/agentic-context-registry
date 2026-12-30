@@ -36,8 +36,9 @@ const (
 // effective difference. Every other gate here is untouched by acceptance.
 // reviewable is the offered token's coverage. CompareEffective reports at
 // most one difference per artifact, so that coverage also scopes the remedy.
-func coverageBlockers(projectDirectory string, inventory migrate.Report, diffs []migrate.EffectiveDiff, accepted, reviewable migrate.AcceptedSet) []migrate.Blocker {
+func coverageBlockers(projectDirectory string, inventory migrate.Report, diffs []migrate.EffectiveDiff, accepted, reviewable migrate.AcceptedSet, token string) []migrate.Blocker {
 	var blockers []migrate.Blocker
+	accept := "`" + migrationCommand(projectDirectory, "--finalize", "--accept-reviewed-changes", token) + "`"
 	for _, agent := range inventory.Agents {
 		if agent.Covered {
 			continue
@@ -69,9 +70,12 @@ func coverageBlockers(projectDirectory string, inventory migrate.Report, diffs [
 				continue
 			}
 			if len(artifact.Lossy) != 0 && !accepted.Covers(pkg.TesslIdentity, artifact.Kind, artifact.ID) {
+				remedy := "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun " + migrationCommand(projectDirectory, "--finalize")
+				if reviewable.Covers(pkg.TesslIdentity, artifact.Kind, artifact.ID) {
+					remedy = "to finalize without it, accept the reviewed change with " + accept + "; to keep it, keep Tessl installed"
+				}
 				blockers = append(blockers, migrate.Blocker{
-					Code: blockerLossyArtifact, Kind: artifact.Kind, ID: id, Detail: strings.Join(artifact.Lossy, ", "),
-					Remedy: "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun " + migrationCommand(projectDirectory, "--finalize"),
+					Code: blockerLossyArtifact, Kind: artifact.Kind, ID: id, Detail: strings.Join(artifact.Lossy, ", "), Remedy: remedy,
 				})
 			}
 			if artifact.Classification == "ambiguous" {
@@ -89,7 +93,7 @@ func coverageBlockers(projectDirectory string, inventory migrate.Report, diffs [
 		const cause = "ACR's realization differs from Tessl's for this artifact"
 		remedy := "reconcile the difference before finalizing"
 		if reviewable.Covers(diff.Package, diff.Kind, diff.ID) {
-			remedy += ", or accept the reviewed change with '" + migrationCommand(projectDirectory, "--finalize", "--accept-reviewed-changes", "<token>") + "' using the token this report's acceptance block carries"
+			remedy += ", or accept the reviewed change with " + accept
 		}
 		blockers = append(blockers, migrate.Blocker{
 			Code: blockerEffectiveDiff, Kind: diff.Kind, ID: diff.Package + "/" + diff.Kind + "/" + diff.ID, Detail: diff.Reason,

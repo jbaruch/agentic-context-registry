@@ -17,10 +17,31 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
+
+func TestMissingLockPrecedesMigrationAndFreshnessWrites(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("ACR_STATE_HOME", state)
+	project := t.TempDir()
+	writeProjectFile(t, project, dependency.ProjectFilename, "schemaVersion: 13\nagents: [codex]\nfreshness: install\n")
+	writeProjectFile(t, project, ".agents/.acr-applied.json", "{")
+	app := NewApplication(nil, "test")
+	app.service = newService(vendorPanicRemote{})
+	for _, args := range [][]string{{"migrate", "tessl"}, {"freshness", "run", "--policy", "install"}} {
+		before, local := hashTree(t, project), hashTree(t, state)
+		_, diag, exit := runCLI(t, app, append(args, "--project", project)...)
+		if exit != cli.ExitConflict || !strings.Contains(diag, ".acr-applied.json") {
+			t.Fatalf("%v: %d %s", args, exit, diag)
+		}
+		if !mapsEqual(before, hashTree(t, project)) || !mapsEqual(local, hashTree(t, state)) {
+			t.Fatalf("%v wrote project or local state", args)
+		}
+	}
+}
 
 func TestFinalizeWithoutTesslInstallation(t *testing.T) {
 	for _, tc := range []struct {
@@ -35,6 +56,7 @@ func TestFinalizeWithoutTesslInstallation(t *testing.T) {
 			root := t.TempDir()
 			runGitFixture(t, root, "init", "-q")
 			writeProjectFile(t, root, dependency.ProjectFilename, "schemaVersion: 2\nagents: [codex]\nfreshness: install\n")
+			writeProjectFile(t, root, dependency.LockFilename, "schemaVersion: 2\n")
 			service := newService(vendorPanicRemote{})
 			if _, err := service.realizer.Run(context.Background(), root, nil, realize.ModeApply); err != nil {
 				t.Fatalf("realize ACR state: %v", err)
@@ -589,6 +611,29 @@ func mapsEqual(left, right map[string]string) bool {
 		}
 	}
 	return true
+}
+
+func requireCommandLine(t *testing.T, output string, args ...string) {
+	t.Helper()
+	want := string(diagnostic.ShellCommand(append([]string{"acr"}, args...)...))
+	if !strings.Contains(output, "\n"+want+"\n") {
+		t.Errorf("missing standalone command %q in %q", want, output)
+	}
+}
+
+func TestRepositoryRetryKeepsVersion(t *testing.T) {
+	root := seedPlugin(t)
+	app := NewApplication(nil, "test")
+	const repo = "https://github.com/destination/nebula"
+	args := []string{"migrate", "tessl-plugin", ".", "--project", root, "--acr-only", "--repository", repo, "--package-version", "2.1.0"}
+	if _, stderr, exit := runCLI(t, app, args...); exit != 0 {
+		t.Fatal(stderr)
+	}
+	_, stderr, exit := runCLI(t, app, "migrate", "tessl-plugin", "--project", root, "--acr-only", "--repository", "https://github.com/example/changed", "--dry-run")
+	requireCommandLine(t, stderr, append(args, "--dry-run")...)
+	if exit == 0 {
+		t.Fatalf("retry: %d %s", exit, stderr)
+	}
 }
 
 // Exercise parsing and the real writer with distinct packages in each checkout.

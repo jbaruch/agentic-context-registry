@@ -163,6 +163,9 @@ func TestLocalApplicationRecoveryBoundaries(t *testing.T) {
 				args = append(args, "--dry-run")
 			}
 			out, runErr := exec.Command(binary, args...).CombinedOutput()
+			if mode == "explicit-path-repair" && (!strings.Contains(string(out), "Rolled back the interrupted transaction.") || strings.Contains(string(out), "Nothing was written")) {
+				t.Fatalf("missing rollback status: %s", out)
+			}
 			changed := !reflect.DeepEqual(before, localRecoveryTree(t, p))
 			t.Logf("mode=%s exit=%v changed=%v output=%s", mode, runErr, changed, out)
 			if !reflect.DeepEqual(sourceBefore, localRecoveryTree(t, s)) {
