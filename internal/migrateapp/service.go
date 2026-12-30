@@ -619,6 +619,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			return migrate.MigrationReport{}, err
 		}
 		report.Notes = append(report.Notes, legacyNotes...)
+		for _, notice := range applied.Notices {
+			note := realize.TransactionNote{Code: notice.Code, Path: notice.Path, Message: notice.Message}
+			if !slices.Contains(preview.Plan.TransactionNotes, note) {
+				addTransactionNotes(&report, []realize.TransactionNote{note})
+			}
+		}
 		report.DryRun = false
 		for _, op := range applied.EvidenceChanges {
 			report.Plan.Operations = append(report.Plan.Operations, migrate.MigrationOperation{Kind: string(op.Kind), Path: filepath.ToSlash(op.Path)})

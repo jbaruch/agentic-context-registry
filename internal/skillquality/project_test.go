@@ -378,7 +378,8 @@ func TestAuthorDiagnostics(t *testing.T) {
 		t.Errorf("lint: %s", errout)
 	}
 	exit, out, diag := runFixtureCLI(t, bin, "", nil, "review", "demo", "--project", dir)
-	if exit != 0 || strings.Contains(out, "--runner") || !strings.Contains(out, "Install") || !strings.Contains(out, "claude") || !strings.Contains(out, "PATH") || !strings.Contains(out, "No review ran") || !strings.Contains(out, "To review only \"demo\", run acr review --project "+diagnostic.SingleQuote(dir)+" -- demo") {
+	want := "To review only \"demo\", run acr review --runner claude-code --project " + diagnostic.SingleQuote(dir) + " -- demo"
+	if exit != 0 || !strings.Contains(out, "Install claude") || !strings.Contains(out, "PATH") || !strings.Contains(out, "No review ran") || !strings.Contains(out, want) {
 		t.Errorf("discovery: %d %s %s", exit, out, diag)
 	}
 	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), reviewSkill)
@@ -399,6 +400,14 @@ func TestAuthorDiagnostics(t *testing.T) {
 	rows := decodeQuality(t, diag).Result.Skills
 	if exit != 1 || len(rows) != 2 || rows[1].Path != "other/SKILL.md" || rows[1].Error == nil || rows[1].Error.Code != "skill_read_failed" || !strings.Contains(rows[1].Error.Message, "provide nonempty skill text") {
 		t.Errorf("missing file error row: %d %s", exit, diag)
+	}
+	writeFile(t, filepath.Join(dir, "alpha", "SKILL.md"), " ")
+	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), reviewSkill)
+	exit, _, diag = runFixtureCLI(t, bin, "", nil, "review", "--runner", "claude", "--project", dir)
+	if exit != 1 || !strings.Contains(diag, "alpha/SKILL.md") || !strings.Contains(diag, "provide nonempty skill text") ||
+		strings.Count(diag, "demo/SKILL.md: not reviewed") != 1 || strings.Count(diag, "other/SKILL.md: not reviewed") != 1 ||
+		strings.Count(diag, "0 of 3 skills reviewed") != 1 || strings.Count(diag, "claude unavailable") != 1 || strings.Contains(diag, "review_runner_unavailable") {
+		t.Errorf("missing runner after empty skill: %d %s", exit, diag)
 	}
 	writeFile(t, filepath.Join(dir, "agent-plugin.yaml"), "name: [\nfoo: [\n")
 	for _, args := range [][]string{{"lint"}, {"lint", "--json"}} {
