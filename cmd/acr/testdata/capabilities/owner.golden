@@ -69,6 +69,9 @@ stdout
 Dependency state is already current.
 Applied 52 realization change(s) for claude-code, cursor.
 Wrote .agents/.gitignore and .agents/.acr-applied.json.
+github:jbaruch/coding-policy 1.0.0 -> .claude/skills/ (4 items), .cursor/rules/ (18 items), .cursor/skills/ (4 items)
+github:jbaruch/software-factory 1.0.0 -> .claude/skills/ (3 items), .cursor/rules/ (17 items), .cursor/skills/ (3 items)
+Shared by github:jbaruch/coding-policy, github:jbaruch/software-factory: CLAUDE.md
 stderr
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.
@@ -93,6 +96,10 @@ stdout
 Dependency state is already current.
 Applied 59 realization change(s) for antigravity, claude-code, codex.
 Wrote .agents/.acr-applied.json.
+github:jbaruch/coding-policy 1.0.0 -> .agents/skills/ (4 items), .claude/skills/ (4 items), .codex/skills/ (4 items)
+github:jbaruch/software-factory 1.0.0 -> .agents/skills/ (3 items), .claude/skills/ (3 items), .codex/skills/ (3 items)
+Shared by github:jbaruch/coding-policy, github:jbaruch/software-factory: AGENTS.md
+Shared by github:jbaruch/coding-policy, github:jbaruch/software-factory: CLAUDE.md
 stderr
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.

@@ -14,8 +14,9 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/versioncheck"
 )
 
-// realizeOutput is the line a non-dry-run realization prints for one agent.
-var realizeOutput = regexp.MustCompile(`^Applied \d+ realization change\(s\) for codex\.\n$`)
+// realizeOutput is the line a non-dry-run realization prints for one agent,
+// followed by the receipt line for each package.
+var realizeOutput = regexp.MustCompile(`^Applied \d+ realization change\(s\) for codex\.\n(github:\S+ \S+ -> [^\n]+\n)+$`)
 
 // attachNoticeHarness composes the release-notice inputs onto an existing
 // journey project, sharing its isolated state directory, so one command can

@@ -157,6 +157,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return output, failure
 	}
 	message := realizationMessage(mode, result)
+	if mode != realize.ModeCheck && changeCount(result.Plan) != 0 {
+		message = strings.Join(append([]string{message}, receiptLines(result)...), "\n")
+	}
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
@@ -224,6 +227,9 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		}
 		message += "\nWrote " + strings.Join(realized.setupFiles, " and ") + "."
 	}
+	if mode != realize.ModeCheck {
+		message = strings.Join(append([]string{message}, receiptLines(realized)...), "\n")
+	}
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
@@ -232,6 +238,13 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
 	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changeCount(realized.Plan) != 0 {
+		if rest, repeat := strings.CutPrefix(result.Message, "Already installed "); repeat && changeCount(realized.Plan) != 0 {
+			// Locked earlier, but this run put the package's files in place.
+			result.Message = "Installed " + rest
+			if invocation.DryRun {
+				result.Message = "Would install " + rest
+			}
+		}
 		result.Message += "\n" + message
 	}
 	return result, nil
@@ -374,21 +387,10 @@ func uninstallError(ctx context.Context, err error) error {
 	return realizationError(ctx, err, cli.CommandUninstall)
 }
 
-// uninstallMessage names the removed release, how many targets were deleted
-// outright, how many kept unmanaged content, and the agents it covered. Under
-// --lock-only nothing was realized, so it names the follow-up instead.
+// uninstallMessage names the removed release, the native files it deleted, the
+// shared files it only edited, and the agents it covered. Under --lock-only
+// nothing was realized, so it names the follow-up instead.
 func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
-	deleted, spliced := 0, 0
-	for _, operation := range result.Plan.Operations {
-		if operation.Kind != realize.OperationRemove {
-			continue
-		}
-		if operation.AfterHash == "" {
-			deleted++
-			continue
-		}
-		spliced++
-	}
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
@@ -407,15 +409,41 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 		}
 		return message
 	}
-	effects := "Deleted %d target(s) and spliced %d shared target(s)"
-	if dryRun {
-		effects = "Would delete %d target(s) and splice %d shared target(s)"
+	remaining := map[string]bool{}
+	for _, target := range result.Plan.NextLedger.Targets {
+		remaining[target.Path] = true
 	}
-	message := fmt.Sprintf("%s %s.\n", verb, removed) + fmt.Sprintf(effects, deleted, spliced)
+	var deleted, spliced []string
+	for _, operation := range result.Plan.Operations {
+		destination := diagnostic.Escape(receiptPath(operation.Path))
+		switch {
+		case operation.Kind == realize.OperationRemove && operation.AfterHash == "":
+			if !slices.Contains(deleted, destination) {
+				deleted = append(deleted, destination)
+			}
+		case operation.Kind == realize.OperationRemove || operation.Kind == realize.OperationUpdate && remaining[operation.Path]:
+			spliced = append(spliced, destination)
+		}
+	}
+	message := fmt.Sprintf("%s %s", verb, removed)
 	if len(result.Agents) != 0 {
 		message += " for " + strings.Join(result.Agents, ", ")
 	}
-	return message + "."
+	message += "."
+	deletes, edits := "Deleted", "Edited"
+	if dryRun {
+		deletes, edits = "Would delete", "Would edit"
+	}
+	if len(deleted) != 0 {
+		message += "\n" + deletes + ": " + receiptList(deleted)
+	}
+	if len(spliced) != 0 {
+		message += "\n" + edits + " (other content kept): " + receiptList(spliced)
+	}
+	if len(deleted) == 0 && len(spliced) == 0 {
+		message += "\nNo native files to remove."
+	}
+	return message
 }
 
 func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {

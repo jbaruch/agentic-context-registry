@@ -15,6 +15,7 @@ stdout
 Dependency state is already current.
 Applied 11 realization change(s) for antigravity, codex.
 Wrote .agents/.gitignore and .agents/.acr-applied.json.
+github:jbaruch/coding-policy 1.0.0 -> .agents/skills/ (4 items), .codex/skills/ (4 items), AGENTS.md
 stderr
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.

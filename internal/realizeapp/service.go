@@ -122,6 +122,7 @@ type Result struct {
 	RolledBack      bool                 `json:"rolledBack,omitempty"`
 
 	setupFiles         []string
+	versions           map[string]string
 	dependencyRecovery string
 }
 
@@ -979,7 +980,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents, setupFiles: setupFiles}, runErr
+	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents, setupFiles: setupFiles, versions: receiptVersions(state.Lock.Dependencies)}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {
