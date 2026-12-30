@@ -29,8 +29,7 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 	initEvent := strings.Replace(claudeInit, "fixture-model", "claude-sonnet-4-6[1m]", 1)
 	_, path := fakeClaude(t, "printf '%s\\n' \"$@\" > \"$0.args\"\n/bin/cat > /dev/null\nprintf '%s\\n' '"+initEvent+"'\n/bin/cat \"$0.result\"\n")
 	writeFile(t, path+".result", string(result))
-	app := NewApplication(nil)
-	stdout, stderr := runQuality(t, app, project, 0, "review", "--model", "sonnet[1m]", "--runner", "claude", "--json")
+	exit, stdout, stderr := runReviewFixture(t, filepath.Dir(path), project, "", "--model", "sonnet[1m]", "--runner", "claude")
 	args, err := os.ReadFile(path + ".args")
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +38,7 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 		t.Fatalf("missing model arguments: %q", args)
 	}
 	out := decodeQuality(t, stdout)
-	if stderr != "" || !out.OK || len(out.Result.Skills) != 1 || out.Result.Skills[0].Path != "demo/SKILL.md" ||
+	if exit != 0 || stderr != "" || !out.OK || len(out.Result.Skills) != 1 || out.Result.Skills[0].Path != "demo/SKILL.md" ||
 		!strings.Contains(stdout, `"runner":"claude"`) || !strings.Contains(stdout, `"model":"claude-sonnet-4-6[1m]"`) {
 		t.Fatalf("explicit native review: %q / %q", stdout, stderr)
 	}

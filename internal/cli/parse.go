@@ -13,6 +13,9 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
+// MaxProjectReviewSkills bounds the native sessions started by one project review.
+const MaxProjectReviewSkills = 100
+
 type commandSpec struct {
 	command             Command
 	usage               string
@@ -192,7 +195,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandReview: {
 		command:          CommandReview,
-		usage:            "acr review [PATH] [--runner claude [--model NAME]] [--json]",
+		usage:            "acr review [PATH] [--runner AGENT [--model NAME]] [--json]",
 		summary:          "List available review runners or score project skills with an explicitly selected runner",
 		maximumArguments: 1,
 	},
@@ -332,8 +335,8 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 		invocation.SkillPackageRoot = flags.skillPackageRoot
 		invocation.SkillMaxLines = flags.skillMaxLines
 		if flags.skillReviewModel != "" && flags.skillReviewRunner == "" {
-			line.options = append([][]string{{"--runner", "claude"}}, line.options...)
-			return Invocation{}, false, usageError("--model requires --runner claude\nrun %s", line.recoveryCommand(command, nil))
+			line.options = append([][]string{{"--runner", "AGENT"}}, line.options...)
+			return Invocation{}, false, usageError("--model requires --runner AGENT\nchoose AGENT from acr review, then run %s", line.recoveryCommand(command, nil))
 		}
 		invocation.SkillReviewRunner = flags.skillReviewRunner
 		invocation.SkillReviewModel = flags.skillReviewModel
@@ -621,8 +624,8 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 					flags.evalRunner = value
 					continue
 				}
-				if value != "claude" {
-					return parsedFlags{}, nil, usageError("unsupported review runner %q\nuse --runner claude", value)
+				if flags.skillReviewRunner != "" {
+					return parsedFlags{}, nil, usageError("review accepts one --runner\nchoose one runner listed by acr review")
 				}
 				flags.skillReviewRunner = value
 			}
@@ -847,7 +850,7 @@ func unsupportedFlagError(spec commandSpec, name string) error {
 	return usageError("%s is not supported by %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
 }
 
-// ValidReviewModel checks the single argument passed to Claude Code.
+// ValidReviewModel checks the single argument passed to the native reviewer.
 func ValidReviewModel(name string) bool {
 	return name != "" && len(name) <= 100 && !strings.HasPrefix(name, "-") &&
 		strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
@@ -948,9 +951,12 @@ func helpFor(command Command) string {
 		builder.WriteString("  --repeats N         Plan 3, 4 or 5 repeats per scenario (default: 3)\n")
 	}
 	if command == CommandReview {
-		builder.WriteString("  PATH                Review one SKILL.md or skill directory (default: all project skills)\n")
-		builder.WriteString("  --runner claude      Use the native Claude Code CLI (omit to list detected runners without running them)\n")
-		builder.WriteString("  --model NAME         Select a Claude Code model or alias with --runner claude (default: Claude Code chooses)\n")
+		fmt.Fprintf(&builder, "  PATH                Review one SKILL.md or skill directory (default: all project skills, up to %d)\n", MaxProjectReviewSkills)
+		builder.WriteString("  --runner AGENT       Use claude-code (alias claude), codex, cursor, antigravity, grok or copilot.\n                      Omit for PATH lookup only. A bare agent is probed only with --runner cursor.\n")
+		builder.WriteString("                      Cursor trusts the temporary workspace. ACR removes its trust marker.\n")
+		builder.WriteString("                      Project reviews stop on runner failure and list unreviewed skills.\n                      If Copilot exhausts its monthly quota (HTTP 402), choose another --runner.\n")
+		builder.WriteString("  --model NAME         Select a native model or alias (requires --runner). Codex defaults to gpt-6.2-sol.\n")
+		builder.WriteString("                      JSON omits the model if neither requested nor reported, as seen with Antigravity.\n")
 	}
 	if spec.allowDryRun {
 		builder.WriteString("  --dry-run           Plan without applying changes\n")

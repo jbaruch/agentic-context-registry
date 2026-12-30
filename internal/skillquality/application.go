@@ -9,11 +9,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 const maxSkillBytes = 256 << 10
@@ -34,9 +36,9 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 		switch invocation.SkillReviewRunner {
 		case "":
 			return listReviewRunners(), nil
-		case "claude":
+		case "claude", "claude-code", "codex", "cursor", "antigravity", "grok", "copilot":
 		default:
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nuse --runner claude")
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nchoose a runner listed by acr review")
 		}
 	case cli.CommandLint:
 	default:
@@ -78,20 +80,42 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 	}
 	runner := app.runner
 	if runner == nil {
-		runner = claudeRunner{input: &invocation}
+		switch invocation.SkillReviewRunner {
+		case "codex":
+			runner = codexRunner{input: &invocation}
+		case "claude", "claude-code":
+			runner = claudeRunner{input: &invocation}
+		default:
+			runner = agentRunner{input: &invocation}
+		}
 	}
 	return reviewOne(ctx, invocation, runner, scoped)
 }
 
 func listReviewRunners() cli.Result {
-	const selection = "Select a runner explicitly with acr review --runner claude (add PATH to review one skill)."
-	instructions := "No supported runners detected. Install Claude Code on an absolute PATH entry. " + selection
 	runners := []string{}
-	message := instructions
-	if _, err := newClaudeRunner(); err == nil {
-		runners = append(runners, "claude")
-		instructions = selection
-		message = "Detected review runners: claude\n" + selection
+	for _, agent := range setup.SupportedAgents() {
+		if _, err := lookupReviewExecutable(agent); err == nil {
+			runners = append(runners, agent)
+		}
+	}
+	example := "AGENT"
+	if len(runners) > 0 {
+		example = runners[0]
+	}
+	selection := "Run acr review --runner " + example + " (add PATH to review one skill)."
+	instructions := selection
+	message := "Detected review runners: " + strings.Join(runners, ", ") + "\n" + selection
+	if len(runners) == 0 {
+		instructions = "Install a native agent CLI on an absolute PATH entry. " + selection
+		message = "No supported runners detected. " + instructions
+	}
+	if !slices.Contains(runners, "cursor") {
+		if _, err := absoluteExecutable("agent"); err == nil {
+			const hint = " If agent is your Cursor CLI, select --runner cursor."
+			message += hint
+			instructions += hint
+		}
 	}
 	return cli.Result{Message: message, Value: struct {
 		Runners      []string `json:"runners"`
