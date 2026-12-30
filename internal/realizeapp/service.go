@@ -221,8 +221,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if track {
 		desired.Project.EnableTrackedRealization()
 	}
-	dependenciesChanged := resolved != nil && resolved.Changed
-	result, err = service.runRootStateFrom(ctx, root, state, files, desired, selected, mode, dependenciesChanged, project, nil, nil, invocation)
+	result, err = service.runRootStateFrom(ctx, root, state, files, desired, selected, mode, project, nil, nil, invocation)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -335,7 +334,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
 	}
-	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, false, project, nil, nil, nil)
+	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil, nil)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -353,17 +352,17 @@ func (service *Service) RunState(ctx context.Context, projectDirectory string, s
 	if err != nil {
 		return Result{}, err
 	}
-	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, false, nil, nil, nil, nil)
+	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, nil, nil, nil, nil)
 }
 
 // ApplyStateFromWithVendorTrees applies migration state and the new vendor
 // packages it declares in the same journal. planVendors observes the project
 // under the mutation claim, after recovery.
 func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, project *realize.ProjectClaim, expected, state dependency.State, selected []string, planVendors func() (realize.VendorTreeChanges, error)) (Result, error) {
-	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, false, project, planVendors, nil, nil)
+	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, project, planVendors, nil, nil)
 }
 
-func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, dependenciesChanged bool, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery, invocation *cli.Invocation) (result Result, err error) {
+func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery, invocation *cli.Invocation) (result Result, err error) {
 	projectDirectory := root.Name()
 	tracked := state.Project.TrackRealized
 	if tracked {
@@ -893,12 +892,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	plan.Operations = operations
-	// Install and update can commit dependencies before planning any native files.
-	if mode == realize.ModeApply && !plan.HasChanges() && !dependenciesChanged {
-		notices = slices.DeleteFunc(notices, func(notice adapter.Notice) bool {
-			return notice.Code == adapter.CodeHookSkipped
-		})
-	}
 	if mode == realize.ModeApply && runErr == nil && receiptProblem != "" && appliedBefore.BeforeExists {
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "; "), TextMessage: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "\n")})
 	}

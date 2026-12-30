@@ -41,6 +41,11 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, r
 // Execute asks whatever the invocation needs, then delegates. Eligible
 // commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	if invocation.Command == cli.CommandInstall && !invocation.Reconcile {
+		if err := dependency.ValidateInstallSource(invocation); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	if application.interactive(invocation) && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
 		ctx = realizeapp.WithHostChoice(ctx, application.chooseHost)
 		ctx = realizeapp.WithSharingConfirmation(ctx, application.confirmSharing)
@@ -118,9 +123,6 @@ func (application *Application) setupInstall(ctx context.Context, invocation *cl
 		return nil, application.installSelection(ctx, invocation)
 	}
 	// Bind first setup to verification so the installer commits both together.
-	if err := dependency.ValidateInstallSource(*invocation); err != nil {
-		return nil, err
-	}
 	if !invocation.DryRun {
 		if err := realize.CheckSetupMutation(invocation.ProjectDirectory, invocation.Track); err != nil {
 			return nil, err

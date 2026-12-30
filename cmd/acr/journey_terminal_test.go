@@ -39,7 +39,7 @@ func journeyInitTerminalSuccess(t *testing.T) int {
 	if !strings.Contains(stderr.String(), "Which agents") {
 		t.Fatalf("the agent question was never asked: %q", stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "not one of the options") {
+	if !strings.Contains(stderr.String(), `Unknown choice "not-an-agent"`) {
 		t.Fatalf("an unparsable answer was accepted silently: %q", stderr.String())
 	}
 	state := loadJourneyState(t, project)
@@ -52,12 +52,11 @@ func journeyInitTerminalSuccess(t *testing.T) int {
 	return len(state.Project.Agents)
 }
 
-// journeyInitTerminalCancel proves an empty answer to a question with no
-// default declines rather than choosing something nobody asked for.
+// journeyInitTerminalCancel cancels an unanswered agent selection before setup writes.
 func journeyInitTerminalCancel(t *testing.T) int {
 	project := newJourneyProject(t, nil)
 	master, slave := openTerminalPair(t)
-	if _, err := master.WriteString("\n"); err != nil {
+	if _, err := master.WriteString("cancel\n"); err != nil {
 		t.Fatal(err)
 	}
 	before := project.snapshot()

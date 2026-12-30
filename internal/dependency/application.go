@@ -35,7 +35,7 @@ func NewApplicationWithPreflight(github GitHub, check InstallPreflight) *Applica
 	return app
 }
 
-// ValidateInstallSource checks explicit install notation before first-install
+// ValidateInstallSource checks explicit install notation before agent selection and
 // setup, using the same validation and CLI diagnostics as the dependency commands.
 func ValidateInstallSource(invocation cli.Invocation) error {
 	var err error

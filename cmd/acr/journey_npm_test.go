@@ -225,7 +225,6 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 				}
 			}
 			before := project.snapshot()
-			t.Setenv("PATH", tools)
 
 			// Only the seeded setup uses the in-process registry. The shipped
 			// binary and its realized hook encounter the same local outage.
@@ -241,14 +240,15 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			t.Setenv("HTTPS_PROXY", proxy.URL)
 			t.Setenv("NO_PROXY", "")
 			t.Setenv("no_proxy", "")
+			env := environmentWith("PATH", tools)
 			args := []string{"freshness", "run", "--project", project.root, "--json"}
 			if tc.requested != "latest" {
-				stdout, stderr, status := runACR(t, binary, append(args, "--policy", "outdated"), os.Environ())
+				stdout, stderr, status := runACR(t, binary, append(args, "--policy", "outdated"), env)
 				if status != 0 || stderr != "" || calls.Load() != 0 || len(journeyResult(t, stdout)["outdated"].([]any)) != 0 {
 					t.Fatalf("outdated exact pin exit %d, requests %d, stdout %q, stderr %q", status, calls.Load(), stdout, stderr)
 				}
 			}
-			stdout, stderr, status := runACR(t, binary, args, os.Environ())
+			stdout, stderr, status := runACR(t, binary, args, env)
 			message := strings.TrimSuffix(stderr, "\n")
 			if status != 1 || calls.Load() != 1 || !strings.HasPrefix(message, "freshness_offline: Freshness could not reach the public npm registry.") {
 				t.Fatalf("direct exit %d, requests %d, stderr %q", status, calls.Load(), stderr)
@@ -263,18 +263,19 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			// through both the immediate manual retry and the automatic retry.
 			store := freshness.Store{BaseDirectory: t.TempDir()}
 			t.Setenv("ACR_STATE_HOME", store.BaseDirectory)
-			// Keep a duplicate capture descriptor until the worker exits. This
-			// lets the test start the next session after any late notice is ready.
-			hookArgs := []string{"-c", `exec 3>&1; exec /bin/bash "$@"`, "bash", hook, "--policy", tc.policy}
-			stdout, stderr, status = runACR(t, "/bin/bash", hookArgs, os.Environ())
+			env = environmentWith("PATH", tools)
+			hookArgs := []string{"-c", journeySessionScript(t, hook), hook, "--policy", tc.policy}
+			stdout, stderr, status = runACR(t, "/bin/bash", hookArgs, env)
+			want := "Session-start status — freshness:\n"
 			if status == 0 && stdout == "" && stderr == "" && calls.Load() == 2 {
-				stdout, stderr, status = runACR(t, "/bin/bash", hookArgs, os.Environ())
+				stdout, stderr, status = runACR(t, "/bin/bash", hookArgs, env)
+				want += "From an earlier session's check. The project may have changed since:\n"
 			}
 			var payload struct {
 				HookSpecificOutput struct{ HookEventName, AdditionalContext string }
 			}
 			if status != 0 || stderr != "" || json.Unmarshal([]byte(stdout), &payload) != nil || calls.Load() != 2 ||
-				payload.HookSpecificOutput.HookEventName != "SessionStart" || payload.HookSpecificOutput.AdditionalContext != "Session-start status — freshness:\n"+message {
+				payload.HookSpecificOutput.HookEventName != "SessionStart" || payload.HookSpecificOutput.AdditionalContext != want+message {
 				t.Fatalf("hook exit %d, requests %d, stdout %q, stderr %q", status, calls.Load(), stdout, stderr)
 			}
 			record, usable, err := store.Read(project.root)
@@ -286,11 +287,11 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			if !strings.Contains(retry, " "+tc.retry+" --project ") {
 				t.Fatalf("unexpected recovery command %q", retry)
 			}
-			_, stderr, status = runACR(t, "/bin/sh", []string{"-c", retry}, os.Environ())
+			_, stderr, status = runACR(t, "/bin/sh", []string{"-c", retry}, env)
 			if status != 1 || calls.Load() != 3 || !strings.Contains(stderr, tc.lookup) {
 				t.Fatalf("manual retry exit %d, requests %d, stderr %q", status, calls.Load(), stderr)
 			}
-			stdout, _, status = runACR(t, binary, args, os.Environ())
+			stdout, _, status = runACR(t, binary, args, env)
 			retryEnvelope := journeyEnvelope(t, stdout)
 			retryResult, ok := retryEnvelope["result"].(map[string]any)
 			if status != 1 || calls.Load() != 3 || retryEnvelope["ok"] != false || !ok || retryResult["throttled"] != true || retryResult["lastOutcome"] != "offline" {
@@ -338,18 +339,13 @@ func TestTimedOutSessionRecordsAttempt(t *testing.T) {
 	// Expire the deadline when the real CLI is waiting on the registry.
 	// An early CLI exit also wakes the supervisor so it can report the error.
 	hook := project.path(nativeHookExecutable(".codex", "jbaruch/agentic-context-registry", "freshness-session-start", "session-start.sh"))
-	source, err := os.ReadFile(hook)
-	if err != nil {
-		t.Fatal(err)
-	}
-	source = bytes.Replace(source, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = 0"), 1)
-	source = bytes.Replace(source, []byte("start_new_session=True)"), []byte("start_new_session=True)\n        import select\n        select.select([3, check.stdout], [], [])"), 1)
-	if err := os.WriteFile(hook, source, 0755); err != nil {
-		t.Fatal(err)
-	}
-	// Keep descriptor 4 until the worker exits, including a late delivery.
-	command := exec.Command("/bin/bash", "-c", `exec 4>&1; exec /bin/bash "$@"`, "bash", hook, "--policy", "outdated")
-	command.ExtraFiles = []*os.File{ready}
+	source := journeySessionScript(t, hook)
+	source = strings.Replace(source, "CHECK_TIMEOUT = 60", "CHECK_TIMEOUT = 0", 1)
+	// Keep only the test's registry signal across detachment.
+	source = strings.Replace(source, "os.closerange(3, done)", "os.close(3); os.closerange(6, done)", 1)
+	source = strings.Replace(source, "start_new_session=True)", "start_new_session=True)\n        select.select([5, check.stdout], [], [])", 1)
+	command := exec.Command("/bin/bash", "-c", source, hook, "--policy", "outdated")
+	command.ExtraFiles = []*os.File{nil, nil, ready} // The hook uses 3 and 4.
 	if out, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("session hook: %s, %v", out, err)
 	}

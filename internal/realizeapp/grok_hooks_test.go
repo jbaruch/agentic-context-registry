@@ -642,7 +642,13 @@ func checkFreshnessDispatch(t *testing.T, root, probe string, agents []string, p
 				}
 			}
 		}
-		if got := string(readProjectFile(t, root, host.id+".log")); got != want {
+		got := string(readProjectFile(t, root, host.id+".log"))
+		// In Grok the hook exits while its check is still running.
+		for deadline := time.Now().Add(10 * time.Second); got != want && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+			got = string(readProjectFile(t, root, host.id+".log"))
+		}
+		if got != want {
 			t.Errorf("%s loading %v: freshness calls = %q, want %q", host.id, host.loads, got, want)
 		}
 	}

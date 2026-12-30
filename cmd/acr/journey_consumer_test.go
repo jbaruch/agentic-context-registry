@@ -192,10 +192,9 @@ func journeyInstallSuccess(t *testing.T) int {
 		if !policy.release && github.RequestCount("/releases") != 0 {
 			t.Fatalf("commit install consulted releases: %v", github.Requests())
 		}
-		// The archive redirect stays inside the trusted origin and carries the
-		// credential there, which is what makes a private package installable.
-		if !github.AuthorizationSeenOn(journeyAPIHost) || !github.AuthorizationSeenOn(journeyCodeloadHost) {
-			t.Fatalf("%s install did not authenticate through the archive redirect", policy.name)
+		// The API needs the credential; the archive URL carries its own access.
+		if !github.AuthorizationSeenOn(journeyAPIHost) || github.AuthorizationSeenOn(journeyCodeloadHost) {
+			t.Fatalf("%s install must authenticate to the API and not to the archive host", policy.name)
 		}
 		proven++
 	}
