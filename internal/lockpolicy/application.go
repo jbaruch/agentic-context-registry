@@ -44,7 +44,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	preview := invocation.DryRun || invocation.Command == cli.CommandValidate
 	managePolicy := !preview
 	switch invocation.Command {
-	case cli.CommandUpdate, cli.CommandResume, cli.CommandValidate:
+	case cli.CommandUpdate, cli.CommandResume, cli.CommandValidate, cli.CommandCheck:
 		managePolicy = false
 	case cli.CommandMigrate:
 		if invocation.Subcommand != "tessl" {
@@ -63,9 +63,12 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return result, applyError(commandErr, err, invocation.ProjectDirectory)
 	}
 	defer root.Close()
-	if invocation.Command == cli.CommandRealize {
+	if invocation.Command == cli.CommandCheck || invocation.Command == cli.CommandRealize {
 		if err := dependency.CheckMissingProjectLock(root, runtime.GOOS); err != nil {
 			return cli.Result{}, err
+		}
+		if invocation.Command == cli.CommandCheck {
+			return application.inner.Execute(ctx, invocation)
 		}
 	}
 	// State the command cannot load is the command's to refuse.

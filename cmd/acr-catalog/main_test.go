@@ -156,7 +156,7 @@ func TestRunRefusesSharedOrUnsupportedCredentials(t *testing.T) {
 			out := filepath.Join(directory, "catalog.json")
 			var stdout, stderr bytes.Buffer
 			exit := run(context.Background(), []string{"-prior", prior, "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr)
-			if exit != 1 || stdout.Len() != 0 || len(github.requests) != 0 || !strings.Contains(stderr.String(), "dedicated GitHub App installation") {
+			if exit != 1 || stdout.Len() != 0 || len(github.requests) != 0 || !strings.Contains(stderr.String(), "GitHub App installation") {
 				t.Fatalf("exit=%d stdout=%q stderr=%q requests=%d", exit, &stdout, &stderr, len(github.requests))
 			}
 			if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
@@ -203,7 +203,7 @@ func TestRunReportsOutputFailures(t *testing.T) {
 
 func TestRunHelp(t *testing.T) {
 	var out, diag bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, nil, nil, &out, &diag); code != 0 || !strings.Contains(diag.String(), "acr-catalog (-prior FILE | -bootstrap) -out FILE") || !strings.Contains(diag.String(), "dedicated") || !strings.Contains(diag.String(), "acr-catalog -prior catalog.json -out next.json") || !strings.Contains(diag.String(), "skipped") {
+	if code := run(context.Background(), []string{"--help"}, nil, nil, &out, &diag); code != 0 || !strings.Contains(diag.String(), "acr-catalog (-prior FILE | -bootstrap) -out FILE") || !strings.Contains(diag.String(), "read-only token for public repositories") || !strings.Contains(diag.String(), "acr-catalog -prior catalog.json -out next.json") || !strings.Contains(diag.String(), "skipped") {
 		t.Fatalf("help returned %d, %q", code, &diag)
 	}
 }

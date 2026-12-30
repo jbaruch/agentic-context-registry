@@ -32,6 +32,10 @@ func removalSteps(project, worktree, survivor, digest string) []string {
 }
 
 func reconcileCommand(digest, survivor string) string {
+	if survivor == "" {
+		// The caller will select a surviving checkout after removing this one.
+		return "acr reconcile-exclusion " + diagnostic.ShellQuote(digest)
+	}
 	return cli.ProjectCommand(survivor, "acr", "reconcile-exclusion", digest)
 }
 

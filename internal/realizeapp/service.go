@@ -3,7 +3,6 @@
 package realizeapp
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -119,14 +118,13 @@ var errUnlocked = errors.New("not every declared dependency is locked")
 
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
-	EvidenceChanges []realize.Operation          `json:"-"`
-	SkillAliases    map[string]map[string]string `json:"-"` // skill name -> discovery tree -> written tree
-	SkillLayout     adapter.SkillLayout          `json:"-"`
-	PackageContents *cli.PackageContents         `json:"-"`
-	Agents          []string                     `json:"agents"`
-	Plan            realize.Plan                 `json:"plan"`
-	Notices         []adapter.Notice             `json:"notices,omitempty"`
-	RolledBack      bool                         `json:"rolledBack,omitempty"`
+	EvidenceChanges []realize.Operation  `json:"-"`
+	SkillLayout     adapter.SkillLayout  `json:"-"`
+	PackageContents *cli.PackageContents `json:"-"`
+	Agents          []string             `json:"agents"`
+	Plan            realize.Plan         `json:"plan"`
+	Notices         []adapter.Notice     `json:"notices,omitempty"`
+	RolledBack      bool                 `json:"rolledBack,omitempty"`
 
 	dependencyRecovery string
 }
@@ -196,23 +194,13 @@ func (service *Service) ApplyResolved(ctx context.Context, projectDirectory stri
 	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, publishCache, &resolved, nil)
 }
 
-// RefreshResolved applies the session update using the persisted skill layout.
-func (service *Service) RefreshResolved(ctx context.Context, projectDirectory string, resolved dependency.ChangeResult) (Result, error) {
-	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, false, &resolved, &cli.Invocation{Command: cli.CommandFreshness})
-}
-
-func textOutput(invocation *cli.Invocation) bool {
-	return invocation != nil && invocation.Output == cli.OutputText
-}
-
 func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool, resolved *dependency.ChangeResult, invocation *cli.Invocation) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
 		return Result{}, err
 	}
 	defer root.Close()
-	// A read-only check validates the project schema before reporting a missing lock.
-	if resolved == nil && (mode != realize.ModeCheck || service.platform == "windows") {
+	if resolved == nil {
 		if err := dependency.CheckMissingProjectLock(root, service.platform); err != nil {
 			return Result{}, err
 		}
@@ -226,6 +214,11 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	needsAdmission := runtime.GOOS == "windows" && mode == realize.ModeApply && errors.As(err, &pending)
 	if err != nil && !needsAdmission {
 		return Result{}, err
+	}
+	// Only a command that resolves dependencies upgrades a stale agents.yaml.
+	load := dependency.LoadRootStateForEdit
+	if mode == realize.ModeCheck || resolved == nil {
+		load = dependency.LoadRootStateFiles
 	}
 	var rolledBack bool
 	var project *realize.ProjectClaim
@@ -260,7 +253,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 				return Result{}, err
 			}
 		} else {
-			rolledBack, err = service.recoverForApply(ctx, project, nil, nil)
+			rolledBack, err = service.recoverForApply(ctx, project, load, nil, nil)
 			if err != nil {
 				return Result{RolledBack: rolledBack}, err
 			}
@@ -274,15 +267,11 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			if mode == realize.ModeDryRun && len(selected) == 0 && errors.As(err, &pending) && pending.Phase == realize.PendingRollback {
 				// The rooted loader validates both state and the realization ledger.
 				if state, _, loadErr := dependency.LoadRootStateForEdit(root); loadErr == nil && len(state.Project.Agents) == 0 {
-					return Result{}, errNoAgentsSelected
+					return Result{}, noAgentsSelected(cli.RecoveryProject(ctx, root.Name()), nil)
 				}
 			}
 			return Result{}, err
 		}
-	}
-	load := dependency.LoadRootStateForEdit
-	if mode == realize.ModeCheck {
-		load = dependency.LoadRootStateFiles
 	}
 	state, files, err := load(root)
 	if err != nil {
@@ -312,7 +301,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	result.RolledBack = rolledBack
 	// A healthy check already verified local packages during materialization.
 	var local *dependency.LocalSourceError
-	if mode == realize.ModeCheck && textOutput(invocation) && result.dependencyRecovery == "" && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
+	if mode == realize.ModeCheck && invocation != nil && invocation.Output == cli.OutputText && result.dependencyRecovery == "" && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
 		result.dependencyRecovery = dependency.RecoveryAdvice(root.Name(), state)
 	}
 	return result, err
@@ -345,13 +334,13 @@ func (service *Service) checkWindowsPackages(ctx context.Context, state dependen
 	return resolver.CheckWindowsPackages(ctx, state)
 }
 
-func (service *Service) recoverForApply(ctx context.Context, project *realize.ProjectClaim, before []realize.StateFile, proposed []dependency.LockedDependency) (bool, error) {
+func (service *Service) recoverForApply(ctx context.Context, project *realize.ProjectClaim, load func(*os.Root) (dependency.State, []realize.StateFile, error), before []realize.StateFile, proposed []dependency.LockedDependency) (bool, error) {
 	root := project.Root()
 	// Check live and recovered local rows before journal recovery can write.
 	if err := dependency.AuthorizeRootRecovery(root); err != nil {
 		return false, err
 	}
-	if state, files, loadErr := dependency.LoadRootStateForEdit(root); loadErr != nil {
+	if state, files, loadErr := load(root); loadErr != nil {
 		// Only rollback can repair unreadable state. Refuse before recovery
 		// can clean abandoned staging.
 		journal, committed, err := realize.RootRecoveryBeforeImages(root)
@@ -414,17 +403,21 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
 	ctx = dependency.WithPackageCache(ctx, root, false)
+	ctx = context.WithValue(ctx, installCompilerKey{}, cli.Invocation{Command: cli.CommandFreshness})
 	project, err := realize.ClaimRootProjectContext(ctx, root)
 	if err != nil {
 		return Result{}, err
 	}
 	defer func() { err = errors.Join(err, project.Close()) }()
-	rolledBack, err := service.recoverForApply(ctx, project, before, state.Lock.Dependencies)
+	rolledBack, err := service.recoverForApply(ctx, project, dependency.LoadRootStateForEdit, before, state.Lock.Dependencies)
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
 	}
 	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil, &cli.Invocation{Command: cli.CommandFreshness})
 	result.RolledBack = rolledBack
+	if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok {
+		return result, blockedFailure(files, "", cli.ProjectCommand(root.Name(), "acr", "install"))
+	}
 	return result, err
 }
 
@@ -452,7 +445,9 @@ func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, proje
 }
 
 func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery, invocation *cli.Invocation) (result Result, err error) {
+	ctx = adapter.WithSkillSettings(ctx)
 	projectDirectory := root.Name()
+	realizeCommand := cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "realize")
 	tracked := state.Project.TrackRealized
 	if tracked {
 		ctx = realize.WithoutGitExclusion(ctx)
@@ -482,16 +477,16 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	// Grok reads what configured agents write and what an omitted agent keeps.
-	retainedAgents, retainedShared := retainedOutputs(carried)
+	retainedAgents, retainedShared := dependency.OutputOwners(carried)
 	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
 	visible := adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
 	skillLayout := visible.SkillLayout(ctx)
 
 	// A shared-only ledger can be reconciled by the coordinator alone.
 	if len(agentIDs) == 0 {
-		owners, shared := retainedOutputs(committed)
+		owners, shared := dependency.OutputOwners(committed)
 		if !shared || len(owners) != 0 {
-			return Result{}, errNoAgentsSelected
+			return Result{}, noAgentsSelected(cli.RecoveryProject(ctx, root.Name()), owners)
 		}
 	}
 	adapters, agentIDs, err := selectAdapters(agentIDs, skillLayout)
@@ -514,11 +509,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, err
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
-		return Result{}, diagnostic.WithAdvice(errUnlocked, "run '"+cli.ProjectCommand(projectDirectory, "acr", "install")+"' before realization")
+		return Result{}, diagnostic.WithAdvice(errUnlocked, "run `"+cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "install")+"` before realization")
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
-	evidence, err := readCheckoutEvidence(ctx, root, committed, mode, selected)
+	evidence, err := readCheckoutEvidence(ctx, root, committed, mode)
 	if err != nil {
 		return Result{}, err
 	}
@@ -533,7 +528,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	retry := cli.RealizeRecoveryCommand(ctx, projectDirectory, selected, mode == realize.ModeDryRun)
 	receiptAdvice := []string{
-		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run '" + retry + "'",
+		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run `" + realizeCommand + "`",
 		"preserve shared files and .agents/registry.lock (see docs/troubleshooting.md)",
 	}
 	defer func() {
@@ -566,9 +561,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	packages := make([]adapter.Package, 0, len(state.Lock.Dependencies))
 	var contents cli.PackageContents
 	var cleanups []func() error
-	// JSON callers rely on the original first materialization failure.
-	textCheck := mode == realize.ModeCheck && textOutput(invocation)
-	var firstLocalFailure *MaterializationError
+	var firstLocalFailure error
 	defer func() {
 		for index := len(cleanups) - 1; index >= 0; index-- {
 			err = errors.Join(err, cleanups[index]())
@@ -589,18 +582,24 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 			failure := &MaterializationError{Source: locked.Source, Err: loadErr}
 			var local *dependency.LocalSourceError
-			if textCheck && errors.As(loadErr, &local) {
+			if mode == realize.ModeCheck && errors.As(loadErr, &local) {
 				// A removal suggestion also depends on the remaining packages.
 				if firstLocalFailure == nil {
 					firstLocalFailure = failure
 				}
 				continue
 			}
-			if textCheck {
+			if mode == realize.ModeCheck {
+				combined := errors.Join(firstLocalFailure, failure)
 				if missing := dependency.UnavailableLocalDirectories(projectDirectory, state.Project); missing != "" {
-					// Keep the first failure's CLI code while reporting both blockers.
-					advice := diagnostic.Escape(failure.Error()) + "\n" + missing + "\nRestore the local directories and resolve the package error before retrying."
-					return Result{dependencyRecovery: advice}, cmp.Or(firstLocalFailure, failure)
+					detail := diagnostic.Escape(failure.Error()) + "\n" + missing + "\nRestore the local directories and resolve the package error before retrying."
+					if errors.As(firstLocalFailure, &local) {
+						detail = diagnostic.Escape(local.Error()) + "\n" + detail
+					}
+					return Result{dependencyRecovery: detail}, combined
+				}
+				if firstLocalFailure != nil {
+					return Result{dependencyRecovery: diagnostic.AdviceText(combined)}, combined
 				}
 			}
 			return Result{}, failure
@@ -676,8 +675,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
-	blockers := unownedOutputs{}
-	install, _ := ctx.Value(installCompilerKey{}).(bool)
+	blockers := adapter.BlockedOutputs{}
+	compiler := projectCompiler(ctx)
 	var intents []realize.Intent
 	var notices []adapter.Notice
 	grokHookLayout, copilotHookLayout := false, false
@@ -754,7 +753,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				return Result{}, err
 			}
 		}
-		coordinator, coordinatorErr := adapter.NewCoordinator(projectCompiler(ctx), adapters...)
+		coordinator, coordinatorErr := adapter.NewCoordinator(compiler, adapters...)
 		if coordinatorErr != nil {
 			return Result{}, coordinatorErr
 		}
@@ -768,7 +767,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if service.publicationLayout {
 			render = coordinator.RenderForPublication
 		}
-		coordinator.CompareUnowned = install || len(committed.Targets) == 0
+		coordinator.CompareUnowned = compiler.CompareUnowned || len(committed.Targets) == 0
 		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
 		if extra, ok := errors.AsType[*adapter.ProjectionConflicts](err); ok && coordinator.CompareUnowned {
 			maps.Copy(blockers, extra.Paths)
@@ -783,7 +782,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	for _, declaration := range state.Project.Dependencies {
 		if declaration.Requested == dependency.RequestedLocal {
-			message, text := dependency.LocalNotice(ctx, projectDirectory, declaration)
+			message, text := dependency.LocalNotice(projectDirectory, declaration)
 			notices = append(notices, adapter.Notice{Code: "local_dependency", Message: message, TextMessage: text})
 		}
 	}
@@ -860,14 +859,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err := checkRecoveryReceipt(root, appliedBefore, legacy, blockers, intents...); err != nil {
 			return Result{}, err
 		}
-	} else if install {
+	} else if compiler.CompareUnowned {
 		// A new package can also collide in a project that already has a ledger.
-		owned := make(map[string]bool, len(committed.Targets))
-		for _, target := range committed.Targets {
-			owned[target.Path] = true
-		}
-		unowned := slices.DeleteFunc(slices.Clone(intents), func(intent realize.Intent) bool { return owned[intent.Path] })
-		if err := checkRecoveryReceipt(root, realize.StateFile{}, realize.Ledger{}, blockers, unowned...); err != nil {
+		if err := checkUnownedIntents(root, committed, blockers, intents); err != nil {
 			return Result{}, err
 		}
 	}
@@ -921,9 +915,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		case len(activeCompanions) > 0:
 			recovery = fmt.Sprintf(" ACR registers this hook for %s in this realization.", strings.Join(activeCompanions, ", "))
 		case slices.ContainsFunc(state.Project.Agents, deliversHooks):
-			recovery = " Run " + cli.ProjectCommand(projectDirectory, "acr", "realize") + " without --agent to register this hook for the compatible agents already in agents.yaml."
+			recovery = " Run " + realizeCommand + " without --agent to register this hook for the compatible agents already in agents.yaml."
 		default:
-			recovery = " Add claude-code, codex, or cursor to agents.yaml and run " + cli.ProjectCommand(projectDirectory, "acr", "realize") + " to register this hook for that agent."
+			recovery = " Add claude-code, codex, or cursor to agents.yaml and run " + realizeCommand + " to register this hook for that agent."
 		}
 		for i := range notices {
 			if notices[i].Code == adapter.CodeHookSkipped && strings.HasPrefix(notices[i].Message, "Antigravity skipped") {
@@ -931,13 +925,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 	}
-	skillAliases := map[string]map[string]string{}
 	if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
 		skills, err := realizedSkillTrees(root, intents, carried)
 		if err != nil {
 			return Result{}, err
 		}
-		if err := refuseStaleSkills(ctx, root, selected, scoped, skillLayout, skills, intents, skillAliases); err != nil {
+		if err := refuseStaleSkills(ctx, root, selected, scoped, state.Project.SharedSkills, skillLayout, skills); err != nil {
 			return Result{}, err
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
@@ -952,8 +945,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				}
 				return Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s would retain extra copies of %s in %s. No native files were written. Run %s", conflict.Agents[0], name, strings.Join(conflict.Trees, " and "), cli.RecoveryCommand(ctx, cli.CommandRealize, []string{}))
 			}
-			noticeTrees := append(slices.Clone(skills[name]), slices.Sorted(maps.Keys(skillAliases[name]))...)
-			for _, notice := range skillLayout.VisibleTrees(noticeTrees).Notices(projectDirectory) {
+			for _, notice := range skillLayout.VisibleTrees(skills[name]).Notices(projectDirectory) {
 				if !slices.Contains(notices, notice) {
 					notices = append(notices, notice)
 				}
@@ -965,11 +957,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, fmt.Errorf("Antigravity loads package skills from %s, which this --agent selection leaves as it is. Run %s without --agent to use every agent in agents.yaml", realize.SharedSurfaceRoot, cli.ProjectCommand(projectDirectory, "acr", "realize"))
 	}
 	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
-		preview := cli.AgentProjectCommand(projectDirectory, selected, "realize", "--dry-run")
-		if service.publicationLayout {
-			preview = "acr publish --dry-run in the package directory"
-		}
-		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity, projectDirectory, preview); err != nil {
+		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity, projectDirectory, selected); err != nil {
 			return Result{}, err
 		}
 	}
@@ -1077,7 +1065,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				expectedFiles == nil && !reflect.DeepEqual(expected, live) {
 				return nil, &ConcurrentStateChangeError{}
 			}
-			if err := refuseTrackedApplied(ctx, root, selected); err != nil {
+			if err := refuseTrackedApplied(ctx, root); err != nil {
 				return nil, err
 			}
 		}
@@ -1092,7 +1080,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				return nil, err
 			}
 			if len(live.UnlockedLocalPaths()) != 0 {
-				if err := checkRecoveryReceipt(root, appliedBefore, merged, unownedOutputs{}); err != nil {
+				if err := checkRecoveryReceipt(root, appliedBefore, merged, adapter.BlockedOutputs{}); err != nil {
 					return nil, err
 				}
 			}
@@ -1166,6 +1154,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var evidenceChanges []realize.Operation
 	operations := plan.Operations[:0]
 	for _, operation := range plan.Operations {
+		if runErr == nil && !state.Project.SharedSkills && strings.HasPrefix(operation.Path, realize.SharedSurfaceRoot+"/") &&
+			operation.Kind == realize.OperationRemove && !operation.DeletesFile() && operation.OwnershipBefore == realize.OwnershipGenerated {
+			command := "git -C " + diagnostic.ShellQuote(projectDirectory) + " --literal-pathspecs rm --cached"
+			file := " -- " + diagnostic.ShellQuote(operation.Path)
+			notices = append(notices, adapter.Notice{Code: "tracked_shared_skill_retained", Path: operation.Path,
+				Message: "Git tracks this file. To stop tracking it and keep the working copy, run:\n" + command + file +
+					"\nIf Git refuses, save both the staged and working versions. Then run this command, which drops the staged version:\n" + command + " -f" + file + "\nMove the reviewed copy outside the skill folders, then run:\n" + cli.ProjectCommand(projectDirectory, "acr", "realize")})
+		}
 		if operation.Path == appliedPath || operation.Path == appliedIgnorePath {
 			if operation.Kind != realize.OperationPreserve {
 				evidenceChanges = append(evidenceChanges, operation)
@@ -1179,7 +1175,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "; "), TextMessage: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "\n")})
 	}
 	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && plan.HasChanges() {
-		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or '" + cli.ProjectCommand(projectDirectory, "acr", "verify", "--json") + "') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
+		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or `" + cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "verify", "--json") + "`) and stage the intended files and state. For reviewed files Git already ignores, use `" + cli.GitCommand(projectDirectory, "--literal-pathspecs", "add", "-f", "--", "PATH") + "` for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
 	}
 	for _, note := range plan.TransactionNotes {
 		if note.Message != "" {
@@ -1189,7 +1185,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, SkillAliases: skillAliases, SkillLayout: skillLayout, EvidenceChanges: evidenceChanges, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
+	return Result{Agents: agentIDs, SkillLayout: skillLayout, EvidenceChanges: evidenceChanges, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {
@@ -1328,7 +1324,7 @@ func retainedFreshnessCommand(project adapter.Snapshot, carried realize.Ledger, 
 				continue
 			}
 			if err != nil {
-				return "", err
+				return "", adapter.BlockedFile(target.Path, err)
 			}
 			if (isTranslator || entry.ArtifactKind == realize.ArtifactFile) && file.Hash != entry.ManagedHash {
 				return "", diagnostic.WithAdvice(fmt.Errorf("retained freshness input %s has changed", target.Path), "restore the managed file and retry")
@@ -1343,7 +1339,7 @@ func retainedFreshnessCommand(project adapter.Snapshot, carried realize.Ledger, 
 			case entry.ArtifactKind == realize.ArtifactStructuredEntry:
 				command, err = preserve.ManagedSessionStartCommand(target.Path, file.Content, entry.ManagedHash)
 				if err != nil {
-					return "", diagnostic.WithAdvice(err, "restore the recorded SessionStart handler, including its field order, and retry")
+					return "", adapter.BlockedFile(target.Path, err)
 				}
 			}
 		}
@@ -1375,25 +1371,6 @@ func retainedHookAdapters(carried realize.Ledger) adapter.Selection {
 		}
 	}
 	return adapter.Selection{Agents: kept}
-}
-
-// retainedOutputs names the agents whose outputs a subset run keeps, and
-// whether it keeps the shared skill surface.
-func retainedOutputs(carried realize.Ledger) ([]string, bool) {
-	var agents []string
-	shared := false
-	for _, target := range carried.Targets {
-		if target.Owner == realize.OwnerCoordinator {
-			shared = true
-			continue
-		}
-		for _, entry := range target.Entries {
-			if !slices.Contains(agents, entry.Adapter) {
-				agents = append(agents, entry.Adapter)
-			}
-		}
-	}
-	return agents, shared
 }
 
 // Include a retained tree only if one of its recorded skills still exists
@@ -1433,118 +1410,41 @@ func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize
 	return trees, nil
 }
 
-// After a lock or selection change, only an owned, untracked skill will
-// actually be retired. Report the other visible copies before applying.
-func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, layout adapter.SkillLayout, skills map[string][]string, intents []realize.Intent, aliases map[string]map[string]string) error {
-	candidates, err := grokSkillCopies(root, layout.UnownedRoots("grok", nil), skills, intents)
-	if err != nil {
-		return err
-	}
-	project, err := filepath.EvalSymlinks(root.Name())
-	if err != nil {
-		return err
-	}
-	planned := map[string]bool{}
-	for _, intent := range intents {
-		if intent.Action == realize.ActionEnsure {
-			file := filepath.Join(project, filepath.FromSlash(intent.Path))
-			planned[file] = false
-			for dir := filepath.Dir(file); dir != project; dir = filepath.Dir(dir) {
-				planned[dir] = true
-			}
-		}
-	}
-	for name, written := range skills {
-		for _, tree := range layout.UnownedRoots("cursor", written) {
-			filename := path.Join(tree, name, "SKILL.md")
-			// A missing descriptor can appear through a directory link when its writer repairs it.
-			_, statErr := os.Stat(filepath.Join(root.Name(), filepath.FromSlash(filename)))
-			missing := errors.Is(statErr, os.ErrNotExist)
-			if statErr != nil && !missing {
-				return statErr
-			}
-			resolved, err := plannedDiscoveryPath(filepath.Join(project, filepath.FromSlash(filename)), planned)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			alias := false
-			for _, writer := range written {
-				source, err := plannedDiscoveryPath(filepath.Join(project, filepath.FromSlash(writer), name, "SKILL.md"), planned)
-				if err != nil {
-					return err
-				}
-				if source == resolved {
-					if aliases[name] == nil {
-						aliases[name] = map[string]string{}
-					}
-					aliases[name][tree] = writer
-					alias = true
-					break
-				}
-			}
-			if alias || missing {
-				continue
-			}
-			candidates = append(candidates, filename)
-		}
-	}
-	owned := map[string]bool{}
+// Realization leaves a retired tracked skill file in place. Refuse one that
+// Grok or Cursor would still load beside the skill's current copy.
+func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, sharedSkills bool, layout adapter.SkillLayout, skills map[string][]string) error {
+	var retiring []string
 	for _, target := range scoped.Targets {
-		owned[target.Path] = target.Ownership == realize.OwnershipGenerated
-	}
-	var extra, retiring []string
-	for _, filename := range candidates {
-		if owned[filename] {
-			retiring = append(retiring, filename)
-		} else {
-			extra = append(extra, filename)
-		}
-	}
-	if len(retiring) > 0 {
-		tracked, err := realize.RootTrackedPaths(ctx, root, retiring)
-		if err != nil {
-			return err
-		}
-		for _, filename := range retiring {
-			if tracked[filename] {
-				extra = append(extra, filename)
-			}
-		}
-	}
-	if len(extra) == 0 {
-		return nil
-	}
-	slices.Sort(extra)
-	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Move the listed skill directories outside the discovery roots (for a linked directory, remove the discovery link), then run:\n%s", strings.Join(slices.Compact(extra), ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
-}
-
-// Resolve the nearest existing component, including a dangling discovery
-// link whose target realization is about to create.
-func plannedDiscoveryPath(file string, planned map[string]bool) (string, error) {
-	var suffix []string
-	for dir := file; ; dir = filepath.Dir(dir) {
-		info, err := os.Lstat(dir)
-		if errors.Is(err, os.ErrNotExist) && filepath.Dir(dir) != dir {
-			suffix = append(suffix, filepath.Base(dir))
+		parts := strings.SplitN(target.Path, "/", 3)
+		if len(parts) != 3 || path.Base(target.Path) != "SKILL.md" || target.Ownership != realize.OwnershipGenerated ||
+			!sharedSkills && parts[0]+"/"+parts[1] == realize.SharedSurfaceRoot {
 			continue
 		}
-		if err != nil {
-			return "", err
+		tree, written := parts[0]+"/"+parts[1], skills[path.Dir(parts[2])]
+		if written == nil || slices.Contains(written, tree) ||
+			!slices.Contains(layout.UnownedRoots("grok", nil), tree) && !slices.Contains(layout.UnownedRoots("cursor", written), tree) {
+			continue
 		}
-		target, err := filepath.EvalSymlinks(dir)
-		if errors.Is(err, os.ErrNotExist) && info.Mode()&os.ModeSymlink != 0 {
-			remaining := 40
-			target, err = plannedSkillLink(dir, planned, &remaining)
+		if _, err := root.Lstat(target.Path); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
 		}
-		if err != nil {
-			return "", err
-		}
-		slices.Reverse(suffix)
-		return plannedSkillSpelling(filepath.Join(append([]string{target}, suffix...)...), planned)
+		retiring = append(retiring, target.Path)
 	}
+	if len(retiring) == 0 {
+		return nil
+	}
+	tracked, err := realize.RootTrackedPaths(ctx, root, retiring)
+	if err != nil {
+		return err
+	}
+	retiring = slices.DeleteFunc(retiring, func(filename string) bool { return !tracked[filename] })
+	if len(retiring) == 0 {
+		return nil
+	}
+	slices.Sort(retiring)
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Remove the listed tracked copies from git or move them outside the discovery roots, then run:\n%s", strings.Join(retiring, ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
 }
 
 // A symlink to the same directory entry follows its replacement on update.
@@ -1636,7 +1536,7 @@ func loadProjectInstructions(ctx context.Context, root *os.Root, agents []string
 	}
 	paths = slices.DeleteFunc(paths, func(p string) bool { return !indexed[p] })
 	if len(paths) > 0 {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode hosts are tracked"), fmt.Sprintf("preserve project prose in AGENTS.source.md, run git rm --cached -- %s, then remove the reviewed working copies and retry", strings.Join(paths, " ")))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode hosts are tracked"), fmt.Sprintf("preserve project prose in AGENTS.source.md, run %s, then remove the reviewed working copies and retry", cli.GitCommand(root.Name(), append([]string{"rm", "--cached", "--"}, paths...)...)))
 	}
 	return source, nil
 }
@@ -1706,7 +1606,14 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 	return nil
 }
 
-var errNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters selected"), "set agents in "+dependency.ProjectFilename+" or pass --agent")
+var ErrNoAgentsSelected = errors.New("no agent adapters selected")
+
+func noAgentsSelected(project string, owners []string) error {
+	if len(owners) == 0 {
+		owners = []string{"NAME"}
+	}
+	return diagnostic.WithAdvice(ErrNoAgentsSelected, "set agents in "+dependency.ProjectFilename+" or run "+cli.RealizeCommand(project, owners))
+}
 
 // refuseBorrowedOutputs refuses a subset whose agent loads package skills or
 // rules another agent writes while leaving that agent out: nothing would

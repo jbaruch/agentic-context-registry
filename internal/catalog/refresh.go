@@ -135,8 +135,7 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 	b := newBudget(options.Clock, options.Limits)
 	httpClient := newHTTPClient(options.Transport, b)
 	c := &crawler{
-		partial: prior.Partial,
-		limits:  options.Limits, now: now, day: now.Unix() / 86400, budget: b,
+		limits: options.Limits, now: now, day: now.Unix() / 86400, budget: b,
 		api: &api{client: httpClient, token: token},
 		github: dependency.NewGitHubClient(dependency.WithHTTPClient(httpClient),
 			dependency.WithTokenProvider(func(context.Context) string { return token })),

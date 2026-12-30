@@ -129,35 +129,48 @@ func disableCopilotMCP(ctx context.Context, cmd *exec.Cmd) error {
 	return nil
 }
 
-func (r agentRunner) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
+func (r agentRunner) run(ctx context.Context, prompt []byte, review *agentReview) error {
 	name := r.input.SkillReviewRunner
 	var args []string
-	var parse func([]byte, *agentReview) error
 	switch name {
+	case "claude", "claude-code":
+		name = "claude"
+		args = []string{"-p", "--restricted", "--safe-mode", "--settings", `{"disableAllHooks":true}`, "--include-hook-events", "--tools", "",
+			"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "",
+			"--no-session-persistence", "--output-format", "stream-json", "--verbose"}
+	case "codex":
+		args = []string{"--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-user-config",
+			"--ignore-rules", "--skip-git-repo-check", "--web-search", "disabled",
+			"--no-read-memories", "--no-subagents", "--disable", "hooks", "--disable", "apps",
+			"--disable", "plugins", "--disable", "shell_tool", "--disable", "unified_exec",
+			"--disable", "multi_agent_v2", "--disable", "tool_suggest", "--disable", "memories",
+			"--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation",
+			"--disable", "goals", "--disable", "code_mode", "--disable", "remote_plugin",
+			"-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false",
+			"-c", `mcp_servers={}`, "-c", `default_permissions="review"`,
+			"-c", `permissions.review.filesystem={":workspace_roots"="read"}`,
+			"-c", "permissions.review.network.enabled=false"}
 	case "cursor":
 		args = []string{"--print", "--trust", "--mode", "ask", "--sandbox", "enabled",
 			"--disable-project-configs", "--disable-indexing", "--disable-codebase-ref", "--output-format", "stream-json"}
-		parse = cursorOrGrokEvent
 	case "antigravity":
 		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox", "--no-server", "--settings",
 			`{"disableSlashCommands":false,"toolPermission":"strict","permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}`}
-		parse = antigravityEvent
 	case "grok":
 		args = []string{"-p", "--tools", "", "--deny", "Read", "--deny", "Grep", "--deny", "Edit",
 			"--deny", "Bash", "--deny", "WebFetch", "--deny", "WebSearch", "--deny", "MCPTool", "--permission-mode", "dontAsk",
 			"--sandbox", "strict", "--disable-web-search", "--no-subagents", "--no-memory",
 			"--max-turns", "1", "--output-format", "stream-json"}
-		parse = cursorOrGrokEvent
 	case "copilot":
 		args = []string{"--available-tools=", "--deny-tool", "shell,write,read,memory,url", "--sandbox",
 			"--disable-builtin-mcps", "--no-custom-instructions", "--no-ask-user",
 			"--disallow-temp-dir", "--sync-session=off", "--output-format", "json", "--stream", "off"}
-		parse = copilotEvent
 	}
 	if model := r.input.SkillReviewModel; model != "" {
 		args = append(args, "--model", model)
 	}
-	return runNativeReview(ctx, r.input, name, r.executable, args, prompt, func(reader io.Reader) ([]byte, string, error) {
-		return readAgentReview(reader, name, parse)
-	})
+	if name == "codex" {
+		args = append(args, "--json", "-")
+	}
+	return runNativeReview(ctx, r.input, name, r.executable, args, prompt, review)
 }

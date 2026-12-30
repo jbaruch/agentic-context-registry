@@ -2,7 +2,6 @@ package dependency
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -122,7 +121,7 @@ func authorizeLocal(project string, declaration Declaration) (string, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", localStoreError(declaration, err)
 		}
-		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, errors.New("this machine has not authorized the directory"))
+		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, fmt.Errorf("directory is not authorized on this machine: %w", err))
 	}
 	var record localAuthorization
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -152,19 +151,12 @@ func authorizeLocal(project string, declaration Declaration) (string, error) {
 
 // LocalNotice reports authorization without adopting content or accessing a
 // network. The text form puts the advice on its own line.
-func LocalNotice(ctx context.Context, project string, declaration Declaration) (message, text string) {
-	if preview, ok := ctx.Value(localPreviewKey{}).(*localPreview); ok && preview.source == declaration.Source && preview.path == declaration.Path {
-		return localAdvice(fmt.Sprintf("Would authorize local directory %s on this machine.", preview.path))
-	}
+func LocalNotice(project string, declaration Declaration) (message, text string) {
 	_, err := authorizeLocal(project, declaration)
 	return localNotice(declaration, true, err)
 }
 
 func localNotice(declaration Declaration, locked bool, err error) (message, text string) {
-	if local, ok := errors.AsType[*LocalSourceError](err); ok && local.Code == cli.CodeLocalSourceUnauthorized && !local.storeUnavailable {
-		message := fmt.Sprintf("This machine has not authorized local directory %q.", declaration.Path)
-		return message, diagnostic.Escape(message)
-	}
 	status := "authorized on this machine"
 	if err != nil {
 		status = "not authorized on this machine; " + diagnostic.Escape(err.Error())
@@ -173,11 +165,7 @@ func localNotice(declaration Declaration, locked bool, err error) (message, text
 	if locked {
 		verb = "installed"
 	}
-	return localAdvice(fmt.Sprintf("%s is %s from local path %q (%s).", declaration.Source, verb, declaration.Path, status))
-}
-
-func localAdvice(message string) (string, string) {
-	message += " Local dependency state is user/machine-specific"
+	message = fmt.Sprintf("%s is %s from local path %q (%s). Local dependency state is user/machine-specific", declaration.Source, verb, declaration.Path, status)
 	const advice = "do not commit this local row."
 	return message + "; " + advice, diagnostic.Escape(message) + "\n" + advice
 }
@@ -192,31 +180,19 @@ func changeLocalAuthorization(project, source string, next *localAuthorization, 
 	return changeLocalAuthorizationWith(project, source, next, operation, writeAuthorization)
 }
 
-// UnavailableLocalPaths lists the local declarations that need a grant on this machine.
-func (project Project) UnavailableLocalPaths(directory string) []string {
-	var missing []string
+// SchemaUpgradeCommands lists the explicit grants needed to install a copied
+// project, then the install. A checkout with all its grants needs only the install.
+func (project Project) SchemaUpgradeCommands(directory string) []string {
+	var commands []string
 	for _, declaration := range project.Dependencies {
-		if declaration.Requested == RequestedLocal {
-			if _, err := authorizeLocal(directory, declaration); err != nil {
-				local, ok := errors.AsType[*LocalSourceError](err)
-				if !ok || local.Code != cli.CodeLocalSourceUnauthorized || local.storeUnavailable {
-					continue
-				}
-				missing = append(missing, declaration.Path)
-			}
+		if declaration.Requested != RequestedLocal {
+			continue
+		}
+		_, err := authorizeLocal(directory, declaration)
+		if local, ok := errors.AsType[*LocalSourceError](err); ok && local.NeedsAuthorization() {
+			commands = append(commands, repairCommand(directory, local))
 		}
 	}
-	return missing
-}
-
-// SchemaUpgradeCommands lists the explicit grants needed to install a copied
-// project. A checkout with all its grants can use the ordinary install.
-func (project Project) SchemaUpgradeCommands(directory string) []string {
-	paths := project.UnavailableLocalPaths(directory)
-	slices.Sort(paths)
-	var commands []string
-	for _, path := range paths {
-		commands = append(commands, cli.ProjectCommand(directory, "acr", "install", localInstallArgument(path), "--lock-only"))
-	}
+	slices.Sort(commands)
 	return append(commands, cli.ProjectCommand(directory, "acr", "install"))
 }

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
 // Local package fixtures reproduce the 35 rules and seven skills in #529
@@ -147,12 +148,10 @@ func TestInstallCapabilityOutput(t *testing.T) {
 				} else {
 					reverify2Put(t, p.root, skill, "User-owned copy\n", 0644)
 				}
+				before := p.snapshot()
 				run("occupied shared skill", "", 4, "install", "file:../ux-skills", "--non-interactive")
-				if _, err := os.Stat(p.path(".agents/registry.lock")); err != nil {
-					t.Fatal(err)
-				}
-				if scenario == "occupied" && readProjectText(t, p.root, skill) != "User-owned copy\n" {
-					t.Fatal("install changed the user-owned skill")
+				if after := p.snapshot(); after[skill] != before[skill] {
+					t.Fatal("install changed the unowned shared skill")
 				}
 			case "edited":
 				lock("coding-policy")
@@ -430,9 +429,9 @@ func TestGrokRuleHostRefusal(t *testing.T) {
 			b := newJourneySmallPackage(t, a.fullName, "2.0.0")
 			github.SeedRelease(b.fullName, b.tag, b.commit, b.archive)
 			before := p.snapshot()
-			out := p.run(1, command, a.source, "--json")
-			if code := journeyError(t, out.stderr)["code"]; code != "realization_failed" {
-				t.Fatalf("code = %v", code)
+			out := p.run(cli.ExitConflict, command, a.source, "--json")
+			if code := journeyError(t, out.stderr)["code"]; code != "unsupported_adapter_capability" || !strings.Contains(out.stderr, "Move AGENTS.override.md aside") {
+				t.Fatalf("override refusal: %s", out.stderr)
 			}
 			p.assertUnchanged(before, "Grok host refusal")
 		})
@@ -669,4 +668,59 @@ func TestPreflightDuplicateHookConflict(t *testing.T) {
 		}
 	}
 	p.assertUnchanged(before, "duplicate hook keys")
+}
+
+func TestRuleRecoveryWithCodexOverride(t *testing.T) {
+	p := newJourneyProject(t, nil)
+	dir := t.TempDir()
+	capabilityPackage(t, dir, "probe", 1, 1, 1)
+	p.run(0, "install", filepath.Join(dir, "probe"), "--agent", "cursor", "--lock-only", "--freshness", "none", "--non-interactive")
+	for _, file := range []string{"CLAUDE.md", "AGENTS.override.md"} {
+		reverify2Put(t, p.root, file, "@AGENTS.md\n", 0644)
+	}
+	reverify2Put(t, p.root, "AGENTS.md", "Notes.\n", 0644)
+	state := loadJourneyState(t, p)
+	state.Project.SchemaVersion = dependency.CurrentSchemaVersion
+	state.Project.Agents = []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}
+	if err := dependency.WriteState(p.root, state); err != nil {
+		t.Fatal(err)
+	}
+	out := p.run(4, "realize", "--non-interactive")
+	if _, choices, found := strings.Cut(out.stderr, "Keep Cursor: "); found {
+		line, _, _ := strings.Cut(choices, "\n")
+		if strings.Contains(line, "--agent codex") {
+			t.Fatalf("recovery leaves Codex without rules: %s", line)
+		}
+		pasteRecovery(t, p.root, line)
+		p.run(0, "realize")
+		p.run(0, "check")
+	} else if !strings.Contains(out.stderr, "Move AGENTS.override.md aside") {
+		t.Fatalf("missing recovery for the active override: %s", out.stderr)
+	}
+}
+
+func TestRuleOverrideWithMissingUserImport(t *testing.T) {
+	p := newJourneyProject(t, nil)
+	dir := t.TempDir()
+	capabilityPackage(t, dir, "probe", 1, 1, 0)
+	p.run(0, "install", filepath.Join(dir, "probe"), "--agent", "codex", "--lock-only", "--freshness", "none", "--non-interactive")
+	reverify2Put(t, p.root, "AGENTS.override.md", "Codex notes.\n", 0644)
+	reverify2Put(t, p.root, "AGENTS.md", "@CLAUDE.md\n", 0644)
+	state := loadJourneyState(t, p)
+	for _, agents := range [][]string{{"claude-code", "codex", "cursor"}, {"codex", "cursor"}, {"codex"}} {
+		state.Project.Agents = agents
+		if err := dependency.WriteState(p.root, state); err != nil {
+			t.Fatal(err)
+		}
+		before := p.snapshot()
+		for _, cmd := range []string{"realize", "check"} {
+			out := p.run(cli.ExitConflict, cmd)
+			for _, want := range []string{"AGENTS.md:1", "CLAUDE.md", "create the missing file", "remove the unresolved import"} {
+				if !strings.Contains(out.stderr, want) {
+					t.Fatalf("%s %v omitted %q: %s", cmd, agents, want, out.stderr)
+				}
+			}
+			p.assertUnchanged(before, cmd)
+		}
+	}
 }

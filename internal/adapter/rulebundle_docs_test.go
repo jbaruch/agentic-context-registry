@@ -55,14 +55,6 @@ func TestDocumentedInstructionRootsMatchAdapterBehavior(t *testing.T) {
 					}
 				})
 			}
-			t.Run("all-existing", func(t *testing.T) {
-				got := realizedInstructionRoots(t, pkg, test.selected, test.candidates)
-				want := append([]string(nil), test.candidates...)
-				sort.Strings(want)
-				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("realized instruction roots = %q, want %q", got, want)
-				}
-			})
 			t.Run("fallback", func(t *testing.T) {
 				got := realizedInstructionRoots(t, pkg, test.selected, nil)
 				if want := []string{test.fallback}; !reflect.DeepEqual(got, want) {

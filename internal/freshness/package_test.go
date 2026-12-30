@@ -151,7 +151,7 @@ func installTestHook(t *testing.T, root, agent string, policy Policy, mode strin
 func session(t *testing.T, hook, acr string, policy Policy, env ...string) string {
 	t.Helper()
 	cmd := exec.Command("/bin/bash", hook, "--policy", string(policy))
-	cmd.Env = append(append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+acr), env...)
+	cmd.Env = append(append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "GROK_HOOK_EVENT=", "ACR_BIN="+acr), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -214,7 +214,7 @@ func TestSavedNoticeAndCurrentCheckReachSuccessiveSessions(t *testing.T) {
 	defer writer.Close()
 	for _, acr := range []string{child, "true"} {
 		cmd := exec.Command("/bin/bash", hook, "--policy", "install")
-		cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+acr)
+		cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "GROK_HOOK_EVENT=", "ACR_BIN="+acr)
 		cmd.Stdout = writer
 		if err := cmd.Run(); err != nil {
 			t.Fatal(err)
@@ -333,7 +333,7 @@ gate = os.open("release", os.O_RDWR)
 ready = os.open("ready", os.O_RDWR)
 def session(acr):
     return subprocess.Popen(["/bin/bash", "-c", 'exec 5>&1; exec /bin/bash "$1"', "bash", hook],
-        env=dict(os.environ, ACR_STATE_HOME=root, ACR_BIN=acr),
+        env=dict(os.environ, GROK_HOOK_EVENT="", ACR_STATE_HOME=root, ACR_BIN=acr),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
 def finish(proc):

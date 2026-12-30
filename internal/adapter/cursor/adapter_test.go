@@ -45,7 +45,7 @@ func TestCursorDescriptorDetectionAndNativeProjection(t *testing.T) {
 	writeFixtureFile(t, projectRoot, ".cursor/hooks.json", existing, 0o644)
 	snapshot := adapter.NewFSSnapshot(os.DirFS(projectRoot))
 	native := cursor.New()
-	if got := native.Descriptor(); got.ID != "cursor" || got.Version != "1.2.0" || got.Boundary != adapter.CurrentBoundaryVersion {
+	if got := native.Descriptor(); got.ID != "cursor" || got.Version != "1.3.0" || got.Boundary != adapter.CurrentBoundaryVersion {
 		t.Fatalf("Descriptor() = %#v", got)
 	}
 	detection, err := native.Detect(context.Background(), adapter.DetectRequest{Project: snapshot})
@@ -63,7 +63,8 @@ func TestCursorDescriptorDetectionAndNativeProjection(t *testing.T) {
 	}
 	byPath := intentMap(intents)
 	for _, target := range []string{
-		"AGENTS.md",
+		".cursor/rules/acr__example__all-agents__always.mdc",
+		".cursor/rules/acr__example__all-agents__paths.mdc",
 		".cursor/skills/acr__example__all-agents__review/SKILL.md",
 		".cursor/skills/acr__example__all-agents__review/references/REFERENCE.md",
 		".cursor/skills/acr__example__all-agents__review/scripts/check.sh",

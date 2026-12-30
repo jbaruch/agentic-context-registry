@@ -7,15 +7,57 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
 )
+
+// BlockedOutputs identifies live paths that prevent ACR from writing its outputs.
+type BlockedOutputs map[string]string
+
+// BlockedFile identifies the entry to move when a target cannot be read.
+func BlockedFile(path string, err error) BlockedOutputs {
+	if entry, reason := realize.BlockingPath(path, err); entry != "" {
+		return BlockedOutputs{entry: reason}
+	}
+	return BlockedOutputs{path: err.Error()}
+}
+
+func (paths BlockedOutputs) Error() string {
+	var lines []string
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		lines = append(lines, "- "+diagnostic.Escape(path)+": "+diagnostic.Escape(paths[path]))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// blockedFiles reports every blocked file at once. A single failure keeps its own error.
+type blockedFiles struct {
+	err   error
+	paths BlockedOutputs
+}
+
+func (b *blockedFiles) add(err error) bool {
+	paths, ok := errors.AsType[BlockedOutputs](err)
+	if !ok {
+		return false
+	}
+	if b.paths == nil {
+		b.err, b.paths = err, BlockedOutputs{}
+	} else {
+		b.err = b.paths
+	}
+	maps.Copy(b.paths, paths)
+	return true
+}
 
 // ProjectionConflicts lists files that must be moved before applying a projection.
 // Intents are the compiled candidates for diagnosing other collisions only.
@@ -27,7 +69,7 @@ type ProjectionConflicts struct {
 
 func (e *ProjectionConflicts) Unwrap() error { return e.error }
 
-// Only the compiler sees the candidate tree after blocked leaves are moved.
+// Planning and compilation see blocked paths as absent so they can describe the proposed output.
 type projectionSnapshot struct {
 	Snapshot
 	conflicts *ProjectionConflicts
@@ -35,8 +77,8 @@ type projectionSnapshot struct {
 
 func (s projectionSnapshot) ReadFile(path string) (ObservedFile, error) {
 	file, err := s.Snapshot.ReadFile(path)
-	if path, reason := realize.BlockingPath(err); path != "" {
-		s.conflicts.add(path, reason, err)
+	if entry, reason := realize.BlockingPath(path, err); entry != "" {
+		s.conflicts.add(entry, reason, err)
 		return ObservedFile{}, fs.ErrNotExist
 	}
 	return file, err
@@ -122,7 +164,7 @@ func ValidateFileProjection(request ValidateRequest, skillPrefix string) error {
 		}
 		if err != nil {
 			failure := NativeError(CodeInvalidSkillTree, "inspect skill tree %q: %v", root, err)
-			if path, reason := realize.BlockingPath(err); path != "" {
+			if path, reason := realize.BlockingPath(root, err); path != "" {
 				extra.add(path, reason, failure)
 				continue
 			}

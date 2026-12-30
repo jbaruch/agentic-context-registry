@@ -45,8 +45,10 @@ const reviewSkill = "# Review\r\nSend the result.\r\n\r\n  [do not read](hidden.
 
 type fakeReview func(context.Context, []byte) ([]byte, string, error)
 
-func (fake fakeReview) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
-	return fake(ctx, prompt)
+func (fake fakeReview) run(ctx context.Context, prompt []byte, r *agentReview) error {
+	response, model, err := fake(ctx, prompt)
+	r.text, r.model, r.done = string(response), model, true
+	return err
 }
 
 func TestReviewUsesOnlySkillAndCanonicalRubric(t *testing.T) {
@@ -92,7 +94,7 @@ func TestReviewUsesOnlySkillAndCanonicalRubric(t *testing.T) {
 	}
 	out := envelope.Result
 	if !envelope.OK || envelope.Command != "review" || out.Total == nil || *out.Total != 9 ||
-		out.Model != "fake-model" || out.Runner != "claude" || out.RubricVersion != "v5" || out.MaxTotal != 16 ||
+		out.Model != "fake-model" || out.Runner != "claude" || out.RubricVersion != "v6" || out.MaxTotal != 16 ||
 		out.InputDigest != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(reviewSkill))) ||
 		len(out.Ambiguities) != 1 || !slices.Equal(out.Ambiguities[0].Clauses, []clause{{2, "Send the result."}}) ||
 		string(out.Dimensions.Description.Score) != "0" || string(out.Dimensions.Clarity.Score) != "2" ||
@@ -317,9 +319,9 @@ func TestSuppliedSectionRanges(t *testing.T) {
 	}
 	_, data, _ := bytes.Cut(prompt, []byte("\n"))
 	var evidence struct {
-		Sections []section `json:"sections"`
+		Sections []int `json:"section_starts"`
 	}
-	want := []section{{1, 5, 4}, {6, 14, 8}, {15, 16, 2}, {17, 17, 1}}
+	want := []int{1, 6, 15, 17}
 	if err := json.Unmarshal(data, &evidence); err != nil || !slices.Equal(evidence.Sections, want) {
 		t.Fatalf("sections = %+v, want %+v, err = %v", evidence.Sections, want, err)
 	}
@@ -424,5 +426,76 @@ func TestConcisionRejectsInvalidSectionAdvice(t *testing.T) {
 				t.Fatal("accepted invalid section review despite early readability decision")
 			}
 		})
+	}
+}
+
+func TestReviewRejectsHugeExponent(t *testing.T) {
+	raw := strings.Replace(withClauses(`[{"line":2}]`), `"line":2`, `"line":1e2000000`, 1)
+	if _, _, err := parseReview([]byte(raw), normalizedLines([]byte(reviewSkill))); err == nil || !strings.Contains(err.Error(), "invalid field") {
+		t.Fatalf("huge exponent: %v", err)
+	}
+}
+
+func TestReviewReportsExtraProperties(t *testing.T) {
+	raw := strings.Replace(withClauses(`[{"line":2,"x\ny":"discarded"}]`), `"highest_value_change":`, `"end":1e999,"highest_value_change":`, 1)
+	answer, _, err := parseReview([]byte(raw), normalizedLines([]byte(reviewSkill)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := renderReview(reviewResult{reviewAnswer: answer})
+	if !slices.ContainsFunc(strings.Split(rendered, "\n"), func(line string) bool {
+		return strings.Contains(line, `"end"`) && strings.Contains(line, `"x\ny"`)
+	}) || strings.Contains(rendered, "discarded") {
+		t.Fatal(rendered)
+	}
+}
+
+func TestDelegatedPrecheckReviewPrompt(t *testing.T) {
+	const project = "testdata/delegated-precheck"
+	captured := errors.New("prompt captured")
+	fake := fakeReview(func(_ context.Context, prompt []byte) ([]byte, string, error) {
+		_, data, _ := bytes.Cut(prompt, []byte("\n"))
+		var evidence struct {
+			Lines []sourceLine `json:"skill_lines"`
+		}
+		if err := json.Unmarshal(data, &evidence); err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, l := range evidence.Lines {
+			lines = append(lines, l.Text)
+		}
+		skill := strings.Join(lines, "\n")
+		if !strings.Contains(skill, "count distinct labels and list duplicates") || !strings.Contains(skill, "snapshot.sh") || strings.Contains(skill, "sort -u") {
+			t.Fatal("expected only the declared precheck and its advertised work")
+		}
+		return nil, "", captured
+	})
+	_, err := (application{runner: fake}).Execute(t.Context(), cli.Invocation{Command: cli.CommandReview, ProjectDirectory: project, SkillPath: "SKILL.md", SkillReviewRunner: "claude"})
+	if !errors.Is(err, captured) {
+		t.Fatalf("review did not reach the fake runner: %v", err)
+	}
+}
+
+func TestReviewFenceAndRejectedAnswers(t *testing.T) {
+	lines := normalizedLines([]byte(reviewSkill))
+	for _, fenced := range []string{"```json\n" + goodAnswer + "\n```\n", "\n```\n" + goodAnswer + "```"} {
+		if _, total, err := parseReview([]byte(fenced), lines); err != nil || total == nil || *total != 9 {
+			t.Errorf("fenced review: %v", err)
+		}
+	}
+	for _, tc := range []struct{ answer, want string }{
+		{" \n", "review is empty"},
+		{"I cannot review private-text", "28 bytes that start with text"},
+		{`{"structure":"a "private-text" b"}`, "syntax error at byte 17 of the 34-byte"},
+		{goodAnswer + " private-text", "text after the object"},
+		{"true private-story {}", "start with text"},
+		{"[1,]", "syntax error at byte 3"},
+		{"{\"x\":\"abc\n", "syntax error"},
+		{"```json\n" + goodAnswer + "\n```\nprivate-text", "start with text"},
+	} {
+		if _, _, err := parseReview([]byte(tc.answer), lines); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
+			t.Errorf("want %q: %v", tc.want, err)
+		}
 	}
 }

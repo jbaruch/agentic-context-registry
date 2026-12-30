@@ -68,7 +68,7 @@ func assertCursorUserConfigPreserved(t *testing.T) {
 	}
 }
 
-func TestCursorRootRuleActivation(t *testing.T) {
+func TestCursorNativeRuleActivation(t *testing.T) {
 	t.Parallel()
 
 	packageRoot := t.TempDir()
@@ -85,9 +85,11 @@ func TestCursorRootRuleActivation(t *testing.T) {
 	intents := mustRealize(t, cursor.New(), projectRoot, []adapter.Package{pkg})
 	byPath := intentMap(intents)
 
-	body := string(byPath["AGENTS.md"].Content)
-	if !strings.Contains(body, "# Always") || !strings.Contains(body, "Apply only when a working path matches: **/*.go, scripts/**") || !strings.Contains(body, "# Paths") || strings.Contains(body, "title: discarded") {
-		t.Fatalf("root rule bundle = %q", body)
+	if got := string(byPath[".cursor/rules/acr__example__all-agents__always-rule.mdc"].Content); got != "---\nalwaysApply: true\n---\n# Always\n" {
+		t.Fatalf("always rule = %q", got)
+	}
+	if got := string(byPath[".cursor/rules/acr__example__all-agents__go-paths-rule.mdc"].Content); got != "---\nglobs: [\"**/*.go\", \"scripts/**\"]\nalwaysApply: false\n---\n# Paths\n" {
+		t.Fatalf("scoped rule = %q", got)
 	}
 }
 

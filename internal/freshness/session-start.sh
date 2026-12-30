@@ -46,8 +46,7 @@ CANCEL_GRACE = 5
 signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
 signal.setitimer(signal.ITIMER_REAL, HOOK_TIMEOUT)
 
-hook = Path(sys.argv[1]).absolute()
-root = hook.parents[3].resolve()
+root = Path(sys.argv[1]).absolute().parents[3].resolve()
 acr = os.environ.get("ACR_BIN") or "acr"
 args = [acr, "freshness", "run", "--project", str(root), *sys.argv[2:]]
 cache = (Path.home() / "Library/Caches" if sys.platform == "darwin"
@@ -132,7 +131,7 @@ attempted = False
 
 def runs_in_grok():
     env = os.environ.get
-    agent = hook.parents[2].name
+    agent = Path(sys.argv[1]).absolute().parents[2].name
     # Grok imports only these agents' hooks.
     if agent not in (".claude", ".cursor") or not env("GROK_HOOK_EVENT"):
         return False
@@ -182,7 +181,7 @@ try:
                 os.write(done, b"x")  # Let the waiting hook report it.
             os._exit(0)
         os.close(done)
-        # Grok imports Claude and Cursor hooks but ignores their output. Keep the notice.
+        # Grok runs Claude Code's hook but ignores its output. Keep the notice.
         grok = runs_in_grok()
         if not grok:
             deliver(earlier=True)

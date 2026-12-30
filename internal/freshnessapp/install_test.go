@@ -52,10 +52,22 @@ type fakeReconciler struct {
 	err      error
 }
 
-func (reconciler *fakeReconciler) ReconcileForFreshness(_ context.Context, _ string, _ func(*os.Root, dependency.State, []realize.StateFile) error) (dependency.ChangeResult, error) {
+func (reconciler *fakeReconciler) ReconcileForFreshness(_ context.Context, project string, apply func(*os.Root, dependency.State, []realize.StateFile) error) (dependency.ChangeResult, error) {
 	reconciler.calls++
+	if reconciler.err != nil {
+		return dependency.ChangeResult{}, reconciler.err
+	}
 
-	return dependency.ChangeResult{Changed: true, Versions: reconciler.versions}, reconciler.err
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		return dependency.ChangeResult{}, err
+	}
+	defer root.Close()
+	state, before, err := dependency.LoadRootStateForEdit(root)
+	if err != nil {
+		return dependency.ChangeResult{}, err
+	}
+	return dependency.ChangeResult{Changed: true, Versions: reconciler.versions}, apply(root, state, before)
 }
 
 type fakeRealizer struct {
@@ -65,10 +77,6 @@ type fakeRealizer struct {
 }
 
 func (realizer *fakeRealizer) ApplyReconciled(context.Context, *os.Root, dependency.State, []realize.StateFile) (realizeapp.Result, error) {
-	return realizeapp.Result{}, errors.New("unexpected skills-sh transaction")
-}
-
-func (realizer *fakeRealizer) RefreshResolved(context.Context, string, dependency.ChangeResult) (realizeapp.Result, error) {
 	realizer.calls++
 	return realizer.result, realizer.err
 }
@@ -154,11 +162,6 @@ func TestRestartUsesWinningSkillAndUnchangedRuleImport(t *testing.T) {
 			t.Fatalf("agents affected by %s: %s, want %s", path, got, want)
 		}
 	}
-	result.SkillAliases = map[string]map[string]string{"demo": {".grok/skills": ".claude/skills"}}
-	result.Plan = realize.Plan{NextLedger: previous, Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: ".claude/skills/demo/run.sh"}}}
-	if got := strings.Join(affectedAgents(result, previous), ","); got != "claude-code,cursor" {
-		t.Fatalf("winning linked skill reader omitted: %s", got)
-	}
 }
 
 func TestInstallModeReportsMovedVersions(t *testing.T) {
@@ -240,8 +243,8 @@ func TestAutomaticLocalUpdateReportsNewSkippedHookOnce(t *testing.T) {
 		name            string
 		withPinnedSkill bool
 	}{
-		{"RefreshResolved", false},
-		{"ApplyReconciled", true},
+		{"local package", false},
+		{"local package and pinned skill", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ACR_STATE_HOME", t.TempDir())
@@ -371,7 +374,7 @@ func TestSessionStartInstallModeRespectsHolds(t *testing.T) {
 	if !strings.Contains(result.Notices[0].Message, "acr resume github:owner/plugin") {
 		t.Fatalf("notice = %q, want the resume command", result.Notices[0].Message)
 	}
-	if text := result.Notices[0].TextMessage; !strings.HasSuffix(text, "\nReview it, then run `acr resume github:owner/plugin --project '"+project+"'` to resume latest.") || strings.Contains(text, "; ") {
+	if text := result.Notices[0].TextMessage; !strings.HasSuffix(text, "\nReview it, then run `"+cli.ProjectCommand(project, "acr", "resume", "github:owner/plugin")+"` to resume latest.") || strings.Contains(text, "; ") {
 		t.Fatalf("notice text = %q, want the cause and resume advice on separate lines", text)
 	}
 }

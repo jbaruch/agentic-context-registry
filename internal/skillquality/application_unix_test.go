@@ -21,13 +21,13 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
 	result, err := json.Marshal(map[string]any{
-		"type": "result", "subtype": "success", "is_error": false, "result": goodAnswer,
+		"type": "result", "subtype": "success", "is_error": false, "result": withSections(`[{"start":1,"needed":"yes","end":5}]`),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	initEvent := strings.Replace(claudeInit, "fixture-model", "claude-sonnet-4-6[1m]", 1)
-	_, path := fakeClaude(t, "printf '%s\\n' \"$@\" > \"$0.args\"\n/bin/cat > /dev/null\nprintf '%s\\n' '"+initEvent+"'\n/bin/cat \"$0.result\"\n")
+	path := claudeScript(t, "printf '%s\\n' \"$@\" > \"$0.args\"\n/bin/cat > /dev/null\nprintf '%s\\n' '"+initEvent+"'\n/bin/cat \"$0.result\"\nexit 17\n")
 	writeFile(t, path+".result", string(result))
 	exit, stdout, stderr := runReviewFixture(t, filepath.Dir(path), project, "", "--model", "sonnet[1m]", "--runner", "claude")
 	args, err := os.ReadFile(path + ".args")
@@ -47,6 +47,9 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertFixtureScores(t, resultRow)
+	if resultRow.ExitWarning != "The CLI then exited with an error." || !strings.Contains(stdout, `"ignored_extra_properties":["end"]`) {
+		t.Fatal(stdout)
+	}
 }
 
 func symlinkProject(t *testing.T) (string, string) {
@@ -82,7 +85,10 @@ func TestLintUsesSkillProjectAcrossSymlink(t *testing.T) {
 	project, team := symlinkProject(t)
 	writeFile(t, filepath.Join(team, "demo/SKILL.md"), "---\nname: demo\ndescription: Demo.\n---\n`scripts/check.sh`\n")
 	writeFile(t, filepath.Join(team, "scripts/check.sh"), "")
-	runQuality(t, application{}, project, 0, "lint", "demo")
+	exit, out, stderr := runFixtureCLI(t, t.TempDir(), "", nil, "lint", "--project", project, "demo")
+	if exit != 0 || !strings.Contains(out, "demo") || !strings.Contains(out, "ok") {
+		t.Fatalf("clean lint: %d %q %s", exit, out, stderr)
+	}
 }
 
 func TestLintDoesNotFollowExternalSymlinks(t *testing.T) {
@@ -140,8 +146,9 @@ printf '%s\n' '`+claudeInit+`' '{"type":"result","subtype":"success","is_error":
 		}
 		t.Error("child never opened the FIFO")
 	})
-	response, model, err := claudeRunner{executable: path}.run(t.Context(), nil)
-	if err != nil || string(response) != "{}" || model != "fixture-model" {
-		t.Fatalf("completed review lost: response=%q model=%q err=%v", response, model, err)
+	var stream agentReview
+	err := runNativeReview(t.Context(), nil, "claude", path, nil, nil, &stream)
+	if err != nil || stream.exit != nil || stream.streamErr != nil || !stream.done || stream.text != "{}" || stream.model != "fixture-model" {
+		t.Fatalf("completed review lost: response=%q model=%q err=%v", stream.text, stream.model, err)
 	}
 }

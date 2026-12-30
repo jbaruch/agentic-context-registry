@@ -131,7 +131,7 @@ func requireTrackedHostRefusal(t *testing.T, project string, app *Application, h
 	index := gitFixtureCommand(t, project, "ls-files", "--stage")
 	exclude := filepath.Join(project, ".git", "info", "exclude")
 	before := string(readFile(t, exclude))
-	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, "git rm --cached -- "+host) {
+	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, cli.GitCommand(project, "rm", "--cached", "--", host)) {
 		t.Fatal(msg)
 	}
 	if !maps.Equal(tree, hashProjectTree(t, project)) || index != gitFixtureCommand(t, project, "ls-files", "--stage") || before != string(readFile(t, exclude)) {
@@ -178,27 +178,6 @@ func TestProjectSourceWithoutPackages(t *testing.T) {
 		t.Fatal(msg)
 	}
 
-}
-
-func TestProjectSourceChecksVisibleRuleHosts(t *testing.T) {
-	project, pkg, state, value := realizationFixture(t)
-	state.Project.Agents = []string{"claude-code", "codex", "copilot"}
-	state.Project.Freshness = "none"
-	if err := dependency.WriteState(project, state); err != nil {
-		t.Fatal(err)
-	}
-	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte(committedProjectText), 0o644)
-	gitFixtureCommand(t, project, "init", "-q")
-	override := filepath.Join(project, ".claude", "CLAUDE.md")
-	writeFixture(t, override, []byte("independent host\n"), 0o644)
-	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: cli.UnavailableApplication{}}
-	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, "twice in Copilot") {
-		t.Fatal(msg)
-	}
-	writeFixture(t, override, []byte("@../AGENTS.md\n"), 0o644)
-	if _, msg, code := runCLI(t, app, "realize", "--project", project); code != 0 {
-		t.Fatal(msg)
-	}
 }
 
 func TestCodexProjectSourceShadowed(t *testing.T) {

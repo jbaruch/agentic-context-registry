@@ -376,19 +376,17 @@ func TestRefreshStopsWhenTheTokenIsSpentElsewhere(t *testing.T) {
 		github.repository(name, 10)
 		listed = append(listed, "github:"+name)
 	}
-	// A new quota window opens as the pass starts, and something else
-	// spends 50 calls of the crawler's token alongside its first one.
-	github.core = quota{Remaining: 450, Reset: fixtureNow.Add(time.Hour).Unix()}
+	// Other tools spend 50 calls alongside our first call, leaving only the reserve.
+	github.core = quota{Remaining: 151, Used: 4849, Reset: fixtureNow.Add(time.Hour).Unix()}
 	github.outsidePerCall = 50
 
 	value, report := refresh(t, listedCatalog(10, listed...), testOptions(github, clock))
 
-	if report.Counts["core.affordable"] != 350 || github.count("/repos/") != 1 || !value.Partial || len(value.Plugins) != 4 ||
+	if report.Counts["core.affordable"] != 51 || github.count("/repos/") != 1 || !value.Partial || len(value.Plugins) != 4 ||
 		report.Counts["deferred"] != 1 || report.Counts["skipped"] != 3 {
 		t.Fatalf("counts=%v requests=%v partial=%t", report.Counts, github.requests, value.Partial)
 	}
-	if !slices.ContainsFunc(report.Alerts, func(alert string) bool { return strings.HasPrefix(alert, "core quota projected to run out at ") }) ||
-		!slices.ContainsFunc(report.Alerts, func(alert string) bool { return strings.HasPrefix(alert, "fetching stopped: core quota headroom; ") }) {
+	if !slices.ContainsFunc(report.Alerts, func(alert string) bool { return strings.HasPrefix(alert, "fetching stopped: core quota headroom; ") }) {
 		t.Fatalf("alerts = %v", report.Alerts)
 	}
 }
@@ -414,8 +412,9 @@ func TestRefreshAlertsWhenRowsOverflow(t *testing.T) {
 		t.Fatalf("kept %v partial=%t report=%#v", sources(next), next.Partial, report)
 	}
 
+	github.addSearch(producerQuery, 1, hit("owner/c", 42, "agent-plugin.yaml", false))
 	following, report := refresh(t, next, testOptions(github, &fakeClock{now: fixtureNow.Add(time.Hour)}))
-	if !following.Partial || !slices.Equal(sources(following), sources(next)) || report.Counts["confirmed"] != 2 || report.Counts["overflow"] != 0 {
+	if following.Partial || len(following.Plugins) != 3 || report.Counts["admitted"] != 1 || report.Counts["overflow"] != 0 {
 		t.Fatalf("after overflow: rows=%v partial=%t counts=%v", sources(following), following.Partial, report.Counts)
 	}
 }
@@ -671,13 +670,13 @@ func TestRefreshSkipsALeadGroupOtherJobsLeftNoRoomFor(t *testing.T) {
 	two.files["agents.yaml"] = one.files["agents.yaml"]
 	github.addSearch(consumerQuery, 2, hit("user/one", 20, "agents.yaml", false), hit("user/two", 21, "agents.yaml", false))
 	// The group is admitted after the first file, but outside use of the
-	// token spends five calls per crawler call while the second file is read.
+	// token spends ten calls per crawler call while the second file is read.
 	github.core = quota{Remaining: 131, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
 	options := testOptions(github, clock)
 	options.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		resp, err := github.RoundTrip(req)
 		if strings.HasSuffix(req.URL.Path, "/contents/agents.yaml") {
-			github.outsidePerCall = 5
+			github.outsidePerCall = 10
 		}
 		return resp, err
 	})

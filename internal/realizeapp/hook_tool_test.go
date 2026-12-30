@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -199,8 +200,14 @@ func TestNativeShellGuardLifecycle(t *testing.T) {
 	}
 }
 
+// Without a ledger, an ACR entry a person edited is not an older release of it.
 func TestNativeShellGuardPreservesForeignMatcher(t *testing.T) {
+	type guard struct{ agent, file, matcher string }
+	guards := []guard{{"claude-code", ".claude/settings.json", `"Bash"`}, {"codex", ".codex/config.toml", `"Bash"`}, {"cursor", ".cursor/hooks.json", `"Shell"`}}
 	for _, tc := range nativeShellGuards {
+		guards = append(guards, guard{tc.agent, tc.file, `"matcher":"` + tc.matcher + `"`})
+	}
+	for _, tc := range guards {
 		t.Run(tc.agent, func(t *testing.T) {
 			t.Parallel()
 			project, state, every, shell := shellGuardFixture(t, []string{tc.agent})
@@ -208,7 +215,7 @@ func TestNativeShellGuardPreservesForeignMatcher(t *testing.T) {
 			requireRealizedAndCurrent(t, shell, project)
 			path := filepath.Join(project, tc.file)
 			original := readFile(t, path)
-			edited := bytes.Replace(original, []byte(`"matcher":"`+tc.matcher+`"`), []byte(`"matcher":"Read"`), 1)
+			edited := bytes.Replace(original, []byte(tc.matcher), []byte(regexp.MustCompile(`"[^"]*"$`).ReplaceAllString(tc.matcher, `"Read"`)), 1)
 			if bytes.Equal(original, edited) {
 				t.Fatal("missing shell matcher in generated entry")
 			}

@@ -320,21 +320,22 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	}
 
 	invocation := Invocation{
-		Command:           command,
-		ProjectDirectory:  cmp.Or(flags.projectDirectory, "."),
-		Output:            flags.output,
-		DryRun:            flags.dryRun,
-		LockOnly:          flags.lockOnly,
-		Track:             flags.track,
-		NonInteractive:    flags.nonInteractive,
-		IfMissing:         flags.ifMissing,
-		Agents:            flags.agents,
-		Freshness:         flags.freshness,
-		FreshnessExplicit: flags.freshnessExplicit,
-		MappingFile:       flags.mappingFile,
-		Mappings:          flags.mappings,
-		Finalize:          flags.finalize,
-		VendorUnmapped:    flags.vendorUnmapped,
+		Command:                command,
+		ProjectDirectory:       cmp.Or(flags.projectDirectory, "."),
+		explicitDefaultProject: flags.projectDirectory == ".",
+		Output:                 flags.output,
+		DryRun:                 flags.dryRun,
+		LockOnly:               flags.lockOnly,
+		Track:                  flags.track,
+		NonInteractive:         flags.nonInteractive,
+		IfMissing:              flags.ifMissing,
+		Agents:                 flags.agents,
+		Freshness:              flags.freshness,
+		FreshnessExplicit:      flags.freshnessExplicit,
+		MappingFile:            flags.mappingFile,
+		Mappings:               flags.mappings,
+		Finalize:               flags.finalize,
+		VendorUnmapped:         flags.vendorUnmapped,
 
 		AcceptReviewedChanges: flags.acceptReviewed,
 	}
@@ -451,7 +452,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	case CommandMigrate:
 		if len(flags.agents) > 0 {
 			if positionals[0] == "tessl" {
-				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent\nafter migration, select realization agents in agents.yaml or with %s.", ProjectCommand(flags.projectDirectory, "acr", "init", "--agent", "NAME"))
+				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent\nafter migration, select realization agents in agents.yaml or with %s.", ProjectCommand(line.project, "acr", "init", "--agent", "NAME"))
 			}
 			if len(flags.agents) == 1 && (flags.agents[0] == "codex" || flags.agents[0] == "claude") {
 				return Invocation{}, false, usageError("--agent is no longer supported by acr migrate tessl-plugin: ACR no longer runs agents. Rerun without --agent\nfiles that need manual migration are listed in the refusal.")
@@ -633,7 +634,11 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, err
 			}
 			index = next
-			flags.projectDirectory = selectedProject(value)
+			flags.projectDirectory = value
+			// Review, lint and eval clean ".." before following symlinks.
+			if spec.command != CommandReview && spec.command != CommandLint && spec.command != CommandEval {
+				flags.projectDirectory = selectedProject(value)
+			}
 		case "--root", "--max-lines", "--runner", "--model", "--skill", "--repeats":
 			if !(spec.command == CommandEval && (name == "--skill" || name == "--repeats" || name == "--runner") ||
 				spec.command == CommandReview && (name == "--runner" || name == "--model") ||
@@ -1010,7 +1015,7 @@ func helpFor(command Command, operands ...string) string {
 		builder.WriteString("  --runner AGENT       Use claude-code (alias claude), codex, cursor, antigravity, grok or copilot.\n                      Omit for PATH lookup only. A bare agent is probed only with --runner cursor.\n")
 		builder.WriteString("                      Cursor trusts the temporary workspace. ACR removes its trust marker.\n")
 		builder.WriteString("                      Project reviews stop on runner failure and list unreviewed skills.\n                      If Copilot exhausts its monthly quota (HTTP 402), choose another --runner.\n")
-		builder.WriteString("  --model NAME         Select a native model or alias (requires --runner). Codex defaults to gpt-6.2-sol.\n")
+		builder.WriteString("  --model NAME         Select a native model or alias (requires --runner). Omit to use the native default.\n")
 		builder.WriteString("                      JSON omits the model if neither requested nor reported, as seen with Antigravity.\n")
 	}
 	if spec.allowDryRun {

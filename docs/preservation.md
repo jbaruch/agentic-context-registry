@@ -11,7 +11,7 @@ Shared compilation uses the observed bytes, the ownership ledger and validated c
 - Intact generated output that gains an unowned byte or structural entry is promoted to `shared`.
 - Existing nonempty content without a ledger starts as `shared`. [Recovery](realization.md#adopting-output-after-a-lost-ledger) can establish generated ownership for a complete set of managed blocks or a config consisting entirely of recognized handlers.
 - Existing zero-byte targets fail closed; they cannot produce a non-vacuous preservation proof.
-- A shared target stays shared during realization. If the compiler verifies every recorded entry and finds only managed content and structural syntax, it can certify `ManagedOnly` against the observed hash. A shared merge can then proceed with zero preserved fragments. A missing or changed managed entry still conflicts.
+- A shared target stays shared during realization. If the compiler verifies every recorded entry and finds only managed content and structural syntax, it can certify `ManagedOnly` against the observed hash. A shared merge can then proceed with zero preserved fragments. A missing or changed managed entry still conflicts. After moving a blocked config file aside, `acr install` can recreate its selected entries in a new file. Recover any personal settings from the saved copy.
 
 ## Markdown blocks
 
@@ -27,7 +27,7 @@ The ID is `hex(sha256("acr-block-v1\x00" + source + "\x00" + artifactID + "\x00"
 
 The scanner records byte offsets and splices only spans the ledger owns or the current run writes. Malformed, unmatched, nested, duplicate, or attribution-mismatched ACR-looking markers conflict. A ledger-owned block whose bytes differ from its recorded hash conflicts as edited. Existing marker line endings remain unchanged. New blocks use the host's first line ending, defaulting to LF.
 
-After a clone, install can adopt a managed block with a current contributor and matching content. A block with the right ID but differing bytes could contain a user's edit. Move the reported file elsewhere before retrying. Text outside the markers is preserved byte for byte. A block for a package, artifact, or adapter the run does not write still conflicts.
+A well-formed block with no ledger entry is adopted when a current insertion has the same ID, and conflicts otherwise. This is how a fresh clone or linked worktree realizes a committed shared file when the [lockfile policy](dependencies.md#committing-the-lockfile) leaves `.agents/registry.lock` uncommitted. Its body may come from an older package release, and without a ledger hash ACR cannot tell older content from an edit inside the markers, so adoption rewrites the span to the current output. A local receipt that records different block bytes stops the run instead. Text outside the markers is preserved byte for byte. A block for a package, artifact, or adapter the run does not write still conflicts.
 
 `prefix` records a separator inserted before an opening marker. The separator belongs to the managed span. Removing a block from a host that originally lacked a final newline therefore restores the original bytes without leaving an extra newline. BOMs, CRLF, mixed line endings, missing final newlines, and every other unmanaged span remain byte-identical.
 
@@ -109,9 +109,9 @@ Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown u
 2. Untrack the hosts, including a tracked Claude forwarding wrapper. For a
    project using both hosts, run `git rm --cached -- AGENTS.md CLAUDE.md`.
    Include only tracked hosts.
-3. Delete the reviewed working copies. If Codex is selected and the root
-   `AGENTS.override.md` is nonempty, move its project instructions into
-   `AGENTS.source.md`, review the merged source, and remove the override.
+3. Delete the reviewed working copies. If Codex is selected, preserve any instructions
+   from `AGENTS.override.md` in `AGENTS.source.md` and remove the override,
+   including an empty one.
    Run `acr install` to lock dependencies and rebuild the hosts.
 4. Inspect the generated hosts. If the root ignore file excludes the whole
    `.agents/` directory, replace that rule with `/.agents/*`. After any rule

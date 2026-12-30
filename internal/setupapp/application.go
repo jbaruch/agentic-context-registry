@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -42,6 +43,7 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, r
 // Execute asks whatever the invocation needs, then delegates. Eligible
 // commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (result cli.Result, err error) {
+	ctx = adapter.WithSkillSettings(ctx)
 	if application.interactive(invocation) && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
 		ctx = realizeapp.WithHostChoice(ctx, application.chooseHost)
 	}
@@ -58,7 +60,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInit {
 		return application.initialize(ctx, invocation)
 	}
-	firstInstall, err := needsInstallSetup(invocation)
+	firstInstall, err := needsInstallSetup(ctx, invocation)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
@@ -141,7 +143,7 @@ func (application *Application) chooseHost(ctx context.Context, kind realizeapp.
 }
 
 // needsInstallSetup checks the first-install boundary before resolving a package.
-func needsInstallSetup(invocation cli.Invocation) (bool, error) {
+func needsInstallSetup(ctx context.Context, invocation cli.Invocation) (bool, error) {
 	if invocation.Command != cli.CommandInstall || (invocation.Source == "" && invocation.LocalPath == "") {
 		return false, nil
 	}
@@ -149,7 +151,7 @@ func needsInstallSetup(invocation cli.Invocation) (bool, error) {
 	if err != nil || configured {
 		return false, err
 	}
-	if err := dependency.ValidateInstallSource(invocation); err != nil {
+	if err := dependency.ValidateInstallSource(ctx, invocation); err != nil {
 		return false, err
 	}
 	if !invocation.DryRun {

@@ -293,8 +293,12 @@ func TestHostileRefusalJSONIsPureAndWritesNothing(t *testing.T) {
 			if envelope.Error.Message == "" {
 				t.Fatal("refusal carries no message")
 			}
-			outsideCommands := strings.ReplaceAll(stderr, "--project '"+project+"''", "--project PROJECT'")
-			if strings.Contains(outsideCommands, project) {
+			// The scoped recovery command intentionally names the selected project.
+			scope, err := json.Marshal(cli.ProjectCommand(project))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(strings.ReplaceAll(stderr, string(scope[1:len(scope)-1]), ""), project) {
 				t.Fatalf("refusal leaked the host project path: %q", stderr)
 			}
 

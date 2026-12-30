@@ -500,14 +500,14 @@ func TestInstructionSymlinkRefusalsNameTheTarget(t *testing.T) {
 		}
 		snapshot := instructionSnapshot(t, dir)
 		assertSymlinkRefusal(t, snapshot, "CLAUDE.md", "missing.md", errSymlinkDangling, "")
-		_, _, err := readInstructionCandidate(snapshot, "CLAUDE.md")
+		_, _, err := readInstructionCandidate(snapshot, "CLAUDE.md", true)
 		if errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("dangling alias looks absent: %v", err)
 		}
 		if evidence, err := ExistingEvidence(snapshot, []string{"CLAUDE.md"}, nil); err == nil || errors.Is(err, fs.ErrNotExist) || len(evidence) != 0 {
 			t.Fatalf("dangling detection evidence = %v, err = %v", evidence, err)
 		}
-		if roots, err := existingInstructionRoots(snapshot, []string{"CLAUDE.md"}, "CLAUDE.md"); err == nil || errors.Is(err, fs.ErrNotExist) || len(roots) != 0 {
+		if roots, err := existingInstructionRoots(snapshot, nil, []string{"CLAUDE.md"}, "CLAUDE.md"); err == nil || errors.Is(err, fs.ErrNotExist) || len(roots) != 0 {
 			t.Fatalf("dangling instruction roots = %v, err = %v", roots, err)
 		}
 	})
@@ -665,7 +665,7 @@ func TestInstructionSymlinkRefusalsNameTheTarget(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(dir, "subdir"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err := readInstructionCandidate(instructionSnapshot(t, dir), "subdir")
+		_, _, err := readInstructionCandidate(instructionSnapshot(t, dir), "subdir", true)
 		var non *NonRegularFileError
 		if !errors.As(err, &non) || non.Target != "" || strings.Contains(err.Error(), "symlink target") {
 			t.Fatalf("directory leaf error = %v, want the target-less refusal", err)
@@ -696,7 +696,7 @@ func instructionSnapshot(t *testing.T, dir string) *RootSnapshot {
 
 func assertInstructionAlias(t *testing.T, snapshot *RootSnapshot, want string) {
 	t.Helper()
-	observed, alias, err := readInstructionCandidate(snapshot, claudeInstructionAlias)
+	observed, alias, err := readInstructionCandidate(snapshot, claudeInstructionAlias, true)
 	if err != nil || alias != want || observed.Path != "" {
 		t.Fatalf("alias = %q observed %#v err %v, want %q", alias, observed, err, want)
 	}
@@ -709,7 +709,7 @@ func assertInstructionAlias(t *testing.T, snapshot *RootSnapshot, want string) {
 
 func assertSymlinkRefusal(t *testing.T, snapshot *RootSnapshot, filename, target string, reason error, absent string) {
 	t.Helper()
-	_, alias, err := readInstructionCandidate(snapshot, filename)
+	_, alias, err := readInstructionCandidate(snapshot, filename, true)
 	if err == nil || alias != "" {
 		t.Fatalf("candidate %s alias %q err %v, want a refusal", filename, alias, err)
 	}

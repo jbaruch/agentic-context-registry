@@ -315,10 +315,10 @@ func TestGrokRulesInAHostGrokLoads(t *testing.T) {
 		refuse string
 	}{
 		{name: "claude imports AGENTS.md", agents: []string{"claude-code", "grok"}, files: map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Shared notes.\n"}, host: "AGENTS.md"},
-		{name: "claude imports a guide", agents: []string{"claude-code", "grok"}, files: map[string]string{"CLAUDE.md": "@guide.md\n", "guide.md": "Imported notes.\n"}, refuse: `Grok does not load "guide.md"`},
-		{name: "codex override", agents: []string{"codex", "grok"}, files: map[string]string{"AGENTS.override.md": "Override notes.\n"}, refuse: `Grok does not load "AGENTS.override.md"`},
+		{name: "claude imports a guide", agents: []string{"claude-code", "grok"}, files: map[string]string{"CLAUDE.md": "@guide.md\n", "guide.md": "Imported notes.\n"}, host: "AGENTS.md"},
+		{name: "codex override", agents: []string{"codex", "grok"}, files: map[string]string{"AGENTS.override.md": "Override notes.\n"}, refuse: "Move AGENTS.override.md aside"},
 		{name: "fresh Claude and Codex hosts", agents: []string{"claude-code", "codex", "grok"}, host: "AGENTS.md"},
-		{name: "two hosts", agents: []string{"claude-code", "codex", "grok"}, files: map[string]string{"CLAUDE.md": "Claude notes.\n", "AGENTS.md": "Codex notes.\n"}, refuse: "would show twice in Grok"},
+		{name: "two hosts", agents: []string{"claude-code", "codex", "grok"}, files: map[string]string{"CLAUDE.md": "Claude notes.\n", "AGENTS.md": "Codex notes.\n"}, host: "AGENTS.md"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			projectRoot, application := grokSkillFixture(t, test.agents, false)
@@ -347,7 +347,7 @@ func TestGrokRulesInAHostGrokLoads(t *testing.T) {
 			before := hashProjectTree(t, projectRoot)
 			for _, command := range []string{"realize", "check"} {
 				stdout, stderr, exitCode := runCLI(t, application, command, "--project", projectRoot)
-				if exitCode == cli.ExitSuccess || !strings.Contains(stderr, test.refuse) || !strings.Contains(stderr, "run acr realize --dry-run") {
+				if exitCode == cli.ExitSuccess || !strings.Contains(stderr, test.refuse) {
 					t.Fatalf("%s exit = %d, stdout = %q, stderr = %q", command, exitCode, stdout, stderr)
 				}
 			}
@@ -540,6 +540,12 @@ func TestReorderedFreshnessPolicyRecovery(t *testing.T) {
 			realizeGrokSubset(t, app, root)
 			setFreshnessPolicy(t, root, "outdated")
 			config := readProjectFile(t, root, tc.path)
+			writeFixture(t, filepath.Join(root, tc.path), []byte("{"), 0644)
+			_, diag, exit := runCLI(t, app, "realize", "--project", root, "--agent", tc.selected)
+			if exit != cli.ExitConflict || !strings.Contains(diag, tc.path) || !strings.Contains(diag, cli.ProjectCommand(root, "acr", "install")) {
+				t.Fatalf("unreadable retained hook: exit %d, %s", exit, diag)
+			}
+			writeFixture(t, filepath.Join(root, tc.path), config, 0644)
 			commands := freshnessCommands(t, tc.path, config)
 			if len(commands) != 1 {
 				t.Fatalf("expected one freshness handler in %s, got %d", tc.path, len(commands))
@@ -577,93 +583,6 @@ func TestReorderedFreshnessPolicyRecovery(t *testing.T) {
 // it refuses whatever the whole project refuses, before any write, and writes
 // only the hosts its own agents own.
 func TestGrokRuleHostsCoverAgentsOutsideTheSubset(t *testing.T) {
-	scopedRefusal := func(t *testing.T, plain, root string, agents []string) string {
-		t.Helper()
-		const retry = "acr realize --dry-run "
-		if !strings.Contains(plain, retry+"--project '"+root+"'") {
-			t.Fatalf("missing project retry in %s", plain)
-		}
-		flags := "--agent " + strings.Join(agents, " --agent ") + " "
-		return strings.Replace(plain, retry+"--project '"+root+"'", retry+flags+"--project '"+root+"'", 1)
-	}
-	refusals := []struct {
-		name    string
-		agents  []string
-		files   map[string]string
-		subsets [][]string
-		refuse  string
-	}{
-		{name: "claude-code and codex subset beside configured grok", agents: []string{"claude-code", "codex", "grok"}, files: map[string]string{"CLAUDE.md": "Claude notes.\n", "AGENTS.md": "Codex notes.\n"}, subsets: [][]string{{"claude-code", "codex"}, {"claude-code"}, {"codex"}}, refuse: "would show twice in Grok"},
-		{name: "claude-code subset importing a guide", agents: []string{"claude-code", "grok"}, files: map[string]string{"CLAUDE.md": "@guide.md\n", "guide.md": "Imported notes.\n"}, subsets: [][]string{{"claude-code"}}, refuse: `Grok does not load \"guide.md\"`},
-	}
-	for _, test := range refusals {
-		t.Run(test.name, func(t *testing.T) {
-			projectRoot, application := grokSkillFixture(t, test.agents, false)
-			for name, content := range test.files {
-				writeFixture(t, filepath.Join(projectRoot, name), []byte(content), 0o644)
-			}
-			before := hashProjectTree(t, projectRoot)
-			for _, command := range []string{"realize", "check"} {
-				_, plainErr, plainExit := runCLI(t, application, command, "--project", projectRoot, "--json")
-				if plainExit == cli.ExitSuccess || !strings.Contains(plainErr, test.refuse) {
-					t.Fatalf("plain %s exit = %d, stderr = %q", command, plainExit, plainErr)
-				}
-				for _, subset := range test.subsets {
-					args := []string{command, "--project", projectRoot, "--json"}
-					for _, agent := range subset {
-						args = append(args, "--agent", agent)
-					}
-					stdout, stderr, exitCode := runCLI(t, application, args...)
-					if exitCode != plainExit || stderr != scopedRefusal(t, plainErr, projectRoot, subset) {
-						t.Fatalf("%s %v exit = %d, stdout = %q, stderr = %q; plain exit = %d, stderr = %q", command, subset, exitCode, stdout, stderr, plainExit, plainErr)
-					}
-				}
-			}
-			if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(after, before) {
-				t.Fatalf("refused subset changed the project:\nbefore %v\nafter %v", before, after)
-			}
-			if guide, err := os.ReadFile(filepath.Join(projectRoot, "guide.md")); err == nil && string(guide) != test.files["guide.md"] {
-				t.Fatalf("guide.md = %q", guide)
-			}
-		})
-	}
-	t.Run("Cursor subset beside configured Grok", func(t *testing.T) {
-		projectRoot, packageRoot, state, value := realizationFixture(t)
-		state.Project.Agents = []string{"claude-code", "codex", "grok"}
-		state.Project.Freshness = "none"
-		if err := dependency.WriteState(projectRoot, state); err != nil {
-			t.Fatal(err)
-		}
-		application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-		writeFixture(t, filepath.Join(projectRoot, "CLAUDE.md"), []byte("Claude notes.\n"), 0o644)
-		writeFixture(t, filepath.Join(projectRoot, "AGENTS.md"), []byte("Codex notes.\n"), 0o644)
-		before := hashProjectTree(t, projectRoot)
-		for _, command := range []string{"realize", "check"} {
-			_, plainErr, plainExit := runCLI(t, application, command, "--project", projectRoot, "--json")
-			stdout, stderr, exitCode := runCLI(t, application, command, "--project", projectRoot, "--json", "--agent", "cursor")
-			if plainExit == cli.ExitSuccess || !strings.Contains(plainErr, "would show twice in Grok") || exitCode != plainExit || stderr != scopedRefusal(t, plainErr, projectRoot, []string{"cursor"}) {
-				t.Fatalf("%s --agent cursor exit = %d, stdout = %q, stderr = %q; plain exit = %d, stderr = %q", command, exitCode, stdout, stderr, plainExit, plainErr)
-			}
-		}
-		if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(after, before) {
-			t.Fatalf("refused subset changed the project:\nbefore %v\nafter %v", before, after)
-		}
-	})
-	t.Run("sequential subsets never leave two blocks", func(t *testing.T) {
-		projectRoot, application := grokSkillFixture(t, []string{"claude-code", "codex", "grok"}, false)
-		writeFixture(t, filepath.Join(projectRoot, "CLAUDE.md"), []byte("Claude notes.\n"), 0o644)
-		writeFixture(t, filepath.Join(projectRoot, "AGENTS.md"), []byte("Codex notes.\n"), 0o644)
-		before := hashProjectTree(t, projectRoot)
-		for _, agent := range []string{"claude-code", "codex"} {
-			stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", agent)
-			if exitCode == cli.ExitSuccess || !strings.Contains(stderr, "would show twice in Grok") {
-				t.Fatalf("--agent %s exit = %d, stdout = %q, stderr = %q", agent, exitCode, stdout, stderr)
-			}
-		}
-		if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(after, before) {
-			t.Fatalf("refused subsets changed the project:\nbefore %v\nafter %v", before, after)
-		}
-	})
 	t.Run("subsets share one host through an import", func(t *testing.T) {
 		projectRoot, application := grokSkillFixture(t, []string{"claude-code", "codex", "grok"}, false)
 		writeFixture(t, filepath.Join(projectRoot, "CLAUDE.md"), []byte("@AGENTS.md\n"), 0o644)

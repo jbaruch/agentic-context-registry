@@ -99,7 +99,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 	}
 
 	if !interactive && len(selected) == 0 && len(withheld) > 0 && layout.Contents != nil {
-		return nil, incompatibleInstall(invocation, explain(withheld[0].Conflict).reason, []string{"codex"})
+		return nil, incompatibleInstall(invocation, explain(withheld[0].Conflict).reason, []string{"codex"}, layout)
 	}
 	question := agentQuestion(detected, preselected, withheld)
 	for {
@@ -132,7 +132,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 					preselected = []string{"codex"}
 				}
 				if !interactive {
-					return nil, incompatibleInstall(invocation, reason, preselected)
+					return nil, incompatibleInstall(invocation, reason, preselected, layout)
 				}
 				question = agentQuestion(detected, preselected, withheld)
 				question.Prompt = reason + ".\n" + question.Prompt
@@ -154,7 +154,10 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 }
 
 // incompatibleInstall keeps the source, project and install options in a retry.
-func incompatibleInstall(invocation cli.Invocation, reason string, agents []string) error {
+func incompatibleInstall(invocation cli.Invocation, reason string, agents []string, layout setup.Layout) error {
+	if len(agents) == 0 || len(layout.Conflicts(agents)) != 0 {
+		return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("%s. Nothing was written.", reason)
+	}
 	source := invocation.Source
 	if invocation.LocalPath != "" {
 		source = "file:" + invocation.LocalPath
@@ -259,10 +262,7 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 }
 
 // projectLayout is the layout setup judges a selection against: the verified
-// package contents and the project’s instruction files. A project
-// whose instruction files realization cannot plan shows no conflict here;
-// realization reports that failure itself, and setup must still be able to
-// select agents for it.
+// package contents and the project’s instruction files.
 func projectLayout(ctx context.Context, projectDirectory string, stored setup.Selection, contents *cli.PackageContents, pkg *dependency.SetupPackage) setup.Layout {
 	return setup.Layout{Contents: contents, ProjectConflicts: func(agents []string) []adapter.SelectionConflict {
 		if contents != nil && contents.Skills {
@@ -294,8 +294,8 @@ func projectLayout(ctx context.Context, projectDirectory string, stored setup.Se
 			}
 		}
 		conflicts, err := adapter.RuleHostConflicts(snapshot, agents, preserve.NewCompiler(), source, preview)
-		if err != nil {
-			return nil
+		if err != nil && len(agents) > 0 {
+			return []adapter.SelectionConflict{{Kind: adapter.ConflictRootRuleHost, Agents: agents, Detail: err.Error()}}
 		}
 		return conflicts
 	}}
@@ -324,7 +324,7 @@ func explain(conflict adapter.SelectionConflict) explanation {
 	case adapter.ConflictPackageScripts:
 		return explanation{reason: conflict.Agents[0] + " cannot load standalone package scripts in this selection", label: "cannot load standalone package scripts in this selection"}
 	case adapter.ConflictRootRuleHost:
-		return explanation{reason: "the selected agents need the package rules in root AGENTS.md", label: "needs a shared root AGENTS.md"}
+		return explanation{reason: conflict.Detail, label: "needs a shared root AGENTS.md"}
 	case adapter.ConflictCopilotRuleHost:
 		return explanation{reason: "this project's instruction files put package rules where copilot would miss them or see them twice", label: "does not load this project's package rule file exactly once"}
 	default: // adapter.ConflictGrokRuleHost
@@ -465,7 +465,7 @@ func (application *Application) unselectedNotices(ctx context.Context, invocatio
 	describe := func(conflict adapter.SelectionConflict) string {
 		found := explain(conflict)
 		if fullReason {
-			return found.reason
+			return strings.TrimSuffix(found.reason, ".")
 		}
 		return found.label
 	}

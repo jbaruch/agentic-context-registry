@@ -20,8 +20,8 @@ type hostChoiceKey struct{}
 type installCompilerKey struct{}
 
 func projectCompiler(ctx context.Context) *preserve.Compiler {
-	install, _ := ctx.Value(installCompilerKey{}).(bool)
-	return &preserve.Compiler{CompareUnowned: install}
+	invocation, _ := ctx.Value(installCompilerKey{}).(cli.Invocation)
+	return &preserve.Compiler{CompareUnowned: invocation.Command != "", RebuildMissingConfig: invocation.Command == cli.CommandInstall}
 }
 
 type initMigrationKey struct{}
@@ -52,6 +52,7 @@ func WithHostChoice(ctx context.Context, ask HostChoice) context.Context {
 }
 
 func checkProjectCapabilities(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, command cli.Command) error {
+	ctx = adapter.WithSkillSettings(ctx)
 	originalSharing := project.SharedSkills
 	var skills int
 	for _, pkg := range packages {
@@ -61,6 +62,11 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	layout, shared := ProjectSkillLayout(ctx, project.Agents, originalSharing, skills > 0)
 	project.SharedSkills = shared
 	refused, err := selectionRefusal(ctx, root, *project, packages, layout, len(packages) != 0 && (command == cli.CommandInit || command == cli.CommandUpdate || needsSkills))
+	// Install reports live blockers after saving the dependencies needed by the retry.
+	install, _ := ctx.Value(installCompilerKey{}).(cli.Invocation)
+	if _, blocked := errors.AsType[adapter.BlockedOutputs](err); blocked && command == cli.CommandInstall && !install.LockOnly && (install.Source != "" || install.LocalPath != "") {
+		err = nil
+	}
 	if err != nil {
 		return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
 	}
@@ -295,16 +301,14 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 			refused.Combinations = append(refused.Combinations, combo)
 		}
 	}
-	if err := checkSelectionLayout(ctx, root, project, packages, withFreshness, adapters, layout, candidate, &refused); err != nil {
-		return nil, err
-	}
-	return &refused, nil
+	err = checkSelectionLayout(ctx, root, project, packages, withFreshness, adapters, layout, candidate, &refused)
+	return &refused, err
 }
 
 func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency.Project, packages, withFreshness []adapter.Package, adapters []adapter.Adapter, layout adapter.SkillLayout, candidate bool, refused *adapter.UnsupportedError) error {
 	ids := project.Agents
 	rules := slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Rules) > 0 })
-	checkHosts := rules && slices.ContainsFunc(ids, func(id string) bool { return id == "antigravity" || id == "grok" || id == "copilot" })
+	checkHosts := rules && (candidate || slices.ContainsFunc(ids, adapter.ReadsSharedRootRules))
 	if !candidate && !checkHosts {
 		return nil
 	}
@@ -330,7 +334,6 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		// This preflight can render the complete file, including the package
 		// rules. Report its final size even when the root alone is oversized.
 		conflicts = slices.DeleteFunc(conflicts, func(c adapter.SelectionConflict) bool { return c.Kind == adapter.ConflictAntigravityRuleContent })
-
 	}
 	if len(conflicts) == 0 && len(refused.Combinations) == 0 && (candidate || slices.Contains(ids, "antigravity")) {
 		state, _, err := dependency.LoadRootStateForEdit(root)
@@ -341,7 +344,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		if err != nil {
 			return err
 		}
-		evidence, err := readCheckoutEvidence(ctx, root, previous, realize.ModeDryRun, nil)
+		evidence, err := readCheckoutEvidence(ctx, root, previous, realize.ModeDryRun)
 		if err != nil {
 			return err
 		}
@@ -375,8 +378,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 					}
 					intents = append(intents, shared...)
 				}
-				preview := cli.AgentProjectCommand(root.Name(), nil, "realize", "--dry-run")
-				if err := verifyAntigravitySurfaces(packages, intents, previous, realize.Ledger{}, snapshot, ids, false, root.Name(), preview); err != nil {
+				if err := verifyAntigravitySurfaces(packages, intents, previous, realize.Ledger{}, snapshot, ids, false, root.Name(), nil); err != nil {
 					return &selectionRenderError{err}
 				}
 			}
@@ -386,7 +388,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		remedy := ""
 		switch conflict.Kind {
 		case adapter.ConflictRootRuleHost:
-			remedy = "Configure the selected rule host to write root AGENTS.md. For Claude Code, import @AGENTS.md from CLAUDE.md."
+			remedy = conflict.Detail
 		case adapter.ConflictAntigravityRuleContent:
 			remedy = "Shorten the package rules or root instructions so the rendered AGENTS.md fits in 24,000 bytes, and replace inline includes with ordinary links."
 		default:
@@ -416,8 +418,7 @@ func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency
 	return resolver.CheckCapabilityPackages(ctx, root, state, cli.CommandInit, checkProjectCapabilities)
 }
 
-// Before selecting a newly enabled shared tree, refuse an occupied destination.
-// The realization planner independently checks ownership at apply time.
+// Check the same ownership evidence before enabling a shared tree or offering it as a remedy.
 func checkNewSharedTrees(root *os.Root, packages []adapter.Package) error {
 	state, _, err := dependency.LoadRootStateForEdit(root)
 	if err != nil {
@@ -427,33 +428,9 @@ func checkNewSharedTrees(root *os.Root, packages []adapter.Package) error {
 	if err != nil {
 		return err
 	}
-	owned := map[string]bool{}
-	for _, target := range ledger.Targets {
-		if target.Owner == realize.OwnerCoordinator {
-			owned[target.Path] = true
-		}
+	intents, err := adapter.SharedSkillIntents(packages)
+	if err != nil {
+		return err
 	}
-	for _, pkg := range packages {
-		targets, err := adapter.SharedSkillIntents([]adapter.Package{pkg})
-		if err != nil {
-			return err
-		}
-		for _, target := range targets {
-			file := target.Path
-			if owned[file] {
-				continue
-			}
-			if err := realize.ValidateParentDirectories(root, file); err != nil {
-				return err
-			}
-			_, err := root.Lstat(file)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return err
-			}
-			return cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Actionable: true}.WithMessage("ACR does not own %s. Move it out of the shared skill tree and retry. Nothing was written.", file)
-		}
-	}
-	return nil
+	return checkUnownedIntents(root, ledger, adapter.BlockedOutputs{}, intents)
 }

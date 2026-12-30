@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -86,17 +85,31 @@ func journeyLintRefusal(t *testing.T) int {
 
 func journeyReviewRunners(t *testing.T) int {
 	project := newJourneyProject(t, nil)
-	command := exec.Command(journeyBuiltBinary(t), "review", "--json", "--project", project.root)
-	command.Env = environmentWith("PATH", t.TempDir())
+	const skill = "owner's skill"
+	reverify2Put(t, project.root, skill+"/SKILL.md", "# Review\nRead the draft.\n", 0o644)
 	before := project.snapshot()
-	stdout, stderr, exit := hostileRunCommand(t, command)
+	binary, bin := journeyBuiltBinary(t), t.TempDir()
+	env := environmentWith("PATH", bin)
+	stdout, stderr, exit := runACR(t, binary, []string{"review", skill, "--json", "--project", project.root}, env)
 	result := journeyResult(t, stdout)
-	if runners, ok := result["runners"].([]any); !ok || len(runners) != 0 ||
-		!strings.Contains(stdout, "No review ran.") || !strings.Contains(stdout, "Install claude") ||
-		!strings.Contains(stdout, "acr review --runner claude-code") || exit != 0 || stderr != "" {
-		t.Fatalf("runner discovery did not explain the missing CLI: %q / %q", stdout, stderr)
+	instructions, _ := result["instructions"].(string)
+	_, retry, found := strings.Cut(instructions, "run ")
+	if runners, ok := result["runners"].([]any); !ok || len(runners) != 0 || !found ||
+		exit != 0 || stderr != "" || !strings.Contains(instructions, "Install claude") {
+		t.Fatalf("empty runner discovery: exit %d, %s / %s", exit, stdout, stderr)
 	}
-	project.assertUnchanged(before, "acr review without --runner")
+
+	// Follow the installation advice with a local runner returning a malformed response.
+	// Reaching that response proves the printed command selected the runner and this skill.
+	if err := os.Symlink(binary, filepath.Join(bin, "acr")); err != nil {
+		t.Fatal(err)
+	}
+	reverify2Put(t, bin, "claude", "#!/bin/sh\n/bin/cat >/dev/null\nprintf '{}\\n'\n", 0o755)
+	stdout, stderr, exit = runACR(t, "/bin/sh", []string{"-c", retry}, env)
+	if exit != 1 || stdout != "" || journeyError(t, stderr)["code"] != "review_response_invalid" {
+		t.Fatalf("printed command %q: exit %d, %s / %s", retry, exit, stdout, stderr)
+	}
+	project.assertUnchanged(before, "review discovery and retry")
 	return 1
 }
 

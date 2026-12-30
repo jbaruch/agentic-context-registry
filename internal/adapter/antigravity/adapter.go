@@ -204,20 +204,13 @@ func (a Adapter) Plan(_ context.Context, req adapter.PlanRequest) (adapter.Nativ
 			if alias == configPath {
 				continue
 			}
-			file, err := req.Project.ReadFile(alias)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
+			fields, err := adapter.ReadHookObject(req.Project, alias)
 			if err != nil {
-				return plan, fmt.Errorf("inspect Antigravity hook config %s: %w", alias, err)
-			}
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(file.Content, &fields); err != nil {
-				return plan, diagnostic.WithAdvice(fmt.Errorf("Antigravity hook config %s: %w", alias, err), "use a JSON object or null and rerun "+adapter.RealizeCommand(req.Project, "--dry-run"))
+				return plan, err
 			}
 			for _, h := range hs {
 				if _, exists := fields[h.name]; exists {
-					return plan, diagnostic.WithAdvice(fmt.Errorf("Antigravity hook %q in %s conflicts with the managed hook in %s", h.name, alias, configPath), fmt.Sprintf("rename the user hook in %s and rerun %s", alias, adapter.RealizeCommand(req.Project, "--dry-run")))
+					return plan, adapter.BlockedOutputs{alias: fmt.Sprintf("hook %q conflicts with the managed hook in %s", h.name, configPath)}
 				}
 			}
 		}
@@ -299,10 +292,10 @@ func (Adapter) Validate(_ context.Context, req adapter.ValidateRequest) error {
 		}
 		for _, name := range slices.Sorted(maps.Keys(native)) {
 			if first, second := repeatedMember(members[name], hookMembers); second != "" {
-				return adapter.NativeError(adapter.CodeDuplicateConfigEntry, "%s: hook %q repeats one member as %q and %q, and Antigravity ignores letter case. Keep one spelling.", configPath, name, first, second)
+				return adapter.BlockedOutputs{configPath: fmt.Sprintf("hook %q repeats one member as %q and %q, and Antigravity ignores letter case", name, first, second)}
 			}
 			if err := validateNativeHook(native[name]); err != nil {
-				return adapter.NativeError(adapter.CodeInvalidNativeEvent, "%s: Antigravity skips the entire file when hook %q is malformed: %v. Fix that hook or move it out of this file, then run %s", configPath, name, err, adapter.RealizeCommand(req.Project, "--dry-run"))
+				return adapter.BlockedOutputs{configPath: fmt.Sprintf("Antigravity skips the entire file when hook %q is malformed: %v", name, err)}
 			}
 		}
 		for _, h := range hs {

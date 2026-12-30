@@ -52,7 +52,7 @@ func TestMigrationNoAgentsExplainsNativeEvidenceRecovery(t *testing.T) {
 						args = append(args, "--json")
 					}
 					stdout, stderr, exit := runCLI(t, app, args...)
-					remedy := "restore or generate this Tessl consumer's native output for a supported agent (for example, installed rule output under .cursor/rules or skill links under .claude/skills, .codex/skills, or .cursor/skills), then rerun 'acr migrate tessl --project '" + root + "'' with the same options; agents.yaml alone does not supply migration coverage"
+					remedy := "restore or generate this Tessl consumer's native output for a supported agent (for example, installed rule output under .cursor/rules or skill links under .claude/skills, .codex/skills, or .cursor/skills), then repeat `" + cli.ProjectCommand(root, "acr", "migrate", "tessl") + "` with the original options; agents.yaml alone does not supply migration coverage"
 					message := "no supported agent output detected in the Tessl inventory for claude-code, codex, or cursor; " + remedy
 					wantOutput := migrationDiagnostic(message)
 					if jsonOutput {
@@ -185,7 +185,7 @@ func TestMigrationNoAgentsKeepsOtherCommandSelectionGuidance(t *testing.T) {
 				args = append(args, "--dry-run")
 			}
 			_, stderr, exit := runCLI(t, app, args...)
-			if exit != cli.ExitOperational || !strings.Contains(stderr, "no agent adapters selected; set agents in agents.yaml or pass --agent") {
+			if exit != cli.ExitOperational || !strings.Contains(stderr, "no agent adapters selected; set agents in agents.yaml or run acr realize --agent NAME") {
 				t.Fatalf("%s guidance changed: %d %s", command, exit, stderr)
 			}
 			stdout, stderr, exit := runCLI(t, app, append(args, "--agent", "codex")...)

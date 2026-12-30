@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -102,7 +101,9 @@ func (line commandLine) recoveryCommand(command Command, agents []string) string
 	return renderProjectCommand(args, line.project, line.operands)
 }
 
-// RecoveryProject returns the original project directory for a continuation.
+// RecoveryProject returns the original project directory for a continuation:
+// an absolute path to the same directory that joins relative local paths the
+// same way, so it serves both file access and printed commands.
 func RecoveryProject(ctx context.Context, fallback string) string {
 	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok && line.project != "" {
 		return line.project
@@ -110,23 +111,35 @@ func RecoveryProject(ctx context.Context, fallback string) string {
 	return fallback
 }
 
+// GitCommand directs Git to the selected checkout using its own directory option.
+func GitCommand(project string, args ...string) string {
+	return ProjectCommand("", append([]string{"git", "-C", project}, args...)...)
+}
+
+// RealizeCommand selects the recorded owners of native outputs when a project has no configured agents.
+func RealizeCommand(project string, agents []string) string {
+	words := []string{"acr", "realize"}
+	for _, agent := range agents {
+		words = append(words, "--agent", agent)
+	}
+	return ProjectCommand(project, words...)
+}
+
 // ProjectCommand quotes a command and its project for use from a shell.
 func ProjectCommand(root string, words ...string) string {
 	return renderProjectCommand(words, root, nil)
 }
-
-const noProjectCommand = "restore access to the working directory and retry the original command"
 
 func renderProjectCommand(words []string, root string, operands []string) string {
 	args := make([]string, 0, len(words)+len(operands)+3)
 	for _, word := range words {
 		args = append(args, recoveryWord(word, false))
 	}
-	project, err := filepath.Abs(root)
-	if err != nil {
-		return noProjectCommand
+	if strings.HasPrefix(root, "-") {
+		args = append(args, recoveryWord("--project="+root, false))
+	} else if root != "" {
+		args = append(args, "--project", recoveryWord(root, true))
 	}
-	args = append(args, "--project", recoveryWord(project, true))
 	if len(operands) > 0 {
 		args = append(args, "--")
 		for _, operand := range operands {
@@ -134,33 +147,6 @@ func renderProjectCommand(words []string, root string, operands []string) string
 		}
 	}
 	return strings.Join(args, " ")
-}
-
-// InstallForUninstall rebuilds ownership for the same project without carrying
-// over a preview or lock-only flag that would skip realization.
-func InstallForUninstall(ctx context.Context, project string, operand string) string {
-	if original, ok := ctx.Value(commandLineKey{}).(commandLine); ok {
-		project = original.project
-	}
-	line := commandLine{command: CommandInstall, project: project}
-	if operand != "" {
-		line.operands = []string{operand}
-	}
-	return line.recoveryCommand(CommandInstall, nil)
-}
-
-func UninstallRetry(ctx context.Context, project, source string, dryRun, lockOnly bool) string {
-	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok {
-		return line.recoveryCommand(CommandUninstall, nil)
-	}
-	line := commandLine{command: CommandUninstall, project: project, operands: []string{source}}
-	if dryRun {
-		line.options = append(line.options, []string{"--dry-run"})
-	}
-	if lockOnly {
-		line.options = append(line.options, []string{"--lock-only"})
-	}
-	return line.recoveryCommand(CommandUninstall, nil)
 }
 
 // Encode control bytes in shell syntax so a path cannot insert a terminal
@@ -222,12 +208,4 @@ func errorRecoveryCommand(err error, project string, agents []string) string {
 		agents = nil
 	}
 	return AgentProjectCommand(project, agents, e.command, e.args...)
-}
-
-// BindProject supplies the checkout for a validation error returned by a project API.
-func BindProject(err error, project string) error {
-	if command := errorRecoveryCommand(err, project, nil); command != "" {
-		return &projectCommandError{cause: diagnostic.WithAdvice(err, command)}
-	}
-	return err
 }

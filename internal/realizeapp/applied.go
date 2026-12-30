@@ -5,12 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path"
 	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -32,9 +32,9 @@ type checkoutEvidence struct {
 	problem    string
 }
 
-func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.Ledger, mode realize.Mode, selected []string) (checkoutEvidence, error) {
+func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.Ledger, mode realize.Mode) (checkoutEvidence, error) {
 	evidence := checkoutEvidence{comparison: committed, eligible: realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}}
-	if err := refuseTrackedApplied(ctx, root, selected); err != nil {
+	if err := refuseTrackedApplied(ctx, root); err != nil {
 		return evidence, err
 	}
 	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
@@ -45,7 +45,7 @@ func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.
 			return evidence, err
 		}
 		if mode != realize.ModeCheck && mode != realize.ModeDryRun {
-			return evidence, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry '"+cli.AgentProjectCommand(root.Name(), selected, "realize")+"'"), "preserve .agents/registry.lock")
+			return evidence, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry `"+cli.ProjectCommand(cli.RecoveryProject(ctx, root.Name()), "acr", "realize")+"`"), "preserve .agents/registry.lock")
 		}
 	} else if !exists {
 		evidence.problem = appliedPath + " is missing last-applied evidence"
@@ -76,7 +76,7 @@ func generatedLedger(ledger realize.Ledger) realize.Ledger {
 	return generated
 }
 
-func refuseTrackedApplied(ctx context.Context, root *os.Root, selected []string) error {
+func refuseTrackedApplied(ctx context.Context, root *os.Root) error {
 	tracked, err := realize.TrackedPathAliases(ctx, root, appliedPath)
 	if err != nil {
 		return err
@@ -100,7 +100,7 @@ func refuseTrackedApplied(ctx context.Context, root *os.Root, selected []string)
 		// A missing potential alias cannot establish that creating the reserved
 		// spelling is safe on this filesystem. Refuse without changing the index.
 		if normalized == appliedPath || alias || receiptErr != nil || err != nil {
-			return diagnostic.WithAdvice(fmt.Errorf("%s is tracked by Git", indexed), fmt.Sprintf("run 'git rm --cached -- %s' to keep last-applied evidence local, then retry '%s'", indexed, cli.AgentProjectCommand(root.Name(), selected, "realize")))
+			return diagnostic.WithAdvice(fmt.Errorf("%s is tracked by Git", indexed), fmt.Sprintf("run `%s` to keep last-applied evidence local, then retry `%s`", cli.GitCommand(root.Name(), "rm", "--cached", "--", indexed), cli.ProjectCommand(cli.RecoveryProject(ctx, root.Name()), "acr", "realize")))
 		}
 	}
 	return nil
@@ -151,12 +151,12 @@ func CheckMissingLock(directory string) error {
 	if err != nil || !exists {
 		return err
 	}
-	return checkRecoveryReceipt(root, file, realize.Ledger{}, unownedOutputs{})
+	return checkRecoveryReceipt(root, file, realize.Ledger{}, adapter.BlockedOutputs{})
 }
 
 // Old or missing receipts may lack shared hosts. When recovering local pins,
 // verify unrecorded files against the proposed output before adopting them.
-func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realize.Ledger, blockers unownedOutputs, intents ...realize.Intent) error {
+func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realize.Ledger, blockers adapter.BlockedOutputs, intents ...realize.Intent) error {
 	var ledger realize.Ledger
 	if file.BeforeExists {
 		var err error
@@ -180,10 +180,12 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 		entry.recorded = target
 		outputs[target.Path] = entry
 	}
+	delivered := deliveredArtifacts{}
 	for i := range intents {
 		entry := outputs[intents[i].Path]
 		entry.intended = &intents[i]
 		outputs[intents[i].Path] = entry
+		delivered.add(intents[i].Entries)
 	}
 	for path, entry := range outputs {
 		if _, blocked := blockers[path]; blocked {
@@ -191,7 +193,7 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 		}
 		live, exists, err := realize.ReadRootStateFile(root, path)
 		if err != nil {
-			if entry, reason := realize.BlockingPath(err); entry != "" {
+			if entry, reason := realize.BlockingPath(path, err); entry != "" {
 				blockers[entry] = reason
 			} else {
 				blockers[path] = "could not be read"
@@ -210,11 +212,13 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 			if bytes.Equal(live.Content, intent.Content) {
 				continue
 			}
-			if intent.Ownership != realize.OwnershipShared || !intent.ManagedIntact {
+			// Markers, hook signatures and reserved paths identify ACR's older
+			// output. A receipt below can still show that the owner edited it.
+			if !intent.ManagedIntact && !intent.RecoverGenerated {
 				blockers[path] = "differs from what ACR would write"
 				continue
 			}
-		} else if !entry.retiring && intents != nil && entry.recorded.Ownership == realize.OwnershipGenerated {
+		} else if !entry.retiring && intents != nil && entry.recorded.Ownership == realize.OwnershipGenerated && !delivered.has(entry.recorded) {
 			blockers[path] = "no longer selected"
 			continue
 		}
@@ -226,25 +230,34 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 	if len(blockers) == 0 {
 		return nil
 	}
-	return blockers.failure("", "")
+	return blockedFailure(blockers, "", cli.ProjectCommand(root.Name(), "acr", "install"))
 }
 
-type unownedOutputs map[string]string
-
-func (paths unownedOutputs) Error() string {
-	var lines []string
-	for _, path := range slices.Sorted(maps.Keys(paths)) {
-		lines = append(lines, "- "+diagnostic.Escape(path)+": "+paths[path])
+func checkUnownedIntents(root *os.Root, committed realize.Ledger, blockers adapter.BlockedOutputs, intents []realize.Intent) error {
+	owned := make(map[string]bool, len(committed.Targets))
+	for _, target := range committed.Targets {
+		owned[target.Path] = true
 	}
-	return strings.Join(lines, "\n")
+	unowned := slices.DeleteFunc(slices.Clone(intents), func(intent realize.Intent) bool { return owned[intent.Path] })
+	return checkRecoveryReceipt(root, realize.StateFile{}, realize.Ledger{}, blockers, unowned...)
 }
 
-func (paths unownedOutputs) failure(status, command string) *cli.Error {
-	remedy := "Move the listed files elsewhere and run the same command again."
-	if command != "" {
-		remedy = "Move the listed files elsewhere, then run\n" + command
+// An artifact the same agent still receives under a new file name leaves its
+// old file unreferenced. Any other unrecorded output may still run.
+type deliveredArtifacts map[[3]string]bool
+
+func (d deliveredArtifacts) add(entries []realize.Entry) {
+	for _, e := range entries {
+		d[[3]string{e.Source, e.ArtifactID, e.Adapter}] = true
 	}
-	message := paths.Error() + "\n" + remedy
+}
+
+func (d deliveredArtifacts) has(target realize.Target) bool {
+	return slices.ContainsFunc(target.Entries, func(e realize.Entry) bool { return d[[3]string{e.Source, e.ArtifactID, e.Adapter}] })
+}
+
+func blockedFailure(paths adapter.BlockedOutputs, status, command string) *cli.Error {
+	message := paths.Error() + "\nMove the listed files elsewhere, then run\n" + command
 	if status != "" {
 		message = status + "\n" + message
 	}
@@ -266,8 +279,10 @@ func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.State
 		return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: err}.WithMessage("Cannot verify prior outputs from %s: %v\nRestore the original lock from backup before retrying.", appliedPath, err)
 	}
 	covered := make(map[string]bool, len(next.Targets))
+	delivered := deliveredArtifacts{}
 	for _, target := range next.Targets {
 		covered[target.Path] = true
+		delivered.add(target.Entries)
 	}
 	// A verified layout migration accounts for these files by retiring them.
 	for _, target := range retiring {
@@ -275,7 +290,7 @@ func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.State
 	}
 	var paths []string
 	for _, target := range previous.Targets {
-		if covered[target.Path] {
+		if covered[target.Path] || delivered.has(target) {
 			continue
 		}
 		if _, err := root.Lstat(target.Path); !errors.Is(err, os.ErrNotExist) {
@@ -286,5 +301,5 @@ func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.State
 		return nil
 	}
 	slices.Sort(paths)
-	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("%s lacks ownership records for these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents before running\n%s", dependency.LockFilename, appliedPath, strings.Join(paths, ", "), cli.InstallForUninstall(ctx, root.Name(), ""))
+	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("%s lacks ownership records for these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents before running\n%s", dependency.LockFilename, appliedPath, strings.Join(paths, ", "), cli.ProjectCommand(cli.RecoveryProject(ctx, root.Name()), "acr", "install"))
 }

@@ -82,8 +82,26 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		if err == nil {
 			err = root.Close()
 		}
-		if err == nil && !filepath.IsAbs(original.project) {
+		if err == nil && command == CommandReview {
+			// Review cleans ".." before following symlinks for both single and project runs.
 			original.project, err = filepath.Abs(original.project)
+		}
+		if err == nil && !filepath.IsAbs(original.project) {
+			var cwd string
+			cwd, err = os.Getwd()
+			if err == nil {
+				// Local "../" paths join the caller's spelling, so keep it. Drop ".."
+				// only where that names the same directory, so a printed command
+				// still works after the caller's own directory is removed.
+				joined := cwd + string(os.PathSeparator) + original.project
+				original.project = joined
+				var selected os.FileInfo
+				if selected, err = os.Stat(joined); err == nil {
+					if cleaned, cleanErr := os.Stat(filepath.Clean(joined)); cleanErr == nil && os.SameFile(selected, cleaned) {
+						original.project = filepath.Clean(joined)
+					}
+				}
+			}
 		}
 		if err != nil {
 			const fix = "restore directory access or verify --project"

@@ -128,11 +128,7 @@ func TestLocalBuiltCLIJourney(t *testing.T) {
 	before = project.snapshot()
 	for _, args := range [][]string{{"realize"}, {"check"}, {"install"}, {"freshness", "run", "--policy", "install"}} {
 		result := project.runBinary(binary, 1, args...)
-		reason := "has not authorized the directory"
-		if args[0] == "check" {
-			reason = "local directory is not authorized on this machine"
-		}
-		if !strings.Contains(result.output(), reason) || !strings.Contains(result.output(), "acr install file:"+pathFromProject) {
+		if !strings.Contains(result.output(), "local_source_unauthorized") || !strings.Contains(result.output(), "acr install file:"+pathFromProject) {
 			t.Fatalf("implicit adoption: %s", result.output())
 		}
 		project.assertUnchanged(before, "unauthorized local source")
@@ -273,11 +269,16 @@ func TestProjectAcrossSymlinkParent(t *testing.T) {
 				switch name {
 				case "list":
 					missing := b.runExact(0, "list", "--project", project).stdout
-					_, commands, ok := strings.Cut(missing, "run these commands in order:\n")
-					if !ok || !strings.Contains(commands, "file:pkg") {
+					var commands []string
+					for _, line := range strings.Split(missing, "\n") {
+						if _, command, ok := strings.Cut(line, ", run acr "); ok && line[0] >= '1' && line[0] <= '9' {
+							commands = append(commands, "acr "+command)
+						}
+					}
+					if len(commands) != 2 || !strings.Contains(commands[0], "file:pkg") {
 						t.Fatal(missing)
 					}
-					replay(commands)
+					replay(strings.Join(commands, "\n"))
 				case "install":
 					b.runExact(0, "install", "file:pkg", "--project", project)
 				case "realize":
@@ -1181,4 +1182,111 @@ func canonicalJourneyTarget(t *testing.T, filename string) string {
 		t.Fatal(err)
 	}
 	return canonical
+}
+
+func TestHookFileRecovery(t *testing.T) {
+	t.Run("several blocked files", func(t *testing.T) {
+		for _, kind := range []string{"directory", "malformed"} {
+			p := newGitJourneyProject(t)
+			parent := t.TempDir()
+			capabilityPackage(t, parent, "ux-hooks", 1, 1, 0)
+			blocked := []string{".agent/hooks.json", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json", ".grok/hooks/acr.json"}
+			for _, name := range blocked {
+				if kind == "directory" {
+					if err := os.MkdirAll(p.path(name), 0755); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					reverify2Put(t, p.root, name, "{", 0644)
+				}
+			}
+			args := []string{"install", filepath.Join(parent, "ux-hooks"), "--non-interactive", "--freshness", "none"}
+			for _, agent := range []string{"antigravity", "claude-code", "codex", "cursor", "grok"} {
+				args = append(args, "--agent", agent)
+			}
+			out := p.run(4, args...).output()
+			for _, name := range blocked {
+				if !strings.Contains(out, "- "+name+": ") {
+					t.Fatalf("%s: one refusal must list %s: %s", kind, name, out)
+				}
+			}
+		}
+	})
+	for _, tc := range []struct{ agent, path string }{
+		{"antigravity", ".agent/hooks.json"}, {"antigravity", ".agents/hooks.json"},
+		{"claude-code", ".claude/settings.json"}, {"codex", ".codex/config.toml"},
+		{"cursor", ".cursor/hooks.json"}, {"grok", ".grok/hooks/acr.json"}, {"copilot", ".github/hooks/acr.json"},
+	} {
+		for _, stage := range []string{"install", "realize", "freshness"} {
+			for _, kind := range []string{"directory", "symlink", "malformed"} {
+				t.Run(tc.path+"/"+stage+"/"+kind, func(t *testing.T) {
+					p := newGitJourneyProject(t)
+					parent := t.TempDir()
+					capabilityPackage(t, parent, "ux-hooks", 1, 1, 0)
+					pkg := filepath.Join(parent, "ux-hooks")
+					install := []string{"install", pkg, "--agent", tc.agent, "--non-interactive", "--freshness", "none"}
+					if tc.agent == "antigravity" {
+						install = append(install, "--agent", "codex")
+					}
+					path := p.path(tc.path)
+					args := install
+					if stage != "install" {
+						if tc.path == ".agents/hooks.json" && stage == "realize" {
+							install = append(install, "--lock-only")
+						}
+						if tc.agent == "claude-code" {
+							reverify2Put(t, p.root, tc.path, `{"env":{"KEEP":"yes"}}`, 0644)
+						}
+						p.run(0, install...)
+						if tc.path != ".agents/hooks.json" {
+							if err := os.Remove(path); err != nil {
+								t.Fatal(err)
+							}
+						}
+						args = []string{"realize"}
+						if tc.path == ".agents/hooks.json" {
+							args = append(args, "--agent", "antigravity", "--agent", "codex")
+						}
+						if stage == "freshness" {
+							reverify2Put(t, pkg, "rules/rule-01.md", "Edited locally\n", 0644)
+							args = []string{"freshness", "run", "--policy", "install"}
+						}
+					}
+					if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+						t.Fatal(err)
+					}
+					reason := kind
+					switch kind {
+					case "directory":
+						if err := os.Mkdir(path, 0755); err != nil {
+							t.Fatal(err)
+						}
+					case "symlink":
+						if err := os.Symlink(pkg, path); err != nil {
+							t.Fatal(err)
+						}
+					case "malformed":
+						reverify2Put(t, p.root, tc.path, "{", 0644)
+						reason = "JSON"
+						if tc.agent == "codex" {
+							reason = "TOML"
+						}
+					}
+					out := p.run(4, args...).output()
+					_, retry, found := strings.Cut(out, "Move the listed files elsewhere, then run\n")
+					cmd, _, _ := strings.Cut(retry, "\n")
+					if !found || cmd != cli.ProjectCommand(p.root, "acr", "install") || !strings.Contains(out, tc.path+": ") || !strings.Contains(out, reason) || strings.Count(out, "\nacr install ") != 1 || strings.Contains(out, "acr realize --") || strings.Contains(out, "--dry-run") {
+						t.Fatal(out)
+					}
+					if err := os.Rename(path, p.path("saved")); err != nil {
+						t.Fatal(err)
+					}
+					pasteRecovery(t, parent, cmd)
+					if data, err := os.ReadFile(p.path(strings.Replace(tc.path, ".agents/hooks.json", ".agent/hooks.json", 1))); err != nil || !strings.Contains(string(data), "guard") {
+						t.Fatalf("hook missing after retry: %s, %v", data, err)
+					}
+				})
+			}
+		}
+	}
 }

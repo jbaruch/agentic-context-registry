@@ -99,7 +99,7 @@ func TestResumeClearsTheHoldTransactionally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume() error = %v", err)
 	}
-	if message := changeMessage(cli.Invocation{Command: cli.CommandResume}, result); !strings.Contains(message, heldSource+" "+heldTag+" -> v1.4.1") {
+	if message := changeOutput(cli.Invocation{Command: cli.CommandResume}, result, nil).Message; !strings.Contains(message, heldSource+" "+heldTag+" -> v1.4.1") {
 		t.Errorf("missing active release: %s", message)
 	}
 	if !result.Changed {

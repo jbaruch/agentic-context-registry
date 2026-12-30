@@ -174,7 +174,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if err != nil {
 		return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: err.Error(), TextMessage: diagnostic.AdviceText(err), Cause: err}
 	}
-	report, err := application.service.Migrate(ctx, invocation.ProjectDirectory, Options{
+	report, err := application.service.Migrate(ctx, cli.RecoveryProject(ctx, invocation.ProjectDirectory), Options{
 		DryRun: invocation.DryRun, Finalize: invocation.Finalize, VendorUnmapped: invocation.VendorUnmapped, FileMappings: fileMappings, CLIMappings: cliMappings,
 		AcceptReviewedChanges: invocation.AcceptReviewedChanges,
 		InstallLatest:         invocation.Freshness == cli.FreshnessInstall,
@@ -210,7 +210,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	message := migrate.FormatCoexistenceText(report)
 	previewedRemoval := invocation.Finalize && invocation.DryRun
 	alreadyMigrated := !invocation.Finalize && !invocation.DryRun && !report.Wrote
-	if report.FinalizationReady && (previewedRemoval || alreadyMigrated) {
+	if !report.FinalizationReady && !invocation.Finalize {
+		invocation.Finalize, invocation.DryRun = true, true
+		message += diagnostic.Textf("To see what keeps Tessl in place, run\n%s\n", invocation.AuthorCommand())
+	} else if report.FinalizationReady && (previewedRemoval || alreadyMigrated) {
 		invocation.Finalize, invocation.DryRun = true, !invocation.Finalize
 		message += diagnostic.Textf("Run\n%s\n", invocation.AuthorCommand())
 	}

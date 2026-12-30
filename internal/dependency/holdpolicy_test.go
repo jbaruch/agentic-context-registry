@@ -2,6 +2,7 @@ package dependency
 
 import (
 	"context"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,7 +184,7 @@ func TestHoldRestoresADeletedLockWithoutCrossingTheBarrier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
-	if len(result.Notices) != 1 || !strings.Contains(result.NoticeText(0), "acr resume "+heldSource+" --project '"+root+"'") {
+	if len(result.Notices) != 1 || !strings.Contains(result.NoticeText(0), cli.ProjectCommand(root, "acr", "resume", heldSource)) {
 		t.Errorf("rebuilt lock resume notice = %v", result.Notices)
 	}
 	loaded, err := LoadState(root)

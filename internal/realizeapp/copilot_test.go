@@ -64,32 +64,20 @@ func TestCopilotRuleAndSkillReuse(t *testing.T) {
 	}
 }
 
-func TestCopilotRefusesRuleHosts(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		agents []string
-		file   string
-		detail string
-	}{
-		{"two hosts", []string{"claude-code", "codex", "copilot"}, "CLAUDE.md", "would show twice in Copilot"},
-		{"invisible host", []string{"codex", "copilot"}, "AGENTS.override.md", "Copilot does not load"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root, app := grokSkillFixture(t, test.agents, false)
-			writeFixture(t, filepath.Join(root, test.file), []byte("Existing notes.\n"), 0o644)
-			_, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-			if code != cli.ExitOperational || !strings.Contains(stderr, test.detail) {
-				t.Fatalf("realize exit %d: %s", code, stderr)
-			}
-			assertCopilotAbsent(t, root, ".github/skills")
-		})
+func TestCopilotRefusesAnActiveCodexOverride(t *testing.T) {
+	root, app := grokSkillFixture(t, []string{"codex", "copilot"}, false)
+	writeFixture(t, filepath.Join(root, "AGENTS.override.md"), []byte("Existing notes.\n"), 0644)
+	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
+	if code == cli.ExitSuccess || !strings.Contains(stderr, "Move AGENTS.override.md aside") {
+		t.Fatalf("realize exit %d: %s", code, stderr)
 	}
+	assertCopilotAbsent(t, root, ".github/skills")
 }
 
 func TestCopilotReportsRequiredSharedAndClaudeTrees(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"claude-code", "copilot"}, true)
 	stdout, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-	if code != cli.ExitSuccess || !strings.Contains(stdout, "Copilot lists one entry per skill name across .agents/skills and .claude/skills.") {
+	if code != cli.ExitSuccess || strings.Contains(stdout, "skill_layout") {
 		t.Fatalf("realize exit %d: %s %s", code, stdout, stderr)
 	}
 	assertCopilotAbsent(t, root, ".github/skills")
@@ -770,10 +758,12 @@ func TestCopilotFreshnessMissingLockPreservesHookFile(t *testing.T) {
 	edited := bytes.Replace(original, []byte("set -euo pipefail"), []byte("echo local edit"), 1)
 	path := filepath.Join(root, copilot.HooksConfig)
 	writeFixture(t, path, edited, 0644)
-	if _, diag, code := runCLI(t, app, "install", "--project", root); code != cli.ExitConflict || !strings.Contains(diag, copilot.HooksConfig) {
+	// Install rebuilds the lock before realization refuses, and says so.
+	if _, diag, code := runCLI(t, app, "install", "--project", root); code != cli.ExitConflict || !strings.Contains(diag, copilot.HooksConfig) ||
+		!strings.Contains(diag, dependency.LockFilename+" were written") {
 		t.Fatalf("managed command edit: exit %d: %s", code, diag)
 	}
-	requireExists(t, root, false, dependency.LockFilename)
+	requireExists(t, root, true, dependency.LockFilename)
 	if !bytes.Equal(edited, readFile(t, path)) {
 		t.Fatal("refusal rewrote the edited hook")
 	}
@@ -786,6 +776,9 @@ func TestCopilotFreshnessMissingLockPreservesHookFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFixture(t, path, formatted.Bytes(), 0644)
+	if err := os.Remove(filepath.Join(root, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
 	if _, diag, code := runCLI(t, app, "install", "--project", root); code != 0 {
 		t.Fatal(diag)
 	}

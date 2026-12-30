@@ -57,9 +57,15 @@ Generated-only output that gains unmanaged content moves through a `promote` pla
 
 Restore a missing lock from backup when available. On Unix, follow the printed install sequence to authorize local directories, resolve the declared packages, write the lock and realize the selected agents. Windows Codex can use a lock rebuilt on a supported Unix host. Packages following `latest` may advance.
 
-Install adopts generated files with matching bytes and executable bits. When ACR lacks ownership evidence, install keeps differing files and lists the paths to move elsewhere before repeating the same command. This includes skills in the shared tree. Personal settings and prose in shared files are preserved during a merge.
+Install saves dependency changes before realization checks native files. If realization refuses, the declaration and lock can already be in place. Realize, install and freshness can adopt a file whose bytes and executable bits match the locked output. Without a ledger, as in a fresh clone, ACR also treats these as its own older output and updates them to the current release:
 
-When rebuilding a missing ledger, ACR requires each remaining receipt path to appear in the new ledger or in a verified layout migration that retires the file. Install also lists surviving generated files from the receipt that the current selection would leave behind. Moving them aside preserves them for inspection. Earlier outputs omitted from the receipt can survive recovery. An unexpected file in a skill tree still fails native validation. Move it outside the skill tree after reviewing its contents. A leftover `.cursor/hooks.json` returns as `shared` because Cursor treats an existing `version` field as the project's.
+- The exact `acr__` path the selected adapter generates for a skill tree, hook or script, excluding the coordinator's shared tree under `.agents/skills`. A ledger that omits such a path means someone else wrote the file, so it stays.
+- Validated Markdown markers claimed by current contributors.
+- [Native hook commands](preservation.md#json-and-toml) in the corresponding package and artifact namespace.
+
+Without a ledger or a local receipt, nothing tells an older release from an edit inside these outputs, so local edits there can be lost. When the local receipt records the earlier bytes, an edit stops the command before any write. Any other differing file is kept, and install lists the paths to move elsewhere before repeating the same command. Personal settings and prose in shared files are preserved during a merge.
+
+When rebuilding a missing ledger, ACR requires each remaining receipt path to appear in the new ledger, in a verified layout migration that retires the file, or under an artifact the same agent still receives under a new file name. Install also lists surviving generated files from the receipt for artifacts or agents the current selection drops. Moving them aside preserves them for inspection. Earlier outputs omitted from the receipt can survive recovery. An unexpected file in a skill tree still fails native validation. Move it outside the skill tree after reviewing its contents. A leftover `.cursor/hooks.json` returns as `shared` because Cursor treats an existing `version` field as the project's.
 
 A separately named Git-tracked hardlink to a generated target blocks recovery.
 
@@ -122,7 +128,7 @@ The committed ledger determines ownership, planning paths, adapter coverage, omi
 
 ### Cursor rule migration
 
-A first realization checks old Cursor rule files before writing the replacement rules, even after the ledger is lost. After pulling a lock that already records package rules in `AGENTS.md`, a realization can retire the corresponding old `.cursor/rules` files even in a Codex subset. ACR derives each legacy filename from the locked rule, reproduces its old content, and requires an existing checkout receipt bound to that file and artifact. The transaction checks the live bytes and permissions before deletion. A conflicting or tracked file requires manual review. Move the reviewed legacy file outside Cursor’s rules directory and retry. A full realization also retires an untracked native skill file when the plan places the same package file in an imported tree and the checkout receipt and current package verify the old projection. This works after a lock is pulled or rebuilt. If ACR cannot verify the old copy, move the reported files outside the discovery tree and retry.
+When package rules move to `AGENTS.md`, ACR removes the old `.cursor/rules` files it wrote, also after a pulled lock or a lost ledger. It keeps and reports an edited or tracked file; review it, move it outside `.cursor/rules` and retry. A full realization likewise removes an untracked skill copy it wrote when another tree now serves that agent. If ACR cannot verify a copy as its own, it reports the files; move them outside the discovery tree and retry.
 
 ### Rolling back Codex and Cursor hook adapters
 

@@ -198,8 +198,8 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 		name, policy, requested, retry, lookup string
 		missingLock                            bool
 	}{
-		{"outdated latest", "outdated", "latest", "outdated", "look up stable versions", false},
-		{"install latest", "install", "latest", "outdated", "look up stable versions", false},
+		{"outdated latest", "outdated", "latest", "outdated --json", "look up stable versions", false},
+		{"install latest", "install", "latest", "outdated --json", "look up stable versions", false},
 		{"install exact", "install", "1.2.0", "check", "look up exact version", false},
 		{"install unresolved exact", "install", "1.2.0", "install --dry-run", "look up exact version", true},
 	} {
@@ -504,7 +504,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 	npm.seed("3.0.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "3.0.0", "3.0.0\n")))
 	outdatedJSON := journeyResult(t, project.run(0, "outdated", "--json").stdout)
 	rows := outdatedJSON["outdated"].([]any)
-	if len(rows) != 1 || rows[0].(map[string]any)["resumeCommand"] != "acr resume "+journeyNPMSource+" --project '"+project.root+"'" {
+	if len(rows) != 1 || rows[0].(map[string]any)["resumeCommand"] != cli.ProjectCommand(project.root, "acr", "resume", journeyNPMSource) {
 		t.Fatalf("npm resume command in selected project: %v", rows)
 	}
 	if output := project.run(0, "update", journeyNPMSource, "--lock-only").output(); !strings.Contains(output, "acr resume "+journeyNPMSource) {

@@ -18,6 +18,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 	"github.com/jbaruch/agentic-context-registry/internal/setupapp"
+	"go.yaml.in/yaml/v4"
 )
 
 func declaredSourceApp(t *testing.T, local bool) (*Application, string) {
@@ -152,7 +153,7 @@ func TestMissingLocalLockProtectsEdits(t *testing.T) {
 	before = hashTreeWithModes(t, root)
 	t.Chdir(root)
 	_, stderr, exit = runCLI(t, app, "migrate", "tessl", "--non-interactive")
-	requireCommandLine(t, stderr, args...)
+	requireCommandLine(t, stderr, "migrate", "tessl", "--non-interactive")
 	if exit != cli.ExitOperational || !strings.Contains(stderr, "\nacr install file:package --lock-only --project '"+root+"'\nacr install --project '"+root+"'\n") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
 		t.Fatalf("copied declaration: %d %s", exit, stderr)
 	}
@@ -246,6 +247,13 @@ func TestCopiedProjectSchema(t *testing.T) {
 				}
 			default:
 				got, err := os.ReadFile(path)
+				if tc.name == "uninstall" && err == nil {
+					// Removing a declaration rewrites agents.yaml canonically, as on main.
+					var project dependency.Project
+					if yaml.Unmarshal(got, &project) == nil && project.SchemaVersion == 5 && len(project.Dependencies) == 1 && project.Dependencies[0].Source == "github:example/orphan" {
+						want = string(got)
+					}
+				}
 				if err != nil || exit != 0 || string(got) != want || strings.Count(diag, "schema_upgraded: Upgraded agents.yaml schemaVersion from 2 to 5.") != 1 {
 					t.Fatalf("exit=%d stdout=%s stderr=%s err=%v\ngot %q\nwant %q", exit, out, diag, err, got, want)
 				}

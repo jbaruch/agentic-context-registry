@@ -30,6 +30,8 @@ type Compiler struct {
 	// CompareUnowned lets install compare a conflicting file to the output
 	// it could create after the user moves that file. It grants no merge proof.
 	CompareUnowned bool
+	// An explicit install can recreate a shared config the operator moved aside.
+	RebuildMissingConfig bool
 }
 
 // NewCompiler constructs the production preservation-aware compiler.
@@ -85,13 +87,38 @@ func (*Compiler) PackageRuleBlockIDs(filename string, content []byte, agent stri
 	return ids, nil
 }
 
+// SupplementalRuleRoot reports whether the file consists entirely of package
+// rules added for agents that did not write Markdown hosts in v0.26.0.
+func (*Compiler) SupplementalRuleRoot(name string, content []byte) (bool, error) {
+	blocks, err := parseMarkdownBlocks(name, content)
+	if err != nil || len(blocks) == 0 {
+		return false, err
+	}
+	end := 0
+	for _, block := range blocks {
+		if block.start != end || !adapter.IsPackageRulesID(block.artifactID) ||
+			(block.adapterID != "antigravity" && block.adapterID != "cursor") {
+			return false, nil
+		}
+		end = block.end
+	}
+	return end == len(content), nil
+}
+
 // CompileConfig implements adapter.SharedCompiler. Structured compilation is
 // supplied by jsondoc.go and tomldoc.go.
 func (c *Compiler) CompileConfig(ctx context.Context, request adapter.ConfigCompileRequest) (adapter.SharedCompilation, error) {
 	if err := ctx.Err(); err != nil {
 		return adapter.SharedCompilation{}, err
 	}
+	if request.Target.Observed == nil && request.Target.Previous != nil && (c.RebuildMissingConfig || request.Target.Previous.Ownership == realize.OwnershipGenerated) &&
+		len(request.Desired) > 0 && len(request.Target.Retained) == 0 {
+		request.Target.Previous = nil
+	}
 	result, err := compileConfig(request)
+	if _, blocked := errors.AsType[adapter.BlockedOutputs](err); blocked {
+		return result, err
+	}
 	if conflict, ok := errors.AsType[*ConflictError](err); ok && conflict.Code != CodeDuplicateConfigEntry && c.CompareUnowned && request.Target.Observed != nil && request.Target.Previous == nil {
 		observed := request.Target.Observed
 		request.Target.Observed = nil

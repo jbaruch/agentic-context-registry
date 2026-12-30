@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"reflect"
@@ -59,12 +60,6 @@ type configDocument interface {
 }
 
 func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilation, error) {
-	// A missing generated-only config can be rebuilt from the desired entries.
-	// The planner still uses the existing ledger to recreate the target.
-	if request.Target.Observed == nil && request.Target.Previous != nil && request.Target.Previous.Ownership == realize.OwnershipGenerated &&
-		len(request.Desired) > 0 && len(request.Target.Retained) == 0 {
-		request.Target.Previous = nil
-	}
 	if request.Format != adapter.ConfigJSON && request.Format != adapter.ConfigTOML {
 		return adapter.SharedCompilation{}, conflict(CodeConfigConflict, request.Target.Path, fmt.Sprintf("unsupported config format %q", request.Format))
 	}
@@ -76,6 +71,9 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 		content = request.Target.Observed.Content
 	}
 	document, err := parseConfigDocument(request.Format, request.Target.Path, content, request.Target.Observed == nil)
+	if conflict, ok := errors.AsType[*ConflictError](err); ok {
+		conflict.cause = adapter.BlockedOutputs{conflict.Path: conflict.Message}
+	}
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
@@ -165,9 +163,6 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 		raw, exists := rawByIdentity[identity]
 		if !exists {
 			return adapter.SharedCompilation{}, conflict(CodeConfigConflict, request.Target.Path, fmt.Sprintf("compiled config entry %q has no owned raw value", identity))
-		}
-		if location := previous[desiredOwnerKey(entry)]; request.Target.Previous == nil && location != nil && !bytes.Equal(location.raw, raw) {
-			managedIntact = managedIntact && request.Format == adapter.ConfigJSON && keepForeignLayout(location, entry)
 		}
 		managed = append(managed, adapter.ManagedResult{
 			Owner: entry.Owner, Kind: realize.ArtifactStructuredEntry,
@@ -265,12 +260,21 @@ func validateDesiredConfig(path string, format adapter.ConfigFormat, desired []a
 }
 
 // MatchesOutput checks whole generated files and only the managed parts of shared hosts.
+// A removed Markdown block loses nothing when ACR writes it again.
 func MatchesOutput(previous realize.Target, content []byte, format adapter.ConfigFormat) bool {
 	if len(previous.Entries) > 0 && previous.Entries[0].ArtifactKind == realize.ArtifactFile {
 		return hashBytes(content) == previous.OutputHash
 	}
 	if format == "" {
-		return VerifyMarkdownProjectOwnership(previous.Path, content, &previous) == nil
+		blocks, err := parseMarkdownBlocks(previous.Path, content)
+		recorded := make(map[string]string, len(previous.Entries))
+		for _, entry := range previous.Entries {
+			recorded[adapter.CanonicalMarkdownBlockID(adapter.OwnerRef{Source: entry.Source, ArtifactID: entry.ArtifactID}, entry.Adapter)] = entry.ManagedHash
+		}
+		return err == nil && !slices.ContainsFunc(blocks, func(block markdownBlock) bool {
+			hash, ok := recorded[block.id]
+			return ok && hash != hashBytes(block.raw)
+		})
 	}
 	document, err := parseConfigDocument(format, previous.Path, content, false)
 	if err != nil {
@@ -327,7 +331,8 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one entry could be ACR's %s: remove the extra copy and retry", entry.ArtifactID))
 		}
 		if len(matches) == 0 {
-			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content%s", entry.ArtifactID, expectedEntry(desired, ownerKey)))
+			return nil, &ConflictError{Code: CodeConfigConflict, Path: target.Path, EditedBlock: &entry,
+				Message: fmt.Sprintf("ACR's %s entry was edited or removed", entry.ArtifactID)}
 		}
 		if len(matches) > 1 {
 			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one current entry matches managed hash %s", entry.ManagedHash))
@@ -555,19 +560,6 @@ func compactJSON(format adapter.ConfigFormat, raw []byte) ([]byte, bool) {
 
 // expectedEntry names where the current release would write an owner's entry
 // and what it would write, so a real conflict can be resolved by hand.
-func expectedEntry(desired []adapter.ConfigEntry, ownerKey string) string {
-	for _, entry := range desired {
-		if desiredOwnerKey(entry) == ownerKey {
-			where := "the document root"
-			if len(entry.Container) > 0 {
-				where = strings.Join(entry.Container, ".")
-			}
-			return fmt.Sprintf("; ACR would write %s in %s", entry.EncodedValue, where)
-		}
-	}
-	return ""
-}
-
 func configOwnerKey(source, artifactID, adapterID string) string {
 	return source + "\x00" + artifactID + "\x00" + adapterID
 }

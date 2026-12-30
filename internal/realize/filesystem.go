@@ -321,6 +321,9 @@ type NonRegularFileError struct {
 }
 
 func (err *NonRegularFileError) Error() string {
+	if err.Directory {
+		return fmt.Sprintf("%q is a directory (expected a regular file)", err.Path)
+	}
 	if err.Target != "" {
 		return fmt.Sprintf("%q: refused symlink target %q", err.Path, err.Target)
 	}
@@ -328,14 +331,17 @@ func (err *NonRegularFileError) Error() string {
 }
 
 // BlockingPath identifies the entry to move, including a parent that blocks multiple files.
-func BlockingPath(err error) (string, string) {
+func BlockingPath(target string, err error) (string, string) {
 	if leaf, ok := errors.AsType[*NonRegularFileError](err); ok {
 		if leaf.Directory {
-			return leaf.Path, "expected a regular file"
+			return leaf.Path, "is a directory (expected a regular file)"
 		}
 		return leaf.Path, "symlink or special file"
 	}
 	if parent, ok := errors.AsType[*NonDirectoryParentError](err); ok {
+		if parent.Path != target {
+			return parent.Path, "expected a directory for " + target
+		}
 		return parent.Path, "expected a directory"
 	}
 	return "", ""
