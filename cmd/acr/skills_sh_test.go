@@ -478,14 +478,14 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 				f.tip = strings.Repeat("b", 40)
 
 				output := run(4, "freshness", "run", "--policy", "install", "--json")
-				command := "acr realize --dry-run --project " + adapter.SingleQuote(root)
+				command := "acr realize --project " + adapter.SingleQuote(root)
 				for _, want := range []string{"freshness_conflict", tc.path + ": " + tc.reason, command} {
 					if !strings.Contains(output, want) {
 						t.Fatalf("freshness omitted %q: %s", want, output)
 					}
 				}
-				if strings.Contains(output, "acr install") {
-					t.Fatalf("freshness recommended advancing the lock: %s", output)
+				if strings.Contains(output, "acr install") || strings.Contains(output, "--dry-run") || strings.Contains(output, "same command") {
+					t.Fatalf("freshness gave a second recovery step: %s", output)
 				}
 				assertTreeUnchanged(t, before, root, "freshness conflict")
 				for _, args := range [][]string{{"realize", "--dry-run"}, {"realize"}, {"install"}} {

@@ -563,9 +563,10 @@ func TestMissingLockDeselectedOutputs(t *testing.T) {
 			if exit != cli.ExitConflict || !strings.Contains(diag, hook+": no longer selected") {
 				t.Fatal(diag)
 			}
-			if tc.agent == "copilot" && (bytes.Equal(beforeProject, readProjectFile(t, root, dependency.ProjectFilename)) || !strings.Contains(diag, "agents.yaml and .agents/registry.lock were written")) {
+			if !bytes.Equal(beforeProject, readProjectFile(t, root, dependency.ProjectFilename)) || !strings.Contains(diag, "Nothing was written.") {
 				t.Fatal(diag)
 			}
+			requireExists(t, root, false, dependency.LockFilename)
 			backups := moveListedFiles(t, root, diag)
 			replayCommands(t, app, diag, 1)
 			if !bytes.Equal(readProjectFile(t, backups, hook), want) {

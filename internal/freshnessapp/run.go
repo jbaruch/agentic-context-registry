@@ -353,7 +353,7 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 		}
 		inspect := fmt.Sprintf("Inspect the plan with `%s`.", cli.ProjectCommand(root, "acr", "realize", "--dry-run"))
 		if refusal, ok := errors.AsType[*cli.Error](failure.Err); ok && refusal.ExitCode == cli.ExitConflict {
-			return Notice{Code: failure.Code, Message: refusal.Message + "\n" + inspect}
+			return Notice{Code: failure.Code, Message: refusal.Message}
 		}
 		target := ""
 		var malformed *adapter.MalformedOutputError

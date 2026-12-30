@@ -105,7 +105,13 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		}
 	}
 	if command == cli.CommandInstall {
-		return checkInstallOutputs(ctx, root, *project, packages, layout)
+		err := checkInstallOutputs(ctx, root, *project, packages, layout)
+		if duplicate := duplicateConfigRefusal(ctx, err, command, "Nothing was written."); duplicate != nil {
+			return duplicate
+		}
+		if err != nil {
+			return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
+		}
 	}
 	return nil
 }

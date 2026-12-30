@@ -354,6 +354,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
 	ctx = dependency.WithPackageCache(ctx, root, false)
+	ctx = context.WithValue(ctx, installCompilerKey{}, true)
 	project, err := realize.ClaimRootProjectContext(ctx, root)
 	if err != nil {
 		return Result{}, err
@@ -365,6 +366,9 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 	}
 	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil, &cli.Invocation{Command: cli.CommandFreshness})
 	result.RolledBack = rolledBack
+	if files, ok := errors.AsType[unownedOutputs](err); ok {
+		return result, files.failure("", cli.ProjectCommand(root.Name(), "acr", "realize"))
+	}
 	return result, err
 }
 

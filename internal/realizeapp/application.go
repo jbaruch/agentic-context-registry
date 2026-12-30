@@ -489,7 +489,13 @@ func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, s
 
 func realizationError(ctx context.Context, err error, invocation cli.Invocation) error {
 	command := invocation.Command
+	if path, reason := realize.BlockingPath(err); path != "" {
+		err = unownedOutputs{path: reason}
+	}
 	if files, ok := errors.AsType[unownedOutputs](err); ok {
+		if command == cli.CommandInstall {
+			return files.failure("Nothing was written.", cli.RecoveryCommand(ctx, command, nil))
+		}
 		return files.failure("", cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandRealize, invocation.Agents))
 	}
 	var usage *cli.Error
