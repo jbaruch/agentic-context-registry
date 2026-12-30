@@ -159,9 +159,10 @@ if not (isinstance(message, str) and message and not busy_notice(message) and
             message = "The update check timed out.\n" + message
         elif failed and not message:
             message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
-        if timed_out and failed and not outdated:
-            # The install may have updated its own lock before cancellation.
+        if failed and not outdated:
+            # A failed install may have updated its own lock first.
             fingerprint = inputs()
+        if timed_out and failed and not outdated:
             message += f"\nIf an install was interrupted, recover with `{shlex.join([acr, 'realize', '--project', str(root)])}`."
     # Outdated advice describes an observation. A successful install reports
     # actions it already took, including any required restart.

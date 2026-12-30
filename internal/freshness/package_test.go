@@ -472,6 +472,30 @@ signal.pause()
 	}
 }
 
+func TestDeferredInstallFailureAfterLockWrite(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "")
+	child := filepath.Join(root, "acr")
+	const install = `#!/usr/bin/env bash
+set -euo pipefail
+mkdir "$4/.agents"
+echo 'new lock' > "$4/.agents/registry.lock"
+echo 'realization_conflict: AGENTS.md was edited'
+exit 4
+`
+	if err := os.WriteFile(child, []byte(install), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	t.Setenv("ACR_BIN", child)
+	deferSessionNotice(t, root, hook, "--policy", "install")
+	t.Setenv("ACR_BIN", "true")
+	out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "AGENTS.md was edited") || strings.Contains(string(out), " realize --project ") {
+		t.Fatalf("session after failed install: %q, %v", out, err)
+	}
+}
+
 func TestOverlappingSessionPreservesRestartNotice(t *testing.T) {
 	root := t.TempDir()
 	hook := installTestHook(t, root, "")
