@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -136,7 +135,11 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 	agents, err := supportedAgents(selected)
 	if invocation.LockOnly && layout.Contents != nil && err == nil {
 		if conflicts := layout.Conflicts(agents); len(conflicts) > 0 {
-			reason := explain(conflicts[0], layout.Contents).reason + "."
+			var reasons []string
+			for _, conflict := range conflicts {
+				reasons = append(reasons, explain(conflict, layout.Contents).reason+".")
+			}
+			reason := strings.Join(reasons, "\n")
 			options, err := realizeapp.VerifiedRemovals(agents, conflicts[0].Agents[0], func(ids []string) (bool, bool, error) {
 				return len(layout.Conflicts(ids)) == 0, false, nil
 			})
@@ -154,7 +157,15 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 				return nil, cancelledSetup()
 			}
 			ctx = cli.WithSetupPolicy(ctx, cli.CommandInstall, string(invocation.Freshness))
-			lines := append([]string{reason, "Nothing was written."}, realizeapp.SelectionCommands(ctx, options, false)...)
+			commands := realizeapp.SelectionCommands(ctx, options, false)
+			if len(commands) == 0 {
+				compatible, _ := setup.Compatible(nil, agents, layout)
+				if len(compatible) == 0 {
+					compatible, _ = setup.Compatible([]string{"codex"}, agents, layout)
+				}
+				commands = []string{"Retry with: " + cli.SetupRecoveryCommand(ctx, compatible, false)}
+			}
+			lines := append([]string{reason, "Nothing was written."}, commands...)
 			return nil, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: strings.Join(lines, "\n")}
 		}
 	}
@@ -572,17 +583,12 @@ func freshnessQuestion() Question {
 
 // supportedAgents validates and canonicalizes one selection.
 func supportedAgents(values []string) ([]string, error) {
-	agents := make([]string, 0, len(values))
 	for _, value := range values {
 		if !contains(setup.SupportedAgents(), value) {
 			return nil, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("unsupported agent %q\npass --agent with claude-code, codex, cursor, antigravity, grok, or copilot", value)
 		}
-		if !contains(agents, value) {
-			agents = append(agents, value)
-		}
 	}
-	sort.Strings(agents)
-	return refuseEmptySelection(agents)
+	return refuseEmptySelection(setup.Union(values))
 }
 
 // cancelledSetup refuses a setup question the operator declined or a stream

@@ -1240,6 +1240,21 @@ func TestSelectionConflictMatrix(t *testing.T) {
 		for _, command := range []string{"install", "init"} {
 			root := t.TempDir()
 			app := NewApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, machineWith(), unreachableGitHub{})
+			if fixture.name == "scripts" && command == "install" {
+				t.Run("scripts/lock-only", func(t *testing.T) {
+					project := t.TempDir()
+					_, msg, code := runSetupCLI(t, app, "install", source, "--project", project, "--lock-only", "--agent", "grok", "--agent", "antigravity", "--freshness", "none")
+					_, retry, found := strings.Cut(msg, "acr install ")
+					if code != cli.ExitUsage || !found || !strings.Contains(msg, "grok") || !strings.Contains(msg, "antigravity") {
+						t.Fatal(msg)
+					}
+					line, _, _ := strings.Cut(retry, "\n")
+					args := printedSetupArgs(t, project, "acr install "+line)
+					if _, stderr, code := runSetupCLI(t, app, args...); code != 0 || !slices.Contains(args, "--lock-only") {
+						t.Fatalf("%s exited %d: %s", line, code, stderr)
+					}
+				})
+			}
 			preview := command == "init"
 			if preview {
 				_, msg, code := runSetupCLI(t, app, "install", source, "--agent", "codex", "--freshness", "none", "--lock-only", "--project", root)

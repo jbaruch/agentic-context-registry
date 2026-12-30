@@ -27,6 +27,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 type packageLoader interface {
@@ -634,8 +635,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		var unsupported *adapter.UnsupportedError
 		if errors.As(err, &unsupported) {
 			proposed := state.Project
-			proposed.Agents = slices.Sorted(slices.Values(slices.Concat(proposed.Agents, agentIDs)))
-			proposed.Agents = slices.Compact(proposed.Agents)
+			proposed.Agents = setup.Union(proposed.Agents, agentIDs)
 			options, optionErr := selectionOptions(ctx, root, proposed, lockedPackages, unsupported, state.Project.SharedSkills)
 			if optionErr != nil {
 				return Result{}, optionErr
