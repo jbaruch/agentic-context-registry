@@ -132,7 +132,7 @@ func installTestHook(t *testing.T, root, agent string, policy Policy, mode strin
 	}
 	if mode == "replay" {
 		// Wait for publication between consecutive sessions, even after replay.
-		body = bytes.Replace(body, []byte("os.close(done)"), []byte("os.close(done); os.read(read, 1)"), 1)
+		body = bytes.Replace(body, []byte("os._exit(0)  # Never"), []byte("os.read(read, 1); os._exit(0)  # Never"), 1)
 	} else if mode != "" {
 		// Expire the check after its child signals that the handler is ready.
 		body = bytes.Replace(body, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = 0"), 1)
@@ -164,17 +164,8 @@ func session(t *testing.T, hook, acr string, policy Policy, env ...string) strin
 func TestSessionReportsUnsupportedPython(t *testing.T) {
 	root := t.TempDir()
 	hook := installTestHook(t, root, ".claude", PolicyInstall, "")
-	shellEnv := filepath.Join(root, "old-python.sh")
-	// Run the version probe with the version tuple from an older interpreter.
-	const oldPython = `python3() {
-  if [[ "$2" == "-c" ]]; then command python3 -I -c "import sys; sys.version_info = (3, 8); $3"; else return 1; fi
-}
-`
-	if err := os.WriteFile(shellEnv, []byte(oldPython), 0600); err != nil {
-		t.Fatal(err)
-	}
-	out := session(t, hook, "true", PolicyInstall, "BASH_ENV="+shellEnv)
-	if !strings.Contains(out, "Python 3.9 or later") {
+	editTestHook(t, hook, "sys.version_info < (3, 9)", "(3, 8) < (3, 9)")
+	if out := session(t, hook, "true", PolicyInstall); !strings.Contains(out, "Python 3.9 or later") {
 		t.Fatalf("unsupported interpreter notice: %q", out)
 	}
 }
