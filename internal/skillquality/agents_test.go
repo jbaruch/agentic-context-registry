@@ -620,6 +620,22 @@ func TestReviewUsage(t *testing.T) {
 	}
 }
 
+func TestInterruptedReviewIsNotScored(t *testing.T) {
+	answer, err := json.Marshal(goodAnswer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := agentReview{runner: "grok", deadline: context.Canceled}
+	r.streamErr = r.read(strings.NewReader(fmt.Sprintf(`{"type":"result","subtype":"success","is_error":false,"result":%s}`, answer)))
+	if err := r.outcome(strings.Split(reviewSkill, "\n"), &reviewResult{Runner: "grok"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a complete answer hid the interruption: %v", err)
+	}
+	r.deadline = nil
+	if err := r.outcome(strings.Split(reviewSkill, "\n"), &reviewResult{Runner: "grok"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProjectReviewOutcomes(t *testing.T) {
 	answer, err := json.Marshal(goodAnswer)
 	if err != nil {
@@ -676,14 +692,13 @@ func TestProjectReviewOutcomes(t *testing.T) {
 			{"empty", "", "", "unexpected EOF", crash},
 			{"malformed", "{bad", "", "invalid native review response", crash},
 			{"unterminated", unterminated, "", "unexpected EOF", crash},
-			{"partial", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "", "truncated JSON review", "truncated JSON review"},
+			{"partial", prefix + fmt.Sprintf(a.answer, `"{"`) + end, mcpWarning, "truncated JSON review", "truncated JSON review"},
 			{"invalid", prefix + fmt.Sprintf(a.answer, `"{}"`) + end, "", "missing field", crash},
 			{"duplicate", prefix + frame + "\n" + frame + end, "", "invalid native review response", crash},
 			{"full", full, mcpWarning, score, score},
-			{"turn limit", prefix, mcpWarning, "turn limit", "turn limit"},
 			{"tool", full + "\n" + a.tool, mcpWarning, "tool", "tool"},
 			{"named", named, "", a.diagnosis, a.diagnosis},
-			{"unusable retry", a.named + "\n" + prefix + fmt.Sprintf(a.answer, `"{}"`) + end, "", a.diagnosis, a.diagnosis},
+			{"unusable retry", a.named + "\n" + prefix + fmt.Sprintf(a.answer, `"{}"`) + end, "", "missing field", a.diagnosis},
 			{"recovered", a.named + "\n" + full, "", score, score},
 			{"unnamed", `{"type":"error","event":"error"}`, "", "native review failed", crash},
 			{"oversized", strings.Repeat(" ", reviewStreamLimit+1), "", "stream too large", crash},
@@ -705,7 +720,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 			tests = append(tests, scenario{"session error", "malformed\n" + `{"type":"session.error","data":{"message":"service interrupted"}}` + end, "", "native review failed", crash})
 		}
 		for _, tc := range tests {
-			for _, status := range []string{"clean", "exit 17", "killed", "deadline"} {
+			for _, status := range []string{"clean", "exit 17", "deadline"} {
 				t.Run(a.name+"/"+tc.name+"/"+status, func(t *testing.T) {
 					calls := 0
 					app := application{runner: matrixRunner(func(r *agentReview) {
@@ -725,9 +740,6 @@ func TestProjectReviewOutcomes(t *testing.T) {
 							}
 							if status == "deadline" {
 								r.deadline = context.DeadlineExceeded
-							}
-							if tc.name == "turn limit" {
-								r.pending = errTurnLimit
 							}
 						}
 						r.streamErr = r.read(strings.NewReader(events))

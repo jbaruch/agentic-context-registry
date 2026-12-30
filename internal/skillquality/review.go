@@ -172,6 +172,9 @@ func (r agentReview) outcome(lines []string, out *reviewResult) error {
 	if stopsReview(r.streamErr) {
 		return reviewRunnerError(out.Runner, r.streamErr)
 	}
+	if errors.Is(r.deadline, context.Canceled) {
+		return reviewRunnerError(out.Runner, r.deadline)
+	}
 	problem := r.streamErr
 	if problem == nil && r.done {
 		out.reviewAnswer, out.Total, problem = parseReview([]byte(r.text), lines)
@@ -184,9 +187,12 @@ func (r agentReview) outcome(lines []string, out *reviewResult) error {
 			}
 			return nil
 		}
+		if r.exit == nil && strings.TrimSpace(r.text) != "" {
+			return invalidReview(problem) // An earlier attempt's failure no longer matters.
+		}
 	}
 	cause := r.pending
-	if r.exit != nil && r.stderr != "" && (cause == "" || cause == errAgentFailed) {
+	if r.exit != nil && r.stderr != "" && (cause == "" || cause == errAgentFailed) && !errors.Is(problem, errTruncatedJSON) {
 		cause = r.stderr
 	}
 	advice := map[attemptFailure]string{
