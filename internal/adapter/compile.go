@@ -124,7 +124,11 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 		if _, present := byTarget[previousTarget.Path]; present {
 			continue
 		}
-		if !revisitOmitted(previousTarget) {
+		revisit, err := revisitOmitted(project, previousTarget)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !revisit {
 			continue
 		}
 		targets = append(targets, previousTarget.Path)
@@ -180,11 +184,13 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 
 // CompilePackageRemoval removes selected entries from one previously owned
 // target without invoking an adapter or rendering any surviving package.
-// Plain files and generated-only targets with no remaining entries can use
-// the planner's existing checked omission path.
+// The planner handles whole-file removal when no preservation proof is needed.
 func CompilePackageRemoval(ctx context.Context, project Snapshot, compiler SharedCompiler, previous realize.Target, retained []realize.Entry, options TargetOptions) (*realize.Intent, []Notice, error) {
-	if len(retained) == 0 && !revisitOmitted(previous) {
-		return nil, nil, nil
+	if len(retained) == 0 {
+		revisit, err := revisitOmitted(project, previous)
+		if err != nil || !revisit {
+			return nil, nil, err
+		}
 	}
 	kind, err := revisitKind(previous)
 	if err != nil {
@@ -224,33 +230,26 @@ func resolveTargetOptions(variadic []map[string]TargetOptions) (map[string]Targe
 	}
 }
 
-// revisitKind determines the Markdown/config family of a previously shared
-// target that has no current adapter output, from its ledger entries' kind.
-// revisitOmitted reports whether a previously owned target that no adapter
-// rendered this run still needs a SharedCompiler pass.
-//
-// Every previously shared target does: only the compiler can express a
-// partial or final removal that keeps surviving unmanaged content. So does a
-// previously generated-only Markdown host, because a contribution can
-// relocate — another tool adding `@AGENTS.md` to an ACR-created CLAUDE.md moves the
-// rule bundle to AGENTS.md and omits CLAUDE.md, which the engine's plain
-// generated-only delete path then refuses as modified managed output. Routing
-// it through the compiler produces the hash-bound preservation proof the
-// planner already accepts, so the foreign bytes survive and ownership drops
-// to unmanaged instead of the lifecycle stopping.
-//
-// A plain generated file — a rendered skill, script or hook — is deliberately
-// excluded: its ledger entries are not managed blocks, the engine owns its
-// whole content, and its removal path is already correct.
-func revisitOmitted(previousTarget realize.Target) bool {
-	if previousTarget.Ownership == realize.OwnershipShared {
-		return true
+// Omitted shared files and generated Markdown hosts can contain personal
+// content, such as an @AGENTS.md import. Generated hook configs need the
+// same preservation proof when users add handlers. Leave missing and intact
+// generated configs to the planner's whole-file removal and Git tracking rules.
+func revisitOmitted(project Snapshot, previous realize.Target) (bool, error) {
+	if previous.Ownership == realize.OwnershipShared {
+		return true, nil
 	}
-	if previousTarget.Ownership != realize.OwnershipGenerated {
-		return false
+	if previous.Ownership != realize.OwnershipGenerated {
+		return false, nil
 	}
-	kind, err := revisitKind(previousTarget)
-	return err == nil && kind == OutputMarkdownInclude
+	kind, err := revisitKind(previous)
+	if err != nil {
+		return false, nil
+	}
+	if kind != OutputConfigMerge {
+		return kind == OutputMarkdownInclude, nil
+	}
+	file, exists, err := readOptional(project, previous.Path)
+	return exists && file.Hash != previous.OutputHash, err
 }
 
 func revisitKind(previousTarget realize.Target) (OutputKind, error) {

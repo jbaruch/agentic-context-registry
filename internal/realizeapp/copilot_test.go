@@ -585,6 +585,78 @@ func TestFreshnessJSONNamesSkippedHooks(t *testing.T) {
 	}
 }
 
+func TestCopilotRetiresGeneratedHooksWithPersonalHandler(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Copilot native hooks require Linux or macOS")
+	}
+	const personal = `{"type": "command", "bash":"echo personal"}`
+	for _, action := range []string{"none", "deselect", "uninstall", "edited"} {
+		t.Run(action, func(t *testing.T) {
+			root := t.TempDir()
+			app := NewApplication(noRemote{})
+			if action == "uninstall" {
+				root, app = copilotHookFixture(t, []string{"copilot"})
+			} else {
+				writeFixture(t, filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 13\nagents: [copilot]\nfreshness: outdated\n"), 0600)
+			}
+			initRepository(t, root)
+			realizeGrokSubset(t, app, root)
+			path := filepath.Join(root, copilot.HooksConfig)
+			var installed struct{ Hooks map[string][]json.RawMessage }
+			data := readProjectFile(t, root, copilot.HooksConfig)
+			if err := json.Unmarshal(data, &installed); err != nil {
+				t.Fatal(err)
+			}
+			start := installed.Hooks["sessionStart"]
+			if len(start) != 1 {
+				t.Fatalf("want one managed handler, got %s", data)
+			}
+			data = bytes.Replace(data, start[0], []byte(string(start[0])+","+personal), 1)
+			if action == "edited" {
+				data = bytes.Replace(data, start[0], []byte(`{"type":"command","bash":"echo edited"}`), 1)
+			}
+			writeFixture(t, path, data, 0644)
+			state, err := dependency.LoadState(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"realize", "--project", root}
+			switch action {
+			case "deselect":
+				state.Project.Agents = []string{"codex"}
+			case "uninstall":
+				args = []string{"uninstall", state.Project.Dependencies[0].Source, "--project", root}
+			default:
+				state.Project.Freshness = "none"
+			}
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			_, diag, code := runCLI(t, app, args...)
+			got := readProjectFile(t, root, copilot.HooksConfig)
+			if action == "edited" {
+				if code != cli.ExitConflict || !bytes.Equal(got, data) {
+					t.Fatalf("edited hook: exit %d %s, file %s", code, diag, got)
+				}
+				return
+			}
+			if code != cli.ExitSuccess {
+				t.Fatalf("exit %d: %s", code, diag)
+			}
+			var config struct {
+				Version int
+				Hooks   map[string][]json.RawMessage
+			}
+			if err := json.Unmarshal(got, &config); err != nil {
+				t.Fatal(err)
+			}
+			if hooks := config.Hooks["sessionStart"]; config.Version != 1 || len(hooks) != 1 || string(hooks[0]) != personal {
+				t.Fatalf("want only personal handler with version 1, got %s", got)
+			}
+		})
+	}
+}
+
 func TestCopilotFreshnessSessions(t *testing.T) {
 	root := t.TempDir()
 	initRepository(t, root)

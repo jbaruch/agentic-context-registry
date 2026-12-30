@@ -139,6 +139,12 @@ func (document *jsonDocument) apply(desired []adapter.ConfigEntry, previous map[
 		entry, keep := desiredByOwner[owner]
 		member := location.formatData.(*jsonMember)
 		if !keep {
+			// Copilot and Cursor still need the schema version for personal hooks
+			// after the last managed handler leaves the document.
+			if len(desired) == 0 && member.parent == document.root && member.key == "version" &&
+				nonEmptyFragments(document.unmanagedFragments(nil, false)) {
+				continue
+			}
 			markJSONRemoval(removed, member)
 			continue
 		}
