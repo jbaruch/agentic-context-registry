@@ -31,7 +31,8 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 	}
 	report.AgentVersion = version
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
-		args := []string{"--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-rules",
+		prefix := []string{"--ask-for-approval", "never", "exec"}
+		args := []string{"--ephemeral", "--ignore-rules",
 			"--skip-git-repo-check", "--web-search", "disabled", "--no-read-memories", "--no-subagents",
 			"--disable", "apps", "--disable", "plugins", "--disable", "image_generation",
 			"-c", "mcp_servers={}", "-c", "shell_environment_policy.inherit='none'",
@@ -42,9 +43,9 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 			return invocationResult{}, errors.Join(errWorkspace, err)
 		}
 		if in.role == judge {
-			args = append([]string{"--ignore-user-config", "--disable", "goals", "--disable", "remote_plugin", "--disable", "memories", "--disable", "tool_suggest", "--disable", "hooks", "--disable", "shell_tool", "--disable", "unified_exec",
+			prefix = append(prefix, "--ignore-user-config", "--disable", "goals", "--disable", "remote_plugin", "--disable", "memories", "--disable", "tool_suggest", "--disable", "hooks", "--disable", "shell_tool", "--disable", "unified_exec",
 				"--disable", "multi_agent_v2", "--disable", "browser_use", "--disable", "computer_use",
-				"--disable", "code_mode", "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false"}, args...)
+				"--disable", "code_mode", "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false")
 		} else {
 			// Trust only this generated project in a disposable CLI home.
 			config := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", in.dir)
@@ -52,10 +53,10 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 				return invocationResult{}, errors.Join(errWorkspace, err)
 			}
 			if len(rev.pkg.Artifacts.Hooks) > 0 {
-				args = append([]string{"--dangerously-bypass-hook-trust"}, args...)
+				prefix = append([]string{"--dangerously-bypass-hook-trust"}, prefix...)
 			}
 		}
-		return runIsolated(ctx, executable, in, args, []string{"CODEX_HOME=" + home, "CODEX_API_KEY=" + os.Getenv("CODEX_API_KEY")}, func(r io.Reader) (invocationResult, error) {
+		return runIsolated(ctx, executable, in, append(prefix, args...), []string{"CODEX_HOME=" + home, "CODEX_API_KEY=" + os.Getenv("CODEX_API_KEY")}, func(r io.Reader) (invocationResult, error) {
 			return readCodex(r, rev, in)
 		})
 	}

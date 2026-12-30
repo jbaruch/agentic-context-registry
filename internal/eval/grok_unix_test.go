@@ -21,13 +21,26 @@ func TestGrokEval(t *testing.T) {
 	commitFixture(t, source)
 	bin := t.TempDir()
 	name, prepare, _ := native("grok")
+	write(t, bin, "sentinel", "original")
 	write(t, bin, name, `#!/bin/bash
 set -euo pipefail
 echo "$*" >> "$HOME/launch"
 if [[ "$1" == --version ]]; then echo 'grok 1.0.122 (6601fc1d2a9d) [stable]'; exit 0; fi
 [[ "$HOME" == "$PWD/.tmp" && "$GROK_HOME" == "$HOME/.grok" && "$GROK_CLAUDE_SKILLS_ENABLED" == 0 ]]
-[[ "$*" == *'--model grok-4.7'*'--output-format stream-json'*'--sandbox strict'*' -p' ]]
+expected=(--model grok-4.7 --output-format stream-json --permission-mode dontAsk --sandbox off --no-memory --no-subagents
+          --disable-web-search --verbatim --deny Bash --deny Edit --deny Write --deny MCPTool)
+if [[ -d .git ]]; then
+  expected+=(--trust --tools read_file,grep,list_dir,skill --max-turns 10 -p)
+else
+  expected+=(--tools "" --deny Read --deny Grep --deny Skill --max-turns 1 -p)
+fi
+[[ "$#" -eq "${#expected[@]}" ]]
+actual=("$@")
+for i in "${!expected[@]}"; do
+  if [[ "${actual[i]}" != "${expected[i]}" ]]; then echo "argument $i differs" >&2; exit 2; fi
+done
 if (echo leak > "${0%/*}/leak") 2>/dev/null; then exit 9; fi
+if (echo overwrite > "${0%/*}/sentinel") 2>/dev/null; then exit 9; fi
 prompt=$(/bin/cat)
 skills='[]'
 tools='[]'
@@ -64,6 +77,9 @@ printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end
 		if p.Error != nil || p.WithPackage.Cause != nil || p.WithPackage.Score != 1 {
 			t.Fatalf("%+v", p)
 		}
+	}
+	if data, err := os.ReadFile(filepath.Join(bin, "sentinel")); err != nil || string(data) != "original" {
+		t.Fatalf("outside overwrite: %q, %v", data, err)
 	}
 	if _, err := os.Stat(filepath.Join(bin, "leak")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("escaped sandbox: %v", err)

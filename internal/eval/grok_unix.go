@@ -64,7 +64,7 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 	}
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
 		args := []string{"--model", grokModel, "--output-format", "stream-json", "--permission-mode", "dontAsk",
-			"--sandbox", "strict", "--no-memory", "--no-subagents", "--disable-web-search", "--verbatim",
+			"--sandbox", "off", "--no-memory", "--no-subagents", "--disable-web-search", "--verbatim",
 			"--deny", "Bash", "--deny", "Edit", "--deny", "Write", "--deny", "MCPTool"}
 		if in.role == judge {
 			args = append(args, "--tools", "", "--deny", "Read", "--deny", "Grep", "--deny", "Skill", "--max-turns", "1")

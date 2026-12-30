@@ -23,7 +23,22 @@ set -euo pipefail
 echo "$*" >> "$HOME/launch"
 if [[ "$1" == --version ]]; then echo 'codex-cli 0.180.0'; exit 0; fi
 [[ "$CODEX_HOME" == "$PWD/.tmp/.codex" && "$HOME" == "$TMPDIR" && -z "${GIT_DIR:-}" ]]
-[[ " $* " == *" exec "*" --json - " && " $* " == *" --model gpt-6.2-sol "* ]]
+if [[ -d .git ]]; then
+  prefix=(--dangerously-bypass-hook-trust --ask-for-approval never exec)
+else
+  prefix=(--ask-for-approval never exec --ignore-user-config --disable goals --disable remote_plugin --disable memories
+          --disable tool_suggest --disable hooks --disable shell_tool --disable unified_exec --disable multi_agent_v2
+          --disable browser_use --disable computer_use --disable code_mode -c project_doc_max_bytes=0 -c skills.include_instructions=false)
+fi
+expected=("${prefix[@]}" --ephemeral --ignore-rules --skip-git-repo-check --web-search disabled --no-read-memories --no-subagents
+          --disable apps --disable plugins --disable image_generation -c 'mcp_servers={}' -c "shell_environment_policy.inherit='none'"
+          -c "default_permissions='eval'" -c permissions.eval.network.enabled=false -c 'permissions.eval.filesystem={":workspace_roots"="read"}'
+          --model gpt-6.2-sol --json -)
+[[ "$#" -eq "${#expected[@]}" ]]
+actual=("$@")
+for i in "${!expected[@]}"; do
+  if [[ "${actual[i]}" != "${expected[i]}" ]]; then echo "argument $i differs" >&2; exit 2; fi
+done
 if (echo leak > "${0%/*}/leak") 2>/dev/null; then exit 9; fi
 input=$(/bin/cat)
 echo '{"type":"thread.started","thread_id":"one"}'
