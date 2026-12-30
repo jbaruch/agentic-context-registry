@@ -155,7 +155,7 @@ itself has the intended `SKILL.md`.
 
 - Require one regular `agent-plugin.yaml` at the selected root, with one YAML
   document and only fields allowed by its schema version.
-- Require integer `schemaVersion: 1`, `2`, `3` or `4`, lowercase `name: owner/repository`, a valid
+- Require integer `schemaVersion: 1`, `2`, `3`, `4` or `5`, lowercase `name: owner/repository`, a valid
   semantic `version` such as `1.0.0` (no leading `v`), `source.repository`, and
   `artifacts` containing at least one rule, skill, script, or hook.
 - Require `source.repository` to equal `https://github.com/` plus `name` exactly;
@@ -166,11 +166,12 @@ itself has the intended `SKILL.md`.
   omit it in a new plugin. If migration supplied it, preserve the valid original
   identity. Do not add unsupported fields such as `license`, `dependencies`, or
   agent-native configuration to the manifest. Document those needs in content.
-- Use v1 for packages that do not need an OS allowlist. Use v2 to declare
-  `os` as shown in the complete example. Use v3 to restrict a `pre-tool-use`
+- Use v1 for packages that need only the original fields. V2 adds the
+  `os` allowlist. Use v3 to restrict a `pre-tool-use`
   hook to shell calls with `tool: shell`. Use v4 to keep tests or caches
   inside a skill out of the package with top-level `exclude`; see
-  [Excluded files](package-manifest.md#excluded-files). Hooks execute directly in every
+  [Excluded files](package-manifest.md#excluded-files). The [complete example](../examples/complete/agent-plugin.yaml)
+  uses v5 to set `evals: checks/scenarios` alongside `os`. Hooks execute directly in every
   version and do not accept a `runtime` field. See
   [OS compatibility](package-manifest.md#os-compatibility) for accepted values
   and publication requirements.
@@ -240,6 +241,37 @@ possible shell expression. See the [reference boundary](adapters.md#native-adapt
 Audit dependencies on consumer files, interpreters, tools, services, and working
 directories explicitly; structural validation does not establish self-containment
 or semantic equivalence.
+
+## Package evals
+
+Place a package scenario in `evals/blocked-route/` or a skill scenario in
+`evals/skills/fares-search/blocked-route/`. Use the skill ID from the manifest.
+The directory `skills` is reserved. The suite needs at least one scenario
+and may include a top-level `README.md`. Each scenario holds exactly two
+regular UTF-8 files of at most 256 KiB each. Keep symlinks out of the tree.
+
+Write the literal user prompt in `task.md`. Give the judge enough context to
+check the answer independently in `criteria.json`.
+
+```json
+{
+  "context": "The direct route is blocked. The task allows one transfer.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {"name": "avoids-route", "description": "Avoids the blocked route.", "max_score": 2},
+    {"name": "transfer", "description": "Names a transfer station.", "max_score": 1}
+  ]
+}
+```
+
+Use 1 to 10 uniquely named criteria with positive integer weights. The
+`max_score` values in each checklist must total at most 1,000,000. Each
+criterion earns its full weight when met and zero otherwise. Split a criterion
+when you need to distinguish multiple outcomes. Keep keys unique and use
+only the fields shown. For a negative control, add a package prompt where
+no skill should activate or a sibling skill prompt where the target should
+stay idle. The whole-package plan includes both layouts. Check the
+[preview](cli.md#package-evals) with `acr eval` and `acr eval --skill fares-search`.
 
 ## Commands and what they prove
 
@@ -314,13 +346,59 @@ a prerequisite for every existing package. See [publishing](publishing.md) and
 
 ## The plugin catalog
 
-A searchable catalog of public GitHub plugins is planned for
-[context.supply](https://context.supply/). It is not live: the website's search
-section is hidden and nothing is listed yet. It will be for discovery only. It
-will not review security, and install, update, verification and realization will
-never read it, so `acr install owner/repo` works as it does today. Until then,
-put the install command in your README. Follow [issue #430](https://github.com/jbaruch/agentic-context-registry/issues/430)
-for the design and for how listing and withdrawal will work.
+The plugin catalog lists public GitHub plugins so developers can find them. It
+is for discovery only and is not a security review. Install, update,
+verification and realization never read it, so `acr install owner/repo` works
+whether or not a plugin is listed. There is nothing to register or submit: the
+`acr-catalog` crawler finds and checks plugins itself. Its rules are in the
+[snapshot contract](../internal/catalog/catalog-json.md). The daily crawl
+publishes verified releases to the [plugin catalog](https://context.supply/catalog/).
+
+How the crawler finds a plugin:
+
+- GitHub code search for `agent-plugin.yaml` files that contain `schemaVersion`
+  in public repositories. Only a root manifest (`github:owner/repo`) or one at
+  `plugins/<slug>/agent-plugin.yaml` (`github:owner/repo#slug`) counts.
+- GitHub code search for public consumer `agents.yaml` files. Each `github:`
+  dependency source in such a file is a lead, whatever its pin. The crawler
+  rotates among unlisted sources before taking up to 20 from one file.
+- Each pass reads at most the first result page of each search and one more
+  page when results span multiple pages. The crawler alternates which channel
+  goes first and rotates the page and hit it considers first. It stops once it has
+  10 new sources, runs out of search calls, or could not verify another source
+  within its GitHub API budget. Being found can take several passes.
+
+A source is listed only when all of these hold:
+
+- The repository is public.
+- The selected `agent-plugin.yaml` exists on the default branch as a regular
+  file, not a symlink or submodule.
+- The latest stable GitHub Release (not a draft or prerelease) has a tag naming
+  the manifest's SemVer `version`, with at most one leading `v`.
+- The release archive at that tag's commit passes the same verification as
+  `acr install`. It needs a native `agent-plugin.yaml` whose name and
+  `source.repository` match the repository.
+
+The listing shows the source, version, tag and commit. It also shows the
+manifest's `description`, `os` and artifact IDs. A description that contains
+control or format characters, a local path or something that looks like a
+credential is left out. A longer description is cut to 512 characters.
+
+Staying listed:
+
+- Listed sources are rechecked in a daily rotation. A new tag or commit, or a
+  last full verification five days old, triggers full verification again.
+- A row is removed when the repository becomes private, is deleted, moved or
+  renamed, or its name is reused. It is also removed when the manifest leaves
+  the default branch, when the release or tag disappears, or when verification
+  fails. A moved repository can be found again under its new name.
+- A published refresh drops rows whose last full verification was at least
+  seven days ago.
+
+To withdraw a plugin, delete or move its `agent-plugin.yaml` on the default
+branch, or make the repository private. The next published refresh that
+confirms the withdrawal or finds the row expired removes it, including the last
+listing. A failed crawl leaves the last published snapshot in place.
 
 ## Diagnose concrete failures
 

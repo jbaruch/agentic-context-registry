@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/buildinfo"
@@ -50,7 +51,8 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	if !ok {
 		return r.renderError("", wantsJSON(args[1:]), usageError("unknown command %q\nrun 'acr help' to list available commands", args[0]))
 	}
-	invocation, help, err := parseInvocation(command, args[1:])
+	var original commandLine
+	invocation, help, err := parseInvocation(command, args[1:], &original)
 	if err != nil {
 		return r.renderError(string(command), wantsJSON(args[1:]), commandError(err))
 	}
@@ -72,6 +74,18 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		if err == nil {
 			err = root.Close()
 		}
+		if err == nil && command == CommandReview {
+			// Review cleans ".." before following symlinks for both single and project runs.
+			original.project, err = filepath.Abs(original.project)
+		}
+		if err == nil && !filepath.IsAbs(original.project) {
+			var cwd string
+			cwd, err = os.Getwd()
+			if err == nil {
+				// Resolve symlinks before collapsing any ".." in the caller's path.
+				original.project, err = filepath.EvalSymlinks(cwd + string(os.PathSeparator) + original.project)
+			}
+		}
 		if err != nil {
 			const fix = "restore directory access or verify --project"
 			return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
@@ -83,9 +97,10 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	}
 
 	var notices []Notice
+	ctx = context.WithValue(ctx, commandLineKey{}, original)
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
-	if r.build.IsDevelopment() {
+	if r.build.IsDevelopment() && command != CommandFreshness && !invocation.SessionMaintenance() {
 		result.Notices = append(result.Notices, Notice{
 			Code:    developmentBuildCode,
 			Message: fmt.Sprintf("Running development build %s.", r.build.Version),
@@ -146,8 +161,11 @@ func (r *Runner) runHelp(args []string) int {
 	if len(args) == 0 {
 		return r.renderText(rootHelp())
 	}
+	if len(args) == 2 && acceptsSubcommand(commandSpecs[Command(args[0])], args[1]) {
+		return r.renderText(helpFor(Command(args[0])))
+	}
 	if len(args) != 1 {
-		return r.renderError("", wantsJSON(args), usageError("usage: acr help [COMMAND]"))
+		return r.renderError("", wantsJSON(args), usageError("usage: acr help [COMMAND] [SUBCOMMAND]"))
 	}
 	switch metaCommandFor(args[0]) {
 	case metaVersion:
@@ -289,10 +307,11 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 			Command string `json:"command,omitempty"`
 			Result  any    `json:"result,omitempty"`
 			Error   struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-				Field   string `json:"field,omitempty"`
-				Remedy  string `json:"remedy,omitempty"`
+				Code         string `json:"code"`
+				Message      string `json:"message"`
+				Field        string `json:"field,omitempty"`
+				Remedy       string `json:"remedy,omitempty"`
+				Combinations any    `json:"combinations,omitempty"`
 			} `json:"error"`
 		}{
 			OK:      false,
@@ -303,6 +322,7 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 		envelope.Error.Message = message
 		envelope.Error.Field = err.Field
 		envelope.Error.Remedy = err.Remedy
+		envelope.Error.Combinations = err.Combinations
 		var encoded bytes.Buffer
 		encoder := json.NewEncoder(&encoded)
 		encoder.SetEscapeHTML(false)
@@ -361,13 +381,24 @@ func wantsJSON(args []string) bool {
 func rootHelp() string {
 	var builder strings.Builder
 	builder.WriteString("acr is the Agentic Context Registry CLI.\n\n")
-	builder.WriteString("Usage:\n  acr COMMAND [OPTIONS]\n\nCommands:\n")
+	builder.WriteString("Usage:\n  acr COMMAND [OPTIONS]\n\nStart a project:\n")
 	for _, command := range dispatchableCommands() {
+		switch command {
+		case CommandCheck:
+			builder.WriteString("\nCheck and generate files:\n")
+		case CommandList:
+			builder.WriteString("\nManage packages:\n")
+		case CommandValidate:
+			builder.WriteString("\nDevelop and publish:\n")
+		case CommandPrepareExclusion:
+			builder.WriteString("\nRecovery:\n")
+		}
 		spec := commandSpecs[command]
-		fmt.Fprintf(&builder, "  %-10s %s\n", command, spec.summary)
+		fmt.Fprintf(&builder, "  %-19s %s\n", command, spec.summary)
 	}
+	builder.WriteString("\nAbout acr:\n")
 	for _, meta := range metaCommandOrder {
-		fmt.Fprintf(&builder, "  %-10s %s\n", meta.name, meta.summary)
+		fmt.Fprintf(&builder, "  %-19s %s\n", meta.name, meta.summary)
 	}
 	builder.WriteString("\nRun 'acr help COMMAND' for command-specific options.\n")
 	return builder.String()
@@ -391,7 +422,7 @@ const (
 
 var metaCommandOrder = []metaCommandSpec{
 	{name: metaVersion, aliases: []string{"--version", "-v"}, summary: "Print the acr version", usage: "acr version [--json]"},
-	{name: metaHelp, aliases: []string{"--help", "-h"}, summary: "Show help for a command", usage: "acr help [COMMAND]"},
+	{name: metaHelp, aliases: []string{"--help", "-h"}, summary: "Show help for a command", usage: "acr help [COMMAND] [SUBCOMMAND]"},
 }
 
 // metaCommandFor returns the meta command one argument selects, by name or by

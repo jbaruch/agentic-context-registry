@@ -18,6 +18,11 @@ func HookTimeoutSeconds(agent string, event manifest.HookEvent) int {
 		return 30
 	}
 	if agent == "grok" {
+		// Grok's own Stop default: https://docs.grok.com/build/features/hooks.md
+		// ("Stop Decision Control").
+		if event == manifest.HookStop {
+			return 600
+		}
 		return 5
 	}
 	if agent == "codex" && event == manifest.HookSessionEnd {

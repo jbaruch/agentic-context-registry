@@ -24,6 +24,16 @@ func (id directoryIdentity) usable() bool {
 	return id.Inode != 0 && id.BirthSeconds > 0 && id.BirthNanos < 1e9
 }
 
+// DirectoryIdentityToken identifies the same live directory across skill setup
+// and removal. An empty token means this filesystem cannot supply evidence.
+func DirectoryIdentityToken(root *os.Root, path string) string {
+	id := inspectOwnedDirectory(root, path)
+	if !id.usable() {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d:%d:%d", id.Device, id.Inode, id.BirthSeconds, id.BirthNanos)
+}
+
 type directoryBinding struct {
 	Path string `json:"path"`
 	directoryIdentity

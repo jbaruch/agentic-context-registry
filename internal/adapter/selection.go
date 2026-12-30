@@ -14,16 +14,14 @@ import (
 // Selection is an agent set in a project layout, and what the packages
 // realized into it ship. It is the one statement of which agents realization
 // accepts together: realization asks it with the artifacts its packages
-// carry, and setup, which runs before any package is resolved, asks it with
-// every artifact kind set, so it never offers a selection the first package
-// breaks.
+// carry. Setup uses the same predicate to choose compatible defaults.
 type Selection struct {
 	// Agents is every agent whose outputs the project holds.
 	Agents []string
 	// SharedSkills is the sharedSkills layout of agents.yaml.
 	SharedSkills bool
-	// Hooks, Rules and Skills report whether a package ships that kind.
-	Hooks, Rules, Skills bool
+	// Rules, Skills and Scripts report which kinds the packages ship.
+	Rules, Skills, Scripts bool
 }
 
 // ConflictKind names one reason realization refuses a selection.
@@ -44,9 +42,6 @@ const (
 	// ConflictCursorRules: Cursor would load the rules Antigravity needs in
 	// root AGENTS.md a second time from .cursor/rules.
 	ConflictCursorRules ConflictKind = "cursor_rules"
-	// ConflictGrokHooks: Grok also discovers the package hooks written for
-	// claude-code and cursor.
-	ConflictGrokHooks ConflictKind = "grok_hooks"
 	// ConflictGrokSkillTrees: Grok loads more than one realized skill tree.
 	ConflictGrokSkillTrees ConflictKind = "grok_skill_trees"
 	// ConflictGrokRuleHost: package rules land in a file Grok does not load,
@@ -54,6 +49,8 @@ const (
 	ConflictGrokRuleHost      ConflictKind = "grok_rule_host"
 	ConflictCopilotSkillTrees ConflictKind = "copilot_skill_trees"
 	ConflictCopilotRuleHost   ConflictKind = "copilot_rule_host"
+	// ConflictPackageScripts means the agent cannot expose standalone scripts.
+	ConflictPackageScripts ConflictKind = "package_scripts"
 )
 
 // AntigravityRuleFile is the only file Antigravity reads package rules from.
@@ -85,6 +82,20 @@ func (selection Selection) present(agents ...string) []string {
 // discovers.
 func (selection Selection) GrokHookCompanions() []string {
 	return selection.present("claude-code", "cursor")
+}
+
+// HookImporters lists the other selected hosts that also run the package
+// hooks agent writes. Grok runs .claude/settings.json and .cursor/hooks.json
+// entries, and Cursor runs .claude/settings.json entries; each also runs its
+// own native copy, so agent's copy stands down under them.
+func (selection Selection) HookImporters(agent string) []string {
+	switch agent {
+	case "claude-code":
+		return selection.present("grok", "cursor")
+	case "cursor":
+		return selection.present("grok")
+	}
+	return nil
 }
 
 // GrokSkillTrees lists the skill trees that other agents or the shared
@@ -122,6 +133,11 @@ func (selection Selection) AntigravityRuleProducers() []string {
 	return selection.present("codex", "claude-code")
 }
 
+// AntigravityScripts reports whether a selected companion exposes standalone scripts.
+func (selection Selection) AntigravityScripts() bool {
+	return len(selection.AntigravityRuleProducers()) > 0 || selection.has("cursor")
+}
+
 // Conflicts lists the refusals that follow from the agent set, the layout and
 // the shipped artifact kinds alone. RuleHostConflicts adds the ones that
 // depend on the project's instruction files. Antigravity's own requirements
@@ -141,9 +157,6 @@ func (selection Selection) Conflicts() []SelectionConflict {
 		}
 	}
 	if selection.has("grok") {
-		if companions := selection.GrokHookCompanions(); selection.Hooks && len(companions) != 0 {
-			conflicts = append(conflicts, SelectionConflict{Kind: ConflictGrokHooks, Agents: append([]string{"grok"}, companions...)})
-		}
 		if selection.Skills && len(selection.GrokSkillTrees()) > 1 {
 			conflicts = append(conflicts, SelectionConflict{Kind: ConflictGrokSkillTrees, Agents: append([]string{"grok"}, selection.GrokHookCompanions()...)})
 		}
@@ -151,6 +164,13 @@ func (selection Selection) Conflicts() []SelectionConflict {
 	if selection.has("copilot") && selection.has("claude-code") {
 		if selection.Skills && len(selection.CopilotSkillTrees()) > 1 {
 			conflicts = append(conflicts, SelectionConflict{Kind: ConflictCopilotSkillTrees, Agents: []string{"copilot", "claude-code"}})
+		}
+	}
+	if selection.Scripts {
+		for _, agent := range selection.present("grok", "copilot", "antigravity") {
+			if agent != "antigravity" || !selection.AntigravityScripts() {
+				conflicts = append(conflicts, SelectionConflict{Kind: ConflictPackageScripts, Agents: []string{agent}})
+			}
 		}
 	}
 	return conflicts
@@ -208,14 +228,15 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 	size := 0
 	for _, fragment := range fragments {
 		size += len(fragment)
-		if size > antigravityRuleFileLimit || VerifyAntigravityRuleContent(fragment) != nil {
+		if size > AntigravityRuleFileLimit || VerifyAntigravityRuleContent(fragment) != nil {
 			return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}}, nil
 		}
 	}
 	return nil, nil
 }
 
-const antigravityRuleFileLimit = 24_000
+// AntigravityRuleFileLimit is the native byte limit for root instructions.
+const AntigravityRuleFileLimit = 24_000
 
 var antigravityInlineInclude = regexp.MustCompile(`@\[[^\]]*\]\([^)]+\)`)
 
@@ -223,10 +244,10 @@ var antigravityInlineInclude = regexp.MustCompile(`@\[[^\]]*\]\([^)]+\)`)
 func VerifyAntigravityRuleContent(content []byte) error {
 	if match := antigravityInlineInclude.FindIndex(content); match != nil {
 		line := bytes.Count(content[:match[0]], []byte{'\n'}) + 1
-		return fmt.Errorf("AGENTS.md:%d: ACR cannot verify Antigravity's %d-byte rule limit after expanding @[label](path). Replace the inline include with an ordinary Markdown link or move it to a separate native rule file, then run acr realize --dry-run. If the include comes from a package rule, update that package first", line, antigravityRuleFileLimit)
+		return fmt.Errorf("AGENTS.md:%d: ACR cannot verify Antigravity's %d-byte rule limit after expanding @[label](path). Replace the inline include with an ordinary Markdown link or move it to a separate native rule file, then run acr realize --dry-run. If the include comes from a package rule, update that package first", line, AntigravityRuleFileLimit)
 	}
-	if size := len(content); size > antigravityRuleFileLimit {
-		return fmt.Errorf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules, then run acr realize --dry-run", size, antigravityRuleFileLimit)
+	if size := len(content); size > AntigravityRuleFileLimit {
+		return fmt.Errorf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules, then run acr realize --dry-run", size, AntigravityRuleFileLimit)
 	}
 	return nil
 }

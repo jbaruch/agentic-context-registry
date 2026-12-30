@@ -46,7 +46,10 @@ func TestBuildString(t *testing.T) {
 	if got := (Build{Version: "1.2.3"}).String(); got != "1.2.3" {
 		t.Fatalf("Build.String() = %q", got)
 	}
-	if got := (Build{Version: "1.2.3", Commit: "abc123"}).String(); got != "1.2.3 (abc123)" {
+	if got := (Build{Version: "1.2.3", Commit: "abc123"}).String(); got != "1.2.3" {
+		t.Fatalf("Build.String() = %q", got)
+	}
+	if got := (Build{Version: "dev", Commit: "abc123"}).String(); got != "Version dev\nCommit abc123" {
 		t.Fatalf("Build.String() = %q", got)
 	}
 }

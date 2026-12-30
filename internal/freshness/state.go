@@ -15,7 +15,7 @@ import (
 
 const (
 	// StateSchemaVersion is the freshness throttle artifact version.
-	StateSchemaVersion = 1
+	StateSchemaVersion = 2
 	// Window limits remote freshness checks to one attempt per project and policy.
 	Window = 24 * time.Hour
 )
@@ -36,11 +36,12 @@ const (
 
 // State is the schema-versioned, per-machine throttle record.
 type State struct {
-	SchemaVersion int       `json:"schemaVersion"`
-	Project       string    `json:"project"`
-	LastCheckedAt time.Time `json:"lastCheckedAt"`
-	LastPolicy    Policy    `json:"lastPolicy"`
-	LastOutcome   Outcome   `json:"lastOutcome"`
+	SchemaVersion       int       `json:"schemaVersion"`
+	Project             string    `json:"project"`
+	LastCheckedAt       time.Time `json:"lastCheckedAt"`
+	LastPolicy          Policy    `json:"lastPolicy"`
+	LastOutcome         Outcome   `json:"lastOutcome"`
+	ConfigurationFailed bool      `json:"configurationFailed,omitempty"`
 }
 
 // Store owns freshness state beneath BaseDirectory. The directory is outside
@@ -118,7 +119,7 @@ func (store Store) Read(root string) (State, bool, error) {
 	if err != nil {
 		return State{}, false, err
 	}
-	if state.SchemaVersion != StateSchemaVersion || state.Project != identity || state.LastCheckedAt.IsZero() || !validPolicy(state.LastPolicy) || !validOutcome(state.LastOutcome) {
+	if (state.SchemaVersion != 1 && state.SchemaVersion != StateSchemaVersion) || state.Project != identity || state.LastCheckedAt.IsZero() || !validPolicy(state.LastPolicy) || !validOutcome(state.LastOutcome) {
 		return State{}, false, nil
 	}
 	state.LastCheckedAt = state.LastCheckedAt.UTC()
@@ -127,6 +128,11 @@ func (store Store) Read(root string) (State, bool, error) {
 
 // Write replaces any previous record with a current schema record.
 func (store Store) Write(root string, checkedAt time.Time, policy Policy, outcome Outcome) error {
+	return store.WriteAttempt(root, checkedAt, policy, outcome, false)
+}
+
+// WriteAttempt records whether local configuration prevented execution.
+func (store Store) WriteAttempt(root string, checkedAt time.Time, policy Policy, outcome Outcome, configurationFailed bool) error {
 	statePath, _, err := store.Paths(root)
 	if err != nil {
 		return err
@@ -142,11 +148,12 @@ func (store Store) Write(root string, checkedAt time.Time, policy Policy, outcom
 		return err
 	}
 	state := State{
-		SchemaVersion: StateSchemaVersion,
-		Project:       identity,
-		LastCheckedAt: checkedAt.UTC(),
-		LastPolicy:    policy,
-		LastOutcome:   outcome,
+		SchemaVersion:       StateSchemaVersion,
+		Project:             identity,
+		LastCheckedAt:       checkedAt.UTC(),
+		LastPolicy:          policy,
+		LastOutcome:         outcome,
+		ConfigurationFailed: configurationFailed,
 	}
 	content, err := json.Marshal(state)
 	if err != nil {

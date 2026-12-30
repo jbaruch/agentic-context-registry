@@ -12,7 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -42,7 +45,9 @@ type Notice struct {
 
 // Result is one throttled freshness attempt.
 type Result struct {
+	contents        *cli.PackageContents
 	Policy          freshness.Policy                `json:"policy"`
+	LastOutcome     freshness.Outcome               `json:"lastOutcome,omitempty"`
 	Throttled       bool                            `json:"throttled,omitempty"`
 	Outdated        []dependency.OutdatedDependency `json:"outdated"`
 	Versions        []dependency.VersionChange      `json:"versions,omitempty"`
@@ -71,7 +76,7 @@ type lockHandle interface {
 
 type acquireLock func(freshness.Store, string) (lockHandle, error)
 type readState func(freshness.Store, string) (freshness.State, bool, error)
-type writeState func(freshness.Store, string, time.Time, freshness.Policy, freshness.Outcome) error
+type writeState func(freshness.Store, string, time.Time, freshness.Policy, freshness.Outcome, bool) error
 
 // Runner serializes, throttles, executes, and records freshness attempts.
 type Runner struct {
@@ -98,15 +103,26 @@ func NewRunner(store freshness.Store, clock freshness.Clock, checker outdatedChe
 		store: store, clock: clock, outdated: outdatedExecutor{checker: checker},
 		acquire: func(store freshness.Store, root string) (lockHandle, error) { return store.TryLock(root) },
 		read:    func(store freshness.Store, root string) (freshness.State, bool, error) { return store.Read(root) },
-		write: func(store freshness.Store, root string, checkedAt time.Time, policy freshness.Policy, outcome freshness.Outcome) error {
-			return store.Write(root, checkedAt, policy, outcome)
-		},
+		write:   freshness.Store.WriteAttempt,
 	}
 }
 
-// Run executes one policy after taking the canonical project lock and
-// evaluating its matching-policy throttle window.
-func (runner *Runner) Run(ctx context.Context, root string, policy freshness.Policy) (result Result, runErr error) {
+var errSetupMissing = errors.New("setup has not run: agents.yaml is missing")
+
+func configuration(root string, requested freshness.Policy) (freshness.Policy, error) {
+	state, files, err := dependency.LoadStateFiles(root)
+	policy, _ := freshness.Resolve(state.Project.Freshness, string(requested), requested != "")
+	if err == nil && !files[0].BeforeExists && files[1].BeforeExists {
+		err = dependency.ErrMissingProjectWithLock
+	} else if err == nil && policy == freshness.PolicyInstall && !files[0].BeforeExists {
+		err = errSetupMissing
+	}
+	return policy, err
+}
+
+// Run executes the requested policy, or the project policy when it is omitted.
+func (runner *Runner) Run(ctx context.Context, root string, requested freshness.Policy) (result Result, runErr error) {
+	policy, configErr := configuration(root, requested)
 	result.Policy = policy
 	result.Outdated = []dependency.OutdatedDependency{}
 	if err := inspectProjectRoot(root); err != nil {
@@ -114,11 +130,14 @@ func (runner *Runner) Run(ctx context.Context, root string, policy freshness.Pol
 		return result, &RunError{Code: CodeUpdateFailed, ExitCode: 1, Outcome: freshness.OutcomeFailed, Err: err}
 	}
 	if policy == freshness.PolicyNone {
+		if configErr != nil {
+			result.Notices = []Notice{projectStateLoadNotice(root, configErr)}
+		}
 		return result, nil
 	}
 	lock, err := runner.acquire(runner.store, root)
 	if errors.Is(err, freshness.ErrLockBusy) {
-		result.Notices = []Notice{noticef(CodeBusy, "Another ACR operation is active for this project\nretry 'acr freshness run --project %s --policy %s'.", root, policy)}
+		result.Notices = []Notice{noticef(CodeBusy, "Another ACR operation is active. No check ran. Retry with `%s`.", cli.ProjectCommand(root, "acr", "freshness", "run", "--policy", string(policy)))}
 		return result, nil
 	}
 	if err != nil {
@@ -136,16 +155,40 @@ func (runner *Runner) Run(ctx context.Context, root string, policy freshness.Pol
 		return stateFailure(result, err, root, policy)
 	}
 	now := runner.clock().UTC()
-	if usable && freshness.Throttled(prior, policy, now) {
+	// Version 1 did not distinguish configuration failures from execution failures.
+	retryFailed := configErr == nil && (prior.ConfigurationFailed || (prior.SchemaVersion == 1 && prior.LastOutcome == freshness.OutcomeFailed))
+	if usable && !retryFailed && freshness.Throttled(prior, policy, now) {
 		result.Throttled = true
+		result.LastOutcome = prior.LastOutcome
+		if configErr != nil {
+			notice := projectStateLoadNotice(root, configErr)
+			if prior.LastOutcome == freshness.OutcomeOK {
+				notice.Message = "No new check ran. " + notice.Message
+			} else {
+				notice.Message = "The previous check failed. No new check ran. " + notice.Message
+			}
+			result.Notices = []Notice{notice}
+			return result, &RunError{Code: notice.Code, ExitCode: 1, Outcome: freshness.OutcomeFailed, Err: configErr}
+		}
+		if prior.LastOutcome != freshness.OutcomeOK {
+			failure := previousFailure(prior.LastOutcome)
+			retry := checkNow(root, policy)
+			if prior.LastOutcome == freshness.OutcomeConflict {
+				retry = cli.ProjectCommand(root, "acr", "realize", "--dry-run")
+			}
+			result.Notices = []Notice{noticef(failure.Code, "%s No new check ran. No project files changed. Check now with `%s`.", failure.Err, retry)}
+			return result, failure
+		}
 		return result, nil
 	}
 
 	var execution Result
-	switch policy {
-	case freshness.PolicyOutdated:
+	switch {
+	case configErr != nil:
+		err = configErr
+	case policy == freshness.PolicyOutdated:
 		execution, err = runner.outdated.execute(ctx, root)
-	case freshness.PolicyInstall:
+	case policy == freshness.PolicyInstall:
 		if runner.install == nil {
 			err = errors.New("install freshness execution is not configured")
 		} else {
@@ -163,10 +206,18 @@ func (runner *Runner) Run(ctx context.Context, root string, policy freshness.Pol
 	var classified *RunError
 	if err != nil {
 		classified = classifyFailure(err)
+		if ctx.Err() != nil && classified.Code == CodeOffline {
+			// The caller stopped the check, so a failed request says nothing about the network.
+			classified = &RunError{Code: CodeUpdateFailed, ExitCode: 1, Outcome: freshness.OutcomeFailed, Err: ctx.Err()}
+		}
 		outcome = classified.Outcome
-		result.Notices = append(result.Notices, classified.notice(root, policy))
+		if configErr != nil {
+			result.Notices = append(result.Notices, projectStateLoadNotice(root, configErr))
+		} else {
+			result.Notices = append(result.Notices, classified.notice(root, policy))
+		}
 	}
-	if writeErr := runner.write(runner.store, root, now, policy, outcome); writeErr != nil {
+	if writeErr := runner.write(runner.store, root, now, policy, outcome, configErr != nil); writeErr != nil {
 		stateResult, stateErr := stateFailure(result, writeErr, root, policy)
 		return stateResult, stateErr
 	}
@@ -239,8 +290,37 @@ func projectRootNotice(root string) Notice {
 	return noticef(CodeUpdateFailed, "Freshness could not open project directory %q\ncheck --project names an accessible directory.", root)
 }
 
-func projectStateLoadNotice(root string) Notice {
-	return noticef(CodeUpdateFailed, "Freshness could not load project state\nfix or remove the invalid project file, then run 'acr outdated --project %s' to diagnose the failure.", root)
+func projectStateLoadNotice(root string, err error) Notice {
+	if errors.Is(err, dependency.ErrMissingProjectWithLock) {
+		return noticef(CodeUpdateFailed, "agents.yaml is missing. Keep .agents/registry.lock. Restore the tracked project file with `git -C %s restore -- agents.yaml`, or recover your untracked copy from backup.", adapter.SingleQuote(root))
+	}
+	if errors.Is(err, errSetupMissing) {
+		return Notice{Code: CodeUpdateFailed, Message: fmt.Sprintf("Project setup has not run. No project files changed. To set up this project, run `%s`.", cli.ProjectCommand(root, "acr", "init"))}
+	}
+	detail := err.Error()
+	var parse *yaml.LoadError
+	if errors.As(err, &parse) {
+		path := dependency.ProjectFilename
+		var lock *dependency.LockDecodeError
+		if errors.As(err, &lock) {
+			path = dependency.LockFilename
+		}
+		detail = fmt.Sprintf("Could not read %s near line %d: %s", path, parse.Mark.Line, parse.Message)
+	}
+	return Notice{Code: CodeUpdateFailed, Message: fmt.Sprintf("%s. No project files changed. After fixing the file, check with `%s`.", diagnostic.Escape(detail), cli.ProjectCommand(root, "acr", "outdated"))}
+}
+
+func previousFailure(outcome freshness.Outcome) *RunError {
+	failure := &RunError{Code: CodeUpdateFailed, ExitCode: 1, Outcome: outcome, Err: errors.New("The last update check failed.")}
+	switch outcome {
+	case freshness.OutcomeOffline:
+		failure.Code, failure.Err = CodeOffline, errors.New("The last check could not reach the registry.")
+	case freshness.OutcomeAuth:
+		failure.Code, failure.Err = CodeAuth, errors.New("The last check could not authenticate to GitHub.")
+	case freshness.OutcomeConflict:
+		failure.Code, failure.ExitCode, failure.Err = CodeConflict, 4, errors.New("The last update found a conflict in the agent files.")
+	}
+	return failure
 }
 
 // failedLookup identifies the resource and the command that can retry its lookup.
@@ -267,7 +347,7 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	var pinRequired *dependency.TesslPinRequiredError
 	if errors.As(failure.Err, &pinRequired) {
 		packageRef := pinRequired.Source + "@" + pinRequired.Requested
-		return Notice{Code: failure.Code, Message: fmt.Sprintf("Tessl dependency %s has no content pin. Restore the reviewed lock or explicitly run `acr install %s --project %s`.", packageRef, packageRef, adapter.SingleQuote(root))}
+		return Notice{Code: failure.Code, Message: fmt.Sprintf("Tessl dependency %s has no content pin. Restore the reviewed lock or explicitly run `%s`.", packageRef, cli.ProjectCommand(root, "acr", "install", packageRef))}
 	}
 	if failure.Code == CodeConflict {
 		target := ""
@@ -275,12 +355,12 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 		if errors.As(failure.Err, &malformed) {
 			target = fmt.Sprintf(" at %q", malformed.Target)
 		}
-		message := fmt.Sprintf("Freshness found a realization conflict%s. Inspect the plan with `acr realize --dry-run --project %s`.", target, adapter.SingleQuote(root))
+		message := fmt.Sprintf("Freshness found a realization conflict%s. Inspect the plan with `%s`.", target, cli.ProjectCommand(root, "acr", "realize", "--dry-run"))
 		return Notice{Code: failure.Code, Message: message}
 	}
 	var replay *realizeapp.MaterializationError
 	if errors.As(failure.Err, &replay) && strings.HasPrefix(replay.Source, "tessl:") {
-		message := fmt.Sprintf("Freshness could not replay the locked Tessl snapshot: %s. Retry the exact check with `acr check --project %s`.", replay, adapter.SingleQuote(root))
+		message := fmt.Sprintf("Freshness could not replay the locked Tessl snapshot: %s. Retry the exact check with `%s`.", replay, cli.ProjectCommand(root, "acr", "check"))
 		return Notice{Code: failure.Code, Message: message}
 	}
 	if failure.Code != CodeOffline {
@@ -299,26 +379,37 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	case scheme == dependency.SchemeGitHub || scheme == dependency.SchemeSkillsSH || errors.As(failure.Err, &github):
 		registry = "GitHub"
 	}
-	executable := "acr"
-	if configured := os.Getenv("ACR_BIN"); configured != "" {
-		executable = adapter.SingleQuote(configured)
-	}
-	message := fmt.Sprintf("Freshness could not reach %s. Check network access and retry now with `%s %s --project %s`.", registry, executable, command, adapter.SingleQuote(root))
+	executable := acrExecutable()
+	message := fmt.Sprintf("Freshness could not reach %s. Check network access and retry now with `%s`.", registry, cli.ProjectCommand(root, append([]string{executable}, strings.Fields(command)...)...))
 	return Notice{Code: CodeOffline, Message: message}
 }
 
+// checkNow bypasses the freshness timer without applying an update.
+func checkNow(root string, policy freshness.Policy) string {
+	if policy == freshness.PolicyInstall {
+		return cli.ProjectCommand(root, acrExecutable(), "install", "--dry-run")
+	}
+	return cli.ProjectCommand(root, acrExecutable(), "outdated")
+}
+
+func acrExecutable() string {
+	executable := os.Getenv("ACR_BIN")
+	if executable == "" {
+		executable = "acr"
+	}
+	return executable
+}
+
 func failureNotice(code, root string, policy freshness.Policy) Notice {
+	retry := cli.ProjectCommand(root, "acr", "freshness", "run", "--policy", string(policy))
 	switch code {
 	case CodeAuth:
-		return noticef(code, "Freshness could not authenticate to GitHub\nrun 'gh auth login', then 'acr freshness run --project %s --policy %s'.", root, policy)
+		return noticef(code, "Freshness could not authenticate to GitHub\nrun 'gh auth login', then `%s`.", checkNow(root, policy))
 	case CodeStateUnwritable:
-		return noticef(code, "Freshness state is not writable\nfix ACR_STATE_HOME permissions, then run 'acr freshness run --project %s --policy %s'.", root, policy)
+		return noticef(code, "Freshness state is not writable\nfix ACR_STATE_HOME permissions, then run `%s`.", retry)
 	case CodeLockRelease:
-		return noticef(code, "Freshness finished but could not release its project lock\nretry 'acr freshness run --project %s --policy %s' before starting another ACR operation.", root, policy)
+		return noticef(code, "Freshness finished but could not release its project lock\nretry `%s` before starting another ACR operation.", retry)
 	default:
-		if policy == freshness.PolicyOutdated {
-			return noticef(code, "Freshness could not check for updates\nrun 'acr outdated --project %s' to diagnose the failure.", root)
-		}
-		return noticef(code, "Freshness could not apply updates\nrun 'acr install --project %s' to diagnose the failure.", root)
+		return noticef(code, "The update check failed. Inspect this project with `%s`.", checkNow(root, policy))
 	}
 }

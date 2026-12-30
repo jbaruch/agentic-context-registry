@@ -243,6 +243,7 @@ type GitHubClient struct {
 	token                      string
 	tokenOnce                  sync.Once
 	tokenProvider              func(context.Context) string
+	requireToken               bool
 }
 
 // ClientOption adjusts one construction detail of the production GitHub
@@ -259,6 +260,21 @@ func WithHTTPClient(httpClient *http.Client) ClientOption {
 	return func(client *GitHubClient) {
 		if httpClient != nil {
 			client.httpClient = httpClient
+		}
+	}
+}
+
+// WithTokenProvider replaces credential discovery with provider and makes
+// every authenticated request fail before networking when it supplies no
+// token. Ambient environment, gh and Git credentials are never consulted.
+func WithTokenProvider(provider func(context.Context) string) ClientOption {
+	return func(client *GitHubClient) {
+		client.requireToken = true
+		client.tokenProvider = func(ctx context.Context) string {
+			if provider == nil {
+				return ""
+			}
+			return strings.TrimSpace(provider(ctx))
 		}
 	}
 }
@@ -504,7 +520,7 @@ func (client *GitHubClient) DownloadArchive(ctx context.Context, repository Repo
 	}
 	contents, err := io.ReadAll(io.LimitReader(response.Body, maxArchiveBytes+1))
 	if err != nil {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("read archive for %s at %s: %w", repository.String(), commit, diagnostic.OpaqueError(err)), "retry the download")
+		return nil, &RemoteError{Err: diagnostic.WithAdvice(fmt.Errorf("read archive for %s at %s: %w", repository.String(), commit, diagnostic.OpaqueError(err)), "retry the download")}
 	}
 	if len(contents) > maxArchiveBytes {
 		return nil, diagnostic.WithAdvice(fmt.Errorf("archive for %s exceeds %d MiB", repository.String(), maxArchiveBytes>>20), "reduce package size and retry")
@@ -540,14 +556,14 @@ func (client *GitHubClient) ArchiveAccessible(ctx context.Context, repository Re
 }
 
 func (client *GitHubClient) archiveHTTPClient() *http.Client {
-	return client.redirectHTTPClient("archive", client.trustedArchiveOrigins, true)
+	return client.redirectHTTPClient("archive", client.trustedArchiveOrigins)
 }
 
 func (client *GitHubClient) releaseAssetHTTPClient() *http.Client {
-	return client.redirectHTTPClient("release asset", client.trustedReleaseAssetOrigins, false)
+	return client.redirectHTTPClient("release asset", client.trustedReleaseAssetOrigins)
 }
 
-func (client *GitHubClient) redirectHTTPClient(resource string, trustedOrigins map[string]struct{}, forwardAuthorization bool) *http.Client {
+func (client *GitHubClient) redirectHTTPClient(resource string, trustedOrigins map[string]struct{}) *http.Client {
 	downloadClient := *client.httpClient
 	configuredRedirect := downloadClient.CheckRedirect
 	downloadClient.CheckRedirect = func(request *http.Request, via []*http.Request) error {
@@ -562,11 +578,9 @@ func (client *GitHubClient) redirectHTTPClient(resource string, trustedOrigins m
 				return diagnostic.OpaqueError(err)
 			}
 		}
-		if forwardAuthorization {
-			if authorization := via[0].Header.Get("Authorization"); authorization != "" {
-				request.Header.Set("Authorization", authorization)
-			}
-		} else {
+		// GitHub's download URLs carry their own access. A renamed repository
+		// redirects within the API first, and that request still needs the token.
+		if urlOrigin(request.URL) != urlOrigin(via[0].URL) {
 			request.Header.Del("Authorization")
 		}
 		return nil
@@ -650,6 +664,9 @@ func (client *GitHubClient) newRequest(ctx context.Context, method, requestURL s
 		// unauthenticated client for later requests.
 		client.token = client.tokenProvider(context.WithoutCancel(ctx))
 	})
+	if client.requireToken && client.token == "" {
+		return nil, diagnostic.WithAdvice(errors.New("create GitHub request: the explicit token provider supplied no token"), "configure the explicit read-only GitHub token provider and retry")
+	}
 	if client.token != "" {
 		request.Header.Set("Authorization", "Bearer "+client.token)
 	}

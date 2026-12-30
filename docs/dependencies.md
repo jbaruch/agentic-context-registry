@@ -106,7 +106,7 @@ ACR writes the rule as one block in `.agents/.gitignore`:
 
 Only `install` with tracking disabled writes `/registry.lock`. All other configurations write `!/registry.lock`, which is `!.agents/registry.lock` seen from inside the directory. It re-includes the lock under a rule that ignores the directory's contents, such as `.agents/*`. ACR never writes a rule that excludes the directory itself. Commit `.agents/.gitignore` so every clone gets the same rule. ACR uses this file and not `.git/info/exclude` because the exclude file is private to one checkout. A `.gitignore` beside the lock also outranks the root `.gitignore` for that path, so ACR never has to edit your rules.
 
-ACR applies the rule on `acr init`, when a command that fails after storing a policy, such as a first install that cannot resolve its dependency, leaves one behind, and when `acr install`, `acr realize`, `acr uninstall` or `acr migrate tessl` changes freshness or tracking. Dry runs write nothing. To apply it to an existing project, or after editing `freshness` by hand, run `acr init`.
+ACR applies the rule on `acr init` and when `acr install`, `acr realize`, `acr uninstall` or `acr migrate tessl` stores a new freshness or tracking policy, even if a later step fails. If the first install fails to resolve its source, ACR leaves the rule untouched and reports any malformed policy block alongside the source error. Dry runs write nothing. To apply it to an existing project, or after editing `freshness` by hand, run `acr init`.
 
 When a command writes the block, its JSON result includes `"changed": true` and `"lockPolicyPath": ".agents/.gitignore"`. An unchanged block adds no path.
 
@@ -263,7 +263,7 @@ agents:
 sharedSkills: true
 ```
 
-`sharedSkills` opts the project into the coordinator-owned `.agents/skills` surface described in [Realization](realization.md#shared-skill-surface). `acr migrate tessl` sets it when a Tessl consumer already had that surface; `acr init` never does.
+`sharedSkills` opts the project into the coordinator-owned `.agents/skills` surface described in [Realization](realization.md#shared-skill-surface). `acr migrate tessl` sets it when a Tessl consumer already had that surface. `acr init` enables it when Antigravity needs skills from locked packages.
 
 ## Resolution policy
 
@@ -284,7 +284,7 @@ An ACR-published release includes `acr-package.json`. When that asset is present
 
 ## Authentication
 
-Public repositories work without authentication. For private repositories and higher API limits, ACR checks `GH_TOKEN`, then `GITHUB_TOKEN`, then reuses `gh auth token`, and finally Git's configured HTTPS credential helper. Tokens are sent only to GitHub API requests and the allowlisted `https://codeload.github.com` archive origin; they are never written to project state or diagnostics. Release asset redirects are restricted to `https://objects.githubusercontent.com` and `https://release-assets.githubusercontent.com` and carry no bearer token.
+Public repositories work without authentication. For private repositories and higher API limits, ACR checks `GH_TOKEN`, then `GITHUB_TOKEN`, then reuses `gh auth token`, and finally Git's configured HTTPS credential helper. Tokens are sent only to `https://api.github.com` and, when publishing, `https://uploads.github.com`; they are never written to project state or diagnostics. A redirect within the API, such as for a renamed repository, keeps the token. Outside the API, archives may redirect only to `https://codeload.github.com`, and release assets only to `https://objects.githubusercontent.com` and `https://release-assets.githubusercontent.com`; those requests carry no token.
 
 ## Local path declarations
 
@@ -331,7 +331,10 @@ instead of the live plugin. Locked operations require the copy's manifest
 identity, version, and inventory hash to match the lock. Keep declared content
 unchanged while ACR copies it. The copy is not a point-in-time filesystem
 snapshot, and ACR does not guarantee detection of edits made during copying.
-ACR removes the copy after each operation.
+When first-install defaults depend on package skills, the prompt, lock and
+immediate realization use the same verified copy. Edits made while answering
+the prompt are picked up by a subsequent explicit path install. ACR removes
+the copy after each operation.
 There is no persistent vendor copy or symlink, and ACR does not edit the plugin.
 
 Explicit path installation authorizes the canonical directory for this project

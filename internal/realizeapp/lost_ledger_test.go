@@ -227,6 +227,16 @@ func TestLostLedgerPreservesProjectContent(t *testing.T) {
 		if err := dependency.WriteState(project, state); err != nil {
 			t.Fatal(err)
 		}
+		if version == "newer" {
+			const shared = ".agents/skills/acr__example__first__demo/SKILL.md"
+			before := hashProjectTree(t, project)
+			if _, stderr, exit := runCLI(t, app, "realize", "--project", project); exit != cli.ExitConflict || !strings.Contains(stderr, shared) || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+				t.Fatalf("lost shared skill ownership: exit %d, %s", exit, stderr)
+			}
+			if err := os.Rename(filepath.Join(project, shared), filepath.Join(project, "saved-skill.md")); err != nil {
+				t.Fatal(err)
+			}
+		}
 		requireRealizedAndCurrent(t, app, project)
 	}
 	for _, name := range []string{

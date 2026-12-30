@@ -47,7 +47,7 @@ func TestOutdatedTesslNoticeQuotesProjectPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "tessl:example/plugin is outdated: 1.0.0 -> 1.1.0; run `acr update tessl:example/plugin --project '/work/O'\"'\"'Brien Project'` to apply latest dependencies."
+	want := "tessl:example/plugin is outdated: 1.0.0 -> 1.1.0; run `acr update tessl:example/plugin --project '/work/O'\"'\"'Brien Project'` to update this plugin."
 	if len(result.Notices) != 1 || result.Notices[0] != (Notice{Code: CodeOutdated, Message: want, TextMessage: strings.Replace(want, "; run", "\nrun", 1)}) {
 		t.Fatalf("notices = %#v, want one %s notice with message %q", result.Notices, CodeOutdated, want)
 	}
@@ -144,7 +144,7 @@ func TestRunnerCorruptAndNewerStateConverge(t *testing.T) {
 }
 
 func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
-	t.Parallel()
+	t.Setenv("ACR_BIN", "")
 
 	tests := []struct {
 		name     string
@@ -191,7 +191,38 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 			if readErr != nil || !usable || state.LastCheckedAt != runnerNow || state.LastOutcome != test.outcome {
 				t.Fatalf("state = %#v, usable = %t, error = %v", state, usable, readErr)
 			}
+			repeat, err := runner.Run(context.Background(), project, freshness.PolicyOutdated)
+			if err == nil || !repeat.Throttled || checker.calls != 1 {
+				t.Fatalf("execution failure bypassed timer: %+v, calls=%d, err=%v", repeat, checker.calls, err)
+			}
 		})
+	}
+}
+
+type stoppedChecker struct {
+	fakeOutdatedChecker
+	stop context.CancelFunc
+}
+
+func (checker *stoppedChecker) Outdated(ctx context.Context, project string) ([]dependency.OutdatedDependency, error) {
+	checker.stop()
+	return checker.fakeOutdatedChecker.Outdated(ctx, project)
+}
+
+func TestRunnerDoesNotReportAStoppedCheckAsOffline(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	store := freshness.Store{BaseDirectory: t.TempDir()}
+	ctx, stop := context.WithCancel(context.Background())
+	checker := &stoppedChecker{fakeOutdatedChecker{err: &dependency.RemoteError{Err: context.Canceled}}, stop}
+	result, err := NewRunner(store, func() time.Time { return runnerNow }, checker).Run(ctx, project, freshness.PolicyOutdated)
+	var runErr *RunError
+	if !errors.As(err, &runErr) || runErr.Code != CodeUpdateFailed || len(result.Notices) != 1 || strings.Contains(result.Notices[0].Message, "could not reach") {
+		t.Fatalf("Run() = %#v, %v", result, err)
+	}
+	if state, _, err := store.Read(project); err != nil || state.LastOutcome != freshness.OutcomeFailed {
+		t.Fatalf("state = %#v, %v", state, err)
 	}
 }
 

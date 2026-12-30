@@ -7,8 +7,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 )
@@ -25,7 +27,7 @@ type dependencyReconciler interface {
 
 type realizationService interface {
 	ApplyReconciled(context.Context, *os.Root, dependency.State, []realize.StateFile) (realizeapp.Result, error)
-	Run(context.Context, string, []string, realize.Mode) (realizeapp.Result, error)
+	ApplyResolved(context.Context, string, dependency.ChangeResult, bool) (realizeapp.Result, error)
 }
 
 type installExecutor struct {
@@ -54,19 +56,22 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 		return Result{}, fmt.Errorf("reconcile latest dependencies: %w", err)
 	}
 	if !applied {
-		realized, err = executor.realizer.Run(ctx, root, nil, realize.ModeApply)
+		realized, err = executor.realizer.ApplyResolved(ctx, root, reconciled, false)
 		if err != nil {
 			return Result{}, fmt.Errorf("realize reconciled dependencies: %w", err)
 		}
 	}
-	result := Result{Agents: append([]string(nil), realized.Agents...), Outdated: []dependency.OutdatedDependency{}}
+	result := Result{contents: realized.PackageContents, Agents: append([]string(nil), realized.Agents...), Outdated: []dependency.OutdatedDependency{}}
 	for i, notice := range reconciled.Notices {
 		result.Notices = append(result.Notices, Notice{Code: cli.CodeDependencyHoldResumable, Message: notice, TextMessage: reconciled.NoticeText(i)})
 	}
 	for _, notice := range realized.Notices {
-		// Successful apply already repaired auxiliary evidence. It is not
-		// freshness drift and needs no session-start report.
-		if notice.Code == "applied_evidence_unavailable" {
+		// Successful materialization verified local sources and repaired auxiliary
+		// evidence. Only changes and outstanding problems need a session notice.
+		if notice.Code == adapter.CodeHookSkipped && !reconciled.Changed && !realized.Plan.HasChanges() {
+			continue
+		}
+		if freshness.RoutineRealizationNotice(notice) {
 			continue
 		}
 		result.Notices = append(result.Notices, Notice{Code: notice.Code, Message: notice.Message})
@@ -80,6 +85,9 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 	args := make([]any, len(result.Versions))
 	for i, version := range result.Versions {
 		args[i] = version
+		if version.New != nil && version.New.Kind == dependency.ResolutionLocal && version.From == version.To {
+			args[i] = fmt.Sprintf("Updated %s from %s and refreshed %s.", version.Source, version.New.Path, dependency.LockFilename)
+		}
 	}
 	affected := affectedAgents(realized.Plan, previous)
 	if len(affected) != 0 {

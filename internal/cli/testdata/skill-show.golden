@@ -12,7 +12,7 @@ This skill is an action router — pick the step that matches the user's intent 
 
 Read the [CLI reference](references/cli.md) for usage, supported flags, and exit codes. Use `--json` for machine-readable results, `--dry-run` to preview changes, and `--non-interactive` to suppress prompts where those flags are supported.
 
-Read the exit status and the diagnostic code on stderr. In JSON, inspect `error.code` and follow `error.remedy` when present. Exit 4 means a refusal, such as an ownership conflict. One exception: `acr skill setup` over a foreign copy exits 4 with `"ok":false` and no `error`; look for `result.agents[].status` set to `foreign`.
+Read the exit status and the diagnostic code on stderr. In JSON, inspect `error.code` and follow `error.remedy` when present. Exit 4 means a refusal, such as an ownership conflict.
 
 Leave generated agent files, the managed blocks in instruction files, and the ownership ledger in `.agents/registry.lock` to ACR.
 
@@ -64,6 +64,8 @@ Run `acr migrate tessl` for a project or `acr migrate tessl-plugin [PATH]` for a
 ## Step 8 — Validate a Plugin
 
 Define artifacts in `agent-plugin.yaml`. To restrict a `pre-tool-use` hook to shell commands across adapters, use `schemaVersion: 3` and set `tool: shell` on the hook. To keep tests or caches inside a skill out of the package, use `schemaVersion: 4` and a top-level `exclude` list. Run `acr validate [PATH]`.
+
+For a checkout with evals, run `acr eval [PATH]` to validate the suite and preview the invocation count offline. Use `--skill NAME` to isolate a skill. Execution is planned.
 
 ## Step 9 — Lint a Skill
 

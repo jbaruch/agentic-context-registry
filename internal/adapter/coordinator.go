@@ -98,28 +98,9 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 			return nil, nil, err
 		}
 	}
-	claudeHooks := slices.ContainsFunc(coordinator.adapters, func(candidate Adapter) bool {
-		return candidate.Descriptor().ID == "claude-code"
-	})
-	var skipped []Notice
-	var combinations []UnsupportedCombination
-	for _, c := range unsupportedCombinations(coordinator.adapters, packages) {
-		switch {
-		case c.AdapterID == "copilot" && c.Kind == ArtifactHook:
-			if claudeHooks {
-				continue
-			}
-			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (%s): ACR writes no Copilot hook for the built-in freshness advisory or outside a Linux or macOS Git root.", c.Source, c.ArtifactID, c.Event)})
-		case c.AdapterID == "grok" && c.Kind == ArtifactHook:
-			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook for Stop, for the built-in freshness advisory, or outside a POSIX Git checkout.", c.Source, c.ArtifactID, c.Event)})
-		case c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit):
-			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Antigravity skipped %s hook %q (%s) because the event has no native equivalent.", c.Source, c.ArtifactID, c.Event)})
-		default:
-			combinations = append(combinations, c)
-		}
-	}
-	if len(combinations) != 0 {
-		return nil, nil, &UnsupportedError{Combinations: combinations}
+	skipped, err := CheckCapabilities(coordinator.adapters, packages)
+	if err != nil {
+		return nil, nil, err
 	}
 	ruleBundles, err := buildRuleBundles(project, packages, coordinator.adapters, coordinator.visible, coordinator.configured, coordinator.compiler, coordinator.ProjectInstructions)
 	if err != nil {
@@ -281,4 +262,32 @@ func verifyPlanRenderCorrespondence(descriptor Descriptor, plan NativePlan, outp
 	sort.Strings(missing)
 	sort.Strings(extra)
 	return fmt.Errorf("rendered output does not exactly match the plan; missing %d planned contribution(s), %d unplanned extra contribution(s)", len(missing), len(extra))
+}
+
+// CheckCapabilities checks selected adapters without planning native outputs.
+func CheckCapabilities(adapters []Adapter, packages []Package) ([]Notice, error) {
+	claudeHooks := slices.ContainsFunc(adapters, func(candidate Adapter) bool {
+		return candidate.Descriptor().ID == "claude-code"
+	})
+	var skipped []Notice
+	var combinations []UnsupportedCombination
+	for _, c := range unsupportedCombinations(adapters, packages) {
+		switch {
+		case c.AdapterID == "copilot" && c.Kind == ArtifactHook:
+			if claudeHooks {
+				continue
+			}
+			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (%s): ACR writes no Copilot hook for the built-in freshness advisory or outside a Linux or macOS Git root.", c.Source, c.ArtifactID, c.Event)})
+		case c.AdapterID == "grok" && c.Kind == ArtifactHook:
+			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook for the built-in freshness advisory or outside a POSIX Git checkout.", c.Source, c.ArtifactID, c.Event)})
+		case c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit):
+			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Antigravity skipped %s hook %q (%s) because the event has no native equivalent.", c.Source, c.ArtifactID, c.Event)})
+		default:
+			combinations = append(combinations, c)
+		}
+	}
+	if len(combinations) != 0 {
+		return nil, &UnsupportedError{Combinations: combinations}
+	}
+	return skipped, nil
 }

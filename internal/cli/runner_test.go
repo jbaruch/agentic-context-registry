@@ -242,6 +242,31 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 	}
 }
 
+func TestRunnerRecoveryAndGettingStartedHelp(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"help"}, []string{"Start a project", "init", "Preview", "offline", "Write agent files", "Recovery:", "prepare-exclusion", "reconcile-exclusion"}},
+		{[]string{"help", "freshness", "run"}, []string{"acr freshness run", "install ", "outdated ", "none "}},
+	} {
+		var stdout, stderr bytes.Buffer
+		exit := New(&stdout, &stderr, rejectingApplication(t), Build{}).Run(t.Context(), test.args)
+		if exit != ExitSuccess || stderr.Len() != 0 {
+			t.Errorf("%v: exit %d, stderr %s", test.args, exit, stderr.String())
+		}
+		for _, want := range test.want {
+			if !strings.Contains(stdout.String(), want) {
+				t.Errorf("%v omitted %q", test.args, want)
+			}
+		}
+		if strings.Contains(stdout.String(), "fence") {
+			t.Errorf("unexplained recovery jargon in %v", test.args)
+		}
+	}
+}
+
 func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 	t.Parallel()
 
@@ -252,8 +277,8 @@ func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 	}
 	tests := []helpCase{
 		{name: "version", args: []string{"help", "version"}, wantUsage: "acr version [--json]"},
-		{name: "help", args: []string{"help", "help"}, wantUsage: "acr help [COMMAND]"},
-		{name: "help flag", args: []string{"help", "--help"}, wantUsage: "acr help [COMMAND]"},
+		{name: "help", args: []string{"help", "help"}, wantUsage: "acr help [COMMAND] [SUBCOMMAND]"},
+		{name: "help flag", args: []string{"help", "--help"}, wantUsage: "acr help [COMMAND] [SUBCOMMAND]"},
 	}
 
 	for _, command := range commandOrder {
@@ -273,6 +298,13 @@ func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 			}
 			if len(test.args) == 2 && test.args[1] == "--help" {
 				command := Command(test.args[0])
+				if command == CommandReview {
+					for _, field := range []string{"reason", "ambiguities", "highest_value_change"} {
+						if !strings.Contains(stdout.String(), field) {
+							t.Errorf("review help omits %s", field)
+						}
+					}
+				}
 				if commandSpecs[command].allowFreshness && !strings.Contains(stdout.String(), "Use install, outdated, or none (default install)") {
 					t.Fatalf("Run(%v) stdout = %q, want install as the default", test.args, stdout.String())
 				}
@@ -654,7 +686,17 @@ func TestRunnerVersionTextAndJSON(t *testing.T) {
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
 		exitCode := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "1.2.3", Commit: "abc123"}).Run(context.Background(), []string{"version"})
-		if exitCode != ExitSuccess || strings.TrimSpace(stdout.String()) != "1.2.3 (abc123)" || stderr.Len() != 0 {
+		if exitCode != ExitSuccess || strings.TrimSpace(stdout.String()) != "1.2.3" || stderr.Len() != 0 {
+			t.Fatalf("Run(version) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("module release", func(t *testing.T) {
+		t.Parallel()
+
+		var stdout, stderr bytes.Buffer
+		exitCode := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "v1.2.3"}).Run(t.Context(), []string{"version"})
+		if exitCode != ExitSuccess || stdout.String() != "v1.2.3\n" || stderr.Len() != 0 {
 			t.Fatalf("Run(version) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
 		}
 	})
@@ -687,7 +729,7 @@ func TestRunnerVersionTextAndJSON(t *testing.T) {
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
 		exitCode := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "1.2.3"}).Run(context.Background(), []string{"version", "--"})
-		if exitCode != ExitSuccess || strings.TrimSpace(stdout.String()) != "1.2.3" || stderr.Len() != 0 {
+		if exitCode != ExitSuccess || stdout.String() != "1.2.3\n" || stderr.Len() != 0 {
 			t.Fatalf("Run(version --) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
 		}
 	})
@@ -938,5 +980,23 @@ func TestProjectAccessDiagnostic(t *testing.T) {
 		if exit != ExitOperational || stdout.Len() != 0 || stderr.String() != tc.want {
 			t.Fatalf("exit=%d stdout=%q stderr=%q want=%q", exit, stdout.String(), stderr.String(), tc.want)
 		}
+	}
+}
+
+func TestSessionMaintenanceOmitsDevelopmentBuild(t *testing.T) {
+	t.Setenv("SESSION_START_MODE", "native")
+	first := Notice{Code: "shared_file_requires_commit", Message: "commit AGENTS.md"}
+	second := Notice{Code: first.Code, Message: "commit .codex/config.toml"}
+	app := ApplicationFunc(func(ctx context.Context, _ Invocation) (Result, error) {
+		ReportNotice(ctx, second)
+		return Result{Notices: []Notice{first}}, nil
+	})
+	var stdout, stderr bytes.Buffer
+	runner := New(&stdout, &stderr, app, Build{Version: "dev"})
+	if exit := runner.Run(t.Context(), []string{"update"}); exit != ExitSuccess {
+		t.Fatalf("exit %d: %s", exit, stderr.String())
+	}
+	if got, want := stderr.String(), first.Code+": "+first.Message+"\n"+second.Code+": "+second.Message+"\n"; got != want {
+		t.Fatalf("session notices = %q, want %q", got, want)
 	}
 }

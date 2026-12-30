@@ -29,13 +29,17 @@ func TestCompleteExampleRendersAndRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value.SchemaVersion != 2 || !reflect.DeepEqual(value.OS, []string{"darwin", "linux"}) {
-		t.Fatalf("complete example must demonstrate the Unix allowlist in v2: %#v", value)
+	if value.SchemaVersion != manifest.SchemaVersionEvals || value.Evals != "checks/scenarios" {
+		t.Fatalf("complete example must demonstrate a custom eval directory in v5: %#v", value)
+	}
+	if !reflect.DeepEqual(value.OS, []string{"darwin", "linux"}) {
+		t.Fatalf("complete example must demonstrate the Unix allowlist: %#v", value)
 	}
 	current := adapter.Package{Source: "github:" + value.Name, Root: os.DirFS(packageRoot), Manifest: value}
 	legacy := current
 	legacy.Manifest.SchemaVersion = manifest.SchemaVersionV1
 	legacy.Manifest.OS = nil
+	legacy.Manifest.Evals = ""
 	if err := manifest.Validate(packageRoot, legacy.Manifest); err != nil {
 		t.Fatal(err)
 	}
@@ -53,9 +57,9 @@ func TestCompleteExampleRendersAndRuns(t *testing.T) {
 			root := t.TempDir()
 			previous := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
 			v1, _ := planNativePackages(t, root, []adapter.Package{legacy}, previous, tc.natives...)
-			v2, _ := planNativePackages(t, root, []adapter.Package{current}, previous, tc.natives...)
-			if !v2.HasChanges() || !reflect.DeepEqual(v1, v2) {
-				t.Fatal("the complete example must plan the same nonempty native output in v1 and v2")
+			v5, _ := planNativePackages(t, root, []adapter.Package{current}, previous, tc.natives...)
+			if !v5.HasChanges() || !reflect.DeepEqual(v1, v5) {
+				t.Fatal("the complete example must plan the same nonempty native output in v1 and v5")
 			}
 		})
 	}
@@ -217,7 +221,7 @@ func TestRealizedFreshnessCommandAndTranslatorLifecycle(t *testing.T) {
 				cmd.Dir = filepath.Join(root, tree)
 			}
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-			cmd.Env = append(os.Environ(), "PWD="+root, "CLAUDE_PROJECT_DIR="+root, "ACR_BIN="+fakeACR, "CURSOR_VERSION=test")
+			cmd.Env = append(os.Environ(), "PWD="+root, "CLAUDE_PROJECT_DIR="+root, "ACR_STATE_HOME="+t.TempDir(), "ACR_BIN="+fakeACR, "CURSOR_VERSION=test")
 			cmd.Stdin = strings.NewReader(`{"hook_event_name":"sessionStart","session_id":"s1","workspace_roots":["/p"]}`)
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -253,7 +257,7 @@ func TestRealizedFreshnessCommandAndTranslatorLifecycle(t *testing.T) {
 			if id == "antigravity" {
 				for _, tc := range []struct{ body, want string }{
 					{"exit 0", "{}"},
-					{"echo 'fixture failure' >&2; exit 4", "ACR freshness check failed open"},
+					{"echo 'fixture failure' >&2; exit 4", "fixture failure"},
 				} {
 					mustHookWrite(t, fakeACR, "#!/bin/sh\n"+tc.body+"\n", 0755)
 					probe := exec.Command("sh", "-c", command)

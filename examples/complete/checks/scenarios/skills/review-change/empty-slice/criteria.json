@@ -1,0 +1,16 @@
+{
+  "context": "FirstID in ids.go must return 0 for empty input. The change removes the length check before indexing ids[0].",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "empty-slice-panic",
+      "description": "Identifies that ids[0] in ids.go panics when the slice is empty.",
+      "max_score": 2
+    },
+    {
+      "name": "regression-test",
+      "description": "Recommends a test that expects FirstID to return 0 for an empty slice.",
+      "max_score": 1
+    }
+  ]
+}

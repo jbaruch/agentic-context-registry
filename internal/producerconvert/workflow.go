@@ -21,7 +21,7 @@ jobs:
     uses: jbaruch/agentic-context-registry/.github/workflows/publish-package.yml@d3bc96b33b42293aecd1702c04aa94513a3dab1b
     with:
       path: .
-      acr-version: v0.7.0
+      acr-version: v0.23.0
 `
 const publishWorkflowPath = ".github/workflows/acr-publish.yml"
 

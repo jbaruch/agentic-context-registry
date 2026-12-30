@@ -83,13 +83,15 @@ type PendingTransactionError struct {
 }
 
 // Actionable reports whether this refusal already names a recovery action.
-func (err *PendingTransactionError) Actionable() bool { return err.detail != "" }
+func (err *PendingTransactionError) Actionable() bool {
+	return err.Phase == PendingRollback || err.detail != ""
+}
 
 func (err *PendingTransactionError) Error() string {
 	if err.detail != "" {
 		return err.detail
 	}
-	return fmt.Sprintf("pending_transaction: transaction %s (schemaVersion %d) requires a mutating command to recover", err.ID, err.SchemaVersion)
+	return fmt.Sprintf("pending_transaction: transaction %s (schemaVersion %d) requires a mutating command to recover. Recover with the appropriate mutating ACR command in the verified owning project. For interrupted setup, run plain 'acr realize' there before retrying setup.", err.ID, err.SchemaVersion)
 }
 
 // RecoveryConflictError means recovery could not verify the state it needs.
@@ -124,7 +126,7 @@ func (err *RecoveryConflictError) message(human bool) string {
 		}
 	}
 	if err.committedCleanup {
-		return diagnostic.Messagef(human, "recovery_conflict: post-commit vendor cleanup at %q: ", journal) + detail + diagnostic.Messagef(human, "\npreserve the current files, journal and any matching fence. If you can verify and restore the exact committed evidence, run 'acr realize' in the owning project with a compatible CLI. Otherwise leave the state intact and escalate")
+		return diagnostic.Messagef(human, "recovery_conflict: post-commit vendor cleanup at %q: ", journal) + detail + diagnostic.Messagef(human, "\npreserve the current files, journal and any matching recovery record. If you can verify and restore the exact committed evidence, run 'acr realize' in the owning project with a compatible CLI. Otherwise leave the state intact and escalate")
 	}
 	return "recovery_conflict: " + detail + diagnostic.Messagef(human, "\nuse %s as a reference and reconcile the affected targets to the journal before-state or a verifiable journal after-state, then retry", journal)
 }
@@ -152,13 +154,16 @@ type TransactionBusyError struct {
 	cause error
 }
 
+// Actionable reports whether recovery instructions accompany the refusal.
+func (err *TransactionBusyError) Actionable() bool { return err.fence }
+
 func (err *TransactionBusyError) Unwrap() error { return err.cause }
 
 func (err *TransactionBusyError) Error() string       { return err.message(false) }
 func (err *TransactionBusyError) TextMessage() string { return err.message(true) }
 func (err *TransactionBusyError) message(human bool) string {
 	if err.fence {
-		return diagnostic.Messagef(human, "transaction_busy: a persistent fence blocks mutations to %s", err.Path)
+		return diagnostic.Messagef(human, "transaction_busy: a pending recovery record blocks changes to %s", err.Path)
 	}
 	if err.cause != nil {
 		return diagnostic.Messagef(human, "transaction_busy: another ACR mutation holds %s\nwaiting was interrupted, rerun the command to wait again", err.Path)
@@ -517,6 +522,11 @@ func ClaimRootStateMutation(root *os.Root) (func() error, error) {
 
 // ClaimRootStateMutationContext is ClaimRootStateMutation with a cancellable lock wait.
 func ClaimRootStateMutationContext(ctx context.Context, root *os.Root) (func() error, error) {
+	return ClaimRootInstallState(ctx, root, false)
+}
+
+// ClaimRootInstallState also protects tracking decisions made during first install.
+func ClaimRootInstallState(ctx context.Context, root *os.Root, requestsTracking bool) (func() error, error) {
 	project, err := ClaimRootProjectContext(ctx, root)
 	if err != nil {
 		return nil, err
@@ -526,7 +536,7 @@ func ClaimRootStateMutationContext(ctx context.Context, root *os.Root) (func() e
 		return nil, errors.Join(err, project.Close())
 	}
 	release := func() error { return errors.Join(claim.Close(), project.Close()) }
-	if _, err := setupMutationPending(claim.project, false, false); err != nil {
+	if _, err := setupMutationPending(claim.project, requestsTracking, false); err != nil {
 		return nil, errors.Join(err, release())
 	}
 	return release, nil
@@ -764,7 +774,7 @@ func (claim *transactionClaim) acquire(ctx context.Context) (retry bool, err err
 	return false, nil
 }
 
-const projectMoveGuidance = "preserve any transaction journal and Git fence. If Git metadata moved with the checkout, restore its original location. Otherwise retry in the owning project at its current location with --project"
+const projectMoveGuidance = "preserve any transaction journal and Git recovery record. If Git metadata moved with the checkout, restore its original location. Otherwise retry in the owning project at its current location with --project"
 
 func (claim *transactionClaim) verifyProject() error {
 	guidance := projectMoveGuidance
@@ -990,7 +1000,7 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 					}
 				}
 			}
-			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching fence, then run 'acr realize' in the owning project with a CLI that supports the recorded journal and fence to finish vendor cleanup"
+			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching recovery record, then run 'acr realize' in the owning project with a CLI that supports the recorded journal and recovery record to finish vendor cleanup"
 		}
 		return nil, result
 	}
@@ -1086,12 +1096,12 @@ func (owner *transactionClaim) acquireJournalExclusion(ctx context.Context, mani
 	hasExclusionEdit := manifest.hasExclusionEdit()
 	if claim.hasJournal || hasExclusionEdit {
 		if !claim.hasJournal || !layout.present() {
-			return gitLayout{}, (RecoveryConflictError{ID: id}).withDetail("journal and shared Git exclusion fence disagree\nrestore the original records before retrying")
+			return gitLayout{}, (RecoveryConflictError{ID: id}).withDetail("journal and shared Git recovery record disagree\nrestore the original records before retrying")
 		}
 		fence, snapshot, err := readGitExclusionFence(claim.root)
 		if err != nil || !snapshot.exists || fence.Journal != id || !fence.Project.matches(owner.projectInfo) ||
 			hasExclusionEdit && !fence.matchesJournal(manifest) {
-			return gitLayout{}, (RecoveryConflictError{ID: id}).withDetail("journal has no matching shared Git exclusion fence\nrestore the original records before retrying")
+			return gitLayout{}, (RecoveryConflictError{ID: id}).withDetail("journal has no matching shared Git recovery record\nrestore the original records before retrying")
 		}
 		repo, err := claim.repository(projectRoot, layout)
 		if bindingErr := owner.verifyProject(); bindingErr != nil {
@@ -1392,7 +1402,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 	return retireJournal(owner, id)
 }
 
-func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize Finalizer, vendors VendorTreeChanges, owner *transactionClaim) error {
+func (engine *Engine) applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize Finalizer, vendors VendorTreeChanges, owner *transactionClaim) error {
 	if err := owner.verifyProject(); err != nil {
 		return err
 	}
@@ -1603,6 +1613,11 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 			}
 		}
 		transactionRenameHook(prepared.operation.Path)
+	}
+	if engine.checkInputs != nil {
+		if err := engine.checkInputs(); err != nil {
+			return recoverApplyFailure(owner, id, err)
+		}
 	}
 	if finalize != nil {
 		if err := owner.verifyProject(); err != nil {

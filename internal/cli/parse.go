@@ -8,9 +8,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
+
+// MaxProjectReviewSkills bounds the native sessions started by one project review.
+const MaxProjectReviewSkills = 100
 
 type commandSpec struct {
 	command             Command
@@ -38,18 +42,19 @@ type commandSpec struct {
 var commandOrder = []Command{
 	CommandInit,
 	CommandInstall,
-	CommandRealize,
+	CommandCheck,
 	CommandVerify,
+	CommandRealize,
 	CommandList,
 	CommandOutdated,
 	CommandFreshness,
 	CommandUpdate,
 	CommandResume,
 	CommandUninstall,
-	CommandCheck,
 	CommandValidate,
 	CommandSkill,
 	CommandLint,
+	CommandEval,
 	CommandReview,
 	CommandPublish,
 	CommandMigrate,
@@ -61,19 +66,19 @@ var commandSpecs = map[Command]commandSpec{
 	CommandPrepareExclusion: {
 		command: CommandPrepareExclusion,
 		usage:   "acr prepare-exclusion",
-		summary: "Roll back the owning linked worktree's pending transaction before Git removal",
+		summary: "Roll back an interrupted update before removing a linked Git worktree",
 	},
 	CommandReconcileExclusion: {
 		command:          CommandReconcileExclusion,
-		usage:            "acr reconcile-exclusion FENCE_DIGEST",
-		summary:          "Retire the exact fence after a prepared linked worktree is removed",
+		usage:            "acr reconcile-exclusion DIGEST",
+		summary:          "Remove the recovery record after Git removes the prepared worktree",
 		minimumArguments: 1,
 		maximumArguments: 1,
 	},
 	CommandInit: {
 		command:             CommandInit,
 		usage:               "acr init [--agent NAME] [--freshness POLICY] [--track] [--non-interactive] [--dry-run]",
-		summary:             "Initialize project agent configuration",
+		summary:             "Set up agents for a new project",
 		allowDryRun:         true,
 		allowTrack:          true,
 		allowNonInteractive: true,
@@ -83,7 +88,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandInstall: {
 		command:             CommandInstall,
 		usage:               "acr install [SOURCE[@VERSION] | PATH] [--hold | --pin | --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--lock-only] [--dry-run]",
-		summary:             "Install a package or reconcile declared dependencies",
+		summary:             "Install a package or all dependencies in agents.yaml",
 		maximumArguments:    1,
 		allowDryRun:         true,
 		allowLockOnly:       true,
@@ -95,7 +100,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandRealize: {
 		command:             CommandRealize,
 		usage:               "acr realize [--agent NAME | --track] [--dry-run] [--non-interactive]",
-		summary:             "Realize locked packages into native agent layouts",
+		summary:             "Write agent files from the lock file",
 		allowDryRun:         true,
 		allowTrack:          true,
 		allowAgents:         true,
@@ -104,7 +109,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandVerify: {
 		command: CommandVerify,
 		usage:   "acr verify",
-		summary: "Verify tracked realization files offline",
+		summary: "Compare tracked agent files with their recorded state offline",
 	},
 	CommandList: {
 		command: CommandList,
@@ -156,7 +161,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandCheck: {
 		command:     CommandCheck,
 		usage:       "acr check [--agent NAME]",
-		summary:     "Check project state without applying changes",
+		summary:     "Preview changes to agent files without writing them",
 		allowAgents: true,
 	},
 	CommandValidate: {
@@ -167,7 +172,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandSkill: {
 		command:          CommandSkill,
-		usage:            "acr skill show [reference]\n  acr skill setup [--agent NAME]... [--project] [--dry-run] [--force] [--json]\n  acr skill status [--agent NAME]... [--project] [--json]\n  acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]",
+		usage:            "acr skill show [reference]\n  acr skill setup [--agent NAME]... [--project] [--dry-run] [--force] [--replace-edited] [--json]\n  acr skill status [--agent NAME]... [--project] [--json]\n  acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]",
 		summary:          "Print or manage the bundled ACR agent skill",
 		minimumArguments: 1,
 		maximumArguments: 2,
@@ -182,9 +187,15 @@ var commandSpecs = map[Command]commandSpec{
 		summary:          "Check project skills or one skill's frontmatter and local references offline",
 		maximumArguments: 1,
 	},
+	CommandEval: {
+		command:          CommandEval,
+		usage:            "acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]",
+		summary:          "Validate package evals and preview agent invocations offline",
+		maximumArguments: 1,
+	},
 	CommandReview: {
 		command:          CommandReview,
-		usage:            "acr review [PATH] [--runner claude] [--json]",
+		usage:            "acr review [PATH] [--runner AGENT [--model NAME]] [--json]",
 		summary:          "List available review runners or score project skills with an explicitly selected runner",
 		maximumArguments: 1,
 	},
@@ -211,6 +222,7 @@ var commandSpecs = map[Command]commandSpec{
 }
 
 type parsedFlags struct {
+	options           [][]string
 	output            OutputFormat
 	projectDirectory  string
 	dryRun            bool
@@ -234,16 +246,25 @@ type parsedFlags struct {
 	ifMissing         bool
 	skillProject      bool
 	skillForce        bool
+	replaceEdited     bool
 	skillPackageRoot  string
 	skillMaxLines     int
 	skillReviewRunner string
+	skillReviewModel  string
+	evalSkill         string
+	evalRunner        string
+	evalRepeats       int
 }
 
-func parseInvocation(command Command, args []string) (Invocation, bool, error) {
+func parseInvocation(command Command, args []string, capture ...*commandLine) (Invocation, bool, error) {
 	spec := commandSpecs[command]
 	flags, positionals, err := parseFlags(spec, args)
 	if err != nil {
 		return Invocation{}, false, err
+	}
+	line := commandLine{command: command, project: flags.projectDirectory, options: flags.options, operands: positionals}
+	if len(capture) != 0 {
+		*capture[0] = line
 	}
 	if flags.help {
 		return Invocation{}, true, nil
@@ -293,7 +314,7 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		show := invocation.Subcommand == "show"
 		if len(positionals) == 2 && (!show || positionals[1] != "reference") ||
 			show && (flags.skillProject || len(flags.agents) != 0 || flags.output == OutputJSON) ||
-			flags.skillForce && invocation.Subcommand != "setup" ||
+			(flags.skillForce || flags.replaceEdited) && invocation.Subcommand != "setup" ||
 			flags.dryRun && (show || invocation.Subcommand == "status") ||
 			slices.Contains(flags.agents, AllAgents) {
 			err := usageError("usage: %s", spec.usage)
@@ -303,6 +324,7 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		invocation.SkillReference = len(positionals) == 2
 		invocation.SkillProject = flags.skillProject
 		invocation.SkillForce = flags.skillForce
+		invocation.SkillReplaceEdited = flags.replaceEdited
 	case CommandLint, CommandReview:
 		if len(positionals) != 0 {
 			if positionals[0] == "" {
@@ -312,7 +334,12 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		}
 		invocation.SkillPackageRoot = flags.skillPackageRoot
 		invocation.SkillMaxLines = flags.skillMaxLines
+		if flags.skillReviewModel != "" && flags.skillReviewRunner == "" {
+			line.options = append([][]string{{"--runner", "AGENT"}}, line.options...)
+			return Invocation{}, false, usageError("--model requires --runner AGENT\nchoose AGENT from acr review, then run %s", line.recoveryCommand(command, nil))
+		}
 		invocation.SkillReviewRunner = flags.skillReviewRunner
+		invocation.SkillReviewModel = flags.skillReviewModel
 	case CommandInstall:
 		if flags.ifMissing && (len(positionals) != 1 || flags.downgrade != DowngradeUnset) {
 			return Invocation{}, false, usageError("--if-missing requires one SOURCE and cannot combine with --hold or --pin")
@@ -352,6 +379,11 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		}
 	case CommandReconcileExclusion:
 		invocation.ExclusionFenceHash = positionals[0]
+	case CommandEval:
+		invocation.EvalSkill = flags.evalSkill
+		invocation.EvalRunner = flags.evalRunner
+		invocation.EvalRepeats = flags.evalRepeats
+		fallthrough
 	case CommandValidate:
 		invocation.ValidationPath = "."
 		if len(positionals) != 0 {
@@ -509,9 +541,13 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 		output:           OutputText,
 		projectDirectory: ".",
 	}
+	if spec.command == CommandEval {
+		flags.evalRepeats = 3
+	}
 	positionals := make([]string, 0, len(args))
 
 	for index := 0; index < len(args); index++ {
+		start := index
 		argument := args[index]
 		if argument == "--" {
 			positionals = append(positionals, args[index+1:]...)
@@ -550,9 +586,10 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			}
 			index = next
 			flags.projectDirectory = value
-		case "--root", "--max-lines", "--runner":
-			if name == "--runner" && spec.command != CommandReview ||
-				name != "--runner" && spec.command != CommandLint {
+		case "--root", "--max-lines", "--runner", "--model", "--skill", "--repeats":
+			if !(spec.command == CommandEval && (name == "--skill" || name == "--repeats" || name == "--runner") ||
+				spec.command == CommandReview && (name == "--runner" || name == "--model") ||
+				spec.command == CommandLint && (name == "--root" || name == "--max-lines")) {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
 			value, next, err := flagValue(args, index, inlineValue, hasInlineValue, name)
@@ -569,9 +606,26 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 					return parsedFlags{}, nil, usageError("--max-lines must be a positive integer")
 				}
 				flags.skillMaxLines = limit
+			case "--skill":
+				flags.evalSkill = value
+			case "--repeats":
+				repeats, err := strconv.Atoi(value)
+				if err != nil || repeats < 3 || repeats > 5 {
+					return parsedFlags{}, nil, usageError("--repeats requires 3, 4 or 5")
+				}
+				flags.evalRepeats = repeats
+			case "--model":
+				if !ValidReviewModel(value) {
+					return parsedFlags{}, nil, usageError("invalid --model value\nuse a nonempty model name of at most 100 bytes without whitespace, control characters or a leading hyphen")
+				}
+				flags.skillReviewModel = value
 			case "--runner":
-				if value != "claude" {
-					return parsedFlags{}, nil, usageError("unsupported review runner %q\nuse --runner claude", value)
+				if spec.command == CommandEval {
+					flags.evalRunner = value
+					continue
+				}
+				if flags.skillReviewRunner != "" {
+					return parsedFlags{}, nil, usageError("review accepts one --runner\nchoose one runner listed by acr review")
 				}
 				flags.skillReviewRunner = value
 			}
@@ -773,15 +827,20 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			index = next
 			flags.repository = value
 		default:
-			if spec.command == CommandSkill && name == "--force" {
+			if spec.command == CommandSkill && (name == "--force" || name == "--replace-edited") {
 				if hasInlineValue {
-					return parsedFlags{}, nil, usageError("--force does not accept a value\nremove the value")
+					return parsedFlags{}, nil, usageError("%s does not accept a value\nremove the value", name)
 				}
-				flags.skillForce = true
+				if name == "--force" {
+					flags.skillForce = true
+				} else {
+					flags.replaceEdited = true
+				}
 				continue
 			}
 			return parsedFlags{}, nil, usageError("unknown flag %q for %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
 		}
+		flags.options = append(flags.options, args[start:index+1])
 	}
 
 	return flags, positionals, nil
@@ -789,6 +848,12 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 
 func unsupportedFlagError(spec commandSpec, name string) error {
 	return usageError("%s is not supported by %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
+}
+
+// ValidReviewModel checks the single argument passed to the native reviewer.
+func ValidReviewModel(name string) bool {
+	return name != "" && len(name) <= 100 && !strings.HasPrefix(name, "-") &&
+		strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
 }
 
 func flagValue(args []string, index int, inlineValue string, hasInlineValue bool, name string) (string, int, error) {
@@ -866,7 +931,8 @@ func helpFor(command Command) string {
 		builder.WriteString("  --agent NAME        Select an agent (repeatable; default: detected agents or project selection)\n")
 		builder.WriteString("  --project           Use the current project instead of the user account\n")
 		builder.WriteString("  --dry-run           Preview setup or removal without writing\n")
-		builder.WriteString("  --force             Let setup replace a foreign skill directory named acr\n")
+		builder.WriteString("  --force             Preserve personal files (also the default)\n")
+		builder.WriteString("  --replace-edited    Replace an edited ACR SKILL.md during setup\n")
 		builder.WriteString("  --json              Emit machine-readable lifecycle results\n")
 		builder.WriteString("  -h, --help          Show command help\n")
 		return builder.String()
@@ -875,12 +941,22 @@ func helpFor(command Command) string {
 	builder.WriteString("  --project PATH      Use PATH as the project directory (default .)\n")
 	if command == CommandLint {
 		builder.WriteString("  PATH                Check one SKILL.md or skill directory (default: all project skills)\n")
-		builder.WriteString("  --root PATH         Inspect relative references within this package root\n")
+		builder.WriteString("  --root PATH         Set the package root for links and inline scripts/ or references/ paths\n")
 		builder.WriteString("  --max-lines N       Flag skills longer than N lines\n")
 	}
+	if command == CommandEval {
+		builder.WriteString("  PATH                Package checkout (default: project directory)\n")
+		builder.WriteString("  --skill NAME        Select scenarios for one declared skill\n")
+		builder.WriteString("  --runner AGENT      Preview claude-code, codex, cursor, antigravity, grok or copilot\n")
+		builder.WriteString("  --repeats N         Plan 3, 4 or 5 repeats per scenario (default: 3)\n")
+	}
 	if command == CommandReview {
-		builder.WriteString("  PATH                Review one SKILL.md or skill directory (default: all project skills)\n")
-		builder.WriteString("  --runner claude      Use the native Claude Code CLI (omit to list detected runners without running them)\n")
+		fmt.Fprintf(&builder, "  PATH                Review one SKILL.md or skill directory (default: all project skills, up to %d)\n", MaxProjectReviewSkills)
+		builder.WriteString("  --runner AGENT       Use claude-code (alias claude), codex, cursor, antigravity, grok or copilot.\n                      Omit for PATH lookup only. A bare agent is probed only with --runner cursor.\n")
+		builder.WriteString("                      Cursor trusts the temporary workspace. ACR removes its trust marker.\n")
+		builder.WriteString("                      Project reviews stop on runner failure and list unreviewed skills.\n                      If Copilot exhausts its monthly quota (HTTP 402), choose another --runner.\n")
+		builder.WriteString("  --model NAME         Select a native model or alias (requires --runner). Codex defaults to gpt-6.2-sol.\n")
+		builder.WriteString("                      JSON omits the model if neither requested nor reported, as seen with Antigravity.\n")
 	}
 	if spec.allowDryRun {
 		builder.WriteString("  --dry-run           Plan without applying changes\n")
@@ -917,6 +993,9 @@ func helpFor(command Command) string {
 	}
 	if spec.allowPolicy {
 		builder.WriteString("  --policy POLICY     Override agents.yaml with outdated, install, or none\n")
+		builder.WriteString("    install           Install the declared dependencies and write agent files\n")
+		builder.WriteString("    outdated          Report available updates without installing them\n")
+		builder.WriteString("    none              Skip the session-start check\n")
 	}
 	if spec.allowRepository {
 		builder.WriteString("  --repository URL    Target identity in --acr-only mode; otherwise fill omitted source.repository\n")
@@ -932,6 +1011,10 @@ func helpFor(command Command) string {
 		builder.WriteString("  --accept-reviewed-changes TOKEN  Finalize the reviewed differences a --finalize --dry-run preview listed under that token\n")
 	}
 	builder.WriteString("  -h, --help          Show command help\n")
+	if command == CommandReview {
+		builder.WriteString("\nEach score has a reason. The review lists ambiguities (conflicting instructions)\n")
+		builder.WriteString("and highest_value_change (the most useful edit, or null).\n")
+	}
 	return builder.String()
 }
 

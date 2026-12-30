@@ -67,8 +67,7 @@ const (
 )
 
 // Project describes user-requested dependency policy. SharedSkills opts the
-// project into the coordinator-owned .agents/skills surface; migration sets it
-// when a Tessl consumer already had one, and acr init never does. Extra
+// project into the coordinator-owned .agents/skills surface. Extra
 // top-level fields are preserved so other project configuration owners can
 // extend agents.yaml.
 type Project struct {
@@ -361,6 +360,9 @@ func LoadState(root string) (State, error) {
 	return state, err
 }
 
+// ErrMissingProjectWithLock identifies a lost declaration file beside a surviving lock.
+var ErrMissingProjectWithLock = errors.New("agents.yaml is missing beside .agents/registry.lock; restore agents.yaml from version control or backup")
+
 // LoadStateFiles returns decoded state and the exact before-images it decoded.
 // Callers attach desired bytes while retaining these transaction preconditions.
 func LoadStateFiles(root string) (State, []realize.StateFile, error) {
@@ -432,6 +434,9 @@ func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realiz
 	}
 	// Validate the persisted stamps before migration grades the in-memory state.
 	if err := validateState(project, lock); err != nil {
+		if !files[0].BeforeExists && len(lock.Dependencies) != 0 {
+			return State{}, nil, ErrMissingProjectWithLock
+		}
 		return State{}, nil, err
 	}
 	if required, agentID := requiredAdapterSchema(project.Agents); project.SchemaVersion < required {
@@ -485,9 +490,13 @@ func writeStateWith(root string, state State, writer stateFileWriter) (err error
 	return writeClaimedState(project.Root(), state, writer)
 }
 
-// WriteRootState writes setup state under the caller's project and journal claims.
-func WriteRootState(project *os.Root, state State) error {
-	return writeClaimedState(project, state, writeStateFile)
+// WriteSetupState commits the exact pair used to approve a setup change under the setup claim.
+func WriteSetupState(project *os.Root, before []realize.StateFile, state State) error {
+	files, err := prepareStateWrites(before, state)
+	if err != nil {
+		return err
+	}
+	return writeRootStateWith(project, files[0].Content, files[1].Content, before, writeStateFile)
 }
 
 func writeClaimedState(project *os.Root, state State, writer stateFileWriter) error {
@@ -799,13 +808,13 @@ func validateLockedDependencies(lock Lockfile, declarations map[string]Declarati
 		seenLocks[dependency.Source] = struct{}{}
 		declaration, declared := declarations[dependency.Source]
 		if !declared {
-			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q is not declared in %s", dependency.Source, ProjectFilename), fmt.Sprintf("remove the orphaned lock entry or delete %s and run 'acr install'", LockFilename))
+			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q is not declared in %s", dependency.Source, ProjectFilename), "restore the matching declaration in agents.yaml or restore the matching lock from backup")
 		}
 		if dependency.Path != declaration.Path {
 			return diagnostic.WithAdvice(fmt.Errorf("locked path for %s differs from its declaration", dependency.Source), "run explicit path install to refresh")
 		}
 		if dependency.Requested != declaration.Requested {
-			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q requests %q but %s requests %q", dependency.Source, dependency.Requested, ProjectFilename, declaration.Requested), fmt.Sprintf("delete %s and run 'acr install' to resolve the declaration", LockFilename))
+			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q requests %q but %s requests %q", dependency.Source, dependency.Requested, ProjectFilename, declaration.Requested), "restore the matching project and lock revisions, then apply the intended dependency change with acr install")
 		}
 		if scheme == SchemeSkillsSH {
 			if err := validateSkillsSHResolution(dependency); err != nil {

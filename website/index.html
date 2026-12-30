@@ -7,6 +7,13 @@
   <title>Agentic Context Registry · A package manager for coding agents</title>
   <meta name="description" content="Share skills, hooks, rules and scripts as a versioned plugin on GitHub. ACR installs the files for each coding agent and lets users pull your fixes with acr update.">
   <link rel="canonical" href="https://context.supply/">
+  <script>
+    function openCatalog() {
+      if (location.hash === '#catalog') location.replace('./catalog/' + location.search)
+    }
+    window.addEventListener('hashchange', openCatalog)
+    openCatalog()
+  </script>
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
@@ -21,7 +28,7 @@
         </svg>acr
       </a>
       <nav>
-        <a href="#share">Examples</a><a href="#trust">Trust</a><a href="#support">Agents</a><a href="#agent-plugins">Formats</a>
+        <a href="#share">Examples</a><a href="./catalog/">Catalog</a><a href="#trust">Trust</a><a href="#support">Agents</a><a href="#agent-plugins">Formats</a>
         <a href="https://github.com/jbaruch/agentic-context-registry/issues/428#issuecomment-new">Feedback</a>
         <a href="https://github.com/jbaruch/agentic-context-registry/tree/main/docs">Docs</a><a href="https://github.com/jbaruch/agentic-context-registry">GitHub ↗</a>
       </nav>
@@ -94,19 +101,8 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
     </details>
     <details>
       <summary>Help people find your plugin</summary>
-      <p>Put <code>acr install owner/repo</code> in the README or your company handbook. The planned <a href="https://github.com/jbaruch/agentic-context-registry/issues/430">searchable catalog</a> will index public GitHub repositories only.</p>
+      <p>Put <code>acr install owner/repo</code> in the README or your company handbook. The <a href="./catalog/">searchable catalog</a> lists verified stable releases from public GitHub repositories.</p>
     </details>
-  </section>
-  <!-- Staged: unhide and link from the nav when catalog.json is published. -->
-  <section class="wrap" id="catalog" hidden>
-    <div class="eyebrow">Plugin catalog</div>
-    <h2>Find a plugin</h2>
-    <p class="lead">Search public GitHub plugins by owner, repository, selector, description or artifact ID. The catalog lists each plugin's latest stable release as it was last checked, and nothing else installs from it. GitHub still distributes every plugin.</p>
-    <p class="hook-note"><b>Discovery only. No security review. Inspect the source first. Hooks and scripts can run code.</b></p>
-    <div id="catalog-app">
-      <p class="state">Search needs scripts. Without them, install by reference with <code>acr install owner/repo</code> from the plugin's README, pin it with <code>acr install 'github:owner/repo@COMMIT'</code> after reading the source, or <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md#selecting-a-github-plugin">select a plugin in a repository</a>.</p>
-    </div>
-    <p class="note">The catalog is a daily snapshot of releases only. Commit-only projects, tag-only repos, prereleases and older versions are not listed. Authors can <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md#the-plugin-catalog">read about the catalog</a>. Check <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md">adapter limits</a> before you install.</p>
   </section>
   <section class="wrap" id="trust">
     <div class="eyebrow">Trust and updates</div>
@@ -162,19 +158,19 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
         <tr><th scope="row">Claude Code</th><td>.md</td><td>Yes</td><td>Yes</td><td>6/6</td></tr>
         <tr><th scope="row">Codex</th><td>.md</td><td>Yes</td><td>Yes</td><td>6/6</td></tr>
         <tr><th scope="row">Cursor</th><td>.mdc</td><td>Yes</td><td>Yes</td><td>6/6</td></tr>
-        <tr><th scope="row">Grok</th><td>.md</td><td>Yes</td><td>No</td><td>5/6</td></tr>
+        <tr><th scope="row">Grok</th><td>.md</td><td>Yes</td><td>No</td><td>6/6</td></tr>
         <tr><th scope="row">Antigravity</th><td>Shared</td><td>Shared</td><td>Shared</td><td>4/6</td></tr>
         <tr aria-describedby="copilot-files copilot-hooks"><th scope="row">GitHub Copilot CLI</th><td>.md</td><td>Yes</td><td>No</td><td>6/6</td></tr>
       </tbody>
     </table>
     <p class="note" id="copilot-files"><a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md#copilot">Copilot CLI</a> reads the same <code>AGENTS.md</code> or <code>CLAUDE.md</code> as Claude Code, Codex or Grok. Otherwise it gets a separate block in the root <code>AGENTS.md</code>. Skills go in <code>.github/skills</code> by default. ACR reuses <code>.claude/skills</code> with Claude Code or <code>.agents/skills</code> when you set <code>sharedSkills: true</code>.</p>
     <p class="note" id="copilot-hooks">If you select Claude Code, Copilot reuses its hooks from <code>.claude/settings.json</code>. Otherwise ACR writes <code>.github/hooks/acr.json</code>. To run hooks, install at the root of a Git worktree on macOS or Linux and trust that folder in Copilot.</p>
-    <p class="note">Grok skips <code>Stop</code>. Antigravity skips <code>SessionEnd</code> and <code>UserPromptSubmit</code>. Even with all six events registered, test that the hook works in each agent.</p>
+    <p class="note">Antigravity skips <code>SessionEnd</code> and <code>UserPromptSubmit</code>. Even with all six events registered, test that the hook works in each agent.</p>
     <details>
       <summary>Using several agents in one repo</summary>
       <p>The Scripts column covers standalone scripts. A script inside a skill installs with that skill.</p>
-      <p>Check Cursor's import settings. Loading Claude Code hooks alongside Cursor's own can run the same hook twice.</p>
-      <p>Grok needs a trusted Git checkout for plugin hooks and skips ACR's update hook. ACR refuses plugins with hooks when you pair Grok with Claude Code or Cursor.</p>
+      <p>When Cursor and Claude Code are selected, Cursor runs its native hook and the imported Claude Code copy stands down. If Copilot reuses Claude Code hooks, launch Copilot with <code>CURSOR_VERSION</code> unset so its hooks run.</p>
+      <p>For a hook-only package, first install can preselect Grok, Claude Code, Cursor and Antigravity together. For a package with skills, Grok would load each skill twice if both Claude Code and Cursor wrote it. In a trusted Git checkout on Linux or macOS, Grok runs each package hook once, including when launched inside Claude Code or Cursor. Grok skips its own update hook.</p>
       <p>Antigravity needs shared skills, another agent for standalone scripts and a root <code>AGENTS.md</code> from Codex or Claude Code for rules.</p>
       <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md">File locations and hook events by agent ↗</a>
     </details>
@@ -207,11 +203,11 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
       <thead><tr><th scope="col">Check</th><th scope="col">Scope</th><th scope="col">Availability</th></tr></thead>
       <tbody>
         <tr><th scope="row">Lint</th><td>ACR checks frontmatter, declared script paths and local links offline. It never runs the scripts.</td><td><code>acr lint</code></td></tr>
-        <tr><th scope="row">Review</th><td>Claude scores the instructions against a writing rubric. Scores can vary and never block publication.</td><td><code>acr review --runner claude</code></td></tr>
+        <tr><th scope="row">Review</th><td>Any of the six supported agents can score the instructions against a writing rubric. Scores can vary and never block publication.</td><td><code>acr review --runner codex</code></td></tr>
         <tr><th scope="row">Evals</th><td>Compare results on the same task with and without the skill, using the same success criteria.</td><td><a href="https://github.com/jbaruch/agentic-context-registry/issues/431">Coming soon</a></td></tr>
       </tbody>
     </table>
-    <p class="note">Check for private information before running the optional review. It sends the skill text to Claude through your signed-in CLI with tools and MCP disabled. A high score can't tell you whether the code is safe or the skill works.</p>
+    <p class="note">Check for private information before running the optional review. Your selected CLI sends the skill text to its provider. Cursor, Antigravity, Grok and Copilot keep the review in local history. A high score can't tell you whether the code is safe or the skill works.</p>
     <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/cli.md#skill-quality">Lint rules and review criteria ↗</a>
   </section>
   <section id="try" class="wrap">

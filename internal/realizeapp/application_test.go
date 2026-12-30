@@ -3,8 +3,10 @@ package realizeapp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -644,5 +646,110 @@ func writeFixture(t *testing.T, filename string, content []byte, mode os.FileMod
 	}
 	if err := os.Chmod(filename, mode); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRealizeReportsRollbackBeforeStaleAgentOffer(t *testing.T) {
+	root := t.TempDir()
+	after := []byte("schemaVersion: 2\nagents: [codex]\n")
+	writeFixture(t, filepath.Join(root, "agents.yaml"), after, 0644)
+	journal := fmt.Sprintf(`{"schemaVersion":1,"id":"interrupted","entries":[{"path":"agents.yaml","afterExists":true,"afterHash":"sha256:%x","afterMode":420}]}`, sha256.Sum256(after))
+	writeFixture(t, filepath.Join(root, ".agents/.acr-transactions/interrupted/manifest.json"), []byte(journal), 0600)
+	app := NewApplication(nil)
+	result, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandRealize, ProjectDirectory: root, OfferedAgainst: after, OfferedAgents: []string{"codex", "cursor"}})
+	if err == nil || !strings.Contains(err.Error(), "changed after") || result.Message != "Rolled back the interrupted transaction." {
+		t.Fatalf("recovery followed by stale offer: %+v, %v", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "agents.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("rolled-back setup file: %v", err)
+	}
+}
+
+func TestConvergedUpdateOmitsRealizationNotice(t *testing.T) {
+	root := t.TempDir()
+	writeFreshnessState(t, root, "outdated")
+	app := NewApplication(noRemote{})
+	if _, stderr, exit := runCLI(t, app, "realize", "--project", root); exit != 0 {
+		t.Fatal(stderr)
+	}
+	stdout, stderr, exit := runCLI(t, app, "update", "--project", root)
+	if exit != 0 || strings.Contains(stdout+stderr, "Realization is already current") {
+		t.Fatalf("exit %d: %s%s", exit, stdout, stderr)
+	}
+}
+
+func TestSessionMaintenanceNotices(t *testing.T) {
+	t.Setenv("SESSION_START_MODE", "")
+	root := t.TempDir()
+	state := dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex", "grok"}, Freshness: "outdated"},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+	}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApplication(noRemote{})
+	if _, stderr, exit := runCLI(t, app, "realize", "--project", root); exit != 0 || !strings.Contains(stderr, "adapter_hook_skipped") {
+		t.Fatalf("direct realize exit %d: %s", exit, stderr)
+	}
+	for _, mode := range []string{"native", "portable"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("SESSION_START_MODE", mode)
+			for _, command := range []string{"update", "realize"} {
+				if _, stderr, exit := runCLI(t, app, command, "--project", root); exit != 0 || stderr != "" {
+					t.Errorf("healthy session %s exit %d: %s", command, exit, stderr)
+				}
+			}
+		})
+	}
+}
+
+func TestSessionUpdateThenRealizeReportsSkippedHookOnChange(t *testing.T) {
+	source, err := filepath.Abs("../preserve/testdata/json-existing/package")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			t.Setenv("SESSION_START_MODE", "native")
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			root := t.TempDir()
+			state := dependency.State{
+				Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex", "grok"}, Freshness: "none"},
+				Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+			}
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			app := NewApplication(noRemote{})
+			if _, stderr, code := runCLI(t, app, "install", source, "--lock-only", "--project", root); code != 0 {
+				t.Fatal(stderr)
+			}
+			for i, command := range []string{"update", "realize", "update"} {
+				args := []string{command, "--project", root}
+				if format == "json" {
+					args = append(args, "--json")
+				}
+				stdout, stderr, code := runCLI(t, app, args...)
+				want := 0
+				if i == 0 || format == "json" {
+					want = 1
+				}
+				if code != 0 || strings.Count(stderr, "adapter_hook_skipped:") != want {
+					t.Errorf("%s exit %d, want %d skipped-hook notices on stderr: %s", command, code, want, stderr)
+				}
+				if format == "json" {
+					count := 0
+					for _, notice := range grokNotices(t, stdout) {
+						if notice.Code == "adapter_hook_skipped" {
+							count++
+						}
+					}
+					if count != want {
+						t.Errorf("%s result.notices has %d skipped-hook notices, want %d", command, count, want)
+					}
+				}
+			}
+		})
 	}
 }
