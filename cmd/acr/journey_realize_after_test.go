@@ -260,8 +260,10 @@ func journeyInstallRefusesOccupiedFile(t *testing.T) int {
 	pin := alpha.source + "@" + alpha.commit
 	before := project.snapshot()
 	preview := project.run(4, "install", pin, "--non-interactive", "--dry-run", "--json")
-	if failure := journeyError(t, preview.stderr); failure["code"] != "realization_conflict" || !strings.Contains(failure["message"].(string), occupied) {
-		t.Fatalf("install --dry-run over an occupied target = %q", preview.stderr)
+	previewFailure := journeyError(t, preview.stderr)
+	previewMessage := previewFailure["message"].(string)
+	if previewFailure["code"] != "realization_conflict" || !strings.Contains(previewMessage, occupied) || !strings.Contains(previewMessage, pin) || strings.Contains(previewMessage, "--dry-run") {
+		t.Fatalf("install preview lost the unsaved package: %s", preview.stderr)
 	}
 	project.assertUnchanged(before, "a refused install preview")
 
@@ -300,7 +302,7 @@ func journeyInstallRefusesOccupiedFile(t *testing.T) int {
 					t.Fatal(err)
 				}
 			} else {
-				reason = "differs from what ACR would write"
+				reason = "invalid JSON"
 				reverify2Put(t, project.root, config, "personal notes", 0644)
 			}
 			out := project.run(4, "install", pin, "--agent", "cursor", "--freshness", "install", "--non-interactive")
@@ -769,7 +771,7 @@ func TestInstallDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 			out := project.run(4, command, "--non-interactive")
 			project.assertUnchanged(before, command)
 			if !strings.Contains(out.stderr, tc.detail) ||
-				strings.Count(out.stderr, "run acr ") != 1 || !strings.Contains(out.stderr, "run acr "+command+" --non-interactive") {
+				strings.Count(out.stderr, "\n"+cli.ProjectCommand(project.root, "acr", "install")) != 1 {
 				t.Errorf("%s with %s: %s", command, tc.config, out.stderr)
 			}
 		}
@@ -781,7 +783,7 @@ func TestInstallDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 	reverify2Put(t, claude.root, ".claude/settings.json", duplicate, 0644)
 	partial := claude.run(4, "install", plugin.source, "--non-interactive")
 	if !strings.Contains(partial.stderr, "agents.yaml and .agents/registry.lock were written.") ||
-		strings.Contains(partial.stderr, "Nothing was written") || strings.Count(partial.stderr, "acr realize --non-interactive") != 1 {
+		strings.Contains(partial.stderr, "Nothing was written") || strings.Count(partial.stderr, "\n"+cli.ProjectCommand(claude.root, "acr", "install")) != 1 {
 		t.Fatal(partial.stderr)
 	}
 	if len(loadJourneyState(t, claude).Lock.Dependencies) != 1 {

@@ -2,7 +2,6 @@ package adapter
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -321,16 +320,6 @@ func compileGeneratedFile(project Snapshot, previous *realize.Target, target str
 
 	observed, exists, err := readOptional(project, target)
 	if err != nil {
-		if strings.HasPrefix(file.Owner.Source, "skills-sh:") {
-			var leaf *NonRegularFileError
-			var parent *realize.NonDirectoryParentError
-			switch {
-			case errors.As(err, &leaf):
-				return realize.Intent{}, &MalformedOutputError{Target: leaf.Path, Reason: "generated file requires a regular file at this path"}
-			case errors.As(err, &parent):
-				return realize.Intent{}, &MalformedOutputError{Target: parent.Path, Reason: "generated file requires a directory at this path"}
-			}
-		}
 		return realize.Intent{}, err
 	}
 	if exists && previous != nil && previous.Ownership != realize.OwnershipGenerated {
@@ -430,7 +419,7 @@ func compileConfig(ctx context.Context, project Snapshot, compiler SharedCompile
 			CanonicalEntryKey(desired[right].Container, desired[right].Kind, desired[right].Key)
 	})
 
-	sharedTarget, err := buildSharedTarget(project, target, previousTarget)
+	sharedTarget, err := buildSharedTarget(liveConfigSnapshot(project), target, previousTarget)
 	if err != nil {
 		return realize.Intent{}, nil, err
 	}

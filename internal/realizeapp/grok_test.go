@@ -540,6 +540,12 @@ func TestReorderedFreshnessPolicyRecovery(t *testing.T) {
 			realizeGrokSubset(t, app, root)
 			setFreshnessPolicy(t, root, "outdated")
 			config := readProjectFile(t, root, tc.path)
+			writeFixture(t, filepath.Join(root, tc.path), []byte("{"), 0644)
+			_, diag, exit := runCLI(t, app, "realize", "--project", root, "--agent", tc.selected)
+			if exit != cli.ExitConflict || !strings.Contains(diag, tc.path) || !strings.Contains(diag, cli.ProjectCommand(root, "acr", "install")) {
+				t.Fatalf("unreadable retained hook: exit %d, %s", exit, diag)
+			}
+			writeFixture(t, filepath.Join(root, tc.path), config, 0644)
 			commands := freshnessCommands(t, tc.path, config)
 			if len(commands) != 1 {
 				t.Fatalf("expected one freshness handler in %s, got %d", tc.path, len(commands))

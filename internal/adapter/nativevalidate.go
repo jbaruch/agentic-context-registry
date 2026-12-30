@@ -7,15 +7,37 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
 )
+
+// BlockedOutputs identifies live paths that prevent ACR from writing its outputs.
+type BlockedOutputs map[string]string
+
+// BlockedFile identifies the entry to move when a target cannot be read.
+func BlockedFile(path string, err error) BlockedOutputs {
+	if entry, reason := realize.BlockingPath(err); entry != "" {
+		return BlockedOutputs{entry: reason}
+	}
+	return BlockedOutputs{path: err.Error()}
+}
+
+func (paths BlockedOutputs) Error() string {
+	var lines []string
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		lines = append(lines, "- "+diagnostic.Escape(path)+": "+diagnostic.Escape(paths[path]))
+	}
+	return strings.Join(lines, "\n")
+}
 
 // ProjectionConflicts lists files that must be moved before applying a projection.
 // Intents are the compiled candidates for diagnosing other collisions only.

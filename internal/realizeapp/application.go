@@ -174,7 +174,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 // names the plain 'acr realize' that finishes it.
 func (application *Application) resolveThenRealize(ctx context.Context, invocation cli.Invocation) (result cli.Result, err error) {
 	if invocation.Command == cli.CommandInstall {
-		ctx = context.WithValue(ctx, installCompilerKey{}, true)
+		ctx = context.WithValue(ctx, installCompilerKey{}, invocation)
 	}
 	if invocation.LocalPath != "" && invocation.ChooseInstallSetup != nil && !invocation.LockOnly {
 		var release func() error
@@ -279,17 +279,19 @@ type resolvedRealization struct {
 // afterResolveError keeps the exit classification of a realization failure
 // and says what the dependency step already wrote. A dry run wrote nothing.
 func afterResolveError(ctx context.Context, err error, invocation cli.Invocation, changed bool) error {
-	status, retry := "Dependency resolution completed.", invocation.Command
+	status := "Dependency resolution completed."
 	if invocation.DryRun {
 		status = "Nothing was written."
 	} else if changed {
-		status, retry = "agents.yaml and .agents/registry.lock were written.", cli.CommandRealize
+		status = "agents.yaml and .agents/registry.lock were written."
 	}
-	if files, ok := errors.AsType[unownedOutputs](err); ok {
-		return files.failure(status, cli.RecoveryCommand(ctx, invocation.Command, nil))
-	}
-	if duplicate := duplicateConfigRefusal(ctx, err, retry, status); duplicate != nil {
-		return duplicate
+	if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok {
+		command := cli.ProjectCommand(invocation.ProjectDirectory, "acr", "install")
+		if invocation.Command == cli.CommandInstall && invocation.DryRun {
+			// A preview has not saved its package or setup selection.
+			command = cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandInstall, nil)
+		}
+		return blockedFailure(files, status, command)
 	}
 	failure := cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
 	if classified := (*cli.Error)(nil); errors.As(realizationError(ctx, err, invocation), &classified) {
@@ -469,28 +471,10 @@ func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unc
 	return result
 }
 
-// duplicateConfigRefusal names the actual write boundary and the command
-// that can finish once the owner has reconciled their config.
-func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, status string) *cli.Error {
-	var conflict *preserve.ConflictError
-	var native *adapter.NativeValidationError
-	remedy := "Then run"
-	if errors.As(err, &conflict) && conflict.Code == preserve.CodeDuplicateConfigEntry {
-		remedy = "Reconcile the duplicate entries in " + conflict.Path + ", then run"
-	} else if !errors.As(err, &native) || native.Code != adapter.CodeDuplicateConfigEntry {
-		return nil
-	}
-	if status != "" {
-		remedy = status + " " + remedy
-	}
-	return cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Cause: err, Actionable: true}.WithMessage(
-		"%s\n%s %s", err.Error(), remedy, cli.RecoveryCommand(ctx, retry, nil))
-}
-
 func realizationError(ctx context.Context, err error, invocation cli.Invocation) error {
 	command := invocation.Command
-	if files, ok := errors.AsType[unownedOutputs](err); ok {
-		return files.failure("", cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandRealize, invocation.Agents))
+	if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok {
+		return blockedFailure(files, "", cli.ProjectCommand(invocation.ProjectDirectory, "acr", "install"))
 	}
 	var usage *cli.Error
 	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_failed" || usage.Code == "realization_conflict") {
@@ -498,9 +482,6 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	}
 	if usage != nil && usage.Actionable && dependency.LocalCLIError(usage.Cause) != nil {
 		return usage
-	}
-	if duplicate := duplicateConfigRefusal(ctx, err, command, ""); duplicate != nil {
-		return duplicate
 	}
 	if local := dependency.LocalCLIError(err); local != nil {
 		return local

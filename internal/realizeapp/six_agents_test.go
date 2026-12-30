@@ -725,7 +725,7 @@ func TestLostLedgerRecoversNativeAntigravitySkill(t *testing.T) {
 	writeFixture(t, source, []byte(header+"Updated revision.\n"), 0644)
 	const native = ".agent/skills/acr__example__first__skill0/SKILL.md"
 	_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
-	paths, ok := errors.AsType[unownedOutputs](err)
+	paths, ok := errors.AsType[adapter.BlockedOutputs](err)
 	if !ok || paths[native] == "" {
 		t.Fatalf("unrecorded skill: %v", err)
 	}

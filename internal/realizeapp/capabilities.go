@@ -20,8 +20,8 @@ type hostChoiceKey struct{}
 type installCompilerKey struct{}
 
 func projectCompiler(ctx context.Context) *preserve.Compiler {
-	install, _ := ctx.Value(installCompilerKey{}).(bool)
-	return &preserve.Compiler{CompareUnowned: install}
+	invocation, _ := ctx.Value(installCompilerKey{}).(cli.Invocation)
+	return &preserve.Compiler{CompareUnowned: invocation.Command != "", RebuildMissingConfig: invocation.Command == cli.CommandInstall}
 }
 
 type initMigrationKey struct{}
@@ -61,6 +61,11 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	layout, shared := ProjectSkillLayout(ctx, project.Agents, originalSharing, skills > 0)
 	project.SharedSkills = shared
 	refused, err := selectionRefusal(ctx, root, *project, packages, layout, len(packages) != 0 && (command == cli.CommandInit || command == cli.CommandUpdate || needsSkills))
+	// Install reports live blockers after saving the dependencies needed by the retry.
+	install, _ := ctx.Value(installCompilerKey{}).(cli.Invocation)
+	if _, blocked := errors.AsType[adapter.BlockedOutputs](err); blocked && command == cli.CommandInstall && !install.LockOnly && (install.Source != "" || install.LocalPath != "") {
+		err = nil
+	}
 	if err != nil {
 		return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
 	}
@@ -295,10 +300,8 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 			refused.Combinations = append(refused.Combinations, combo)
 		}
 	}
-	if err := checkSelectionLayout(ctx, root, project, packages, withFreshness, adapters, layout, candidate, &refused); err != nil {
-		return nil, err
-	}
-	return &refused, nil
+	err = checkSelectionLayout(ctx, root, project, packages, withFreshness, adapters, layout, candidate, &refused)
+	return &refused, err
 }
 
 func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency.Project, packages, withFreshness []adapter.Package, adapters []adapter.Adapter, layout adapter.SkillLayout, candidate bool, refused *adapter.UnsupportedError) error {
@@ -430,5 +433,5 @@ func checkNewSharedTrees(root *os.Root, packages []adapter.Package) error {
 	if err != nil {
 		return err
 	}
-	return checkUnownedIntents(root, ledger, unownedOutputs{}, intents)
+	return checkUnownedIntents(root, ledger, adapter.BlockedOutputs{}, intents)
 }

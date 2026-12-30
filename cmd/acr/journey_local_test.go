@@ -1080,3 +1080,83 @@ func canonicalJourneyTarget(t *testing.T, filename string) string {
 	}
 	return canonical
 }
+
+func TestHookFileRecovery(t *testing.T) {
+	for _, tc := range []struct{ agent, path string }{
+		{"antigravity", ".agent/hooks.json"}, {"antigravity", ".agents/hooks.json"},
+		{"claude-code", ".claude/settings.json"}, {"codex", ".codex/config.toml"},
+		{"cursor", ".cursor/hooks.json"}, {"grok", ".grok/hooks/acr.json"}, {"copilot", ".github/hooks/acr.json"},
+	} {
+		for _, stage := range []string{"install", "realize", "freshness"} {
+			for _, kind := range []string{"directory", "symlink", "malformed"} {
+				t.Run(tc.path+"/"+stage+"/"+kind, func(t *testing.T) {
+					p := newGitJourneyProject(t)
+					parent := t.TempDir()
+					capabilityPackage(t, parent, "ux-hooks", 1, 1, 0)
+					pkg := filepath.Join(parent, "ux-hooks")
+					install := []string{"install", pkg, "--agent", tc.agent, "--non-interactive", "--freshness", "none"}
+					if tc.agent == "antigravity" {
+						install = append(install, "--agent", "codex")
+					}
+					path := p.path(tc.path)
+					args := install
+					if stage != "install" {
+						if tc.path == ".agents/hooks.json" && stage == "realize" {
+							install = append(install, "--lock-only")
+						}
+						if tc.agent == "claude-code" {
+							reverify2Put(t, p.root, tc.path, `{"env":{"KEEP":"yes"}}`, 0644)
+						}
+						p.run(0, install...)
+						if tc.path != ".agents/hooks.json" {
+							if err := os.Remove(path); err != nil {
+								t.Fatal(err)
+							}
+						}
+						args = []string{"realize"}
+						if tc.path == ".agents/hooks.json" {
+							args = append(args, "--agent", "antigravity", "--agent", "codex")
+						}
+						if stage == "freshness" {
+							reverify2Put(t, pkg, "rules/rule-01.md", "Edited locally\n", 0644)
+							args = []string{"freshness", "run", "--policy", "install"}
+						}
+					}
+					if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+						t.Fatal(err)
+					}
+					reason := kind
+					switch kind {
+					case "directory":
+						if err := os.Mkdir(path, 0755); err != nil {
+							t.Fatal(err)
+						}
+					case "symlink":
+						if err := os.Symlink(pkg, path); err != nil {
+							t.Fatal(err)
+						}
+					case "malformed":
+						reverify2Put(t, p.root, tc.path, "{", 0644)
+						reason = "JSON"
+						if tc.agent == "codex" {
+							reason = "TOML"
+						}
+					}
+					out := p.run(4, args...).output()
+					_, retry, found := strings.Cut(out, "Move the listed files elsewhere, then run\n")
+					cmd, _, _ := strings.Cut(retry, "\n")
+					if !found || cmd != cli.ProjectCommand(p.root, "acr", "install") || !strings.Contains(out, tc.path+": ") || !strings.Contains(out, reason) || strings.Count(out, "\nacr install ") != 1 || strings.Contains(out, "acr realize --") || strings.Contains(out, "--dry-run") {
+						t.Fatal(out)
+					}
+					if err := os.Rename(path, p.path("saved")); err != nil {
+						t.Fatal(err)
+					}
+					pasteRecovery(t, parent, cmd)
+					if data, err := os.ReadFile(p.path(strings.Replace(tc.path, ".agents/hooks.json", ".agent/hooks.json", 1))); err != nil || !strings.Contains(string(data), "guard") {
+						t.Fatalf("hook missing after retry: %s, %v", data, err)
+					}
+				})
+			}
+		}
+	}
+}

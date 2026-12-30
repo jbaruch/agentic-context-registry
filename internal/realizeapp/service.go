@@ -354,7 +354,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
 	ctx = dependency.WithPackageCache(ctx, root, false)
-	ctx = context.WithValue(ctx, installCompilerKey{}, true)
+	ctx = context.WithValue(ctx, installCompilerKey{}, cli.Invocation{Command: cli.CommandFreshness})
 	project, err := realize.ClaimRootProjectContext(ctx, root)
 	if err != nil {
 		return Result{}, err
@@ -366,8 +366,8 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 	}
 	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil, &cli.Invocation{Command: cli.CommandFreshness})
 	result.RolledBack = rolledBack
-	if files, ok := errors.AsType[unownedOutputs](err); ok {
-		return result, files.failure("", cli.ProjectCommand(root.Name(), "acr", "install"))
+	if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok {
+		return result, blockedFailure(files, "", cli.ProjectCommand(root.Name(), "acr", "install"))
 	}
 	return result, err
 }
@@ -620,8 +620,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
-	blockers := unownedOutputs{}
-	install, _ := ctx.Value(installCompilerKey{}).(bool)
+	blockers := adapter.BlockedOutputs{}
+	compiler := projectCompiler(ctx)
 	var intents []realize.Intent
 	var notices []adapter.Notice
 	grokHookLayout, copilotHookLayout := false, false
@@ -700,7 +700,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				return Result{}, err
 			}
 		}
-		coordinator, coordinatorErr := adapter.NewCoordinator(projectCompiler(ctx), adapters...)
+		coordinator, coordinatorErr := adapter.NewCoordinator(compiler, adapters...)
 		if coordinatorErr != nil {
 			return Result{}, coordinatorErr
 		}
@@ -714,7 +714,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if service.publicationLayout {
 			render = coordinator.RenderForPublication
 		}
-		coordinator.CompareUnowned = install || len(committed.Targets) == 0
+		coordinator.CompareUnowned = compiler.CompareUnowned || len(committed.Targets) == 0
 		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
 		if extra, ok := errors.AsType[*adapter.ProjectionConflicts](err); ok && coordinator.CompareUnowned {
 			maps.Copy(blockers, extra.Paths)
@@ -803,7 +803,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err := checkRecoveryReceipt(root, appliedBefore, legacy, blockers, intents...); err != nil {
 			return Result{}, err
 		}
-	} else if install {
+	} else if compiler.CompareUnowned {
 		// A new package can also collide in a project that already has a ledger.
 		if err := checkUnownedIntents(root, committed, blockers, intents); err != nil {
 			return Result{}, err
@@ -1030,7 +1030,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				return nil, err
 			}
 			if len(live.UnlockedLocalPaths()) != 0 {
-				if err := checkRecoveryReceipt(root, appliedBefore, merged, unownedOutputs{}); err != nil {
+				if err := checkRecoveryReceipt(root, appliedBefore, merged, adapter.BlockedOutputs{}); err != nil {
 					return nil, err
 				}
 			}
@@ -1269,7 +1269,7 @@ func retainedFreshnessCommand(project adapter.Snapshot, carried realize.Ledger, 
 				continue
 			}
 			if err != nil {
-				return "", err
+				return "", adapter.BlockedFile(target.Path, err)
 			}
 			if (isTranslator || entry.ArtifactKind == realize.ArtifactFile) && file.Hash != entry.ManagedHash {
 				return "", diagnostic.WithAdvice(fmt.Errorf("retained freshness input %s has changed", target.Path), "restore the managed file and retry")
@@ -1284,7 +1284,7 @@ func retainedFreshnessCommand(project adapter.Snapshot, carried realize.Ledger, 
 			case entry.ArtifactKind == realize.ArtifactStructuredEntry:
 				command, err = preserve.ManagedSessionStartCommand(target.Path, file.Content, entry.ManagedHash)
 				if err != nil {
-					return "", diagnostic.WithAdvice(err, "restore the recorded SessionStart handler, including its field order, and retry")
+					return "", adapter.BlockedFile(target.Path, err)
 				}
 			}
 		}

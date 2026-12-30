@@ -9,4 +9,4 @@ do not commit this local row.
 acr install: agents.yaml and .agents/registry.lock were written.
 - .agents/skills/acr__jbaruch__ux-skills__skill-01/SKILL.md: differs from what ACR would write
 Move the listed files elsewhere, then run
-acr install --non-interactive --project '<project>' -- file:../ux-skills
+acr install --project '<project>'

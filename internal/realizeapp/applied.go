@@ -5,12 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path"
 	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -151,12 +151,12 @@ func CheckMissingLock(directory string) error {
 	if err != nil || !exists {
 		return err
 	}
-	return checkRecoveryReceipt(root, file, realize.Ledger{}, unownedOutputs{})
+	return checkRecoveryReceipt(root, file, realize.Ledger{}, adapter.BlockedOutputs{})
 }
 
 // Old or missing receipts may lack shared hosts. When recovering local pins,
 // verify unrecorded files against the proposed output before adopting them.
-func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realize.Ledger, blockers unownedOutputs, intents ...realize.Intent) error {
+func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realize.Ledger, blockers adapter.BlockedOutputs, intents ...realize.Intent) error {
 	var ledger realize.Ledger
 	if file.BeforeExists {
 		var err error
@@ -226,10 +226,10 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 	if len(blockers) == 0 {
 		return nil
 	}
-	return blockers.failure("", "")
+	return blockedFailure(blockers, "", cli.ProjectCommand(root.Name(), "acr", "install"))
 }
 
-func checkUnownedIntents(root *os.Root, committed realize.Ledger, blockers unownedOutputs, intents []realize.Intent) error {
+func checkUnownedIntents(root *os.Root, committed realize.Ledger, blockers adapter.BlockedOutputs, intents []realize.Intent) error {
 	owned := make(map[string]bool, len(committed.Targets))
 	for _, target := range committed.Targets {
 		owned[target.Path] = true
@@ -238,22 +238,8 @@ func checkUnownedIntents(root *os.Root, committed realize.Ledger, blockers unown
 	return checkRecoveryReceipt(root, realize.StateFile{}, realize.Ledger{}, blockers, unowned...)
 }
 
-type unownedOutputs map[string]string
-
-func (paths unownedOutputs) Error() string {
-	var lines []string
-	for _, path := range slices.Sorted(maps.Keys(paths)) {
-		lines = append(lines, "- "+diagnostic.Escape(path)+": "+paths[path])
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (paths unownedOutputs) failure(status, command string) *cli.Error {
-	remedy := "Move the listed files elsewhere and run the same command again."
-	if command != "" {
-		remedy = "Move the listed files elsewhere, then run\n" + command
-	}
-	message := paths.Error() + "\n" + remedy
+func blockedFailure(paths adapter.BlockedOutputs, status, command string) *cli.Error {
+	message := paths.Error() + "\nMove the listed files elsewhere, then run\n" + command
 	if status != "" {
 		message = status + "\n" + message
 	}

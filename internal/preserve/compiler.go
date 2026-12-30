@@ -30,6 +30,8 @@ type Compiler struct {
 	// CompareUnowned lets install compare a conflicting file to the output
 	// it could create after the user moves that file. It grants no merge proof.
 	CompareUnowned bool
+	// An explicit install can recreate a shared config the operator moved aside.
+	RebuildMissingConfig bool
 }
 
 // NewCompiler constructs the production preservation-aware compiler.
@@ -91,7 +93,14 @@ func (c *Compiler) CompileConfig(ctx context.Context, request adapter.ConfigComp
 	if err := ctx.Err(); err != nil {
 		return adapter.SharedCompilation{}, err
 	}
+	if request.Target.Observed == nil && request.Target.Previous != nil && (c.RebuildMissingConfig || request.Target.Previous.Ownership == realize.OwnershipGenerated) &&
+		len(request.Desired) > 0 && len(request.Target.Retained) == 0 {
+		request.Target.Previous = nil
+	}
 	result, err := compileConfig(request)
+	if _, blocked := errors.AsType[adapter.BlockedOutputs](err); blocked {
+		return result, err
+	}
 	if conflict, ok := errors.AsType[*ConflictError](err); ok && conflict.Code != CodeDuplicateConfigEntry && c.CompareUnowned && request.Target.Observed != nil && request.Target.Previous == nil {
 		observed := request.Target.Observed
 		request.Target.Observed = nil

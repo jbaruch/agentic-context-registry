@@ -11,7 +11,7 @@ Shared compilation uses the observed bytes, the ownership ledger and validated c
 - Intact generated output that gains an unowned byte or structural entry is promoted to `shared`.
 - Existing nonempty content without a ledger starts as `shared`. [Recovery](realization.md#adopting-output-after-a-lost-ledger) can establish generated ownership for a complete set of managed blocks or a config consisting entirely of recognized handlers.
 - Existing zero-byte targets fail closed; they cannot produce a non-vacuous preservation proof.
-- A shared target stays shared during realization. If the compiler verifies every recorded entry and finds only managed content and structural syntax, it can certify `ManagedOnly` against the observed hash. A shared merge can then proceed with zero preserved fragments. A missing or changed managed entry still conflicts.
+- A shared target stays shared during realization. If the compiler verifies every recorded entry and finds only managed content and structural syntax, it can certify `ManagedOnly` against the observed hash. A shared merge can then proceed with zero preserved fragments. A missing or changed managed entry still conflicts. After moving a blocked config file aside, `acr install` can recreate its selected entries in a new file. Recover any personal settings from the saved copy.
 
 ## Markdown blocks
 

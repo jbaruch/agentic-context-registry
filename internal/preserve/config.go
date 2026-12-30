@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"reflect"
@@ -59,12 +60,6 @@ type configDocument interface {
 }
 
 func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilation, error) {
-	// A missing generated-only config can be rebuilt from the desired entries.
-	// The planner still uses the existing ledger to recreate the target.
-	if request.Target.Observed == nil && request.Target.Previous != nil && request.Target.Previous.Ownership == realize.OwnershipGenerated &&
-		len(request.Desired) > 0 && len(request.Target.Retained) == 0 {
-		request.Target.Previous = nil
-	}
 	if request.Format != adapter.ConfigJSON && request.Format != adapter.ConfigTOML {
 		return adapter.SharedCompilation{}, conflict(CodeConfigConflict, request.Target.Path, fmt.Sprintf("unsupported config format %q", request.Format))
 	}
@@ -76,6 +71,9 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 		content = request.Target.Observed.Content
 	}
 	document, err := parseConfigDocument(request.Format, request.Target.Path, content, request.Target.Observed == nil)
+	if conflict, ok := errors.AsType[*ConflictError](err); ok {
+		conflict.cause = adapter.BlockedOutputs{conflict.Path: conflict.Message}
+	}
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
