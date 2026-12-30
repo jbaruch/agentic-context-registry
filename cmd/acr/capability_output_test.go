@@ -435,14 +435,26 @@ func TestGrokRuleHostRefusal(t *testing.T) {
 }
 
 func TestGrokScopedRecoveryCommands(t *testing.T) {
-	for _, command := range []string{"check", "init"} {
+	for _, command := range []string{"install", "check", "init"} {
 		t.Run(command, func(t *testing.T) {
 			p := newJourneyProject(t, nil)
 			dir := t.TempDir()
 			const manifest = "schemaVersion: 1\nname: example/scripts\nversion: 1.0.0\nsource: {repository: https://github.com/example/scripts}\nartifacts:\n  scripts: [{id: work, path: work.sh}]\n"
 			reverify2Put(t, dir, "agent-plugin.yaml", manifest, 0644)
 			reverify2Put(t, dir, "work.sh", "#!/bin/sh\nexit 0\n", 0755)
-			p.run(4, "install", dir, "--agent", "grok", "--agent", "antigravity", "--freshness", "none", "--non-interactive")
+			refusal := p.run(4, "install", dir, "--agent", "grok", "--agent", "antigravity", "--freshness", "none", "--non-interactive")
+			if command == "install" {
+				_, retry, found := strings.Cut(refusal.stderr, "acr install ")
+				if !found {
+					t.Fatal(refusal.stderr)
+				}
+				line, _, _ := strings.Cut(retry, "\n")
+				pasteRecovery(t, t.TempDir(), "acr install "+line)
+				if !slices.Equal(loadJourneyState(t, p).Project.Agents, []string{"antigravity", "codex"}) {
+					t.Fatal(refusal.stderr)
+				}
+				return
+			}
 			p.run(0, "install", dir, "--agent", "codex", "--freshness", "none", "--non-interactive")
 			out := p.run(4, command, "--agent", "grok", "--agent", "codex")
 			if command == "init" {

@@ -1104,6 +1104,23 @@ func TestRealizeConflictRetryUsesSavedChoice(t *testing.T) {
 	if saved := loadedProject(t, root); !slices.Equal(saved.Agents, []string{"antigravity", "codex"}) || saved.Freshness != "none" {
 		t.Fatalf("recovery saved %+v", saved)
 	}
+
+	// A saved conflict reaches the interactive recovery question without --agent.
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Agents = append(state.Project.Agents, "cursor")
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	before := hashTree(t, root)
+	prompt := &recordingPrompter{interactive: true}
+	interactive := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith(), unreachableGitHub{})
+	_, message, code = runSetupCLI(t, interactive, "realize", "--project", root)
+	if _, asked := prompt.question("delivery-agent"); !asked || code != cli.ExitUsage || !strings.HasSuffix(strings.TrimSpace(message), "Nothing was written.") || !reflect.DeepEqual(before, hashTree(t, root)) {
+		t.Fatalf("cancelled realize exit %d: %s", code, message)
+	}
 }
 
 func TestInitWithoutSkills(t *testing.T) {
@@ -1312,13 +1329,19 @@ func TestSelectionConflictMatrix(t *testing.T) {
 						if !found || !strings.HasPrefix(retry, "install ") && !strings.HasPrefix(retry, "init ") {
 							continue
 						}
-						removed := strings.TrimSuffix(strings.TrimPrefix(label, "Remove "), ": ")
-						wantAgents := setup.Union(requested)
-						i := slices.Index(wantAgents, removed)
-						if i < 0 {
-							t.Fatal(line)
+						var wantAgents []string
+						if label == "Retry with: " {
+							wantAgents = []string{"antigravity", "codex"}
+						} else {
+							removed := strings.TrimSuffix(strings.TrimPrefix(label, "Remove "), ": ")
+							wantAgents = setup.Union(requested)
+							i := slices.Index(wantAgents, removed)
+							if i < 0 {
+								t.Fatal(line)
+							}
+							wantAgents = slices.Delete(wantAgents, i, i+1)
+							got = append(got, mask&^(1<<slices.Index(setup.SupportedAgents(), removed)))
 						}
-						wantAgents = slices.Delete(wantAgents, i, i+1)
 						argv := printedSetupArgs(t, project, "acr "+retry)
 						if slices.Contains(argv, "--dry-run") != preview || !strings.Contains(retry, "--freshness none") || argv[0] != command || !preview && !slices.Contains(argv, source) {
 							t.Fatal(line)
@@ -1332,7 +1355,6 @@ func TestSelectionConflictMatrix(t *testing.T) {
 						if !slices.Equal(ids, wantAgents) {
 							t.Fatalf("%s: want %v", line, wantAgents)
 						}
-						got = append(got, mask&^(1<<slices.Index(setup.SupportedAgents(), removed)))
 						out, stderr, code := runSetupCLI(t, app, argv...)
 						if code != 0 {
 							t.Fatalf("%s exited %d: %s %s", line, code, out, stderr)

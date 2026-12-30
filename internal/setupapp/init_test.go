@@ -633,10 +633,13 @@ func TestPickerConflictPartners(t *testing.T) {
 	t.Parallel()
 	// With one other agent, shared skills can duplicate a skill tree.
 	// Cursor's rule conflict requires a third agent to supply root AGENTS.md.
-	conflicting := map[[2]string]bool{
-		{"claude-code", "copilot"}: true, {"copilot", "claude-code"}: true,
-		{"claude-code", "grok"}: true, {"grok", "claude-code"}: true,
-		{"cursor", "grok"}: true, {"grok", "cursor"}: true,
+	conflicting := map[[2]string]string{
+		{"claude-code", "copilot"}: "Adding Claude Code would duplicate skills in Copilot.",
+		{"copilot", "claude-code"}: "Adding Copilot would duplicate skills in Copilot.",
+		{"claude-code", "grok"}:    "Adding Claude Code would duplicate skills in Grok.",
+		{"grok", "claude-code"}:    "Adding Grok would duplicate skills in Grok.",
+		{"cursor", "grok"}:         "Adding Cursor would duplicate skills in Grok.",
+		{"grok", "cursor"}:         "Adding Grok would duplicate skills in Grok.",
 	}
 	layout := setup.Layout{SharedSkills: true, Contents: &cli.PackageContents{Rules: true, Skills: true}}
 	for _, partner := range setup.SupportedAgents() {
@@ -657,10 +660,9 @@ func TestPickerConflictPartners(t *testing.T) {
 				}
 				continue
 			}
-			_, reason, hasConflict := strings.Cut(option.Label, " (")
 			want := conflicting[[2]string{option.Value, partner}]
-			if hasConflict != want || want && (!strings.Contains(reason, partner) || strings.Contains(reason, option.Value) || !strings.Contains(reason, "skills")) {
-				t.Errorf("beside %s: %q, expected conflict: %t", partner, option.Label, want)
+			if option.explanation != want {
+				t.Errorf("beside %s: %q, want %q", partner, option.Label, want)
 			}
 		}
 	}

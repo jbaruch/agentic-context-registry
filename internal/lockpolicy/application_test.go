@@ -95,7 +95,12 @@ func execute(t *testing.T, root string, command cli.Command, policy string) cli.
 	if err != nil {
 		t.Fatalf("%s: %v", command, err)
 	}
-	if result.Message != "done" && result.Message != "done\nWrote "+IgnorePath+"." {
+	written := "Wrote " + IgnorePath + "."
+	withPolicy := "done\n" + written
+	if command == cli.CommandInit {
+		withPolicy = written + "\ndone"
+	}
+	if result.Message != "done" && result.Message != withPolicy {
 		t.Fatalf("%s result = %+v, want the command's own result", command, result)
 	}
 	return result

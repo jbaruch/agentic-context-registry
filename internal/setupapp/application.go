@@ -92,7 +92,7 @@ func (application *Application) chooseSelection(ctx context.Context, options []r
 			}
 		}
 	}
-	return nil, cancelledSetup()
+	return nil, cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Actionable: true}.WithMessage("setup cancelled. Nothing was written.")
 }
 
 func (application *Application) setupInstall(ctx context.Context, invocation *cli.Invocation) (*cli.PackageContents, error) {

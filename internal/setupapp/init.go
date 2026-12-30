@@ -119,9 +119,9 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 
 	if interactive && len(selected) == 0 {
 		question := agentQuestion(detected, preselected, withheld, layout, needsSharing)
-		question.action = map[bool]string{true: "preview", false: "continue"}[invocation.DryRun]
-		if !invocation.DryRun && invocation.Command == cli.CommandInit && (stored.Freshness != "" || invocation.FreshnessExplicit) {
-			question.action = "save and apply"
+		question.action = saveAction(invocation)
+		if !invocation.DryRun && stored.Freshness == "" && !invocation.FreshnessExplicit {
+			question.action = "continue"
 		}
 		answer, err := application.prompter.Ask(ctx, question)
 		if err != nil {
@@ -450,6 +450,17 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	return []cli.Notice{{Code: "installed_agent_not_selected", Message: message}}
 }
 
+func saveAction(invocation cli.Invocation) string {
+	switch {
+	case invocation.DryRun:
+		return "preview"
+	case invocation.LockOnly || invocation.Command == cli.CommandInit && len(invocation.Agents) > 0:
+		return "save"
+	default:
+		return "save and apply"
+	}
+}
+
 // chooseFreshness resolves the session-start policy. An explicit --freshness
 // wins, then the stored value, and only an unconfigured project is asked;
 // pressing Enter accepts the preselected install.
@@ -463,7 +474,7 @@ func (application *Application) chooseFreshness(ctx context.Context, invocation 
 		return policy, nil
 	}
 	question := freshnessQuestion()
-	question.action = map[bool]string{true: "preview", false: "continue"}[invocation.DryRun]
+	question.action = saveAction(invocation)
 	answer, err := application.prompter.Ask(ctx, question)
 	if err != nil {
 		return "", err
@@ -525,39 +536,36 @@ func agentQuestion(detected, preselected []string, withheld []setup.Withheld, la
 		}
 		return options
 	}
-	// Rule-host conflicts have the longest wording and can name every other
-	// instruction host. Reserve that space even before a conflict is focused.
-	hosts := adapter.SelectionConflict{Kind: adapter.ConflictCopilotRuleHost, Agents: []string{"copilot", "claude-code", "codex", "grok"}}
-	question.longestConflict = agentConflictLabel(hosts, "copilot", layout.Contents)
+	// Reserve space for the longest explanation before a conflict is focused.
+	hosts := adapter.SelectionConflict{Kind: adapter.ConflictCopilotRuleHost, Agents: []string{"copilot", "claude-code"}}
+	question.longestConflict = agentConflictLabel(hosts, "claude-code", layout.Contents)
 	question.Options = question.optionsFor(preselected)
 	return question
 }
 
-// The first conflict member is the affected reader. Describe its behavior
-// from the perspective of the row, naming the other participants.
+// The first conflict member reads the artifacts affected by the focused row.
 func agentConflictLabel(c adapter.SelectionConflict, agent string, contents *cli.PackageContents) string {
+	names := map[string]string{
+		"claude-code": "Claude Code", "codex": "Codex", "cursor": "Cursor",
+		"antigravity": "Antigravity", "grok": "Grok", "copilot": "Copilot",
+	}
+	reader := names[c.Agents[0]]
 	var effect, artifact string
 	switch c.Kind {
 	case adapter.ConflictCursorRules:
-		effect, artifact = "would load package rules twice", "rules"
+		effect, artifact = "duplicate rules in "+reader, "rules"
 	case adapter.ConflictGrokSkillTrees, adapter.ConflictCopilotSkillTrees:
-		effect, artifact = "would load duplicate package skills", "skills"
+		effect, artifact = "duplicate skills in "+reader, "skills"
 	case adapter.ConflictGrokRuleHost, adapter.ConflictCopilotRuleHost:
-		effect, artifact = "would miss or duplicate package rules", "rules"
+		effect, artifact = "make "+reader+" miss or duplicate rules", "rules"
 	default:
 		return explain(c, contents).label
 	}
-	if agent != c.Agents[0] {
-		effect = c.Agents[0] + " " + effect
-	}
-	companions := slices.DeleteFunc(slices.Clone(c.Agents[1:]), func(id string) bool { return id == agent })
-	if len(companions) > 0 {
-		effect += " beside " + strings.Join(companions, ", ")
-	}
+	reason := "Adding " + names[agent] + " would " + effect
 	if contents == nil {
-		effect += " if a package ships " + artifact
+		reason += " if a package ships " + artifact
 	}
-	return effect
+	return reason + "."
 }
 
 func freshnessQuestion() Question {

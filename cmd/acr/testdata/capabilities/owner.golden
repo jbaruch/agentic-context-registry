@@ -21,7 +21,7 @@ cursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory 
   - Select either Cursor or Antigravity. Cursor loads package rules twice when it also reads them from root AGENTS.md.
 Which agents should ACR keep?
   1) claude-code+cursor [selected]
-Answer with a number or a name, or press Enter to accept the selection, or type cancel to stop: acr install: setup cancelled. Nothing was written. For unattended setup, pass --agent and --freshness.
+Answer with a number or a name, or press Enter to accept the selection, or type cancel to stop: acr install: setup cancelled. Nothing was written.
 
 JSON
 $ acr install --json

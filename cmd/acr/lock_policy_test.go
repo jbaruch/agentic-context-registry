@@ -39,8 +39,8 @@ func TestInitWritesTheLockRuleForItsPolicy(t *testing.T) {
 	project := newLockPolicyProject(t)
 
 	run := project.run(0, "init", "--agent", "codex", "--freshness", "outdated", "--non-interactive")
-	if run.stderr != "" {
-		t.Fatalf("init reported: %s", run.stderr)
+	if run.stderr != "" || !strings.HasSuffix(strings.TrimSpace(run.stdout), " SOURCE") {
+		t.Fatalf("init reported: %s %s", run.stdout, run.stderr)
 	}
 	if got := readProjectFile(t, project, ".agents/.gitignore"); got != lockCommitBlock {
 		t.Fatalf(".agents/.gitignore = %q, want %q", got, lockCommitBlock)

@@ -103,12 +103,29 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 
 func selectionOptions(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, refused *adapter.UnsupportedError, sharing bool) ([]SelectionOption, error) {
 	skills := slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Skills) > 0 })
-	return VerifiedRemovals(project.Agents, refused.Combinations[0].AdapterID, func(ids []string) (valid, shared bool, err error) {
+	requested := project.Agents
+	validate := func(ids []string) (valid, shared bool, err error) {
 		project.Agents = ids
 		project.SharedSkills = sharing || skills && slices.Contains(project.Agents, "antigravity")
 		valid, err = validSelection(ctx, root, project, packages, refused)
 		return valid, project.SharedSkills, err
-	})
+	}
+	options, err := VerifiedRemovals(requested, refused.Combinations[0].AdapterID, validate)
+	if err != nil || len(options) > 0 || !cli.IsFirstInstall(ctx) {
+		return options, err
+	}
+	// Antigravity needs a companion to deliver standalone scripts.
+	if !slices.ContainsFunc(refused.Combinations, func(c adapter.UnsupportedCombination) bool {
+		return c.AdapterID == "antigravity" && c.Kind == adapter.ArtifactScript
+	}) {
+		return nil, nil
+	}
+	ids := []string{"antigravity", "codex"}
+	valid, shared, err := validate(ids)
+	if err != nil || !valid {
+		return nil, err
+	}
+	return []SelectionOption{{Agents: ids, shared: shared}}, nil
 }
 
 func validSelection(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, refused *adapter.UnsupportedError) (bool, error) {
@@ -165,12 +182,16 @@ type selectionRenderError struct{ error }
 
 func (err *selectionRenderError) Unwrap() error { return err.error }
 
-// SelectionCommands renders each validated removal with its original command options.
+// SelectionCommands renders each validated selection with its original command options.
 func SelectionCommands(ctx context.Context, options []SelectionOption, enableSharing bool) []string {
 	var commands []string
 	for _, option := range options {
 		command := cli.SetupRecoveryCommand(ctx, option.Agents, enableSharing && option.shared)
-		commands = append(commands, "Remove "+option.Removed+": "+command)
+		label := "Retry with"
+		if option.Removed != "" {
+			label = "Remove " + option.Removed
+		}
+		commands = append(commands, label+": "+command)
 	}
 	return commands
 }

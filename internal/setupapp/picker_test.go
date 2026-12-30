@@ -113,8 +113,12 @@ func TestInteractiveInitRechecksSavedSettings(t *testing.T) {
 func TestFirstPickerInitNamesInstall(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	app := installedApplication(realizeapp.NewApplication(nil), keyPrompt("\r\x1b[B\x1b[B\r", io.Discard), nil, "codex")
+	var frames bytes.Buffer
+	app := installedApplication(realizeapp.NewApplication(nil), keyPrompt("\r\r", &frames), nil, "codex")
 	out, stderr, exit := runSetupCLI(t, app, "init", "--project", root)
+	if !strings.Contains(frames.String(), "Enter save and apply") {
+		t.Errorf("missing final action: %s", &frames)
+	}
 	if exit != 0 || !strings.Contains(out, "acr install --project '"+root+"' SOURCE") {
 		t.Fatalf("exit %d: %s %s", exit, out, stderr)
 	}
@@ -512,9 +516,13 @@ func TestEmptyEnterKeepsControls(t *testing.T) {
 
 func TestPickerActions(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ command, keys, action string }{
-		{"init", " \r\r", "preview"},
-		{"install", " \r\x03", "continue"},
+	for _, test := range []struct {
+		command, keys, action, final string
+		lockOnly                     bool
+	}{
+		{"init", " \r\r", "preview", "preview", false},
+		{"install", " \r\x03", "continue", "save and apply", false},
+		{"install", " \r\x03", "continue", "save", true},
 	} {
 		root := t.TempDir()
 		var frames bytes.Buffer
@@ -524,12 +532,14 @@ func TestPickerActions(t *testing.T) {
 			args = append(args, "--dry-run")
 		} else {
 			args = append(args, "file:"+t.TempDir())
+			if test.lockOnly {
+				args = append(args, "--lock-only")
+			}
 		}
 		_, stderr, exit := runSetupCLI(t, app, args...)
 		agents, freshness, _ := strings.Cut(frames.String(), "\x1b[?1049l")
 		action := "Enter " + test.action
-		if !strings.Contains(agents, action) || !strings.Contains(freshness, action) ||
-			strings.Contains(frames.String(), "Enter save") || len(hashTree(t, root)) != 0 {
+		if !strings.Contains(agents, action) || !strings.Contains(freshness, "Enter "+test.final+" Esc") || len(hashTree(t, root)) != 0 {
 			t.Errorf("%s exit %d: %s, frames %s", test.command, exit, stderr, frames.String())
 		}
 	}
@@ -593,8 +603,8 @@ func TestPickerShowsFocusedConflict(t *testing.T) {
 		candidate, partner, focus, toggle, reason string
 		cols, rows                                uint16
 	}{
-		{"cursor", "antigravity", "BB", "B A", "would load package rules twice beside antigravity", 40, 24},
-		{"antigravity", "cursor", "BBB", "A B", "cursor would load package rules twice", 60, 24},
+		{"cursor", "antigravity", "BB", "B A", "Adding Cursor would duplicate rules in Cursor.", 40, 24},
+		{"antigravity", "cursor", "BBB", "A B", "Adding Antigravity would duplicate rules in Cursor.", 60, 24},
 	} {
 		t.Run(test.candidate, func(t *testing.T) {
 			if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: test.cols, Row: test.rows}); err != nil {
@@ -619,7 +629,7 @@ func TestPickerShowsFocusedConflict(t *testing.T) {
 			if err != nil || len(frames) <= first || !strings.Contains(frames[first], "> [ ] "+test.candidate) || !strings.Contains(frames[first], test.reason) {
 				t.Fatalf("missing conflict with %s: %v, %q", test.partner, err, frames)
 			}
-			if last := frames[len(frames)-1]; !strings.Contains(last, "> [ ] "+test.candidate) || strings.Contains(last, "twice") {
+			if last := frames[len(frames)-1]; !strings.Contains(last, "> [ ] "+test.candidate) || strings.Contains(last, "duplicate") {
 				t.Fatalf("stale conflict after unchecking %s: %q", test.partner, last)
 			}
 		})

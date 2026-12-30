@@ -93,6 +93,17 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return result, commandErr
 	}
 	notices, err := apply(ctx, root, after.Project, &result)
+	if result.LockPolicyPath != "" {
+		confirmation := "Wrote " + result.LockPolicyPath + "."
+		switch {
+		case result.Message == "":
+			result.Message = confirmation
+		case invocation.Command == cli.CommandInit:
+			result.Message = confirmation + "\n" + result.Message
+		default:
+			result.Message = strings.TrimRight(result.Message, "\n") + "\n" + confirmation
+		}
+	}
 	result.Notices = append(result.Notices, notices...)
 	return result, applyError(commandErr, err)
 }
@@ -151,11 +162,6 @@ func apply(ctx context.Context, root *os.Root, project dependency.Project, resul
 		project, written, err = write(ctx, root)
 		if written {
 			result.LockPolicyPath = IgnorePath
-			result.Message = strings.TrimRight(result.Message, "\n")
-			if result.Message != "" {
-				result.Message += "\n"
-			}
-			result.Message += "Wrote " + IgnorePath + "."
 		}
 		if err != nil || project.Freshness == "" {
 			return nil, err
