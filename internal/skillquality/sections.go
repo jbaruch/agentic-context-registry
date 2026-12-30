@@ -100,7 +100,7 @@ func (c concisionChecks) rating(lines []string) (rating, error) {
 				return rating{}, fmt.Errorf("invalid field sections.%d.line: expected a nonblank line in this section", i)
 			}
 			if !brief(a.Reason, 480) {
-				return rating{}, fmt.Errorf("invalid field sections.%d.reason: expected advice", i)
+				return rating{}, fmt.Errorf("invalid field sections.%d.reason: expected brief advice on one line", i)
 			}
 			unneeded += s.Nonblank
 			if first.Start == 0 || s.Start < first.Start {

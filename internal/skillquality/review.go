@@ -216,7 +216,7 @@ func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 		case "0", "1", "2", "3", "4":
 			sum += int(r.Score[0] - '0')
 		default:
-			return answer, nil, fmt.Errorf("invalid field %s.score: expected 0 to 4 or null", field.name)
+			return answer, nil, fmt.Errorf("invalid field %s.score: expected exactly 0, 1, 2, 3, 4 or null", field.name)
 		}
 	}
 	var change string
