@@ -315,7 +315,7 @@ Planned removals
 NOTE gitignored_state: ".agents/registry.lock"
     ignored by ".agents/.gitignore:3"
 Run
-acr migrate tessl --map example/alpha=github:example/alpha@v1.0.0 --finalize
+acr migrate tessl --map 'example/alpha=github:example/alpha@v1.0.0' --finalize
 ```
 
 `finalization_blocked` exits `4` until mappings, equivalence, recoverability, ambiguity, adapter coverage, the shared skill surface, and the Tessl MCP entry are all proven. A replacement package that differs on purpose is not an unmet gate to reconcile: the same preview lists every reviewable difference under `acceptance` with a token, and `--accept-reviewed-changes TOKEN` finalizes exactly those differences. See [reviewed change acceptance](migration.md#reviewed-change-acceptance). The failure carries the full report: `blockers[]` names each unmet gate with its path and the remedy that clears it, in the JSON envelope's `result`. Text groups related root-skill blockers into one decision. Apply the remedies, rerun the same dry-run, then remove Tessl-owned output by dropping `--dry-run`.

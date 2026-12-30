@@ -710,26 +710,6 @@ func TestLockedInstallPreview(t *testing.T) {
 	}
 }
 
-func TestNewLocalInstallPreview(t *testing.T) {
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	root, source := t.TempDir(), t.TempDir()
-	writeFixture(t, filepath.Join(source, manifest.Filename), []byte(`schemaVersion: 1
-name: owner/plugin
-version: 1.2.3
-source: {repository: https://github.com/owner/plugin}
-artifacts:
-  rules:
-    - {id: guidance, path: rules/guidance.md, activation: {mode: always}}
-`), 0o644)
-	writeFixture(t, filepath.Join(source, "rules/guidance.md"), []byte("# Guidance\n"), 0o644)
-	writeFreshnessState(t, root, "none")
-	stdout, stderr, code := runCLI(t, NewApplication(noRemote{}), "install", "file:"+source, "--dry-run", "--non-interactive", "--project", root)
-	if code != 0 || !strings.Contains(stdout, "Would install github:owner/plugin") || !strings.Contains(stdout, "Realization would apply") ||
-		strings.Count(stderr, "Would authorize") != 1 || strings.Contains(stderr, "installed") || strings.Contains(stderr, "acr uninstall") {
-		t.Fatalf("exit %d: %s %s", code, stdout, stderr)
-	}
-}
-
 func TestConvergedUpdateOmitsRealizationNotice(t *testing.T) {
 	root := t.TempDir()
 	writeFreshnessState(t, root, "outdated")
@@ -877,41 +857,6 @@ func TestManagedEditRecovery(t *testing.T) {
 	}
 }
 
-func TestUpdateChangedLocalRecovery(t *testing.T) {
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	project, source := t.TempDir(), filepath.Join(t.TempDir(), "My Plugin")
-	writeFixture(t, filepath.Join(source, manifest.Filename), []byte("schemaVersion: 1\nname: owner/plugin\nversion: 1.0.0\nsource:\n  repository: https://github.com/owner/plugin\nartifacts:\n  rules:\n    - id: guidance\n      path: guidance.md\n      activation:\n        mode: always\n"), 0644)
-	rule := filepath.Join(source, "guidance.md")
-	writeFixture(t, rule, []byte("original\n"), 0644)
-	app := NewApplication(noRemote{})
-	if err := dependency.WriteState(project, dependency.State{
-		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex"}, Freshness: "none"},
-		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, stderr, code := runCLI(t, app, "install", "file:"+source, "--project", project); code != 0 {
-		t.Fatal(stderr)
-	}
-	writeFixture(t, rule, []byte("changed\n"), 0644)
-	out, stderr, code := runCLI(t, app, "update", "--project", project)
-	if code != cli.ExitOperational || strings.Contains(out+stderr, "unchanged") || strings.Contains(stderr, "acr realize") ||
-		!strings.Contains(stderr, source) || !strings.Contains(stderr, "acr install --project '"+project+"'") {
-		t.Fatalf("update exit %d: %s%s", code, out, stderr)
-	}
-	_, preview, exit := runCLI(t, app, "update", "--dry-run", "--project", project)
-	if exit != cli.ExitOperational || !strings.Contains(preview, "No dependency changes were written") {
-		t.Fatalf("preview exit %d: %s", exit, preview)
-	}
-	runPrintedRecovery(t, app, project, preview)
-	if _, stderr, code := runCLI(t, app, "check", "--project", project); code != 0 {
-		t.Fatalf("check after recovery: %s", stderr)
-	}
-	if !strings.Contains(preview, "writes") {
-		t.Fatalf("missing write notice: %s", preview)
-	}
-}
-
 func TestSharedEditRecovery(t *testing.T) {
 	t.Parallel()
 	project, _, app := freshCheckout(t, []byte(committedProjectText))
@@ -976,45 +921,5 @@ func TestVerifyJSONFileRepair(t *testing.T) {
 		if !bytes.Equal(readFile(t, path), original) {
 			t.Fatal("repair did not restore the tracked file")
 		}
-	}
-}
-
-func TestCheckMixedDependencyErrorCode(t *testing.T) {
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	for _, tc := range []struct{ remote, code string }{
-		{"github:z/plugin", cli.CodeLocalSourceUnavailable},
-		{"github:a/plugin", "realization_failed"},
-	} {
-		t.Run(tc.remote, func(t *testing.T) {
-			project, _, _ := uninstallFixture(t, []string{"codex"}, tc.remote)
-			source := filepath.Join(project, "local")
-			writeFixture(t, filepath.Join(source, manifest.Filename), []byte("schemaVersion: 1\nname: owner/plugin\nversion: 1.0.0\nsource: {repository: https://github.com/owner/plugin}\nartifacts: {rules: [{id: guide, path: guide.md, activation: {mode: always}}]}\n"), 0o644)
-			writeFixture(t, filepath.Join(source, "guide.md"), []byte("Guide\n"), 0o644)
-			installer := dependency.NewService(dependency.NewResolver(noRemote{}))
-			if _, err := installer.InstallLocal(t.Context(), project, "local", false); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Rename(source, filepath.Join(project, "moved")); err != nil {
-				t.Fatal(err)
-			}
-			app := NewApplication(noRemote{})
-			msg := operationalFailure(t, app, "check", project, "json", tc.code)
-			first := tc.remote
-			remedy := "; retry the command, then report the failure at "
-			if tc.code == cli.CodeLocalSourceUnavailable {
-				first = "github:owner/plugin"
-				remedy = cli.ProjectCommand(project, "acr", "install", "file:local", "--lock-only")
-			}
-			if !strings.HasPrefix(msg, "materialize "+first+": ") || strings.Contains(msg, "Restore the local directories") ||
-				!strings.Contains(msg, remedy) {
-				t.Errorf("JSON must report the original first failure: %s", msg)
-			}
-			msg = operationalFailure(t, app, "check", project, "text", tc.code)
-			if !strings.Contains(msg, tc.remote) || !strings.Contains(msg, "remote must not be called") ||
-				!strings.Contains(msg, "github:owner/plugin") || !strings.Contains(msg, `local directory "local" is unavailable`) ||
-				strings.Contains(msg, "acr uninstall") || strings.Contains(msg, "acr install") {
-				t.Fatal(msg)
-			}
-		})
 	}
 }

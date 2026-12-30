@@ -331,7 +331,7 @@ func (err *NonRegularFileError) Error() string {
 }
 
 // BlockingPath identifies the entry to move, including a parent that blocks multiple files.
-func BlockingPath(err error) (string, string) {
+func BlockingPath(target string, err error) (string, string) {
 	if leaf, ok := errors.AsType[*NonRegularFileError](err); ok {
 		if leaf.Directory {
 			return leaf.Path, "is a directory (expected a regular file)"
@@ -339,6 +339,9 @@ func BlockingPath(err error) (string, string) {
 		return leaf.Path, "symlink or special file"
 	}
 	if parent, ok := errors.AsType[*NonDirectoryParentError](err); ok {
+		if parent.Path != target {
+			return parent.Path, "expected a directory for " + target
+		}
 		return parent.Path, "expected a directory"
 	}
 	return "", ""

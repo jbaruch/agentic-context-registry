@@ -149,33 +149,6 @@ func renderProjectCommand(words []string, root string, operands []string) string
 	return strings.Join(args, " ")
 }
 
-// InstallForUninstall rebuilds ownership for the same project without carrying
-// over a preview or lock-only flag that would skip realization.
-func InstallForUninstall(ctx context.Context, project string, operand string) string {
-	if original, ok := ctx.Value(commandLineKey{}).(commandLine); ok {
-		project = original.project
-	}
-	line := commandLine{command: CommandInstall, project: project}
-	if operand != "" {
-		line.operands = []string{operand}
-	}
-	return line.recoveryCommand(CommandInstall, nil)
-}
-
-func UninstallRetry(ctx context.Context, project, source string, dryRun, lockOnly bool) string {
-	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok {
-		return line.recoveryCommand(CommandUninstall, nil)
-	}
-	line := commandLine{command: CommandUninstall, project: project, operands: []string{source}}
-	if dryRun {
-		line.options = append(line.options, []string{"--dry-run"})
-	}
-	if lockOnly {
-		line.options = append(line.options, []string{"--lock-only"})
-	}
-	return line.recoveryCommand(CommandUninstall, nil)
-}
-
 // Encode control bytes in shell syntax so a path cannot insert a terminal
 // escape or another line into an otherwise copyable command.
 func recoveryWord(word string, quote bool) string {
@@ -235,12 +208,4 @@ func errorRecoveryCommand(err error, project string, agents []string) string {
 		agents = nil
 	}
 	return AgentProjectCommand(project, agents, e.command, e.args...)
-}
-
-// BindProject supplies the checkout for a validation error returned by a project API.
-func BindProject(err error, project string) error {
-	if command := errorRecoveryCommand(err, project, nil); command != "" {
-		return &projectCommandError{cause: diagnostic.WithAdvice(err, command)}
-	}
-	return err
 }

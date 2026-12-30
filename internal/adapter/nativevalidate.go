@@ -25,7 +25,7 @@ type BlockedOutputs map[string]string
 
 // BlockedFile identifies the entry to move when a target cannot be read.
 func BlockedFile(path string, err error) BlockedOutputs {
-	if entry, reason := realize.BlockingPath(err); entry != "" {
+	if entry, reason := realize.BlockingPath(path, err); entry != "" {
 		return BlockedOutputs{entry: reason}
 	}
 	return BlockedOutputs{path: err.Error()}
@@ -77,8 +77,8 @@ type projectionSnapshot struct {
 
 func (s projectionSnapshot) ReadFile(path string) (ObservedFile, error) {
 	file, err := s.Snapshot.ReadFile(path)
-	if path, reason := realize.BlockingPath(err); path != "" {
-		s.conflicts.add(path, reason, err)
+	if entry, reason := realize.BlockingPath(path, err); entry != "" {
+		s.conflicts.add(entry, reason, err)
 		return ObservedFile{}, fs.ErrNotExist
 	}
 	return file, err
@@ -164,7 +164,7 @@ func ValidateFileProjection(request ValidateRequest, skillPrefix string) error {
 		}
 		if err != nil {
 			failure := NativeError(CodeInvalidSkillTree, "inspect skill tree %q: %v", root, err)
-			if path, reason := realize.BlockingPath(err); path != "" {
+			if path, reason := realize.BlockingPath(root, err); path != "" {
 				extra.add(path, reason, failure)
 				continue
 			}

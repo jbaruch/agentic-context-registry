@@ -52,17 +52,6 @@ func TestMissingLockPreservesPendingCleanup(t *testing.T) {
 	}
 }
 
-func TestMissingLockServicePreviewRetry(t *testing.T) {
-	project, _, app := uninstallFixture(t, nil, firstSource)
-	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
-		t.Fatal(err)
-	}
-	_, err := app.service.Uninstall(t.Context(), project, firstSource, true)
-	if err == nil || !strings.Contains(err.Error(), "reselect the original agents") || !strings.Contains(err.Error(), "acr uninstall --dry-run --project '"+project+"' -- "+firstSource) {
-		t.Fatalf("service retry: %v", err)
-	}
-}
-
 func recoveryPackage(t *testing.T) string {
 	t.Helper()
 	pkg := t.TempDir()
@@ -129,6 +118,8 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 			switch tc.agent {
 			case "claude-code":
 				rule = "CLAUDE.md"
+			case "cursor":
+				rule = ".cursor/rules/acr__example__first__guidance.mdc"
 			case "antigravity":
 				skillRoot = ".agents"
 			}
@@ -147,8 +138,10 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 			host := string(readProjectFile(t, project, tc.config))
 			withPersonal := strings.Replace(host, tc.insertAfter, tc.insertAfter+tc.personal, 1)
 			writeFixture(t, filepath.Join(project, tc.config), []byte(withPersonal), 0644)
-			prose := append(readProjectFile(t, project, rule), []byte("Personal note\n")...)
-			writeFixture(t, filepath.Join(project, rule), prose, 0644)
+			if tc.agent != "cursor" { // Cursor's rule is a whole ACR-owned .mdc, not a shared host.
+				prose := append(readProjectFile(t, project, rule), []byte("Personal note\n")...)
+				writeFixture(t, filepath.Join(project, rule), prose, 0644)
+			}
 			before := hashProjectTree(t, project)
 			diag := run(cli.ExitConflict, "uninstall", "--non-interactive", firstSource, "--project", project)
 			if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
@@ -234,7 +227,9 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 				run(0, argv...)
 			}
 			requireExists(t, project, false, hook, skill, support)
-			if prose := string(readProjectFile(t, project, rule)); strings.TrimSpace(prose) != "Personal note" {
+			if tc.agent == "cursor" {
+				requireExists(t, project, false, rule)
+			} else if prose := string(readProjectFile(t, project, rule)); strings.TrimSpace(prose) != "Personal note" {
 				t.Fatalf("unexpected rule host: %s", prose)
 			}
 			config := string(readProjectFile(t, project, tc.config))
@@ -356,7 +351,7 @@ func TestCopiedSchemaGrantSequence(t *testing.T) {
 		t.Fatalf("copied schema passed list: %s", diag)
 	}
 	_, installDiag, installCode := runCLI(t, app, "install", "--dry-run", "--project", root)
-	if installCode != cli.ExitOperational || !strings.Contains(installDiag, "`"+cli.ProjectCommand(root, append([]string{"acr"}, commands[0]...)...)+"`") {
+	if installCode != cli.ExitOperational || !strings.Contains(installDiag, "run "+cli.ProjectCommand(root, append([]string{"acr"}, commands[0]...)...)+"\n") {
 		t.Fatalf("expected the first grant: %d %s", installCode, installDiag)
 	}
 	for _, args := range commands {

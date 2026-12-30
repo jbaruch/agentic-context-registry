@@ -531,7 +531,7 @@ func readOptional(snapshot Snapshot, path string) (ObservedFile, bool, error) {
 	if errors.Is(err, errFileNotFound) {
 		return ObservedFile{}, false, nil
 	}
-	if entry, _ := realize.BlockingPath(err); entry != "" {
+	if entry, _ := realize.BlockingPath(path, err); entry != "" {
 		return ObservedFile{}, false, BlockedFile(path, err)
 	}
 	// Moving a file cannot fix an I/O failure. Keep its cause.

@@ -32,9 +32,9 @@ type checkoutEvidence struct {
 	problem    string
 }
 
-func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.Ledger, mode realize.Mode, selected []string) (checkoutEvidence, error) {
+func readCheckoutEvidence(ctx context.Context, root *os.Root, committed realize.Ledger, mode realize.Mode) (checkoutEvidence, error) {
 	evidence := checkoutEvidence{comparison: committed, eligible: realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}}
-	if err := refuseTrackedApplied(ctx, root, selected); err != nil {
+	if err := refuseTrackedApplied(ctx, root); err != nil {
 		return evidence, err
 	}
 	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
@@ -76,7 +76,7 @@ func generatedLedger(ledger realize.Ledger) realize.Ledger {
 	return generated
 }
 
-func refuseTrackedApplied(ctx context.Context, root *os.Root, selected []string) error {
+func refuseTrackedApplied(ctx context.Context, root *os.Root) error {
 	tracked, err := realize.TrackedPathAliases(ctx, root, appliedPath)
 	if err != nil {
 		return err
@@ -193,7 +193,7 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 		}
 		live, exists, err := realize.ReadRootStateFile(root, path)
 		if err != nil {
-			if entry, reason := realize.BlockingPath(err); entry != "" {
+			if entry, reason := realize.BlockingPath(path, err); entry != "" {
 				blockers[entry] = reason
 			} else {
 				blockers[path] = "could not be read"
@@ -301,5 +301,5 @@ func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.State
 		return nil
 	}
 	slices.Sort(paths)
-	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("%s lacks ownership records for these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents before running\n%s", dependency.LockFilename, appliedPath, strings.Join(paths, ", "), cli.InstallForUninstall(ctx, root.Name(), ""))
+	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("%s lacks ownership records for these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents before running\n%s", dependency.LockFilename, appliedPath, strings.Join(paths, ", "), cli.ProjectCommand(cli.RecoveryProject(ctx, root.Name()), "acr", "install"))
 }

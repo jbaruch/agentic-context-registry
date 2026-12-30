@@ -455,19 +455,30 @@ func TestMissingLockAfterSkillUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			third := seed("3.0.0")
+			// The local receipt records ACR's last output, so an edit stops the rebuild.
+			if err := os.WriteFile(project.path(skill), []byte(second+"Owner edit\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
 			r := project.run(4, "install")
-			if !strings.Contains(r.stderr, skill+": differs from what ACR would write\n") {
+			if !strings.Contains(r.stderr, "- "+skill+": ") {
 				t.Fatal(r.stderr)
 			}
-			backup := filepath.Join(t.TempDir(), "SKILL.md")
-			if err := os.Rename(project.path(skill), backup); err != nil {
+			assertProjectFile(t, project, skill, second+"Owner edit\n", 0644)
+			// ACR's own older output is updated in place.
+			if err := os.WriteFile(project.path(skill), []byte(second), 0644); err != nil {
 				t.Fatal(err)
+			}
+			if tc.agent == "antigravity" {
+				// The shared skill tree trusts only the lock, so its older file is moved aside.
+				if r := project.run(4, "install"); !strings.Contains(r.stderr, "- "+skill+": differs from what ACR would write\n") {
+					t.Fatal(r.stderr)
+				}
+				if err := os.Remove(project.path(skill)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			project.run(0, "install")
 			assertProjectFile(t, project, skill, third, 0644)
-			if got, err := os.ReadFile(backup); err != nil || string(got) != second {
-				t.Fatalf("saved skill: %q, %v", got, err)
-			}
 		})
 	}
 }
@@ -868,7 +879,7 @@ func TestMissingLockGrantCommands(t *testing.T) {
 				before := project.snapshot()
 				t.Chdir(project.root)
 				diag := project.runExact(1, "install").stderr
-				if !strings.Contains(diag, "To authorize and refresh this directory, run `") || strings.Contains(diag, "Report persistent failures") {
+				if !strings.Contains(diag, "To authorize and refresh this directory, run acr install ") || strings.Contains(diag, "Report persistent failures") {
 					t.Fatal(diag)
 				}
 				commands := func(text string) []string {
@@ -894,7 +905,7 @@ func TestMissingLockGrantCommands(t *testing.T) {
 						t.Fatalf("%s recovery differs: %s", command, got)
 					}
 				}
-				if len(sequence) < 2 || !strings.Contains(diag, "`"+sequence[0]+"`") {
+				if len(sequence) < 2 || !strings.Contains(diag, "run "+sequence[0]+"\n") {
 					t.Fatal(diag, sequence)
 				}
 				project.assertUnchanged(before, "missing-grant diagnostics")
@@ -919,7 +930,7 @@ func TestMissingLockGrantCommands(t *testing.T) {
 						_, command, _ := strings.Cut(out, "Run `")
 						follow, _, _ := strings.Cut(command, "` to materialize")
 						replay(follow)
-					} else if !strings.Contains(out, "`"+sequence[i+1]+"`") || strings.Contains(out, "acr realize") {
+					} else if !strings.Contains(out, "run "+sequence[i+1]+"\n") || strings.Contains(out, "acr realize") {
 						t.Fatal(out)
 					}
 				}

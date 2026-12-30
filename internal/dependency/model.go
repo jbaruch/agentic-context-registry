@@ -457,6 +457,10 @@ func CheckMissingProjectLock(root *os.Root, platform string) error {
 	if err != nil || len(images) != 0 {
 		return err
 	}
+	// Report a declaration the command cannot read before the lock it lacks.
+	if _, _, err := LoadRootStateFiles(root); err != nil {
+		return err
+	}
 	return MissingLockError(root.Name(), platform)
 }
 

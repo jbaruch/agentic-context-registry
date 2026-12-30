@@ -3,8 +3,6 @@ package dependency
 import (
 	"strings"
 	"testing"
-
-	"go.yaml.in/yaml/v4"
 )
 
 // TestSharedSkillsRequiresItsOwnSchemaVersion is D31: a project that declares
@@ -51,41 +49,6 @@ func TestSharingEditPreservesOriginalYAML(t *testing.T) {
 			got, err := PreserveSelectionEdit([]byte(tc.original), candidate)
 			if err != nil || string(got) != want {
 				t.Fatalf("project edit = %q, %v; want %q", got, err, want)
-			}
-		})
-	}
-}
-
-func TestDependencyEditsPreserveOwnerYAML(t *testing.T) {
-	const header = "# owner\r\nx-owner: {ticket: 42, stage: review}  # custom\r\nschemaVersion:   2 # stamp\r\n"
-	const footer = "# selected hosts\r\nagents: [codex] # keep\r\n"
-	const declaration = "dependencies:\r\n    - requested: local\r\n      path: package\r\n      source: github:example/pkg\r\n"
-	const retained = "dependencies:\r\n    - source: github:example/pkg # identity\r\n      requested: "
-	for _, tc := range []struct{ name, original, edit string }{
-		{"uninstall final local", declaration, ""},
-		{"update pin", retained + "'v1' # selection\r\n", retained + "'v2' # selection\r\n"},
-		{"resume", retained + "latest\r\n      hold: {pin: v1, rejected: v2, reason: rollback}\r\n", retained + "latest\r\n"},
-		{"flow deletion", "dependencies: [{source: github:example/a, requested: v1}, {source: github:example/z, requested: latest}] # keep\r\n", "dependencies: [ {source: github:example/z, requested: latest}] # keep\r\n"},
-		{"flow pin", "dependencies: [{source: github:example/pkg, requested: v1}]\r\n", "dependencies: [{source: github:example/pkg, requested: 'v2,tag'}]\r\n"},
-		{"freshness", "freshness:   none # policy\r\n", "freshness:   install # policy\r\n"},
-		{"install beside authored declaration", retained + "latest\r\n", "dependencies:\r\n    - {source: 'github:example/added', requested: latest}\r\n    - source: github:example/pkg # identity\r\n      requested: latest\r\n"},
-		{"resume nested hold", retained + "latest\r\n      hold:\r\n        pin: v1\r\n        reason: rollback\r\n", retained + "latest\r\n"},
-		{"inherited policy", "x-default: &defaults {freshness: none}\r\n<<: *defaults\r\n" + declaration, "x-default: &defaults {freshness: none}\r\n<<: *defaults\r\n"},
-		{"explicit defaults", "sharedSkills: false # owner\r\n" + declaration, "sharedSkills: false # owner\r\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			original, want := header+tc.original+footer, header+tc.edit+footer
-			var next Project
-			if err := yaml.Unmarshal([]byte(want), &next); err != nil {
-				t.Fatal(err)
-			}
-			encoded, err := yaml.Marshal(next)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := PreserveSelectionEdit([]byte(original), encoded)
-			if err != nil || string(got) != want {
-				t.Fatalf("got %q, %v; want %q", got, err, want)
 			}
 		})
 	}

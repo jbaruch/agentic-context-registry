@@ -113,7 +113,7 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 				return UninstallResult{}, loadErr
 			}
 		}
-		return UninstallResult{}, uninstallLockError(ctx, root.Name(), state.Project, source, dryRun, lockOnly, loadErr)
+		return UninstallResult{}, uninstallLockError(ctx, root.Name(), state.Project, source, loadErr)
 	}
 	if runtime.GOOS == "windows" {
 		if err := dependency.CheckWindowsProjectTransactions(root); err != nil {
@@ -184,12 +184,12 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 	return result, err
 }
 
-func uninstallLockError(ctx context.Context, root string, project dependency.Project, source string, dryRun, lockOnly bool, cause error) error {
+func uninstallLockError(ctx context.Context, root string, project dependency.Project, source string, cause error) error {
 	index := slices.IndexFunc(project.Dependencies, func(d dependency.Declaration) bool { return d.Source == source })
 	if index < 0 {
 		return &dependency.NotDeclaredError{Source: source}
 	}
-	retry := cli.UninstallRetry(ctx, root, source, dryRun, lockOnly)
+	retry := cli.RecoveryCommand(ctx, cli.CommandUninstall, nil)
 	status := "is missing"
 	if cause != nil {
 		status = "cannot be used"
@@ -212,7 +212,11 @@ func uninstallLockError(ctx context.Context, root string, project dependency.Pro
 		} else if runtime.GOOS == "windows" {
 			operand = source + "@" + project.Dependencies[index].Requested
 		}
-		lines = append(lines, "Rebuild the lock, then retry:", cli.InstallForUninstall(ctx, root, operand))
+		install := []string{"acr", "install"}
+		if operand != "" {
+			install = append(install, operand)
+		}
+		lines = append(lines, "Rebuild the lock, then retry:", cli.ProjectCommand(cli.RecoveryProject(ctx, root), install...))
 	}
 	lines = append(lines, retry)
 	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: cause}.WithMessage("%s"+strings.Repeat("\n%s", len(lines)-1), lines...)

@@ -268,8 +268,8 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 			strings.Contains(refusal.stderr, "git worktree remove") {
 			t.Fatalf("preparation gave the wrong refusal or removal guidance: %s", refusal.output())
 		}
-		_, advice, _ := strings.Cut(refusal.stderr, "retry '")
-		retry, _, _ = strings.Cut(advice, "' there")
+		_, advice, _ := strings.Cut(refusal.stderr, "retry with `")
+		retry, _, _ = strings.Cut(advice, "`")
 		owner.assertUnchanged(beforeOwner, "moved owner refused before rollback")
 		project.assertUnchanged(beforeRepo, "shared files and index after moved owner refusal")
 		assertTreeUnchanged(t, beforeShared, gitInfo, "fence and shared images after moved owner refusal")

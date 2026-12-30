@@ -218,21 +218,6 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		if realized.RolledBack {
 			cli.ReportNotice(ctx, cli.Notice{Code: "transaction_rolled_back", Message: "Rolled back the interrupted transaction."})
 		}
-		var local *dependency.LocalSourceError
-		var advice *diagnostic.AdviceError
-		if invocation.Command == cli.CommandUpdate && invocation.Output != cli.OutputJSON &&
-			errors.As(err, &local) && local.Code == cli.CodeLocalSourceChanged && errors.As(local.Err, &advice) {
-			result.Message = ""
-			status := "No dependency changes were written."
-			if change.Changed && !invocation.DryRun {
-				status = "Dependency changes were saved. Agent files still need refreshing."
-			}
-			failure := dependency.LocalCLIError(err)
-			failure.Actionable = true
-			failure.TextMessage = fmt.Sprintf("%s\nUpdate checks published releases. %s\nInstall writes the lock and agent files. To refresh authorized local plugins, run %s",
-				diagnostic.Escape(advice.Diagnosis.Error()), status, cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandInstall, nil))
-			return result, failure
-		}
 		var concurrent *ConcurrentStateChangeError
 		if !errors.As(err, &concurrent) {
 			result.Message = change.Details(invocation.DryRun)
@@ -287,7 +272,7 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 		status = "agents.yaml and .agents/registry.lock were written."
 	}
 	if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok {
-		command := cli.ProjectCommand(invocation.ProjectDirectory, "acr", "install")
+		command := cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "install")
 		if invocation.Command == cli.CommandInstall && invocation.DryRun {
 			// A preview has not saved its package or setup selection.
 			command = cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandInstall, nil)
@@ -478,7 +463,7 @@ func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unc
 func realizationError(ctx context.Context, err error, invocation cli.Invocation) error {
 	command := invocation.Command
 	if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok {
-		return blockedFailure(files, "", cli.ProjectCommand(invocation.ProjectDirectory, "acr", "install"))
+		return blockedFailure(files, "", cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "install"))
 	}
 	var usage *cli.Error
 	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_failed" || usage.Code == "realization_conflict") {

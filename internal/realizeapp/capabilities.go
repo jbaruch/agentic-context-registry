@@ -344,7 +344,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		if err != nil {
 			return err
 		}
-		evidence, err := readCheckoutEvidence(ctx, root, previous, realize.ModeDryRun, nil)
+		evidence, err := readCheckoutEvidence(ctx, root, previous, realize.ModeDryRun)
 		if err != nil {
 			return err
 		}

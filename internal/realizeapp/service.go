@@ -140,10 +140,6 @@ func (service *Service) ApplyResolved(ctx context.Context, projectDirectory stri
 	return service.run(ctx, projectDirectory, nil, realize.ModeApply, false, publishCache, &resolved, nil)
 }
 
-func textOutput(invocation *cli.Invocation) bool {
-	return invocation != nil && invocation.Output == cli.OutputText
-}
-
 func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool, resolved *dependency.ChangeResult, invocation *cli.Invocation) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
@@ -164,6 +160,11 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	needsAdmission := runtime.GOOS == "windows" && mode == realize.ModeApply && errors.As(err, &pending)
 	if err != nil && !needsAdmission {
 		return Result{}, err
+	}
+	// Only a command that resolves dependencies upgrades a stale agents.yaml.
+	load := dependency.LoadRootStateForEdit
+	if mode == realize.ModeCheck || resolved == nil {
+		load = dependency.LoadRootStateFiles
 	}
 	var rolledBack bool
 	var project *realize.ProjectClaim
@@ -198,7 +199,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 				return Result{}, err
 			}
 		} else {
-			rolledBack, err = service.recoverForApply(ctx, project, nil, nil)
+			rolledBack, err = service.recoverForApply(ctx, project, load, nil, nil)
 			if err != nil {
 				return Result{RolledBack: rolledBack}, err
 			}
@@ -217,10 +218,6 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			}
 			return Result{}, err
 		}
-	}
-	load := dependency.LoadRootStateForEdit
-	if mode == realize.ModeCheck {
-		load = dependency.LoadRootStateFiles
 	}
 	state, files, err := load(root)
 	if err != nil {
@@ -250,7 +247,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	result.RolledBack = rolledBack
 	// A healthy check already verified local packages during materialization.
 	var local *dependency.LocalSourceError
-	if mode == realize.ModeCheck && textOutput(invocation) && result.dependencyRecovery == "" && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
+	if mode == realize.ModeCheck && invocation != nil && invocation.Output == cli.OutputText && result.dependencyRecovery == "" && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
 		result.dependencyRecovery = dependency.RecoveryAdvice(root.Name(), state)
 	}
 	return result, err
@@ -283,13 +280,13 @@ func (service *Service) checkWindowsPackages(ctx context.Context, state dependen
 	return resolver.CheckWindowsPackages(ctx, state)
 }
 
-func (service *Service) recoverForApply(ctx context.Context, project *realize.ProjectClaim, before []realize.StateFile, proposed []dependency.LockedDependency) (bool, error) {
+func (service *Service) recoverForApply(ctx context.Context, project *realize.ProjectClaim, load func(*os.Root) (dependency.State, []realize.StateFile, error), before []realize.StateFile, proposed []dependency.LockedDependency) (bool, error) {
 	root := project.Root()
 	// Check live and recovered local rows before journal recovery can write.
 	if err := dependency.AuthorizeRootRecovery(root); err != nil {
 		return false, err
 	}
-	if state, files, loadErr := dependency.LoadRootStateForEdit(root); loadErr != nil {
+	if state, files, loadErr := load(root); loadErr != nil {
 		// Only rollback can repair unreadable state. Refuse before recovery
 		// can clean abandoned staging.
 		journal, committed, err := realize.RootRecoveryBeforeImages(root)
@@ -358,7 +355,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 		return Result{}, err
 	}
 	defer func() { err = errors.Join(err, project.Close()) }()
-	rolledBack, err := service.recoverForApply(ctx, project, before, state.Lock.Dependencies)
+	rolledBack, err := service.recoverForApply(ctx, project, dependency.LoadRootStateForEdit, before, state.Lock.Dependencies)
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
 	}
@@ -462,7 +459,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
-	evidence, err := readCheckoutEvidence(ctx, root, committed, mode, selected)
+	evidence, err := readCheckoutEvidence(ctx, root, committed, mode)
 	if err != nil {
 		return Result{}, err
 	}
@@ -1013,7 +1010,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				expectedFiles == nil && !reflect.DeepEqual(expected, live) {
 				return nil, &ConcurrentStateChangeError{}
 			}
-			if err := refuseTrackedApplied(ctx, root, selected); err != nil {
+			if err := refuseTrackedApplied(ctx, root); err != nil {
 				return nil, err
 			}
 		}

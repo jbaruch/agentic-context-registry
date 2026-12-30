@@ -619,7 +619,9 @@ func TestMissingLockAfterRollback(t *testing.T) {
 			const skill = ".codex/skills/personal/SKILL.md"
 			reverify2Put(t, p.root, skill, "my edit\n", 0644)
 			result := p.run(cli.ExitOperational, "realize")
-			if !strings.Contains(result.stderr, "Rolled back the interrupted transaction.") || !strings.Contains(result.stderr, dependency.LockFilename+" is missing") || strings.Contains(result.stderr, "Nothing was written") {
+			// An agent that needs a newer schema reports that first; both name install.
+			missing := strings.Contains(result.stderr, dependency.LockFilename+" is missing") || strings.Contains(result.stderr, "upgrade agents.yaml to schemaVersion")
+			if !strings.Contains(result.stderr, "Rolled back the interrupted transaction.") || !missing || !strings.Contains(result.stderr, cli.ProjectCommand(p.root, "acr", "install")) || strings.Contains(result.stderr, "Nothing was written") {
 				t.Fatal(result.output())
 			}
 			if _, err := os.Stat(p.path(dependency.LockFilename)); !os.IsNotExist(err) {

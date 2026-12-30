@@ -1320,7 +1320,11 @@ func TestUninstallPlanReceipt(t *testing.T) {
 			project, loader, service := sharedSkillFixture(t, agents, tc.agent == "antigravity", firstSource)
 			const guide = "docs/skills/guide.md"
 			const owner = "Owner notes.\n"
-			for _, host := range []string{"CLAUDE.md", "AGENTS.md"} {
+			hosts := []string{"CLAUDE.md", "AGENTS.md"}
+			if tc.agent == "claude-code" {
+				hosts = hosts[:1] // Claude must reach the guide by one include path.
+			}
+			for _, host := range hosts {
 				writeFixture(t, filepath.Join(project, host), []byte("@"+guide+"\n"), 0644)
 			}
 			writeFixture(t, filepath.Join(project, guide), []byte(owner), 0644)
@@ -1521,9 +1525,9 @@ func TestUninstallEditedDescriptorJSON(t *testing.T) {
 }
 
 func TestUninstallUnchangedImportedRule(t *testing.T) {
-	project, loader, service := sharedSkillFixture(t, []string{"codex"}, false, firstSource, secondSource)
+	project, loader, service := sharedSkillFixture(t, []string{"claude-code"}, false, firstSource, secondSource)
 	const guide = "docs/skills/guide.md"
-	writeFixture(t, filepath.Join(project, "AGENTS.md"), []byte("@"+guide+"\n"), 0644)
+	writeFixture(t, filepath.Join(project, "CLAUDE.md"), []byte("@"+guide+"\n"), 0644)
 	writeFixture(t, filepath.Join(project, guide), []byte("Owner notes.\n"), 0644)
 	pkg := loader.packages[firstSource]
 	pkg.manifest.Artifacts.Rules = []manifest.RuleArtifact{{ID: "guide", Path: "guide.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}}
