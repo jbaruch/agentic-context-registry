@@ -444,6 +444,7 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 	for _, tc := range []struct{ name, handler string }{
 		{"adjacent quotes", `"command":"sh 'scripts/QA checks/''report-deps.sh'"`},
 		{"mixed quotes", `"command":"sh scripts/'QA checks'/report-deps.sh"`},
+		{"parameter default", `"command":"sh scripts/report-deps.sh"`},
 		{"here document", `"command":"sh scripts/report-deps.sh"`},
 		{"working directory glob", `"command":"sh scripts/report-deps.sh"`},
 		{"Lua concatenation", `"command":"lua scripts/report-deps.sh"`},
@@ -471,6 +472,9 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 			body := "cat tessl.json\nsh scripts/deeper.sh\n"
 			if tc.name == "concatenated manifest" {
 				body = "print(open('tessl'+'.json').read())\n"
+			}
+			if tc.name == "parameter default" {
+				body = "cat \"${base:-tessl}.json\"\n"
 			}
 			if tc.name == "here document" {
 				body = "cat <<EOF\n# Manifest: $(cat tessl.json)\nEOF\n"
@@ -838,7 +842,7 @@ func TestFinalizeChecksBinarySkillInputs(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cd .claude/skills && echo action=cd && cat */SKILL.md", "sh scripts/lint.sh", "sh scripts/review.sh", "sh scripts/lint", "node scripts/audit.cjs", "python3 scripts/audit.py", "sh -c " + adapter.SingleQuote("cd .claude/skills && echo 'Checking skills' && cat */SKILL.md"), "cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"cd .claude/skills && echo action=cd && cat */SKILL.md", "sh scripts/lint.sh", "sh scripts/review.sh", "sh scripts/lint", "sh scripts/notice.sh", "sh -c 'exec node \"$@\"' sh scripts/audit.cjs", "node scripts/audit.cjs", "python3 scripts/audit.py", "sh -c " + adapter.SingleQuote("cd .claude/skills && echo 'Checking skills' && cat */SKILL.md"), "cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			if err := os.MkdirAll(filepath.Join(root, "-tools", "src"), 0755); err != nil {
@@ -846,6 +850,7 @@ func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
 			}
 			writeProjectFile(t, root, "scripts/lint.sh", "pattern='.claude/skills/*/SKILL.md'; cat $pattern\n")
 			writeProjectFile(t, root, "scripts/lint", "cd .claude/skills\n# cd backup\ncat */SKILL.md\n")
+			writeProjectFile(t, root, "scripts/notice.sh", "cd .claude/skills\n# cd backup\ncat */SKILL.md\ncat <<EOF\nDone\nEOF\n")
 			writeProjectFile(t, root, "scripts/review.sh", "#don't skip this check\ncat .claude/skills/*/SKILL.md\necho 'done'\n")
 			writeProjectFile(t, root, "scripts/audit.cjs", "class Audit { #files = require('node:fs').globSync('.claude/skills/*/SKILL.md'); list() { return this.#files } }\nconsole.log(new Audit().list())\n")
 			writeProjectFile(t, root, "scripts/audit.py", "from pathlib import Path\nfor p in Path('.').glob('*/*/*'):\n    if p.parent == Path('.claude/skills'): print((p / 'SKILL.md').read_text())\n")

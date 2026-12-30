@@ -363,14 +363,17 @@ func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, comput
 // Bare filenames can occur in expressions such as 'tessl'+'.json'.
 // A hyphen belongs to the token so --plugin does not name plugin.json.
 func mentionsStem(text, stem string) bool {
-	const boundaries = "\x00 ./\r\n\t=,;:|&()<>+!@#~"
+	const boundaries = "}{\x00 ./\r\n\t=,;:|&()<>+!@#~"
 	for {
 		i := strings.Index(text, stem)
 		if i < 0 {
 			return false
 		}
 		end := i + len(stem)
-		if (i == 0 || strings.IndexByte(boundaries, text[i-1]) >= 0) &&
+		// The dash in a shell default such as ${base:-tessl} is an
+		// operator even though it is normally part of a flag or filename.
+		fallback := i >= 2 && text[i-2:i] == ":-"
+		if (i == 0 || fallback || strings.IndexByte(boundaries, text[i-1]) >= 0) &&
 			(end == len(text) || strings.IndexByte(boundaries, text[end]) >= 0) {
 			return true
 		}
@@ -552,8 +555,10 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			words = append(words, hookWords.FindAllString(inner, -1)...)
 		}
 	}
-	shell := shellInterpreter.MatchString(argumentOf)
-	for _, word := range words {
+	// Only the first script operand belongs to the interpreter. Arguments
+	// after sh -c include a caller-chosen $0 which may also be named sh.
+	executable := argumentOf
+	for i, word := range words {
 		word = inlineHookText(word)
 		if strings.HasPrefix(word, "-") {
 			if _, value, inline := strings.Cut(word, "="); inline {
@@ -561,9 +566,16 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			}
 		}
 		name := word
-		script := shell && !strings.HasPrefix(name, "-")
-		if !strings.HasPrefix(name, "-") {
-			shell = shellInterpreter.MatchString(name)
+		operand := executable
+		switch {
+		case i == 0 && argumentOf == "":
+			executable = name
+		case strings.HasPrefix(word, "-"):
+			if strings.Contains(strings.TrimPrefix(word, "-"), "c") && shellInterpreter.MatchString(executable) {
+				executable = ""
+			}
+		default:
+			executable = ""
 		}
 		if name == "cd" || name == "pushd" || name == "popd" {
 			retainHookInputs(plan, "$", reason+" (hook changes directory)", cwd)
@@ -641,11 +653,15 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				strings.HasSuffix(name, "/hooks/"+adapter.WindowsHookTranslatorBasename))
 			if !runtime {
 				content := string(file.Content)
-				// Without interpreting here-documents, a leading # may be
-				// live input. Keep the complete text in that case.
 				extension := path.Ext(name)
-				shellFile := script || extension == ".sh" || extension == ".bash" || extension == ".zsh" || extension == ".ksh"
-				if shellFile && !strings.Contains(content, "<<") {
+				shellFile := shellInterpreter.MatchString(operand) || extension == ".sh" || extension == ".bash" || extension == ".zsh" || extension == ".ksh"
+				if shellFile {
+					// A here-document can expand substitutions on lines
+					// beginning with #. Keep that evidence as well as the
+					// directory context of the comment-free script.
+					if strings.Contains(content, "<<") {
+						retainFileInputs(plan, content, through, cwd)
+					}
 					content = shellCommentOrWord.ReplaceAllStringFunc(content, func(token string) string {
 						if strings.HasPrefix(token, "#") {
 							return ""
