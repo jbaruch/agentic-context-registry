@@ -63,7 +63,7 @@ $ acr migrate tessl --dry-run --map example/alpha=github:example/alpha@v1.0.0
 # fixture: tessl-consumer
 # exit: 0
 Would migrate 1 of 1 Tessl packages for codex. Nothing was written.
-Would write agents.yaml, .agents/registry.lock and 4 more files.
+Would write agents.yaml, .agents/registry.lock and generated files.
 To migrate, run
 acr migrate tessl --map 'example/alpha=github:example/alpha@v1.0.0'
 ```
@@ -83,7 +83,7 @@ $ acr migrate tessl --dry-run --map example/alpha=github:example/alpha@v1.0.0
 # fixture: tessl-unmapped
 # exit: 0
 Would migrate 1 of 1 Tessl packages for codex. Nothing was written.
-Would write agents.yaml, .agents/registry.lock and 4 more files.
+Would write agents.yaml, .agents/registry.lock and generated files.
 To migrate, run
 acr migrate tessl --map 'example/alpha=github:example/alpha@v1.0.0'
 ```
@@ -142,7 +142,7 @@ $ acr migrate tessl --vendor-unmapped --dry-run
 # fixture: tessl-unmapped
 # exit: 0
 Would migrate 1 of 1 Tessl packages for codex. Nothing was written.
-Would write agents.yaml, .agents/registry.lock and 4 more files.
+Would write agents.yaml, .agents/registry.lock and generated files.
 Would copy "vendor:example/alpha" to ".agents/vendor/example/alpha".
 To migrate, run
 acr migrate tessl --vendor-unmapped

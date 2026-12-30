@@ -275,7 +275,7 @@ func TestTesslMigrationOutcomes(t *testing.T) {
 	}
 	writeFile(t, root, ".agents/.gitignore", []byte("# owner\n/registry.lock\n"), 0644)
 	_, stderr, exit = runCLI(t, app, args...)
-	if exit != 1 || !strings.Contains(stderr, "Wrote 1 more file.") || strings.Contains(stderr, "No files changed") {
+	if exit != 1 || !strings.Contains(stderr, "Wrote generated files.") || strings.Contains(stderr, "No files changed") {
 		t.Errorf("partial ignore update: %d %s", exit, stderr)
 	}
 	const receipt = ".agents/.acr-applied.json"

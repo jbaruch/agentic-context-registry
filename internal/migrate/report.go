@@ -358,10 +358,12 @@ func FormatChangeSummary(report MigrationReport) (string, bool) {
 			builder.WriteString("Tessl cannot be removed yet. The migration prints how to see why.\n")
 		}
 	case report.Mode == "finalize" && report.DryRun && report.FinalizationReady:
-		fmt.Fprintf(&builder, "Preview only. Would remove %s. Nothing was written or removed.\n", removalSummary(report.Removed))
+		text, places := removalSummary(report.Removed)
+		fmt.Fprintf(&builder, "Preview only. Would remove %s. Nothing was written or removed.\n%s", text, places)
 		writeKeptAndStale(&builder, report, "Would keep")
 	case report.Mode == "finalized":
-		fmt.Fprintf(&builder, "Removed %s.\n", removalSummary(report.Removed))
+		text, places := removalSummary(report.Removed)
+		fmt.Fprintf(&builder, "Removed %s.\n%s", text, places)
 		writeKeptAndStale(&builder, report, "Kept")
 		// The Tessl side of each duplicate hook is gone.
 		notes = slices.DeleteFunc(notes, func(note CoexistenceNote) bool { return note.Code == "duplicate-effect" })
@@ -374,8 +376,9 @@ func FormatChangeSummary(report MigrationReport) (string, bool) {
 }
 
 // removalSummary counts removals and says where they are, naming each path
-// up to its first Tessl-named segment.
-func removalSummary(removed []RemovalRecord) string {
+// up to its first Tessl-named segment. More than four places come back as
+// their own lines.
+func removalSummary(removed []RemovalRecord) (string, string) {
 	unit := "file"
 	var places []string
 	for _, record := range removed {
@@ -398,11 +401,14 @@ func removalSummary(removed []RemovalRecord) string {
 		unit += "s"
 	}
 	text := fmt.Sprintf("%d Tessl %s", len(removed), unit)
-	if len(places) != 0 && len(places) <= 4 {
-		slices.Sort(places)
+	slices.Sort(places)
+	if len(places) > 4 {
+		return text, "  " + strings.Join(places, "\n  ") + "\n"
+	}
+	if len(places) != 0 {
 		text += " from " + andList(places)
 	}
-	return text
+	return text, ""
 }
 
 // writeKeptAndStale lists Tessl output finalization leaves in place and
@@ -502,8 +508,7 @@ func (report MigrationReport) WrittenSummary() string {
 }
 
 func (report MigrationReport) writtenNames() []string {
-	var project, lock bool
-	others := 0
+	var project, lock, others bool
 	for _, op := range report.Plan.Operations {
 		switch {
 		case op.Kind == "preserve" || op.Kind == "remove":
@@ -512,7 +517,7 @@ func (report MigrationReport) writtenNames() []string {
 		case op.Path == dependency.LockFilename:
 			lock = true
 		default:
-			others++
+			others = true
 		}
 	}
 	var named []string
@@ -522,8 +527,8 @@ func (report MigrationReport) writtenNames() []string {
 	if lock {
 		named = append(named, dependency.LockFilename)
 	}
-	if others > 0 {
-		named = append(named, fmt.Sprintf("%d more %s", others, map[bool]string{true: "file", false: "files"}[others == 1]))
+	if others {
+		named = append(named, "generated files")
 	}
 	return named
 }
