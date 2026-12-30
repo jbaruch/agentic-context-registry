@@ -45,16 +45,19 @@ func readAgentReview(reader io.Reader, review agentReview, usage *runnerUsage) (
 		line := jsontext.Value(lines.Bytes())
 		var event struct {
 			runnerUsage
-			Data    jsontext.Value `json:"data"`
-			Type    string         `json:"type"`
-			Event   string         `json:"event"`
-			Message jsontext.Value `json:"message"`
-			Result  jsontext.Value `json:"result"`
+			Data       jsontext.Value `json:"data"`
+			Type       string         `json:"type"`
+			Event      string         `json:"event"`
+			Message    jsontext.Value `json:"message"`
+			Result     jsontext.Value `json:"result"`
+			StepUpdate jsontext.Value `json:"step_update"`
 		}
 		err := json.Unmarshal(line, &event)
 		if err == nil {
 			var nested runnerUsage
 			switch {
+			case review.runner == "antigravity" && event.Event == "step_update" && event.StepUpdate.Kind() == '{':
+				err = json.Unmarshal(event.StepUpdate, &nested)
 			case review.runner == "antigravity" && event.Event == "result":
 				err = json.Unmarshal(event.Result, &nested)
 			case event.Type == "assistant" && event.Message.Kind() == '{':
@@ -72,18 +75,15 @@ func readAgentReview(reader io.Reader, review agentReview, usage *runnerUsage) (
 			usage.observe(nested)
 			usage.observe(event.runnerUsage)
 		}
-		if err != nil {
-			if failure == nil {
-				failure = errInvalidResponse
-			}
-			continue
+		eventErr := review.consume(line)
+		if stopsReview(eventErr) {
+			return nil, "", eventErr
 		}
 		if failure == nil {
-			kind := event.Type
-			if review.runner == "antigravity" {
-				kind = event.Event
+			failure = eventErr
+			if err != nil {
+				failure = errInvalidResponse
 			}
-			failure = review.consume(kind, line)
 		}
 	}
 	switch {
@@ -103,19 +103,28 @@ func readAgentReview(reader io.Reader, review agentReview, usage *runnerUsage) (
 	return []byte(review.text), review.model, nil
 }
 
-func (r *agentReview) consume(kind string, line []byte) error {
-	if kind == "" {
-		return errInvalidResponse
-	}
+func stopsReview(err error) bool {
+	return errors.Is(err, errAgentActivity) || errors.Is(err, errCodexActivity) ||
+		errors.Is(err, errClaudeInventory) || errors.Is(err, errMissingClaudeInventory)
+}
+
+func (r *agentReview) consume(line []byte) error {
 	var fields map[string]any
 	if json.Unmarshal(line, &fields) != nil {
 		return errInvalidResponse
+	}
+	kind, _ := fields["type"].(string)
+	if r.runner == "antigravity" {
+		kind, _ = fields["event"].(string)
 	}
 	if isolatedActivity(fields) {
 		if r.runner == "codex" && strings.HasPrefix(kind, "item.") {
 			return errCodexActivity
 		}
 		return errAgentActivity
+	}
+	if kind == "" {
+		return errInvalidResponse
 	}
 	if kind == "error" {
 		r.pending = errAgentFailed
@@ -142,7 +151,7 @@ func (r *agentReview) consume(kind string, line []byte) error {
 	case "copilot":
 		return r.copilotEvent(kind, line)
 	default:
-		return r.messageEvent(kind, line)
+		return r.messageEvent(kind, fields, line)
 	}
 }
 
@@ -233,7 +242,7 @@ func activityName(name string) bool {
 	name = eventSeparators.Replace(strings.ToLower(name))
 	switch name {
 	case "tool", "permission", "can_use_tool", "command_execution", "file_change", "web_search", "apply_patch",
-		"files_persisted", "local_command_output", "plugin_install", "background_tasks_changed":
+		"files_persisted", "local_command_output", "todo_list", "interaction_query", "background_shell_timeout", "plugin_install", "background_tasks_changed":
 		return true
 	}
 	name = "_" + name + "_"
@@ -300,7 +309,9 @@ func (r *agentReview) copilotEvent(kind string, line []byte) error {
 			}
 			return errAgentFailed
 		}
-		r.pending = nil
+		if r.answered {
+			r.pending = nil
+		}
 	}
 	return nil
 }

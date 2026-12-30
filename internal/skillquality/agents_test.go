@@ -3,6 +3,7 @@
 package skillquality
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
@@ -188,7 +191,8 @@ fi
 					wantError = "review_response_invalid"
 				case "usage before failure":
 					stream = `{"type":"assistant.usage","data":{"model":"reported","inputTokens":17,"outputTokens":9}}
-{"type":"session.error"}`
+{"type":"session.error"}
+{"type":"result","exitCode":0}`
 					wantError = "review_runner_unavailable"
 				case "second answer":
 					stream = `{"type":"assistant.message","data":{"content":"first answer"}}` + "\n" + stream
@@ -224,7 +228,7 @@ fi
 					}
 					stream = fmt.Sprintf(`{"type":"usage","subtype":%q}`, subtype) + "\n" + stream
 				case "tool attempt":
-					stream = agent.tool + "\n" + stream
+					stream = `{"type":"usage","event":"usage","usage":{"tokens":7}}` + "\n" + agent.tool + "\n" + stream
 					wantError = "review_response_invalid"
 				}
 				writeFile(t, exe+".events", stream)
@@ -483,6 +487,77 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":` 
 			}
 			if original, err := os.ReadFile(path); err != nil || string(original) != config {
 				t.Fatalf("source config changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestReviewStopsBlockedGroup(t *testing.T) {
+	for _, tc := range []struct{ runner, event, failure string }{
+		{"claude", `{"type":"assistant","message":{"content":[{"type":"tool_use"}]}}`, "tool"},
+		{"claude", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "inventory"},
+		{"codex", `{"type":"item.started","item":{"type":"tool_call"}}`, "tool"},
+		{"codex", `{"type":"item.updated","item":{"type":"todo_list"}}`, "tool"},
+		{"cursor", `{"type":"tool_call","subtype":"started"}`, "tool"},
+		{"antigravity", `{"event":"step_update","step_update":{"step_type":"tool"}}`, "tool"},
+		{"cursor", `{"type":"interaction_query","subtype":"request","query_type":"webFetchRequest"}`, "tool"},
+		{"antigravity", `{"event":"step_update","step_update":{"subagent_info":{"subagents":[]}}}`, "tool"},
+		{"grok", `{"type":"tool_call"}`, "tool"},
+		{"copilot", `{"type":"assistant.message","data":{"toolRequests":[{"name":"read"}]}}`, "tool"},
+	} {
+		t.Run(tc.runner+"/"+tc.failure, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "fake")
+			block := blockReview(t, path)
+			accounting := `{"type":"usage","usage":{"tokens":7}}`
+			if tc.runner == "antigravity" {
+				accounting = `{"event":"step_update","step_update":{"step_type":"agent_response","usage":{"tokens":7}}}`
+			}
+			script := `#!/bin/bash
+set -euo pipefail
+if [[ $1 == mcp ]]; then echo '{"mcpServers":{}}'; exit 0; fi
+/bin/cat >/dev/null
+(
+  if read -r -t 2 release < "$0.block"; then exit 0; fi
+  echo second > "$0.second"
+  echo '` + tc.event + `'
+) &
+echo "$$ $!" > "$0.pids"
+echo 'malformed progress'
+echo '` + accounting + `'
+echo '` + tc.event + `'
+` + block
+			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			var usage runnerUsage
+			start := time.Now()
+			_, _, err := runNativeReview(ctx, nil, agentReview{runner: tc.runner}, path, []string{"review"}, nil, &usage)
+			elapsed := time.Since(start)
+			if elapsed >= 2*time.Second || err == nil || !strings.Contains(err.Error(), tc.failure) || string(usage.Usage["tokens"]) != "7" {
+				t.Errorf("returned in %v with %v and usage %+v", elapsed, err, usage)
+			}
+			data, err := os.ReadFile(path + ".pids")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var leader, child int
+			if _, err := fmt.Sscan(string(data), &leader, &child); err != nil || leader <= 1 || child <= 1 {
+				t.Fatalf("invalid fake PIDs %q", data)
+			}
+			for _, pid := range []int{-leader, child} {
+				for deadline := time.Now().Add(time.Second); syscall.Kill(pid, 0) == nil && time.Now().Before(deadline); {
+					time.Sleep(time.Millisecond)
+				}
+				if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+					t.Errorf("fake group or child %d survived: %v", pid, err)
+				}
+			}
+			t.Logf("blocked review returned in %v", elapsed)
+			if _, err := os.Stat(path + ".second"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("second tool call marker: %v", err)
 			}
 		})
 	}

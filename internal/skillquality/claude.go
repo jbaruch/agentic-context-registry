@@ -14,6 +14,10 @@ import (
 // Reported IDs appear verbatim in the terminal, including context suffixes.
 var reportedModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$`)
 
+var errClaudeInventory = diagnostic.WithAdvice(errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory"), "check restricted mode support")
+
+var errMissingClaudeInventory = diagnostic.WithAdvice(errors.New("Claude Code omitted its restricted session inventory"), "check CLI compatibility")
+
 type claudeRunner struct {
 	executable string
 	input      *cli.Invocation
@@ -30,7 +34,10 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage
 }
 
 // Claude, Cursor and Grok use the same message and result envelopes.
-func (r *agentReview) messageEvent(kind string, line []byte) error {
+func (r *agentReview) messageEvent(kind string, fields map[string]any, line []byte) error {
+	if r.runner == "claude" && kind == "result" && !r.started {
+		return errMissingClaudeInventory
+	}
 	var e struct {
 		Subtype string           `json:"subtype"`
 		Model   string           `json:"model"`
@@ -45,6 +52,9 @@ func (r *agentReview) messageEvent(kind string, line []byte) error {
 	switch kind {
 	case "system", "assistant", "result":
 		if json.Unmarshal(line, &e) != nil {
+			if r.runner == "claude" && kind == "system" && fields["subtype"] == "init" {
+				return errClaudeInventory
+			}
 			return errInvalidResponse
 		}
 	default:
@@ -56,13 +66,10 @@ func (r *agentReview) messageEvent(kind string, line []byte) error {
 			return nil
 		}
 		if r.runner == "claude" && (r.started || (e.Model != "" && !reportedModel.MatchString(e.Model)) || e.Tools == nil || len(e.Tools) != 0 || e.MCP == nil || len(e.MCP) != 0) {
-			return diagnostic.WithAdvice(errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory"), "check restricted mode support")
+			return errClaudeInventory
 		}
 		r.started = true
 	case "result":
-		if r.runner == "claude" && !r.started {
-			return diagnostic.WithAdvice(errors.New("Claude Code omitted its restricted session inventory"), "check CLI compatibility")
-		}
 		if e.Subtype != "success" || (e.IsError == nil && r.runner == "claude") || (e.IsError != nil && *e.IsError) {
 			return errAgentFailed
 		}

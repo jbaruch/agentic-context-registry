@@ -48,6 +48,7 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, review agentRev
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, args...)
+	configureReviewGroup(cmd)
 	cmd.Dir = dir
 	if name == "cursor" {
 		// Scope the trust marker and CLI approval settings to this session.
@@ -111,10 +112,17 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, review agentRev
 		return nil, "", diagnostic.WithAdvice(errors.New("cannot start "+name), "check the native installation")
 	}
 	response, model, err = readAgentReview(stdout, review, usage)
-	// At the size limit stdout may still be open and the writer blocked.
-	if errors.Is(err, errStreamLimit) {
-		cancel()
+	// Stop before Wait, even if the group leader has already exited.
+	if errors.Is(err, errStreamLimit) || stopsReview(err) {
+		stopErr := cmd.Cancel()
 		_ = cmd.Wait()
+		if errors.Is(err, errMissingClaudeInventory) && stderr.failure != "" {
+			// Startup failures can explain why Claude supplied no inventory.
+			err = errors.Join(err, nativeFailure(name, stderr.failure, nil, nil))
+		}
+		if stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {
+			err = errors.Join(err, stopErr)
+		}
 		return nil, "", err
 	}
 	waitErr := cmd.Wait()

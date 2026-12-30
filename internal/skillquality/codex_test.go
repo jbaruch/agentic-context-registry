@@ -79,7 +79,7 @@ printf '%s\n' "$@" > "$0.args"
 			code, stdout, stderr := runReviewFixture(t, dir, project, mode, options...)
 			if tc.name != "success" && tc.name != "native reroute" && tc.name != "default model" && tc.name != "unconfirmed override" {
 				expected := "review_runner_unavailable"
-				if (tc.name == "invalid answer" || tc.name == "tool attempt") && !strings.Contains(stderr, `"usage":{"cached_input_tokens":7}`) {
+				if tc.name == "invalid answer" && !strings.Contains(stderr, `"usage":{"cached_input_tokens":7}`) {
 					t.Fatal(stderr)
 				}
 				if tc.name == "malformed" || tc.name == "invalid answer" || tc.name == "two finals" {
