@@ -405,6 +405,7 @@ func TestAuthorDiagnostics(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "other", "SKILL.md"), reviewSkill)
 	exit, _, diag = runFixtureCLI(t, bin, "", nil, "review", "--runner", "claude", "--project", dir)
 	if exit != 1 || !strings.Contains(diag, "alpha/SKILL.md") || !strings.Contains(diag, "provide nonempty skill text") ||
+		strings.Count(diag, "demo/SKILL.md: not reviewed") != 1 || strings.Count(diag, "other/SKILL.md: not reviewed") != 1 ||
 		strings.Count(diag, "0 of 3 skills reviewed") != 1 || strings.Count(diag, "claude unavailable") != 1 || strings.Contains(diag, "review_runner_unavailable") {
 		t.Errorf("missing runner after empty skill: %d %s", exit, diag)
 	}
