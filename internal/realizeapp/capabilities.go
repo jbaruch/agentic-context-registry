@@ -95,11 +95,6 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			return capabilityError(ctx, refused, command, true)
 		}
 	}
-	// A refused install can send the user to init before its skills enter the lock.
-	confirm, _ := ctx.Value(sharingConfirmationKey{}).(func(context.Context) error)
-	if command == cli.CommandInit && confirm != nil && skills == 0 && slices.Contains(project.Agents, "antigravity") {
-		project.SharedSkills = true
-	}
 	if project.SharedSkills {
 		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 		if skills > 0 && (!originalSharing || command == cli.CommandInstall) {
@@ -108,11 +103,10 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			}
 		}
 		if !originalSharing {
-			if confirm != nil {
+			if confirm, _ := ctx.Value(sharingConfirmationKey{}).(func(context.Context) error); confirm != nil {
 				return confirm(ctx)
 			}
-			project := cli.RecoveryProject(ctx, root.Name())
-			return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("Antigravity needs sharedSkills enabled to load plugin skills from .agents/skills. Nothing was written. Review sharing with\n%s\nTo opt in explicitly, pass --shared-skills.", cli.ProjectCommand(project, "acr", "init"))
+			return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("Antigravity needs sharedSkills enabled to load plugin skills. Nothing was written. To share plugin skills with agents that read .agents/skills, run\n%s", cli.InitRecoveryCommand(ctx, project.Agents, true))
 		}
 	}
 	return nil
