@@ -13,6 +13,8 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
+const copilotModel = "gpt-5.4"
+
 type preview struct {
 	Run             bool       `json:"run"`
 	Package         string     `json:"package"`
@@ -34,6 +36,16 @@ type hook struct {
 	Event manifest.HookEvent `json:"event"`
 }
 
+func evalRefusal(agent string) string {
+	switch agent {
+	case "cursor":
+		return cursorRefusal
+	case "antigravity":
+		return antigravityRefusal
+	}
+	return ""
+}
+
 func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli.Result {
 	pairs := len(scenarios) * input.EvalRepeats
 	p := preview{
@@ -46,13 +58,20 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 	var out strings.Builder
 	var notices []cli.Notice
 
-	fmt.Fprintf(&out, "Preview only. No agents or hooks ran.\n%s %s: %s × %d repeats × 4 = %d invocations, up to %d minutes of agent time.\n", pkg.Name, pkg.Version, count(len(scenarios), "scenario", "scenarios"), p.Repeats, p.Invocations, p.MaxAgentMinutes)
+	out.WriteString("Preview only. No agents or hooks ran.\n")
+	refusal := evalRefusal(input.EvalRunner)
+	if refusal != "" {
+		p.Invocations, p.MaxAgentMinutes = 0, 0
+		fmt.Fprintf(&out, "%s %s: 0 invocations.\n", pkg.Name, pkg.Version)
+	} else {
+		fmt.Fprintf(&out, "%s %s: %s × %d repeats × 4 = %d invocations, up to %d minutes of agent time.\n", pkg.Name, pkg.Version, count(len(scenarios), "scenario", "scenarios"), p.Repeats, p.Invocations, p.MaxAgentMinutes)
+	}
 	if input.EvalRunner != "" {
 		p.Agent = &input.EvalRunner
-		if slices.Contains(p.Runners, input.EvalRunner) {
+		if refusal != "" {
+			fmt.Fprintf(&out, "Selected runner: %s (preview only).\n", input.EvalRunner)
+		} else if slices.Contains(p.Runners, input.EvalRunner) {
 			fmt.Fprintf(&out, "Selected runner: %s (available).\n", input.EvalRunner)
-		} else if input.EvalRunner == "cursor" {
-			out.WriteString("Selected runner: cursor (undetected).\n")
 		} else {
 			fmt.Fprintf(&out, "Selected runner %s is unavailable on this machine.\n", input.EvalRunner)
 		}
@@ -75,18 +94,19 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 	if input.EvalRunner != "" {
 		notice("eval_activation_unverified", "Activation unverified: preview skips version checks.")
 	}
-	notice("eval_preview", "User settings and instructions may affect both solves.")
+	if input.EvalRunner == "copilot" {
+		notice("eval_preview", "Copilot uses "+copilotModel+" with an isolated home. Supply a Copilot token through COPILOT_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN.")
+	} else if refusal == "" {
+		notice("eval_preview", "User settings and instructions may affect both solves.")
+	}
 	if input.EvalRunner == "codex" {
 		notice("eval_preview", "Codex may solve read-only. Its judge uses the default model and can read local files.")
 	}
-	if input.EvalRunner == "cursor" {
-		if !slices.Contains(p.Runners, "cursor") {
-			notice("eval_preview", "Preview found neither cursor-agent nor cursor on PATH. Only acr review --runner cursor runs agent --help to identify the agent command.")
-		}
-		notice("eval_runner_unavailable", cursorRefusal)
+	if input.EvalRunner == "cursor" && !slices.Contains(p.Runners, "cursor") {
+		notice("eval_preview", "Preview found neither cursor-agent nor cursor on PATH. Only acr review --runner cursor runs agent --help to identify the agent command.")
 	}
-	if input.EvalRunner == "antigravity" {
-		notice("eval_runner_unavailable", antigravityRefusal)
+	if refusal != "" {
+		notice("eval_runner_unavailable", refusal)
 	}
 	if input.EvalSkill != "" {
 		notice("eval_preview", "Only the selected skill and package hooks are included. Hooks that depend on other artifacts may fail.")
