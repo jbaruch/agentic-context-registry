@@ -194,6 +194,7 @@ var NoticeCodes = []string{
 	CodeAgentPluginWarning,
 	CodeArchiveCacheUnavailable,
 	"restart_required",
+	"review_mcp_inventory_unavailable",
 	"shared_file_requires_commit",
 	"stale_transaction_staging",
 	"stage_tracked_realization",

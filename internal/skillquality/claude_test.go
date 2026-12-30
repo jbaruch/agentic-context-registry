@@ -21,12 +21,7 @@ const claudeInit = `{"type":"system","subtype":"init","model":"fixture-model","t
 func fakeClaude(t *testing.T, body string) (claudeRunner, string) {
 	t.Helper()
 	path := claudeScript(t, body)
-	t.Setenv("PATH", filepath.Dir(path))
-	r, err := newClaudeRunner()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r, path
+	return claudeRunner{executable: path}, path
 }
 
 func claudeScript(t *testing.T, body string) string {
@@ -52,16 +47,15 @@ files=(*)
 printf '%s' "$PWD" > "$0.cwd"
 printf '%s\0' "$@" > "$0.args"
 /bin/cat > "$0.stdin"
-printf '%s\n' '`+claudeInit+`' '{"type":"assistant","message":{}}'
+printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt":1,"error_status":429}' '{"type":"assistant","message":{"model":"native-scorer"}}'
 /bin/cat "$0.result"
 `)
 	writeFile(t, path+".result", string(result))
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
-	t.Setenv("TMPDIR", t.TempDir())
 	r.input = &cli.Invocation{ProjectDirectory: project, SkillPath: "demo"}
 	response, model, err := r.run(t.Context(), []byte(reviewSkill))
-	if err != nil || string(response) != goodAnswer || model != "fixture-model" {
+	if err != nil || string(response) != goodAnswer || model != "native-scorer" {
 		t.Fatalf("native review failed: model=%q err=%v", model, err)
 	}
 	if _, _, err := parseReview(response, normalizedLines([]byte(reviewSkill))); err != nil {
@@ -76,7 +70,7 @@ printf '%s\n' '`+claudeInit+`' '{"type":"assistant","message":{}}'
 		return data
 	}
 	args := strings.Split(strings.TrimSuffix(string(read(".args")), "\x00"), "\x00")
-	want := []string{"-p", "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "", "--no-session-persistence", "--output-format", "stream-json", "--verbose"}
+	want := []string{"-p", "--restricted", "--safe-mode", "--settings", `{"disableAllHooks":true}`, "--include-hook-events", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "", "--no-session-persistence", "--output-format", "stream-json", "--verbose"}
 	if !slices.Equal(args, want) {
 		t.Fatalf("args = %q", args)
 	}
@@ -90,7 +84,9 @@ printf '%s\n' '`+claudeInit+`' '{"type":"assistant","message":{}}'
 
 func TestClaudeStderrOnlyFailure(t *testing.T) {
 	for _, tc := range []struct{ message, want string }{
-		{strings.Repeat("warning: private-output\n", 54) + "Unknown model: private-output", "unknown model"},
+		{strings.Repeat("warning: private-output\n", 540) + "Unknown model: private-output", "unknown model"},
+		{"authentication successful", "exited unsuccessfully"},
+		{"authentication failed", "sign in"},
 		{"private-output", "exited unsuccessfully"},
 	} {
 		r := claudeRunner{executable: claudeScript(t, "echo '"+tc.message+"' >&2\nexit 1")}
@@ -109,6 +105,9 @@ func TestClaudeNativeFailures(t *testing.T) {
 		exit         string
 		canceled     bool
 	}{
+		{"tool attempt", claudeInit + "\n" + `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write"}]}}` + "\n" + success, "0", false},
+		{"missing login", `{"type":"result","subtype":"error_during_execution","is_error":true}`, "1", false},
+		{"unknown model", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true,"result":"private-output"}`, "1", false},
 		{"missing init", success, "0", false},
 		{"missing inventory", strings.Replace(claudeInit, `"tools":[]`, `"other":[]`, 1) + "\n" + success, "0", false},
 		{"null MCP", strings.Replace(claudeInit, `"mcp_servers":[]`, `"mcp_servers":null`, 1) + "\n" + success, "0", false},
@@ -171,13 +170,26 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 		{filepath.Join(external, "demo"), []string{filepath.Join(external, "demo")}},
 		{filepath.Join(checkout, "scratch"), nil},
 	} {
-		t.Setenv("TMPDIR", tc.temp)
-		_, stderr := runQuality(t, application{}, project, 1, append([]string{"review", "--runner", "claude", "--json"}, tc.args...)...)
-		if !strings.Contains(stderr, "review_runner_unavailable") || !strings.Contains(stderr, "set TMPDIR") {
+		exit, _, stderr := runFixtureCLI(t, filepath.Dir(executable), "", []string{"TMPDIR=" + tc.temp}, append([]string{"review", "--project", project, "--runner", "claude", "--json"}, tc.args...)...)
+		if exit != 1 || !strings.Contains(stderr, "review_runner_unavailable") || !strings.Contains(stderr, "set TMPDIR") {
 			t.Fatalf("missing actionable temp refusal: %s", stderr)
 		}
 		if _, err := os.Stat(executable + ".started"); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("Claude launched or marker inaccessible: %v", err)
 		}
+	}
+}
+
+func TestClaudeReviewInterruption(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\n"+interruptReview+blockReview(t, path)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
+	exit, _, stderr := runReviewFixture(t, filepath.Dir(path), project, "interrupt", "SKILL.md", "--runner", "claude")
+	if exit != 1 || !strings.Contains(stderr, "context canceled") {
+		t.Fatalf("interruption: %d %s", exit, stderr)
 	}
 }

@@ -81,18 +81,17 @@ type reviewAnswer struct {
 type reviewResult struct {
 	RubricVersion string `json:"rubric_version"`
 	Runner        string `json:"runner"`
-	Model         string `json:"model"`
+	Model         string `json:"model,omitzero"`
 	InputDigest   string `json:"input_digest"`
 	Total         *int   `json:"total"`
 	MaxTotal      int    `json:"max_total"`
 	reviewAnswer
 }
 
-var errInvalidResponse = errors.New("invalid Claude Code review response")
+var errInvalidResponse = errors.New("invalid native review response")
 
 func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root) (cli.Result, error) {
-	singleSkill := root == nil
-	if singleSkill {
+	if root == nil {
 		path, err := skillFile(invocation.ProjectDirectory, invocation.SkillPath)
 		if err != nil {
 			return cli.Result{}, skillReadError(invocation.SkillPath, err)
@@ -115,12 +114,6 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 	if err != nil {
 		return cli.Result{}, skillReadError(invocation.SkillPath, err)
 	}
-	if runner == nil {
-		runner, err = newClaudeRunner()
-		if err != nil {
-			return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
-		}
-	}
 	response, model, err := runner.run(ctx, prompt)
 	if err != nil {
 		if errors.Is(err, errInvalidResponse) {
@@ -128,10 +121,10 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 		}
 		if errors.Is(err, context.Canceled) {
 			return cli.Result{}, adviceRefusal(cli.ExitOperational, "review_runner_unavailable",
-				fmt.Sprintf("Claude Code review interrupted (%s)", err), "To score this skill, run the review again.", err)
+				fmt.Sprintf("%s review interrupted (%s)", invocation.SkillReviewRunner, err), "To score this skill, run the review again.", err)
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("Claude Code review interrupted (%s)", err)
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("%s review interrupted (%s)", invocation.SkillReviewRunner, err)
 		}
 		return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
 	}
@@ -139,11 +132,14 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 	if err != nil {
 		return cli.Result{}, invalidReview(err)
 	}
-	if !reportedModel.MatchString(model) {
-		return cli.Result{}, invalidReview(errors.New("Claude Code did not identify the review model"))
+	if model == "" {
+		model = invocation.SkillReviewModel
+	}
+	if model != "" && !brief(model, 100) {
+		return cli.Result{}, invalidReview(errors.New("invalid model name in review"))
 	}
 	out := reviewResult{
-		RubricVersion: rubricVersion, Runner: "claude", Model: model,
+		RubricVersion: rubricVersion, Runner: invocation.SkillReviewRunner, Model: model,
 		InputDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
 		Total:       total, MaxTotal: 16, reviewAnswer: answer,
 	}
@@ -151,7 +147,7 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 }
 
 func invalidReview(err error) error {
-	return cli.Error{ExitCode: cli.ExitOperational, Code: "review_response_invalid", Cause: err, Actionable: true}.WithMessage("Claude Code returned no usable review (%s)\ncheck CLI compatibility before rerunning", err)
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "review_response_invalid", Cause: err, Actionable: true}.WithMessage("Runner returned no usable review (%s)\ncheck CLI compatibility before rerunning", err)
 }
 
 func reviewPrompt(lines []string) ([]byte, error) {
@@ -310,7 +306,11 @@ func (a reviewAnswer) ratings() [4]namedRating {
 
 func renderReview(result reviewResult) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "Skill writing review %s (%s, %s)\nInput %s\n", result.RubricVersion, result.Runner, result.Model, result.InputDigest)
+	model := result.Model
+	if model == "" {
+		model = "model unreported"
+	}
+	fmt.Fprintf(&out, "Skill writing review %s (%s, %s)\nInput %s\n", result.RubricVersion, result.Runner, model, result.InputDigest)
 	for _, field := range result.ratings() {
 		score := string(field.rating.Score) + "/4"
 		if string(field.rating.Score) == "null" {
