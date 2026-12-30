@@ -215,9 +215,9 @@ follow the [manual migration steps](preservation.md#migrate-project-instructions
 
 Row commands appear only when every declared package has a recognized lock and local and vendored content matches it. Local directories also need authorization on this machine.
 
-When a package needs attention, both commands name each affected package and its reason. JSON includes the same guidance in a `dependency_needs_attention` notice. Restore a reviewed or committed lock first. For an unlocked Tessl package, the displayed install names its exact request or `@latest` to preserve its policy and any hold. If several packages need incompatible repairs, restore their pins together and resolve local prerequisites before retrying.
+When a package needs attention, both commands name the package and describe the problem. A single project-wide `acr install --project PATH` follows the affected rows. This also updates packages tracking latest under the normal install policy. Install reports any decision it needs, such as authorizing a named directory on this machine or restoring a reviewed Tessl pin. JSON includes the repair guidance in a `dependency_needs_attention` notice, including for pins that would otherwise be absent from `outdated`.
 
-In a healthy project, run `acr update --json` for `update` rows. A `held` row has nothing to resume yet. Run `acr resume` only for `beyond-barrier` rows using their `resumeCommand`.
+In a healthy project, use the row's `updateCommand` for an update or its `resumeCommand` to resume a release beyond a rollback barrier. A `held` row has nothing to resume yet.
 
 On a nonzero exit with `ok: false`, read `error.code` on stderr. On success (exit 0, `ok: true`), `result.changed` reports whether dependency state changed (or would change with `--dry-run`). It can be `true` with no moved rows. Realization can still run when it is `false`. In the JSON report, `--lock-only` omits only `result.realization`.
 

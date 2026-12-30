@@ -164,7 +164,7 @@ func TestLocalInstallRefreshAndMachineBinding(t *testing.T) {
 	if err != nil || len(outdated.Dependencies) != 1 || outdated.Dependencies[0].Actionable() || outdated.Dependencies[0].Status != OutdatedLocal {
 		t.Fatalf("outdated report: %+v %v", outdated, err)
 	}
-	if message := outdatedMessage(outdated, "."); !strings.HasPrefix(message, "github:owner/plugin: local directory is not authorized") {
+	if message := outdatedMessage(outdated, "."); !strings.HasPrefix(message, "github:owner/plugin: local directory \""+source+"\" is not authorized on this machine") {
 		t.Fatalf("outdated message for local dependency: %q", message)
 	}
 	result, err = service.InstallLocal(ctx, project, source, false)

@@ -515,108 +515,74 @@ func RecoveryAdvice(project string, state State) string {
 	return describeDependencies(project, state).recovery
 }
 
-// A targeted action can still resolve siblings. Offer it only when every
-// declaration has a known lock and its machine-local prerequisites are ready.
 func describeDependencies(project string, state State) dependencyList {
-	list := dependencyList{rows: make([]DependencyStatus, len(state.Project.Dependencies))}
-	var reasons, targets []string
-	var remove string
-	var blocked bool
-	for i, d := range state.Project.Dependencies {
-		row := &list.rows[i]
-		row.Declaration, row.Locked = d, lockFor(state, d.Source)
-		repair := row.healthProblem(project)
-		if repair.reason == "" {
-			continue
+	list := dependencyList{rows: make([]DependencyStatus, 0, len(state.Project.Dependencies))}
+	var problems []string
+	var latest bool
+	for _, d := range state.Project.Dependencies {
+		row := DependencyStatus{Declaration: d, Locked: lockFor(state, d.Source)}
+		row.Problem = row.problem(project)
+		if row.Locked == nil && row.Problem != "not locked" {
+			row.Problem = "not locked. " + row.Problem
 		}
-		reasons = append(reasons, diagnostic.Escape(d.Source)+": "+repair.reason)
-		remove = repair.remove
-		if repair.target != "" {
-			targets = append(targets, repair.target)
+		if row.Problem != "" {
+			problems = append(problems, diagnostic.Escape(d.Source)+": "+row.Problem)
 		}
-		blocked = blocked || repair.blocked
+		latest = latest || d.Requested == "latest" && d.Hold == nil
+		list.rows = append(list.rows, row)
 	}
-	if len(reasons) == 1 && remove != "" {
-		reasons[0] += ", or remove the dependency with " + remove
-	}
-	if len(reasons) > 0 {
-		closing := "If " + LockFilename + " was reviewed or committed, restore it first."
-		switch {
-		case len(targets) > 1:
-			// A targeted install still needs its siblings' pins and local authorizations.
-			closing += " Restore missing pins together and authorize local paths before retrying."
-		case !blocked:
-			args := append([]string{"acr", "install"}, targets...)
-			closing += " Then run " + cli.ProjectCommand(project, args...)
+	if len(problems) > 0 {
+		line := "To repair, run " + cli.ProjectCommand(project, "acr", "install")
+		if latest {
+			line = "This also updates packages tracking latest. " + line
 		}
-		list.recovery = strings.Join(append(reasons, closing), "\n")
+		list.recovery = strings.Join(append(problems, line), "\n")
 	}
 	return list
 }
 
-type dependencyRepair struct {
-	reason, target, remove string
-	blocked                bool
-}
-
-func (status *DependencyStatus) healthProblem(project string) dependencyRepair {
+func (status *DependencyStatus) problem(project string) string {
 	d := status.Declaration
 	if d.Requested == RequestedLocal {
-		return status.localProblem(project)
-	}
-	if status.Locked == nil {
-		if strings.HasPrefix(d.Source, "tessl:") {
-			return dependencyRepair{reason: "not locked", target: d.Source + "@" + d.Requested}
-		}
-		if d.Requested == "vendored" {
-			if _, err := rebuildVendorLock(project, d); err != nil {
-				return dependencyRepair{reason: "not locked. Restore the vendored tree from version control", blocked: true}
+		root, err := authorizeLocal(project, d)
+		var local *LocalSourceError
+		if err != nil && !(errors.As(err, &local) && local.storeUnavailable) {
+			err = fmt.Errorf("local directory %q is not authorized on this machine", d.Path)
+			if _, pathErr := localRoot(project, d.Path); pathErr != nil {
+				err = fmt.Errorf("local directory %q is missing or inaccessible", d.Path)
 			}
 		}
-		return dependencyRepair{reason: "not locked"}
-	}
-	switch status.Locked.Kind {
-	case ResolutionRelease, ResolutionCommit, ResolutionVersion:
-		return dependencyRepair{}
-	case ResolutionVendor:
-		if _, _, err := materializeVendor(project, *status.Locked); err == nil {
-			return dependencyRepair{}
+		status.LocalAuthorization, status.localAuthorizationText = localNotice(d, status.Locked != nil, err)
+		if err != nil {
+			if local != nil && local.storeUnavailable {
+				return "local authorization store is unavailable"
+			}
+			return err.Error()
 		}
-		return dependencyRepair{reason: "vendored content is missing or differs from the lock. Restore the vendored tree from version control", blocked: true}
-	default:
-		return dependencyRepair{reason: "unrecognized lock kind " + cli.DiagnosticToken(string(status.Locked.Kind)) + ". Restore the reviewed lock", blocked: true}
-	}
-}
-
-func (status *DependencyStatus) localProblem(project string) dependencyRepair {
-	d := status.Declaration
-	root, err := authorizeLocal(project, d)
-	var local *LocalSourceError
-	if err != nil && !(errors.As(err, &local) && local.storeUnavailable) {
-		err = errors.New("local directory is not authorized on this machine")
-	}
-	status.LocalAuthorization, status.localAuthorizationText = localNotice(d, status.Locked != nil, err)
-	if err != nil {
-		if _, pathErr := localRoot(project, d.Path); pathErr != nil {
-			return dependencyRepair{reason: "local directory " + cli.DiagnosticToken(d.Path) + " is unavailable. Restore it", remove: cli.ProjectCommand(project, "acr", "uninstall", d.Source), blocked: true}
+		if status.Locked != nil {
+			_, actual, cleanup, err := snapshotLocal(root)
+			if err != nil {
+				return "local files could not be read or validated"
+			}
+			if err := cleanup(); err != nil {
+				return diagnostic.Escape(err.Error())
+			}
+			if !status.Locked.matchesLocalContent(actual) {
+				return "local files changed"
+			}
 		}
-		if local != nil && local.storeUnavailable {
-			return dependencyRepair{reason: "this machine's local authorization store is unavailable. Correct the authorization store location or permissions", blocked: true}
-		}
-		return dependencyRepair{reason: err.Error(), target: localInstallArgument(d.Path)}
-	}
-	_, actual, cleanup, err := snapshotLocal(root)
-	if err != nil {
-		return dependencyRepair{reason: "local package files could not be read or validated. Check the manifest and file permissions", blocked: true}
-	}
-	if err := cleanup(); err != nil {
-		return dependencyRepair{reason: "could not remove the temporary copy used to check local files. Check temporary directory permissions", blocked: true}
 	}
 	if status.Locked == nil {
-		return dependencyRepair{reason: "not locked"}
+		return "not locked"
 	}
-	if !status.Locked.matchesLocalContent(actual) {
-		return dependencyRepair{reason: "local files no longer match the lock"}
+	switch status.Locked.Kind {
+	case ResolutionVendor:
+		if _, _, err := materializeVendor(project, *status.Locked); err != nil {
+			return "vendored content is missing or differs from the lock"
+		}
+	case ResolutionRelease, ResolutionCommit, ResolutionVersion, ResolutionLocal:
+	default:
+		return "unrecognized lock kind " + cli.DiagnosticToken(string(status.Locked.Kind))
 	}
-	return dependencyRepair{}
+	return ""
 }

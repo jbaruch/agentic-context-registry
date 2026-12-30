@@ -357,11 +357,7 @@ func TestUnlockedDescriptions(t *testing.T) {
 	} {
 		row := DependencyStatus{Declaration: Declaration{Source: tc.source, Requested: tc.request}}
 		got := describeDependencies("-demo", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).message()
-		advice := "--project=-demo"
-		if tc.request == "vendored" {
-			advice = "Restore the vendored tree"
-		}
-		if !strings.Contains(got, tc.want) || !strings.Contains(got, advice) {
+		if !strings.Contains(got, tc.want) || !strings.Contains(got, "--project=-demo") {
 			t.Errorf("%s: %s", tc.source, got)
 		}
 	}
@@ -474,7 +470,7 @@ func TestChangedLocalSuppressesSiblingCommands(t *testing.T) {
 		}
 		plain := strings.TrimSpace(out.String())
 		lines := strings.Split(plain, "\n")
-		if len(lines) != 2 || !strings.HasPrefix(lines[0], "github:owner/local: local files no longer match the lock") || !strings.Contains(lines[1], cli.ProjectCommand(root, "acr", "install")) {
+		if len(lines) != 2 || !strings.HasPrefix(lines[0], "github:owner/local: local files changed") || !strings.Contains(lines[1], "also updates packages tracking latest. To repair, run "+cli.ProjectCommand(root, "acr", "install")) {
 			t.Fatal(plain)
 		}
 		out.Reset()
@@ -514,10 +510,10 @@ func TestInstallAfterLocalReport(t *testing.T) {
 				if err := os.RemoveAll(source); err != nil {
 					t.Fatal(err)
 				}
-				reason = "Restore it, or remove the dependency with " + cli.ProjectCommand(project, "acr", "uninstall", "github:owner/plugin")
+				reason, fix = "is missing", "Restore the local directory"
 			case "unauthorized":
 				t.Setenv("ACR_STATE_HOME", t.TempDir())
-				reason = "not authorized"
+				reason, fix = "not authorized", "To authorize and refresh"
 			case "unusable-store":
 				t.Setenv("ACR_STATE_HOME", filepath.Join(project, "state"))
 				reason, fix = "local authorization store is unavailable", "Correct the authorization store location or permissions"
@@ -525,7 +521,7 @@ func TestInstallAfterLocalReport(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(source, "guidance.md"), []byte("edit"), 0600); err != nil {
 					t.Fatal(err)
 				}
-				reason = "local files no longer match the lock"
+				reason = "local files changed"
 			case "unlocked":
 				if err := os.Remove(filepath.Join(project, LockFilename)); err != nil {
 					t.Fatal(err)
@@ -543,7 +539,7 @@ func TestTwoMissingDirectoriesOfferNoUninstall(t *testing.T) {
 		return Declaration{Source: "github:owner/" + name, Requested: RequestedLocal, Path: name}
 	}
 	list := describeDependencies(t.TempDir(), State{Project: Project{Dependencies: []Declaration{declare("one"), declare("two")}}})
-	if strings.Count(list.recovery, "is unavailable. Restore it\n") != 2 || strings.Contains(list.recovery, "uninstall") {
+	if strings.Count(list.recovery, "is missing or inaccessible\n") != 2 || strings.Contains(list.recovery, "uninstall") {
 		t.Fatal(list.recovery)
 	}
 }
@@ -553,7 +549,7 @@ func TestInstallAfterVendoredReport(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			project, lock := writeVendorFixture(t)
 			state := State{Project: Project{SchemaVersion: VendorSchemaVersion, Agents: []string{"codex"}, Dependencies: []Declaration{{Source: lock.Source, Requested: "vendored"}}}, Lock: Lockfile{SchemaVersion: VendorSchemaVersion, Dependencies: []LockedDependency{lock}}}
-			reason, fix := "vendored content", "Restore the vendored tree from version control"
+			reason, fix := "vendored content", "restore the vendored tree from version control"
 			if strings.HasPrefix(name, "unlocked") {
 				state.Lock.Dependencies = nil
 				reason = "not locked"
@@ -593,17 +589,11 @@ func checkReportInstall(t *testing.T, project, reason, fix string) {
 		return strings.TrimSpace(string(out)), nil
 	}
 	report, err := run("list")
-	if err != nil || !strings.Contains(report, reason) || !strings.Contains(report, "restore it first") {
+	if err != nil || !strings.Contains(report, reason) || !strings.Contains(report, "To repair, run ") {
 		t.Fatalf("list: %v, %s", err, report)
 	}
 	if other, err := run("outdated"); err != nil || other != report {
 		t.Fatalf("outdated: %v, %s; list: %s", err, other, report)
-	}
-	if fix != "" {
-		if !strings.Contains(report, fix) || strings.Contains(report, "acr install") {
-			t.Fatalf("expected prerequisite before install: %s", report)
-		}
-		return
 	}
 	start := strings.Index(report, "acr ")
 	if start < 0 {
@@ -611,11 +601,18 @@ func checkReportInstall(t *testing.T, project, reason, fix string) {
 	}
 	command, _, _ := strings.Cut(report[start:], "\n")
 	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if got, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
+	got, err := exec.Command("sh", "-c", command).CombinedOutput()
+	if fix != "" {
+		if err == nil || !strings.Contains(string(got), fix) {
+			t.Fatalf("%s: %v, %s", command, err, got)
+		}
+		return
+	}
+	if err != nil {
 		t.Fatalf("%s: %v, %s", command, err, got)
 	}
 	report, err = run("list")
-	if err != nil || strings.Contains(report, "restore it first") {
+	if err != nil || strings.Contains(report, "To repair, run") {
 		t.Fatalf("after install: %v, %s", err, report)
 	}
 }
@@ -654,7 +651,7 @@ func TestReportsNameEveryUnlockedPin(t *testing.T) {
 			t.Fatal(stderr.String())
 		}
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-		if len(lines) != 3 || lines[0] != "tessl:owner/first: not locked" || lines[1] != "tessl:owner/second: not locked" || strings.Contains(out.String(), "acr install") || !strings.Contains(lines[2], "Restore missing pins together") {
+		if len(lines) != 3 || lines[0] != "tessl:owner/first: not locked" || lines[1] != "tessl:owner/second: not locked" || lines[2] != "To repair, run "+cli.ProjectCommand(project, "acr", "install") {
 			t.Fatal(out.String())
 		}
 	}

@@ -64,8 +64,8 @@ func TestHeldSessionRepairCommands(t *testing.T) {
 		code := cli.New(&out, &out, app, cli.Build{Version: "test"}).Run(t.Context(), args)
 		return out.String(), code
 	}
-	for _, repair := range []string{"install", "uninstall"} {
-		if repair == "uninstall" {
+	for _, missingLocal := range []bool{false, true} {
+		if missingLocal {
 			state, err := dependency.LoadState(project)
 			if err != nil {
 				t.Fatal(err)
@@ -85,9 +85,9 @@ func TestHeldSessionRepairCommands(t *testing.T) {
 			now = now.Add(25 * time.Hour)
 		}
 		message, status := run("freshness", "run", "--project", project)
-		start := strings.Index(message, "acr "+repair+" ")
+		start := strings.Index(message, "acr install ")
 		if status != 0 || start < 0 || strings.Contains(message, "acr update") || strings.Contains(message, "acr resume") {
-			t.Fatalf("session repair %s: exit %d: %s", repair, status, message)
+			t.Fatalf("session repair: exit %d: %s", status, message)
 		}
 		command, _, _ := strings.Cut(message[start:], "\n")
 		check, code := run("check", "--project", project)
@@ -99,12 +99,19 @@ func TestHeldSessionRepairCommands(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out, code := run(strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")...); code != 0 {
+		out, code := run(strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")...)
+		if missingLocal {
+			if code != 1 || !strings.Contains(out, "Restore the local directory") {
+				t.Fatal(out)
+			}
+			continue
+		}
+		if code != 0 {
 			t.Fatalf("%s: exit %d: %s", command, code, out)
 		}
-	}
-	if out, code := run("check", "--project", project); code != 0 {
-		t.Fatalf("check after repair: exit %d: %s", code, out)
+		if out, code := run("check", "--project", project); code != 0 {
+			t.Fatalf("check after repair: exit %d: %s", code, out)
+		}
 	}
 }
 

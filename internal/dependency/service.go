@@ -109,6 +109,7 @@ type VersionChange struct {
 
 // DependencyStatus pairs requested policy with its optional immutable lock.
 type DependencyStatus struct {
+	Problem            string            `json:"problem,omitempty"`
 	Declaration        Declaration       `json:"declaration"`
 	LocalAuthorization string            `json:"localAuthorization,omitempty"`
 	Locked             *LockedDependency `json:"locked,omitempty"`
@@ -134,6 +135,8 @@ const (
 
 // OutdatedDependency reports one latest declaration that has advanced.
 type OutdatedDependency struct {
+	Problem            string         `json:"problem,omitempty"`
+	UpdateCommand      string         `json:"updateCommand,omitempty"`
 	Source             string         `json:"source"`
 	Path               string         `json:"path,omitempty"`
 	Status             OutdatedStatus `json:"status"`
@@ -608,7 +611,7 @@ func (service *Service) outdatedReport(ctx context.Context, root string, list de
 	for _, status := range list.rows {
 		declaration := status.Declaration
 		existing := status.Locked
-		item := OutdatedDependency{Source: declaration.Source, status: status}
+		item := OutdatedDependency{Source: declaration.Source, status: status, Problem: status.Problem}
 		if declaration.Requested == RequestedLocal || declaration.Requested == "vendored" {
 			item.Status = OutdatedVendored
 			if declaration.Requested == RequestedLocal {
@@ -717,6 +720,11 @@ func (service *Service) outdatedReport(ctx context.Context, root string, list de
 		result = append(result, item)
 	}
 	sort.Slice(result, func(left, right int) bool { return result[left].Source < result[right].Source })
+	for i := range result {
+		if result[i].Status == OutdatedUpdate && report.Recovery == "" {
+			result[i].UpdateCommand = result[i].ActionCommand(root)
+		}
+	}
 	report.Dependencies = result
 	return report, nil
 }
@@ -817,7 +825,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				return State{}, resolveOutcome{}, err
 			}
 			if locked.Source != declaration.Source {
-				return State{}, resolveOutcome{}, localError(root, cli.CodeLocalSourceChanged, declaration, fmt.Errorf("manifest identifies %s", cli.DiagnosticToken(locked.Source)))
+				return State{}, resolveOutcome{}, &LocalSourceError{Code: cli.CodeLocalSourceChanged, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: manifest identifies %s", declaration.Source, declaration.Path, locked.Source), "Restore the original package name or remove the old declaration before installing the renamed package")}
 			}
 			locked.Path = declaration.Path
 			locks = append(locks, locked)

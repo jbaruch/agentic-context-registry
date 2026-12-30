@@ -38,8 +38,8 @@ func LocalCLIError(err error) *cli.Error {
 }
 
 func localError(project, code string, declaration Declaration, err error) error {
-	install := cli.ProjectCommand(project, "acr", "install", localInstallArgument(declaration.Path))
-	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`.", install)
+	install := cli.ProjectCommand(project, "acr", "install", "file:"+declaration.Path, "--lock-only")
+	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`, then retry the project install.", install)
 	if code == cli.CodeLocalSourceUnavailable {
 		advice = "Restore the local directory first. " + advice
 	}
@@ -50,8 +50,6 @@ func localError(project, code string, declaration Declaration, err error) error 
 	}
 	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)}
 }
-
-func localInstallArgument(value string) string { return "file:" + value }
 
 func validateLocalPath(requested, value string) error {
 	if requested != RequestedLocal {
