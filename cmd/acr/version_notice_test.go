@@ -59,7 +59,7 @@ const (
 	noticeRunningCommit  = "abc123"
 	noticeLatest         = "v9.9.9"
 	noticeLine           = "acr 9.9.9 is available (you have 1.2.3). Upgrade: brew upgrade jbaruch/agentic-context-registry/acr\n"
-	noticeVersionOutput  = "1.2.3 (abc123)\n"
+	noticeVersionOutput  = "1.2.3\n"
 )
 
 func newNoticeHarness(t *testing.T) *noticeHarness {
