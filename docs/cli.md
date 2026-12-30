@@ -610,7 +610,7 @@ $ acr freshness run --project PROJECT --policy none --json
 {"ok":true,"command":"freshness","result":{"notices":[{"code":"freshness_update_failed","message":"Could not read agents.yaml near line 2: did not find expected node content. No project files changed. After fixing the file, check with `acr outdated --project 'PROJECT'`."}],"outdated":[],"policy":"none"}}
 ```
 
-The hook requires Python 3.9 or later. It first prints any saved notice for this project and policy, labelled as an earlier check’s result even if the project has changed. It then starts a detached worker. If there was no saved notice, the hook waits up to two seconds for a result. It prints at most one JSON line and exits `0` without prompting.
+The hook requires Python 3.9 or later. It starts a detached worker, then prints any saved notice for this project and policy, labelled as an earlier check’s result even if the project has changed. If there was no saved notice, the hook waits up to two seconds for a result. It prints at most one JSON line and exits `0` without prompting.
 
 Only one worker per project and policy runs a check at a time. After 55 seconds it asks ACR to cancel so it can finish cleanup and record the attempt. At 60 seconds it stops a stalled check. If a timeout interrupts an install transaction, run `acr realize` in the project to recover it.
 

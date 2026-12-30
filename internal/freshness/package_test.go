@@ -161,12 +161,24 @@ func session(t *testing.T, hook, acr string, policy Policy, env ...string) strin
 	return decodeSessionStartOutput(t, out)
 }
 
-func TestSessionReportsUnsupportedPython(t *testing.T) {
-	root := t.TempDir()
-	hook := installTestHook(t, root, ".claude", PolicyInstall, "")
-	editTestHook(t, hook, "sys.version_info < (3, 9)", "(3, 8) < (3, 9)")
-	if out := session(t, hook, "true", PolicyInstall); !strings.Contains(out, "Python 3.9 or later") {
-		t.Fatalf("unsupported interpreter notice: %q", out)
+func TestSessionReportsUnusablePython(t *testing.T) {
+	for name, launcher := range map[string]string{
+		"old":     "echo False",
+		"broken":  "exit 127",
+		"stalled": "exec sleep 30",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			hook := installTestHook(t, root, ".claude", PolicyInstall, "")
+			editTestHook(t, hook, " /usr/bin/python3;", ";")
+			if err := os.WriteFile(filepath.Join(root, "python3"), []byte("#!/bin/sh\n"+launcher+"\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			out := session(t, hook, "true", PolicyInstall, "PATH="+root+":/usr/bin:/bin")
+			if !strings.Contains(out, "Python 3.9 or later") {
+				t.Fatalf("unusable interpreter notice: %q", out)
+			}
+		})
 	}
 }
 
