@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+missing="Session-start status — Freshness needs Python 3.9 or later. Check python3 on the agent PATH or run acr freshness run directly."
 python=python3
 if ! command -v "$python" >/dev/null; then
   python=/usr/bin/python3
 fi
-"$python" -I - "$0" "$@" <<'PY' && exit 0
+if ! command -v "$python" >/dev/null; then
+  trap 'exit 0' PIPE ERR
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"'"$missing"'"}}'
+  exit 0
+fi
+exec "$python" -I - "$0" "$missing" "$@" <<'PY'
 from contextlib import suppress
 import fcntl
 import hashlib
@@ -18,8 +24,10 @@ import signal
 import subprocess
 import sys
 
+missing = sys.argv.pop(2)
 if sys.version_info < (3, 9):
-    sys.exit(1)  # The shell reports it below.
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": missing}}))
+    sys.exit()
 
 HOOK_TIMEOUT = 3
 CHECK_TIMEOUT = 60
@@ -162,6 +170,3 @@ except OSError:
             emit("Freshness could not deliver its result. Check ACR_STATE_HOME permissions and run acr freshness run directly.")
 os._exit(0)  # Never retry a failed stdout flush during interpreter shutdown.
 PY
-trap 'exit 0' PIPE ERR
-printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not run. It needs Python 3.9 or later. Check python3 on the agent PATH or run acr freshness run directly."}}'
-exit 0

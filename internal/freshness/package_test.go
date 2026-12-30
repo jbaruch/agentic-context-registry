@@ -164,16 +164,8 @@ func session(t *testing.T, hook, acr string, policy Policy, env ...string) strin
 func TestSessionReportsUnsupportedPython(t *testing.T) {
 	root := t.TempDir()
 	hook := installTestHook(t, root, ".claude", PolicyInstall, "")
-	shellEnv := filepath.Join(root, "old-python.sh")
-	const oldPython = `python3() {
-  command python3 -I -c 'import sys; sys.version_info = (3, 8); sys.argv = sys.argv[2:]; exec(sys.stdin.read())' "$@"
-}
-`
-	if err := os.WriteFile(shellEnv, []byte(oldPython), 0600); err != nil {
-		t.Fatal(err)
-	}
-	out := session(t, hook, "true", PolicyInstall, "BASH_ENV="+shellEnv)
-	if !strings.Contains(out, "Python 3.9 or later") {
+	editTestHook(t, hook, "sys.version_info < (3, 9)", "(3, 8) < (3, 9)")
+	if out := session(t, hook, "true", PolicyInstall); !strings.Contains(out, "Python 3.9 or later") {
 		t.Fatalf("unsupported interpreter notice: %q", out)
 	}
 }

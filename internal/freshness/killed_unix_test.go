@@ -28,7 +28,6 @@ func TestKilledHookKeepsSavedNotice(t *testing.T) {
 		cmd := exec.Command("/bin/bash", hook, "--policy", "install")
 		cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+child)
 		cmd.Stdout = writer
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -45,7 +44,7 @@ func TestKilledHookKeepsSavedNotice(t *testing.T) {
 	if _, err := io.ReadFull(reader, make([]byte, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Kill(-second.Process.Pid, syscall.SIGKILL); err != nil {
+	if err := second.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	if err := second.Wait(); err == nil {
