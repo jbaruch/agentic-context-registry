@@ -328,7 +328,7 @@ func TestRecoveryRefusesUncoveredCursorHook(t *testing.T) {
 	}
 }
 
-func TestCopiedSchemaInstallSequence(t *testing.T) {
+func TestCopiedSchemaGrantSequence(t *testing.T) {
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	root := t.TempDir()
 	initRepository(t, root)
@@ -364,9 +364,7 @@ func TestCopiedSchemaInstallSequence(t *testing.T) {
 		if !strings.Contains(diag, "\n"+command+"\n") || !strings.Contains(installDiag, "\n"+command+"\n") {
 			t.Fatalf("missing repair %q: %s", command, diag)
 		}
-		if out, stderr, code := runCLI(t, app, append(args, "--project", root)...); code != 0 {
-			t.Fatalf("%s: exit %d, %s %s", command, code, out, stderr)
-		}
+		replayCommands(t, app, command, 1)
 	}
 	state := loadStateForRecovery(t, root)
 	if state.Project.SchemaVersion != dependency.LocalSchemaVersion || len(state.Lock.Dependencies) != 2 || len(state.Project.UnavailableLocalPaths(root)) != 0 {
@@ -402,8 +400,16 @@ func TestMissingLockInstallRetry(t *testing.T) {
 			extra := filepath.Join(filepath.Dir(skill), "personal.txt")
 			writeFixture(t, filepath.Join(root, extra), []byte("owner note"), 0644)
 			original := map[string][]byte{hook: readProjectFile(t, root, hook), skill: readProjectFile(t, root, skill), support: readProjectFile(t, root, support)}
-			for path, data := range original {
-				writeFixture(t, filepath.Join(root, path), append(bytes.Clone(data), []byte("owner edit\n")...), 0644)
+			writeFixture(t, filepath.Join(root, skill), append(bytes.Clone(original[skill]), []byte("owner edit\n")...), 0644)
+			if err := os.Chmod(filepath.Join(root, hook), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(root, support)); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(pkg, "skills/guide/check.sh")
+			if err := os.Symlink(link, filepath.Join(root, support)); err != nil {
+				t.Fatal(err)
 			}
 			for _, name := range []string{dependency.LockFilename, appliedPath} {
 				if err := os.Remove(filepath.Join(root, name)); err != nil {
@@ -427,12 +433,12 @@ func TestMissingLockInstallRetry(t *testing.T) {
 				t.Fatal(diag)
 			}
 			diag := run(cli.ExitConflict, "install", operand)
-			if !strings.Contains(diag, dependency.LockFilename+" was written.") || strings.Contains(diag, "Nothing was written") || !strings.Contains(diag, "Move the listed files elsewhere, then run") {
+			if !strings.Contains(diag, "agents.yaml and .agents/registry.lock were written.") || strings.Contains(diag, "Nothing was written") || !strings.Contains(diag, "Move the listed files elsewhere, then run") {
 				t.Fatal(diag)
 			}
-			for path, data := range original {
-				if !strings.Contains(diag, path+": differs from what ACR would write") || !bytes.Equal(readProjectFile(t, root, path), append(bytes.Clone(data), []byte("owner edit\n")...)) {
-					t.Fatalf("unreported or changed %s: %s", path, diag)
+			for path, reason := range map[string]string{skill: "differs from what ACR would write", hook: "mode 0644 differs from expected 0755", support: "symlink or special file"} {
+				if !strings.Contains(diag, "- "+path+": "+reason) {
+					t.Fatalf("unreported %s: %s", path, diag)
 				}
 			}
 			if strings.Contains(diag, extra+": not in the package") != (tc.agent != "antigravity") {
@@ -448,9 +454,18 @@ func TestMissingLockInstallRetry(t *testing.T) {
 				t.Fatal("extra file changed")
 			}
 			for path, data := range original {
-				if !bytes.Equal(readProjectFile(t, root, path), data) || !bytes.Equal(readProjectFile(t, backup, path), append(bytes.Clone(data), []byte("owner edit\n")...)) {
-					t.Fatalf("retry lost %s or its backup", path)
+				if !bytes.Equal(readProjectFile(t, root, path), data) {
+					t.Fatalf("retry lost %s", path)
 				}
+			}
+			if target, err := os.Readlink(filepath.Join(backup, support)); err != nil || target != link {
+				t.Fatalf("backup link %s: %v", target, err)
+			}
+			if mode, err := os.Stat(filepath.Join(backup, hook)); err != nil || mode.Mode().Perm() != 0644 || !bytes.Equal(readProjectFile(t, backup, hook), original[hook]) {
+				t.Fatal("backup hook changed")
+			}
+			if !bytes.Equal(readProjectFile(t, backup, skill), append(bytes.Clone(original[skill]), []byte("owner edit\n")...)) {
+				t.Fatal("backup skill changed")
 			}
 		})
 	}
@@ -464,6 +479,7 @@ func replayCommands(t *testing.T, app cli.Application, diagnostic string, want i
 		if !strings.HasPrefix(line, "acr ") || strings.HasPrefix(line, "acr install:") {
 			continue
 		}
+		t.Chdir(t.TempDir())
 		argv, err := exec.Command("sh", "-c", `acr() { printf '%s\0' "$@"; }`+"\n"+line).Output()
 		if err != nil {
 			t.Fatal(err)
@@ -538,8 +554,16 @@ func TestMissingLockDeselectedOutputs(t *testing.T) {
 			}
 			hook := strings.Split(tc.config, "/")[0] + "/hooks/acr__example__first__session/session.sh"
 			want := readProjectFile(t, root, hook)
+			beforeProject := readProjectFile(t, root, dependency.ProjectFilename)
+			if tc.agent == "copilot" {
+				beforeProject = bytes.Replace(beforeProject, []byte("schemaVersion: 5"), []byte("schemaVersion: 13"), 1)
+				writeFixture(t, filepath.Join(root, dependency.ProjectFilename), beforeProject, 0644)
+			}
 			_, diag, exit := runCLI(t, app, "install", "--project", root)
 			if exit != cli.ExitConflict || !strings.Contains(diag, hook+": no longer selected") {
+				t.Fatal(diag)
+			}
+			if tc.agent == "copilot" && (bytes.Equal(beforeProject, readProjectFile(t, root, dependency.ProjectFilename)) || !strings.Contains(diag, "agents.yaml and .agents/registry.lock were written")) {
 				t.Fatal(diag)
 			}
 			backups := moveListedFiles(t, root, diag)

@@ -287,7 +287,7 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 		status, retry = "agents.yaml and .agents/registry.lock were written.", cli.CommandRealize
 	}
 	if files, ok := errors.AsType[unownedOutputs](err); ok {
-		return files.failure(changed && !invocation.DryRun, cli.RecoveryCommand(ctx, invocation.Command, nil))
+		return files.failure(status, cli.RecoveryCommand(ctx, invocation.Command, nil))
 	}
 	if duplicate := duplicateConfigRefusal(ctx, err, retry, status); duplicate != nil {
 		return duplicate
@@ -509,7 +509,7 @@ func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, s
 func realizationError(ctx context.Context, err error, invocation cli.Invocation) error {
 	command := invocation.Command
 	if files, ok := errors.AsType[unownedOutputs](err); ok {
-		return files.failure(false, cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandRealize, invocation.Agents))
+		return files.failure("", cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandRealize, invocation.Agents))
 	}
 	var usage *cli.Error
 	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_failed" || usage.Code == "realization_conflict") {

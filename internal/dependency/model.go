@@ -418,6 +418,18 @@ func MissingProjectLock(root *os.Root) bool {
 	return err == nil
 }
 
+// CheckMissingProjectLock lets a pending rollback restore the lock or declarations first.
+func CheckMissingProjectLock(root *os.Root, platform string) error {
+	if !MissingProjectLock(root) {
+		return nil
+	}
+	images, _, err := realize.RootRecoveryBeforeImages(root, ProjectFilename, LockFilename)
+	if err != nil || len(images) != 0 {
+		return err
+	}
+	return MissingLockError(root.Name(), platform)
+}
+
 // MissingLockError gives the recovery command for a configured checkout.
 func MissingLockError(project, platform string) *cli.Error {
 	failure := cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Actionable: true}

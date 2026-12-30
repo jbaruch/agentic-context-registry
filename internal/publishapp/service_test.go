@@ -29,9 +29,9 @@ func TestPublishRefusesPublishedRelease(t *testing.T) {
 	prepared := fixturePrepared(t)
 	remote := &fakeReleases{existing: dependency.Release{ID: 1, Tag: prepared.Identity.Tag}, exists: true, tagCommit: prepared.Identity.Commit, tagExists: true}
 	app := newApplication(NewService(fakePreparer{prepared: prepared}, remote), nil)
-	_, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandPublish, PublicationPath: "pkg", ProjectDirectory: "../project"})
+	_, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandPublish, PublicationPath: "pkg", ProjectDirectory: "/project"})
 	assertPublishCode(t, err, publish.CodeReleaseExists)
-	if !strings.Contains(err.Error(), "push the tag before running acr publish pkg --project ../project --dry-run") {
+	if !strings.Contains(err.Error(), "push the tag before running acr publish pkg --project /project --dry-run") {
 		t.Fatal(err)
 	}
 	if remote.writeCalls() != 0 {
@@ -249,9 +249,9 @@ func TestPublishRefusesLostCreateRace(t *testing.T) {
 		createErr: &dependency.GitHubAPIError{StatusCode: http.StatusUnprocessableEntity, Message: "already exists"},
 	}
 	app := newApplication(NewService(fakePreparer{prepared: prepared}, remote), nil)
-	_, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandPublish, PublicationPath: "pkg", ProjectDirectory: "../project"})
+	_, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandPublish, PublicationPath: "pkg", ProjectDirectory: "/project"})
 	assertPublishCode(t, err, publish.CodeReleaseExists)
-	if !strings.Contains(err.Error(), "push the tag before running acr publish pkg --project ../project --dry-run") {
+	if !strings.Contains(err.Error(), "push the tag before running acr publish pkg --project /project --dry-run") {
 		t.Fatal(err)
 	}
 	if remote.createCalls != 1 || remote.uploadCalls != 0 || remote.publishCalls != 0 {

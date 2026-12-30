@@ -386,12 +386,6 @@ func outdatedMessage(report OutdatedReport, project string) string {
 	return message
 }
 
-// RealizeFollowUp ends the message of a command that wrote dependency state
-// without realizing it.
-func RealizeFollowUp(projectDirectory string) string {
-	return ".\nRun '" + cli.ProjectCommand(projectDirectory, "acr", "realize") + "' to materialize locked artifacts."
-}
-
 func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	if invocation.Command == cli.CommandResume && !result.Changed {
 		identity := diagnostic.Escape(invocation.Source)
@@ -423,7 +417,16 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 		}
 	}
 	if !invocation.DryRun && invocation.LockOnly {
-		message += RealizeFollowUp(invocation.ProjectDirectory)
+		root := invocation.ProjectDirectory
+		followUp := "Run '" + cli.ProjectCommand(root, "acr", "realize") + "' to materialize locked artifacts."
+		if invocation.LocalPath != "" && result.proposed != nil {
+			state := result.proposed
+			commands := state.Project.SchemaUpgradeCommands(root)
+			if len(commands) > 1 || len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
+				followUp = "Run\n" + commands[0]
+			}
+		}
+		message += ".\n" + followUp
 	} else {
 		message += "."
 	}

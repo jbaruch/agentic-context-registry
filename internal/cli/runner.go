@@ -87,11 +87,10 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 			original.project, err = filepath.Abs(original.project)
 		}
 		if err == nil && !filepath.IsAbs(original.project) {
-			var cwd string
-			cwd, err = os.Getwd()
+			var project []string
+			project, err = projectArgument(original.project)
 			if err == nil {
-				// Resolve symlinks before collapsing any ".." in the caller's path.
-				original.project, err = filepath.EvalSymlinks(cwd + string(os.PathSeparator) + original.project)
+				original.project, err = filepath.EvalSymlinks(project[1])
 			}
 		}
 		if err != nil {

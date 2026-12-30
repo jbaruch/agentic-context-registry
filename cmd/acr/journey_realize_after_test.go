@@ -270,7 +270,7 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	refused := project.run(4, "install", pin, "--non-interactive", "--json")
 	failure := journeyError(t, refused.stderr)
 	message, _ := failure["message"].(string)
-	if failure["code"] != "realization_conflict" || !strings.Contains(message, ".agents/registry.lock was written.") || !strings.Contains(message, "Move the listed files elsewhere, then run") {
+	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written.") || !strings.Contains(message, "Move the listed files elsewhere, then run") {
 		t.Fatalf("install over an occupied target = %q, want the realization conflict naming the written state and the retry", refused.stderr)
 	}
 	if journeyEnvelope(t, refused.stderr)["result"].(map[string]any)["changed"] != true {
@@ -290,7 +290,7 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	project.assertUnchanged(before, "freshness-only preview")
 	changed := project.run(4, "install", pin, "--freshness", "outdated", "--json")
 	if journeyEnvelope(t, changed.stderr)["result"].(map[string]any)["changed"] != true ||
-		!strings.Contains(changed.stderr, ".agents/registry.lock was written.") ||
+		!strings.Contains(changed.stderr, "agents.yaml and .agents/registry.lock were written.") ||
 		loadJourneyState(t, project).Project.Freshness != "outdated" {
 		t.Fatalf("missing committed freshness change: %s", changed.stderr)
 	}
@@ -724,7 +724,7 @@ func TestUninstallRebuildsIgnoredLockWithoutBackup(t *testing.T) {
 	}
 }
 
-func TestInstallMissingGrantCommands(t *testing.T) {
+func TestMissingLockGrantCommands(t *testing.T) {
 	for _, agent := range []string{"claude-code", "codex", "cursor", "grok", "copilot", "antigravity"} {
 		for _, other := range []string{"authorized local", "missing local", "release"} {
 			t.Run(agent+"/"+other, func(t *testing.T) {
@@ -764,7 +764,8 @@ func TestInstallMissingGrantCommands(t *testing.T) {
 				reverify2Put(t, project.root, "agents.yaml", settings, 0644)
 				reverify2Put(t, project.root, "personal.txt", "owner bytes\n", 0644)
 				before := project.snapshot()
-				diag := project.run(1, "install").stderr
+				t.Chdir(project.root)
+				diag := project.runExact(1, "install").stderr
 				if !strings.Contains(diag, "This machine has not authorized") || strings.Contains(diag, "Report persistent failures") {
 					t.Fatal(diag)
 				}
@@ -783,18 +784,36 @@ func TestInstallMissingGrantCommands(t *testing.T) {
 					if command == "verify" {
 						exit = cli.ExitChanges
 					}
-					got := project.run(exit, command).stderr
+					got := project.runExact(exit, command).stderr
 					if !reflect.DeepEqual(commands(got), sequence) {
 						t.Fatalf("%s recovery differs: %s", command, got)
 					}
 				}
 				project.assertUnchanged(before, "missing-grant diagnostics")
-				for _, line := range sequence {
+				replay := func(line string) string {
+					t.Helper()
+					t.Chdir(t.TempDir())
 					argv, err := exec.Command("sh", "-c", `acr() { printf '%s\0' "$@"; }`+"\n"+line).Output()
 					if err != nil {
 						t.Fatal(err)
 					}
-					project.runExact(0, strings.Split(strings.TrimSuffix(string(argv), "\x00"), "\x00")...)
+					return project.runExact(0, strings.Split(strings.TrimSuffix(string(argv), "\x00"), "\x00")...).stdout
+				}
+				for i, line := range sequence {
+					out := replay(line)
+					if i == len(sequence)-1 {
+						break
+					}
+					if other == "missing local" && i == len(sequence)-2 {
+						if !strings.Contains(out, realizeFollowUp(project)) {
+							t.Fatal(out)
+						}
+						_, command, _ := strings.Cut(out, "Run '")
+						follow, _, _ := strings.Cut(command, "' to materialize")
+						replay(follow)
+					} else if !strings.Contains(out, "\n"+sequence[i+1]) || strings.Contains(out, "acr realize") {
+						t.Fatal(out)
+					}
 				}
 				want := 2
 				if other == "missing local" {

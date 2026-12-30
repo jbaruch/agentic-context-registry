@@ -190,8 +190,8 @@ func TestDependencyCommandsQuoteProjectAndSource(t *testing.T) {
 	report := OutdatedReport{Dependencies: []OutdatedDependency{
 		{Source: "github:owner/plugin#demo", Status: OutdatedUpdate, LatestTag: "v2.0.0"},
 	}}
-	output := outdatedMessage(report, "Sam's Project")
-	if !strings.Contains(output, "not locked -> v2.0.0\nRun acr update github:owner/plugin#demo --project 'Sam'\"'\"'s Project'") {
+	output := outdatedMessage(report, "/Sam's Project")
+	if !strings.Contains(output, "not locked -> v2.0.0\nRun acr update github:owner/plugin#demo --project '/Sam'\"'\"'s Project'") {
 		t.Fatalf("outdated = %q", output)
 	}
 
@@ -357,7 +357,7 @@ func TestUnlockedDescriptions(t *testing.T) {
 	} {
 		row := DependencyStatus{Declaration: Declaration{Source: tc.source, Requested: tc.request}}
 		got := describeDependencies("-demo", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).message()
-		if !strings.Contains(got, tc.want) || !strings.Contains(got, "--project=-demo") {
+		if !strings.Contains(got, tc.want) || !strings.Contains(got, "/-demo'") {
 			t.Errorf("%s: %s", tc.source, got)
 		}
 	}

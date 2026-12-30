@@ -165,57 +165,68 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 			return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: err}.WithMessage("Cannot verify %s: %v\nRestore the original lock from Git or a backup.", appliedPath, err)
 		}
 	}
-	if len(proposed.Targets) != 0 {
-		recorded := make(map[string]bool, len(ledger.Targets))
-		for _, target := range ledger.Targets {
-			recorded[target.Path] = true
-		}
-		for _, target := range proposed.Targets {
-			if !recorded[target.Path] {
-				ledger.Targets = append(ledger.Targets, target)
-			}
-		}
+	// The receipt can identify edits, but cannot authorize overwriting them.
+	type output struct {
+		recorded realize.Target
+		intended *realize.Intent
+		retiring bool
 	}
-	planned := make(map[string]*realize.Intent, len(intents))
+	outputs := make(map[string]output)
 	for _, target := range proposed.Targets {
-		planned[target.Path] = nil // Verified layout migration.
+		outputs[target.Path] = output{recorded: target, retiring: true}
+	}
+	for _, target := range ledger.Targets {
+		entry := outputs[target.Path]
+		entry.recorded = target
+		outputs[target.Path] = entry
 	}
 	for i := range intents {
-		planned[intents[i].Path] = &intents[i]
+		entry := outputs[intents[i].Path]
+		entry.intended = &intents[i]
+		outputs[intents[i].Path] = entry
 	}
-	configs := priorConfigOptions(ledger)
-	for _, target := range ledger.Targets {
-		live, exists, err := realize.ReadRootStateFile(root, target.Path)
-		intent, covered := planned[target.Path]
-		if err == nil && exists && intent != nil && bytes.Equal(live.Content, intent.Content) {
+	for path, entry := range outputs {
+		if _, blocked := blockers[path]; blocked {
 			continue
 		}
-		omitted := intents != nil && target.Ownership == realize.OwnershipGenerated && !covered
-		switch {
-		case err != nil:
-			blockers[target.Path] = "could not be read"
-		case exists && omitted:
-			blockers[target.Path] = "no longer selected"
-		case exists && !preserve.MatchesOutput(target, live.Content, configs[target.Path].ConfigFormat):
-			blockers[target.Path] = "differs from its recorded output"
-		}
-	}
-	// A receipt can identify an edit. Only the lock establishes ownership.
-	for _, intent := range intents {
-		if intent.Ownership == realize.OwnershipShared && intent.ManagedIntact {
-			continue
-		}
-		live, exists, err := realize.ReadRootStateFile(root, intent.Path)
+		live, exists, err := realize.ReadRootStateFile(root, path)
 		if err != nil {
-			blockers[intent.Path] = "could not be read"
-		} else if exists && (!bytes.Equal(live.Content, intent.Content) || intent.Owner == realize.OwnerCoordinator && live.Mode != intent.Mode) {
-			blockers[intent.Path] = "differs from what ACR would write"
+			if entry, reason := realize.BlockingPath(err); entry != "" {
+				blockers[entry] = reason
+			} else {
+				blockers[path] = "could not be read"
+			}
+			continue
+		}
+		if !exists {
+			continue
+		}
+		intent := entry.intended
+		if intent != nil {
+			if reason := intent.UnownedModeConflict(live.Mode); reason != "" {
+				blockers[path] = reason
+				continue
+			}
+			if bytes.Equal(live.Content, intent.Content) {
+				continue
+			}
+			if intent.Ownership != realize.OwnershipShared || !intent.ManagedIntact {
+				blockers[path] = "differs from what ACR would write"
+				continue
+			}
+		} else if !entry.retiring && intents != nil && entry.recorded.Ownership == realize.OwnershipGenerated {
+			blockers[path] = "no longer selected"
+			continue
+		}
+		target := entry.recorded
+		if target.Path != "" && (live.Mode&0o111 != target.Mode&0o111 || !preserve.MatchesOutput(target, live.Content, recordedConfigFormat(target))) {
+			blockers[path] = "differs from its recorded output"
 		}
 	}
 	if len(blockers) == 0 {
 		return nil
 	}
-	return blockers.failure(false, "")
+	return blockers.failure("", "")
 }
 
 type unownedOutputs map[string]string
@@ -228,14 +239,14 @@ func (paths unownedOutputs) Error() string {
 	return strings.Join(lines, "\n")
 }
 
-func (paths unownedOutputs) failure(wroteLock bool, command string) *cli.Error {
+func (paths unownedOutputs) failure(status, command string) *cli.Error {
 	remedy := "Move the listed files elsewhere and run the same command again."
 	if command != "" {
 		remedy = "Move the listed files elsewhere, then run\n" + command
 	}
 	message := paths.Error() + "\n" + remedy
-	if wroteLock {
-		message = dependency.LockFilename + " was written.\n" + message
+	if status != "" {
+		message = status + "\n" + message
 	}
 	return &cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: paths, Message: message}
 }

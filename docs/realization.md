@@ -57,7 +57,7 @@ Generated-only output that gains unmanaged content moves through a `promote` pla
 
 Restore a missing lock from backup when available. On Unix, follow the printed install sequence to authorize local directories, resolve the declared packages, write the lock and realize the selected agents. Windows Codex can use a lock rebuilt on a supported Unix host. Packages following `latest` may advance.
 
-Install adopts identical generated files. When ACR lacks ownership evidence, install keeps differing files and lists the paths to move elsewhere before repeating the same command. This includes skills in the shared tree. Personal settings and prose in shared files are preserved during a merge.
+Install adopts generated files with matching bytes and executable bits. When ACR lacks ownership evidence, install keeps differing files and lists the paths to move elsewhere before repeating the same command. This includes skills in the shared tree. Personal settings and prose in shared files are preserved during a merge.
 
 When rebuilding a missing ledger, ACR requires each remaining receipt path to appear in the new ledger or in a verified layout migration that retires the file. Install also lists surviving generated files from the receipt that the current selection would leave behind. Moving them aside preserves them for inspection. Earlier outputs omitted from the receipt can survive recovery. An unexpected file in a skill tree still fails native validation. Move it outside the skill tree after reviewing its contents. A leftover `.cursor/hooks.json` returns as `shared` because Cursor treats an existing `version` field as the project's.
 

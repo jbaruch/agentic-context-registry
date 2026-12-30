@@ -1702,7 +1702,7 @@ func (service *Service) classifyReleaseFailure(ctx context.Context, mapping migr
 	return sourceNotPublished(mapping.Source, detail, cause)
 }
 
-var sourceNotPublishedRemedy = "In the producer repository, run '" + cli.ProjectCommand(".", "acr", "migrate", "tessl-plugin") + "' and publish a stable release with '" + cli.ProjectCommand(".", "acr", "publish") + "'. Then repeat the original consumer migration with its project and mapping options."
+const sourceNotPublishedRemedy = "In the producer repository, run 'acr migrate tessl-plugin' and publish a stable release with 'acr publish'. Then repeat the original consumer migration with its project and mapping options."
 
 // sourceNotPublished names a readable repository that publishes no stable
 // release. Drafts and prereleases are not stable releases, so a repository

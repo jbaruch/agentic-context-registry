@@ -244,7 +244,19 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			args := []string{"freshness", "run", "--project", project.root, "--json"}
 			if tc.requested != "latest" {
 				stdout, stderr, status := runACR(t, binary, append(args, "--policy", "outdated"), env)
-				if status != 0 || stderr != "" || calls.Load() != 0 || len(journeyResult(t, stdout)["outdated"].([]any)) != 0 {
+				var notice string
+				if tc.missingLock {
+					notices := journeyResult(t, stdout)["notices"].([]any)
+					if len(notices) != 1 || notices[0].(map[string]any)["code"] != "dependency_needs_attention" {
+						t.Fatal(stdout)
+					}
+					message := notices[0].(map[string]any)["message"].(string)
+					if !strings.Contains(message, cli.ProjectCommand(project.root, "acr", "install")) {
+						t.Fatal(message)
+					}
+					notice = "dependency_needs_attention: " + message + "\n"
+				}
+				if status != 0 || stderr != notice || calls.Load() != 0 || len(journeyResult(t, stdout)["outdated"].([]any)) != 0 {
 					t.Fatalf("outdated exact pin exit %d, requests %d, stdout %q, stderr %q", status, calls.Load(), stdout, stderr)
 				}
 			}

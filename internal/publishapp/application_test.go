@@ -679,10 +679,10 @@ func TestAuthorRefusals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "project/pkg/agent-plugin.yaml"), []byte("name: [\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := run("validate", "project/pkg/agent-plugin.yaml"); !strings.Contains(got, "acr validate project/pkg\n") {
+	if got := run("validate", "project/pkg/agent-plugin.yaml"); !strings.Contains(got, "acr validate project/pkg --project "+dir+"\n") {
 		t.Errorf("missing directory retry: %s", got)
 	}
-	if got := run("validate", "pkg", "--project", "project"); !strings.Contains(got, "project/pkg/agent-plugin.yaml") || !strings.Contains(got, "acr validate pkg --project project") {
+	if got := run("validate", "pkg", "--project", "project"); !strings.Contains(got, "project/pkg/agent-plugin.yaml") || !strings.Contains(got, "acr validate pkg --project "+filepath.Join(dir, "project")) {
 		t.Errorf("wrong manifest or retry: %s", got)
 	}
 	const skills = "schemaVersion: 1\nname: example/alpha\nversion: 1.0.0\nsource: {repository: https://github.com/example/alpha}\nartifacts:\n  skills:\n"
@@ -760,7 +760,7 @@ func TestAuthorRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := run("publish", ".", "--project", ".", "--dry-run"); !strings.Contains(got, "acr validate . --project .") || !strings.Contains(got, "acr publish . --project . --dry-run") || !strings.Contains(got, "Nothing was uploaded") || strings.Contains(got, "fatal:") {
+	if got := run("publish", ".", "--project", ".", "--dry-run"); !strings.Contains(got, "acr validate . --project "+dir) || !strings.Contains(got, "acr publish . --project "+dir+" --dry-run") || !strings.Contains(got, "Nothing was uploaded") || strings.Contains(got, "fatal:") {
 		t.Errorf("outside Git: %s", got)
 	}
 	write(skills + "    - {id: check, path: check}\n")

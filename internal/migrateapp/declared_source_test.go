@@ -150,7 +150,8 @@ func TestMissingLocalLockProtectsEdits(t *testing.T) {
 	}
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	before = hashTreeWithModes(t, root)
-	_, stderr, exit = runCLI(t, app, args...)
+	t.Chdir(root)
+	_, stderr, exit = runCLI(t, app, "migrate", "tessl", "--non-interactive")
 	requireCommandLine(t, stderr, args...)
 	if exit != cli.ExitOperational || !strings.Contains(stderr, "\nacr install file:package --lock-only --project '"+root+"'\nacr install --project '"+root+"'\n") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
 		t.Fatalf("copied declaration: %d %s", exit, stderr)
@@ -160,6 +161,7 @@ func TestMissingLocalLockProtectsEdits(t *testing.T) {
 		if !strings.HasPrefix(line, "acr install ") && !strings.HasPrefix(line, "acr migrate ") {
 			continue
 		}
+		t.Chdir(t.TempDir())
 		argv, err := exec.Command("sh", "-c", `acr() { printf '%s\0' "$@"; }`+"\n"+line).Output()
 		if err != nil {
 			t.Fatal(err)

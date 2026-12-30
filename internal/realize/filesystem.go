@@ -166,7 +166,7 @@ func snapshotFileLimit(root *os.Root, filename string, limit int) (fileSnapshot,
 		return fileSnapshot{}, fmt.Errorf("inspect %s: %w", diagnostic.Token(filename), diagnostic.PathCause(err))
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return fileSnapshot{}, fmt.Errorf("target %q must be a regular file, not a symlink or special file", filename)
+		return fileSnapshot{}, fmt.Errorf("target %w", &NonRegularFileError{Path: filename})
 	}
 	file, err := openRegular(root, filename, os.O_RDONLY)
 	if err != nil {
@@ -311,6 +311,30 @@ func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generatio
 		return diagnostic.WithAdvice(fmt.Errorf("%q changed during sync", filename), "keep it stable and retry")
 	}
 	return nil
+}
+
+// NonRegularFileError identifies a refused leaf and, when known, its symlink target.
+type NonRegularFileError struct {
+	Path   string
+	Target string
+}
+
+func (err *NonRegularFileError) Error() string {
+	if err.Target != "" {
+		return fmt.Sprintf("%q: refused symlink target %q", err.Path, err.Target)
+	}
+	return fmt.Sprintf("%q must be a regular file, not a symlink or special file", err.Path)
+}
+
+// BlockingPath identifies the entry to move, including a parent that blocks multiple files.
+func BlockingPath(err error) (string, string) {
+	if leaf, ok := errors.AsType[*NonRegularFileError](err); ok {
+		return leaf.Path, "symlink or special file"
+	}
+	if parent, ok := errors.AsType[*NonDirectoryParentError](err); ok {
+		return parent.Path, "expected a directory"
+	}
+	return "", ""
 }
 
 // NonDirectoryParentError identifies the ancestor obstructing a target.

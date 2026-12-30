@@ -152,8 +152,10 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		return Result{}, err
 	}
 	defer root.Close()
-	if resolved == nil && dependency.MissingProjectLock(root) {
-		return Result{}, dependency.MissingLockError(projectDirectory, service.platform)
+	if resolved == nil {
+		if err := dependency.CheckMissingProjectLock(root, service.platform); err != nil {
+			return Result{}, err
+		}
 	}
 	if track {
 		ctx = realize.WithoutGitExclusion(ctx)
@@ -704,11 +706,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if service.publicationLayout {
 			render = coordinator.RenderForPublication
 		}
+		coordinator.CompareUnowned = install || len(committed.Targets) == 0
 		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
-		if extra, ok := errors.AsType[*adapter.UnexpectedSkillFiles](err); ok && (install || len(committed.Targets) == 0) {
-			for _, path := range extra.Paths {
-				blockers[path] = "not in the package"
-			}
+		if extra, ok := errors.AsType[*adapter.ProjectionConflicts](err); ok && coordinator.CompareUnowned {
+			maps.Copy(blockers, extra.Paths)
 			intents, err = extra.Intents, nil
 		}
 	}
@@ -784,10 +785,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			legacy.Targets = append(legacy.Targets, skills...)
 		}
 	}
-	if len(migrationConflicts.Operations) != 0 {
+	if len(migrationConflicts.Operations) != 0 && len(committed.Targets) != 0 {
 		return Result{}, &migrationConflicts
 	}
-	if len(committed.Targets) == 0 && (len(intents) != 0 || appliedBefore.BeforeExists && receiptProblem == "") {
+	for _, conflict := range migrationConflicts.Operations {
+		blockers[conflict.Path] = conflict.Reason
+	}
+	if len(committed.Targets) == 0 && (len(blockers) != 0 || len(intents) != 0 || appliedBefore.BeforeExists && receiptProblem == "") {
 		if err := checkRecoveryReceipt(root, appliedBefore, legacy, blockers, intents...); err != nil {
 			return Result{}, err
 		}
@@ -1787,32 +1791,28 @@ func selectAdapters(agentIDs []string, layout adapter.SkillLayout) ([]adapter.Ad
 }
 
 func priorConfigOptions(previous realize.Ledger) map[string]adapter.TargetOptions {
-	formats := map[string]adapter.ConfigFormat{
-		".claude/settings.json": adapter.ConfigJSON,
-		".codex/config.toml":    adapter.ConfigTOML,
-		".cursor/hooks.json":    adapter.ConfigJSON,
-		".agent/hooks.json":     adapter.ConfigJSON,
-		grok.HooksConfig:        adapter.ConfigJSON,
-		copilot.HooksConfig:     adapter.ConfigJSON,
-	}
 	options := make(map[string]adapter.TargetOptions)
 	for _, target := range previous.Targets {
-		format, known := formats[target.Path]
-		if !known || !hasStructuredEntry(target.Entries) {
-			continue
+		if format := recordedConfigFormat(target); format != "" {
+			options[target.Path] = adapter.TargetOptions{ConfigFormat: format}
 		}
-		options[target.Path] = adapter.TargetOptions{ConfigFormat: format}
 	}
 	return options
 }
 
-func hasStructuredEntry(entries []realize.Entry) bool {
-	for _, entry := range entries {
-		if entry.ArtifactKind == realize.ArtifactStructuredEntry {
-			return true
+func recordedConfigFormat(target realize.Target) adapter.ConfigFormat {
+	for _, entry := range target.Entries {
+		if entry.ArtifactKind != realize.ArtifactStructuredEntry {
+			continue
+		}
+		switch target.Path {
+		case ".codex/config.toml":
+			return adapter.ConfigTOML
+		case ".claude/settings.json", ".cursor/hooks.json", ".agent/hooks.json", grok.HooksConfig, copilot.HooksConfig:
+			return adapter.ConfigJSON
 		}
 	}
-	return false
+	return ""
 }
 
 func changeCount(plan realize.Plan) int {
