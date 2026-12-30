@@ -213,9 +213,9 @@ follow the [manual migration steps](preservation.md#migrate-project-instructions
 
 ## Keeping a workspace fresh from automation
 
-Check `result.recovery` in `acr list --json` and `acr outdated --json` first. One unauthorized or unavailable local source or a missing required Tessl pin can block the entire project. While blocked, ACR gives one recovery sequence and omits individual update, install and resume suggestions.
+Check `result.recovery` in `acr list --json` and `acr outdated --json` first. ACR offers row commands only when every declaration is locked, each vendored tree has its locked content, and each local directory is present and authorized on this machine.
 
-Restore the reviewed lock first for missing Tessl pins. An explicit install accepts new content. A held dependency needs its reviewed lock to preserve the hold. For a missing local directory, restore it or remove its declaration with `acr uninstall SOURCE`. Before authorizing any local path, verify that its manifest name matches the declared source. Rerun `acr outdated` after recovery.
+When a package needs attention, the recovery section names it and explains why. Restore the reviewed lock if available. Restore any missing local directories or vendored content. Verify local package identities before running the printed authorization commands in order. Finish with the project-wide `acr install` and follow its diagnostics for any missing pins.
 
 Once `result.recovery` is absent, run `acr update --json` for `update` rows. A `held` row has nothing to resume yet. Run `acr resume` only for `beyond-barrier` rows using their `resumeCommand`.
 

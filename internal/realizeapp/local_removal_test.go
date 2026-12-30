@@ -2,7 +2,6 @@ package realizeapp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -137,46 +136,5 @@ func TestLocalRemovalAbsentAuthorization(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestRemoveMissingLocalDirectoriesFromReport(t *testing.T) {
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	root := t.TempDir()
-	state := dependency.State{Project: dependency.Project{SchemaVersion: dependency.LocalSchemaVersion, Dependencies: []dependency.Declaration{
-		{Source: "github:owner/first", Requested: dependency.RequestedLocal, Path: "first"},
-		{Source: "github:owner/second", Requested: dependency.RequestedLocal, Path: "second"},
-	}}, Lock: dependency.Lockfile{SchemaVersion: dependency.LocalSchemaVersion}}
-	if err := dependency.WriteState(root, state); err != nil {
-		t.Fatal(err)
-	}
-	app := NewApplication(nil)
-	output, stderr, exit := runCLI(t, app, "list", "--project", root, "--json")
-	var envelope struct{ Result struct{ Recovery string } }
-	if exit != 0 {
-		t.Fatal(stderr)
-	}
-	if err := json.Unmarshal([]byte(output), &envelope); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(envelope.Result.Recovery, "Restore the local directory") || strings.Contains(output, "acr install ") {
-		t.Fatal(output)
-	}
-	for line := range strings.SplitSeq(envelope.Result.Recovery, "\n") {
-		if !strings.HasPrefix(line, "acr uninstall ") {
-			continue
-		}
-		args, path, ok := strings.Cut(line, " --project ")
-		if !ok || path != "'"+root+"'" {
-			t.Fatalf("wrong project: %s", line)
-		}
-		_, stderr, exit = runCLI(t, app, append(strings.Fields(args)[1:], "--project", strings.Trim(path, "'"))...)
-		if exit != 0 {
-			t.Fatalf("%s: %s", line, stderr)
-		}
-	}
-	after, err := dependency.LoadState(root)
-	if err != nil || len(after.Project.Dependencies) != 0 {
-		t.Fatalf("remaining declarations: %v (%v)", after.Project.Dependencies, err)
 	}
 }

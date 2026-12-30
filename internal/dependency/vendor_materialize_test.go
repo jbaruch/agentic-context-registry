@@ -207,7 +207,7 @@ func TestListRendersVendorRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := (dependencyList{rows: rows}).message(".")
+	message := (dependencyList{rows: rows}).message()
 	if !strings.Contains(message, "vendored legacy sha256:") || bytes.Contains([]byte(message), []byte(" -> \n")) {
 		t.Fatalf("list = %q", message)
 	}

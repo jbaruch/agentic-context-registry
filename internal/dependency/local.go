@@ -20,10 +20,9 @@ import (
 
 // LocalSourceError refuses local access before materialization or state changes.
 type LocalSourceError struct {
-	Code string
-	Err  error
-	// cause excludes single-package recovery choices when several rows need repair.
-	cause error
+	Code             string
+	Err              error
+	storeUnavailable bool
 }
 
 func (err *LocalSourceError) Error() string { return err.Code + ": " + err.Err.Error() }
@@ -39,17 +38,17 @@ func LocalCLIError(err error) *cli.Error {
 }
 
 func localError(project, code string, declaration Declaration, err error) error {
-	advice := "To authorize and refresh the local directory, run " + cli.ProjectCommand(project, "acr", "install", localInstallArgument(declaration.Path))
+	install := cli.ProjectCommand(project, "acr", "install", localInstallArgument(declaration.Path))
+	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`.", install)
 	if code == cli.CodeLocalSourceUnavailable {
 		advice = "Restore the local directory first. " + advice
 	}
-	detail := fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)
-	cause := diagnostic.WithAdvice(detail, advice)
 	if declaration.Source != "" {
-		cause = diagnostic.WithAdvice(cause, "To use a release, run "+cli.ProjectCommand(project, "acr", "install", declaration.Source))
-		cause = diagnostic.WithAdvice(cause, "To remove the declaration, run "+cli.ProjectCommand(project, "acr", "uninstall", declaration.Source))
+		release := cli.ProjectCommand(project, "acr", "install", declaration.Source)
+		remove := cli.ProjectCommand(project, "acr", "uninstall", declaration.Source)
+		advice += fmt.Sprintf(" To use a release, run `%s`. To remove the dependency, run `%s`.", release, remove)
 	}
-	return &LocalSourceError{Code: code, Err: cause, cause: detail}
+	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)}
 }
 
 func localInstallArgument(value string) string { return "file:" + value }

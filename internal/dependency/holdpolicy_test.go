@@ -258,8 +258,8 @@ func TestOutdatedHeldWithoutLockDownloadsNothing(t *testing.T) {
 	if remote.downloadCalls != 0 {
 		t.Fatalf("outdated downloaded %d archives, want none", remote.downloadCalls)
 	}
-	if len(report.Dependencies) != 1 || report.Dependencies[0].Status != OutdatedBeyondBarrier || report.Dependencies[0].Notice == "" {
-		t.Fatalf("report = %#v, want a beyond-barrier row with a resume notice", report.Dependencies)
+	if len(report.Dependencies) != 1 || report.Dependencies[0].Status != OutdatedBeyondBarrier || report.Dependencies[0].ResumeCommand != "" || report.recovery == "" {
+		t.Fatalf("report = %#v, want a beyond-barrier row awaiting project recovery", report.Dependencies)
 	}
 }
 

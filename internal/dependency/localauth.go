@@ -107,7 +107,7 @@ func readAuthorization(filename string) (data []byte, err error) {
 
 func localStoreError(declaration Declaration, cause error) error {
 	err := fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, cause)
-	return &LocalSourceError{Code: cli.CodeLocalSourceUnauthorized, Err: diagnostic.WithAdvice(err, "Correct the authorization store location or permissions, then retry")}
+	return &LocalSourceError{Code: cli.CodeLocalSourceUnauthorized, storeUnavailable: true, Err: diagnostic.WithAdvice(err, "Correct the authorization store location or permissions, then retry")}
 }
 
 func authorizeLocal(project string, declaration Declaration) (string, error) {
