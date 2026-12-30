@@ -51,7 +51,46 @@ func TestKilledHookKeepsSavedNotice(t *testing.T) {
 	if err := second.Wait(); err == nil {
 		t.Fatal("the hook finished before it was killed")
 	}
-	if out := session(t, hook, "true", PolicyInstall); !strings.Contains(out, "restart_required: ") {
-		t.Fatalf("the killed hook lost its notice: %.200s", out)
+	third, reader := start()
+	defer reader.Close()
+	if _, err := io.ReadFull(reader, make([]byte, 1)); err != nil {
+		t.Fatal(err)
 	}
+	// The third hook still holds the notice, so an overlapping one gives up.
+	editTestHook(t, hook, "HOOK_TIMEOUT = 3", "HOOK_TIMEOUT = 0.5")
+	if out := session(t, hook, "true", PolicyInstall); out != "" {
+		t.Fatalf("two sessions showed one notice: %.200s", out)
+	}
+	rest, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := third.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rest), "0000007") {
+		t.Fatalf("the killed hook lost its notice: %.200s", rest)
+	}
+}
+
+func TestSessionReportsStalledPython(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, ".claude", PolicyInstall, "")
+	gate := filepath.Join(root, "gate")
+	if err := syscall.Mkfifo(gate, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stalled := filepath.Join(root, "stalled-python.sh")
+	if err := os.WriteFile(stalled, []byte("python3() { read -r <\"$ACR_TEST_GATE\"; }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := session(t, hook, "true", PolicyInstall, "BASH_ENV="+stalled, "ACR_TEST_GATE="+gate)
+	if !strings.Contains(out, "Python 3.9 or later within two seconds") {
+		t.Fatalf("stalled interpreter notice: %q", out)
+	}
+	release, err := os.OpenFile(gate, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release.Close()
 }

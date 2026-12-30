@@ -5,9 +5,14 @@ python=python3
 if ! command -v "$python" >/dev/null; then
   python=/usr/bin/python3
 fi
-if ! command -v "$python" >/dev/null || ! "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
+# A stalled launcher must not hold up the session.
+supported=
+if command -v "$python" >/dev/null; then
+  IFS= read -r -t 2 supported < <(exec </dev/null 2>/dev/null; "$python" -I -c 'import sys; print(sys.version_info >= (3, 9))') || supported=
+fi
+if [[ "$supported" != True ]]; then
   trap 'exit 0' PIPE ERR
-  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness needs Python 3.9 or later. Update python3 on the agent PATH or run acr freshness run directly."}}'
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness could not start Python 3.9 or later within two seconds. Check python3 on the agent PATH or run acr freshness run directly."}}'
   exit 0
 fi
 exec "$python" -I - "$0" "$@" <<'PY'
@@ -23,8 +28,13 @@ import signal
 import subprocess
 import sys
 
+HOOK_TIMEOUT = 3
 CHECK_TIMEOUT = 60
 CANCEL_GRACE = 5
+
+# Bound slow state access and output. The forked worker inherits no timer.
+signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
+signal.setitimer(signal.ITIMER_REAL, HOOK_TIMEOUT)
 
 root = Path(sys.argv[1]).absolute().parents[3].resolve()
 acr = os.environ.get("ACR_BIN") or "acr"
@@ -79,6 +89,12 @@ def check_project():
         return ""
     return message
 
+def notice_lock():
+    # Serialize showing and removing a notice with replacing it.
+    lock = (directory / "notice.lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
 def worker(done):
     os.setsid()
     null = os.open(os.devnull, os.O_RDWR)
@@ -98,7 +114,8 @@ def worker(done):
         if message:
             staged = directory / "notice.tmp"
             staged.write_text(json.dumps({"schema_version": 4, "message": message}))
-            staged.replace(pending)
+            with notice_lock():
+                staged.replace(pending)
 
 attempted = False
 
@@ -112,20 +129,18 @@ def emit(message):
                                             "additionalContext": context}}), flush=True)
 
 def deliver(earlier):
-    try:
-        with pending.open("rb") as notice:
-            record = json.loads(notice.read())
+    with notice_lock():
+        try:
+            record = json.loads(pending.read_bytes())
             message = record.get("message") if isinstance(record, dict) and record.get("schema_version") == 4 else None
             if not isinstance(message, str) or not message:
                 return
             if earlier:
                 message = "From an earlier session's check. The project may have changed since:\n" + message
             emit(message)
-            # A newer result replaces the file. Keep that one.
-            if os.path.samestat(os.fstat(notice.fileno()), pending.stat()):
-                pending.unlink()
-    except (OSError, ValueError, RecursionError):
-        return  # Nothing saved, or not shown: the next session reads it again.
+            pending.unlink()
+        except (OSError, ValueError, RecursionError):
+            return  # Nothing saved, or not shown: the next session reads it again.
 
 try:
     mask = os.umask(0o077)
@@ -134,13 +149,17 @@ try:
     deliver(earlier=True)
     read, done = os.pipe()
     if os.fork() == 0:
-        worker(done)
+        try:
+            worker(done)
+        except OSError:
+            os.write(done, b"x")  # Let the waiting hook report it.
         os._exit(0)
     os.close(done)
     if not attempted:
         poll = select.poll()
         poll.register(read, select.POLLIN)
-        poll.poll(2000)
+        if poll.poll(2000) and os.read(read, 1):
+            raise OSError("worker could not use its state")
         deliver(earlier=False)
 except OSError:
     if not attempted:
