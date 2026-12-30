@@ -63,7 +63,7 @@ func TestChangeFollowUp(t *testing.T) {
 		{cli.CommandResume, true, false, false, true},
 		{cli.CommandResume, false, false, false, false},
 	} {
-		output := changeOutput(t.Context(), cli.Invocation{Command: tc.command, LockOnly: tc.lockOnly, DryRun: tc.dryRun}, ChangeResult{Changed: tc.changed, proposed: &State{Project: Project{Agents: []string{"codex"}}}}, nil)
+		output := changeOutput(cli.Invocation{Command: tc.command, LockOnly: tc.lockOnly, DryRun: tc.dryRun}, ChangeResult{Changed: tc.changed, proposed: &State{Project: Project{Agents: []string{"codex"}}}}, nil)
 		message := output.Message
 		if strings.Contains(message, "Run `acr realize`") != tc.follow {
 			t.Errorf("%+v: got %q", tc, message)

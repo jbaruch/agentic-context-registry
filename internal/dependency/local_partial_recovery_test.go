@@ -3,6 +3,7 @@ package dependency
 import (
 	"context"
 	"errors"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"os"
 	"os/exec"
@@ -135,7 +136,7 @@ func TestLocalUnauthorizedInterruptedPathChange(t *testing.T) {
 					}
 				}
 			} else {
-				if e == nil || !strings.Contains(string(out), "local_source_unauthorized") || !strings.Contains(string(out), state.Project.Dependencies[0].authorizeCommand(project)) {
+				if e == nil || !strings.Contains(string(out), "local_source_unauthorized") || !strings.Contains(string(out), cli.ProjectCommand(project, "acr", "install", "file:"+state.Project.Dependencies[0].Path, "--lock-only")) {
 					t.Fatalf("missing authorization refusal/explicit remedy: %s %v", out, e)
 				}
 				after := localRecoveryTree(t, project)

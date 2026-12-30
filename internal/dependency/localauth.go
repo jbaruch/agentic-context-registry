@@ -120,7 +120,7 @@ func authorizeLocal(project string, declaration Declaration) (string, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", localStoreError(declaration, err)
 		}
-		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, err)
+		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, fmt.Errorf("directory is not authorized on this machine: %w", err))
 	}
 	var record localAuthorization
 	decoder := json.NewDecoder(bytes.NewReader(data))

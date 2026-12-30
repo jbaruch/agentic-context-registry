@@ -129,10 +129,27 @@ func disableCopilotMCP(ctx context.Context, cmd *exec.Cmd) error {
 	return nil
 }
 
-func (r agentRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage) ([]byte, string, error) {
+func (r agentRunner) run(ctx context.Context, prompt []byte, review *agentReview) error {
 	name := r.input.SkillReviewRunner
 	var args []string
 	switch name {
+	case "claude", "claude-code":
+		name = "claude"
+		args = []string{"-p", "--restricted", "--safe-mode", "--settings", `{"disableAllHooks":true}`, "--include-hook-events", "--tools", "",
+			"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "",
+			"--no-session-persistence", "--output-format", "stream-json", "--verbose"}
+	case "codex":
+		args = []string{"--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-user-config",
+			"--ignore-rules", "--skip-git-repo-check", "--web-search", "disabled",
+			"--no-read-memories", "--no-subagents", "--disable", "hooks", "--disable", "apps",
+			"--disable", "plugins", "--disable", "shell_tool", "--disable", "unified_exec",
+			"--disable", "multi_agent_v2", "--disable", "tool_suggest", "--disable", "memories",
+			"--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation",
+			"--disable", "goals", "--disable", "code_mode", "--disable", "remote_plugin",
+			"-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false",
+			"-c", `mcp_servers={}`, "-c", `default_permissions="review"`,
+			"-c", `permissions.review.filesystem={":workspace_roots"="read"}`,
+			"-c", "permissions.review.network.enabled=false"}
 	case "cursor":
 		args = []string{"--print", "--trust", "--mode", "ask", "--sandbox", "enabled",
 			"--disable-project-configs", "--disable-indexing", "--disable-codebase-ref", "--output-format", "stream-json"}
@@ -152,5 +169,8 @@ func (r agentRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage)
 	if model := r.input.SkillReviewModel; model != "" {
 		args = append(args, "--model", model)
 	}
-	return runNativeReview(ctx, r.input, agentReview{runner: name}, r.executable, args, prompt, usage)
+	if name == "codex" {
+		args = append(args, "--json", "-")
+	}
+	return runNativeReview(ctx, r.input, name, r.executable, args, prompt, review)
 }

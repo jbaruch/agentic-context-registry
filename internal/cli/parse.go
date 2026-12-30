@@ -401,7 +401,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	case CommandMigrate:
 		if len(flags.agents) > 0 {
 			if positionals[0] == "tessl" {
-				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent\nafter migration, select realization agents in agents.yaml or with acr init --agent NAME.")
+				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent\nafter migration, select realization agents in agents.yaml or with %s.", ProjectCommand(line.project, "acr", "init", "--agent", "NAME"))
 			}
 			if len(flags.agents) == 1 && (flags.agents[0] == "codex" || flags.agents[0] == "claude") {
 				return Invocation{}, false, usageError("--agent is no longer supported by acr migrate tessl-plugin: ACR no longer runs agents. Rerun without --agent\nfiles that need manual migration are listed in the refusal.")

@@ -13,12 +13,9 @@ type NotDeclaredError struct {
 	Source string
 }
 
-// Error names the command that lists what is declared.
-func (err *NotDeclaredError) Error() string       { return err.message(false) }
-func (err *NotDeclaredError) TextMessage() string { return err.message(true) }
-func (err *NotDeclaredError) message(human bool) string {
-	const format = "dependency %s is not declared\nrun 'acr list' to see the declared dependencies"
-	return diagnostic.Messagef(human, format, err.Source)
+// Error identifies the missing declaration.
+func (err *NotDeclaredError) Error() string {
+	return fmt.Sprintf("dependency %s is not declared", err.Source)
 }
 
 // PruneDependency removes one declaration, its rollback hold, its lock row, and
@@ -43,7 +40,7 @@ func PruneDependency(state State, source string) (State, *LockedDependency, erro
 		pruned.Lock.Dependencies = append(pruned.Lock.Dependencies[:lockIndex], pruned.Lock.Dependencies[lockIndex+1:]...)
 	}
 	if err := validateState(pruned.Project, pruned.Lock); err != nil {
-		return State{}, nil, diagnostic.WithAdvice(fmt.Errorf("pruning %s leaves invalid dependency state: %w", source, err), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
+		return State{}, nil, diagnostic.WithAdvice(fmt.Errorf("pruning %s leaves invalid dependency state: %w", source, err), "restore the matching project and lock revisions")
 	}
 	return pruned, removed, nil
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -298,7 +299,7 @@ func journeyOutdatedSuccess(t *testing.T) int {
 
 	github.SeedRelease(alphaV2.fullName, alphaV2.tag, alphaV2.commit, alphaV2.archive)
 	newer := project.run(0, "outdated")
-	if !strings.Contains(newer.stdout, alphaV1.source+" "+alphaV1.tag+" -> "+alphaV2.tag+"\nRun acr update "+alphaV1.source+" --project '"+project.root+"'") {
+	if !strings.Contains(newer.stdout, alphaV1.source+" "+alphaV1.tag+" -> "+alphaV2.tag+"\nRun "+cli.ProjectCommand(project.root, "acr", "update", alphaV1.source)) {
 		t.Fatalf("acr outdated = %q, want it to report the actionable row", newer.stdout)
 	}
 	structured := project.run(0, "outdated", "--json")
@@ -1150,4 +1151,167 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 			ffaRun(t, remote, project.root, 0, "check")
 		})
 	}
+}
+
+func executeReportedStep(t *testing.T, project *journeyProject, report, expected string) string {
+	t.Helper()
+	start := strings.Index(report, expected)
+	if start < 0 {
+		t.Fatalf("missing command %q in:\n%s", expected, report)
+	}
+	command, _, _ := strings.Cut(report[start:], "\n")
+	command, _, _ = strings.Cut(command, "`")
+	if command != expected {
+		t.Fatalf("unexpected command %q, want %q", command, expected)
+	}
+	out, code := runPrintedRepair(t, project.composedClient(), command)
+	if code != 0 {
+		t.Fatalf("%s: exit %d: %s", expected, code, out)
+	}
+	return out
+}
+
+func TestInstallUndeclaredTesslIfMissing(t *testing.T) {
+	for _, sibling := range []bool{false, true} {
+		t.Run(fmt.Sprint(sibling), func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			newTesslJourneyRegistry(t)
+			project := newJourneyProject(t, nil)
+			project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			if sibling {
+				dir := t.TempDir()
+				if err := dependency.ExtractPackageArchive(newJourneySmallPackage(t, "local/sibling", "1.0.0").archive, dir); err != nil {
+					t.Fatal(err)
+				}
+				project.run(0, "install", "file:"+dir)
+				reverify2Put(t, dir, "rules/sibling.md", "Edited rule.\n", 0644)
+			}
+			out := project.run(1, "install", tesslFixturePin, "--if-missing").output()
+			if !strings.Contains(out, tesslFixturePin+" has no content pin") || strings.Contains(out, "local files changed") {
+				t.Fatal(out)
+			}
+			pinned := executeReportedStep(t, project, out, cli.ProjectCommand(project.root, "acr", "install", tesslFixturePin, "--lock-only"))
+			if sibling {
+				executeReportedStep(t, project, pinned, cli.ProjectCommand(project.root, "acr", "install"))
+			} else {
+				executeReportedStep(t, project, pinned, cli.ProjectCommand(project.root, "acr", "realize"))
+			}
+			_, retry, ok := strings.Cut(strings.TrimSpace(out), "Then retry: ")
+			if !ok || retry != cli.ProjectCommand(project.root, "acr", "install", "--if-missing")+" -- "+tesslFixturePin {
+				t.Fatal(out)
+			}
+			if result, code := runPrintedRepair(t, project.composedClient(), retry); code != 0 {
+				t.Fatal(result)
+			}
+			project.run(0, "check")
+		})
+	}
+	t.Run("lock-only", func(t *testing.T) {
+		newTesslJourneyRegistry(t)
+		project := newJourneyProject(t, nil)
+		project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+		out := project.run(1, "install", tesslFixturePin, "--if-missing", "--lock-only").output()
+		if strings.Contains(out, "Then retry:") {
+			t.Fatal(out)
+		}
+		pinned := executeReportedStep(t, project, out, cli.ProjectCommand(project.root, "acr", "install", tesslFixturePin, "--lock-only"))
+		executeReportedStep(t, project, pinned, cli.ProjectCommand(project.root, "acr", "realize"))
+		project.run(0, "check")
+	})
+}
+
+func TestInstallReleaseReplacingAbsentLocal(t *testing.T) {
+	t.Chdir(t.TempDir())
+	github := newInProcessJourneyGitHub(t)
+	project := newJourneyProject(t, github)
+	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	release := newJourneySmallPackage(t, "example/release", "1.0.0")
+	github.SeedRelease(release.fullName, release.tag, release.commit, release.archive)
+	for _, pkg := range []*journeyPackage{release, newJourneySmallPackage(t, "local/sibling", "1.0.0")} {
+		dir := project.path(filepath.Base(pkg.fullName))
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := dependency.ExtractPackageArchive(pkg.archive, dir); err != nil {
+			t.Fatal(err)
+		}
+		project.run(0, "install", "file:"+filepath.Base(dir))
+	}
+	if err := os.Rename(project.path("release"), project.path("moved")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	out := project.run(1, "install", release.source, "--non-interactive").output()
+	if strings.Contains(out, "Restore the local directory") {
+		t.Fatal(out)
+	}
+	executeReportedStep(t, project, out, cli.ProjectCommand(project.root, "acr", "install", "file:sibling", "--lock-only"))
+	_, retry, ok := strings.Cut(strings.TrimSpace(out), "Then retry: ")
+	if !ok || retry != cli.ProjectCommand(project.root, "acr", "install", "--non-interactive")+" -- "+release.source {
+		t.Fatal(out)
+	}
+	if result, code := runPrintedRepair(t, project.composedClient(), retry); code != 0 {
+		t.Fatal(result)
+	}
+	if got := journeyLock(t, loadJourneyState(t, project), release.source); got.Kind != dependency.ResolutionRelease {
+		t.Fatal(got)
+	}
+	project.run(0, "check")
+}
+
+func TestUninstallSharedOnlyEditedLocal(t *testing.T) {
+	t.Chdir(t.TempDir())
+	project := newJourneyProject(t, nil)
+	reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 7\nagents: [grok]\nsharedSkills: true\nfreshness: none\n", 0644)
+	var sibling string
+	for _, name := range []string{"first", "second"} {
+		dir := t.TempDir()
+		reverify2Put(t, dir, "agent-plugin.yaml", "schemaVersion: 1\nname: local/"+name+"\nversion: 1.0.0\nsource:\n  repository: https://github.com/local/"+name+"\nartifacts:\n  skills:\n    - id: demo\n      path: skills/demo\n", 0644)
+		reverify2Put(t, dir, "skills/demo/SKILL.md", "# Demo\n", 0644)
+		project.run(0, "install", "file:"+dir)
+		sibling = dir
+	}
+	state := loadJourneyState(t, project)
+	state.Project.Agents = nil
+	if err := dependency.WriteState(project.root, state); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"install", "update"} {
+		t.Run(command, func(t *testing.T) {
+			out := project.run(0, command, "--lock-only").stdout
+			executeReportedStep(t, project, out, cli.ProjectCommand(project.root, "acr", "realize"))
+		})
+	}
+	reverify2Put(t, sibling, "skills/demo/SKILL.md", "Edited.\n", 0644)
+	out := project.run(0, "uninstall", "github:local/first", "--lock-only").stdout
+	executeReportedStep(t, project, out, cli.ProjectCommand(project.root, "acr", "install"))
+	executeReportedStep(t, project, out, cli.ProjectCommand(project.root, "acr", "realize"))
+	assertProjectAbsent(t, project, ".agents/skills/acr__local__first__demo/SKILL.md")
+	project.run(0, "check")
+}
+
+func TestCheckOfflineWithUnauthorizedLocal(t *testing.T) {
+	t.Chdir(t.TempDir())
+	github := newInProcessJourneyGitHub(t)
+	project := newJourneyProject(t, github)
+	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	pkg := newJourneySmallPackage(t, "example/remote", "1.0.0")
+	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+	project.run(0, "install", pkg.source)
+	dir := t.TempDir()
+	if err := dependency.ExtractPackageArchive(newJourneySmallPackage(t, "aaa/local", "1.0.0").archive, dir); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "install", "file:"+dir)
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	project.github = nil
+	out := project.run(1, "check").stderr
+	if !strings.Contains(out, "local_source_unauthorized") || !strings.Contains(out, pkg.source) || !strings.Contains(out, "offline") {
+		t.Fatal(out)
+	}
+	project.github = github
+	// Once connectivity returns, use the directory authorization printed by check.
+	result := executeReportedStep(t, project, out, cli.ProjectCommand(project.root, "acr", "install", "file:"+dir, "--lock-only"))
+	executeReportedStep(t, project, result, cli.ProjectCommand(project.root, "acr", "realize"))
+	project.run(0, "check")
 }

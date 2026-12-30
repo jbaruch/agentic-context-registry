@@ -22,6 +22,7 @@ import (
 type LocalSourceError struct {
 	Code             string
 	Err              error
+	path             string
 	storeUnavailable bool
 }
 
@@ -41,21 +42,35 @@ func localNameMismatch(declaration Declaration, source string) error {
 	return &LocalSourceError{Code: cli.CodeLocalSourceChanged, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: manifest identifies %s", declaration.Source, declaration.Path, source), "Restore the original package name or remove the old declaration before installing the renamed package")}
 }
 
-func (declaration Declaration) authorizeCommand(project string) string {
-	return cli.ProjectCommand(project, "acr", "install", "file:"+declaration.Path, "--lock-only")
+func localError(project, code string, declaration Declaration, err error) error {
+	local := &LocalSourceError{Code: code, path: declaration.Path, Err: fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)}
+	command := repairCommand(project, local)
+	advice := "To authorize and refresh this directory, run " + command
+	switch broken := localLoadError(project, declaration.Path); {
+	case code == cli.CodeLocalSourceUnavailable:
+		advice = "Restore the local directory first. " + advice
+	case broken != nil && code == cli.CodeLocalSourceUnauthorized:
+		// Say what is broken before the authorization step, which would refuse.
+		local.Err = fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, broken)
+		advice = "Nothing was written. Fix the local package, then run " + command
+	case broken != nil:
+		advice = "Nothing was written. Fix the local package first"
+	}
+	return diagnostic.WithAdvice(local, advice)
 }
 
-func localError(project, code string, declaration Declaration, err error) error {
-	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`, then retry the project install.", declaration.authorizeCommand(project))
-	if code == cli.CodeLocalSourceUnavailable {
-		advice = "Restore the local directory first. " + advice
+// localLoadError reports why the package in an existing local directory cannot
+// load, or nil when it loads or the directory itself is the problem.
+func localLoadError(project, value string) error {
+	root, err := localRoot(project, value)
+	if err != nil {
+		return nil
 	}
-	if declaration.Source != "" {
-		release := cli.ProjectCommand(project, "acr", "install", declaration.Source)
-		remove := cli.ProjectCommand(project, "acr", "uninstall", declaration.Source)
-		advice += fmt.Sprintf(" To use a release, run `%s`. To remove the dependency, run `%s`.", release, remove)
+	_, _, cleanup, err := snapshotLocal(root)
+	if err != nil {
+		return err
 	}
-	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)}
+	return cleanup()
 }
 
 func validateLocalPath(requested, value string) error {
@@ -379,7 +394,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		if index, found := findDeclaration(state.Project.Dependencies, locked.Source); found {
 			previous := state.Project.Dependencies[index]
 			if previous.Hold != nil {
-				return diagnostic.WithAdvice(fmt.Errorf("%s has a rollback hold", locked.Source), fmt.Sprintf("run 'acr resume %s' or install its pin with --pin first", locked.Source))
+				return diagnostic.WithAdvice(fmt.Errorf("%s has a rollback hold", locked.Source), fmt.Sprintf("run `%s` or install its pin with --pin first", cli.ProjectCommand(project, "acr", "resume", locked.Source)))
 			}
 			declaration.Extra = previous.Extra
 			state.Project.Dependencies[index] = declaration

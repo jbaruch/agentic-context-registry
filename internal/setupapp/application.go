@@ -42,7 +42,7 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host, r
 // commands report unselected agents on success or realization drift.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	if invocation.Command == cli.CommandInstall && !invocation.Reconcile {
-		if err := dependency.ValidateInstallSource(invocation); err != nil {
+		if err := dependency.ValidateInstallSource(ctx, invocation); err != nil {
 			return cli.Result{}, err
 		}
 	}

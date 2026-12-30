@@ -69,7 +69,7 @@ func TestFollowupsProjectStateFailuresEmitJSONNoticeAndThrottleWrite(t *testing.
 	if notice.Code != CodeUpdateFailed || notice.Message == "" {
 		t.Fatalf("notice = %#v, want an actionable %s message", notice, CodeUpdateFailed)
 	}
-	if !strings.Contains(stderr, notice.Code+": ") || !strings.Contains(stderr, "agents.yaml near line 2") || !strings.Contains(stderr, "No project files changed") || !strings.Contains(stderr, "acr outdated --project '"+project+"'") {
+	if !strings.Contains(stderr, notice.Code+": ") || !strings.Contains(stderr, "agents.yaml near line 2") || !strings.Contains(stderr, "No project files changed") || !strings.Contains(stderr, cli.ProjectCommand(project, "acr", "outdated")) {
 		t.Fatalf("stderr = %q, want the %s notice with the file, line, and read-only follow-up on the diagnostic stream", stderr, notice.Code)
 	}
 

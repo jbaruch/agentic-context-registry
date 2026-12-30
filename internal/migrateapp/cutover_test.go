@@ -1719,7 +1719,7 @@ func TestFinalizeRefusalsReportThemselves(t *testing.T) {
 		if !found {
 			t.Fatalf("blockers = %#v", report.Blockers)
 		}
-		if !strings.Contains(blocker.Remedy, "git add tessl.json") {
+		if !strings.Contains(blocker.Remedy, cli.GitCommand(root, "add", "tessl.json")) {
 			t.Fatalf("remedy = %q", blocker.Remedy)
 		}
 		if after := hashTree(t, root); !mapsEqual(before, after) {

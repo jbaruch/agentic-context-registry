@@ -63,7 +63,7 @@ func requiresDowngradeChoice(declaration Declaration, existing *LockedDependency
 // applyDowngradeChoice turns a requested reference plus an operator choice into
 // the declaration to persist. It reports whether the declaration must be
 // re-resolved even though its requested policy may be unchanged.
-func applyDowngradeChoice(previous Declaration, existing *LockedDependency, declaration Declaration, choice DowngradeChoice) (Declaration, bool, error) {
+func applyDowngradeChoice(project string, previous Declaration, existing *LockedDependency, declaration Declaration, choice DowngradeChoice) (Declaration, bool, error) {
 	if strings.HasPrefix(declaration.Source, "skills-sh:") && previous.Requested == "latest" && declaration.Requested != "latest" {
 		if choice != DowngradePin {
 			return Declaration{}, false, &cli.Error{Code: "usage", ExitCode: cli.ExitUsage, Message: fmt.Sprintf("pass --pin to replace latest for %s with commit %s", declaration.Source, declaration.Requested)}
@@ -82,8 +82,8 @@ func applyDowngradeChoice(previous Declaration, existing *LockedDependency, decl
 		return declaration, false, nil
 	}
 	if previous.Hold != nil && !provenNotNewerThanLock(existing, declaration.Requested) {
-		return Declaration{}, false, fmt.Errorf("%s is held at %s behind the %s barrier, and %s is not proven older than the held release; a held dependency moves forward only through 'acr resume %s', so review the barrier and resume before installing %s",
-			declaration.Source, previous.Hold.Pin, cli.DiagnosticToken(previous.Hold.Rejected), declaration.Requested, declaration.Source, declaration.Requested)
+		return Declaration{}, false, fmt.Errorf("%s is held at %s behind the %s barrier, and %s is not proven older than the held release; a held dependency moves forward only through `%s`, so review the barrier and resume before installing %s",
+			declaration.Source, previous.Hold.Pin, cli.DiagnosticToken(previous.Hold.Rejected), declaration.Requested, cli.ProjectCommand(project, "acr", "resume", declaration.Source), declaration.Requested)
 	}
 	switch choice {
 	case DowngradeUnset:

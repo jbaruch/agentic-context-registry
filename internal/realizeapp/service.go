@@ -199,7 +199,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			if mode == realize.ModeDryRun && len(selected) == 0 && errors.As(err, &pending) && pending.Phase == realize.PendingRollback {
 				// The rooted loader validates both state and the realization ledger.
 				if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr == nil && len(state.Project.Agents) == 0 {
-					return Result{}, ErrNoAgentsSelected
+					return Result{}, noAgentsSelected(cli.RecoveryProject(ctx, root.Name()), nil)
 				}
 			}
 			return Result{}, err
@@ -374,6 +374,7 @@ func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, proje
 
 func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery, invocation *cli.Invocation) (result Result, err error) {
 	projectDirectory := root.Name()
+	realizeCommand := cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "realize")
 	tracked := state.Project.TrackRealized
 	if tracked {
 		ctx = realize.WithoutGitExclusion(ctx)
@@ -403,15 +404,15 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	// Grok reads what configured agents write and what an omitted agent keeps.
-	retainedAgents, retainedShared := retainedOutputs(carried)
+	retainedAgents, retainedShared := dependency.OutputOwners(carried)
 	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
 	visible := adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
 
 	// A shared-only ledger can be reconciled by the coordinator alone.
 	if len(agentIDs) == 0 {
-		owners, shared := retainedOutputs(committed)
+		owners, shared := dependency.OutputOwners(committed)
 		if !shared || len(owners) != 0 {
-			return Result{}, ErrNoAgentsSelected
+			return Result{}, noAgentsSelected(cli.RecoveryProject(ctx, root.Name()), owners)
 		}
 	}
 	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, visible)
@@ -432,7 +433,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, err
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
-		return Result{}, diagnostic.WithAdvice(errUnlocked, "run 'acr install' before realization")
+		return Result{}, diagnostic.WithAdvice(errUnlocked, "run `"+cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "install")+"` before realization")
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
@@ -450,7 +451,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	receiptAdvice := []string{
-		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run 'acr realize'",
+		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run `" + realizeCommand + "`",
 		"preserve shared files and .agents/registry.lock (see docs/troubleshooting.md)",
 	}
 	defer func() {
@@ -512,12 +513,16 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				continue
 			}
 			if mode == realize.ModeCheck {
+				combined := errors.Join(firstLocalFailure, failure)
 				if missing := dependency.UnavailableLocalDirectories(projectDirectory, state.Project); missing != "" {
 					detail := diagnostic.Escape(failure.Error()) + "\n" + missing + "\nRestore the local directories and resolve the package error before retrying."
-					return Result{dependencyRecovery: detail}, errors.Join(firstLocalFailure, failure)
+					if errors.As(firstLocalFailure, &local) {
+						detail = diagnostic.Escape(local.Error()) + "\n" + detail
+					}
+					return Result{dependencyRecovery: detail}, combined
 				}
 				if firstLocalFailure != nil {
-					return Result{}, firstLocalFailure
+					return Result{dependencyRecovery: diagnostic.AdviceText(combined)}, combined
 				}
 			}
 			return Result{}, failure
@@ -759,9 +764,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		case len(activeCompanions) > 0:
 			recovery = fmt.Sprintf(" ACR registers this hook for %s in this realization.", strings.Join(activeCompanions, ", "))
 		case slices.ContainsFunc(state.Project.Agents, deliversHooks):
-			recovery = " Run acr realize without --agent to register this hook for the compatible agents already in agents.yaml."
+			recovery = " Run " + realizeCommand + " without --agent to register this hook for the compatible agents already in agents.yaml."
 		default:
-			recovery = " Add claude-code, codex, or cursor to agents.yaml and run acr realize to register this hook for that agent."
+			recovery = " Add claude-code, codex, or cursor to agents.yaml and run " + realizeCommand + " to register this hook for that agent."
 		}
 		for i := range notices {
 			if notices[i].Code == adapter.CodeHookSkipped && strings.HasPrefix(notices[i].Message, "Antigravity skipped") {
@@ -778,7 +783,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
 	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
-		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity); err != nil {
+		if err := verifyAntigravitySurfaces(projectDirectory, packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity); err != nil {
 			return Result{}, err
 		}
 	}
@@ -964,7 +969,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "; "), TextMessage: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "\n")})
 	}
 	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && plan.HasChanges() {
-		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or 'acr verify --json') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
+		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or `" + cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "verify", "--json") + "`) and stage the intended files and state. For reviewed files Git already ignores, use `" + cli.GitCommand(projectDirectory, "--literal-pathspecs", "add", "-f", "--", "PATH") + "` for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
 	}
 	for _, note := range plan.TransactionNotes {
 		if note.Message != "" {
@@ -1165,25 +1170,6 @@ func retainedHookAdapters(carried realize.Ledger) adapter.Selection {
 	return adapter.Selection{Agents: kept}
 }
 
-// retainedOutputs names the agents whose outputs a subset run keeps, and
-// whether it keeps the shared skill surface.
-func retainedOutputs(carried realize.Ledger) ([]string, bool) {
-	var agents []string
-	shared := false
-	for _, target := range carried.Targets {
-		if target.Owner == realize.OwnerCoordinator {
-			shared = true
-			continue
-		}
-		for _, entry := range target.Entries {
-			if !slices.Contains(agents, entry.Adapter) {
-				agents = append(agents, entry.Adapter)
-			}
-		}
-	}
-	return agents, shared
-}
-
 // refuseCopiesOfRetained detects a subset that adds copies beside a retained
 // consumer's native rules or skills.
 func refuseCopiesOfRetained(selected []string, ownsSharedSkills bool, carried realize.Ledger, id, name, skillsRoot string, ruleProducers, skillProducers []string) error {
@@ -1272,7 +1258,7 @@ func loadProjectInstructions(ctx context.Context, root *os.Root, agents []string
 	}
 	paths = slices.DeleteFunc(paths, func(p string) bool { return !indexed[p] })
 	if len(paths) > 0 {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode hosts are tracked"), fmt.Sprintf("preserve project prose in AGENTS.source.md, run git rm --cached -- %s, then remove the reviewed working copies and retry", strings.Join(paths, " ")))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode hosts are tracked"), fmt.Sprintf("preserve project prose in AGENTS.source.md, run %s, then remove the reviewed working copies and retry", cli.GitCommand(root.Name(), append([]string{"rm", "--cached", "--"}, paths...)...)))
 	}
 	return source, nil
 }
@@ -1351,7 +1337,14 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 	return nil
 }
 
-var ErrNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters selected"), "set agents in "+dependency.ProjectFilename+" or run acr realize --agent NAME")
+var ErrNoAgentsSelected = errors.New("no agent adapters selected")
+
+func noAgentsSelected(project string, owners []string) error {
+	if len(owners) == 0 {
+		owners = []string{"NAME"}
+	}
+	return diagnostic.WithAdvice(ErrNoAgentsSelected, "set agents in "+dependency.ProjectFilename+" or run "+cli.RealizeCommand(project, owners))
+}
 
 func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Selection) ([]adapter.Adapter, []string, error) {
 	ids := append([]string(nil), agentIDs...)

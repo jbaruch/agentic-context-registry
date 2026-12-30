@@ -785,7 +785,7 @@ func TestUninstallIncludeRefusalGuidesRetryBeforeCheck(t *testing.T) {
 	args := []string{"uninstall", firstSource, "--project", projectRoot}
 	const invalidDiagnostic = "invalid_include: AGENTS.md:1: include path escapes the project"
 	const invalidRepair = "point the invalid import at a regular file inside the project or remove it"
-	const retryAndCheck = ", then retry your original 'acr uninstall' command, then run 'acr check'"
+	retryAndCheck := ", then retry your original command, then run `" + cli.ProjectCommand(projectRoot, "acr", "check") + "`"
 
 	for _, test := range []struct {
 		name, imports, diagnostics, repairs string

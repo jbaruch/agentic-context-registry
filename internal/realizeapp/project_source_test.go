@@ -131,7 +131,7 @@ func requireTrackedHostRefusal(t *testing.T, project string, app *Application, h
 	index := gitFixtureCommand(t, project, "ls-files", "--stage")
 	exclude := filepath.Join(project, ".git", "info", "exclude")
 	before := string(readFile(t, exclude))
-	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, "git rm --cached -- "+host) {
+	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, cli.GitCommand(project, "rm", "--cached", "--", host)) {
 		t.Fatal(msg)
 	}
 	if !maps.Equal(tree, hashProjectTree(t, project)) || index != gitFixtureCommand(t, project, "ls-files", "--stage") || before != string(readFile(t, exclude)) {
