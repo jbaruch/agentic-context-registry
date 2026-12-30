@@ -379,3 +379,18 @@ func writeStateFixture(t *testing.T, root, project, lock string) {
 		t.Fatal(err)
 	}
 }
+
+func TestProjectUpgradeUsesHighestFeatureAndKeepsLockChecks(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const project = "schemaVersion: 2\nagents: [copilot]\nsharedSkills: true\ntrack_realized: true\n"
+	writeStateFixture(t, root, project, "schemaVersion: 2\n")
+	state, files, err := LoadStateForEdit(root)
+	if err != nil || state.Project.SchemaVersion != 13 || string(files[0].BeforeContent) != project {
+		t.Fatalf("combined project grades: %+v, %v", state, err)
+	}
+	writeStateFixture(t, root, project, "schemaVersion: 999\n")
+	if _, _, err := LoadStateForEdit(root); err == nil || !strings.Contains(err.Error(), "unsupported "+LockFilename+" schemaVersion 999") {
+		t.Fatalf("incompatible lock: %v", err)
+	}
+}

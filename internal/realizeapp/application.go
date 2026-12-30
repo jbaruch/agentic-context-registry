@@ -88,6 +88,12 @@ func checkWindowsSource(invocation cli.Invocation) error {
 
 // Execute dispatches realization and dependency commands.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	switch invocation.Command {
+	case cli.CommandInstall, cli.CommandUpdate:
+		if err := CheckMissingLock(invocation.ProjectDirectory); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	var mode realize.Mode
 	switch invocation.Command {
 	case cli.CommandRealize:
@@ -98,7 +104,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandCheck:
 		mode = realize.ModeCheck
 	case cli.CommandVerify:
-		return verify(ctx, invocation.ProjectDirectory)
+		return application.service.verify(ctx, invocation.ProjectDirectory)
 	case cli.CommandUninstall:
 		return application.uninstall(ctx, invocation)
 	case cli.CommandInstall, cli.CommandUpdate, cli.CommandResume:
@@ -156,6 +162,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return output, failure
 	}
 	message := realizationMessage(mode, result)
+	if result.RebuiltLock {
+		message = "Rebuilt " + dependency.LockFilename + " from verified local sources.\n" + message
+	}
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
@@ -350,7 +359,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		Notices:         realizationNotices(invocation, result.Notices, false),
 	}
 	if invocation.Output != cli.OutputJSON {
-		response.Message = uninstallMessage(result, invocation.ProjectDirectory, invocation.DryRun)
+		response.Message = uninstallMessage(ctx, result, invocation.ProjectDirectory, invocation.DryRun)
 	}
 	return response, nil
 }
@@ -367,7 +376,7 @@ func uninstallError(ctx context.Context, err error, invocation cli.Invocation) e
 }
 
 // uninstallMessage describes the filesystem operations in the uninstall plan.
-func uninstallMessage(result UninstallResult, projectDirectory string, dryRun bool) string {
+func uninstallMessage(ctx context.Context, result UninstallResult, projectDirectory string, dryRun bool) string {
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
@@ -386,7 +395,7 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun bo
 	} else if len(result.Agents) > 0 {
 		fmt.Fprintf(&message, "\nAgents: %s", strings.Join(result.Agents, ", "))
 	} else if result.hasOutputs {
-		fmt.Fprintf(&message, "\nAny generated files still on disk can include runnable hooks. Run '%s' to remove them. Files tracked by Git stay.", cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
+		fmt.Fprintf(&message, "\nAny generated files still on disk can include runnable hooks. Run %s to remove them. Files tracked by Git stay.", cli.ApplyRecoveryCommand(ctx, projectDirectory, cli.CommandRealize, result.unselected))
 	}
 	for _, op := range result.Plan.Operations {
 		if op.GitExclusion || op.Path == dependency.ProjectFilename || op.Path == dependency.LockFilename {
@@ -472,6 +481,9 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	command := invocation.Command
 	var usage *cli.Error
 	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_failed" || usage.Code == "realization_conflict") {
+		return usage
+	}
+	if usage != nil && usage.Actionable && dependency.LocalCLIError(usage.Cause) != nil {
 		return usage
 	}
 	if duplicate := duplicateConfigRefusal(ctx, err, command, "Nothing was written."); duplicate != nil {

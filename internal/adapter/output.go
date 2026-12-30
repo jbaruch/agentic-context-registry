@@ -111,10 +111,10 @@ type GeneratedFile struct {
 	Content []byte
 }
 
-// TargetOptions supplies the trusted config format for a target with no
-// current adapter output. The ledger does not record the encoding.
+// TargetOptions supplies checkout evidence and formats absent from the ledger.
 type TargetOptions struct {
 	ConfigFormat ConfigFormat
+	AppliedHash  string // Whole-file hash bound to this checkout and file generation.
 }
 
 // SharedTarget is the trusted state of one native target compileOutputs asks

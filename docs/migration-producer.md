@@ -22,7 +22,7 @@ acr migrate tessl-plugin plugins/example --acr-only --repository https://github.
 acr migrate tessl-plugin plugins/example --acr-only --repository https://github.com/OWNER/REPO --package-version 1.2.3 --json
 ```
 
-Review the dry-run's before/after file contents, diffs, removals, permission bits, identity and version, and `publishedFiles`. For files changed by [reviewed conversion input](#reviewed-conversion-input), the report omits file contents. Apply the same command without `--dry-run`. Commit the resulting repository, create and push `v1.2.3`, and run `acr publish` at the repository root, or use the translated tag workflow. The command executes no package scripts, agents, model services or publishing operations.
+Text previews list file changes and package contents. Receipt diffs are available with `--json`. Review the dry-run's before/after file contents, diffs, removals, permission bits, identity and version, and `publishedFiles`. For files changed by [reviewed conversion input](#reviewed-conversion-input), the report omits file contents. Apply the same command without `--dry-run`. Commit the resulting repository, create and push `v1.2.3`, and run `acr publish` at the repository root, or use the translated tag workflow. The command executes no package scripts, agents, model services or publishing operations.
 
 Version 1 JSON reports always include `before` and `after` as strings, including an empty string for a missing file image. For a file image that is not valid UTF-8, the text field shows replacement characters (U+FFFD) and the report also includes `beforeBase64` or `afterBase64` for that image. When present, that field is authoritative and decodes with standard base64 to the exact bytes. Otherwise, the UTF-8 bytes of the text field are exact. The `diff` field is display-only and may contain replacement characters.
 
@@ -278,14 +278,14 @@ A package whose files address their own helpers through `.tessl/plugins/<workspa
 
 The following manual identity/version steps apply only to default dual-distribution conversion. Clean mode supplies both in the command above. Restoring one means publishing a new version. Two identities are involved and only one of them is derivable: `source.repository` must equal `https://github.com/` + `name`, so conversion cannot be handed the publication repository — `acr migrate tessl-plugin --repository https://github.com/<new-owner>/<new-repo>` against a plugin still named `<workspace>/<package>` exits 1 with `invalid_source`. Conversion runs under the original identity, and the producer authors the publication identity afterwards, in the manifest it has not published yet.
 
-1. Delete the existing `agent-plugin.yaml`. The converter refuses to overwrite differing bytes with `manifest_conflict`.
-2. Convert under the **original** Tessl identity, with `.tessl-plugin/plugin.json` still naming it:
+1. Save a backup of the existing `agent-plugin.yaml` outside the package. Keep the authored manifest in place while reviewing the conversion.
+2. Preview under the **original** Tessl identity, with `.tessl-plugin/plugin.json` still naming it:
 
    ```shell
-   acr migrate tessl-plugin --repository https://github.com/<workspace>/<package>
+   acr migrate tessl-plugin --repository https://github.com/<workspace>/<package> --dry-run
    ```
 
-3. Confirm the written manifest carries `source.tesslIdentity: <workspace>/<package>`.
+3. Review the preview and merge the changes you want into your manifest. Confirm it carries `source.tesslIdentity: <workspace>/<package>`.
 4. Only when the package is published from a repository whose name differs from the Tessl identity: edit exactly two fields of the written `agent-plugin.yaml`. Set `name` to the publication package identity and `source.repository` to `https://github.com/<that identity>`. Leave `source.tesslIdentity` alone — it records the identity the package's own files address, and it is independent of where the package is hosted. A package published from a repository of the same name skips this step and only this step.
 5. Set `version` to the new release version. Conversion rewrites `version` from the Tessl manifest, so a republication always regenerates the version already published; leaving it puts the previous tag back in the manifest, and `git tag` then fails with `tag 'v<version>' already exists`. Every republication reaches this step.
 6. Commit, tag and `acr publish`.
@@ -302,7 +302,7 @@ Emitted paths match the Tessl paths except two reversible normalizations: a trai
 
 ## Idempotency and dual manifests
 
-A second run that would write the same bytes exits 0 with `wrote: false`. Differing bytes are `manifest_conflict`; the tool never overwrites a hand edit. Delete `agent-plugin.yaml` and re-run to replace it.
+A second run that would write the same bytes exits 0 with `wrote: false`. On `manifest_conflict`, the converter preserves the existing manifest. Use `--dry-run` to compare it with the proposed Tessl conversion. Keep the authored version or back it up before adopting changes.
 
 `plugin.json`, `tile.json`, `tessl-package.json`, `README.md`, and ignore files stay on disk. The published inventory includes `agent-plugin.yaml`, its declared artifacts, and matching regular root license files, so those Tessl files are not published unless they are inside a declared artifact. `manifest.Load` reads only `agent-plugin.yaml`. To retire supported Tessl producer metadata, use the explicit `--acr-only` mode described above. Default conversion never performs that cleanup.
 

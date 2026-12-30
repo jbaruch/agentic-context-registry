@@ -258,6 +258,9 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		return nil, nil, nil
 	}
 	stored, snapshot, err := setup.StoredSnapshot(invocation.ProjectDirectory)
+	if invocation.Command == cli.CommandUninstall && (err != nil || !snapshot.LockExists) {
+		return nil, nil, nil
+	}
 	if err != nil {
 		return nil, []cli.Notice{{Code: "installed_agent_not_selected", Message: "could not load the project state (" + err.Error() + "), so ACR did not offer to add installed agents; fix the reported problem, then run '" + cli.ProjectCommand(invocation.ProjectDirectory, "acr", "init") + "'."}}, nil
 	}
@@ -290,8 +293,8 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		return nil, nil, nil
 	}
 	layout := projectLayout(ctx, invocation.ProjectDirectory, stored, nil, nil)
-	selected, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, snapshot, offer.proposed, layout)
-	if err != nil || selected.Written {
+	selected, err := setup.SelectAgents(ctx, invocation.ProjectDirectory, snapshot, offer.proposed, layout, invocation.Command == cli.CommandUninstall)
+	if err != nil || selected.Written || selected.LockUnavailable {
 		return selected.Stored, nil, err
 	}
 	changed = application.unselectedNotices(ctx, *invocation, nil, nil)

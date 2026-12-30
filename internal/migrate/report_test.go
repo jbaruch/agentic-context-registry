@@ -109,7 +109,7 @@ func TestCoexistenceReportBoundsTextAndPreservesJSON(t *testing.T) {
 	for _, want := range []string{
 		"Package inventory\n  " + shown + " (" + shown + ", " + shown + ")\n    skill " + shown + "  unsupported",
 		"Vendored packages\n  " + shown + "  " + shown + "  sha256:vendor",
-		"Removed (rollback)\n  delete  " + shown + "  sha256:removed\n    replacement: " + shown,
+		"Planned removals\n  delete  " + shown + "  sha256:removed\n    replacement: " + shown,
 		"Retained Tessl output\n  " + shown + "  retained",
 		"Stale tracked references\n  " + shown + ":5  " + shown + "\n    replacement: " + shown,
 		"Accepted reviewed changes\n  " + shown + " rule " + shown + "  lossy\n    detail: " + shown,

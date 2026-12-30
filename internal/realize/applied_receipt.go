@@ -12,10 +12,18 @@ import (
 // what this checkout applied before Git can replace the committed ledger.
 type AppliedReceipt struct {
 	SchemaVersion int                `json:"schema_version"`
+	LocalLockHash string             `json:"local_lock_hash,omitempty"`
+	Shared        []sharedHost       `json:"shared,omitempty"` // Recovery checks only, never comparison authority.
 	Ledger        Ledger             `json:"ledger"`
 	Checkout      checkoutIdentity   `json:"checkout"`
 	Files         []appliedFile      `json:"files"`
 	Directories   []directoryBinding `json:"directories,omitempty"`
+}
+
+// Shared hosts retain only managed evidence. Personal edits must not change the receipt.
+type sharedHost struct {
+	Path    string  `json:"path"`
+	Entries []Entry `json:"entries"`
 }
 
 type checkoutIdentity struct {
@@ -36,6 +44,30 @@ type appliedFile struct {
 
 // DecodeAppliedReceipt validates the exact local receipt format.
 func DecodeAppliedReceipt(data []byte) (Ledger, error) {
+	return new(AppliedReceipt).decode(data)
+}
+
+// RecoveryLedger includes shared hosts to check live managed content. Only a
+// checksum bound to this checkout can confirm a complete reconstructed lock.
+func RecoveryLedger(root *os.Root, data []byte) (Ledger, string, error) {
+	var receipt AppliedReceipt
+	ledger, err := receipt.decode(data)
+	if err != nil {
+		return Ledger{}, "", err
+	}
+	for _, host := range receipt.Shared {
+		if err := ValidateRealizationPath(host.Path); err != nil {
+			return Ledger{}, "", err
+		}
+		ledger.Targets = append(ledger.Targets, Target{Path: host.Path, Ownership: OwnershipShared, Entries: host.Entries})
+	}
+	if checkout, ok := appliedCheckout(root); ok && checkout == receipt.Checkout {
+		return ledger, receipt.LocalLockHash, nil
+	}
+	return ledger, "", nil
+}
+
+func (receipt *AppliedReceipt) decode(data []byte) (Ledger, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	if err := walkApplied(decoder, "receipt"); err != nil {
@@ -44,9 +76,11 @@ func DecodeAppliedReceipt(data []byte) (Ledger, error) {
 	if _, err := decoder.Token(); err != io.EOF {
 		return Ledger{}, fmt.Errorf("receipt must contain exactly one JSON object")
 	}
-	var receipt AppliedReceipt
-	if err := json.Unmarshal(data, &receipt); err != nil {
+	if err := json.Unmarshal(data, receipt); err != nil {
 		return Ledger{}, err
+	}
+	if receipt.LocalLockHash != "" && receipt.SchemaVersion != 4 {
+		return Ledger{}, fmt.Errorf("unexpected local_lock_hash in version %d", receipt.SchemaVersion)
 	}
 	switch receipt.SchemaVersion {
 	case 2:
@@ -56,6 +90,10 @@ func DecodeAppliedReceipt(data []byte) (Ledger, error) {
 	case 3:
 		if !validDirectoryBindings(receipt.Directories) {
 			return Ledger{}, fmt.Errorf("invalid or missing receipt directory bindings")
+		}
+	case 4:
+		if receipt.LocalLockHash == "" || receipt.Directories != nil && !validDirectoryBindings(receipt.Directories) {
+			return Ledger{}, fmt.Errorf("invalid local lock evidence or directory bindings")
 		}
 	default:
 		return Ledger{}, fmt.Errorf("unsupported or missing schema_version %d", receipt.SchemaVersion)
@@ -99,7 +137,7 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 	var fields map[string]string
 	switch shape {
 	case "receipt":
-		fields = map[string]string{"schema_version": "number", "ledger": "ledger", "checkout": "checkout", "files": "files", "directories": "directories"}
+		fields = map[string]string{"schema_version": "number", "ledger": "ledger", "shared": "shared", "local_lock_hash": "hash", "checkout": "checkout", "files": "files", "directories": "directories"}
 	case "checkout":
 		fields = map[string]string{"device": "number", "inode": "number"}
 	case "file":
@@ -112,12 +150,16 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 		fields = map[string]string{"path": "string", "owner": "string", "mode": "number", "ownership": "string", "outputHash": "string", "excluded": "bool", "entries": "entries"}
 	case "entry":
 		fields = map[string]string{"source": "string", "artifactId": "string", "artifactKind": "string", "sourcePath": "string", "adapter": "string", "adapterVersion": "string", "managedHash": "string"}
-	case "targets", "entries", "files", "directories":
+	case "host":
+		fields = map[string]string{"path": "string", "entries": "entries"}
+	case "targets", "entries", "files", "directories", "shared":
 		if token != json.Delim('[') {
 			return fmt.Errorf("%s must be an array", shape)
 		}
 		item := "target"
-		if shape == "entries" {
+		if shape == "shared" {
+			item = "host"
+		} else if shape == "entries" {
 			item = "entry"
 		} else if shape == "files" {
 			item = "file"
@@ -131,6 +173,11 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 		}
 		_, err := decoder.Token()
 		return err
+	case "hash":
+		if hash, ok := token.(string); !ok || !validHash(hash) {
+			return fmt.Errorf("invalid local lock checksum")
+		}
+		return nil
 	case "string":
 		if _, ok := token.(string); !ok {
 			return fmt.Errorf("receipt value must be a string")
@@ -169,7 +216,7 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 		return err
 	}
 	for name := range fields {
-		optional := (shape == "receipt" && name == "directories") || (shape == "ledger" && name == "targets") || (shape == "target" && (name == "owner" || name == "excluded"))
+		optional := (shape == "receipt" && (name == "directories" || name == "shared" || name == "local_lock_hash")) || (shape == "ledger" && name == "targets") || (shape == "target" && (name == "owner" || name == "excluded"))
 		if !optional && !seen[name] {
 			return fmt.Errorf("missing %s key %q", shape, name)
 		}
@@ -180,17 +227,14 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 // BoundAppliedReceipt provides comparison evidence only. An unavailable or changed binding
 // leaves the committed ledger's comparison in force for that target.
 func BoundAppliedReceipt(root *os.Root, data []byte) (Ledger, error) {
-	ledger, err := DecodeAppliedReceipt(data)
+	var receipt AppliedReceipt
+	ledger, err := receipt.decode(data)
 	if err != nil {
 		return Ledger{}, err
 	}
 	// Validate the entire receipt's canonical destinations before discarding
 	// stale bindings; invalid aliases must never be salvaged as partial evidence.
 	if _, _, err := RootComparisonLedger(root, Ledger{SchemaVersion: ledger.SchemaVersion}, ledger); err != nil {
-		return Ledger{}, err
-	}
-	var receipt AppliedReceipt
-	if err := json.Unmarshal(data, &receipt); err != nil {
 		return Ledger{}, err
 	}
 	checkout, ok := appliedCheckout(root)
@@ -232,15 +276,18 @@ func statAppliedFile(root *os.Root, name string) (appliedFile, bool) {
 
 // EncodeAppliedReceipt records the current bindings for matching generated targets.
 func EncodeAppliedReceipt(root *os.Root, ledger Ledger) ([]byte, error) {
-	return encodeAppliedReceipt(root, ledger, nil)
+	return encodeAppliedReceipt(root, ledger, nil, nil, nil)
 }
 
-func encodeAppliedReceipt(root *os.Root, ledger Ledger, directories []directoryBinding) ([]byte, error) {
+func encodeAppliedReceipt(root *os.Root, ledger Ledger, directories []directoryBinding, shared []sharedHost, localLock []byte) ([]byte, error) {
 	checkout, available := appliedCheckout(root)
-	receipt := AppliedReceipt{SchemaVersion: 2, Checkout: checkout, Files: []appliedFile{}}
+	receipt := AppliedReceipt{SchemaVersion: 2, Checkout: checkout, Shared: shared, Files: []appliedFile{}}
 	if available {
 		if len(directories) != 0 {
 			receipt.SchemaVersion, receipt.Directories = 3, directories
+		}
+		if localLock != nil {
+			receipt.SchemaVersion, receipt.LocalLockHash = 4, contentHash(localLock)
 		}
 		for _, target := range ledger.Targets {
 			before, ok := statAppliedFile(root, target.Path)

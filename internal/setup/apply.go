@@ -55,7 +55,7 @@ func Configured(root string) (bool, error) {
 // Stored returns the selections the project already records. A project with no
 // agents.yaml reports an empty selection.
 func Stored(root string) (Selection, error) {
-	state, err := dependency.LoadState(root)
+	state, _, err := dependency.LoadStateForEdit(root)
 	if err != nil {
 		return Selection{}, err
 	}
@@ -64,8 +64,8 @@ func Stored(root string) (Selection, error) {
 
 // Apply writes selection through the ordinary dependency-state transaction, so
 // every other field — dependencies, holds, and unknown top-level keys other
-// owners add — is preserved. Re-applying the same selection reports no change
-// and writes nothing, and a dry run never writes.
+// owners add — is preserved. Re-applying the same selection also persists a pending
+// schema repair. A dry run never writes.
 func Apply(ctx context.Context, root string, selection Selection, dryRun bool) (Result, error) {
 	return apply(ctx, root, selection, dryRun, false, nil)
 }
@@ -95,7 +95,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	var checkedMigration instructionMigration
 	var before []realize.StateFile
 	plan := func(root *os.Root) (dependency.State, Result, instructionMigration, error) {
-		state, files, err := dependency.LoadRootStateFiles(root)
+		state, files, err := dependency.LoadRootStateForEdit(root)
 		if err != nil {
 			return dependency.State{}, Result{}, instructionMigration{}, err
 		}
@@ -134,7 +134,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 			InstructionNotice: migration.notice,
 			SharingNotice:     sharingNotice,
 			HasLockedPackages: len(state.Lock.Dependencies) > 0,
-			Changed:           sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
+			Changed:           state.UpgradeFrom != 0 || sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
 			Agents:            agents,
 			Freshness:         selection.Freshness,
 			TrackRealized:     selection.Track || project.TrackRealized,
@@ -189,22 +189,25 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 
 // Snapshot is the agents.yaml before-image a proposal was built from.
 type Snapshot struct {
-	Exists  bool
-	Content []byte
+	LockExists bool
+	Exists     bool
+	Content    []byte
 }
 
 // StoredSnapshot returns the stored selection and the exact agents.yaml
 // before-image it was decoded from, so a proposal and the compare-and-set in
 // SelectAgents rest on one read. The error names the state file that failed.
 func StoredSnapshot(root string) (Selection, Snapshot, error) {
-	state, files, err := dependency.LoadStateFiles(root)
+	state, files, err := dependency.LoadStateForEdit(root)
 	if err != nil {
 		return Selection{}, Snapshot{}, err
 	}
 	var snapshot Snapshot
 	for _, file := range files {
 		if file.Path == dependency.ProjectFilename {
-			snapshot = Snapshot{Exists: file.BeforeExists, Content: file.BeforeContent}
+			snapshot.Exists, snapshot.Content = file.BeforeExists, file.BeforeContent
+		} else if file.Path == dependency.LockFilename {
+			snapshot.LockExists = file.BeforeExists
 		}
 	}
 	project := state.Project
@@ -216,22 +219,27 @@ func StoredSnapshot(root string) (Selection, Snapshot, error) {
 // that stopped the write when the live instruction layout rejects the
 // selection.
 type Selected struct {
-	Stored    []string
-	Written   bool
-	Conflicts []adapter.SelectionConflict
+	LockUnavailable bool
+	Stored          []string
+	Written         bool
+	Conflicts       []adapter.SelectionConflict
 }
 
 // SelectAgents replaces only the stored agents, and only while agents.yaml
 // still holds exactly the before-image snapshot (a deleted file included) and layout accepts the selection
 // under the setup claim, so any change another acr init or an editor made
 // meanwhile is kept and a selection realization would refuse is never written.
-func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []string, layout Layout) (selected Selected, err error) {
+func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []string, layout Layout, requireLock bool) (selected Selected, err error) {
 	project, release, err := realize.ClaimSetupMutation(ctx, root, false)
 	if err != nil {
 		return Selected{}, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	state, before, err := dependency.LoadRootStateFiles(project)
+	state, before, err := dependency.LoadRootStateForEdit(project)
+	if requireLock && (err != nil || !before[1].BeforeExists) {
+		// Uninstall reports the live refusal, including its recovery commands.
+		return Selected{LockUnavailable: true}, nil
+	}
 	if err != nil {
 		return Selected{}, err
 	}

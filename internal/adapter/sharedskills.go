@@ -24,30 +24,6 @@ const SharedSkillsAdapter = "coordinator"
 // CurrentBoundaryVersion, because no adapter compiles this surface.
 const SharedSkillsVersion = "4"
 
-// SharedSkillTargets lists the destination files without reading their contents.
-func SharedSkillTargets(pkg Package) ([]string, error) {
-	var targets []string
-	for _, skill := range pkg.Manifest.Artifacts.Skills {
-		name, err := NativeArtifactName(pkg.Source, skill.ID)
-		if err != nil {
-			return nil, err
-		}
-		err = fs.WalkDir(pkg.Root, skill.Path, func(file string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if !entry.IsDir() && !pkg.Manifest.Excluded(file) {
-				targets = append(targets, sharedTarget(name, skill.Path, file))
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	return targets, nil
-}
-
 func sharedTarget(name, sourceDir, file string) string {
 	return path.Join(realize.SharedSurfaceRoot, name, strings.TrimPrefix(strings.TrimPrefix(file, sourceDir), "/"))
 }

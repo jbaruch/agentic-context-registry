@@ -311,7 +311,7 @@ func TestHostileUninstallFailuresLeaveStateAndNativeTreesByteIdentical(t *testin
 			},
 			wantExit:     cli.ExitOperational,
 			wantCode:     "remaining_packages_unavailable",
-			wantGuidance: []string{"cannot re-render the 1 package(s)", "acr uninstall " + hostileRemovedSource},
+			wantGuidance: []string{"cannot re-render the 1 package(s)", "acr uninstall --json --project ", "-- " + hostileRemovedSource},
 		},
 		{
 			name: "hand edited generated file",

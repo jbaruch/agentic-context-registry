@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
@@ -384,7 +385,7 @@ func journeyUninstallLockOnly(t *testing.T) int {
 	}
 	reverify2Put(t, emptied.root, "agents.yaml", cleared, 0o644)
 	stranded := emptied.run(0, "uninstall", alpha.source, "--lock-only")
-	followUp := "Run 'acr realize --agent codex --project '" + emptied.root + "''"
+	followUp := "Run acr realize --agent codex --project '" + emptied.root + "'"
 	if !strings.Contains(stranded.stdout, followUp) {
 		t.Fatalf("uninstall --lock-only without selected agents = %q, want %q", stranded.stdout, followUp)
 	}
@@ -637,4 +638,23 @@ func TestDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 		t.Fatal("install did not retain the published lock")
 	}
 	assertProjectFile(t, claude, ".claude/settings.json", duplicate, 0644)
+}
+
+func TestUninstallRebuildsIgnoredLockWithoutBackup(t *testing.T) {
+	github := newInProcessJourneyGitHub(t)
+	pkg := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+	project := newJourneyProject(t, github)
+	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\nagents: [cursor]\nfreshness: install\ndependencies:\n  - source: github:example/alpha\n    requested: latest\n", 0o644)
+	before := project.snapshot()
+	refusal := project.run(cli.ExitConflict, "uninstall", pkg.source)
+	if !strings.Contains(refusal.output(), "acr install --project '"+project.root+"'\nacr uninstall --project '"+project.root+"' -- "+pkg.source) {
+		t.Fatal(refusal.output())
+	}
+	project.assertUnchanged(before, "fresh clone missing ignored lock")
+	project.run(0, "install")
+	project.run(0, "uninstall", pkg.source)
+	if state := loadJourneyState(t, project); len(state.Project.Dependencies) != 0 {
+		t.Fatalf("declaration survived: %+v", state.Project)
+	}
 }

@@ -1,6 +1,7 @@
 package realizeapp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -327,7 +328,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 
 	}
 	if len(conflicts) == 0 && len(refused.Combinations) == 0 && (candidate || slices.Contains(ids, "antigravity")) {
-		state, _, err := dependency.LoadRootStateFiles(root)
+		state, _, err := dependency.LoadRootStateForEdit(root)
 		if err != nil {
 			return err
 		}
@@ -413,7 +414,7 @@ func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency
 // Before selecting a newly enabled shared tree, refuse an occupied destination.
 // The realization planner independently checks ownership at apply time.
 func checkNewSharedTrees(root *os.Root, packages []adapter.Package, alreadySharing bool) error {
-	state, _, err := dependency.LoadRootStateFiles(root)
+	state, _, err := dependency.LoadRootStateForEdit(root)
 	if err != nil {
 		return err
 	}
@@ -431,21 +432,32 @@ func checkNewSharedTrees(root *os.Root, packages []adapter.Package, alreadyShari
 		if alreadySharing && slices.ContainsFunc(state.Lock.Dependencies, func(d dependency.LockedDependency) bool { return d.Source == pkg.Source }) {
 			continue
 		}
-		targets, err := adapter.SharedSkillTargets(pkg)
+		targets, err := adapter.SharedSkillIntents([]adapter.Package{pkg})
 		if err != nil {
 			return err
 		}
-		for _, file := range targets {
+		for _, target := range targets {
+			file := target.Path
 			if owned[file] {
 				continue
 			}
 			if err := realize.ValidateParentDirectories(root, file); err != nil {
 				return err
 			}
-			if _, err := root.Lstat(file); errors.Is(err, os.ErrNotExist) {
+			info, err := root.Lstat(file)
+			if errors.Is(err, os.ErrNotExist) {
 				continue
 			} else if err != nil {
 				return err
+			}
+			if alreadySharing && info.Mode().IsRegular() && uint32(info.Mode().Perm()) == target.Mode {
+				current, err := adapter.SnapshotFromRoot(root).ReadFile(file)
+				if err != nil {
+					return err
+				}
+				if bytes.Equal(current.Content, target.Content) {
+					continue
+				}
 			}
 			return cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Actionable: true}.WithMessage("ACR does not own %s. Move it out of the shared skill tree and retry. Nothing was written.", file)
 		}

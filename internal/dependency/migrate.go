@@ -20,20 +20,14 @@ import (
 //
 // Version 1 -> 2 adds rollback holds, so the upgrade only stamps the version;
 // the next mutating command persists it and read-only commands leave the
-// on-disk files untouched. A file that already records a hold under version 1
-// is refused instead: an older ACR reads that stamp as a file it understands
-// and would resolve latest straight over the barrier.
+// on-disk files untouched. Writers repair known project stamps before validation.
+// Lock and ledger stamps must already cover every recorded feature.
 func migrateState(project *Project, lock *Lockfile) error {
 	projectRequired, projectFeature := requiredProjectSchema(*project)
 	if err := migrateSchemaVersion(ProjectFilename, &project.SchemaVersion, copilotSchemaVersion, projectRequired, projectFeature); err != nil {
 		return err
 	}
-	if required, _ := requiredAdapterSchema(project.Agents); required > project.SchemaVersion {
-		project.SchemaVersion = required
-	}
-	if project.TrackRealized {
-		project.SchemaVersion = max(project.SchemaVersion, TrackedRealizationSchemaVersion)
-	}
+	project.SchemaVersion = projectSchemaFloor(*project, projectRequired)
 	ledger, err := realize.DecodeLedger(lock.Realization)
 	if err != nil {
 		return fmt.Errorf("invalid %s realization ledger: %w", LockFilename, err)
@@ -48,12 +42,31 @@ func migrateState(project *Project, lock *Lockfile) error {
 	return err
 }
 
+// projectSchemaFloor combines the independent declaration, adapter and tracking grades.
+func projectSchemaFloor(project Project, required int) int {
+	adapter, _ := requiredAdapterSchema(project.Agents)
+	if project.TrackRealized {
+		required = max(required, TrackedRealizationSchemaVersion)
+	}
+	return max(required, adapter)
+}
+
+// LocalSchemaError identifies a local dependency under an incompatible stamp.
+type LocalSchemaError string
+
+func (e LocalSchemaError) Error() string {
+	if e == ProjectFilename {
+		return fmt.Sprintf("%s needs schemaVersion %d for local dependencies", ProjectFilename, LocalSchemaVersion)
+	}
+	return fmt.Sprintf("In %s, set schemaVersion: %d for local dependencies.", string(e), LocalSchemaVersion)
+}
+
 func migrateSchemaVersion(filename string, version *int, maximum, required int, feature string) error {
 	if err := checkSchemaVersion(filename, *version, maximum); err != nil {
 		return err
 	}
 	if feature == "local" && *version < LocalSchemaVersion {
-		return diagnostic.WithAdvice(fmt.Errorf("%s records a local dependency under schemaVersion %d", filename, *version), fmt.Sprintf("set schemaVersion %d so an older ACR refuses the file", LocalSchemaVersion))
+		return LocalSchemaError(filename)
 	}
 	if feature == "hold" && *version < HoldSchemaVersion {
 		return diagnostic.WithAdvice(fmt.Errorf("%s records a rollback hold under schemaVersion %d, which has no holds", filename, *version), fmt.Sprintf("set schemaVersion %d in %s so an older ACR refuses the file instead of reinstalling the rejected release", HoldSchemaVersion, filename))

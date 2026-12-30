@@ -179,6 +179,7 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 					t.Fatal(err)
 				}
 				requireRealizedAndCurrent(t, app, project)
+				originalLedger := loadStateForRecovery(t, project).Lock.Realization
 				locked := &state.Lock.Dependencies[0]
 				locked.ReleaseID, locked.Tag, locked.PackageVersion = 2, "v2.0.0", "2.0.0"
 				locked.Commit, locked.ContentHash = strings.Repeat("b", 40), "sha256:"+strings.Repeat("1", 64)
@@ -188,6 +189,18 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 				writeFixture(t, filepath.Join(pkg.root, "hooks/"+leaf), []byte(updated), 0755)
 				if err := dependency.WriteState(project, state); err != nil {
 					t.Fatal(err)
+				}
+				if leaf == "renamed.sh" {
+					// Recovery cannot account for the executable under its old name.
+					old := tc.root + "/hooks/acr__example__first__session/session start.sh"
+					_, diag, exit := runCLI(t, app, "realize", "--project", project)
+					if exit != cli.ExitConflict || !strings.Contains(diag, old) {
+						t.Fatalf("uncovered hook: %d %s", exit, diag)
+					}
+					state.Lock.Realization = originalLedger
+					if err := dependency.WriteState(project, state); err != nil {
+						t.Fatal(err)
+					}
 				}
 				requireRealizedAndCurrent(t, app, project)
 				if got := string(readProjectFile(t, project, tc.root+"/hooks/acr__example__first__session/"+leaf)); got != updated {
@@ -294,6 +307,12 @@ func TestLostLedgerWindowsHook(t *testing.T) {
 		hook.Args = []string{version, "two words"}
 		writeFixture(t, filepath.Join(pkg.root, hook.Path), []byte("exit 0\n"), 0755)
 		loader.packages[firstSource] = pkg
+		if version == "new" {
+			// A pre-receipt checkout has no inventory of the old hook path.
+			if err := os.Remove(filepath.Join(project, appliedPath)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := dependency.WriteState(project, state); err != nil {
 			t.Fatal(err)
 		}

@@ -247,13 +247,11 @@ In an otherwise baseline project, the source and where it appears determine the 
 | Tessl declaration, resolution and ownership | 12 | 10 | 6 |
 | Retained Tessl ownership only | 2 | 10 | 6 |
 
-Each file returns to the minimum version for its remaining contents on the next write. Readers refuse a Tessl, skills-sh, npm, or selected GitHub source stored below its required version. To repair a reviewed draft, raise the affected stamps to the values above. In a tracked project, run a full `acr realize` to refresh `realizationHash` after correcting the ledger.
+ACR chooses the lowest schema version that covers all the features in each file. If you copy a local dependency into a version 2 `agents.yaml`, run `acr install`. ACR raises the project version to 5 as part of the write and preserves comments, spacing and line endings around the edit. A declaration that also selects Copilot needs version 13. Older clients will then refuse the file before they can drop a feature or ignore a rollback hold.
 
-An `acr` predating holds refuses a version 2 file with an `unsupported schemaVersion` error rather than ignoring an unrecognized `hold` field and reinstalling the rejected release. A file that records a hold while still stamped version 1 is refused by both the runtime and the JSON Schemas: that stamp reads as understood to an older `acr`, which would then resolve `latest` straight over the barrier. Stamp `schemaVersion: 2` on such a file. `internal/dependency` owns both files and is their sole migrator.
+`acr init`, `acr update`, `acr migrate tessl` and `acr uninstall` also repair the version when saving the project. The `schema_upgraded` notice gives the old and new versions. With `--json`, look in `result.notices`. Read-only checks and previews print the install command for the checkout. For copied local packages, run the listed path installs in order. The last one realizes the project after each directory has its grant.
 
-The same rule applies to vendor state: a `vendor:` declaration or lock under schema version 1 or 2 is refused, and a version above the supported range for either file tells the operator to upgrade ACR rather than downgrade a correct file. It applies to `sharedSkills` too: a project declaring the shared skill surface under version 1, 2 or 3 is refused, so an ACR predating the surface reports a loud `unsupported schemaVersion` rather than reading the file as understood and silently dropping the declaration.
-
-`acr init` requires at least project version 6 when it adds Antigravity, and at least version 7 when it adds Grok, whether the project is new or already configured. If `agents.yaml` already lists `antigravity` under a version from 1 through 5, ACR requires version 6 or higher in that file. If it lists `grok` under a version from 1 through 6, ACR requires version 7 or higher. `copilot` requires project version 13, and ACR refuses `copilot` under versions 1 through 12. Adding any of antigravity, grok or copilot leaves the lockfile version unchanged.
+ACR refuses unsupported versions and checks the lock and realization ledger independently. For a reviewed lock or ledger below its required version, use the table above. After correcting the ledger in a tracked project, run a full `acr realize` to refresh `realizationHash`.
 
 ```yaml
 schemaVersion: 4

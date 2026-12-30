@@ -20,6 +20,7 @@ import (
 
 // LocalSourceError refuses local access before materialization or state changes.
 type LocalSourceError struct {
+	InstallCommand   string
 	Code             string
 	Err              error
 	storeUnavailable bool
@@ -48,7 +49,7 @@ func localError(project, code string, declaration Declaration, err error) error 
 		remove := cli.ProjectCommand(project, "acr", "uninstall", declaration.Source)
 		advice += fmt.Sprintf(" To use a release, run `%s`. To remove the dependency, run `%s`.", release, remove)
 	}
-	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)}
+	return &LocalSourceError{Code: code, InstallCommand: install, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)}
 }
 
 func localInstallArgument(value string) string { return "file:" + value }
@@ -318,7 +319,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	var beforeFiles []realize.StateFile
 	var state State
 	plan := func() error {
-		state, beforeFiles, err = LoadRootStateFiles(opened)
+		state, beforeFiles, err = LoadRootStateForEdit(opened)
 		if err != nil {
 			return err
 		}
@@ -357,7 +358,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		if err := service.checkInstall(ctx, opened, &state, beforeFiles[0].BeforeContent); err != nil {
 			return err
 		}
-		result = ChangeResult{Changed: !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies, proposed: &state}
+		result = ChangeResult{Changed: state.UpgradeFrom != 0 || !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies, proposed: &state}
 		return nil
 	}
 	if dryRun {

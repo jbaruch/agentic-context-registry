@@ -1296,10 +1296,7 @@ func TestUninstallReportsSharedEdits(t *testing.T) {
 func TestUninstallMissingOwnershipSummary(t *testing.T) {
 	t.Parallel()
 	project, _, app := uninstallFixtureWithHooks(t, []string{"claude-code"}, firstSource)
-	realizeProject(t, app, project)
-	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
-		t.Fatal(err)
-	}
+	// A lock-only install has pins but has never recorded native ownership.
 	for _, preview := range []bool{true, false} {
 		args := []string{"uninstall", firstSource, "--lock-only", "--project", project}
 		if preview {
@@ -1310,7 +1307,7 @@ func TestUninstallMissingOwnershipSummary(t *testing.T) {
 			!strings.Contains(stdout, "before removing them manually") || strings.Contains(stdout, dependency.LockFilename) {
 			t.Fatalf("uninstall exit %d: %s%s", code, stdout, stderr)
 		}
-		requireExists(t, project, !preview, dependency.LockFilename)
+		requireExists(t, project, true, dependency.LockFilename)
 	}
 }
 
@@ -1433,7 +1430,7 @@ func TestUninstallRetainedContentReasons(t *testing.T) {
 		{Kind: realize.OperationRemove, Path: "tracked.md", BeforeHash: "old", AfterHash: "new", Reason: "remove managed content while retaining a tracked target"},
 		{Kind: realize.OperationRemove, Path: "added.md", BeforeHash: "old", AfterHash: "new", Reason: "remove managed entries while retaining newly added unmanaged content"},
 	}}}
-	out := uninstallMessage(result, ".", false)
+	out := uninstallMessage(t.Context(), result, ".", false)
 	if !strings.Contains(out, "Edited tracked.md (package content removed, Git-tracked file kept)") ||
 		!strings.Contains(out, "Edited added.md (package content removed, your additions kept)") {
 		t.Fatal(out)

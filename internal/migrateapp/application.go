@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -16,6 +17,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 	"github.com/jbaruch/agentic-context-registry/internal/publishapp"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 )
 
@@ -108,6 +110,11 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 						}
 						return result, cli.NewActionableError(failure)
 					}
+					if recorded := refusal.RecordedOptions; recorded.Repository != "" && invocation.Output != cli.OutputJSON {
+						invocation.Repository, invocation.PackageVersion = recorded.Repository, recorded.PackageVersion
+						failure.TextMessage += diagnostic.Textf("\nTo check the original conversion, run\n%s\nFor a different repository, start from a copy of the original Tessl package.", invocation.AuthorCommand())
+						return result, cli.NewActionableError(failure)
+					}
 					if refusal.Code == "unsupported_semantic_conversion" {
 						return result, cli.NewActionableError(failure)
 					}
@@ -154,6 +161,11 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		}
 		return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "not_implemented", Actionable: true}.WithMessage("acr migrate tessl apply is not implemented yet\nrerun with --dry-run to inventory the Tessl installation without writing files, or see https://github.com/jbaruch/agentic-context-registry/issues/2")
 	}
+	if !invocation.DryRun && !invocation.Finalize {
+		if err := realizeapp.CheckMissingLock(invocation.ProjectDirectory); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	fileMappings, err := readMappingFile(invocation.ProjectDirectory, invocation.MappingFile)
 	if err != nil {
 		return cli.Result{}, migrateCLIError(err)
@@ -169,20 +181,97 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	})
 	if err != nil {
 		failure := migrateCLIError(err)
-		// The detailed report is what names the gate that fired. Dropping it
-		// here left exit 4 with a bare code and an operator diffing two runs
-		// to learn why; the CLI already renders result.Value as the JSON
-		// envelope's result and result.Message after the text diagnostic.
 		if report.SchemaVersion == 0 {
+			if failure.Code == cli.CodeLocalSourceUnauthorized {
+				failure.TextMessage += diagnostic.Textf("\nThen run\n%s", invocation.AuthorCommand())
+			}
+			if report.RolledBack {
+				return cli.Result{Message: report.RecoveryMessage(), Value: map[string]bool{"rolledBack": true, "wrote": true}}, failure
+			}
 			return cli.Result{}, failure
 		}
-		var refusal *Error
-		if len(report.Packages) == 0 && errors.As(err, &refusal) && refusal.Code == cli.CodeUnmappedPackage {
-			return cli.Result{Message: migrate.FormatCoexistenceNotes(report.Notes), Value: report}, failure
+		_, unmapped := errors.AsType[*migrate.UnmappedPackageError](err)
+		if len(report.Packages) != 0 && (unmapped || failure.Code == migrate.ReasonRootSkill || failure.Code == "finalization_blocked") {
+			if summary := manualPackageSummary(report, invocation); summary != "" {
+				if unmapped {
+					summary += "\n" + failure.TextMessage
+				} else {
+					summary += diagnostic.Textf("\nThen run\n%s", invocation.AuthorCommand())
+				}
+				failure.TextMessage = summary
+				return cli.Result{Value: report}, failure
+			}
+		}
+		if len(report.Packages) == 0 && failure.Code == cli.CodeUnmappedPackage {
+			return cli.Result{Message: report.RecoveryMessage() + migrate.FormatCoexistenceNotes(report.Notes, report.Wrote), Value: report}, failure
 		}
 		return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, failure
 	}
-	return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, nil
+	message := migrate.FormatCoexistenceText(report)
+	previewedRemoval := invocation.Finalize && invocation.DryRun
+	alreadyMigrated := !invocation.Finalize && !invocation.DryRun && !report.Wrote
+	if report.FinalizationReady && (previewedRemoval || alreadyMigrated) {
+		invocation.Finalize, invocation.DryRun = true, !invocation.Finalize
+		message += diagnostic.Textf("Run\n%s\n", invocation.AuthorCommand())
+	}
+	return cli.Result{Message: message, Value: report}, nil
+}
+
+func manualPackageSummary(report migrate.MigrationReport, inv cli.Invocation) string {
+	var manual []string
+	artifacts := map[string]bool{}
+	for _, pkg := range report.Packages {
+		if pkg.Reason != migrate.ReasonRootSkill {
+			continue
+		}
+		manual = append(manual, migrate.DiagnosticToken(pkg.TesslIdentity))
+		for _, a := range pkg.Artifacts {
+			if a.Kind == "skill" && a.Classification == "unsupported" {
+				artifacts[pkg.TesslIdentity+"/"+a.Kind+"/"+a.ID] = true
+			}
+		}
+	}
+	for _, b := range report.Blockers {
+		if b.Code != migrate.ReasonRootSkill && !((b.Code == blockerEffectiveDiff || b.Code == blockerUnsupportedArtif) && artifacts[b.ID]) {
+			return ""
+		}
+	}
+	var text strings.Builder
+	text.WriteString(report.RecoveryMessage())
+	if inv.Finalize {
+		fmt.Fprintln(&text, "Cannot remove Tessl. Nothing was removed.")
+	} else {
+		action := "Migrated"
+		if inv.DryRun {
+			action = "Would migrate"
+		}
+		fmt.Fprintf(&text, "%s %d of %d Tessl packages.", action, len(report.Mappings), len(report.Packages))
+		if report.Wrote {
+			var paths []string
+			for _, op := range report.Plan.Operations {
+				if op.Kind != "preserve" {
+					paths = append(paths, migrate.DiagnosticToken(op.Path))
+				}
+			}
+			if len(paths) != 0 {
+				fmt.Fprintf(&text, " Wrote changes to %s.", strings.Join(paths, ", "))
+			}
+		} else {
+			text.WriteString(" No files changed.")
+		}
+		for _, v := range report.Vendored {
+			fmt.Fprintf(&text, " Local copy: %s.", migrate.DiagnosticToken(v.Destination))
+		}
+		text.WriteByte('\n')
+	}
+	for _, note := range report.Notes {
+		if note.Code == "unsupported" && artifacts[note.Path] {
+			continue
+		}
+		text.WriteString(migrate.FormatCoexistenceNotes([]migrate.CoexistenceNote{note}, report.Wrote))
+	}
+	fmt.Fprintf(&text, "Still using Tessl:\n%s (root skill)\nAsk the publisher to move SKILL.md and its support files into a skill directory and reinstall through Tessl, or uninstall through Tessl and add the skill yourself.", strings.Join(manual, ", "))
+	return text.String()
 }
 
 func readMappingFile(projectDirectory, mappingFile string) ([]migrate.Mapping, error) {
@@ -228,7 +317,7 @@ func mappingFileError(code, cause, fix string, err error) error {
 	return &Error{Code: code, Message: cause + "; " + fix, TextMessage: text + "\n" + fix, Cause: err, Actionable: true}
 }
 
-func migrateCLIError(err error) error {
+func migrateCLIError(err error) *cli.Error {
 	// Only a source or target the operator typed, which the mapping parsers
 	// return as OperatorSourceError, is usage. Matching the "invalid source "
 	// prefix would also catch a repository URL read from an installed plugin
@@ -244,6 +333,9 @@ func migrateCLIError(err error) error {
 		// The field names a location, so it takes the token without its quotes.
 		field := cli.DiagnosticToken(conversionErr.Field)
 		return &cli.Error{ExitCode: cli.ExitOperational, Code: conversionErr.Code, TextMessage: conversionErr.TextMessage(), Message: diagnostic.Escape(conversionErr.Message), Field: field[1 : len(field)-1], Cause: err}
+	}
+	if failure, ok := errors.AsType[*cli.Error](err); ok {
+		return failure
 	}
 	var migrationErr *Error
 	if errors.As(err, &migrationErr) {
@@ -261,13 +353,14 @@ func migrateCLIError(err error) error {
 	if errors.As(err, &tesslTarget) {
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "tessl_owned_target", Message: diagnostic.Escape(err.Error()), Cause: err}
 	}
-	return &cli.Error{ExitCode: cli.ExitOperational, Code: "migrate_failed", TextMessage: diagnostic.AdviceText(err), Message: diagnostic.Escape(err.Error()), Cause: err}
+	_, schema := errors.AsType[dependency.LocalSchemaError](err)
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: "migrate_failed", Actionable: schema, TextMessage: diagnostic.AdviceText(err), Message: diagnostic.Escape(err.Error()), Cause: err}
 }
 
 func migrateError(err error) *cli.Error {
 	var conv *tesslplugin.Error
 	if errors.As(err, &conv) {
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: conv.Code, TextMessage: conv.TextMessage(), Message: conv.Message, Field: conv.Field, Cause: err}
+		return &cli.Error{ExitCode: cli.ExitOperational, Code: conv.Code, Actionable: conv.Code == tesslplugin.CodeManifestConflict, TextMessage: conv.TextMessage(), Message: conv.Message, Field: conv.Field, Cause: err}
 	}
 	var validation *manifest.ValidationErrors
 	if errors.As(err, &validation) && len(validation.Issues) != 0 {

@@ -676,35 +676,12 @@ func TestAppliedReceiptDoesNotExpandUninstallCoverage(t *testing.T) {
 		writeFixture(t, filepath.Join(a, path), readFile(t, filepath.Join(b, path)), 0o644)
 	}
 	before := hashProjectTree(t, a)
-	result, err := serviceB.Uninstall(context.Background(), a, firstSource, false)
-	if err != nil {
-		t.Fatal(err)
+	_, err := serviceB.Uninstall(context.Background(), a, firstSource, false)
+	if err == nil || !strings.Contains(err.Error(), ".cursor/skills/") {
+		t.Fatalf("uninstall failed to report the receipt-only Cursor outputs: %v", err)
 	}
-	if !reflect.DeepEqual(result.Agents, []string{"codex"}) {
-		t.Fatalf("receipt-only Cursor expanded uninstall coverage: %v", result.Agents)
-	}
-	for _, op := range result.Plan.Operations {
-		if strings.HasPrefix(op.Path, ".cursor/") {
-			t.Fatalf("receipt-only Cursor output was planned: %#v", op)
-		}
-	}
-	after := hashProjectTree(t, a)
-	cursorFiles := 0
-	for path, fingerprint := range before {
-		if strings.HasPrefix(path, ".cursor/") {
-			cursorFiles++
-			if after[path] != fingerprint {
-				t.Fatalf("uninstall changed receipt-only Cursor file %s", path)
-			}
-		}
-	}
-	if cursorFiles != 3 {
-		t.Fatalf("fixture Cursor files = %d, want 3", cursorFiles)
-	}
-	for _, target := range readApplied(t, a).Targets {
-		if strings.HasPrefix(target.Path, ".cursor/") {
-			t.Fatal("successful realization retained ineligible Cursor evidence")
-		}
+	if !reflect.DeepEqual(before, hashProjectTree(t, a)) {
+		t.Fatal("refused uninstall changed the project")
 	}
 }
 

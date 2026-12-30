@@ -65,7 +65,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		return r.renderError(string(command), wantsJSON(args[1:]), commandError(err))
 	}
 	if help {
-		return r.renderText(helpFor(command))
+		return r.renderText(helpFor(command, original.operands...))
 	}
 	if command == CommandSkill && invocation.Subcommand == "show" {
 		if invocation.SkillReference {

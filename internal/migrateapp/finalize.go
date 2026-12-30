@@ -459,6 +459,10 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 		if err != nil {
 			return nil, err
 		}
+		projectData, err = dependency.PreserveSelectionEdit(before[0].BeforeContent, projectData)
+		if err != nil {
+			return nil, err
+		}
 		transactionEdits := make([]realize.FileTransactionEdit, 0, len(plan.Edits)+2)
 		for _, edit := range plan.Edits {
 			operation := edit.Operation

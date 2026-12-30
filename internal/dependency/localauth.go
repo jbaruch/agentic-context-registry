@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -185,4 +186,38 @@ func ChangeLocalRemoval(project, source string, operation func() error) error {
 
 func changeLocalAuthorization(project, source string, next *localAuthorization, operation func() error) error {
 	return changeLocalAuthorizationWith(project, source, next, operation, writeAuthorization)
+}
+
+// UnavailableLocalPaths lists every local directory that cannot be used with
+// this checkout's current grants. Inspecting a declaration never grants access.
+func (project Project) UnavailableLocalPaths(directory string) []string {
+	var missing []string
+	for _, declaration := range project.Dependencies {
+		if declaration.Requested == RequestedLocal {
+			if _, err := authorizeLocal(directory, declaration); err != nil {
+				missing = append(missing, declaration.Path)
+			}
+		}
+	}
+	return missing
+}
+
+// SchemaUpgradeCommands lists the explicit grants needed to install a copied
+// project. A checkout with all its grants can use the ordinary install.
+func (project Project) SchemaUpgradeCommands(directory string) []string {
+	paths := project.UnavailableLocalPaths(directory)
+	slices.Sort(paths)
+	if len(paths) == 0 {
+		return []string{cli.ProjectCommand(directory, "acr", "install")}
+	}
+	commands := make([]string, 0, len(paths))
+	for i, path := range paths {
+		args := []string{"acr", "install", localInstallArgument(path)}
+		if i < len(paths)-1 {
+			// Realization needs every local package's grant.
+			args = append(args, "--lock-only")
+		}
+		commands = append(commands, cli.ProjectCommand(directory, args...))
+	}
+	return commands
 }

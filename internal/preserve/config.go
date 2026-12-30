@@ -261,6 +261,22 @@ func validateDesiredConfig(path string, format adapter.ConfigFormat, desired []a
 	return nil
 }
 
+// MatchesOutput checks whole generated files and only the managed parts of shared hosts.
+func MatchesOutput(previous realize.Target, content []byte, format adapter.ConfigFormat) bool {
+	if len(previous.Entries) > 0 && previous.Entries[0].ArtifactKind == realize.ArtifactFile {
+		return hashBytes(content) == previous.OutputHash
+	}
+	if format == "" {
+		return VerifyMarkdownProjectOwnership(previous.Path, content, &previous) == nil
+	}
+	document, err := parseConfigDocument(format, previous.Path, content, false)
+	if err != nil {
+		return false
+	}
+	_, err = bindConfigOwnership(adapter.SharedTarget{Path: previous.Path, Previous: &previous, Observed: &adapter.ObservedFile{Content: content}}, format, document, nil)
+	return err == nil
+}
+
 func parseConfigDocument(format adapter.ConfigFormat, path string, content []byte, missing bool) (configDocument, error) {
 	switch format {
 	case adapter.ConfigJSON:

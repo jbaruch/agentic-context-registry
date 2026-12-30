@@ -658,3 +658,31 @@ func TestLockPolicyRefusesCheckoutReplacementDuringDelegation(t *testing.T) {
 		t.Fatalf("wrote a rule after checkout replacement: %+v", result)
 	}
 }
+
+func TestCopiedSchemaRepairCommands(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	const project = "schemaVersion: 2\ndependencies:\n  - {source: github:example/one, requested: local, path: package one}\n  - {source: github:example/two, requested: local, path: package's two}\n"
+	writeFile(t, root, dependency.ProjectFilename, project)
+	result := execute(t, root, cli.CommandValidate, "")
+	_, err := dependency.LoadState(root)
+	if len(result.Notices) != 1 || result.Notices[0].Code != "schema_upgrade_pending" || err == nil {
+		t.Fatalf("preview=%+v, read error=%v", result, err)
+	}
+	for _, message := range []string{result.Notices[0].Message, diagnostic.AdviceText(err)} {
+		for _, command := range []string{
+			cli.ProjectCommand(root, "acr", "install", "file:package one", "--lock-only"),
+			cli.ProjectCommand(root, "acr", "install", "file:package's two"),
+		} {
+			if strings.Count(message, command) != 1 {
+				t.Errorf("missing shell command %q from %q", command, message)
+			}
+		}
+		if strings.Contains(message, "acr install --project") {
+			t.Errorf("unusable install: %s", message)
+		}
+	}
+	if got := readFile(t, root, dependency.ProjectFilename); got != project {
+		t.Fatalf("preview changed agents.yaml: %q", got)
+	}
+}
