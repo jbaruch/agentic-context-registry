@@ -13,6 +13,8 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
+const cursorNotice = "Cursor uses its configured model and cannot pin reasoning effort. Supply CURSOR_API_KEY. Its Ask judge can read files, and host writes are limited to the invocation directory."
+
 const copilotModel = "gpt-5.4"
 
 type preview struct {
@@ -38,8 +40,6 @@ type hook struct {
 
 func evalRefusal(agent string) string {
 	switch agent {
-	case "cursor":
-		return cursorRefusal
 	case "antigravity":
 		return antigravityRefusal
 	}
@@ -105,8 +105,11 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 	if input.EvalRunner == "grok" {
 		notice("eval_preview", "Grok requires XAI_API_KEY. Both solves trust the temporary project and have ten turns. Each judge has one turn.")
 	}
+	if input.EvalRunner == "cursor" {
+		notice("eval_preview", cursorNotice)
+	}
 	if input.EvalRunner == "cursor" && !slices.Contains(p.Runners, "cursor") {
-		notice("eval_preview", "Preview found neither cursor-agent nor cursor on PATH. Only acr review --runner cursor runs agent --help to identify the agent command.")
+		notice("eval_preview", "Preview found neither cursor-agent nor cursor on PATH. Execution checks agent --help to identify the Cursor CLI.")
 	}
 	if refusal != "" {
 		notice("eval_runner_unavailable", refusal)

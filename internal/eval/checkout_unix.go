@@ -23,6 +23,8 @@ type prepareRunner func(context.Context, string, string, revision, *runReport) (
 
 func native(id string) (command string, prepare prepareRunner, public []string) {
 	switch id {
+	case "cursor":
+		return "cursor-agent", prepareCursor, []string{"gpt-5", "sonnet-4-thinking"}
 	case "copilot":
 		return "copilot", prepareCopilot, []string{copilotModel}
 	case "claude-code":
@@ -44,6 +46,14 @@ func runCheckout(ctx context.Context, input cli.Invocation, dir, version string)
 		return result, failure("eval_runner_unavailable", "Eval execution for %s is not available yet.", input.EvalRunner)
 	}
 	executable, err := agentexec.AbsoluteExecutable(command)
+	if err != nil && input.EvalRunner == "cursor" {
+		for _, alias := range []string{"agent", "cursor"} {
+			if path, lookup := agentexec.AbsoluteExecutable(alias); lookup == nil {
+				executable, err = path, nil
+				break
+			}
+		}
+	}
 	if err != nil {
 		return result, failure("eval_runner_unavailable", "Install %s on an absolute PATH entry and retry.", command)
 	}

@@ -30,9 +30,19 @@ func evalVersion(ctx context.Context, executable, template, name string) (string
 	if err := os.Mkdir(filepath.Join(probe, ".tmp"), 0700); err != nil {
 		return "", err
 	}
+	if name == "" && (filepath.Base(executable) == "cursor" || filepath.Base(executable) == "agent") {
+		exe, args := scratchCommand(probe, executable, []string{"--help"})
+		help, err := agentexec.Capture(ctx, probe, exe, isolatedEnv(probe), 1<<20, args...)
+		if err != nil || !bytes.Contains(help, []byte("Start the Cursor Agent")) {
+			return "", failure("eval_runner_unavailable", "Install cursor-agent or verify that agent --help identifies Cursor Agent.")
+		}
+	}
 	exe, args := scratchCommand(probe, executable, []string{"--version"})
 	data, err := agentexec.Capture(ctx, probe, exe, isolatedEnv(probe), 1024, args...)
 	fields := strings.Fields(string(data))
+	if name == "" && err == nil && len(fields) == 1 && agentexec.ReportedModel.MatchString(fields[0]) {
+		return fields[0], nil
+	}
 	if err != nil || len(fields) < 2 || fields[0] != name || !agentexec.ReportedModel.MatchString(fields[1]) {
 		return "", failure("eval_runner_unavailable", "Check %s --version and host sandbox availability.", filepath.Base(executable))
 	}
@@ -40,6 +50,10 @@ func evalVersion(ctx context.Context, executable, template, name string) (string
 }
 
 func runIsolated(ctx context.Context, executable string, in invocation, args, env []string, read func(io.Reader) (invocationResult, error)) (invocationResult, error) {
+	return runIsolatedInput(ctx, executable, in, in.dir, args, env, bytes.NewReader(in.prompt), nil, read)
+}
+
+func runIsolatedInput(ctx context.Context, executable string, in invocation, cwd string, args, env []string, stdin io.Reader, detail *nativeDiagnostic, read func(io.Reader) (invocationResult, error)) (invocationResult, error) {
 	timeout, limit := 10*time.Minute, maxFileBytes
 	if in.role == judge {
 		timeout, limit = 5*time.Minute, 2<<20
@@ -59,9 +73,12 @@ func runIsolated(ctx context.Context, executable string, in invocation, args, en
 	}
 	exe, args := scratchCommand(in.dir, executable, args)
 	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Dir, cmd.Env, cmd.Stdin = in.dir, append(isolatedEnv(in.dir), env...), bytes.NewReader(in.prompt)
+	cmd.Dir, cmd.Env, cmd.Stdin = cwd, append(isolatedEnv(in.dir), env...), stdin
 	var stderr evalStderr
 	cmd.Stderr = &stderr
+	if detail != nil {
+		cmd.Stderr = io.MultiWriter(&stderr, detail)
+	}
 	var out invocationResult
 	err := agentexec.Run(ctx, cmd, func(stdout io.Reader) error {
 		var err error
@@ -76,6 +93,9 @@ func runIsolated(ctx context.Context, executable string, in invocation, args, en
 	}
 	if stderr.Failure != "" {
 		return out, fmt.Errorf("%s: %w", stderr.Failure, agentexec.ErrAccount)
+	}
+	if detail != nil && err != nil && !errors.Is(err, errOrdinaryTurn) {
+		return out, errors.Join(errRunnerPolicy, err, detail.err())
 	}
 	return out, err
 }

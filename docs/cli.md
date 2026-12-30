@@ -545,9 +545,15 @@ For GitHub Copilot, use `acr eval PATH --run --runner copilot` with Copilot CLI
 1.0.129 or later and a token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`.
 Each prompt gets a fresh home. Both solves and judges request `gpt-5.4`.
 ACR stops if Copilot omits model evidence or fails to confirm the package skills.
-Cursor and Antigravity previews explain their execution limits and show zero calls.
+For Cursor, select `--runner cursor` and export `CURSOR_API_KEY`. Both roles use the CLI's
+model in a private home. Cursor exposes no effort flag. The Ask judge receives the same
+evidence as the other judges in a fresh evidence-only workspace. It can read files.
+The host sandbox confines writes to the invocation directory but permits reads outside it.
+Activation requires a completed successful read of a package skill descriptor.
 
-A fresh judge with tools disabled grades each final answer and its new text files
+Antigravity preview explains its execution limit and shows zero calls.
+
+A fresh judge grades each final answer and its new text files
 using only the task and rubric. Keep secrets out of answers. Each scenario reports
 weighted scores, signed criterion lift and which package skills activated. A
 handoff reaching the expected skill counts as activation. A routing miss annotates

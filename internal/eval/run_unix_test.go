@@ -238,7 +238,6 @@ func TestUnsupportedEvalBeforeLaunch(t *testing.T) {
 	for _, tc := range []struct {
 		agent, command, reason string
 	}{
-		{"cursor", "cursor-agent", "tool-free judge"},
 		{"antigravity", "agy", "account or quota"},
 	} {
 		bin := t.TempDir()
