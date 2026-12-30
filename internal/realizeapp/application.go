@@ -415,12 +415,14 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun bo
 		message.WriteString("\nNo prior ownership record. Review any previously generated files before removing them manually.")
 	} else if len(result.Agents) > 0 {
 		fmt.Fprintf(&message, "\nAgents: %s", strings.Join(result.Agents, ", "))
-	} else if result.outputs > 0 {
+	} else if result.outputs {
+		// No count: realize also retires shared hook runtimes, which only a
+		// full plan can attribute.
 		hooks := "None of them registers a hook."
 		if result.hooks {
 			hooks = "Registered hooks can still run."
 		}
-		fmt.Fprintf(&message, "\n%d generated %s still on disk. %s To remove them, run\n%s", result.outputs, plural(result.outputs, "file is", "files are"), hooks, cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
+		fmt.Fprintf(&message, "\nIts generated files are still on disk. %s To remove them, run\n%s", hooks, cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
 	}
 	for _, op := range result.Plan.Operations {
 		if op.GitExclusion || op.Path == dependency.ProjectFilename || op.Path == dependency.LockFilename {
@@ -597,11 +599,4 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	failure.TextMessage = diagnostic.AdviceText(err)
 	failure.Actionable = gitActionable || command == cli.CommandPrepareExclusion && failure.TextMessage != ""
 	return failure
-}
-
-func plural(count int, one, many string) string {
-	if count == 1 {
-		return one
-	}
-	return many
 }

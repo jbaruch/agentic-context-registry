@@ -92,7 +92,9 @@ func TestLostLockUninstallSuggestsGitRestoreOnlyWhenHeadHasAUsableLock(t *testin
 	}
 }
 
-func TestLockOnlyUninstallCountsLeftoverFilesAndSaysIfHooksCanRun(t *testing.T) {
+// A lock-only uninstall says files remain and whether hooks can run, without
+// a count that would differ from what the printed realize removes.
+func TestLockOnlyUninstallNamesLeftoverFilesAndSaysIfHooksCanRun(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(*testing.T, []string, ...string) (string, *multiPackageLoader, *Application)
@@ -104,20 +106,32 @@ func TestLockOnlyUninstallCountsLeftoverFilesAndSaysIfHooksCanRun(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			root, _, app := tc.setup(t, []string{"cursor"}, firstSource)
 			realizeProject(t, app, root)
-			count := 0
+			var generated []string
 			for _, target := range projectLedger(t, root).Targets {
-				if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return entry.Source == firstSource }) {
-					count++
-				}
+				generated = append(generated, target.Path)
 			}
 			stdout, stderr, code := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", root)
-			noun := " generated files are still on disk. "
-			if count == 1 {
-				noun = " generated file is still on disk. "
-			}
-			want := "\n" + strconv.Itoa(count) + noun + tc.hooks + " To remove them, run\nacr realize --project '" + root + "'"
+			command := "acr realize --project '" + root + "'"
+			want := "\nIts generated files are still on disk. " + tc.hooks + " To remove them, run\n" + command
 			if code != 0 || !strings.Contains(stdout, want) || strings.ContainsAny(stdout, "`") {
 				t.Fatalf("exit %d, want %q in:\n%s%s", code, want, stdout, stderr)
+			}
+			// The printed command removes everything the package left.
+			stdout, stderr, code = runCLI(t, app, "realize", "--project", root)
+			if code != 0 {
+				t.Fatalf("printed realize: %d %s%s", code, stdout, stderr)
+			}
+			kept := map[string]bool{}
+			for _, target := range projectLedger(t, root).Targets {
+				kept[target.Path] = true
+				if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return entry.Source == firstSource }) {
+					t.Errorf("%s still holds the package's output", target.Path)
+				}
+			}
+			for _, path := range generated {
+				if _, err := os.Lstat(filepath.Join(root, path)); !kept[path] && !os.IsNotExist(err) {
+					t.Errorf("%s survived the printed realize: %v", path, err)
+				}
 			}
 		})
 	}
@@ -144,32 +158,37 @@ func TestBlockedFilesRefusalStartsWithCountAndWhatWasWritten(t *testing.T) {
 // A lock rebuilt without realization pins the package but cannot say which
 // generated files and hooks are its. Uninstall refuses while they are on disk.
 func TestUninstallRefusesALockWithoutOwnershipWhileOutputsRemain(t *testing.T) {
-	project, _, app := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource)
-	realizeProject(t, app, project)
-	state, err := dependency.LoadState(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.Lock.Realization = nil
-	if err := dependency.WriteState(project, state); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(project, ".agents/.acr-applied.json")); err != nil {
-		t.Fatal(err)
-	}
-	before := hashProjectTree(t, project)
-	_, diag, code := runCLI(t, app, "uninstall", "--project", project, firstSource)
-	if code != cli.ExitConflict || !strings.Contains(diag, "The lock records no generated files.") || !strings.Contains(diag, "Registered hooks can still run.") ||
-		!strings.Contains(diag, "Rebuild the lock, then retry:\nacr install --project '"+project+"'\n") || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
-		t.Fatalf("exit %d, tree changed %t: %s", code, !reflect.DeepEqual(before, hashProjectTree(t, project)), diag)
-	}
-	// Once nothing generated remains, the same lock uninstalls normally.
-	for _, generated := range []string{".cursor"} {
-		if err := os.RemoveAll(filepath.Join(project, generated)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, diag, code := runCLI(t, app, "uninstall", "--project", project, firstSource); code != 0 {
-		t.Fatalf("uninstall without outputs: %d %s", code, diag)
+	// A long selector compacts every native name to a digest.
+	for _, source := range []string{firstSource, "github:example/team-plugins#" + strings.Repeat("p", 230)} {
+		t.Run(strconv.Itoa(len(source)), func(t *testing.T) {
+			project, _, app := uninstallFixtureWithHooks(t, []string{"cursor"}, source)
+			realizeProject(t, app, project)
+			state, err := dependency.LoadState(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Lock.Realization = nil
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(project, ".agents/.acr-applied.json")); err != nil {
+				t.Fatal(err)
+			}
+			before := hashProjectTree(t, project)
+			_, diag, code := runCLI(t, app, "uninstall", "--project", project, source)
+			if code != cli.ExitConflict || !strings.Contains(diag, "The lock records no generated files.") || !strings.Contains(diag, "Registered hooks can still run.") ||
+				!strings.Contains(diag, "Rebuild the lock, then retry:\nacr install --project '"+project+"'\n") || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+				t.Fatalf("exit %d, tree changed %t: %s", code, !reflect.DeepEqual(before, hashProjectTree(t, project)), diag)
+			}
+			// Once nothing generated remains, the same lock uninstalls normally.
+			for _, generated := range []string{".cursor"} {
+				if err := os.RemoveAll(filepath.Join(project, generated)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, diag, code := runCLI(t, app, "uninstall", "--project", project, source); code != 0 {
+				t.Fatalf("uninstall without outputs: %d %s", code, diag)
+			}
+		})
 	}
 }

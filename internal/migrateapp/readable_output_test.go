@@ -12,6 +12,17 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 )
 
+var inventoryWords = []string{"Coexistence", "Finalization:", "Tool-owned", "Tessl-owned", "Unmanaged", "structured-entry", "managed-span", "Effective differences", "Planned", "sha256:"}
+
+func requireNoInventory(t *testing.T, out string) {
+	t.Helper()
+	for _, internal := range inventoryWords {
+		if strings.Contains(out, internal) {
+			t.Errorf("text carries internal word %q:\n%s", internal, out)
+		}
+	}
+}
+
 func alphaRemote(t *testing.T) *multiRepoGitHub {
 	t.Helper()
 	return newMultiRepoGitHub(map[string][]byte{"example/alpha": hostileArchive(t, "example/alpha", map[string]string{
@@ -32,11 +43,7 @@ func TestAppliedMigrationReportsOutcomeAndNextCommand(t *testing.T) {
 	if !strings.HasPrefix(out, "Migrated 1 of 1 Tessl packages. Tessl files are untouched.\n") {
 		t.Errorf("text does not open with the outcome:\n%s", out)
 	}
-	for _, internal := range []string{"Coexistence", "Finalization:", "Tool-owned", "Tessl-owned", "Unmanaged", "structured-entry", "managed-span", "Effective differences"} {
-		if strings.Contains(out, internal) {
-			t.Errorf("text carries internal word %q:\n%s", internal, out)
-		}
-	}
+	requireNoInventory(t, out)
 	// Equivalence gaps keep removal blocked here, so the command explains why.
 	if !strings.Contains(out, "Tessl cannot be removed yet. To see why, run\n") {
 		t.Errorf("missing blocked next step:\n%s", out)
@@ -171,3 +178,90 @@ func TestManifestConflictShowsDifferencesAndAWorkingCommand(t *testing.T) {
 }
 
 func slicesCloneStrings(values []string) []string { return append([]string(nil), values...) }
+
+// A rule inside ACR's own info/exclude block is ACR's decision; the user's
+// rules in the same file stay reported. JSON keeps both.
+func TestOwnExcludeBlockNoticeIsOmittedFromSummaries(t *testing.T) {
+	project := t.TempDir()
+	if output, err := exec.Command("git", "-C", project, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+	writeFile(t, project, ".git/info/exclude", []byte("# user\n/agents.yaml\n# BEGIN ACR WORKTREE OUTPUTS v1 [x]\n/.codex/config.toml\n# END ACR WORKTREE OUTPUTS v1 [x]\n"), 0o644)
+	report := migrate.MigrationReport{}
+	if err := addGitignoreNotes(project, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Notes) != 2 {
+		t.Fatalf("notes = %#v", report.Notes)
+	}
+	kept := migrate.WithoutOwnIgnore(report.Notes)
+	if len(kept) != 1 || kept[0].Path != "agents.yaml" || kept[0].IgnoredBy != ".git/info/exclude:2" {
+		t.Fatalf("kept = %#v", kept)
+	}
+}
+
+// A coexistence preview says what would change and prints the apply command.
+func TestMigrationPreviewSaysWhatWouldChange(t *testing.T) {
+	root := seedConsumer(t)
+	app := &Application{service: newService(alphaRemote(t))}
+	args := []string{"migrate", "tessl", "--project", root, "--non-interactive", "--map", "example/alpha=github:example/alpha@v1.0.0"}
+	out, stderr, exit := runCLI(t, app, append(args, "--dry-run")...)
+	if exit != 0 || stderr != "" {
+		t.Fatalf("preview: %d %q", exit, stderr)
+	}
+	if !strings.HasPrefix(out, "Would migrate 1 of 1 Tessl packages for claude-code. Nothing was written.\nWould write agents.yaml, .agents/registry.lock and ") {
+		t.Errorf("text does not open with the outcome:\n%s", out)
+	}
+	requireNoInventory(t, out)
+	if !strings.Contains(out, "To migrate, run\n") {
+		t.Errorf("missing next step:\n%s", out)
+	}
+	requireCommandLine(t, out, args...)
+}
+
+// Removal preview and finalization say what goes and end with the next
+// command; JSON keeps the inventory.
+func TestFinalizationSaysWhatIsRemoved(t *testing.T) {
+	app, root := declaredSourceApp(t, false)
+	args := []string{"migrate", "tessl", "--project", root, "--non-interactive", "--freshness", "install", "--finalize"}
+	out, stderr, exit := runCLI(t, app, append(args, "--dry-run")...)
+	if exit != 0 || stderr != "" || !strings.HasPrefix(out, "Preview only. Would remove 5 Tessl files from .claude/skills/tessl__review, .tessl/ and tessl.json. Nothing was written or removed.\n") {
+		t.Fatalf("preview: %d %q\n%s", exit, stderr, out)
+	}
+	requireNoInventory(t, out)
+	requireCommandLine(t, out, args...)
+	jsonOut, _, _ := runCLI(t, app, append(args, "--dry-run", "--json")...)
+	if !strings.Contains(jsonOut, `"tesslOwned":[{`) || !strings.Contains(jsonOut, `"removed":[{`) {
+		t.Errorf("JSON lost the inventory:\n%s", jsonOut)
+	}
+
+	out, stderr, exit = runCLI(t, app, args...)
+	if exit != 0 || stderr != "" || !strings.HasPrefix(out, "Removed 5 Tessl files from .claude/skills/tessl__review, .tessl/ and tessl.json.\n") {
+		t.Fatalf("finalize: %d %q\n%s", exit, stderr, out)
+	}
+	requireNoInventory(t, out)
+	if !strings.Contains(out, "\nTo check the result, run\n") {
+		t.Errorf("missing next step:\n%s", out)
+	}
+	requireCommandLine(t, out, "check", "--project", root)
+}
+
+// After finalization, nothing deleted is listed as Tessl's and no warning
+// names a Tessl hook that is gone.
+func TestFinalizedSummaryOmitsRemovedTesslState(t *testing.T) {
+	report := migrate.MigrationReport{
+		Mode: "finalized", FinalizationReady: true, Wrote: true, Mappings: []migrate.Mapping{{From: "example/alpha", Source: "github:example/alpha"}},
+		Removed:    []migrate.RemovalRecord{{Path: ".tessl/plugins/example/alpha/hooks/run.sh", Operation: "delete"}, {Path: ".gitignore", Operation: "splice"}},
+		TesslOwned: []migrate.OwnershipRecord{{Path: ".tessl/plugins/example/alpha", Kind: "package"}},
+		Notes: []migrate.CoexistenceNote{
+			{Code: "duplicate-effect", Event: "stop", Tessl: "tessl hook run --event=stop", ACR: ".claude/settings.json"},
+			{Code: "git-exclusion", Path: ".git/info/exclude", Detail: "finalization updates the local Git exclusion block in the same transaction"},
+			{Code: "gitignored_state", Path: "agents.yaml", IgnoredBy: ".gitignore:1"},
+		},
+	}
+	out, ok := migrate.FormatChangeSummary(report)
+	want := "Removed 2 Tessl items from .gitignore and .tessl/.\nNOTE gitignored_state: \"agents.yaml\"\n    ignored by \".gitignore:1\"\n"
+	if !ok || out != want {
+		t.Fatalf("summary = %t\n%s\nwant\n%s", ok, out, want)
+	}
+}
