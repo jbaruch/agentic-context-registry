@@ -21,6 +21,8 @@ const maxFileBytes = 256 << 10
 const maxTotalScore = 1_000_000
 
 type scenario struct {
+	task     []byte
+	rubric   []byte
 	ID       string      `json:"id"`
 	Skill    *string     `json:"skill"`
 	Criteria []criterion `json:"criteria"`
@@ -63,7 +65,7 @@ func discover(root *os.Root, pkg manifest.Manifest) ([]scenario, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		switch name {
-		case "README.md":
+		case "README.md", "results.json":
 			if info, err := root.Lstat(name); err != nil {
 				return nil, err
 			} else if !info.Mode().IsRegular() {
@@ -127,7 +129,8 @@ func loadScenario(root *os.Root, id string, skill *string) (scenario, error) {
 	if len(entries) != 2 || entries[0].Name() != "criteria.json" || entries[1].Name() != "task.md" {
 		return scenario{}, fmt.Errorf("%q must contain exactly criteria.json and task.md", id)
 	}
-	if _, err := readFile(root, path.Join(id, "task.md")); err != nil {
+	task, err := readFile(root, path.Join(id, "task.md"))
+	if err != nil {
 		return scenario{}, err
 	}
 	filename := path.Join(id, "criteria.json")
@@ -139,7 +142,7 @@ func loadScenario(root *os.Root, id string, skill *string) (scenario, error) {
 	if err != nil {
 		return scenario{}, fmt.Errorf("%s: %w", filename, err)
 	}
-	return scenario{ID: id, Skill: skill, Criteria: criteria}, nil
+	return scenario{task: task, rubric: data, ID: id, Skill: skill, Criteria: criteria}, nil
 }
 
 func readFile(root *os.Root, name string) ([]byte, error) {

@@ -26,7 +26,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
 | `acr review [PATH] [--runner AGENT [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
-| `acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Validate a package suite and preview the invocation count offline | Preview only |
+| `acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Preview a package suite or run a native comparison | Claude Code execution |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
 | `acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]` | Convert a Tessl plugin package to `agent-plugin.yaml` | Available |
@@ -483,11 +483,11 @@ response exits 1 with `review_response_invalid`. For project runs, read
 
 ## Package evals
 
-`acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
+`acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
 previews a [package suite](plugin-authoring.md#package-evals) on macOS or Linux.
 Use the package checkout, resolved under `--project` like `acr validate`.
 The preview reads local files and checks PATH for executables. It starts zero
-agents or hooks, uses no network and writes no files. Execution is planned.
+agents or hooks, uses no network and writes no files.
 
 The whole package includes package and skill scenarios. `--skill NAME` selects
 one declared skill's scenarios after validating the entire suite. Its comparison
@@ -502,8 +502,38 @@ Each repeat plans a solve and a judge both without and with the package.
 Three scenarios at the default three repeats give 36 invocations and up to
 270 minutes of agent time, allowing ten minutes per solve and five per judge
 plus separate setup and cleanup. `--repeats` accepts 3, 4 or 5. Agent use
-would draw on your own login. Package code may incur additional costs.
-See the [JSON contract](compatibility.md#eval-preview).
+draws on your own login. Package code may incur additional costs.
+Run `acr eval PATH --run --runner claude-code` with an installed acr binary outside
+temporary directories and the Go build cache. Claude Code 2.1.314 or later supports
+the required [working-directory write restriction](https://code.claude.com/docs/en/permissions#block-file-tool-reads-and-writes-outside-the-working-directories).
+Execution uses the committed package
+and suite at local Git HEAD. The offline preview reads the working tree, so commit
+changes to the inputs before comparing counts. Each solve starts in a fresh Git
+checkout. ACR realizes the selected artifacts through the native Claude adapter
+for the with-package arm. Both solves use the same task, low effort, a ten-turn
+cap and the native approval policy. Shell, MCP and edits to agent configuration
+are denied. Trusted package hooks execute on the host. ACR stops the process group
+and hook processes carrying the invocation identity, including in separate sessions.
+A hook that deliberately detaches and drops that identity can survive. On macOS,
+a hidden environment and an intermediate process that exits before observation
+can also leave a descendant without visible ownership evidence.
+
+A fresh one-turn, tool-less judge grades each final answer and its new text files
+using only the task and rubric. Keep secrets out of answers. Each scenario reports
+weighted scores, signed criterion lift and which package skills activated. A
+handoff reaching the expected skill counts as activation. A routing miss annotates
+the grade. Failed pairs are excluded from both rates. An invalid judge verdict
+stops the command and the JSON error includes the partial report. Calibrate the
+judge against human grades before using scores for curation.
+
+After a graded run, ACR writes author-reported scores to `results.json` in the
+suite directory (default `evals/results.json`). The eval package owns schema
+version 1. `schema_version` and `commit` identify the format and tested Git
+commit. Each entry in `agents` identifies the runner, solver model, ACR version,
+UTC run date and selected skill. Its `scenarios` and `total` report with-package
+weighted points and maximum points. Rerunning replaces the same agent and scope
+on that commit. A new commit starts a fresh file. Authors publish it by committing
+it themselves. See the [JSON contract](compatibility.md#eval-preview).
 
 Only execute packages you trust. Hooks can run host code with your credentials
 and a detached process can survive cleanup. Solver edits may be restricted.

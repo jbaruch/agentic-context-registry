@@ -97,6 +97,7 @@ type Invocation struct {
 	SkillPath             string
 	SkillPackageRoot      string
 	SkillMaxLines         int
+	EvalRun               bool
 	EvalSkill             string
 	EvalRunner            string
 	EvalRepeats           int

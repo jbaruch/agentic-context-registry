@@ -31,7 +31,7 @@ host layout until they supply a nonempty regular source file.
 
 ## Eval preview
 
-`acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
+`acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
 supports [offline preview](cli.md#package-evals). The JSON envelope contains
 `ok: true`, `command: "eval"` and a `result` object. Its `package` and `version`
 are strings, and `repeats`, `invocations` and `maxAgentMinutes`
@@ -41,7 +41,15 @@ lists objects with `id` and `event`, and `notices` carries code and message pair
 
 `scenarios` lists suite-relative IDs in lexical order. Each object has
 `id`, `skill` (null for package scenarios) and `criteria` with string `id` and
-integer `weight`. Preview omits runs and scores.
+integer `weight`. Preview sets `run: false` and omits runs and scores.
+
+Execution sets `run: true`. Each scenario adds `runs` and mean `score`
+(`baseline`, `withPackage`, `lift`). Criteria add `baselineRate`, `withPackageRate`
+and signed `lift`. Repeats carry an ordinal, baseline and with-package grades
+(`score`, `met`) and a nullable `error`. The with-package grade includes
+`activated` and a nullable `cause` (`not_activated` or `wrong_skill`). Missing
+grades and undefined means are null. Agent version comes from the installed CLI.
+Each model field is null when unknown or inconsistent across its invocations.
 
 ## Schema evolution
 

@@ -190,8 +190,8 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandEval: {
 		command:          CommandEval,
-		usage:            "acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]",
-		summary:          "Validate package evals and preview agent invocations offline",
+		usage:            "acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]",
+		summary:          "Preview package evals offline or run a native comparison",
 		maximumArguments: 1,
 	},
 	CommandReview: {
@@ -252,6 +252,7 @@ type parsedFlags struct {
 	skillMaxLines     int
 	skillReviewRunner string
 	skillReviewModel  string
+	evalRun           bool
 	evalSkill         string
 	evalRunner        string
 	evalRepeats       int
@@ -381,6 +382,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	case CommandReconcileExclusion:
 		invocation.ExclusionFenceHash = positionals[0]
 	case CommandEval:
+		invocation.EvalRun = flags.evalRun
 		invocation.EvalSkill = flags.evalSkill
 		invocation.EvalRunner = flags.evalRunner
 		invocation.EvalRepeats = cmp.Or(flags.evalRepeats, 3)
@@ -566,6 +568,14 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, usageError("--json does not accept a value\nremove the value")
 			}
 			flags.output = OutputJSON
+		case "--run":
+			if spec.command != CommandEval {
+				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
+			}
+			if hasInlineValue {
+				return parsedFlags{}, nil, usageError("--run does not accept a value")
+			}
+			flags.evalRun = true
 		case "--project":
 			if spec.command == CommandSkill {
 				if hasInlineValue {
@@ -942,8 +952,9 @@ func helpFor(command Command) string {
 	}
 	if command == CommandEval {
 		builder.WriteString("  PATH                Package checkout (default: project directory)\n")
+		builder.WriteString("  --run               Execute with an explicit runner and write eval results\n")
 		builder.WriteString("  --skill NAME        Select scenarios for one declared skill\n")
-		builder.WriteString("  --runner AGENT      Preview claude-code, codex, cursor, antigravity, grok or copilot\n")
+		builder.WriteString("  --runner AGENT      Select claude-code, codex, cursor, antigravity, grok or copilot\n")
 		builder.WriteString("  --repeats N         Plan 3, 4 or 5 repeats per scenario (default: 3)\n")
 	}
 	if command == CommandReview {

@@ -86,6 +86,8 @@ var RefusalCodes = []string{
 	"invalid_executable_mode",
 	"invalid_exclude",
 	"invalid_evals",
+	"eval_runner_unavailable",
+	"eval_response_invalid",
 	"invalid_hook_tool",
 	"invalid_include",
 	"invalid_native_event",
