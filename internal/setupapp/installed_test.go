@@ -85,7 +85,7 @@ func TestFirstSetupSelectsCompatibleInstalledAgents(t *testing.T) {
 		},
 		"antigravity needs sharedSkills and the command drops cursor": {
 			commands: []string{"agy", "codex", "cursor-agent"}, wantAgents: []string{"codex", "cursor"},
-			wantNotice: []string{"detected_agent_not_selected: antigravity was detected", "package skills only with 'sharedSkills: true'", "run 'acr init --agent antigravity --agent codex' in the project directory, which leaves out cursor (enable shared skills in init to load plugin skills)"},
+			wantNotice: []string{"detected_agent_not_selected: antigravity was detected", "package skills only with 'sharedSkills: true'", "run 'acr init --agent antigravity --agent codex --shared-skills' in the project directory, which leaves out cursor (this shares plugin skills through .agents/skills)"},
 		},
 		"cursor beside project antigravity and codex": {
 			project: []string{"antigravity", "codex"}, commands: []string{"cursor-agent"}, wantAgents: []string{"antigravity", "codex"},
@@ -1372,5 +1372,86 @@ func TestInitAddingAntigravityProtectsLockedSkills(t *testing.T) {
 	}
 	if _, ok := prompt.question("shared-skills"); !ok {
 		t.Fatal("init skipped the sharing question")
+	}
+}
+
+func TestAntigravitySharingRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	source := filepath.Join(t.TempDir(), "skill")
+	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
+		t.Fatal(err)
+	}
+	rules := filepath.Join(t.TempDir(), "rules")
+	if err := os.CopyFS(rules, os.DirFS("../../examples/minimal")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, saved, marker string
+		locked, command     []string
+	}{
+		{"rule host", "antigravity", "Run acr init ", []string{source, rules}, []string{"install", "--non-interactive"}},
+		{"installed agent", "codex", "\nacr init ", []string{source}, []string{"realize", "--non-interactive"}},
+		{"pending skill", "antigravity", "Review sharing with\nacr init ", nil, []string{"install", "file:" + source, "--non-interactive"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := configuredProject(t, "schemaVersion: 6\nagents: ["+tc.saved+"]\nfreshness: none\nsharedSkills: false\n")
+			if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %s: %v", out, err)
+			}
+			prompt := &recordingPrompter{interactive: true, answers: map[string]Answer{
+				"agents": {Values: []string{"antigravity"}}, "shared-skills": {Values: []string{"yes"}},
+			}}
+			app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith("agy"), unreachableGitHub{})
+			run := func(args ...string) (string, int) {
+				_, stderr, code := runSetupCLI(t, app, append(args, "--project", root)...)
+				return stderr, code
+			}
+			for _, path := range tc.locked {
+				if stderr, code := run("install", "--lock-only", "file:"+path); code != 0 {
+					t.Fatal(stderr)
+				}
+			}
+			stderr, code := run(tc.command...)
+			_, rest, ok := strings.Cut(stderr, tc.marker)
+			line, _, _ := strings.Cut("init "+rest, "\n")
+			flags, scoped := strings.CutSuffix(line, " --project '"+root+"'")
+			if !ok || !scoped {
+				t.Fatalf("missing init command (exit %d): %s", code, stderr)
+			}
+			if stderr, code := run(strings.Fields(flags)...); code != 0 {
+				t.Errorf("printed %s exited %d: %s", line, code, stderr)
+			}
+			if stderr, code := run(tc.command...); code != 0 {
+				t.Errorf("retry exited %d: %s", code, stderr)
+			}
+			project := loadedProject(t, root)
+			if !project.SharedSkills || !contains(project.Agents, "antigravity") {
+				t.Fatalf("recovery saved %+v", project)
+			}
+		})
+	}
+}
+
+func TestAntigravityWithheldRecovery(t *testing.T) {
+	root := t.TempDir()
+	app := installedApplication(nil, &recordingPrompter{}, nil, "agy", "codex")
+	args := []string{"init", "--project", root, "--non-interactive"}
+	_, stderr, code := runSetupCLI(t, app, args...)
+	_, rest, ok := strings.Cut(stderr, "run 'acr init ")
+	flags, _, closed := strings.Cut(rest, "'")
+	if code != 0 || !ok || !closed {
+		t.Fatalf("missing recovery (exit %d): %s", code, stderr)
+	}
+	if _, stderr, code := runSetupCLI(t, app, append([]string{"init", "--project", root}, strings.Fields(flags)...)...); code != 0 {
+		t.Fatal(stderr)
+	}
+	if _, stderr, code := runSetupCLI(t, app, args...); code != 0 {
+		t.Fatal(stderr)
+	}
+	if saved := loadedProject(t, root); !saved.SharedSkills || !contains(saved.Agents, "antigravity") {
+		t.Fatalf("recovery saved %+v", saved)
 	}
 }

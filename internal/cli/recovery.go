@@ -22,7 +22,25 @@ type commandLine struct {
 // command inherits only options its own parser accepts. A retry keeps its operands.
 func RecoveryCommand(ctx context.Context, command Command, agents []string) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
-	return line.recoveryCommand(command, agents)
+	return line.recoveryCommand(command, agents, false)
+}
+
+// InitAgentFlags carries the complete agent selection and its sharing opt-in.
+func InitAgentFlags(agents []string, shared bool) []string {
+	var args []string
+	for _, agent := range agents {
+		args = append(args, "--agent", agent)
+	}
+	if shared && slices.Contains(agents, "antigravity") {
+		args = append(args, "--shared-skills")
+	}
+	return args
+}
+
+// InitRecoveryCommand retains compatible options from the failing command.
+func InitRecoveryCommand(ctx context.Context, agents []string, shared bool) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	return line.recoveryCommand(CommandInit, agents, shared)
 }
 
 // InstallAfterSetupCommand retries the original install with the saved setup.
@@ -32,7 +50,7 @@ func InstallAfterSetupCommand(ctx context.Context) string {
 		name, _, _ := strings.Cut(option[0], "=")
 		return name == "--freshness"
 	})
-	return line.recoveryCommand(CommandInstall, []string{})
+	return line.recoveryCommand(CommandInstall, []string{}, false)
 }
 
 // ReviewSelectionCommand keeps the original scope when discovery suggests a runner.
@@ -45,14 +63,12 @@ func (line commandLine) withReviewRunner(runner string) string {
 	if runner != "" {
 		line.options = append([][]string{{"--runner", runner}}, line.options...)
 	}
-	return line.recoveryCommand(CommandReview, nil)
+	return line.recoveryCommand(CommandReview, nil, false)
 }
 
-func (line commandLine) recoveryCommand(command Command, agents []string) string {
+func (line commandLine) recoveryCommand(command Command, agents []string, shared bool) string {
 	args := []string{"acr", string(command)}
-	for _, agent := range agents {
-		args = append(args, "--agent", agent)
-	}
+	args = append(args, InitAgentFlags(agents, shared)...)
 	for _, option := range line.options {
 		name, _, _ := strings.Cut(option[0], "=")
 		if name == "--project" || name == "--agent" && (agents != nil || command != line.command) {

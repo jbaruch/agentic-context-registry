@@ -223,7 +223,7 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 		if len(conflicts) != 0 {
 			example := ""
 			if compatible, _ := setup.Compatible(project, installed, layout); len(compatible) != 0 && len(layout.Conflicts(compatible)) == 0 {
-				example = ", for example " + agentFlags(compatible)
+				example = ", for example " + strings.Join(cli.InitAgentFlags(compatible, !stored.SharedSkills), " ")
 			}
 			selection := strings.Join(detected, ", ")
 			reason := explain(conflicts[0], layout.Contents).reason
@@ -293,7 +293,7 @@ func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) 
 			fix:   " once codex or claude-code realizes package rules into root AGENTS.md",
 		}
 		if conflict.Kind == adapter.ConflictAntigravitySkills {
-			found.fix = " (enable shared skills in init to load plugin skills)"
+			found.fix = " (this shares plugin skills through .agents/skills)"
 		}
 		return found
 	case adapter.ConflictAntigravityRuleContent:
@@ -343,15 +343,15 @@ func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) 
 // a command realization would still refuse.
 func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout) cli.Notice {
 	found := explain(held.Conflict, layout.Contents)
-	if held.Conflict.Kind == adapter.ConflictAntigravitySkills {
-		layout.SharedSkills = true
-	}
+	enableSharing := held.Conflict.Kind == adapter.ConflictAntigravitySkills
+	layout.SharedSkills = layout.SharedSkills || enableSharing
 	wanted, dropped := setup.Compatible([]string{held.Agent}, selected, layout)
 	message := fmt.Sprintf("%s was detected but left out of the default selection: %s.", held.Agent, found.reason)
 	if remaining := layout.Conflicts(wanted); len(remaining) != 0 {
 		return cli.Notice{Code: "detected_agent_not_selected", Message: message + " No 'acr init --agent' command is suggested, because " + refusedSelection(remaining, found.reason, layout.Contents)}
 	}
-	remedy := fmt.Sprintf(" To select it, run 'acr init %s' in the project directory", agentFlags(wanted))
+	flags := cli.InitAgentFlags(wanted, enableSharing)
+	remedy := fmt.Sprintf(" To select it, run 'acr init %s' in the project directory", strings.Join(flags, " "))
 	if len(dropped) != 0 {
 		names := make([]string, len(dropped))
 		for index, other := range dropped {
@@ -371,11 +371,6 @@ func refusedSelection(conflicts []adapter.SelectionConflict, given string, conte
 		return refused + ": " + reason + "."
 	}
 	return refused + "."
-}
-
-// agentFlags renders agents as the repeated --agent flags that select them.
-func agentFlags(agents []string) string {
-	return "--agent " + strings.Join(agents, " --agent ")
 }
 
 // unselectedOffer is what the stored selection lacks among the agents
@@ -446,10 +441,8 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
 	// Adding agents is a separate opt-in write, even if a preview revealed them.
 	root := cli.RecoveryProject(ctx, projectDirectory)
-	initArgs := []string{"acr", "init"}
-	for _, agent := range proposed {
-		initArgs = append(initArgs, "--agent", agent)
-	}
+	share := contents != nil && contents.Skills && !offer.stored.SharedSkills
+	initArgs := append([]string{"acr", "init"}, cli.InitAgentFlags(proposed, share)...)
 	realizeArgs := []string{"acr", "realize"}
 	if output == cli.OutputJSON {
 		initArgs = append(initArgs, "--json")

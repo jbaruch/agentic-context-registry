@@ -91,9 +91,14 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 				refused.Skills = skills
 			}
 			refused.WouldEnableSharing = !originalSharing && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
-			refused.Choices = selectionCommands(ctx, choice, options)
+			refused.Choices = selectionCommands(ctx, choice, options, refused.WouldEnableSharing)
 			return capabilityError(ctx, refused, command, true)
 		}
+	}
+	// A refused install can send the user to init before its skills enter the lock.
+	confirm, _ := ctx.Value(sharingConfirmationKey{}).(func(context.Context) error)
+	if command == cli.CommandInit && confirm != nil && skills == 0 && slices.Contains(project.Agents, "antigravity") {
+		project.SharedSkills = true
 	}
 	if project.SharedSkills {
 		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
@@ -101,13 +106,13 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			if err := checkNewSharedTrees(root, packages, originalSharing); err != nil {
 				return err
 			}
-			if !originalSharing {
-				if confirm, ok := ctx.Value(sharingConfirmationKey{}).(func(context.Context) error); ok {
-					return confirm(ctx)
-				}
-				project := cli.RecoveryProject(ctx, root.Name())
-				return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("Antigravity needs sharedSkills enabled to load plugin skills from .agents/skills. Nothing was written. Review sharing with\n%s\nTo opt in explicitly, pass --shared-skills.", cli.ProjectCommand(project, "acr", "init"))
+		}
+		if !originalSharing {
+			if confirm != nil {
+				return confirm(ctx)
 			}
+			project := cli.RecoveryProject(ctx, root.Name())
+			return cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("Antigravity needs sharedSkills enabled to load plugin skills from .agents/skills. Nothing was written. Review sharing with\n%s\nTo opt in explicitly, pass --shared-skills.", cli.ProjectCommand(project, "acr", "init"))
 		}
 	}
 	return nil
@@ -155,7 +160,7 @@ type selectionRenderError struct{ error }
 
 func (err *selectionRenderError) Unwrap() error { return err.error }
 
-func selectionCommands(ctx context.Context, choice Choice, options []SelectionOption) []string {
+func selectionCommands(ctx context.Context, choice Choice, options []SelectionOption, enableSharing bool) []string {
 	var commands []string
 	for _, option := range options {
 		label := "  - Run "
@@ -167,7 +172,7 @@ func selectionCommands(ctx context.Context, choice Choice, options []SelectionOp
 		case len(commands) > 0:
 			label = "  - Or run "
 		}
-		command := cli.RecoveryCommand(ctx, cli.CommandInit, option.Agents)
+		command := cli.InitRecoveryCommand(ctx, option.Agents, enableSharing && option.shared)
 		commands = append(commands, label+command)
 	}
 	return commands

@@ -280,9 +280,6 @@ func TestCapabilityRecoveryCommands(t *testing.T) {
 					t.Fatalf("expected two choices in %s", refusal)
 				}
 				command := choices[choice]
-				if strings.Contains(command, "--agent antigravity") {
-					command += " --shared-skills"
-				}
 				saved := pasteRecovery(t, paste, command)
 				project := loadJourneyState(t, p).Project
 				if scenario != "mixed" && project.Freshness != "outdated" {
@@ -348,9 +345,6 @@ func TestCapabilityRecoveryPreview(t *testing.T) {
 		_, cmd, ok := strings.Cut(line, ": ")
 		if !ok {
 			t.Fatal(line)
-		}
-		if strings.Contains(cmd, "--agent antigravity") {
-			cmd += " --shared-skills"
 		}
 		out := pasteRecovery(t, t.TempDir(), cmd)
 		var response struct {
