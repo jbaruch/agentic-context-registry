@@ -224,7 +224,7 @@ func readCodex(r io.Reader, paths map[string]string, in invocation) (invocationR
 			case "todo_list", "reasoning":
 			case "agent_message":
 				if e.Type == "item.completed" && e.Item.Phase != "commentary" {
-					if answer || len(e.Item.Text) > maxFileBytes {
+					if len(e.Item.Text) > maxFileBytes {
 						return invocationResult{}, invalid
 					}
 					out.answer, answer = e.Item.Text, true

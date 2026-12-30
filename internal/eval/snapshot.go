@@ -119,6 +119,9 @@ func snapshot(ctx context.Context, source, dest, skill string, run bool) (revisi
 		if ctx.Err() != nil {
 			return revision{}, ctx.Err()
 		}
+		if _, err := root.Lstat(manifest.Filename); err != nil {
+			return revision{}, manifestFailure(err)
+		}
 		return revision{}, dirtyFile(manifest.Filename)
 	}
 	pkg, files, err := manifest.SelectBoundedContent(root, contents, maxEntries)

@@ -55,6 +55,7 @@ func evalVersion(ctx context.Context, executable, template, name string) (string
 		version = strings.TrimSuffix(version, " (Claude Code)")
 		name = ""
 	case "GitHub Copilot CLI":
+		version, _, _ = strings.Cut(version, "\n") // An update hint follows.
 		value, ok := strings.CutPrefix(version, name+" ")
 		if ok {
 			version, name = strings.TrimSuffix(value, "."), ""

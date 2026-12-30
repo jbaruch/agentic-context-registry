@@ -18,7 +18,7 @@ import (
 const fakeCopilot = `#!/bin/bash
 set -euo pipefail
 echo "$*" >> .launches
-if [[ "$1" == --version ]]; then [[ -z "${COPILOT_GITHUB_TOKEN:-}" ]] || exit 9; echo 'GitHub Copilot CLI 1.0.129.'; exit 0; fi
+if [[ "$1" == --version ]]; then [[ -z "${COPILOT_GITHUB_TOKEN:-}" ]] || exit 9; printf '%s\n' 'GitHub Copilot CLI 1.0.129.' "Run 'copilot update' to check for updates."; exit 0; fi
 if (echo leak > "${0%/*}/outside") 2>/dev/null; then exit 9; fi
 input=$(/bin/cat)
 [[ "$HOME" == "$PWD/.tmp" && "$COPILOT_HOME" == "$HOME/.copilot" && "$TMPDIR" == "$HOME" ]]

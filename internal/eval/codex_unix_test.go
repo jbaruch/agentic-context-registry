@@ -90,6 +90,7 @@ else
   for lifecycle in started updated completed; do
     printf '{"type":"item.%s","item":{"type":"todo_list","items":[{"text":"find routes","completed":true}]}}\n' "$lifecycle"
   done
+  echo '{"type":"item.completed","item":{"type":"agent_message","text":"I will read the skill first."}}'
   if [[ -d .codex ]]; then
     [[ -s agents.yaml && -f .codex/skills/acr__example__routes__helper/SKILL.md && -f .codex/skills/acr__example__routes__search/SKILL.md && -s .codex/config.toml ]]
     echo '{"type":"item.completed","item":{"type":"command_execution","command":"cat .codex/skills/acr__example__routes__search/SKILL.md","status":"completed","exit_code":0}}'

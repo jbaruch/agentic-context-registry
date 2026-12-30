@@ -51,6 +51,9 @@ func TestDirtyPreviewBeforeSpend(t *testing.T) {
 	if code, _, diag := invoke(t, added); code != 1 || !strings.Contains(diag, "requires committed inputs") {
 		t.Fatalf("uncommitted package: %d %s", code, diag)
 	}
+	if code, _, diag := invoke(t, filepath.Join(src, "evals")); code != 1 || !strings.Contains(diag, "check the package path") {
+		t.Fatalf("no package here: %d %s", code, diag)
+	}
 	if err := os.RemoveAll(added); err != nil {
 		t.Fatal(err)
 	}
