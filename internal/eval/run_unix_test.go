@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 func commitFixture(t *testing.T, dir string) {
@@ -102,7 +103,7 @@ func TestRunCommittedPackage(t *testing.T) {
 	bin := t.TempDir()
 	input := cli.Invocation{Command: cli.CommandEval, EvalRun: true, EvalRunner: "claude-code", EvalRepeats: 3}
 	run := func() (cli.Result, error) {
-		return runInstalled(t.Context(), input, source, "acr-fixture", filepath.Join(bin, "claude"))
+		return runInstalled(t.Context(), input, source, "acr-fixture", filepath.Join(bin, "claude"), prepareClaude)
 	}
 	if _, err := run(); !errors.Is(err, errDirty) {
 		t.Fatalf("dirty worktree: %v", err)
@@ -175,6 +176,9 @@ func TestRoutingAndFailedPair(t *testing.T) {
 	n := 0
 	var dirs []string
 	native := func(_ context.Context, in invocation) (invocationResult, error) {
+		if _, err := os.Stat(filepath.Join(in.dir, ".git")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("scheduler imposed Git root on fake runner")
+		}
 		dirs = append(dirs, in.dir)
 		switch in.role {
 		case judge:
@@ -197,7 +201,7 @@ func TestRoutingAndFailedPair(t *testing.T) {
 			return out, nil
 		}
 	}
-	if err := report.evaluate(t.Context(), dir, template, nil, []scenario{s}, native); err != nil {
+	if err := report.evaluate(t.Context(), dir, template, []scenario{s}, native); err != nil {
 		t.Fatal(err)
 	}
 	slices.Sort(dirs)
@@ -285,18 +289,24 @@ func TestResultsRetainOtherAgents(t *testing.T) {
 
 func TestTurnLimitPreservesLaterPairs(t *testing.T) {
 	src := checkout(t, "skills/search/a")
-	pkg, rows, err := loadSuite(cli.Invocation{}, src)
+	pkg, rows, err := loadSuite(cli.Invocation{}, src, manifest.Manifest{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	template := filepath.Join(dir, "installed")
-	skills, err := install(t.Context(), template, src, pkg, "")
+	bin := filepath.Join(dir, "claude")
+	write(t, dir, "claude", fakeCLI)
+	report := &runReport{Repeats: 3}
+	invoke, _, err := prepareClaude(t.Context(), bin, template, revision{source: src, pkg: pkg}, report)
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, dir, "claude", fakeCLI)
-	write(t, dir, "limit", `#!/bin/sh
+	if _, err := os.Stat(filepath.Join(template, ".git", "HEAD")); err != nil {
+		t.Fatalf("missing reusable discovery root: %v", err)
+	}
+	write(t, template, ".git/seed", "fresh")
+	write(t, dir, "claude", `#!/bin/sh
 set -eu
 cat >/dev/null
 echo '{"type":"system","subtype":"init","tools":[],"skills":[],"mcp_servers":[]}'
@@ -304,14 +314,19 @@ echo '{"type":"result","subtype":"error_max_turns","is_error":true}'
 exec sleep 2
 `)
 	calls := 0
-	report := &runReport{Repeats: 3}
-	err = report.evaluate(t.Context(), dir, template, skills, rows, func(ctx context.Context, in invocation) (invocationResult, error) {
+	err = report.evaluate(t.Context(), dir, template, rows, func(ctx context.Context, in invocation) (invocationResult, error) {
 		calls++
-		exe := "claude"
-		if calls == 1 {
-			exe = "limit"
+		if calls == 2 {
+			write(t, dir, "claude", fakeCLI)
 		}
-		return runClaude(ctx, filepath.Join(dir, exe), in)
+		got, err := invoke(ctx, in)
+		if in.role == solve {
+			if data, readErr := os.ReadFile(filepath.Join(in.dir, ".git/seed")); readErr != nil || string(data) != "fresh" {
+				t.Fatalf("shared or missing solve Git root: %q %v", data, readErr)
+			}
+			write(t, in.dir, ".git/seed", "changed")
+		}
+		return got, err
 	})
 	runs := report.Scenarios[0].Runs
 	if err != nil || calls != 9 || len(runs) != 3 || runs[0].Error == nil || !strings.Contains(runs[0].Error.Message, "turn cap") || runs[1].Error != nil || runs[2].Error != nil {

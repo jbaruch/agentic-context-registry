@@ -15,6 +15,39 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
+type resultsFile struct {
+	SchemaVersion int              `json:"schema_version"`
+	Commit        string           `json:"commit"`
+	Agents        []publishedAgent `json:"agents"`
+}
+type publishedAgent struct {
+	ID         string              `json:"id"`
+	Model      *string             `json:"model"`
+	ACRVersion string              `json:"acr_version"`
+	RunDate    string              `json:"run_date"`
+	Scenarios  []publishedScenario `json:"scenarios"`
+	Total      points              `json:"total"`
+}
+type points struct {
+	Score    float64 `json:"score"`
+	MaxScore int     `json:"max_score"`
+}
+type publishedScenario struct {
+	ID string `json:"id"`
+	points
+}
+
+func readResults(root *os.Root) (file resultsFile, err error) {
+	data, err := readFile(root, "results.json")
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return file, nil
+	case err == nil && (json.Unmarshal(data, &file, json.RejectUnknownMembers(true)) != nil || file.SchemaVersion != 1):
+		return file, errors.New("check results.json: expected eval results schema_version 1")
+	}
+	return file, err
+}
+
 const maxFileBytes = 256 << 10
 
 // maxTotalScore keeps a scenario's summed weights far from integer overflow.
@@ -54,7 +87,7 @@ func openSuite(root *os.Root, dir string) (*os.Root, error) {
 	return openSuite(child, rest)
 }
 
-func discover(root *os.Root, pkg manifest.Manifest) ([]scenario, error) {
+func discover(root *os.Root, pkg manifest.Manifest, skill string) ([]scenario, error) {
 	dir, err := pkg.EvalsPath()
 	if err != nil {
 		return nil, err
@@ -73,10 +106,13 @@ func discover(root *os.Root, pkg manifest.Manifest) ([]scenario, error) {
 		name := entry.Name()
 		switch name {
 		case "README.md", "results.json":
-			if info, err := root.Lstat(name); err != nil {
-				return nil, err
-			} else if !info.Mode().IsRegular() {
+			if !entry.Type().IsRegular() {
 				return nil, fmt.Errorf("%q must be a regular file without symlinks", name)
+			}
+			if name == "results.json" && skill == "" {
+				if _, err := readResults(root); err != nil {
+					return nil, err
+				}
 			}
 		case "skills":
 			if !entry.IsDir() {

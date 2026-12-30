@@ -29,6 +29,14 @@ func newPlanner(git gitInspector) *Planner {
 	return &Planner{git: git}
 }
 
+// ValidateLocation checks a rendered target against the reserved project paths.
+func (intent Intent) ValidateLocation(root *os.Root) error {
+	if intent.Owner == OwnerCoordinator && ValidateSharedSurfacePath(intent.Path) == nil {
+		return nil
+	}
+	return ValidateTargetLocation(root, intent.Path)
+}
+
 // Plan compares complete adapter intents with the ownership ledger and project.
 // Intents are the complete desired target set; omitted generated-only targets are
 // removed, while omitted shared targets conflict rather than risking user data.
@@ -71,13 +79,8 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 	intentByPath := make(map[string]Intent, len(intents))
 	paths := make([]string, 0, len(intents)+len(current.Targets))
 	for _, intent := range intents {
-		if err := ValidateRealizationPath(intent.Path); err != nil {
+		if err := intent.ValidateLocation(projectRoot); err != nil {
 			return Plan{}, fmt.Errorf("intent path: %w", err)
-		}
-		if intent.Owner != OwnerCoordinator || ValidateSharedSurfacePath(intent.Path) != nil {
-			if err := ValidateTargetLocation(projectRoot, intent.Path); err != nil {
-				return Plan{}, fmt.Errorf("intent path: %w", err)
-			}
 		}
 		if _, exists := intentByPath[intent.Path]; exists {
 			return Plan{}, diagnostic.WithAdvice(fmt.Errorf("adapter emitted target %q more than once", intent.Path), "combine its owned entries before planning")

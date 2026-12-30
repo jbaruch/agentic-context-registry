@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 // Replay the CLI's public event format through the complete run and results writer.
@@ -53,7 +55,7 @@ esac
 	if len(skill) > 0 {
 		in.EvalSkill = skill[0]
 	}
-	return runInstalled(t.Context(), in, source, "fixture", filepath.Join(dir, "claude"))
+	return runInstalled(t.Context(), in, source, "fixture", filepath.Join(dir, "claude"), prepareClaude)
 }
 
 const mixedMessages = `'{"type":"assistant","message":{"model":"claude-sonnet-4-6","content":[]}}' '{"type":"assistant","message":{"model":"claude-opus-4-6","content":[]}}'`
@@ -81,6 +83,7 @@ func TestReviewActivationAndModelEvidence(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct{ name, inventory, activity, mode string }{
+		{"disallowed solver tool", `["search"]`, `echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}'`, "treatment"},
 		{"personal control", `["acr__example__routes__search"]`, ":", "control"},
 		{"ambiguous inventory", `["acr__example__routes__search","acr__example__routes__search"]`, ":", "treatment"},
 		{"quota", "[]", `printf '%s\n' '{"type":"assistant","error":"rate_limit","message":{"content":[]}}' '{"type":"result","subtype":"error","is_error":true,"result":"private"}'; exit 1`, "control"},
@@ -110,11 +113,11 @@ func TestGitRedirectPreservesExclude(t *testing.T) {
 		t.Fatal("successful run changed the source exclude")
 	}
 	t.Setenv("GIT_DIR", filepath.Join(foreign, ".git"))
-	pkg, _, err := loadSuite(cli.Invocation{}, source)
+	pkg, _, err := loadSuite(cli.Invocation{}, source, manifest.Manifest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := install(t.Context(), filepath.Join(t.TempDir(), "template"), source, pkg, ""); err != nil {
+	if _, err := (revision{source: source, pkg: pkg}).installClaude(t.Context(), filepath.Join(t.TempDir(), "template")); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(exclude); err != nil || string(data) != "sentinel\n" {
@@ -201,14 +204,15 @@ func TestPublishOnlyPublicModels(t *testing.T) {
 	}
 	path := filepath.Join(dir, "evals", "results.json")
 	private := "arn:aws:bedrock:us-west-2:123456789012:inference-profile/private"
-	file := resultsFile{SchemaVersion: 1, Commit: commit, Agents: []publishedAgent{{ID: "one", Model: &private}, {ID: "two", Skill: new("search")}}}
+	public := "gpt-6.2-sol"
+	file := resultsFile{SchemaVersion: 1, Commit: commit, Agents: []publishedAgent{{ID: "codex", Model: &public}, {ID: "unknown", Model: &private}}}
 	body, err := json.Marshal(file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(t, dir, "evals/results.json", string(body))
 	for _, model := range []string{private, "claude-sonnet-4-6"} {
-		if err := saveResults(t.Context(), dir, "evals", commit, "fixture", time.Unix(0, 0), &runReport{Agent: "three", Model: &model}); err != nil {
+		if err := saveResults(t.Context(), dir, "evals", commit, "fixture", time.Unix(0, 0), &runReport{Agent: "claude-code", Model: &model}); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(path)
@@ -218,10 +222,10 @@ func TestPublishOnlyPublicModels(t *testing.T) {
 		if err := json.Unmarshal(data, &file); err != nil {
 			t.Fatal(err)
 		}
-		if len(file.Agents) != 2 || file.Agents[0].Model != nil || strings.Contains(string(data), private) {
-			t.Fatalf("private or scoped result retained: %s", data)
+		if len(file.Agents) != 3 || file.Agents[0].Model == nil || *file.Agents[0].Model != public || file.Agents[1].Model != nil || strings.Contains(string(data), private) {
+			t.Fatalf("private result retained: %s", data)
 		}
-		got := file.Agents[1].Model
+		got := file.Agents[2].Model
 		if model == private && got != nil || model != private && (got == nil || *got != model) {
 			t.Fatal("unexpected published model", got)
 		}
@@ -305,6 +309,41 @@ func TestFilteredRunRejectsOmittedSibling(t *testing.T) {
 		var fail *cli.Error
 		if !errors.As(err, &fail) || fail.Code != "eval_runner_unavailable" || len(result.Value.(*runReport).Scenarios[0].Runs) != 1 {
 			t.Fatalf("accepted omitted sibling %q: %v", name, err)
+		}
+	}
+}
+
+func TestRejectedResultBeforeProbe(t *testing.T) {
+	src := checkout(t, "a")
+	write(t, src, "evals/results.json", `{"schema_version":1,"agents":[{"id":"other","skill":"search"}]}`)
+	for _, form := range []string{"unpacked", "checkout"} {
+		if form == "checkout" {
+			commitFixture(t, src)
+		}
+		if code, _, diag := invoke(t, src); code != 1 || !strings.Contains(diag, "results.json") {
+			t.Errorf("%s preview: %d %s", form, code, diag)
+		}
+	}
+	_, err := reviewFixture(t, src, "exit 8", "[]", ":", "treatment")
+	if err == nil || !strings.Contains(err.Error(), "results.json") {
+		t.Errorf("run: %v", err)
+	}
+}
+
+func TestRestrictedJudgeRejectsSolveEvidence(t *testing.T) {
+	const init = `{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}` + "\n"
+	const ok = `{"type":"result","subtype":"success","is_error":false,"result":"{}"}`
+	for _, tc := range []struct {
+		name, events string
+		want         error
+	}{
+		{"user", `{"type":"user","message":{"content":"unexpected"}}` + "\n" + ok, errVerdict},
+		{"denial", strings.Replace(ok, `"result":`, `"permission_denials":[{}],"result":`, 1), errVerdict},
+		{"quota", `{"type":"assistant","error":"rate_limit","message":{"content":[]}}` + "\n" + ok, agentexec.ErrAccount},
+	} {
+		got, err := readClaude(strings.NewReader(init+tc.events), nil, invocation{role: judge})
+		if !errors.Is(err, tc.want) || got.answer != "" {
+			t.Errorf("%s: got %+v %v", tc.name, got, err)
 		}
 	}
 }

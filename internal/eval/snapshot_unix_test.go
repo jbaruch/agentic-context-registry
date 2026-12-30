@@ -47,7 +47,7 @@ func TestSnapshotKeepsLiteralGitInputs(t *testing.T) {
 	write(t, source, "unrelated.txt", "unrelated repository content")
 	commitFixture(t, source)
 	dir := filepath.Join(t.TempDir(), "source")
-	if _, err := snapshot(t.Context(), source, dir); err != nil {
+	if _, err := snapshot(t.Context(), source, dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "evals/a/task.md"))

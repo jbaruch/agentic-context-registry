@@ -12,9 +12,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
-	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
-	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 type invocationRole string
@@ -29,7 +27,6 @@ type invocation struct {
 	role      invocationRole
 	dir       string
 	prompt    []byte
-	skills    skillSet
 }
 type invocationResult struct {
 	answer, model string
@@ -89,15 +86,7 @@ type runError struct {
 	Message string `json:"message"`
 }
 
-func newReport(pkg manifest.Manifest, input cli.Invocation, version string) *runReport {
-	r := &runReport{Package: pkg.Name, Version: pkg.Version, Agent: input.EvalRunner, AgentVersion: version, Repeats: input.EvalRepeats, Run: true}
-	if input.EvalSkill != "" {
-		r.Skill = &input.EvalSkill
-	}
-	return r
-}
-
-func (r *runReport) evaluate(ctx context.Context, workspace, template string, skills skillSet, scenarios []scenario, invoke runner) error {
+func (r *runReport) evaluate(ctx context.Context, workspace, template string, scenarios []scenario, invoke runner) error {
 	r.Invocations = 4 * r.Repeats * len(scenarios)
 	models := map[invocationRole]agentexec.Models{solve: {}, judge: {}}
 	defer func() { r.Model = singleModel(models[solve]); r.JudgeModel = singleModel(models[judge]) }()
@@ -117,21 +106,21 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sk
 		var fatal error
 		for n := 1; n <= r.Repeats; n++ {
 			pair := repeatReport{Repeat: n}
-			base, err := gradeArm(ctx, workspace, "", skills, s, call)
+			base, err := gradeArm(ctx, workspace, "", s, call)
 			if base != nil {
 				pair.Baseline = &base.grade
 			}
 			stage := "baseline"
 			if err == nil {
 				stage = "with-package"
-				pair.WithPackage, err = gradeArm(ctx, workspace, template, skills, s, call)
+				pair.WithPackage, err = gradeArm(ctx, workspace, template, s, call)
 			}
 			if err != nil {
 				code := "operation_failed"
 				switch {
 				case errors.Is(err, errVerdict):
 					code = "eval_response_invalid"
-				case errors.Is(err, agentexec.ErrRestrictedSession), errors.Is(err, agentexec.ErrAccount), errors.Is(err, errRunnerPolicy), errors.Is(err, agentexec.ErrStart):
+				case errors.Is(err, agentexec.ErrAccount), errors.Is(err, errRunnerPolicy), errors.Is(err, agentexec.ErrStart):
 					code = "eval_runner_unavailable"
 				}
 				msg := fmt.Sprintf("%s: %v", stage, err)
@@ -167,9 +156,10 @@ func singleModel(models agentexec.Models) *string {
 	return nil
 }
 
+var errRunnerPolicy = errors.New("native runner policy unavailable")
 var errWorkspace = errors.New("cannot prepare or clean the eval workspace")
 
-func gradeArm(ctx context.Context, parent, template string, skills skillSet, s scenario, call runner) (out *packageGrade, err error) {
+func gradeArm(ctx context.Context, parent, template string, s scenario, call runner) (out *packageGrade, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -183,16 +173,15 @@ func gradeArm(ctx context.Context, parent, template string, skills skillSet, s s
 		}
 	}()
 	dir := filepath.Join(arm, "solve")
-	if template != "" {
-		if err := os.CopyFS(dir, os.DirFS(template)); err != nil {
-			return nil, errors.Join(errWorkspace, err)
-		}
+	if template == "" {
+		err = os.Mkdir(dir, 0700)
+	} else {
+		err = os.CopyFS(dir, os.DirFS(template))
 	}
-	// Give each solve an independent checkout, without user templates or hooks.
-	if _, err := gitOutput(ctx, arm, "init", "--quiet", "--template=", dir); err != nil {
+	if err != nil {
 		return nil, errors.Join(errWorkspace, err)
 	}
-	response, err := call(ctx, invocation{role: solve, dir: dir, prompt: s.task, skills: skills, treatment: template != ""})
+	response, err := call(ctx, invocation{role: solve, dir: dir, prompt: s.task, treatment: template != ""})
 	if err != nil {
 		return nil, fmt.Errorf("solve failed: %w", err)
 	}

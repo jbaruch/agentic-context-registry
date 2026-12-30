@@ -59,7 +59,7 @@ func previewSuite(ctx context.Context, input cli.Invocation, dir string) (pkg ma
 	// An unpacked distribution still supports the shipped offline preview.
 	_, err = agentexec.CheckAncestors(dir, true)
 	if err == nil || errors.Is(err, os.ErrNotExist) {
-		return loadSuite(input, dir)
+		return loadSuite(input, dir, pkg)
 	}
 	if !errors.Is(err, agentexec.ErrInCheckout) {
 		return pkg, nil, err
@@ -69,19 +69,19 @@ func previewSuite(ctx context.Context, input cli.Invocation, dir string) (pkg ma
 		return pkg, nil, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dest)) }()
-	rev, err := snapshot(ctx, dir, dest)
+	rev, err := snapshot(ctx, dir, dest, input.EvalSkill)
 	if err != nil {
 		return pkg, nil, err
 	}
-	return selectSuite(input, dest, rev.pkg)
+	return loadSuite(input, dest, rev.pkg)
 }
 
 type revision struct {
-	commit string
-	pkg    manifest.Manifest
+	commit, suite, source, skill string
+	pkg                          manifest.Manifest
 }
 
-func snapshot(ctx context.Context, source, dest string) (revision, error) {
+func snapshot(ctx context.Context, source, dest, skill string) (revision, error) {
 	for _, key := range strings.Fields("GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_SHALLOW_FILE GIT_REPLACE_REF_BASE GIT_NAMESPACE") {
 		if _, ok := os.LookupEnv(key); ok {
 			return revision{}, errors.New("Unset Git repository redirects before evaluating a checkout.")
@@ -97,7 +97,6 @@ func snapshot(ctx context.Context, source, dest string) (revision, error) {
 	}
 	defer root.Close()
 	const maxEntries = 10000
-	const maxBytes = 256 << 20
 	objects := publish.GitObjects(gitOutput)
 	contents, err := objects.Blob(ctx, source, id+":./"+manifest.Filename)
 	if err != nil {
@@ -116,24 +115,31 @@ func snapshot(ctx context.Context, source, dest string) (revision, error) {
 		return revision{}, failure("invalid_evals", "Check the live suite: %v", err)
 	}
 	defer live.Close()
-	if info, err := live.Lstat("results.json"); err == nil && !info.Mode().IsRegular() {
-		return revision{}, failure("invalid_evals", "results.json must be a regular file without symlinks")
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return revision{}, err
+	if skill == "" {
+		if _, err := readResults(live); err != nil {
+			return revision{}, failure("invalid_evals", "%v", err)
+		}
+	}
+	wanted := map[string]bool{}
+	for _, name := range files {
+		wanted[name] = true
 	}
 	skip := func(name string) bool {
-		return name == path.Join(suite, "results.json") || name == path.Join(suite, "README.md") ||
+		return name == suite+"/results.json" || name == suite+"/README.md" ||
 			!strings.HasPrefix(name, suite+"/") && pkg.Excluded(name)
 	}
 	err = fs.WalkDir(manifest.EntryLimitedFS(live.FS(), maxEntries), ".", func(name string, d fs.DirEntry, err error) error {
+		if err == nil && (name == "results.json" || name == "README.md") && !d.Type().IsRegular() {
+			return failure("invalid_evals", "%s must be a regular file without symlinks", name)
+		}
 		name = path.Join(suite, name)
 		if err == nil && !d.IsDir() && !skip(name) {
-			files = append(files, name)
+			wanted[name] = true
 		}
 		return err
 	})
 	if err != nil {
-		return revision{}, errDirty
+		return revision{}, errors.Join(errDirty, err)
 	}
 	paths := append(pkg.DeclaredFiles(), suite)
 	for _, skill := range pkg.Artifacts.Skills {
@@ -152,11 +158,7 @@ func snapshot(ctx context.Context, source, dest string) (revision, error) {
 	if err != nil {
 		return revision{}, err
 	}
-	remaining := int64(maxBytes)
-	wanted := map[string]bool{}
-	for _, file := range files {
-		wanted[file] = true
-	}
+	remaining := int64(256 << 20)
 	occupied := manifest.DistributionPaths{}
 	for _, entry := range entries {
 		name := entry.Path
@@ -193,5 +195,5 @@ func snapshot(ctx context.Context, source, dest string) (revision, error) {
 	if len(wanted) > 0 {
 		return revision{}, errDirty
 	}
-	return revision{id, pkg}, nil
+	return revision{commit: id, suite: suite, source: dest, skill: skill, pkg: pkg}, nil
 }

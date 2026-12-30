@@ -18,6 +18,6 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) ([]byte, string, e
 		args = append(args, "--model", r.input.SkillReviewModel)
 	}
 	return runNativeReview(ctx, r.input, "claude", r.executable, args, prompt, func(r io.Reader) ([]byte, string, error) {
-		return agentexec.ReadRestrictedClaude(r, errInvalidResponse)
+		return agentexec.ReadClaude(r, errInvalidResponse, nil)
 	})
 }

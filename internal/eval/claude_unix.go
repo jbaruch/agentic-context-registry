@@ -5,7 +5,6 @@ package eval
 import (
 	"bytes"
 	"context"
-	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -18,22 +17,99 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
 	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 var errClaudeStream = errors.New("invalid Claude event stream; check CLI compatibility")
 var errClaudeActivation = errors.New("Claude skill evidence is incomplete; check CLI compatibility")
-var errRunnerPolicy = errors.New("Claude did not confirm the required tool inventory; check the installed CLI and project settings")
+var errClaudeInventory = fmt.Errorf("%w: Claude did not confirm the required tool inventory; check the installed CLI and project settings", errRunnerPolicy)
 
-type projectedSkill struct {
+type claudeSkill struct {
 	id       string
 	selected bool
 }
-type skillSet map[string]projectedSkill
+type claudeSkills map[string]claudeSkill
 
 var solveTools = []string{"Read", "Glob", "Grep", "Skill", "Write", "Edit"}
 
-func runClaude(ctx context.Context, executable string, in invocation) (invocationResult, error) {
+func prepareClaude(ctx context.Context, executable, dir string, rev revision, report *runReport) (runner, []cli.Notice, error) {
+	skills, err := rev.installClaude(ctx, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	probeDir, err := os.MkdirTemp(filepath.Dir(dir), "probe-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	probe, args := scratchCommand(probeDir, executable, []string{"--version"})
+	infoBytes, err := agentexec.Capture(ctx, probeDir, probe, nil, 1024, args...)
+	if err != nil {
+		return nil, nil, failure("eval_runner_unavailable", "Enable %s to run Claude with scratch-only writes.", probe)
+	}
+	fields := strings.Fields(string(infoBytes))
+	if len(fields) == 0 || semver.Compare("v"+fields[0], "v2.1.314") < 0 {
+		return nil, nil, failure("eval_runner_unavailable", "Use Claude Code 2.1.314 or later for the working-directory write restriction. Check claude --version.")
+	}
+	// Both solves need independent discovery roots. Seed one empty repository
+	// after rendering so the adapter never consults ambient Git state.
+	if _, err := gitOutput(ctx, probeDir, "init", "--quiet", "--template=", dir); err != nil {
+		return nil, nil, errors.Join(errWorkspace, err)
+	}
+	report.AgentVersion = fields[0]
+	run := func(ctx context.Context, in invocation) (invocationResult, error) {
+		if in.role == solve && !in.treatment {
+			if err := os.CopyFS(filepath.Join(in.dir, ".git"), os.DirFS(filepath.Join(dir, ".git"))); err != nil {
+				return invocationResult{}, errors.Join(errWorkspace, err)
+			}
+		}
+		return runClaude(ctx, executable, skills, in)
+	}
+	return run, []cli.Notice{{Code: "eval_activation_unverified", Message: "Confirm native skill discovery on this CLI version."}}, nil
+}
+
+func (rev revision) installClaude(ctx context.Context, dir string) (claudeSkills, error) {
+	if err := rev.install(ctx, dir, claudecode.New()); err != nil {
+		return nil, err
+	}
+	skills := claudeSkills{}
+	for _, s := range rev.pkg.Artifacts.Skills {
+		name, err := adapter.NativeArtifactName("github:"+rev.pkg.Name, s.ID)
+		if err != nil {
+			return nil, err
+		}
+		selected := rev.skill == "" || s.ID == rev.skill
+		descriptor := filepath.Join(rev.source, s.Path, "SKILL.md")
+		if selected {
+			descriptor = filepath.Join(dir, claudecode.SkillsRoot, name, "SKILL.md")
+		}
+		content, err := os.ReadFile(descriptor)
+		if err != nil {
+			return nil, err
+		}
+		fields, _, err := adapter.ParseFrontmatter(content, "package skill")
+		if err != nil {
+			return nil, err
+		}
+		alias, _ := fields["name"].(string)
+		for _, n := range []string{name, alias} {
+			if n == "" {
+				continue
+			}
+			if old, ok := skills[n]; ok && old.id != s.ID {
+				return nil, errClaudeActivation
+			}
+			skills[n] = claudeSkill{s.ID, selected}
+		}
+	}
+	return skills, nil
+}
+
+func runClaude(ctx context.Context, executable string, skills claudeSkills, in invocation) (invocationResult, error) {
 	var args []string
 	var timeout time.Duration
 	var limit int
@@ -60,41 +136,29 @@ func runClaude(ctx context.Context, executable string, in invocation) (invocatio
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = in.dir
 	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
-	// This native override also bounds skill frontmatter and outranks --effort.
-	cmd.Env = append(cmd.Env, "CLAUDE_CODE_EFFORT_LEVEL=low")
 	temp := filepath.Join(in.dir, ".tmp")
 	if err := os.Mkdir(temp, 0700); err != nil {
 		return invocationResult{}, errors.Join(errWorkspace, err)
 	}
-	cmd.Env = append(cmd.Env, "TMPDIR="+temp, "CLAUDE_CODE_TMPDIR="+temp)
+	cmd.Env = append(cmd.Env, "CLAUDE_CODE_EFFORT_LEVEL=low", "TMPDIR="+temp, "CLAUDE_CODE_TMPDIR="+temp)
 	cmd.Stdin = bytes.NewReader(in.prompt)
 	var stderr agentexec.Stderr
 	cmd.Stderr = &stderr
 	var result invocationResult
-	err := agentexec.Run(ctx, cmd, func(r io.Reader) error {
-		if in.role == judge {
-			answer, model, err := agentexec.ReadRestrictedClaude(r, errVerdict)
-			if err != nil {
-				return err
-			}
-			if len(answer) > 64<<10 {
-				return errVerdict
-			}
-			result.answer = string(answer)
-			result.model = model
-			return nil
-		}
-		var err error
-		result, err = readClaude(r, in.skills, in.treatment)
+	var err error
+	err = agentexec.Run(ctx, cmd, func(r io.Reader) error {
+		result, err = readClaude(r, skills, in)
 		return err
 	})
-	if err != nil && ctx.Err() == nil && !errors.Is(err, agentexec.ErrCleanup) {
-		if stderr.Failure != "" {
-			return result, fmt.Errorf("%s: %w", stderr.Failure, agentexec.ErrAccount)
-		}
-		if in.role == judge && errors.Is(err, io.ErrUnexpectedEOF) {
-			return result, errors.Join(errVerdict, err)
-		}
+	switch {
+	case err == nil || ctx.Err() != nil || errors.Is(err, agentexec.ErrCleanup):
+		return result, err
+	case stderr.Failure != "":
+		return result, fmt.Errorf("%s: %w", stderr.Failure, agentexec.ErrAccount)
+	case in.role == judge && errors.Is(err, io.ErrUnexpectedEOF):
+		return result, errors.Join(errVerdict, err)
+	case errors.Is(err, agentexec.ErrRestrictedSession):
+		return result, errors.Join(errRunnerPolicy, err)
 	}
 	return result, err
 }
@@ -119,108 +183,41 @@ type claudeBlock struct {
 	IsError   bool   `json:"is_error"`
 }
 
-func readClaude(r io.Reader, skills skillSet, treatment bool) (invocationResult, error) {
-	lines := agentexec.NewStream(r, errClaudeStream)
-	var initialized, finished bool
-	models := agentexec.Models{}
-	result := invocationResult{activated: []string{}}
+func readClaude(r io.Reader, skills claudeSkills, in invocation) (invocationResult, error) {
+	if in.role == judge {
+		answer, model, err := agentexec.ReadClaude(r, errVerdict, nil)
+		if len(answer) > 64<<10 {
+			return invocationResult{}, errVerdict
+		}
+		return invocationResult{answer: string(answer), model: model}, err
+	}
 	evidence := skillEvidence{calls: map[string]string{}, completed: map[string]bool{}}
-	for lines.Scan() {
-		var event claudeEvent
-		if finished || json.Unmarshal(lines.Bytes(), &event) != nil || event.Type == "" {
-			return invocationResult{}, errClaudeStream
-		}
-		switch {
-		case event.Type == "system" && event.Subtype == "init":
-			if initialized || !event.validInventory(skills, treatment) {
-				return invocationResult{}, errRunnerPolicy
-			}
-			initialized = true
-			if event.Model != "" && !agentexec.ReportedModel.MatchString(event.Model) {
-				return invocationResult{}, errClaudeStream
-			}
-			result.model = event.Model
-		case event.Type == "assistant" || event.Type == "user":
-			if !initialized {
-				return invocationResult{}, errClaudeStream
-			}
-			if event.Type == "assistant" {
-				if agentexec.TerminalAccountError(event.Error) {
-					return invocationResult{}, agentexec.ErrAccount
-				}
-				if event.Message.Model != "" {
-					models[event.Message.Model] = true
-				}
-			}
-			if err := evidence.observe(event, skills, treatment); errors.Is(err, errClaudeActivation) {
-				result.activationErr = err
-			} else if err != nil {
-				return invocationResult{}, err
-			}
-		case event.Type == "result":
-			if event.Subtype != "success" || (event.IsError != nil && *event.IsError) {
-				return invocationResult{}, errors.New("Claude Code did not complete the invocation; check the turn cap and native session")
-			}
-			if !initialized || event.IsError == nil || event.Result == nil {
-				return invocationResult{}, errClaudeStream
-			}
-			if len(*event.Result) > maxFileBytes {
-				return invocationResult{}, errClaudeStream
-			}
-			result.answer = *event.Result
-			finished = true
-		}
+	answer, model, err := agentexec.ReadClaude(r, errClaudeStream, func(event agentexec.ClaudeEvent) error {
+		return evidence.observe(event, skills, in.treatment)
+	})
+	if err != nil {
+		return invocationResult{}, err
 	}
-	if !initialized && lines.Err() == nil {
-		return invocationResult{}, fmt.Errorf("%w: Claude could not start a solve with scratch-only writes", agentexec.ErrStart)
-	}
-	if lines.Err() != nil || !finished {
+	if len(answer) > maxFileBytes {
 		return invocationResult{}, errClaudeStream
 	}
-	result.model = models.Single(result.model)
-	if result.activationErr != nil {
-		result.activated = nil
-		return result, nil
-	}
+	result := invocationResult{answer: string(answer), model: model, activated: []string{}}
 	for _, call := range evidence.order {
-		if _, ok := evidence.completed[call]; !ok {
-			result.activated = nil
-			result.activationErr = errClaudeActivation
-			return result, nil
-		}
 		if evidence.completed[call] && !slices.Contains(result.activated, evidence.calls[call]) {
 			result.activated = append(result.activated, evidence.calls[call])
 		}
 	}
+	if evidence.incomplete || len(evidence.calls) != len(evidence.completed) {
+		result.activated, result.activationErr = nil, errClaudeActivation
+	}
 	return result, nil
 }
 
-type claudeEvent struct {
-	Type    string           `json:"type"`
-	Subtype string           `json:"subtype"`
-	Error   string           `json:"error"`
-	Model   string           `json:"model"`
-	Tools   []string         `json:"tools"`
-	Skills  []string         `json:"skills"`
-	MCP     []jsontext.Value `json:"mcp_servers"`
-	Result  *string          `json:"result"`
-	IsError *bool            `json:"is_error"`
-	Message struct {
-		Model   string         `json:"model"`
-		Content jsontext.Value `json:"content"`
-	} `json:"message"`
-}
-
-func (e claudeEvent) validInventory(skills skillSet, treatment bool) bool {
-	if e.MCP == nil || len(e.MCP) != 0 || e.Tools == nil {
+func validInventory(e agentexec.ClaudeEvent, skills claudeSkills, treatment bool) bool {
+	if e.MCP == nil || len(e.MCP) != 0 || e.Tools == nil || len(skills) > 0 && e.Skills == nil {
 		return false
 	}
-	for _, tool := range e.Tools {
-		if !slices.Contains(solveTools, tool) {
-			return false
-		}
-	}
-	if len(skills) > 0 && e.Skills == nil {
+	if slices.ContainsFunc(e.Tools, func(tool string) bool { return !slices.Contains(solveTools, tool) }) {
 		return false
 	}
 	seen := map[string]bool{}
@@ -243,31 +240,34 @@ func (e claudeEvent) validInventory(skills skillSet, treatment bool) bool {
 // A tool request and its result can arrive in separate events. Keep request
 // order even if the client returns several results out of order.
 type skillEvidence struct {
-	order     []string
-	calls     map[string]string
-	completed map[string]bool
+	order      []string
+	calls      map[string]string
+	incomplete bool
+	completed  map[string]bool
 }
 
-func (s *skillEvidence) observe(e claudeEvent, skills skillSet, treatment bool) error {
-	if e.Type == "user" && e.Message.Content.Kind() == '"' {
+func (s *skillEvidence) observe(e agentexec.ClaudeEvent, skills claudeSkills, treatment bool) error {
+	if e.Type == "system" && e.Subtype == "init" && !validInventory(e, skills, treatment) {
+		return errClaudeInventory
+	}
+	if e.Type != "assistant" && e.Type != "user" || e.Type == "user" && e.Message.Content.Kind() == '"' {
 		return nil
 	}
 	var blocks []claudeBlock
 	if e.Message.Content.Kind() != '[' || json.Unmarshal(e.Message.Content, &blocks) != nil {
 		return errClaudeStream
 	}
-	var evidenceErr error
 	for _, b := range blocks {
 		switch {
 		case e.Type == "assistant" && b.Type == "tool_use":
 			if !slices.Contains(solveTools, b.Name) {
-				return errRunnerPolicy
+				return errClaudeInventory
 			}
 			if b.Name != "Skill" {
 				continue
 			}
-			if b.ID == "" || b.Input.Skill == "" {
-				evidenceErr = errClaudeActivation
+			if b.ID == "" || b.Input.Skill == "" || s.calls[b.ID] != "" {
+				s.incomplete = true
 				continue
 			}
 			skill, owned := skills[b.Input.Skill]
@@ -275,24 +275,23 @@ func (s *skillEvidence) observe(e claudeEvent, skills skillSet, treatment bool) 
 				continue
 			}
 			if !treatment || !skill.selected {
-				return errRunnerPolicy
-			}
-			if _, dup := s.calls[b.ID]; dup {
-				evidenceErr = errClaudeActivation
-				continue
+				return errClaudeInventory
 			}
 			s.calls[b.ID] = skill.id
 			s.order = append(s.order, b.ID)
-		case e.Type == "user" && b.Type == "tool_result":
-			if _, known := s.calls[b.ToolUseID]; !known {
-				continue
-			}
+		case e.Type == "user" && b.Type == "tool_result" && s.calls[b.ToolUseID] != "":
 			if _, duplicate := s.completed[b.ToolUseID]; duplicate {
-				evidenceErr = errClaudeActivation
-				continue
+				s.incomplete = true
 			}
 			s.completed[b.ToolUseID] = !b.IsError
 		}
 	}
-	return evidenceErr
+	return nil
+}
+
+var claudeModels = []string{
+	"claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+	"claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5-20251101",
+	"claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6", "claude-sonnet-4-5-20250929",
+	"claude-haiku-5-5", "claude-haiku-4-5-20251001",
 }

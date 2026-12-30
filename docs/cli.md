@@ -508,14 +508,15 @@ Run `acr eval PATH --run --runner claude-code` with an installed acr binary outs
 temporary directories and the Go build cache. Claude Code 2.1.314 or later supports
 the required [working-directory write restriction](https://code.claude.com/docs/en/permissions#block-file-tool-reads-and-writes-outside-the-working-directories).
 Preview and execution in a checkout use the same literal Git blobs at local
-HEAD. Commit package and suite changes before either command. Each solve starts
+HEAD. Commit package and suite changes before either command. Each Claude solve starts
 in a fresh Git checkout. ACR realizes the selected artifacts through the native Claude adapter
 for the with-package arm. Both solves use the same task, low effort, a ten-turn
 cap and the native approval policy. Shell, MCP and edits to agent configuration
 are denied. macOS uses `/usr/bin/sandbox-exec` and Linux uses
 `/usr/bin/bwrap` (bubblewrap with PID and mount namespaces). Each solve and judge can
 write host files only in its own scratch directory. Trusted package hooks inherit
-this boundary and retain access to credentials. Hooks and their children running outside the agent’s supervised process group can survive completion or cancellation, even if a child never detaches itself.
+this boundary and retain access to credentials.
+Hooks and their children running outside the agent’s supervised process group can survive completion or cancellation, even if a child never detaches itself.
 
 A fresh one-turn, tool-less judge grades each final answer and its new text files
 using only the task and rubric. Keep secrets out of answers. Each scenario reports
@@ -526,8 +527,8 @@ stops the command and the JSON error includes the partial report. Calibrate the
 judge against human grades before using scores for curation.
 
 After a graded whole-package run, ACR writes author-reported scores to `results.json` in the
-suite directory (default `evals/results.json`). The eval package owns schema
-version 1. `schema_version` and `commit` identify the format and tested Git
+suite directory (default `evals/results.json`). Preview and execution check the suite path and whole-package results file before any agent starts.
+The eval package owns schema version 1. `schema_version` and `commit` identify the format and tested Git
 commit. Each entry in `agents` identifies the runner, solver model, ACR version,
 and UTC run date. An unknown, mixed or private model identifier is null.
 The `scenarios` and `total` fields report with-package weighted points and
