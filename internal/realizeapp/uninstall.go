@@ -190,26 +190,28 @@ func uninstallLockError(ctx context.Context, root string, project dependency.Pro
 	if cause != nil {
 		status = "cannot be used"
 	}
-	message := "Nothing was written. The lock " + status + ". ACR can't tell which files and hooks it owns. Registered hooks can still run."
+	lines := []any{"Nothing was written. The lock " + status + ". ACR can't tell which files and hooks it owns. Registered hooks can still run."}
 	if cause != nil {
-		message += "\n" + diagnostic.Escape(cause.Error()) + "\nIf the lock is damaged, move it aside before rebuilding it."
+		lines = append(lines, cause.Error(), "If the lock is damaged, move it aside before rebuilding it.")
 	}
+	lines = append(lines, "The local receipt covers only recorded generated files. It cannot verify earlier registrations in shared files. Without a usable receipt, rebuilding cannot identify old outputs. Restore the original lock if versions or agents changed, and back up edited generated files before rebuilding.")
 	if len(project.Agents) == 0 {
-		message += "\nNo agents are selected. If this package had native outputs, reselect the original agents in agents.yaml before rebuilding the lock."
+		lines = append(lines, "No agents are selected. If this package had native outputs, reselect the original agents in agents.yaml before rebuilding the lock.")
 	}
 	var operand string
 	pins := dependency.MissingTesslPins(project)
 	if len(pins) > 1 {
-		message += "\nRestore the reviewed " + dependency.LockFilename + " from backup for " + strings.Join(pins, ", ") + ", then retry:\n" + retry
+		lines = append(lines, "Restore the reviewed "+dependency.LockFilename+" from backup for "+strings.Join(pins, ", ")+", then retry:")
 	} else {
 		if len(pins) == 1 {
 			operand = pins[0]
 		} else if runtime.GOOS == "windows" {
 			operand = source + "@" + project.Dependencies[index].Requested
 		}
-		message += "\nRebuild the lock, then retry:\n" + cli.InstallForUninstall(ctx, root, operand) + "\n" + retry
+		lines = append(lines, "Rebuild the lock, then retry:", cli.InstallForUninstall(ctx, root, operand))
 	}
-	return cli.NewActionableError(cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Message: message, Cause: cause})
+	lines = append(lines, retry)
+	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: cause}.WithMessage("%s"+strings.Repeat("\n%s", len(lines)-1), lines...)
 }
 
 func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme, lockOnly bool) (bool, error) {
@@ -242,9 +244,13 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 		if err != nil {
 			return false, err
 		}
-		agents, shared, err := coveredAgents(state)
-		if err != nil || len(agents) == 0 && !shared {
+		ledger, err := realize.DecodeLedger(state.Lock.Realization)
+		if err != nil {
 			return false, err
+		}
+		agents, shared := coveredAgents(state, ledger)
+		if len(agents) == 0 && !shared {
+			return false, nil
 		}
 	}
 	return project.Recover(ctx)
@@ -265,10 +271,18 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		vendorRemoval = &plan
 	}
-	agents, shared, err := coveredAgents(state)
+	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
 		return UninstallResult{}, err
 	}
+	receipt, _, err := realize.ReadRootStateFile(root, appliedPath)
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	if err := checkReceiptCoverage(receipt, ledger); err != nil {
+		return UninstallResult{}, err
+	}
+	agents, shared := coveredAgents(state, ledger)
 	var unselected []string
 	if lockOnly {
 		if len(state.Project.Agents) == 0 {
@@ -278,10 +292,6 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	}
 	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
 	if lockOnly {
-		ledger, err := realize.DecodeLedger(state.Lock.Realization)
-		if err != nil {
-			return UninstallResult{}, err
-		}
 		result.deferred = slices.ContainsFunc(ledger.Targets, func(target realize.Target) bool {
 			return slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return entry.Source == source })
 		})
@@ -344,23 +354,6 @@ func removedEntry(entry realize.Entry, source string, sourceMode bool) bool {
 	projectBlock := sourceMode && entry.Source == adapter.ProjectBlockSource &&
 		entry.SourcePath == realize.ProjectInstructionsPath && entry.ArtifactKind == realize.ArtifactManagedBlock &&
 		(entry.ArtifactID == "project-instructions" || entry.ArtifactID == "project-instructions-import")
-	// These runtime entries serve the adapter's retained hook configuration.
-	if entry.Source == adapter.HookTranslatorOwner.Source {
-		switch entry.ArtifactID {
-		case adapter.HookTranslatorOwner.ArtifactID, adapter.WindowsHookTranslatorOwner.ArtifactID:
-			if entry.ArtifactKind == realize.ArtifactFile && entry.SourcePath == adapter.HookTranslatorOwner.SourcePath {
-				return false
-			}
-		case "cursor-hooks-schema":
-			if entry.Adapter == "cursor" && entry.ArtifactKind == realize.ArtifactStructuredEntry && entry.SourcePath == "internal/adapter/cursor/render.go" {
-				return false
-			}
-		case "copilot-hook-config-version":
-			if entry.Adapter == "copilot" && entry.ArtifactKind == realize.ArtifactStructuredEntry && entry.SourcePath == adapter.HookTranslatorOwner.SourcePath {
-				return false
-			}
-		}
-	}
 	return entry.Source == source &&
 		!projectBlock &&
 		!(entry.Source == freshness.Source && entry.ArtifactID == freshness.ArtifactID && entry.SourcePath == freshness.SourcePath)
@@ -447,13 +440,9 @@ func settledState(state dependency.State) dependency.State {
 }
 
 // coveredAgents includes configured agents and owners of existing outputs.
-func coveredAgents(state dependency.State) ([]string, bool, error) {
-	ledger, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil {
-		return nil, false, err
-	}
+func coveredAgents(state dependency.State, ledger realize.Ledger) ([]string, bool) {
 	agents, shared := retainedOutputs(ledger)
 	agents = append(agents, state.Project.Agents...)
 	slices.Sort(agents)
-	return slices.Compact(agents), shared, nil
+	return slices.Compact(agents), shared
 }

@@ -813,6 +813,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return nil, err
 		}
+		if len(live.Lock.Realization) == 0 {
+			if err := checkReceiptCoverage(appliedBefore, merged); err != nil {
+				return nil, err
+			}
+		}
 		nextState := state
 		completeTracked := tracked && len(selected) == 0
 		if completeTracked || !reflect.DeepEqual(committed, merged) {

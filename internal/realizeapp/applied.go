@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -124,4 +126,36 @@ func appliedIgnore(before realize.StateFile, exists bool) realize.StateFile {
 	}
 	before.Content, before.Mode = content, mode
 	return before
+}
+
+// Receipt-only paths can block a rebuild, but never authorize removing a file.
+func checkReceiptCoverage(file realize.StateFile, next realize.Ledger) error {
+	if !file.BeforeExists {
+		return nil
+	}
+	previous, err := realize.DecodeAppliedReceipt(file.Content)
+	if err != nil {
+		if len(next.Targets) != 0 {
+			// A usable ledger already describes these outputs. The normal
+			// realization path reports an unusable receipt.
+			return nil
+		}
+		return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: err}.WithMessage("Cannot verify prior outputs from %s: %v\nRestore the original lock from backup before retrying.", appliedPath, err)
+	}
+	covered := make(map[string]bool, len(next.Targets))
+	for _, target := range next.Targets {
+		covered[target.Path] = true
+	}
+	var paths []string
+	for _, target := range previous.Targets {
+		if covered[target.Path] {
+			continue
+		}
+		paths = append(paths, target.Path)
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	slices.Sort(paths)
+	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("The ownership lock does not cover these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents and run acr install.", appliedPath, strings.Join(paths, ", "))
 }

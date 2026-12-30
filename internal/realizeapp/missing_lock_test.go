@@ -3,7 +3,6 @@ package realizeapp
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 )
 
 func TestUninstallFreshTrackedLockOnlyOffline(t *testing.T) {
@@ -51,23 +51,6 @@ func TestMissingLockPreservesPendingCleanup(t *testing.T) {
 	}
 }
 
-func TestUninstallRegistryKeepsCursorRuntimeForSurvivor(t *testing.T) {
-	const registry = "github:jbaruch/agentic-context-registry"
-	project, loader, app := uninstallFixtureWithHooks(t, []string{"cursor"}, registry, secondSource)
-	initRepository(t, project)
-	realizeProject(t, app, project)
-	setOtherUnixOS(loader, secondSource)
-	out, diag, code := runCLI(t, app, "uninstall", "--project", project, registry)
-	if code != 0 {
-		t.Fatalf("%d %s%s", code, out, diag)
-	}
-	requireExists(t, project, true, ".cursor/hooks/acr-hook.py")
-	var config struct{ Version int }
-	if err := json.Unmarshal(readProjectFile(t, project, ".cursor/hooks.json"), &config); err != nil || config.Version != 1 {
-		t.Fatalf("retained hook schema: %+v %v", config, err)
-	}
-}
-
 func TestMissingLockServicePreviewRetry(t *testing.T) {
 	project, _, app := uninstallFixture(t, nil, firstSource)
 	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
@@ -79,8 +62,8 @@ func TestMissingLockServicePreviewRetry(t *testing.T) {
 	}
 }
 
-func TestUninstallRebuildsLostOwnership(t *testing.T) {
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
+func recoveryPackage(t *testing.T) string {
+	t.Helper()
 	pkg := t.TempDir()
 	writeFixture(t, filepath.Join(pkg, "agent-plugin.yaml"), []byte(`schemaVersion: 1
 name: example/first
@@ -104,6 +87,12 @@ artifacts:
 	writeFixture(t, filepath.Join(pkg, "skills/guide/SKILL.md"), []byte("---\nname: guide\ndescription: Guide this project.\n---\n# Guide\n"), 0644)
 	writeFixture(t, filepath.Join(pkg, "skills/guide/check.sh"), []byte("#!/bin/sh\nexit 0\n"), 0755)
 	writeFixture(t, filepath.Join(pkg, "session.sh"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+	return pkg
+}
+
+func TestUninstallRebuildsLostOwnership(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	pkg := recoveryPackage(t)
 	for _, tc := range []struct{ agent, config, personal string }{
 		{"claude-code", ".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo user-hook"}]}]}}`},
 		{"codex", ".codex/config.toml", "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"echo user-hook\"\n"},
@@ -159,7 +148,7 @@ artifacts:
 			if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
 				t.Fatal("refusal changed project files")
 			}
-			if !strings.Contains(diag, "which files and hooks it owns") || strings.Contains(diag, note) {
+			if !strings.Contains(diag, "which files and hooks it owns") || !strings.Contains(diag, "registrations in shared files") || strings.Contains(diag, note) {
 				t.Fatal(diag)
 			}
 			if tc.agent == "antigravity" {
@@ -218,5 +207,72 @@ func TestUninstallUnusableLock(t *testing.T) {
 		if code != cli.ExitConflict || !strings.Contains(diag, "reselect the original agents") || !strings.Contains(diag, "which files and hooks it owns") || !strings.Contains(diag, "acr install --project '"+project+"'\nacr uninstall --dry-run --lock-only --project '"+project+"' -- "+firstSource) || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
 			t.Errorf("lock %q: exit %d: %s", lock, code, diag)
 		}
+	}
+}
+
+func TestMalformedLockRecoveryThroughLockPolicy(t *testing.T) {
+	project, _, app := uninstallFixture(t, nil, firstSource)
+	writeFixture(t, filepath.Join(project, dependency.LockFilename), []byte("broken: ["), 0644)
+	_, diag, code := runCLI(t, lockpolicy.NewApplication(app), "uninstall", "--project", project, firstSource)
+	commands := "\nacr install --project '" + project + "'\nacr uninstall --project '" + project + "' -- " + firstSource + "\n"
+	if code != cli.ExitConflict || !strings.Contains(diag, commands) || strings.Contains(diag, "acr init") {
+		t.Fatalf("exit %d: %s", code, diag)
+	}
+}
+
+func TestRecoveryRefusesUncoveredCursorHook(t *testing.T) {
+	for _, scenario := range []string{"changed agents", "dropped hook", "lock-only rebuild"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			pkg := recoveryPackage(t)
+			project := t.TempDir()
+			initRepository(t, project)
+			const declaration = "schemaVersion: 13\nagents: [cursor]\nfreshness: none\n"
+			writeFixture(t, filepath.Join(project, dependency.ProjectFilename), []byte(declaration), 0644)
+			app := NewApplication(noRemote{})
+			if _, diag, exit := runCLI(t, app, "install", pkg, "--project", project); exit != 0 {
+				t.Fatal(diag)
+			}
+			const hook = ".cursor/hooks/acr__example__first__session/session.sh"
+			// A local edit invalidates the receipt's write permission, but it
+			// still names the output the rebuilt lock would forget.
+			writeFixture(t, filepath.Join(project, hook), []byte("owner edit\n"), 0755)
+			if scenario == "changed agents" {
+				declaration := filepath.Join(project, dependency.ProjectFilename)
+				data := bytes.Replace(readProjectFile(t, project, dependency.ProjectFilename), []byte("cursor"), []byte("codex"), 1)
+				writeFixture(t, declaration, data, 0644)
+			} else if scenario == "dropped hook" {
+				manifest := readProjectFile(t, pkg, "agent-plugin.yaml")
+				manifest, _, _ = bytes.Cut(manifest, []byte("  hooks:"))
+				writeFixture(t, filepath.Join(pkg, "agent-plugin.yaml"), bytes.Replace(manifest, []byte("1.0.0"), []byte("2.0.0"), 1), 0644)
+			}
+			if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+				t.Fatal(err)
+			}
+			before := hashProjectTree(t, project)
+			args := []string{"install", "--project", project}
+			if scenario == "lock-only rebuild" {
+				args = append(args, "--lock-only")
+			}
+			_, diag, exit := runCLI(t, app, args...)
+			if scenario == "lock-only rebuild" {
+				if exit != cli.ExitSuccess {
+					t.Fatal(diag)
+				}
+			} else if exit != cli.ExitConflict || !strings.Contains(diag, hook) {
+				t.Fatalf("rebuild: %d %s", exit, diag)
+			}
+			// Dependency resolution can publish its rows before realization.
+			after := hashProjectTree(t, project)
+			delete(after, dependency.LockFilename)
+			if !reflect.DeepEqual(before, after) {
+				t.Fatal("rebuild changed project or native outputs outside the dependency lock")
+			}
+			before = hashProjectTree(t, project)
+			_, diag, exit = runCLI(t, app, "uninstall", "--project", project, firstSource)
+			if exit != cli.ExitConflict || !strings.Contains(diag, hook) || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+				t.Fatalf("uninstall: %d %s", exit, diag)
+			}
+		})
 	}
 }
