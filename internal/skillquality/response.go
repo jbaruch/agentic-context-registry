@@ -88,7 +88,7 @@ func unfence(response []byte) []byte {
 	text := bytes.TrimSpace(response)
 	if body, ok := bytes.CutSuffix(text, []byte("```")); ok && bytes.HasPrefix(text, []byte("```")) {
 		if _, body, ok = bytes.Cut(body, []byte("\n")); ok {
-			return bytes.TrimSpace(body)
+			return body
 		}
 	}
 	return response
