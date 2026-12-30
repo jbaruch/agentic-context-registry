@@ -31,7 +31,7 @@ func TestVerify8SessionStartHookExcludesVendoredAndKeepsUpstream(t *testing.T) {
 	checker := &fakeOutdatedChecker{outdated: []dependency.OutdatedDependency{
 		{Source: "vendor:example/orphan", Status: dependency.OutdatedVendored, CurrentContentHash: "sha256:" + strings.Repeat("c", 64)},
 		{
-			Source: "github:example/plugin", CurrentTag: "v1.0.0", CurrentCommit: strings.Repeat("a", 40),
+			Status: dependency.OutdatedUpdate, Source: "github:example/plugin", CurrentTag: "v1.0.0", CurrentCommit: strings.Repeat("a", 40),
 			LatestTag: "v1.1.0", LatestCommit: strings.Repeat("b", 40),
 		},
 	}}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -153,7 +154,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				})
 			}
 		}
-		return output, realizationError(ctx, err, invocation)
+		failure := realizationError(ctx, err, invocation)
+		var scoped *cli.Error
+		if result.dependencyRecovery != "" && errors.As(failure, &scoped) {
+			scoped.Message = scoped.Code + ": " + result.dependencyRecovery
+			scoped.TextMessage, scoped.Actionable = scoped.Message, true
+		}
+		return output, failure
 	}
 	message := realizationMessage(mode, result)
 	if result.RolledBack {
@@ -363,21 +370,8 @@ func uninstallError(ctx context.Context, err error, invocation cli.Invocation) e
 	return realizationError(ctx, err, invocation)
 }
 
-// uninstallMessage names the removed release, how many targets were deleted
-// outright, how many kept unmanaged content, and the agents it covered. Under
-// --lock-only nothing was realized, so it names the follow-up instead.
+// uninstallMessage reports the native entries covered by the removal.
 func uninstallMessage(ctx context.Context, result UninstallResult, dryRun, lockOnly bool) string {
-	deleted, spliced := 0, 0
-	for _, operation := range result.Plan.Operations {
-		if operation.Kind != realize.OperationRemove {
-			continue
-		}
-		if operation.AfterHash == "" {
-			deleted++
-			continue
-		}
-		spliced++
-	}
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
@@ -395,15 +389,71 @@ func uninstallMessage(ctx context.Context, result UninstallResult, dryRun, lockO
 	if lockOnly {
 		return fmt.Sprintf("%s %s from %s and %s.\nAny generated files and hooks from this package are still on disk. Its hooks can still run.\nRun %s to remove its native outputs.", verb, removed, dependency.ProjectFilename, dependency.LockFilename, cli.RecoveryCommand(ctx, cli.CommandRealize, result.unselected))
 	}
-	effects := "Deleted %d target(s) and spliced %d shared target(s)"
+	if result.before == nil {
+		return fmt.Sprintf("%s %s. Removed and remaining entries are unknown because the lock has no ownership record.", verb, removed)
+	}
+	var keptFiles []string
+	intact := make(map[string]bool)
+	for _, op := range result.Plan.Operations {
+		if op.Kind == realize.OperationRemove && op.AfterHash != "" {
+			keptFiles = append(keptFiles, diagnostic.Escape(op.Path))
+			intact[op.Path] = op.AfterHash == op.BeforeHash
+		}
+	}
+	removedEntries := make(map[string]bool)
+	remaining := make(map[string]bool)
+	for _, target := range result.after.Targets {
+		for _, entry := range target.Entries {
+			remaining[uninstallEntry(target.Path, entry)] = true
+		}
+	}
+	for _, target := range result.before.Targets {
+		if intact[target.Path] {
+			continue
+		}
+		for _, entry := range target.Entries {
+			label := uninstallEntry(target.Path, entry)
+			if entry.Source == result.Source && !remaining[label] {
+				removedEntries[label] = true
+			}
+		}
+	}
+	list := func(entries map[string]bool) string {
+		if len(entries) == 0 {
+			return "none"
+		}
+		return strings.Join(slices.Sorted(maps.Keys(entries)), ", ")
+	}
+	heading := "Removed entries"
 	if dryRun {
-		effects = "Would delete %d target(s) and splice %d shared target(s)"
+		heading = "Entries to remove"
 	}
-	message := fmt.Sprintf("%s %s.\n", verb, removed) + fmt.Sprintf(effects, deleted, spliced)
-	if len(result.Agents) != 0 {
-		message += " for " + strings.Join(result.Agents, ", ")
+	message := fmt.Sprintf("%s %s.", verb, removed)
+	if len(result.Agents) > 0 {
+		message += "\nAgents: " + strings.Join(result.Agents, ", ")
 	}
-	return message + "."
+	message += fmt.Sprintf("\n%s: %s\nRemaining entries: %s", heading, list(removedEntries), list(remaining))
+	if len(keptFiles) > 0 {
+		message += "\nFiles kept: " + strings.Join(keptFiles, ", ")
+	}
+	return message
+}
+
+func uninstallEntry(path string, entry realize.Entry) string {
+	var label string
+	switch {
+	case strings.Contains(path, "/skills/"):
+		label = "skill " + entry.ArtifactID
+	case entry.Source == adapter.HookTranslatorOwner.Source && entry.SourcePath == adapter.HookTranslatorOwner.SourcePath:
+		label = "hook runner in " + path
+	case strings.Contains(path, "/hooks/"):
+		label = "hook " + entry.ArtifactID
+	case entry.ArtifactKind == realize.ArtifactManagedBlock || strings.Contains(path, "/rules/"):
+		label = "rules in " + path
+	default:
+		label = entry.ArtifactID + " in " + path
+	}
+	return diagnostic.Escape(label + " (" + entry.Source + ")")
 }
 
 func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {

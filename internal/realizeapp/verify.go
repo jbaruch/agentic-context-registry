@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -88,6 +89,7 @@ func verify(ctx context.Context, projectDirectory string) (cli.Result, error) {
 				}
 			}
 			failure.TextMessage = err.Error() + "\n" + advice
+			failure.Message = strings.ReplaceAll(failure.TextMessage, "\n", "; ")
 		}
 		return cli.Result{}, failure
 	}

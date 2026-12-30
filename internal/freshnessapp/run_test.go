@@ -32,16 +32,16 @@ type failingLock struct {
 
 func (lock failingLock) Close() error { return lock.err }
 
-func (checker *fakeOutdatedChecker) Outdated(context.Context, string) ([]dependency.OutdatedDependency, error) {
+func (checker *fakeOutdatedChecker) OutdatedReport(context.Context, string) (dependency.OutdatedReport, error) {
 	checker.calls++
-	return append([]dependency.OutdatedDependency(nil), checker.outdated...), checker.err
+	return dependency.OutdatedReport{Dependencies: checker.outdated}, checker.err
 }
 
 func TestOutdatedTesslNoticeQuotesProjectPath(t *testing.T) {
 	t.Parallel()
 
 	checker := &fakeOutdatedChecker{outdated: []dependency.OutdatedDependency{{
-		Source: "tessl:example/plugin", CurrentTag: "1.0.0", LatestTag: "1.1.0",
+		Status: dependency.OutdatedUpdate, Source: "tessl:example/plugin", CurrentTag: "1.0.0", LatestTag: "1.1.0",
 	}}}
 	result, err := (outdatedExecutor{checker: checker}).execute(context.Background(), "/work/O'Brien Project")
 	if err != nil {
@@ -196,6 +196,33 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 				t.Fatalf("execution failure bypassed timer: %+v, calls=%d, err=%v", repeat, checker.calls, err)
 			}
 		})
+	}
+}
+
+type stoppedChecker struct {
+	fakeOutdatedChecker
+	stop context.CancelFunc
+}
+
+func (checker *stoppedChecker) OutdatedReport(ctx context.Context, project string) (dependency.OutdatedReport, error) {
+	checker.stop()
+	return checker.fakeOutdatedChecker.OutdatedReport(ctx, project)
+}
+
+func TestRunnerDoesNotReportAStoppedCheckAsOffline(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	store := freshness.Store{BaseDirectory: t.TempDir()}
+	ctx, stop := context.WithCancel(context.Background())
+	checker := &stoppedChecker{fakeOutdatedChecker{err: &dependency.RemoteError{Err: context.Canceled}}, stop}
+	result, err := NewRunner(store, func() time.Time { return runnerNow }, checker).Run(ctx, project, freshness.PolicyOutdated)
+	var runErr *RunError
+	if !errors.As(err, &runErr) || runErr.Code != CodeUpdateFailed || len(result.Notices) != 1 || strings.Contains(result.Notices[0].Message, "could not reach") {
+		t.Fatalf("Run() = %#v, %v", result, err)
+	}
+	if state, _, err := store.Read(project); err != nil || state.LastOutcome != freshness.OutcomeFailed {
+		t.Fatalf("state = %#v, %v", state, err)
 	}
 }
 
