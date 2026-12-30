@@ -9,6 +9,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 )
 
 func declaredSourceApp(t *testing.T, local bool) (*Application, string) {
@@ -93,32 +94,40 @@ func TestFinalizeKeepsLocalDeclarationPath(t *testing.T) {
 	}
 }
 
-func TestRecoverDeclaredLocalDuringMigration(t *testing.T) {
+func TestMissingLocalLockProtectsEdits(t *testing.T) {
 	app, root := declaredSourceApp(t, true)
-	lock := filepath.Join(root, dependency.LockFilename)
-	if err := os.Remove(lock); err != nil {
+	path := filepath.Join(root, "CLAUDE.md")
+	content, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(content), "Always.") {
+		t.Fatalf("managed rule: %s %v", content, err)
+	}
+	writeFile(t, root, "CLAUDE.md", []byte(strings.Replace(string(content), "Always.", "Handwritten edit.", 1)), 0644)
+	if err := os.Remove(filepath.Join(root, dependency.LockFilename)); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"migrate", "tessl", "--project", root, "--non-interactive"}
 	before := hashTreeWithModes(t, root)
-	out, stderr, exit := runCLI(t, app, append(args, "--dry-run")...)
-	if exit != 0 || !strings.Contains(out, "Would rebuild .agents/registry.lock") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
-		t.Fatalf("preview: %d %s %s", exit, out, stderr)
+	for _, mode := range []string{"preview", "apply", "copied"} {
+		args := []string{"migrate", "tessl", "--project", root, "--non-interactive"}
+		switch mode {
+		case "preview":
+			args = append(args, "--dry-run")
+		case "copied":
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+		}
+		_, stderr, exit := runCLI(t, app, args...)
+		if exit != cli.ExitOperational || !strings.Contains(stderr, "acr install ./package --project '"+root+"'") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
+			t.Errorf("missing lock %s: %d %s", mode, exit, stderr)
+		}
 	}
-	out, stderr, exit = runCLI(t, app, args...)
-	state, err := dependency.LoadState(root)
-	if exit != 0 || err != nil || len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Requested != dependency.RequestedLocal || !strings.Contains(out, "Rebuilt .agents/registry.lock") {
-		t.Fatalf("recovery: %d %s %s %v", exit, out, stderr, err)
-	}
-	if err := os.Remove(lock); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	_, stderr, exit = runCLI(t, app, args...)
-	if exit == 0 || !strings.Contains(stderr, "acr install ./package") {
-		t.Fatalf("copied declaration: %d %s", exit, stderr)
-	}
-	if _, err := os.Stat(lock); !os.IsNotExist(err) {
-		t.Fatalf("unauthorized lock: %v", err)
+}
+
+func TestCopiedLocalSchemaGuidance(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, dependency.ProjectFilename, "schemaVersion: 2\ndependencies:\n  - source: github:example/orphan\n    requested: local\n    path: package\n")
+	before := hashTreeWithModes(t, root)
+	app := lockpolicy.NewApplication(&Application{service: newService(vendorPanicRemote{})})
+	_, stderr, exit := runCLI(t, app, "migrate", "tessl", "--project", root, "--non-interactive")
+	if exit != cli.ExitOperational || strings.TrimSpace(stderr) != "acr migrate: In agents.yaml, set schemaVersion: 5 for local dependencies." || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
+		t.Fatalf("schema refusal: %d %s", exit, stderr)
 	}
 }

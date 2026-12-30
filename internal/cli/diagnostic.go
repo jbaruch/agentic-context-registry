@@ -16,6 +16,9 @@ func (in Invocation) AuthorCommand() diagnostic.CommandLine {
 	args := []string{"acr", string(in.Command)}
 	path := in.ValidationPath
 	switch in.Command {
+	case CommandMigrate:
+		args = append(args, in.Subcommand)
+		fallthrough
 	case CommandPublish:
 		path = in.PublicationPath
 	case CommandLint:
@@ -50,7 +53,32 @@ func (in Invocation) AuthorCommand() diagnostic.CommandLine {
 	if in.Command == CommandEval && in.EvalRepeats > 0 && (in.explicitDefaultRepeats || in.EvalRepeats != 3) {
 		flag("--repeats", strconv.Itoa(in.EvalRepeats))
 	}
-	if in.Command == CommandPublish && in.DryRun {
+	if in.Command == CommandMigrate && in.Subcommand == "tessl" {
+		if in.NonInteractive {
+			args = append(args, "--non-interactive")
+		}
+		if in.FreshnessExplicit {
+			flag("--freshness", string(in.Freshness))
+		}
+		if in.VendorUnmapped {
+			args = append(args, "--vendor-unmapped")
+		}
+		flag("--mapping-file", in.MappingFile)
+		for _, mapping := range in.Mappings {
+			flag("--map", mapping)
+		}
+		flag("--accept-reviewed-changes", in.AcceptReviewedChanges)
+		if in.Finalize {
+			args = append(args, "--finalize")
+		}
+	}
+	if in.Command == CommandMigrate && in.Subcommand == "tessl-plugin" && in.ACROnly {
+		args = append(args, "--acr-only")
+		flag("--repository", in.Repository)
+		flag("--package-version", in.PackageVersion)
+		flag("--conversion-input", in.ConversionInput)
+	}
+	if (in.Command == CommandPublish || in.Command == CommandMigrate) && in.DryRun {
 		args = append(args, "--dry-run")
 	}
 	if in.Output == OutputJSON {

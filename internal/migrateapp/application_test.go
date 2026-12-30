@@ -591,6 +591,20 @@ func mapsEqual(left, right map[string]string) bool {
 	return true
 }
 
+func TestRepositoryRetryKeepsVersion(t *testing.T) {
+	root := seedPlugin(t)
+	app := NewApplication(nil, "test")
+	const repo = "https://github.com/destination/nebula"
+	args := []string{"migrate", "tessl-plugin", "--project", root, "--acr-only", "--repository", repo, "--package-version", "2.1.0"}
+	if _, stderr, exit := runCLI(t, app, args...); exit != 0 {
+		t.Fatal(stderr)
+	}
+	_, stderr, exit := runCLI(t, app, "migrate", "tessl-plugin", "--project", root, "--acr-only", "--repository", "https://github.com/example/changed", "--dry-run")
+	if exit == 0 || !strings.Contains(stderr, "acr migrate tessl-plugin") || !strings.Contains(stderr, "--repository '"+repo+"' --package-version 2.1.0") || !strings.Contains(stderr, "--dry-run") || !strings.Contains(stderr, root) {
+		t.Fatalf("retry: %d %s", exit, stderr)
+	}
+}
+
 // Exercise parsing and the real writer with distinct packages in each checkout.
 func TestProducerMigrationProjectSelection(t *testing.T) {
 	cases := []struct {

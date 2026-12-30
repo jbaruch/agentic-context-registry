@@ -112,11 +112,12 @@ func (err *MaterializationError) Unwrap() error {
 
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
-	PackageContents *cli.PackageContents `json:"-"`
-	Agents          []string             `json:"agents"`
-	Plan            realize.Plan         `json:"plan"`
-	Notices         []adapter.Notice     `json:"notices,omitempty"`
-	RolledBack      bool                 `json:"rolledBack,omitempty"`
+	AppliedIgnoreChange realize.Operation    `json:"-"`
+	PackageContents     *cli.PackageContents `json:"-"`
+	Agents              []string             `json:"agents"`
+	Plan                realize.Plan         `json:"plan"`
+	Notices             []adapter.Notice     `json:"notices,omitempty"`
+	RolledBack          bool                 `json:"rolledBack,omitempty"`
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -882,8 +883,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.
+	var ignoreChange realize.Operation
 	operations := plan.Operations[:0]
 	for _, operation := range plan.Operations {
+		if operation.Path == appliedIgnorePath && operation.Kind != realize.OperationPreserve {
+			ignoreChange = operation
+		}
 		if operation.Path != appliedPath && operation.Path != appliedIgnorePath {
 			operations = append(operations, operation)
 		}
@@ -909,7 +914,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
+	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents, AppliedIgnoreChange: ignoreChange}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {

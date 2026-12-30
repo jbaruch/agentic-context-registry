@@ -86,12 +86,12 @@ type Report struct {
 }
 
 type Error struct {
-	RepositoryMismatch bool
-	Code               string
-	Path               string
-	TextReason         string
-	Reason             string
-	InputField         string
+	RecordedOptions Options
+	Code            string
+	Path            string
+	TextReason      string
+	Reason          string
+	InputField      string
 }
 
 func (e *Error) Error() string {

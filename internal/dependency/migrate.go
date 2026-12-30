@@ -47,12 +47,19 @@ func migrateState(project *Project, lock *Lockfile) error {
 	return err
 }
 
+// LocalSchemaError identifies a declaration or lock that needs an explicit schema edit.
+type LocalSchemaError string
+
+func (e LocalSchemaError) Error() string {
+	return fmt.Sprintf("In %s, set schemaVersion: %d for local dependencies.", string(e), LocalSchemaVersion)
+}
+
 func migrateSchemaVersion(filename string, version *int, maximum, required int, feature string) error {
 	if err := checkSchemaVersion(filename, *version, maximum); err != nil {
 		return err
 	}
 	if feature == "local" && *version < LocalSchemaVersion {
-		return diagnostic.WithAdvice(fmt.Errorf("%s records a local dependency under schemaVersion %d", filename, *version), fmt.Sprintf("set schemaVersion %d so an older ACR refuses the file", LocalSchemaVersion))
+		return LocalSchemaError(filename)
 	}
 	if feature == "hold" && *version < HoldSchemaVersion {
 		return diagnostic.WithAdvice(fmt.Errorf("%s records a rollback hold under schemaVersion %d, which has no holds", filename, *version), fmt.Sprintf("set schemaVersion %d in %s so an older ACR refuses the file instead of reinstalling the rejected release", HoldSchemaVersion, filename))

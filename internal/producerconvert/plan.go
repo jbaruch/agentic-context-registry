@@ -992,8 +992,8 @@ func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (
 	if rec.Options != plan.options || rec.Output == nil || rec.Package == "" || rec.SourcePackage == "" {
 		failure := refuse("receipt_conflict", ReceiptPath, "receipt conversion options or required fields differ", "restore the original source for a different migration")
 		if rec.Options.Repository != plan.options.Repository && rec.Package != "" && rec.Options.Repository == "https://github.com/"+rec.Package {
-			failure.RepositoryMismatch = true
-			failure.TextReason = fmt.Sprintf("The Tessl conversion recorded %s. You requested %s. Nothing changed.\nTo check the original conversion, rerun with --repository %s. For a different repository, start from a copy of the original Tessl package.", diagnostic.Token(rec.Options.Repository), diagnostic.Token(plan.options.Repository), diagnostic.Escape(diagnostic.ShellQuote(rec.Options.Repository)))
+			failure.RecordedOptions = rec.Options
+			failure.TextReason = fmt.Sprintf("The Tessl conversion recorded %s. You requested %s. Nothing changed.", diagnostic.Token(rec.Options.Repository), diagnostic.Token(plan.options.Repository))
 		}
 		return plan, failure
 	}

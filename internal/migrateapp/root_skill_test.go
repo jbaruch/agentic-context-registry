@@ -241,6 +241,16 @@ func TestRootSkillContinuesOtherPackages(t *testing.T) {
 	}
 }
 
+func TestRootSkillAndMissingMapping(t *testing.T) {
+	root := seedRootSkillConsumer(t)
+	selectReviewedMigrationPolicy(t, root)
+	app := &Application{service: newService(vendorPanicRemote{})}
+	_, stderr, exit := runCLI(t, app, "migrate", "tessl", "--project", root, "--finalize", "--dry-run")
+	if exit != cli.ExitConflict || !strings.Contains(stderr, "finsi/codex-review") || !strings.Contains(stderr, "--map zeta/normal=github:zeta/normal") || strings.Count(stderr, "Ask the publisher") != 1 {
+		t.Fatalf("mixed refusal: %d %s", exit, stderr)
+	}
+}
+
 func TestTesslMigrationOutcomes(t *testing.T) {
 	app := &Application{service: newService(newMultiRepoGitHub(nil))}
 	root := t.TempDir()
@@ -254,6 +264,11 @@ func TestTesslMigrationOutcomes(t *testing.T) {
 	_, stderr, exit = runCLI(t, app, args...)
 	if exit != 1 || !strings.Contains(stderr, "Wrote changes") || !strings.Contains(stderr, "registry.lock") {
 		t.Errorf("partial: %d %s", exit, stderr)
+	}
+	writeFile(t, root, ".agents/.gitignore", []byte("# owner\n/registry.lock\n"), 0644)
+	_, stderr, exit = runCLI(t, app, args...)
+	if exit != 1 || !strings.Contains(stderr, ".agents/.gitignore") || strings.Contains(stderr, "No files changed") {
+		t.Errorf("partial ignore update: %d %s", exit, stderr)
 	}
 	_, stderr, exit = runCLI(t, app, append(args, "--finalize", "--dry-run")...)
 	if exit != 4 || !strings.Contains(stderr, "Nothing was removed") || strings.Count(stderr, "Ask the publisher") != 1 || strings.Contains(stderr, "blockers[]") {
@@ -269,6 +284,11 @@ func TestTesslMigrationOutcomes(t *testing.T) {
 	out, stderr, exit = runCLI(t, app, args...)
 	if exit != 0 || !strings.Contains(out, "Already migrated for codex. No files changed.") || !strings.Contains(out, "--finalize --dry-run") {
 		t.Errorf("rerun: %d %s %s", exit, out, stderr)
+	}
+	writeFile(t, root, ".agents/.gitignore", []byte("# owner\n/registry.lock\n"), 0644)
+	out, stderr, exit = runCLI(t, app, args...)
+	if exit != 0 || strings.Contains(out, "No files changed") || !strings.Contains(readProjectFile(t, root, ".agents/.gitignore"), "/.acr-applied.json") {
+		t.Errorf("ignore update: %d %s %s", exit, out, stderr)
 	}
 	out, stderr, exit = runCLI(t, app, append(args, "--finalize", "--dry-run")...)
 	if exit != 0 || !strings.Contains(out, "Nothing was written or removed.") || strings.Contains(out, "Removed:") {

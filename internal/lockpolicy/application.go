@@ -56,13 +56,16 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	}
 	defer root.Close()
 	// State the command cannot load is the command's to refuse.
-	before, _, _ := dependency.LoadRootStateFiles(root)
+	before, _, beforeErr := dependency.LoadRootStateFiles(root)
 	result, commandErr := application.inner.Execute(ctx, invocation)
 	if err := realize.VerifyProjectRoot(root); err != nil {
 		return result, applyError(commandErr, err)
 	}
 	after, files, err := dependency.LoadRootStateFiles(root)
 	if err != nil {
+		if schema, ok := errors.AsType[dependency.LocalSchemaError](err); ok && errors.Is(beforeErr, schema) && errors.Is(commandErr, schema) {
+			return result, commandErr
+		}
 		return result, applyError(commandErr, err)
 	}
 	// Resolution can now fail before first-install setup is stored. Report an

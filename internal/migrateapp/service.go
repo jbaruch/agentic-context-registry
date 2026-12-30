@@ -293,37 +293,27 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		return migrate.MigrationReport{}, err
 	}
 	base := existing
-	resolver := dependency.NewService(service.resolver)
-	var recovered []string
+	existingVendors := make(map[string]bool)
 	for _, d := range existing.Project.Dependencies {
-		if d.Requested != dependency.RequestedLocal {
-			continue
+		if identity, parseErr := dependency.ParseVendorSource(d.Source); parseErr == nil {
+			existingVendors[identity.FullName()] = true
 		}
-		if _, locked := lockBySource(existing.Lock.Dependencies, d.Source); locked {
-			continue
-		}
-		if err := resolver.RecoverLocalLock(ctx, projectDirectory, &base, d); err != nil {
-			var local *dependency.LocalSourceError
-			if errors.As(err, &local) && local.Code == cli.CodeLocalSourceUnauthorized {
-				arg := d.Path
-				if !filepath.IsAbs(arg) && !strings.HasPrefix(arg, "../") {
-					arg = "./" + arg
-				}
-				install := cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "install", arg)
-				return migrate.MigrationReport{}, recoveryError(local.Code, "Local dependency authorization is required. No migration files were written.", "Run "+install, err)
+		if d.Requested == dependency.RequestedLocal {
+			if _, locked := lockBySource(existing.Lock.Dependencies, d.Source); locked {
+				continue
 			}
-			return migrate.MigrationReport{}, err
+			arg := d.Path
+			if !filepath.IsAbs(arg) && !strings.HasPrefix(arg, "../") {
+				arg = "./" + arg
+			}
+			install := cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "install", arg)
+			return migrate.MigrationReport{}, recoveryError(cli.CodeLocalSourceUnauthorized,
+				"Missing local entry in "+dependency.LockFilename+". Migration cannot verify managed edits.",
+				"Restore the original lock or back up your edits before running", nil, install)
 		}
-		recovered = append(recovered, d.Path)
 	}
 	policy, _ := freshness.Resolve(existing.Project.Freshness, string(freshness.PolicyInstall), options.InstallLatest)
 	base.Project.Freshness = string(policy)
-	existingVendors := make(map[string]bool)
-	for _, declaration := range existing.Project.Dependencies {
-		if identity, parseErr := dependency.ParseVendorSource(declaration.Source); parseErr == nil {
-			existingVendors[identity.FullName()] = true
-		}
-	}
 	mappings, err := migrate.ResolveMappingsWithVendorSources(automaticPackages, options.FileMappings, options.CLIMappings, options.VendorUnmapped, existingVendors, existing.Project.Dependencies, base.Project.Freshness == string(freshness.PolicyInstall))
 	if err != nil {
 		var unmapped *migrate.UnmappedPackageError
@@ -331,7 +321,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		switch {
 		case errors.As(err, &unmapped):
 			if options.Finalize {
-				return migrate.MigrationReport{}, &Error{Code: "finalization_blocked", Message: err.Error(), Cause: err, Actionable: true}
+				return migrate.MigrationReport{}, &Error{Code: "finalization_blocked", Message: err.Error(), TextMessage: diagnostic.AdviceText(err), Cause: err, Actionable: true}
 			}
 			// The mapping refusal still stops migration. Only carry forward
 			// hook guidance already collected by inventory.
@@ -348,7 +338,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 				report.Notes = notes
 				migrate.SortMigrationReport(&report)
 			}
-			return report, &Error{Code: cli.CodeUnmappedPackage, Message: err.Error(), Cause: err, Actionable: true}
+			return report, &Error{Code: cli.CodeUnmappedPackage, Message: err.Error(), TextMessage: diagnostic.AdviceText(err), Cause: err, Actionable: true}
 		case errors.As(err, &conflict):
 			return migrate.MigrationReport{}, &Error{Code: cli.CodeMappingConflict, Message: err.Error(), Cause: err, Actionable: true}
 		default:
@@ -369,7 +359,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
-	if err := resolver.ResolveMissingTessl(ctx, &desired); err != nil {
+	if err := dependency.NewService(service.resolver).ResolveMissingTessl(ctx, &desired); err != nil {
 		return migrate.MigrationReport{}, err
 	}
 	desired.Project.Agents = selectedAgents(inventory)
@@ -405,9 +395,6 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	report, err = service.buildReport(ctx, projectDirectory, inventory, mappings, desired, preview, options.DryRun || options.Finalize)
 	if err != nil {
 		return migrate.MigrationReport{}, err
-	}
-	for _, path := range recovered {
-		report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "local-lock-recovery", Path: path})
 	}
 	for _, plan := range vendorPlans {
 		report.Vendored = append(report.Vendored, migrate.VendoredPackage{Source: plan.Source, Destination: plan.Destination, Version: plan.Version, ContentHash: plan.ContentHash})
@@ -628,7 +615,10 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		}
 		report.Notes = append(report.Notes, legacyNotes...)
 		report.DryRun = false
-		report.Wrote = len(vendors.Installs)+len(vendors.Retirements)+len(vendors.Cleanups) != 0 || applied.Plan.HasChanges()
+		if op := applied.AppliedIgnoreChange; op.Path != "" {
+			report.Plan.Operations = append(report.Plan.Operations, migrate.MigrationOperation{Kind: string(op.Kind), Path: filepath.ToSlash(op.Path)})
+		}
+		report.Wrote = len(vendors.Installs)+len(vendors.Retirements)+len(vendors.Cleanups) != 0 || applied.Plan.HasChanges() || applied.AppliedIgnoreChange.Path != ""
 	}
 	migrate.SortMigrationReport(&report)
 	return report, nil

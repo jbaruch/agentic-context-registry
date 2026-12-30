@@ -276,7 +276,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 	}
 	if report.Mode == "coexistence" && report.FinalizationReady && !report.Wrote && !report.DryRun {
 		fmt.Fprintf(&builder, "Already migrated for %s. No files changed.\n", strings.Join(report.Project.Agents, ", "))
-		writeCoexistenceNotes(&builder, report.Notes, false)
+		builder.WriteString(FormatCoexistenceNotes(report.Notes))
 		return builder.String()
 	}
 	state := "applied"
@@ -454,7 +454,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 		}
 	}
 	if removalPreview && len(report.EffectiveDiffs) == 0 {
-		writeCoexistenceNotes(&builder, report.Notes, false)
+		builder.WriteString(FormatCoexistenceNotes(report.Notes))
 		return builder.String()
 	}
 	writeOwnershipSection(&builder, "Tool-owned", report.ToolOwned)
@@ -467,29 +467,16 @@ func FormatCoexistenceText(report MigrationReport) string {
 	for _, diff := range report.EffectiveDiffs {
 		fmt.Fprintf(&builder, "  %s %s %s  %s\n", DiagnosticToken(diff.Package), diff.Kind, DiagnosticToken(diff.ID), diff.Reason)
 	}
-	writeCoexistenceNotes(&builder, report.Notes, report.Wrote)
+	builder.WriteString(FormatCoexistenceNotes(report.Notes))
 	return builder.String()
 }
 
 // FormatCoexistenceNotes renders inventory guidance without implying a plan or apply.
-func FormatCoexistenceNotes(notes []CoexistenceNote, wrote bool) string {
+func FormatCoexistenceNotes(notes []CoexistenceNote) string {
 	var builder strings.Builder
-	writeCoexistenceNotes(&builder, notes, wrote)
-	return builder.String()
-}
-
-func writeCoexistenceNotes(builder *strings.Builder, notes []CoexistenceNote, reportWrote bool) {
 	for _, note := range notes {
-		if note.Code == "local-lock-recovery" {
-			verb := "Rebuilt"
-			if !reportWrote {
-				verb = "Would rebuild"
-			}
-			fmt.Fprintf(builder, "%s .agents/registry.lock from %s.\n", verb, DiagnosticToken(note.Path))
-			continue
-		}
 		if note.Code == "duplicate-effect" {
-			fmt.Fprintf(builder, "WARNING duplicate-effect %s: %s + %s\n", note.Event, note.Tessl, DiagnosticToken(note.ACR))
+			fmt.Fprintf(&builder, "WARNING duplicate-effect %s: %s + %s\n", note.Event, note.Tessl, DiagnosticToken(note.ACR))
 			continue
 		}
 		var evidence []string
@@ -512,11 +499,12 @@ func writeCoexistenceNotes(builder *strings.Builder, notes []CoexistenceNote, re
 			}
 			evidence = append(evidence, "paths="+strings.Join(paths, ","))
 		}
-		fmt.Fprintf(builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "\n    "))
+		fmt.Fprintf(&builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "\n    "))
 		if note.Remedy != "" {
-			fmt.Fprintf(builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
+			fmt.Fprintf(&builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
 		}
 	}
+	return builder.String()
 }
 
 // writeAcceptanceSections reports what an operator accepted and what remains

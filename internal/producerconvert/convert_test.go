@@ -3079,7 +3079,7 @@ func TestPreviewNamesChangesAndReceiptRepository(t *testing.T) {
 	opts.Repository = "https://github.com/example/changed"
 	_, err = Convert(opts)
 	var refusal *Error
-	if !errors.As(err, &refusal) || !strings.Contains(refusal.TextReason, "--repository https://github.com/destination/nebula") || !strings.Contains(refusal.TextReason, opts.Repository) {
+	if !errors.As(err, &refusal) || refusal.RecordedOptions.Repository != "https://github.com/destination/nebula" || !strings.Contains(refusal.TextReason, opts.Repository) {
 		t.Fatalf("changed repository: %v", err)
 	}
 }
