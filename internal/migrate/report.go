@@ -268,7 +268,7 @@ func DiagnosticToken(value string) string {
 
 // FormatCoexistenceText renders ownership, diffs, and safety notes.
 func FormatCoexistenceText(report MigrationReport) string {
-	if report.FinalizationReady && !report.Wrote && len(report.Removed) == 0 && len(report.Packages) == 0 && slices.ContainsFunc(report.Retained, func(item RetentionRecord) bool {
+	if report.Mode == "finalized" && report.FinalizationReady && !report.Wrote && len(report.Removed) == 0 && slices.ContainsFunc(report.Retained, func(item RetentionRecord) bool {
 		return item.Path == "tessl.json" && item.Kind == "manifest"
 	}) {
 		var output strings.Builder

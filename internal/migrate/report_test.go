@@ -7,6 +7,17 @@ import (
 	"testing"
 )
 
+func TestRetainedManifestPreviewDoesNotClaimCompletion(t *testing.T) {
+	report := MigrationReport{
+		Mode: "finalize", DryRun: true, FinalizationReady: true,
+		Retained: []RetentionRecord{{Path: "tessl.json", Kind: "manifest", Reason: "used by a local hook"}},
+	}
+	out := FormatCoexistenceText(report)
+	if !strings.Contains(out, "dry-run") || !strings.Contains(out, "tessl.json") || strings.Contains(out, "already complete") {
+		t.Fatalf("expected a preview of the retained input, got %q", out)
+	}
+}
+
 func TestFormatTextGroupsByPackage(t *testing.T) {
 	t.Parallel()
 
