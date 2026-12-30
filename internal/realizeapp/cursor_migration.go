@@ -222,9 +222,9 @@ func matchesLegacyCursorRule(pkg adapter.Package, rule manifest.RuleArtifact, ha
 	return false, nil
 }
 
-// When another checkout has already committed the move to an imported tree,
-// the old native targets survive only in this checkout's receipt.
-func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, agent, replacementRoot string) ([]realize.Target, error) {
+// A pulled or rebuilt lock can omit the old native targets. The plan identifies
+// their replacements, and only this checkout's receipt can prove ownership.
+func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.Package, committed, bound realize.Ledger, intents []realize.Intent, agent, replacementRoot string) ([]realize.Target, error) {
 	nativeRoot := adapter.OwnSkillTree(agent)
 	prefix := nativeRoot + "/"
 	bindings := map[string]realize.Target{}
@@ -241,9 +241,15 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 	if inside, err := localMigrationTree(root, nativeRoot); err != nil || !inside {
 		return nil, err
 	}
-	locked := map[string]realize.Target{}
+	locked := map[string]bool{}
 	for _, target := range committed.Targets {
-		locked[target.Path] = target
+		locked[target.Path] = true
+	}
+	replacements := map[string][]realize.Entry{}
+	for _, intent := range intents {
+		if intent.Action == realize.ActionEnsure && strings.HasPrefix(intent.Path, replacementRoot+"/") {
+			replacements[intent.Path] = intent.Entries
+		}
 	}
 	files, err := adapter.ProjectSkillFiles(packages, nativeRoot)
 	if err != nil {
@@ -253,15 +259,15 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 	var conflicts realize.ConflictError
 	for _, file := range files {
 		target, bound := bindings[file.Target]
-		if locked[file.Target].Path != "" {
+		if locked[file.Target] {
 			continue
 		}
-		replacement := locked[path.Join(replacementRoot, strings.TrimPrefix(file.Target, prefix))]
+		replacement := path.Join(replacementRoot, strings.TrimPrefix(file.Target, prefix))
 		matches := func(entry realize.Entry) bool {
 			return entry.Source == file.Owner.Source && entry.ArtifactID == file.Owner.ArtifactID &&
 				entry.SourcePath == file.Owner.SourcePath && entry.ArtifactKind == realize.ArtifactFile
 		}
-		if !slices.ContainsFunc(replacement.Entries, matches) {
+		if !slices.ContainsFunc(replacements[replacement], matches) {
 			continue
 		}
 		if !bound || len(target.Entries) != 1 || !matches(target.Entries[0]) ||
@@ -272,7 +278,7 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 			} else if err != nil {
 				return nil, err
 			}
-			alias, err := sameSkillPath(root, file.Target, replacement.Path)
+			alias, err := sameSkillPath(root, file.Target, replacement)
 			if err != nil {
 				return nil, err
 			}

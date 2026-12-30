@@ -731,6 +731,52 @@ func TestLostLedgerRecoversNativeAntigravitySkill(t *testing.T) {
 	}
 }
 
+func TestRebuiltLockMovesCodexSkillsToSharedTree(t *testing.T) {
+	for _, receipt := range []string{"bound", "missing"} {
+		t.Run(receipt, func(t *testing.T) {
+			root, loader, service := sharedSkillFixture(t, []string{"codex"}, false, firstSource)
+			writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"),
+				[]byte("---\nname: skill0\ndescription: Test skill.\n---\n"), 0644)
+			state := loadStateForRecovery(t, root)
+			ctx := isolatedSkillContext(t)
+			if _, err := service.Run(ctx, root, nil, realize.ModeApply); err != nil {
+				t.Fatal(err)
+			}
+			// Dependency resolution rebuilt the lock without realization ownership.
+			state.Project.Agents = []string{"antigravity", "codex", "grok"}
+			state.Project.SchemaVersion = dependency.CurrentSchemaVersion
+			state.Project.SharedSkills = true
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			const skill = "/skills/acr__example__first__skill0/"
+			if receipt == "missing" {
+				if err := os.Remove(filepath.Join(root, appliedPath)); err != nil {
+					t.Fatal(err)
+				}
+				before := hashProjectTree(t, root)
+				_, err := service.Run(ctx, root, nil, realize.ModeApply)
+				var conflict *realize.ConflictError
+				if !errors.As(err, &conflict) || !strings.Contains(err.Error(), ".codex"+skill+"SKILL.md") ||
+					!reflect.DeepEqual(before, hashProjectTree(t, root)) {
+					t.Fatalf("expected unverified native skill to block migration before writes: %v", err)
+				}
+				return
+			}
+			if _, err := service.Run(ctx, root, nil, realize.ModeApply); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{"SKILL.md", "references/notes.md", "run.sh"} {
+				requireExists(t, root, false, ".codex"+skill+file)
+				requireExists(t, root, true, ".agents"+skill+file)
+			}
+			if _, err := service.Run(ctx, root, nil, realize.ModeCheck); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestLostLedgerDetectsLegacyCursorRuleBeforeWriting(t *testing.T) {
 	root, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
 	const legacy = ".cursor/rules/acr__example__first__guidance.mdc"

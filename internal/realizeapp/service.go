@@ -692,6 +692,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		return Result{}, err
 	}
+	if incompatible == nil && state.Project.SharedSkills && ownsShared {
+		shared, err := adapter.SharedSkillIntents(packages)
+		if err != nil {
+			return Result{}, err
+		}
+		intents = append(intents, shared...)
+		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
+	}
 	var legacy realize.Ledger
 	var migrationConflicts realize.ConflictError
 	collectConflicts := func(err error) error {
@@ -713,7 +721,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			if skillLayout.Writes(agent) {
 				continue
 			}
-			skills, err := migratedSkillFiles(ctx, root, packages, committed, evidence.bound, agent, skillLayout.Tree(agent))
+			skills, err := migratedSkillFiles(ctx, root, packages, committed, evidence.bound, intents, agent, skillLayout.Tree(agent))
 			if err := collectConflicts(err); err != nil {
 				return Result{}, err
 			}
@@ -782,14 +790,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				notices[i].Message += recovery
 			}
 		}
-	}
-	if incompatible == nil && state.Project.SharedSkills && ownsShared {
-		shared, err := adapter.SharedSkillIntents(packages)
-		if err != nil {
-			return Result{}, err
-		}
-		intents = append(intents, shared...)
-		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
 	skillAliases := map[string]map[string]string{}
 	if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
