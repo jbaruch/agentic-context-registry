@@ -88,6 +88,7 @@ func checkWindowsSource(invocation cli.Invocation) error {
 
 // Execute dispatches realization and dependency commands.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	ctx = adapter.WithSkillSettings(ctx)
 	var mode realize.Mode
 	switch invocation.Command {
 	case cli.CommandRealize:

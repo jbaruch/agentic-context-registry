@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 )
 
 type grokSystemFilesKey struct{}
@@ -22,9 +23,30 @@ func WithGrokSystemFiles(ctx context.Context, dir string) context.Context {
 	return context.WithValue(ctx, grokSystemFilesKey{}, dir)
 }
 
-// skillDiscovery takes one snapshot per realization, so scoring every
-// candidate layout and rendering its notices use the same settings.
-func skillDiscovery(ctx context.Context, agents []string, grokSystemDir string) (map[string][]string, map[string]error) {
+type skillSettingsKey struct{}
+type skillSettings struct {
+	cursor func() (bool, error)
+	grok   func() ([]string, error)
+}
+
+// WithSkillSettings shares each native settings read across one command's candidate layouts.
+func WithSkillSettings(ctx context.Context) context.Context {
+	return withSkillSettings(ctx, "/etc/grok")
+}
+
+func withSkillSettings(ctx context.Context, systemDir string) context.Context {
+	if _, ok := ctx.Value(skillSettingsKey{}).(skillSettings); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, skillSettingsKey{}, skillSettings{
+		cursor: sync.OnceValues(func() (bool, error) { return cursorThirdPartySkills(ctx) }),
+		grok:   sync.OnceValues(func() ([]string, error) { return grokDisabledSkillTrees(ctx, systemDir) }),
+	})
+}
+
+// skillDiscovery filters each selected agent’s native roots by its import settings.
+func skillDiscovery(ctx context.Context, agents []string) (map[string][]string, map[string]error) {
+	settings := WithSkillSettings(ctx).Value(skillSettingsKey{}).(skillSettings)
 	readers := make(map[string][]string, len(agents))
 	problems := map[string]error{}
 	for _, agent := range agents {
@@ -34,12 +56,12 @@ func skillDiscovery(ctx context.Context, agents []string, grokSystemDir string) 
 		switch agent {
 		case "cursor":
 			var on bool
-			on, err = cursorThirdPartySkills(ctx)
+			on, err = settings.cursor()
 			if !on {
 				disabled = skillSwitches["cursor"][0].trees
 			}
 		case "grok":
-			disabled, err = grokDisabledSkillTrees(ctx, grokSystemDir)
+			disabled, err = settings.grok()
 		}
 		if err != nil {
 			problems[agent] = err

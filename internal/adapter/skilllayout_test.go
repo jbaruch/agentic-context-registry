@@ -288,7 +288,7 @@ func TestGrokManagedRequirements(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "osascript"), []byte(body), 0755); err != nil {
 			t.Fatal(err)
 		}
-		layout := Selection{Agents: []string{"claude-code", "grok"}}.skillLayout(t.Context(), systemDir)
+		layout := Selection{Agents: []string{"claude-code", "grok"}}.SkillLayout(withSkillSettings(t.Context(), systemDir))
 		if !layout.Writes("grok") || (layout.problems["grok"] != nil) != (payload == "malformed!") {
 			t.Fatalf("payload %q: %+v", payload, layout)
 		}

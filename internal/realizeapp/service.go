@@ -381,6 +381,7 @@ func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, proje
 }
 
 func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery, invocation *cli.Invocation) (result Result, err error) {
+	ctx = adapter.WithSkillSettings(ctx)
 	projectDirectory := root.Name()
 	tracked := state.Project.TrackRealized
 	if tracked {

@@ -42,7 +42,7 @@ func TestCursorReadsSharedRulesAndSkills(t *testing.T) {
 			adapters: []adapter.Adapter{claudecode.New(), cursor.New()}, skill: true,
 		},
 		{
-			name: "standalone CLAUDE.md", nativeRule: true, project: fstest.MapFS{"CLAUDE.md": {Data: []byte("notes\n")}},
+			name: "standalone CLAUDE.md", project: fstest.MapFS{"CLAUDE.md": {Data: []byte("notes\n")}},
 			adapters: []adapter.Adapter{claudecode.New(), cursor.Adapter{Skills: ".claude/skills"}}, rule: ".claude/skills/acr__sample__native__review/SKILL.md",
 		},
 	} {

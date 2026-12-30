@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"path"
 	"sort"
 	"strconv"
@@ -14,18 +13,18 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-func (candidate Adapter) skills(pkg adapter.Package) []manifest.SkillArtifact {
-	var skills []manifest.SkillArtifact
-	if candidate.SkillsRoot() == SkillsRoot {
-		skills = append(skills, pkg.Manifest.Artifacts.Skills...)
-		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
-	}
-	return skills
-}
-
 func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
 	var outputs []adapter.Output
 	var entries []adapter.ConfigEntry
+	if candidate.SkillsRoot() == SkillsRoot {
+		files, err := adapter.ProjectSkillFiles(request.Packages, SkillsRoot)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			outputs = append(outputs, adapter.GeneratedOutput(file.Target, file.Mode, file.Owner, file.Content))
+		}
+	}
 	for _, pkg := range adapter.SortedPackages(request.Packages) {
 		references, err := adapter.PackageSkillReferences(pkg, candidate.SkillsRoot())
 		if err != nil {
@@ -42,27 +41,6 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule}
 			outputs = append(outputs, adapter.GeneratedOutput(path.Join(".cursor/rules", name), 0o644, owner, content))
-		}
-		for _, skill := range candidate.skills(pkg) {
-			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
-			if err != nil {
-				return nil, err
-			}
-			files, err := adapter.ReadPackageTree(pkg, skill.Path)
-			if err != nil {
-				return nil, fmt.Errorf("read skill %q from %s: %w", skill.ID, pkg.Source, err)
-			}
-			nativeRoot := path.Join(SkillsRoot, name)
-			for _, file := range files {
-				relative := strings.TrimPrefix(strings.TrimPrefix(file.Path, skill.Path), "/")
-				mode := fs.FileMode(0o644)
-				if file.Mode.Perm()&0o111 != 0 {
-					mode = 0o755
-				}
-				owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill}
-				content := adapter.RebasePackageFileReferences(file, references)
-				outputs = append(outputs, adapter.GeneratedOutput(path.Join(nativeRoot, relative), mode, owner, content))
-			}
 		}
 		for _, script := range adapter.SortedScripts(pkg.Manifest.Artifacts.Scripts) {
 			name, err := adapter.NativeArtifactName(pkg.Source, script.ID)

@@ -111,29 +111,22 @@ func (layout SkillLayout) Writes(agent string) bool {
 // agents reading their copy without depending on such a setting, then fewer
 // trees. The shared surface is written whenever sharedSkills is on.
 func (selection Selection) SkillLayout(ctx context.Context) SkillLayout {
-	return selection.skillLayout(ctx, "/etc/grok")
-}
-
-func (selection Selection) skillLayout(ctx context.Context, grokSystemDir string) SkillLayout {
 	agents := slices.DeleteFunc(slices.Clone(selection.Agents), func(agent string) bool { return skillReaders[agent] == nil })
 	slices.Sort(agents)
 	agents = slices.Compact(agents)
-	readers, problems := skillDiscovery(ctx, agents, grokSystemDir)
-	var best []string
-	var bestScore [4]int
-	for mask := 0; mask < 1<<len(agents); mask++ {
-		var written []string
-		if selection.SharedSkills {
-			written = append(written, realize.SharedSurfaceRoot)
-		}
-		for index, agent := range agents {
-			if mask&(1<<index) != 0 {
-				written = append(written, OwnSkillTree(agent))
-			}
-		}
-		score, ok := scoreSkillLayout(agents, written, readers)
-		if ok && (best == nil || slices.Compare(score[:], bestScore[:]) < 0) {
-			best, bestScore = written, score
+	readers, problems := skillDiscovery(ctx, agents)
+	// Trees from single-root readers can also supply later readers.
+	order := []string{"claude-code", "codex", "antigravity", "copilot", "cursor", "grok"}
+	if !slices.Contains(readers["grok"], OwnSkillTree("cursor")) {
+		order[4], order[5] = "grok", "cursor"
+	}
+	var written []string
+	if selection.SharedSkills {
+		written = append(written, realize.SharedSurfaceRoot)
+	}
+	for _, agent := range order {
+		if trees := readers[agent]; len(trees) > 0 && len(loadedTrees(trees, written)) == 0 {
+			written = append(written, OwnSkillTree(agent))
 		}
 	}
 	// Unknown settings require an unconditional delivery path, but a host might
@@ -141,7 +134,7 @@ func (selection Selection) skillLayout(ctx context.Context, grokSystemDir string
 	for agent := range problems {
 		readers[agent] = skillReaders[agent]
 	}
-	return (SkillLayout{readers: readers, problems: problems}).VisibleTrees(best)
+	return (SkillLayout{readers: readers, problems: problems}).VisibleTrees(written)
 }
 
 // VisibleTrees filters this settings snapshot to the trees actually present.
@@ -278,28 +271,6 @@ func (layout SkillLayout) Loaded(agent string) []string { return layout.loaded[a
 
 func loadedTrees(reads, written []string) []string {
 	return slices.DeleteFunc(slices.Clone(reads), func(tree string) bool { return !slices.Contains(written, tree) })
-}
-
-// scoreSkillLayout counts duplicate deliveries, extra discoverable copies,
-// agents whose only copy a user setting removes, and written trees. A layout
-// where some agent loads nothing fails.
-func scoreSkillLayout(agents, written []string, readers map[string][]string) ([4]int, bool) {
-	score := [4]int{3: len(written)}
-	for _, agent := range agents {
-		loaded := loadedTrees(readers[agent], written)
-		switch {
-		case len(loaded) == 0:
-			return score, false
-		case len(loaded) > 1:
-			score[1] += len(loaded) - 1
-			if agent != "cursor" && agent != "copilot" {
-				score[0] += len(loaded) - 1
-			}
-		case switchFor(agent, loaded[0]) != "":
-			score[2]++
-		}
-	}
-	return score, true
 }
 
 // switchFor names the setting that stops agent loading tree.

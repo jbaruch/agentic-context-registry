@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
-	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -68,47 +67,27 @@ func sharedTarget(name, sourceDir, file string) string {
 // narrower realize.ValidateSharedSurfacePath instead.
 func SharedSkillIntents(packages []Package) ([]realize.Intent, error) {
 	var intents []realize.Intent
-	for _, pkg := range sortedSharedPackages(packages) {
-		references, err := PackageSkillReferences(pkg, realize.SharedSurfaceRoot)
-		if err != nil {
-			return nil, err
+	files, err := ProjectSkillFiles(packages, realize.SharedSurfaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range files {
+		if err := realize.ValidateSharedSurfacePath(file.Target); err != nil {
+			return nil, fmt.Errorf("shared skill %q from %s: %w", file.Owner.ArtifactID, file.Owner.Source, err)
 		}
-		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
-		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
-		for _, skill := range skills {
-			name, err := NativeArtifactName(pkg.Source, skill.ID)
-			if err != nil {
-				return nil, err
-			}
-			files, err := ReadPackageTree(pkg, skill.Path)
-			if err != nil {
-				return nil, fmt.Errorf("read skill %q from %s: %w", skill.ID, pkg.Source, err)
-			}
-			for _, file := range files {
-				target := sharedTarget(name, skill.Path, file.Path)
-				if err := realize.ValidateSharedSurfacePath(target); err != nil {
-					return nil, fmt.Errorf("shared skill %q from %s: %w", skill.ID, pkg.Source, err)
-				}
-				mode := fs.FileMode(0o644)
-				if file.Mode.Perm()&0o111 != 0 {
-					mode = 0o755
-				}
-				content := RebasePackageFileReferences(file, references)
-				intents = append(intents, realize.Intent{
-					Action:    realize.ActionEnsure,
-					Path:      target,
-					Owner:     realize.OwnerCoordinator,
-					Content:   content,
-					Mode:      uint32(mode),
-					Ownership: realize.OwnershipGenerated,
-					Entries: []realize.Entry{{
-						Source: pkg.Source, ArtifactID: skill.ID, ArtifactKind: realize.ArtifactFile,
-						SourcePath: file.Path, Adapter: SharedSkillsAdapter, AdapterVersion: SharedSkillsVersion,
-						ManagedHash: hashContent(content),
-					}},
-				})
-			}
-		}
+		intents = append(intents, realize.Intent{
+			Action:    realize.ActionEnsure,
+			Path:      file.Target,
+			Owner:     realize.OwnerCoordinator,
+			Content:   file.Content,
+			Mode:      uint32(file.Mode),
+			Ownership: realize.OwnershipGenerated,
+			Entries: []realize.Entry{{
+				Source: file.Owner.Source, ArtifactID: file.Owner.ArtifactID, ArtifactKind: realize.ArtifactFile,
+				SourcePath: file.Owner.SourcePath, Adapter: SharedSkillsAdapter, AdapterVersion: SharedSkillsVersion,
+				ManagedHash: hashContent(file.Content),
+			}},
+		})
 	}
 	sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	for index := 1; index < len(intents); index++ {
@@ -117,10 +96,4 @@ func SharedSkillIntents(packages []Package) ([]realize.Intent, error) {
 		}
 	}
 	return intents, nil
-}
-
-func sortedSharedPackages(packages []Package) []Package {
-	sorted := append([]Package(nil), packages...)
-	sort.SliceStable(sorted, func(left, right int) bool { return sorted[left].Source < sorted[right].Source })
-	return sorted
 }

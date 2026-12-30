@@ -62,26 +62,14 @@ func TestCopilotRuleAndSkillReuse(t *testing.T) {
 	}
 }
 
-func TestCopilotRefusesRuleHosts(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		agents []string
-		file   string
-		detail string
-	}{
-		{"two hosts", []string{"claude-code", "codex", "copilot"}, "CLAUDE.md", "would show twice in Copilot"},
-		{"invisible host", []string{"codex", "copilot"}, "AGENTS.override.md", "Copilot does not load"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root, app := grokSkillFixture(t, test.agents, false)
-			writeFixture(t, filepath.Join(root, test.file), []byte("Existing notes.\n"), 0o644)
-			_, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-			if code != cli.ExitOperational || !strings.Contains(stderr, test.detail) {
-				t.Fatalf("realize exit %d: %s", code, stderr)
-			}
-			assertCopilotAbsent(t, root, ".github/skills")
-		})
+func TestCopilotRefusesAnActiveCodexOverride(t *testing.T) {
+	root, app := grokSkillFixture(t, []string{"codex", "copilot"}, false)
+	writeFixture(t, filepath.Join(root, "AGENTS.override.md"), []byte("Existing notes.\n"), 0644)
+	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
+	if code == cli.ExitSuccess || !strings.Contains(stderr, "Move AGENTS.override.md aside") {
+		t.Fatalf("realize exit %d: %s", code, stderr)
 	}
+	assertCopilotAbsent(t, root, ".github/skills")
 }
 
 func TestCopilotReportsRequiredSharedAndClaudeTrees(t *testing.T) {

@@ -960,7 +960,6 @@ func TestSubsetReportsEveryOrphanClaudeBlock(t *testing.T) {
 	const notes = "Personal notes.\n"
 	writeFixture(t, filepath.Join(root, host), []byte(notes), 0644)
 	const nested = ".claude/CLAUDE.md"
-	writeFixture(t, filepath.Join(root, nested), []byte(notes), 0644)
 	realizeProject(t, app, root)
 	original := string(readProjectFile(t, root, host))
 	// Earlier realizations wrote identical blocks to both independent Claude roots.
@@ -1008,10 +1007,6 @@ func TestDeselectedCursorKeepsTrackedRuleOnRerun(t *testing.T) {
 	for _, reader := range []string{"cursor", "grok"} {
 		t.Run(reader, func(t *testing.T) {
 			root, _, app := uninstallFixture(t, []string{"codex", "cursor"}, firstSource)
-			if reader == "cursor" {
-				writeFixture(t, filepath.Join(root, "agents.md"), []byte("Project notes\n"), 0644)
-				requireApplicationCaseAlias(t, root, "agents.md", "AGENTS.md")
-			}
 			initRepository(t, root)
 			rule := seedLegacyCursorRule(t, root)
 			gitFixtureCommand(t, root, "add", "-f", rule)
@@ -1767,7 +1762,7 @@ func TestScopedRealizationSuppliesFreshRuleHost(t *testing.T) {
 	}{
 		{"claude-code", []string{"claude-code", "codex", "cursor"}, "AGENTS.md", "AGENTS.md"},
 		{"claude-code", []string{"claude-code", "codex", "cursor"}, "AGENTS.override.md", ".claude/CLAUDE.md"},
-		{"cursor", []string{"claude-code"}, "AGENTS.md", ".cursor/rules/acr__example__first__guidance.mdc"},
+		{"cursor", []string{"claude-code"}, "AGENTS.md", "AGENTS.md"},
 	} {
 		t.Run(tc.selected+"/"+tc.host, func(t *testing.T) {
 			root, _, app := uninstallFixture(t, tc.configured, firstSource)
@@ -1874,8 +1869,6 @@ func TestNativeRuleDeliveryAcrossLayouts(t *testing.T) {
 			nil, []string{"claude-code", "cursor", "copilot"}, []string{copilot, mdc}, false},
 		{"unused unresolved import", map[string]string{"CLAUDE.md": "@guide.md\n", "guide.md": "User notes\n", "AGENTS.md": "@missing.md\n"},
 			nil, []string{"claude-code", "cursor"}, []string{"guide.md", mdc}, false},
-		{"reverse import", map[string]string{"AGENTS.md": "@CLAUDE.md\n", "CLAUDE.md": "Claude notes\n"},
-			nil, []string{"claude-code", "cursor"}, []string{"CLAUDE.md", mdc}, false},
 		{"released Codex hosts", map[string]string{"AGENTS.override.md": "Local override\n", "AGENTS.md": "Project notes\n"},
 			nil, []string{"codex"}, []string{"AGENTS.override.md", "AGENTS.md"}, false},
 		{"add Copilot", nil, []string{"claude-code", "codex"}, []string{"claude-code", "codex", "copilot"}, []string{"AGENTS.md"}, true},
@@ -2030,5 +2023,99 @@ func TestSharingOffReportsEachTrackedSharedFile(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRuleLayoutTransitions(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		initial, final               []string
+		files                        map[string]string
+		initialRefusal, finalRefusal string
+	}{
+		{"source imports guide", nil, []string{"codex", "copilot"}, map[string]string{"AGENTS.source.md": "@guide.md\n", "guide.md": "Local notes.\n"}, "", ""},
+		{"remove Antigravity with override", []string{"codex", "antigravity"}, []string{"codex"}, map[string]string{"AGENTS.override.md": "@guide.md\n", "guide.md": "Notes.\n"}, "AGENTS.override.md", "AGENTS.override.md"},
+		{"add Cursor with lower-case Claude", []string{"claude-code", "codex"}, []string{"claude-code", "codex", "cursor"}, map[string]string{"claude.md": "Claude notes.\n", "AGENTS.md": "Agent notes.\n"}, "", "CLAUDE.md"},
+		{"remove Cursor with managed import", sixAgents, []string{"claude-code", "codex", "grok", "copilot", "antigravity"}, map[string]string{"CLAUDE.md": "Operator notes\n", "AGENTS.md": "Local notes\n"}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _, app := uninstallFixture(t, tc.final, firstSource)
+			initRepository(t, root)
+			for p, s := range tc.files {
+				writeFixture(t, filepath.Join(root, p), []byte(s), 0644)
+			}
+			if _, ok := tc.files["claude.md"]; ok {
+				requireApplicationCaseAlias(t, root, "claude.md", "CLAUDE.md")
+			}
+			for i, ids := range [][]string{tc.initial, tc.final} {
+				if ids == nil {
+					continue
+				}
+				state := loadStateForRecovery(t, root)
+				state.Project.Agents, state.Project.Freshness = ids, "none"
+				if err := dependency.WriteState(root, state); err != nil {
+					t.Fatal(err)
+				}
+				before := hashProjectTree(t, root)
+				_, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
+				if refusal := [2]string{tc.initialRefusal, tc.finalRefusal}[i]; refusal != "" {
+					if err == nil || !strings.Contains(err.Error(), refusal) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+						t.Errorf("expected atomic refusal naming %s for %v, got %v", refusal, ids, err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := countIn(t, root, []string{"AGENTS.md"}, "# Guidance from "+firstSource); got != 1 {
+					t.Fatalf("AGENTS.md has %d rules", got)
+				}
+			}
+			if tc.finalRefusal == "" {
+				if result, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
+					t.Fatalf("repeat plan: %v, %v", result.Plan, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRuleLayoutRetiresAntigravityRootBesideCodexOverride(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"antigravity", "cursor"}, firstSource)
+	writeFixture(t, filepath.Join(root, "AGENTS.override.md"), []byte("Codex notes.\n"), 0644)
+	// Cursor cannot discover rules through this dormant Claude alias.
+	if err := os.Symlink(".github/copilot-instructions.md", filepath.Join(root, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	realizeProject(t, app, root)
+	state := loadStateForRecovery(t, root)
+	state.Project.Agents = []string{"codex", "cursor"}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	realizeProject(t, app, root)
+	requireExists(t, root, false, "AGENTS.md")
+	for _, host := range []string{"AGENTS.override.md", ".cursor/rules/acr__example__first__guidance.mdc"} {
+		if got := countIn(t, root, []string{host}, "# Guidance from "+firstSource); got != 1 {
+			t.Errorf("%s has %d rules, want one", host, got)
+		}
+	}
+}
+
+func TestCursorNativeRulesBesideAnAgentsSymlink(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"claude-code", "cursor"}, firstSource)
+	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("@guide.md\n"), 0644)
+	writeFixture(t, filepath.Join(root, "guide.md"), []byte("Notes.\n"), 0644)
+	if err := os.Symlink("CLAUDE.md", filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	realizeProject(t, app, root)
+	for _, host := range []string{"guide.md", ".cursor/rules/acr__example__first__guidance.mdc"} {
+		if got := countIn(t, root, []string{host}, "# Guidance from "+firstSource); got != 1 {
+			t.Errorf("%s has %d rules, want one", host, got)
+		}
+	}
+	if target, err := os.Readlink(filepath.Join(root, "AGENTS.md")); err != nil || target != "CLAUDE.md" {
+		t.Fatalf("AGENTS.md target = %q, %v", target, err)
 	}
 }

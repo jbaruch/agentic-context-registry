@@ -46,6 +46,7 @@ func WithHostChoice(ctx context.Context, ask HostChoice) context.Context {
 }
 
 func checkProjectCapabilities(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, command cli.Command) error {
+	ctx = adapter.WithSkillSettings(ctx)
 	originalSharing := project.SharedSkills
 	var skills int
 	for _, pkg := range packages {
@@ -298,7 +299,7 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency.Project, packages, withFreshness []adapter.Package, adapters []adapter.Adapter, layout adapter.SkillLayout, candidate bool, refused *adapter.UnsupportedError) error {
 	ids := project.Agents
 	rules := slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Rules) > 0 })
-	checkHosts := rules && slices.ContainsFunc(ids, func(id string) bool { return id == "antigravity" || id == "grok" || id == "copilot" })
+	checkHosts := rules && (candidate || slices.ContainsFunc(ids, adapter.ReadsSharedRootRules))
 	if !candidate && !checkHosts {
 		return nil
 	}
@@ -324,7 +325,6 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		// This preflight can render the complete file, including the package
 		// rules. Report its final size even when the root alone is oversized.
 		conflicts = slices.DeleteFunc(conflicts, func(c adapter.SelectionConflict) bool { return c.Kind == adapter.ConflictAntigravityRuleContent })
-
 	}
 	if len(conflicts) == 0 && len(refused.Combinations) == 0 && (candidate || slices.Contains(ids, "antigravity")) {
 		state, _, err := dependency.LoadRootStateFiles(root)

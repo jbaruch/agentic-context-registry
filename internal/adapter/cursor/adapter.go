@@ -123,6 +123,15 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 func (candidate Adapter) planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, error) {
 	var items []adapter.PlanItem
 	hookCount := 0
+	if candidate.SkillsRoot() == SkillsRoot {
+		files, err := adapter.ProjectSkillFiles(packages, SkillsRoot)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, file := range files {
+			items = append(items, adapter.PlanItem{Owner: file.Owner, Target: file.Target, Kind: adapter.OutputGeneratedFile, Mode: file.Mode})
+		}
+	}
 	for _, pkg := range adapter.SortedPackages(packages) {
 		for _, rule := range candidate.rules(pkg) {
 			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
@@ -133,27 +142,6 @@ func (candidate Adapter) planGeneratedFiles(packages []adapter.Package) ([]adapt
 				Owner:  adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule},
 				Target: path.Join(".cursor/rules", name), Kind: adapter.OutputGeneratedFile, Mode: 0o644,
 			})
-		}
-		for _, skill := range candidate.skills(pkg) {
-			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
-			if err != nil {
-				return nil, 0, err
-			}
-			files, err := adapter.ReadPackageTree(pkg, skill.Path)
-			if err != nil {
-				return nil, 0, fmt.Errorf("read skill %q from %s: %w", skill.ID, pkg.Source, err)
-			}
-			for _, file := range files {
-				relative := strings.TrimPrefix(strings.TrimPrefix(file.Path, skill.Path), "/")
-				mode := fs.FileMode(0o644)
-				if file.Mode.Perm()&0o111 != 0 {
-					mode = 0o755
-				}
-				items = append(items, adapter.PlanItem{
-					Owner:  adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill},
-					Target: path.Join(SkillsRoot, name, relative), Kind: adapter.OutputGeneratedFile, Mode: mode,
-				})
-			}
 		}
 		for _, script := range adapter.SortedScripts(pkg.Manifest.Artifacts.Scripts) {
 			name, err := adapter.NativeArtifactName(pkg.Source, script.ID)
