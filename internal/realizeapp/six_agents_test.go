@@ -1468,14 +1468,17 @@ func TestGrokReadsNameBesideUnquotedDescription(t *testing.T) {
 }
 
 func TestGrokFindsOtherSkillFileSpellings(t *testing.T) {
-	for _, test := range []struct{ name, file, opening string }{
-		{"lowercase filename", "skill.md", "---"},
-		{"space after opening marker", "SKILL.md", "--- "},
+	const document = "---\nname: guide\n---\nOld revision.\n"
+	for _, test := range []struct{ name, file, content string }{
+		{"lowercase filename", "skill.md", document},
+		{"space after opening marker", "SKILL.md", strings.Replace(document, "---\n", "--- \n", 1)},
+		{"space before header", "SKILL.md", " \n" + document},
+		{"space after both markers", "SKILL.md", strings.ReplaceAll(document, "---\n", "---\t\n")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root, app := grokSkillFixture(t, []string{"grok"}, false)
 			filename := filepath.Join(root, ".grok/skills/legacy", test.file)
-			writeFixture(t, filename, []byte(test.opening+"\nname: guide\n---\nOld revision.\n"), 0644)
+			writeFixture(t, filename, []byte(test.content), 0644)
 			if _, err := os.Stat(filepath.Join(filepath.Dir(filename), "SKILL.md")); err != nil {
 				t.Skip("this disk distinguishes skill.md from SKILL.md")
 			}
@@ -1485,6 +1488,19 @@ func TestGrokFindsOtherSkillFileSpellings(t *testing.T) {
 				t.Fatalf("duplicate skill was missed: exit %d, %s", status, stderr)
 			}
 		})
+	}
+}
+
+func TestGrokRefusesLowercaseNestedDuplicate(t *testing.T) {
+	root, loader, service := sharedSkillFixture(t, []string{"grok"}, false, firstSource)
+	skill := filepath.Join(loader.packages[firstSource].root, "skills/skill0")
+	document := []byte("---\nname: guide\n---\n")
+	writeFixture(t, filepath.Join(skill, "SKILL.md"), document, 0644)
+	writeFixture(t, filepath.Join(skill, "templates/skill.md"), document, 0644)
+	before := hashProjectTree(t, root)
+	_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
+	if err == nil || !strings.Contains(err.Error(), "templates/skill.md") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("nested duplicate was accepted: %v", err)
 	}
 }
 

@@ -95,7 +95,8 @@ func planGrokSkills(packages []adapter.Package, layout adapter.SkillLayout) erro
 	}
 	names := map[string]string{}
 	for _, file := range files {
-		if path.Base(file.Target) != "SKILL.md" {
+		// Any capitalization is a skill once it lands on a case-insensitive disk.
+		if !strings.EqualFold(path.Base(file.Target), "SKILL.md") {
 			continue
 		}
 		name, err := grokSkillName(file.Target, file.Content)
@@ -361,7 +362,7 @@ func grokMetadataLine(line []byte) []byte {
 	return []byte(string(key) + ": " + strconv.Quote(string(value)))
 }
 
-var grokHeaderEnd = regexp.MustCompile(`(?m)^---\r?$`)
+var grokHeaderEnd = regexp.MustCompile(`(?m)^---[ \t]*\r?$`)
 
 func grokMetadataName(header []byte) (string, error) {
 	end := grokHeaderEnd.FindIndex(header)
@@ -389,7 +390,8 @@ func grokSkillName(filename string, content []byte) (string, error) {
 	normalize := func(value string) string {
 		return strings.Trim(grokSkillSeparators.ReplaceAllString(strings.ToLower(value), "-"), "-")
 	}
-	first, header, _ := bytes.Cut(content, []byte("\n"))
+	// Grok ignores space before the header and after either marker.
+	first, header, _ := bytes.Cut(bytes.TrimSpace(content), []byte("\n"))
 	if bytes.Equal(bytes.TrimRight(first, " \t\r"), []byte("---")) {
 		name, err := grokMetadataName(header)
 		if err != nil {
