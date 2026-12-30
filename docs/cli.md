@@ -447,17 +447,18 @@ step records whether the text says when to act, what to do and when the step
 is done, with a reason and source line for each answer. ACR gives clarity 0
 for an empty workflow, 1 if every step has a “no”, and 2 if some steps do.
 Fully answerable steps score 3 if any answer is implied and 4 otherwise.
-An unavailable workflow answer leaves clarity unscored. For description and
-concision, ACR counts consecutive “yes” answers from the start of the four
-ordered questions in the rubric. The first “no” decides the score. An
-unavailable answer before that leaves the dimension unscored. Read the answers in
-`result.checks.description` and `result.checks.concision`. Structure uses
-a direct navigation rating for how easily a reader can find the procedure, its
-branches and their details. Description measures whether a reader can select
-the skill for the work its body actually covers. Concision measures whether
-the text earns its place. Once the workflow is readable and focused, a
-removable or misplaced whole step or headed section scores 2. A smaller trim
-scores 3. Both ratings cite the passage and explain the edit.
+An unavailable workflow answer leaves clarity unscored. For description, ACR counts consecutive “yes” answers to the four ordered
+questions in `result.checks.description`. An unavailable decisive answer
+leaves the dimension unscored. Structure rates how easily a reader can
+locate the procedure, its branches and details.
+
+ACR supplies the preamble and every Markdown section, split at headings of
+any level outside code fences. In `result.checks.concision.sections`, each
+start line has one needed verdict. Every “no” includes a citation and advice.
+Unreadable text scores 0 and unfocused text scores 1. Otherwise, if all
+unneeded sections together contain at least 10% of the skill’s nonblank
+lines, concision scores 2. A smaller unneeded share or a wordy passage
+scores 3. A focused skill with neither scores 4.
 
 `result.ambiguities` lists conflicting instructions, the cited lines and
 quotes, the two possible actions, and a suggested clarification. An empty

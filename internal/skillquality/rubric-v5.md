@@ -16,23 +16,24 @@ Answer **yes** when the instruction or its context supplies the answer directly.
 
 ACR assigns clarity 0 for no identifiable steps, 1 when every identified step has a no, 2 when some steps have a no, 3 when all steps are answerable but some answers are implied, and 4 when all answers are direct. Return an empty workflow for text with no instructions or identifiable job. Use the answer **unavailable** only if evidence needed for assessment is unavailable. Cite the line that establishes the limitation. An omitted instruction in an advertised step is a no.
 
-## Description and concision
+## Description
 
 Answer each named question in order with yes or no. For each dimension give one short reason and nonblank source line explaining the decisive answer: the first no, any unavailable input, or why all four pass. For an absence cite the nearest relevant line. Use the description and body together to check advertised scope. Stop at the first no or unavailable answer. Later questions cannot change this rating. ACR scores the number of consecutive yes answers from the start (0–4). Use **unavailable** for a question only if essential input is unavailable. An unavailable decisive answer leaves its dimension unscored.
-
-**Description**
 
 1. **related** — Does the description exist and concern the actual subject of the skill?
 2. **job** — Does it identify a job a reader could name, beyond a topic label?
 3. **selectable** — Can a reader select it for the right work? Require both a recognizable activation condition and an accurate job: a promised material action the body omits or explicitly disclaims fails this check. A synonym, omitted example or minor scope overlap does not. Check text against text only.
 4. **distinct** — Are the job and activation specific enough to distinguish plausible neighboring requests?
 
-**Concision**
+## Concision
 
 1. **readable** — Can the reader discern the instructions through the surrounding prose?
 2. **focused** — Can the reader follow the workflow without repeatedly reading past filler, redundant explanations or misplaced material throughout?
-3. **economical** — Does every whole step and whole headed section serve a decision or action here? Answer no only if an entire step or an entire section (from its heading through its contents) can be deleted or moved without changing the reader's decisions or actions here. Identify that step or section and cite its starting line. A dispensable passage within a needed step or section passes this question regardless of length.
-4. **lean** — Does the remaining wording earn its place? Answer no if there is a trim: identify the passage and cite its line. Otherwise answer yes.
+3. **lean** — Within needed sections, does the remaining wording earn its place? A wordy passage is a trim. Cite it in the concision line and reason when readable and focused both pass. Otherwise cite the decisive readability or focus answer, or explain a full pass.
+
+Independently assess **every** entry in the supplied sections list, including the preamble. Each entry covers start through end inclusive, stopping before the next heading at any level. Consider what decision or action would change here if that whole section were deleted or moved. Return its numeric start and needed ("yes" or "no"). For every no, cite a nonblank line within that section and briefly explain why the reader could dispense with it. Metadata that identifies the skill or enables its selection serves a decision. A needed section can still contain wordy passages.
+
+ACR assigns 0 for unreadable and 1 for unfocused. Otherwise it sums the nonblank lines of all unneeded sections. At least 10% of the skill's nonblank lines scores 2. A smaller positive share or a local wording trim scores 3. Otherwise score 4.
 
 ## Structure and advice
 

@@ -19,7 +19,7 @@ import (
 const goodAnswer = `{
  "structure": {"score":3,"line":1,"reason":"The main path can be located."},
  "description": {"related":"no","job":"no","selectable":"no","distinct":"no","line":1,"reason":"No description names the job."},
- "concision": {"readable":"yes","focused":"yes","economical":"yes","lean":"yes","line":2,"reason":"The text is brief."},
+ "concision": {"readable":"yes","focused":"yes","sections":[{"start":1,"needed":"yes"}],"lean":"yes","line":2,"reason":"The text is brief."},
  "workflow": [
      {"step":"Review",
       "when":{"answer":"yes","line":1,"reason":"The title identifies the job."},
@@ -68,7 +68,7 @@ func TestReviewUsesOnlySkillAndCanonicalRubric(t *testing.T) {
 		}
 		var gotRubric string
 		var gotLines []sourceLine
-		if err := json.Unmarshal(evidence, &got); err != nil || len(got) != 2 ||
+		if err := json.Unmarshal(evidence, &got); err != nil || len(got) != 3 ||
 			json.Unmarshal(got["rubric"], &gotRubric) != nil || gotRubric != rubric ||
 			json.Unmarshal(got["skill_lines"], &gotLines) != nil || !slices.Equal(gotLines, wantLines) {
 			t.Fatalf("unexpected prompt evidence: %v", err)
@@ -308,14 +308,77 @@ func TestReviewChecklistBoundaries(t *testing.T) {
 	}
 }
 
-func TestChecklistUsesFirstUnmetCriterion(t *testing.T) {
-	checks := concisionChecks{"yes", "yes", "no", "", checkEvidence{2, "The appendix repeats the procedure."}}
-	r, err := checks.rating([]string{"Procedure", "Appendix"})
-	if err != nil || string(r.Score) != "2" || string(r.Line) != "2" || r.Reason != checks.Reason {
-		t.Fatalf("wrong boundary or evidence: %+v, %v", r, err)
+func TestSuppliedSectionRanges(t *testing.T) {
+	lines := []string{"---", "# metadata", "---", "Preface", "", "# Main", "````md", "# Example", "```", "````", "~~~", "## Example", "~~~", "", "Details", "=======", "### End"}
+	prompt, err := reviewPrompt(lines)
+	if err != nil {
+		t.Fatal(err)
 	}
-	checks.Economical = "yes"
-	if _, err := checks.rating([]string{"Procedure", "Appendix"}); err == nil {
-		t.Fatal("missing answer before a decision accepted")
+	_, data, _ := bytes.Cut(prompt, []byte("\n"))
+	var evidence struct {
+		Sections []section `json:"sections"`
+	}
+	want := []section{{1, 5, 4}, {6, 14, 8}, {15, 16, 2}, {17, 17, 1}}
+	if err := json.Unmarshal(data, &evidence); err != nil || !slices.Equal(evidence.Sections, want) {
+		t.Fatalf("sections = %+v, want %+v, err = %v", evidence.Sections, want, err)
+	}
+}
+
+func TestConcisionNonblankShare(t *testing.T) {
+	lines := strings.Split("# Main\n"+strings.Repeat("Act.\n", 17)+"\n# First\n# Second", "\n")
+	c := concisionChecks{Readable: "yes", Focused: "yes", Lean: "yes", checkEvidence: checkEvidence{1, "Instructions are direct."}, Sections: []sectionAnswer{
+		{Start: 21, Needed: "no", Line: 21, Reason: "Second heading adds no action."},
+		{Start: 1, Needed: "yes"},
+		{Start: 20, Needed: "no", Line: 20, Reason: "First heading repeats the title."},
+	}}
+	assertScore := func(want string) {
+		t.Helper()
+		r, err := c.rating(lines)
+		if err != nil || string(r.Score) != want {
+			t.Fatalf("score = %s, want %s, err = %v", r.Score, want, err)
+		}
+	}
+	assertScore("2") // Two one-line sections together are exactly 10%.
+	rendered := renderReview(reviewResult{reviewAnswer: reviewAnswer{Checks: reviewChecks{Concision: c}}})
+	for _, a := range c.Sections {
+		if a.Needed == "no" && !strings.Contains(rendered, a.Reason) {
+			t.Fatalf("lost advice for section %d", a.Start)
+		}
+	}
+	c.Sections[0] = sectionAnswer{Start: 21, Needed: "yes"}
+	assertScore("3")
+	c.Sections[2] = sectionAnswer{Start: 20, Needed: "yes"}
+	assertScore("4")
+	c.Lean = "no"
+	assertScore("3")
+	c.Focused = "no"
+	assertScore("1")
+	c.Readable = "no"
+	assertScore("0")
+}
+
+func TestConcisionRejectsInvalidSectionAdvice(t *testing.T) {
+	lines := []string{"Start", "", "# Next"}
+	yes := sectionAnswer{Start: 1, Needed: "yes"}
+	no := sectionAnswer{Start: 3, Needed: "no", Line: 3, Reason: "The heading repeats the preface."}
+	for _, tc := range []struct {
+		name    string
+		answers []sectionAnswer
+	}{
+		{"missing", []sectionAnswer{yes}},
+		{"extra", []sectionAnswer{yes, no, no}},
+		{"duplicate", []sectionAnswer{yes, yes}},
+		{"unknown", []sectionAnswer{yes, {Start: 2, Needed: "yes"}}},
+		{"outside section", []sectionAnswer{yes, {3, "no", 1, "Wrong section."}}},
+		{"blank line", []sectionAnswer{{1, "no", 2, "Blank citation."}, no}},
+		{"missing reason", []sectionAnswer{yes, {3, "no", 3, ""}}},
+		{"unknown verdict", []sectionAnswer{yes, {Start: 3, Needed: "possibly"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := concisionChecks{Readable: "no", Sections: tc.answers, checkEvidence: checkEvidence{1, "Unreadable."}}
+			if _, err := c.rating(lines); err == nil {
+				t.Fatal("accepted invalid section review despite early readability decision")
+			}
+		})
 	}
 }

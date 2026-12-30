@@ -19,11 +19,15 @@
     "concision": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["readable", "line", "reason"],
+      "required": ["readable", "sections", "line", "reason"],
       "properties": {
         "readable": {"type": "string", "enum": ["yes", "no", "unavailable"]},
         "focused": {"type": "string", "enum": ["yes", "no", "unavailable"]},
-        "economical": {"type": "string", "enum": ["yes", "no", "unavailable"]},
+        "sections": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+          "required": ["start", "needed"], "properties": {
+            "start": {"type": "integer"}, "needed": {"enum": ["yes", "no"]},
+            "line": {"type": "integer"}, "reason": {"type": "string"}
+          }}},
         "lean": {"type": "string", "enum": ["yes", "no", "unavailable"]},
         "line": {"type": "integer"},
         "reason": {"type": "string"}

@@ -35,10 +35,10 @@ type descriptionChecks struct {
 }
 
 type concisionChecks struct {
-	Readable   string `json:"readable"`
-	Focused    string `json:"focused,omitempty"`
-	Economical string `json:"economical,omitempty"`
-	Lean       string `json:"lean,omitempty"`
+	Readable string          `json:"readable"`
+	Focused  string          `json:"focused,omitempty"`
+	Sections []sectionAnswer `json:"sections"`
+	Lean     string          `json:"lean,omitempty"`
 	checkEvidence
 }
 
@@ -78,10 +78,6 @@ func (c check) unavailableRating() rating {
 
 func (c descriptionChecks) rating(lines []string) (rating, error) {
 	return c.checkEvidence.rate(lines, [4]string{c.Related, c.Job, c.Selectable, c.Distinct})
-}
-
-func (c concisionChecks) rating(lines []string) (rating, error) {
-	return c.checkEvidence.rate(lines, [4]string{c.Readable, c.Focused, c.Economical, c.Lean})
 }
 
 func (e checkEvidence) rate(lines []string, answers [4]string) (rating, error) {

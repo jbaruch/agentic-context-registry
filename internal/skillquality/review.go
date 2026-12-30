@@ -160,9 +160,10 @@ func reviewPrompt(lines []string) ([]byte, error) {
 		numbered[i] = sourceLine{Line: i + 1, Text: line}
 	}
 	evidence, err := json.Marshal(struct {
-		Rubric string       `json:"rubric"`
-		Skill  []sourceLine `json:"skill_lines"`
-	}{rubric, numbered})
+		Rubric   string       `json:"rubric"`
+		Skill    []sourceLine `json:"skill_lines"`
+		Sections []section    `json:"sections"`
+	}{rubric, numbered, skillSections(lines)})
 	if err != nil {
 		return nil, err
 	}
@@ -173,8 +174,8 @@ func reviewPrompt(lines []string) ([]byte, error) {
 		"List each line once, even if both clauses share it. " +
 		"Return only the line labels, not quotes. The CLI quotes the cited lines verbatim. " +
 		"Return description, concision, structure, workflow, ambiguities and highest_value_change as top-level fields. " +
-		"For description and concision answer the named questions in order through the first no or unavailable, with one line and reason for that answer or the full pass. " +
-		"Each workflow array item has a step name and three answer objects: when, action, done. Each has answer, line and reason. " +
+		"For description answer the named questions in order through the first no or unavailable, with one line and reason for that answer or the full pass. " +
+		"For concision answer every supplied section exactly once using its start label, even when readability or focus fails. Each workflow array item has a step name and three answer objects: when, action, done. Each has answer, line and reason. " +
 		"Use the answer unavailable only for genuinely unavailable evidence. Use null for unavailable structure scores or lines and no highest-value change. ACR calculates the checklist scores and total.\n"
 	return append([]byte(policy), evidence...), nil
 }
@@ -325,6 +326,11 @@ func renderReview(result reviewResult) string {
 		out.WriteString("Total unscored\n")
 	} else {
 		fmt.Fprintf(&out, "Total %d/%d\n", *result.Total, result.MaxTotal)
+	}
+	for _, section := range result.Checks.Concision.Sections {
+		if section.Needed == "no" {
+			fmt.Fprintf(&out, "  Unneeded section starting at line %d (line %d) — %q\n", section.Start, section.Line, section.Reason)
+		}
 	}
 	for _, step := range result.Checks.Workflow {
 		for _, item := range step.questions() {
