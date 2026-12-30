@@ -26,7 +26,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
 | `acr review [PATH] [--runner AGENT [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
-| `acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Preview a package suite or run a native comparison | Claude Code and Codex execution |
+| `acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Preview a package suite or run a native comparison | Claude Code, Codex and Grok execution |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
 | `acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]` | Convert a Tessl plugin package to `agent-plugin.yaml` | Available |
@@ -511,11 +511,24 @@ the required [working-directory write restriction](https://code.claude.com/docs/
 For Codex, export `CODEX_API_KEY` and select `--runner codex`. ACR uses a fresh home
 for each invocation and pins the skill review model for both roles. The solver
 can read package files and returns its answer as text. The judge has shell tools
-disabled. ACR rejects judge tool events and model reroutes. Codex JSONL omits
+disabled. ACR rejects judge tool events and model reroutes. Codex uses a wall-clock
+deadline for a single judge prompt. Its JSONL omits
 provider model confirmation. The report identifies the requested model. A
 successful direct `cat` of the installed skill descriptor counts as activation.
 Other read commands can leave activation unverified. Project hooks run with
 trust granted for the disposable project. Use only packages you trust.
+
+For Grok, export `XAI_API_KEY` and select `--runner grok`. Each solve trusts only its
+temporary Git project, uses a fresh Grok home and allows up to ten turns of
+read-only tools. The one-turn judge starts without package files or tools.
+ACR checks the reported skill names, tool inventory, MCP servers and model.
+It counts a successful skill invocation or descriptor read as activation.
+Check the installed Grok version and project trust if discovery fails.
+
+Both runners use the same ten-minute solve and five-minute judge deadlines as
+Claude Code. Each invocation uses the host write restriction described below.
+ACR stops on recognized login, quota or model access errors. A turn cap or
+failed attempt discards that pair and allows later repeats to run.
 
 Preview and execution in a checkout use the same literal Git blobs at local
 HEAD. Commit package and suite changes before either command. Each Claude solve starts
@@ -528,7 +541,7 @@ write host files only in its own scratch directory. Trusted package hooks inheri
 this boundary and retain access to credentials.
 Hooks and their children running outside the agent’s supervised process group can survive completion or cancellation, even if a child never detaches itself.
 
-A fresh one-turn, tool-less judge grades each final answer and its new text files
+A fresh judge with tools disabled grades each final answer and its new text files
 using only the task and rubric. Keep secrets out of answers. Each scenario reports
 weighted scores, signed criterion lift and which package skills activated. A
 handoff reaching the expected skill counts as activation. A routing miss annotates

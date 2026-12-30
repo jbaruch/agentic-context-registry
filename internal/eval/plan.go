@@ -75,9 +75,14 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 	if input.EvalRunner != "" {
 		notice("eval_activation_unverified", "Activation unverified: preview skips version checks.")
 	}
-	notice("eval_preview", "User settings and instructions may affect both solves.")
+	if input.EvalRunner != "codex" && input.EvalRunner != "grok" {
+		notice("eval_preview", "User settings and instructions may affect both solves.")
+	}
 	if input.EvalRunner == "codex" {
 		notice("eval_preview", "Codex solves read-only. Both roles override the default model with a fixed ID and require CODEX_API_KEY.")
+	}
+	if input.EvalRunner == "grok" {
+		notice("eval_preview", "Grok requires XAI_API_KEY. Both solves trust the temporary project and have ten turns. Each judge has one turn.")
 	}
 	if input.EvalRunner == "cursor" {
 		if !slices.Contains(p.Runners, "cursor") {

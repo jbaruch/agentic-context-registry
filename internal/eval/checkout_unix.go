@@ -25,6 +25,8 @@ func native(id string) (command string, prepare prepareRunner, public []string) 
 	switch id {
 	case "claude-code":
 		return "claude", prepareClaude, claudeModels
+	case "grok":
+		return "grok", prepareGrok, []string{grokModel}
 	case "codex":
 		return "codex", prepareCodex, []string{codexModel}
 	}

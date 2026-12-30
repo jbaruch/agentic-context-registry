@@ -50,6 +50,8 @@ and signed `lift`. Repeats carry an ordinal, baseline and with-package grades
 `activated` and a nullable `cause` (`not_activated` or `wrong_skill`). Missing
 grades and undefined means are null. Agent version comes from the installed CLI.
 Each model field is null when unknown or inconsistent within or across invocations.
+Codex uses the pinned model ID and rejects reroutes. Grok confirms the model
+from assistant messages and refuses missing or conflicting IDs.
 Only whole-package runs update schema-1 suite results. Each agent has one total
 for the tested commit. Published model IDs are limited to recognized public IDs.
 
