@@ -414,8 +414,9 @@ func TestRefreshAlertsWhenRowsOverflow(t *testing.T) {
 		t.Fatalf("kept %v partial=%t report=%#v", sources(next), next.Partial, report)
 	}
 
+	github.addSearch(producerQuery, 1, hit("owner/c", 42, "agent-plugin.yaml", false))
 	following, report := refresh(t, next, testOptions(github, &fakeClock{now: fixtureNow.Add(time.Hour)}))
-	if !following.Partial || !slices.Equal(sources(following), sources(next)) || report.Counts["confirmed"] != 2 || report.Counts["overflow"] != 0 {
+	if following.Partial || len(following.Plugins) != 3 || report.Counts["admitted"] != 1 || report.Counts["overflow"] != 0 {
 		t.Fatalf("after overflow: rows=%v partial=%t counts=%v", sources(following), following.Partial, report.Counts)
 	}
 }
