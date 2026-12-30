@@ -75,7 +75,7 @@ With all six agents selected and default settings, ACR writes skills in `.claude
 
 Turning off `sharedSkills` writes skills to the selected native folders. If you edited a managed shared file, `acr realize` preserves it and exits 4 before writing or printing cleanup commands. Save your edits outside the skill folders, restore the generated copy and retry.
 
-For each unchanged Git-tracked shared file, ACR releases ownership and prints a `git rm --cached` command. It stages removal from Git and keeps the working copy on disk. If Git refuses, compare the staged and working copies and save the versions you need before retrying. Move the old copy outside the skill folders so agents stop discovering it, then run `acr realize`.
+For each unchanged Git-tracked shared file, ACR releases ownership and prints a `git rm --cached` command. It stages removal from Git and keeps the working copy on disk. If Git refuses, save both the staged and working versions. Then use the printed `git rm --cached -f` command. It drops the staged version and keeps the working copy. Move the old copy outside the skill folders so agents stop discovering it, then run `acr realize`.
 
 When sharing would deliver a skill twice to a selected agent, ACR sets `sharedSkills: false` and uses the native folders. To keep the shared tree with Grok and Claude Code, disable Grok’s Claude skill import. In that layout, `grok inspect --json` lists the shared copy as active and the Claude entry with `"disabled": true`. An unreadable setting uses the shared tree when enabled or the native tree otherwise. If Grok would load two required native trees, ACR names the import to disable and reports any unreadable setting. ACR reads import settings without modifying them.
 

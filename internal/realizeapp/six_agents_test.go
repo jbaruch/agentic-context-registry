@@ -2019,18 +2019,25 @@ func TestSharingOffReportsEachTrackedSharedFile(t *testing.T) {
 					!strings.Contains(advice, "outside the skill folders, then run:\n"+cli.ProjectCommand(root, "acr", "realize")) {
 					t.Fatalf("missing tracked file remedy for %q in %s", file, stderr)
 				}
-				runPrinted := func() ([]byte, error) {
+				runPrinted := func(command string) ([]byte, error) {
 					cmd := exec.Command("sh", "-c", command)
 					cmd.Dir = t.TempDir()
 					return cmd.CombinedOutput()
 				}
-				out, err := runPrinted()
+				out, err := runPrinted(command)
 				if i == 1 && tc.edit {
 					if err == nil || gitFixtureCommand(t, root, "show", ":"+file) != string(original) {
 						t.Fatalf("expected Git to protect staged content: %v, %s, %s", err, out, stderr)
 					}
-					gitFixtureCommand(t, root, "--literal-pathspecs", "add", "-f", "--", file)
-					if output, err := runPrinted(); err != nil {
+					backup := t.TempDir()
+					writeFixture(t, filepath.Join(backup, "staged"), []byte(gitFixtureCommand(t, root, "show", ":"+file)), 0644)
+					writeFixture(t, filepath.Join(backup, "working"), before, 0644)
+					_, after, found := strings.Cut(advice, "drops the staged version:\n")
+					retry, _, _ := strings.Cut(after, "\n")
+					if !found || !strings.Contains(retry, "rm --cached -f --") {
+						t.Fatalf("missing forced removal after saving both versions: %s", advice)
+					}
+					if output, err := runPrinted(retry); err != nil {
 						t.Fatalf("retry: %v, %s", err, output)
 					}
 				} else if err != nil {
