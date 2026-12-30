@@ -1244,8 +1244,8 @@ func TestSelectionConflictMatrix(t *testing.T) {
 				t.Run("scripts/lock-only", func(t *testing.T) {
 					project := t.TempDir()
 					_, msg, code := runSetupCLI(t, app, "install", source, "--project", project, "--lock-only", "--agent", "grok", "--agent", "antigravity", "--freshness", "none")
-					_, retry, found := strings.Cut(msg, "acr install ")
-					if code != cli.ExitUsage || !found || !strings.Contains(msg, "grok") || !strings.Contains(msg, "antigravity") {
+					reason, retry, found := strings.Cut(msg, "acr install ")
+					if code != cli.ExitUsage || !found || !strings.Contains(reason, "grok") || !strings.Contains(reason, "antigravity") {
 						t.Fatal(msg)
 					}
 					line, _, _ := strings.Cut(retry, "\n")
