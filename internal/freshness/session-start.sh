@@ -135,8 +135,6 @@ def runs_in_grok():
     # Grok imports only these agents' hooks.
     if agent not in (".claude", ".cursor") or not env("GROK_HOOK_EVENT"):
         return False
-    if not (env("CLAUDECODE") or env("CURSOR_VERSION")):
-        return True
     # One agent started the other. Claude Code can reuse Grok's session_id, but
     # only Grok sends sessionId to its hooks. Cursor's hooks get session_id.
     field = "session_id" if agent == ".cursor" else "sessionId"
