@@ -67,7 +67,7 @@ func (r *agentReview) codexEvent(kind string, line []byte) error {
 				r.model = match[1]
 			}
 		}
-		if e.Item.Type == "agent_message" && e.Item.Phase != "commentary" {
+		if e.Item.Type == "agent_message" && (e.Item.Phase == "" || e.Item.Phase == "final_answer") {
 			if !r.turn || r.answered || r.done {
 				return errInvalidResponse
 			}
