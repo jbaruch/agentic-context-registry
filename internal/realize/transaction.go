@@ -89,14 +89,6 @@ func (engine Engine) WithRecoveryCommand(retry string) *Engine {
 	return &engine
 }
 
-// WithExclusionCleanupPreview includes stale worktree blocks in a read-only plan.
-func (engine Engine) WithExclusionCleanupPreview() *Engine {
-	planner := *engine.planner
-	planner.previewCleanup = true
-	engine.planner = &planner
-	return &engine
-}
-
 func newEngine(planner *Planner) *Engine {
 	return &Engine{planner: planner}
 }

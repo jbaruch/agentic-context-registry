@@ -1,7 +1,6 @@
 package realizeapp
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -36,9 +35,6 @@ type UninstallResult struct {
 	// a --lock-only follow-up can name what plain realize would not select.
 	unselected []string
 	hasOutputs bool
-
-	// State-only uninstalls bypass the realization plan exposed in JSON.
-	stateChanges []realize.Operation
 }
 
 var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original uninstall command with the same arguments")
@@ -237,7 +233,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	}
 	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
 	result.hasOwnership = state.Lock.Realization != nil
-	if lockOnly && !dryRun {
+	if lockOnly && invocation.Output != cli.OutputJSON {
 		for _, target := range ledger.Targets {
 			if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return removedEntry(entry, source, false) }) {
 				result.hasOutputs = true
@@ -248,25 +244,14 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	if lockOnly || len(agents) == 0 && !shared {
 		// No adapter work is needed. Publish the prune and any vendor cleanup
 		// intent without rendering, writing a receipt, or inspecting Git.
-		var files []realize.StateFile
-		receipt := !lockOnly && invocation.Output == cli.OutputText
-		if receipt || vendorRemoval != nil && !dryRun {
-			files, err = service.uninstallStateFiles(before, state, settledState(pruned), vendorRemoval != nil)
-			if err != nil {
-				return UninstallResult{}, err
-			}
-			for _, file := range files {
-				if !file.BeforeExists {
-					result.stateChanges = append(result.stateChanges, realize.Operation{Path: file.Path, Kind: realize.OperationCreate})
-				} else if !bytes.Equal(file.BeforeContent, file.Content) || file.BeforeMode != realize.NativeDataMode(file.Mode) {
-					result.stateChanges = append(result.stateChanges, realize.Operation{Path: file.Path, Kind: realize.OperationUpdate})
-				}
-			}
-		}
 		if dryRun {
 			return result, nil
 		}
 		if vendorRemoval != nil {
+			files, err := service.uninstallStateFiles(before, state, settledState(pruned))
+			if err != nil {
+				return UninstallResult{}, err
+			}
 			if err := service.engine.ApplyClaimedVendorState(ctx, project, files, *vendorRemoval); err != nil {
 				return UninstallResult{}, err
 			}
@@ -377,7 +362,7 @@ func planUninstallRecovery(ctx context.Context, snapshot adapter.Snapshot, affec
 	return intents, notices, nil
 }
 
-func (service *Service) uninstallStateFiles(before []realize.StateFile, live, next dependency.State, vendor bool) ([]realize.StateFile, error) {
+func (service *Service) uninstallStateFiles(before []realize.StateFile, live, next dependency.State) ([]realize.StateFile, error) {
 	projectData, lockData, err := service.marshalState(next)
 	if err != nil {
 		return nil, err
@@ -385,7 +370,7 @@ func (service *Service) uninstallStateFiles(before []realize.StateFile, live, ne
 	files := append([]realize.StateFile(nil), before...)
 	files[0].Content, files[0].Mode = projectData, 0o644
 	files[1].Content, files[1].Mode = lockData, 0o644
-	if vendor && files[1].BeforeExists && reflect.DeepEqual(next.Lock, live.Lock) {
+	if files[1].BeforeExists && reflect.DeepEqual(next.Lock, live.Lock) {
 		// A declaration-only prune need not rewrite the unchanged lock.
 		files[1].Content, files[1].Mode = files[1].BeforeContent, files[1].BeforeMode
 	}

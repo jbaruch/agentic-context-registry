@@ -344,12 +344,15 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		}
 		return cli.Result{}, uninstallError(ctx, err, invocation)
 	}
-	return cli.Result{
+	response := cli.Result{
 		PackageContents: result.contents,
-		Message:         uninstallMessage(result, invocation.ProjectDirectory, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
 		Notices:         realizationNotices(invocation, result.Notices, false),
-	}, nil
+	}
+	if invocation.Output != cli.OutputJSON {
+		response.Message = uninstallMessage(result, invocation.ProjectDirectory, invocation.DryRun)
+	}
+	return response, nil
 }
 
 func uninstallError(ctx context.Context, err error, invocation cli.Invocation) error {
@@ -364,7 +367,7 @@ func uninstallError(ctx context.Context, err error, invocation cli.Invocation) e
 }
 
 // uninstallMessage describes the filesystem operations in the uninstall plan.
-func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, lockOnly bool) string {
+func uninstallMessage(result UninstallResult, projectDirectory string, dryRun bool) string {
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
@@ -373,44 +376,36 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 	if dryRun {
 		verb = "Would remove"
 	}
-	if lockOnly && dryRun && result.VendorTreeRemoval != nil {
-		return fmt.Sprintf("Would remove %s from %s and %s and delete the entire vendor tree at %s.", removed, dependency.ProjectFilename, dependency.LockFilename, result.VendorTreeRemoval.Path)
-	}
-	if lockOnly && (dryRun || !result.hasOutputs) {
-		return fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
-	}
-	if lockOnly {
-		retry := cli.AgentProjectCommand(projectDirectory, result.unselected, "realize")
-		return fmt.Sprintf("%s %s from %s and %s.\nAny generated files and hooks from this package are still on disk. Its hooks can still run.\nRun '%s' to remove them.",
-			verb, removed, dependency.ProjectFilename, dependency.LockFilename, retry)
-	}
 	var message strings.Builder
-	fmt.Fprintf(&message, "%s %s.", verb, removed)
+	fmt.Fprintf(&message, "%s %s from project dependencies.", verb, removed)
+	if tree := result.VendorTreeRemoval; tree != nil && tree.Exists() {
+		fmt.Fprintf(&message, "\n%s the entire vendor folder %s (%d files, including any files you added).", verb, diagnostic.Escape(tree.Path), tree.Files)
+	}
 	if !result.hasOwnership {
-		message.WriteString(" The lock has no prior ownership record.")
+		message.WriteString("\nNo prior ownership record. Review any previously generated files before removing them manually.")
 	} else if len(result.Agents) > 0 {
 		fmt.Fprintf(&message, "\nAgents: %s", strings.Join(result.Agents, ", "))
+	} else if result.hasOutputs {
+		fmt.Fprintf(&message, "\nAny generated files still on disk can include runnable hooks. Run '%s' to remove them.", cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
 	}
-	operations := result.Plan.Operations
-	if len(operations) == 0 {
-		operations = result.stateChanges
-	}
-	for _, op := range operations {
+	for _, op := range result.Plan.Operations {
+		if op.GitExclusion || op.Path == dependency.ProjectFilename || op.Path == dependency.LockFilename {
+			continue
+		}
 		action, preview := "Edited", "Would edit"
 		reason := ""
 		switch {
 		case op.DeletesFile():
 			action, preview = "Deleted", "Would delete"
-		case op.Kind == realize.OperationPreserve || op.Kind == realize.OperationRemove:
-			if op.BeforeHash == "" {
-				continue
-			}
-			if op.Kind == realize.OperationPreserve || op.BeforeHash == op.AfterHash {
+		case op.Kind == realize.OperationRemove:
+			if op.BeforeHash == op.AfterHash {
 				action, preview = "Kept", "Would keep"
 			}
 			reason = " (" + uninstallReason(op.Reason) + ")"
 		case op.UnchangedFile():
 			continue
+		case op.Kind == realize.OperationMerge || op.Kind == realize.OperationPromote:
+			reason = " (other content kept)"
 		case op.Kind == realize.OperationCreate:
 			action, preview = "Created", "Would create"
 		}
@@ -418,15 +413,6 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 			action = preview
 		}
 		fmt.Fprintf(&message, "\n%s %s%s", action, diagnostic.Escape(op.Path), reason)
-	}
-	if result.VendorTreeRemoval != nil {
-		action := "Deleted"
-		if dryRun {
-			action = "Would delete"
-		}
-		for _, path := range result.VendorTreeRemoval.FilePaths() {
-			fmt.Fprintf(&message, "\n%s %s", action, diagnostic.Escape(path))
-		}
 	}
 	return message.String()
 }
@@ -441,8 +427,6 @@ func uninstallReason(reason string) string {
 		return "package content removed, Git-tracked file kept"
 	case "remove managed entries while retaining newly added unmanaged content":
 		return "package content removed, your additions kept"
-	case "adapter explicitly preserved the current target":
-		return "agent leaves this file as is"
 	}
 	return diagnostic.Escape(reason)
 }

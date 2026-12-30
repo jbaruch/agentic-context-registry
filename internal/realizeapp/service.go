@@ -595,9 +595,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	snapshot := adapter.SnapshotFromRoot(root, selected...)
 	engine := service.engine.WithRecoveryCommand(retry)
-	if removal != nil && mode == realize.ModeDryRun && textOutput(invocation) {
-		engine = engine.WithExclusionCleanupPreview()
-	}
 	var instructions []byte
 	if !tracked {
 		instructions, err = loadProjectInstructions(ctx, root, agentIDs)

@@ -68,14 +68,8 @@ func snapshotVendorTreeRemoval(projectRoot *os.Root, relativeRoot string) (Vendo
 	return plan, nil
 }
 
-// FilePaths lists the files captured before the vendor tree is retired.
-func (plan VendorTreeRemovalPlan) FilePaths() []string {
-	paths := make([]string, len(plan.edits))
-	for i, edit := range plan.edits {
-		paths[i] = edit.Path
-	}
-	return paths
-}
+// Exists reports whether the snapshot included the package directory.
+func (plan VendorTreeRemovalPlan) Exists() bool { return plan.rootInfo != nil }
 
 func (plan *VendorTreeRemovalPlan) sortRemoval() {
 	sort.Slice(plan.edits, func(i, j int) bool { return plan.edits[i].Path < plan.edits[j].Path })
