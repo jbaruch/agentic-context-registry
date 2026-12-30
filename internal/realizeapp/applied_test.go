@@ -208,7 +208,7 @@ func TestAppliedReceiptGitIgnoreAndTrackedRefusal(t *testing.T) {
 	}
 	gitFixtureCommand(t, a, "add", "-f", "--", appliedPath)
 	before := hashProjectTree(t, a)
-	if _, err := serviceA.Run(context.Background(), a, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "git rm --cached") {
+	if _, err := serviceA.Run(context.Background(), a, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), cli.GitCommand(a, "rm", "--cached", "--", appliedPath)) {
 		t.Fatalf("tracked receipt refusal = %v", err)
 	}
 	if !reflect.DeepEqual(before, hashProjectTree(t, a)) {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
@@ -381,13 +382,18 @@ func journeyUninstallLockOnly(t *testing.T) int {
 		t.Fatalf("agents.yaml = %q, want a codex selection to clear", selection)
 	}
 	reverify2Put(t, emptied.root, "agents.yaml", cleared, 0o644)
+	t.Chdir(t.TempDir())
 	stranded := emptied.run(0, "uninstall", alpha.source, "--lock-only")
-	const followUp = "Run 'acr realize --agent codex'"
+	followUp := cli.ProjectCommand(emptied.root, "acr", "realize", "--agent", "codex")
+	if refused := emptied.run(1, "realize"); !strings.Contains(refused.stderr, followUp) {
+		t.Fatal(refused.stderr)
+	}
 	if !strings.Contains(stranded.stdout, followUp) {
 		t.Fatalf("uninstall --lock-only without selected agents = %q, want %q", stranded.stdout, followUp)
 	}
 	assertProjectFile(t, emptied, guide, alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
-	emptied.run(0, "realize", "--agent", "codex")
+	executeReportedStep(t, emptied, stranded.stdout, followUp)
+	emptied.run(0, "check", "--agent", "codex")
 	assertProjectAbsent(t, emptied, guide)
 	if agents := loadJourneyState(t, emptied).Project.Agents; len(agents) != 0 {
 		t.Fatalf("agents after the follow-up = %v, want the empty selection kept", agents)
@@ -441,7 +447,7 @@ func TestInitWithFullCapabilityAgentsWorksOffline(t *testing.T) {
 	project.github = nil
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	out := project.run(0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
-	if !strings.Contains(out.stdout, "acr realize --non-interactive --project '"+project.root+"'") {
+	if !strings.Contains(out.stdout, cli.ProjectCommand(project.root, "acr", "realize", "--non-interactive")) {
 		t.Fatal(out.stdout)
 	}
 	if got := loadJourneyState(t, project).Project.Agents; !reflect.DeepEqual(got, []string{"cursor"}) {

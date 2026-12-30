@@ -125,7 +125,7 @@ func (application *Application) setupFirstInstall(ctx context.Context, invocatio
 	if err != nil || configured {
 		return nil, err
 	}
-	if err := dependency.ValidateInstallSource(*invocation); err != nil {
+	if err := dependency.ValidateInstallSource(ctx, *invocation); err != nil {
 		return nil, err
 	}
 	if !invocation.DryRun {

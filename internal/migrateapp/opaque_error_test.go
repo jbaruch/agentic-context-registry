@@ -19,7 +19,7 @@ import (
 
 func TestOpaqueErrorsThroughProductionMigration(t *testing.T) {
 	const retry = "; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
-	const publication = "complete producer stage 0: run 'acr migrate tessl-plugin' in the producer repository, publish a stable release with 'acr publish', then re-run 'acr migrate tessl'"
+	publication := sourceNotPublishedRemedy
 	longTag := strings.Repeat("t", 1<<20)
 	tagToken := `"` + strings.Repeat("t", 128) + `...[truncated]"`
 	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -91,7 +91,7 @@ func TestManyInvalidDeclarationsThroughProductionMigration(t *testing.T) {
 	archive := hostileArchive(t, "example/alpha", map[string]string{"agent-plugin.yaml": document.String(), "rules/a.md": "Always.\n"})
 	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const summary = "manifest validation failed: invalid_artifact_id at artifacts.rules[0].id: use a lowercase kebab-case artifact ID; and 9999 more"
-	const message = `"github:example/alpha" is not an ACR package: validate downloaded github:example/alpha package: ` + summary + "; fix the package manifest and publish a new release; " + sourceNotPublishedRemedy
+	message := `"github:example/alpha" is not an ACR package: validate downloaded github:example/alpha package: ` + summary + "; fix the package manifest and publish a new release; " + sourceNotPublishedRemedy
 	for _, dryRun := range []bool{true, false} {
 		t.Run(fmt.Sprintf("dry=%t", dryRun), func(t *testing.T) {
 			root := seedMappedConsumer(t, "1.0.0")
@@ -204,7 +204,7 @@ func TestOpaqueDetailsEscapeThroughMigrationConsumer(t *testing.T) {
 	original := errors.New("decoder\n\x1b\u202e: " + strings.Repeat("detail ", 30))
 	cause := fmt.Errorf("decode package: %w; repair the source package", diagnostic.OpaqueError(original))
 	err := classifyResolutionError("github:example/alpha", fmt.Errorf("agent-plugin.yaml: %w", cause))
-	want := `"github:example/alpha" is not an ACR package: agent-plugin.yaml: decode package: decoder\u000a\u001b\u202e: ` + strings.Repeat("detail ", 30) + "; repair the source package; complete producer stage 0: run 'acr migrate tessl-plugin' in the producer repository, publish a stable release with 'acr publish', then re-run 'acr migrate tessl'"
+	want := `"github:example/alpha" is not an ACR package: agent-plugin.yaml: decode package: decoder\u000a\u001b\u202e: ` + strings.Repeat("detail ", 30) + "; repair the source package; " + sourceNotPublishedRemedy
 	if !errors.Is(err, original) || err.Error() != want {
 		t.Fatal("escaped consumer message differs or original cause lost")
 	}

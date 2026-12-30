@@ -1,6 +1,7 @@
 package realizeapp
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -26,7 +28,7 @@ func hasCarriedAntigravity(carried realize.Ledger) bool {
 
 // When Antigravity is selected, delegated rules must be produced in this run.
 // Carried ownership can cause duplicate delivery but cannot prove current delivery.
-func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Intent, scoped, carried realize.Ledger, snapshot adapter.Snapshot, selected []string, temporarySelection bool) error {
+func verifyAntigravitySurfaces(project string, packages []adapter.Package, intents []realize.Intent, scoped, carried realize.Ledger, snapshot adapter.Snapshot, selected []string, temporarySelection bool) error {
 	selectedAntigravity := slices.Contains(selected, "antigravity")
 	// A companion-only run need not produce artifacts for Antigravity, but
 	// must keep delivering rules whose root host this run owns.
@@ -109,17 +111,17 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 		})
 		if needsRoot && len(p.Manifest.Artifacts.Rules) > 0 && !slices.Contains(hosts[p.Source], adapter.AntigravityRuleFile) {
 			if slices.Contains(hosts[p.Source], "AGENTS.override.md") {
-				return fmt.Errorf("Antigravity reads package rules from root AGENTS.md. Create a regular root AGENTS.md if missing. Add @AGENTS.md to AGENTS.override.md, then run acr realize --dry-run")
+				return fmt.Errorf("Antigravity reads package rules from root AGENTS.md. Create a regular root AGENTS.md if missing. Add @AGENTS.md to AGENTS.override.md, then run %s", cli.ProjectCommand(project, "acr", "realize", "--dry-run"))
 			}
 			redirected := slices.ContainsFunc(hosts[p.Source], func(host string) bool { return host != "CLAUDE.md" && host != ".claude/CLAUDE.md" })
 			if redirected {
-				return fmt.Errorf("Antigravity rules from %s are redirected to %q. Copy any instructions that must still load automatically into root AGENTS.md, creating it if missing. For Claude Code, replace the standalone @imports in CLAUDE.md with @AGENTS.md, or in .claude/CLAUDE.md with @../AGENTS.md. If root AGENTS.md has a standalone @include that redirects package rules, replace it with an ordinary Markdown link. Then run acr realize --dry-run", p.Source, hosts[p.Source])
+				return fmt.Errorf("Antigravity rules from %s are redirected to %q. Copy any instructions that must still load automatically into root AGENTS.md, creating it if missing. For Claude Code, replace the standalone @imports in CLAUDE.md with @AGENTS.md, or in .claude/CLAUDE.md with @../AGENTS.md. If root AGENTS.md has a standalone @include that redirects package rules, replace it with an ordinary Markdown link. Then run %s", p.Source, hosts[p.Source], cli.ProjectCommand(project, "acr", "realize", "--dry-run"))
 			}
 			return diagnostic.WithAdvice(fmt.Errorf("Antigravity rules from %s are planned in %q", p.Source, hosts[p.Source]), "select Codex with a root AGENTS.md host or configure Claude to share AGENTS.md")
 		}
 		artifacts := p.Manifest.Artifacts
 		if temporarySelection && !nativeAntigravity && len(artifacts.Rules)+len(artifacts.Skills)+len(artifacts.Scripts) > 0 {
-			return errTemporaryAntigravity
+			return diagnostic.WithAdvice(errors.New("temporary Antigravity selection has no native hook ownership to record its delegated artifacts."), "Add antigravity to agents.yaml and run "+cli.ProjectCommand(project, "acr", "realize")+" without --agent")
 		}
 	}
 	if len(rootRules) != 0 {
@@ -149,15 +151,3 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 	}
 	return nil
 }
-
-const antigravityCause = "temporary Antigravity selection has no native hook ownership to record its delegated artifacts."
-const antigravityFix = "Add antigravity to agents.yaml and run acr realize without --agent"
-
-type temporaryAntigravityError struct{}
-
-func (*temporaryAntigravityError) Error() string { return antigravityCause + " " + antigravityFix }
-func (*temporaryAntigravityError) TextMessage() string {
-	return antigravityCause + "\n" + antigravityFix
-}
-
-var errTemporaryAntigravity = &temporaryAntigravityError{}

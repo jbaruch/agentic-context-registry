@@ -22,6 +22,7 @@ import (
 type LocalSourceError struct {
 	Code             string
 	Err              error
+	path             string
 	storeUnavailable bool
 }
 
@@ -41,21 +42,13 @@ func localNameMismatch(declaration Declaration, source string) error {
 	return &LocalSourceError{Code: cli.CodeLocalSourceChanged, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: manifest identifies %s", declaration.Source, declaration.Path, source), "Restore the original package name or remove the old declaration before installing the renamed package")}
 }
 
-func (declaration Declaration) authorizeCommand(project string) string {
-	return cli.ProjectCommand(project, "acr", "install", "file:"+declaration.Path, "--lock-only")
-}
-
 func localError(project, code string, declaration Declaration, err error) error {
-	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`, then retry the project install.", declaration.authorizeCommand(project))
+	local := &LocalSourceError{Code: code, path: declaration.Path, Err: fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)}
+	advice := "To authorize and refresh this directory, run " + repairCommand(project, local)
 	if code == cli.CodeLocalSourceUnavailable {
 		advice = "Restore the local directory first. " + advice
 	}
-	if declaration.Source != "" {
-		release := cli.ProjectCommand(project, "acr", "install", declaration.Source)
-		remove := cli.ProjectCommand(project, "acr", "uninstall", declaration.Source)
-		advice += fmt.Sprintf(" To use a release, run `%s`. To remove the dependency, run `%s`.", release, remove)
-	}
-	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)}
+	return diagnostic.WithAdvice(local, advice)
 }
 
 func validateLocalPath(requested, value string) error {
@@ -358,7 +351,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		if index, found := findDeclaration(state.Project.Dependencies, locked.Source); found {
 			previous := state.Project.Dependencies[index]
 			if previous.Hold != nil {
-				return diagnostic.WithAdvice(fmt.Errorf("%s has a rollback hold", locked.Source), fmt.Sprintf("run 'acr resume %s' or install its pin with --pin first", locked.Source))
+				return diagnostic.WithAdvice(fmt.Errorf("%s has a rollback hold", locked.Source), fmt.Sprintf("run `%s` or install its pin with --pin first", cli.ProjectCommand(project, "acr", "resume", locked.Source)))
 			}
 			declaration.Extra = previous.Extra
 			state.Project.Dependencies[index] = declaration
