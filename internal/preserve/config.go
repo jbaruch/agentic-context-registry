@@ -346,30 +346,6 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 	return previous, nil
 }
 
-// MatchingConfigEntries returns planned entries identifiable by a unique
-// matching value in the live document, using the ordinary ownership hashes.
-func MatchingConfigEntries(format adapter.ConfigFormat, file adapter.ObservedFile, planned []realize.Entry) ([]realize.Entry, error) {
-	document, err := parseConfigDocument(format, file.Path, file.Content, false)
-	if err != nil {
-		return nil, err
-	}
-	counts := map[string]int{}
-	for _, location := range document.locations() {
-		hashes := entryHashes(format, location)
-		slices.Sort(hashes)
-		for _, hash := range slices.Compact(hashes) {
-			counts[hash]++
-		}
-	}
-	var matches []realize.Entry
-	for _, entry := range planned {
-		if counts[entry.ManagedHash] == 1 {
-			matches = append(matches, entry)
-		}
-	}
-	return matches, nil
-}
-
 // entryHashes returns every managed hash that identifies a current entry: its
 // exact raw value and, for JSON, its whitespace-compacted value and its
 // canonical value. Another tool that rewrites a shared JSON file, such as a

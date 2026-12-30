@@ -31,11 +31,8 @@ func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 	}
 	// Ordinary dependency rewrites can retire entire declarations or holds.
 	// Preserve the source for selection changes and additive installs.
-	if len(next.Dependencies) < len(old.Dependencies) {
-		return encoded, nil
-	}
 	if slices.Equal(old.Agents, next.Agents) && old.SharedSkills == next.SharedSkills && !reflect.DeepEqual(old.Dependencies, next.Dependencies) {
-		if len(next.Dependencies) == len(old.Dependencies) && !onlyLocalPathsChanged(old.Dependencies, next.Dependencies) {
+		if len(next.Dependencies) <= len(old.Dependencies) && !onlyLocalPathsChanged(old.Dependencies, next.Dependencies) {
 			return encoded, nil
 		}
 		// A canonical input has no authored layout or comments to retain.

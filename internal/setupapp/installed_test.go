@@ -697,59 +697,6 @@ func TestMissingLockUninstallRefusesBeforeOfferingAgents(t *testing.T) {
 	}
 }
 
-func TestEditedHookRefusalKeepsAgentSelection(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("local package installs require Unix")
-	}
-	for _, tc := range []struct{ agent, hooksRoot, offer string }{
-		{"claude-code", ".claude", "codex"}, {"cursor", ".cursor", "codex"},
-		{"codex", ".codex", "claude"}, {"antigravity", ".agent", "codex"},
-		{"grok", ".grok", "cursor-agent"}, {"copilot", ".github", "codex"},
-	} {
-		t.Run(tc.agent, func(t *testing.T) {
-			t.Setenv("ACR_STATE_HOME", t.TempDir())
-			root := configuredProject(t, fmt.Sprintf("schemaVersion: 13\nagents: [%s]\nsharedSkills: %t\nfreshness: none\n", tc.agent, tc.agent == "antigravity"))
-			if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
-				t.Fatalf("git init: %s: %v", out, err)
-			}
-			source := t.TempDir()
-			writeTestFile(t, filepath.Join(source, "agent-plugin.yaml"), "schemaVersion: 1\nname: example/local\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/local\nartifacts:\n  hooks:\n    - id: start\n      event: session-start\n      path: start.sh\n")
-			if err := os.WriteFile(filepath.Join(source, "start.sh"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
-				t.Fatal(err)
-			}
-			prompt := yesPrompter()
-			app := installedApplication(realizeapp.NewApplication(nil), prompt, nil, tc.offer)
-			run := func(args ...string) {
-				t.Helper()
-				if _, diag, code := runSetupCLI(t, app, append(args, "--project", root, "--non-interactive")...); code != 0 {
-					t.Fatalf("%s: %d %s", args, code, diag)
-				}
-			}
-			run("install", "file:"+source)
-			hook := tc.hooksRoot + "/hooks/acr__example__local__start/start.sh"
-			writeTestFile(t, filepath.Join(root, hook), "#!/bin/sh\n# owner edit\n")
-			before := hashTree(t, root)
-			_, diag, code := runSetupCLI(t, app, "uninstall", "example/local", "--project", root)
-			if code != cli.ExitConflict || !strings.Contains(diag, hook) {
-				t.Fatalf("uninstall: %d %s", code, diag)
-			}
-			if _, asked := prompt.question("unselected-agents"); !asked {
-				t.Fatal("fixture did not offer to add an agent")
-			}
-			if !reflect.DeepEqual(before, hashTree(t, root)) {
-				t.Errorf("refusal changed project files: %s", diag)
-			}
-			writeTestFile(t, filepath.Join(root, hook), "#!/bin/sh\nexit 0\n")
-			if _, diag, code := runSetupCLI(t, app, "uninstall", "example/local", "--project", root); code != cli.ExitSuccess {
-				t.Fatalf("retry uninstall: %d %s", code, diag)
-			}
-			if got := loadedProject(t, root); len(got.Agents) != 2 || len(got.Dependencies) != 0 {
-				t.Fatalf("retry did not commit selection with removal: %+v", got)
-			}
-		})
-	}
-}
-
 // An interactive terminal with --non-interactive reports the notice and the
 // command, and never asks.
 func TestInteractiveNonInteractiveFlagReportsWithoutAsking(t *testing.T) {
@@ -1118,20 +1065,25 @@ func TestMalformedLockAfterYesKeepsRealizeAdvice(t *testing.T) {
 func TestFailedCommandAfterYesSaysToRealize(t *testing.T) {
 	t.Parallel()
 
-	root := storedProject(t)
-	inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed", Message: "fetch interrupted"}}}}
-	application := installedApplication(inner, yesPrompter(), nil, "claude")
+	for _, args := range [][]string{{"update"}, {"uninstall", "example/pkg"}} {
+		t.Run(args[0], func(t *testing.T) {
+			root := storedProject(t)
+			writeTestFile(t, filepath.Join(root, dependency.LockFilename), "schemaVersion: 2\n")
+			inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed", Message: "fetch interrupted"}}}}
+			application := installedApplication(inner, yesPrompter(), nil, "claude")
 
-	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
+			_, stderr, exitCode := runSetupCLI(t, application, append(args, "--project", root)...)
 
-	if exitCode == cli.ExitSuccess {
-		t.Fatalf("exit = %d, want the command's failure", exitCode)
-	}
-	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"claude-code", "codex"}) {
-		t.Fatalf("agents = %#v, want the yes kept", got)
-	}
-	if strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize'") {
-		t.Fatalf("stderr = %q, want one notice naming the selection and acr realize", stderr)
+			if exitCode == cli.ExitSuccess {
+				t.Fatalf("exit = %d, want the command's failure", exitCode)
+			}
+			if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"claude-code", "codex"}) {
+				t.Fatalf("agents = %#v, want the yes kept", got)
+			}
+			if strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize'") {
+				t.Fatalf("stderr = %q, want one notice naming the selection and acr realize", stderr)
+			}
+		})
 	}
 }
 

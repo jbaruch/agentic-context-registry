@@ -611,13 +611,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if comparisonErr != nil {
 			return Result{}, comparisonErr
 		}
-		// A partially verified config has a removal-only intent. Render the
-		// survivor preview with the same unowned view used to discover it.
-		if removal != nil && len(removal.edited) > 0 {
-			comparison.Targets = slices.DeleteFunc(slices.Clone(comparison.Targets), func(target realize.Target) bool {
-				return slices.ContainsFunc(removal.edited, func(intent realize.Intent) bool { return intent.Path == target.Path })
-			})
-		}
 		render := coordinator.RealizeWithNotices
 		if service.publicationLayout {
 			render = coordinator.RenderForPublication
@@ -722,14 +715,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity); err != nil {
 			return Result{}, err
 		}
-	}
-	if removal != nil && len(removal.edited) > 0 {
-		replacements := make(map[string]bool, len(removal.edited))
-		for _, intent := range removal.edited {
-			replacements[intent.Path] = true
-		}
-		intents = slices.DeleteFunc(intents, func(intent realize.Intent) bool { return replacements[intent.Path] })
-		intents = append(intents, removal.edited...)
 	}
 	// An upgrade on a still-enabled surface must retain ownership
 	// of an omitted tracked whole file. Standalone scripts, uninstall and surface
@@ -1322,18 +1307,19 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 	return adapters, ids, nil
 }
 
+var nativeHookFormats = map[string]adapter.ConfigFormat{
+	".claude/settings.json": adapter.ConfigJSON,
+	".codex/config.toml":    adapter.ConfigTOML,
+	".cursor/hooks.json":    adapter.ConfigJSON,
+	".agent/hooks.json":     adapter.ConfigJSON,
+	grok.HooksConfig:        adapter.ConfigJSON,
+	copilot.HooksConfig:     adapter.ConfigJSON,
+}
+
 func priorConfigOptions(previous realize.Ledger) map[string]adapter.TargetOptions {
-	formats := map[string]adapter.ConfigFormat{
-		".claude/settings.json": adapter.ConfigJSON,
-		".codex/config.toml":    adapter.ConfigTOML,
-		".cursor/hooks.json":    adapter.ConfigJSON,
-		".agent/hooks.json":     adapter.ConfigJSON,
-		grok.HooksConfig:        adapter.ConfigJSON,
-		copilot.HooksConfig:     adapter.ConfigJSON,
-	}
 	options := make(map[string]adapter.TargetOptions)
 	for _, target := range previous.Targets {
-		format, known := formats[target.Path]
+		format, known := nativeHookFormats[target.Path]
 		if !known || !hasStructuredEntry(target.Entries) {
 			continue
 		}

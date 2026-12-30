@@ -1,6 +1,7 @@
 package realizeapp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -16,123 +18,119 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-const restoreUninstallLock = "Nothing was written. Restore the reviewed .agents/registry.lock and retry uninstall."
+func missingLockRefusal(ctx context.Context, cause error, reason, command string) error {
+	failure := cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict}
+	if cause != nil {
+		var classified *cli.Error
+		if errors.As(realizationError(ctx, cause, cli.CommandUninstall), &classified) {
+			failure = *classified
+		}
+	}
+	failure.Cause, failure.TextMessage = cause, ""
+	failure.Message = "Nothing was written. " + reason + "\n" + command
+	return cli.NewActionableError(failure)
+}
 
-// Plan the declared installation without applying it. Only adopt targets
-// already present exactly as planned, before planning the ordinary prune.
-func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, state *dependency.State, removal *uninstallRecovery) ([]adapter.Notice, error) {
-	if len(state.Project.Agents) == 0 {
-		return nil, nil
+// Use the ordinary removal planner only after the preview accounts for the
+// installed package. A partial match cannot authorize a prune.
+func (service *Service) rebuildOwnership(ctx context.Context, root *os.Root, state *dependency.State, source string, lockOnly bool) error {
+	retry := cli.RecoveryCommand(ctx, cli.CommandUninstall, nil)
+	refuse := func(err error, reason string) error {
+		return missingLockRefusal(ctx, err, reason+" Restore the reviewed .agents/registry.lock and retry.", retry)
 	}
 	preview, err := service.runRootStateFrom(ctx, root, *state, nil, *state, nil, realize.ModeDryRun, nil, nil, nil, nil)
 	if err != nil {
-		var planConflict *realize.ConflictError
-		var contentConflict *preserve.ConflictError
 		var incompatible *manifest.CompatibilityError
-		if errors.As(err, &planConflict) || errors.As(err, &contentConflict) || errors.As(err, &incompatible) {
-			return nil, diagnostic.WithAdvice(err, restoreUninstallLock)
+		var unavailable *MaterializationError
+		switch {
+		case errors.As(err, &incompatible):
+			return missingLockRefusal(ctx, err, fmt.Sprintf("%s on %s: %s. Retry on a supported host.", incompatible.Source, incompatible.TargetOS, incompatible.Reason), retry)
+		case errors.As(err, &unavailable):
+			return lockRebuildError(ctx, err, *state)
+		default:
+			return refuse(err, diagnostic.Escape(err.Error()))
 		}
-		return nil, err
 	}
-	snapshot := adapter.SnapshotFromRoot(root)
-	evidence, err := readCheckoutEvidence(ctx, root, preview.Plan.NextLedger, realize.ModeDryRun)
+	ledger := preview.Plan.NextLedger
+	evidence, err := readCheckoutEvidence(ctx, root, ledger, realize.ModeDryRun)
 	if err != nil {
-		return nil, err
+		return refuse(err, diagnostic.Escape(err.Error()))
 	}
-	planned := make(map[string]realize.Target, len(preview.Plan.NextLedger.Targets))
-	for _, target := range preview.Plan.NextLedger.Targets {
+	planned := make(map[string]realize.Target, len(ledger.Targets))
+	for _, target := range ledger.Targets {
 		planned[target.Path] = target
+	}
+	tracked, err := realize.RootTrackedPaths(ctx, root, slices.Sorted(maps.Keys(planned)))
+	if err != nil {
+		return refuse(err, diagnostic.Escape(err.Error()))
 	}
 	for _, prior := range evidence.bound.Targets {
 		for _, entry := range prior.Entries {
-			if removedEntry(entry, removal.source, false) && !slices.ContainsFunc(planned[prior.Path].Entries, func(e realize.Entry) bool {
+			if removedEntry(entry, source, false) && !slices.ContainsFunc(planned[prior.Path].Entries, func(e realize.Entry) bool {
 				return e.Source == entry.Source && e.ArtifactID == entry.ArtifactID && e.ArtifactKind == entry.ArtifactKind && e.SourcePath == entry.SourcePath && e.Adapter == entry.Adapter
 			}) {
-				return nil, missingLockConflict(prior.Path, "the resolved package no longer declares this installed artifact")
+				return refuse(nil, "The resolved package no longer declares the installed artifact at "+prior.Path+".")
 			}
 		}
 	}
-	ledger := evidence.comparison
-	ledger.Targets = nil
-	formats := priorConfigOptions(preview.Plan.NextLedger)
-	tracked, err := realize.RootTrackedPaths(ctx, root, slices.Collect(maps.Keys(formats)))
-	if err != nil {
-		return nil, err
-	}
-	var kept []adapter.Notice
-	for _, target := range evidence.comparison.Targets {
+	snapshot := adapter.SnapshotFromRoot(root)
+	found := false
+	ledger = evidence.comparison
+	for i, target := range ledger.Targets {
 		file, err := snapshot.ReadFile(target.Path)
+		if errors.Is(err, os.ErrNotExist) {
+			return missingLockRefusal(ctx, nil, "Missing installed output at "+target.Path+". To establish ownership, install the declared packages:",
+				"acr install --project "+diagnostic.SingleQuote(root.Name()))
+		}
+		if err != nil || file.Hash != target.OutputHash || uint32(file.Mode.Perm()) != target.Mode {
+			return refuse(err, "Cannot verify installed output at "+target.Path+".")
+		}
+		if tracked[target.Path] || state.Project.TrackRealized {
+			if !slices.ContainsFunc(evidence.bound.Targets, func(t realize.Target) bool {
+				return t.Path == target.Path && t.OutputHash == file.Hash && t.Mode == target.Mode
+			}) {
+				return refuse(nil, "Tracked output at "+target.Path+" lacks a matching checkout receipt.")
+			}
+			if hasStructuredEntry(target.Entries) {
+				ledger.Targets[i].Ownership = realize.OwnershipShared
+				ledger.Targets[i].Excluded = false
+			}
+		}
+		for _, entry := range target.Entries {
+			if removedEntry(entry, source, false) {
+				found = true
+				if lockOnly && entry.ArtifactKind == realize.ArtifactStructuredEntry {
+					return missingLockRefusal(ctx, nil, "A package hook is still registered. Retry without --lock-only:",
+						"acr uninstall --project "+diagnostic.SingleQuote(root.Name())+" -- "+diagnostic.ShellQuote(source))
+				}
+			}
+		}
+	}
+	if !found {
+		return refuse(nil, "Cannot verify any installed output for "+source+".")
+	}
+	// A newer release or agent selection may omit a live hook. Remove all
+	// previewed entries in memory and look for ACR hooks left unaccounted for.
+	for _, path := range slices.Sorted(maps.Keys(nativeHookFormats)) {
+		file, err := snapshot.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return refuse(err, "Cannot inspect "+path+".")
 		}
-		if tracked[target.Path] && hasStructuredEntry(target.Entries) {
+		remainder := file.Content
+		if target := planned[path]; hasStructuredEntry(target.Entries) {
 			target.Ownership = realize.OwnershipShared
-			target.Excluded = false
-		}
-		if file.Hash != target.OutputHash || uint32(file.Mode.Perm()) != target.Mode {
-			if slices.ContainsFunc(target.Entries, func(e realize.Entry) bool {
-				return e.ArtifactKind == realize.ArtifactManagedBlock && removedEntry(e, removal.source, false)
-			}) {
-				if err := preserve.VerifyMarkdownProjectOwnership(target.Path, file.Content, &target); err != nil {
-					return nil, diagnostic.WithAdvice(err, restoreUninstallLock)
-				}
-				target.Ownership = realize.OwnershipShared
-				target.Excluded = false
-				target.OutputHash = file.Hash
-				target.Mode = uint32(file.Mode.Perm())
-				ledger.Targets = append(ledger.Targets, target)
-				continue
+			intent, _, err := adapter.CompilePackageRemoval(ctx, snapshot, preserve.NewCompiler(), target, nil, adapter.TargetOptions{ConfigFormat: nativeHookFormats[path]})
+			if err != nil {
+				return refuse(err, "Cannot verify registrations at "+path+".")
 			}
-			if options, ok := formats[target.Path]; ok {
-				matches, err := preserve.MatchingConfigEntries(options.ConfigFormat, file, target.Entries)
-				if err != nil {
-					return nil, err
-				}
-				for _, entry := range target.Entries {
-					if slices.Contains(matches, entry) {
-						continue
-					}
-					if removedEntry(entry, removal.source, false) {
-						return nil, missingLockConflict(target.Path, "cannot verify the departing package’s hook registration")
-					}
-					kept = append(kept, adapter.Notice{Code: "uninstall_unverified_hook", Path: target.Path,
-						Message: fmt.Sprintf("Could not verify %s hook %s. Review its existing registration before running acr realize.", entry.Source, entry.ArtifactID)})
-				}
-				if len(matches) > 0 {
-					target.Entries = matches
-					target.Ownership = realize.OwnershipShared
-					target.Excluded = false
-					target.Mode = uint32(file.Mode.Perm())
-					target.OutputHash = file.Hash
-					ledger.Targets = append(ledger.Targets, target)
-					retained := slices.DeleteFunc(slices.Clone(matches), func(entry realize.Entry) bool {
-						return removedEntry(entry, removal.source, false)
-					})
-					intent, notices, err := adapter.CompilePackageRemoval(ctx, snapshot, preserve.NewCompiler(), target, retained, options)
-					if err != nil {
-						return nil, err
-					}
-					removal.edited = append(removal.edited, *intent)
-					kept = append(kept, notices...)
-					continue
-				}
-			}
-			removal.edited = append(removal.edited, realize.Intent{Action: realize.ActionPreserve, Path: target.Path, Owner: target.Owner})
-			kept = append(kept, adapter.Notice{Code: "uninstall_kept_edit", Path: target.Path, Message: "Kept edited target. Back up your edits before running acr realize, install or update."})
-			continue
+			remainder = intent.Content
 		}
-		ledger.Targets = append(ledger.Targets, target)
+		if bytes.Contains(remainder, []byte("acr__")) {
+			return refuse(nil, "Cannot account for every ACR registration at "+path+".")
+		}
 	}
-	ledger.SchemaVersion = ledger.RequiredSchemaVersion()
-	return kept, state.Lock.RecoverRealization(ledger)
-}
-
-func missingLockConflict(path, reason string) error {
-	return &realize.ConflictError{Operations: []realize.Operation{{
-		Kind: realize.OperationConflict, Path: path, Reason: reason + "; " + restoreUninstallLock,
-		Advice: restoreUninstallLock,
-	}}}
+	return state.Lock.RecoverRealization(ledger)
 }
