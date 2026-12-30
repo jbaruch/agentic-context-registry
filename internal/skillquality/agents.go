@@ -126,7 +126,7 @@ func disableCopilotMCP(ctx context.Context, cmd *exec.Cmd) error {
 	return nil
 }
 
-func (r agentRunner) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
+func (r agentRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage) ([]byte, string, error) {
 	name := r.input.SkillReviewRunner
 	path, err := reviewExecutable(ctx, *r.input)
 	if err != nil {
@@ -159,6 +159,6 @@ func (r agentRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 		args = append(args, "--model", model)
 	}
 	return runNativeReview(ctx, r.input, name, path, args, prompt, func(reader io.Reader) ([]byte, string, error) {
-		return readAgentReview(reader, name, parse)
+		return readAgentReview(reader, name, parse, usage)
 	})
 }

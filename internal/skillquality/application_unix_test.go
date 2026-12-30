@@ -140,7 +140,7 @@ printf '%s\n' '`+claudeInit+`' '{"type":"result","subtype":"success","is_error":
 		}
 		t.Error("child never opened the FIFO")
 	})
-	response, model, err := claudeRunner{executable: path}.run(t.Context(), nil)
+	response, model, err := claudeRunner{executable: path}.run(t.Context(), nil, &runnerUsage{})
 	if err != nil || string(response) != "{}" || model != "fixture-model" {
 		t.Fatalf("completed review lost: response=%q model=%q err=%v", response, model, err)
 	}

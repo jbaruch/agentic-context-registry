@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,7 +56,7 @@ printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt"
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
 	r.input = &cli.Invocation{ProjectDirectory: project, SkillPath: "demo"}
-	response, model, err := r.run(t.Context(), []byte(reviewSkill))
+	response, model, err := r.run(t.Context(), []byte(reviewSkill), &runnerUsage{})
 	if err != nil || !json.Valid(response) || model != "native-scorer" {
 		t.Fatalf("native review failed: model=%q err=%v", model, err)
 	}
@@ -91,7 +92,7 @@ func TestClaudeStderrOnlyFailure(t *testing.T) {
 		{"private-output", "exited unsuccessfully"},
 	} {
 		r := claudeRunner{executable: claudeScript(t, "echo '"+tc.message+"' >&2\nexit 1")}
-		_, _, err := r.run(t.Context(), nil)
+		_, _, err := r.run(t.Context(), nil, &runnerUsage{})
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.want) ||
 			strings.Contains(err.Error(), "private-output") || strings.Contains(err.Error(), "login") {
 			t.Errorf("stderr-only failure: %v", err)
@@ -136,7 +137,7 @@ func TestClaudeNativeFailures(t *testing.T) {
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			response, model, err := r.run(ctx, []byte("fixture"))
+			response, model, err := r.run(ctx, []byte("fixture"), &runnerUsage{})
 			if tc.canceled && !errors.Is(err, context.Canceled) {
 				t.Fatalf("run with canceled context: got %v, want context.Canceled", err)
 			}
@@ -238,5 +239,48 @@ func TestClaudeReviewInterruption(t *testing.T) {
 	exit, _, stderr := runReviewFixture(t, filepath.Dir(path), project, "interrupt", "SKILL.md", "--runner", "claude")
 	if exit != 1 || !strings.Contains(stderr, "context canceled") {
 		t.Fatalf("interruption: %d %s", exit, stderr)
+	}
+}
+
+func TestClaudeReviewUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer, subtype string
+		exit                  int
+	}{
+		{"score", goodAnswer, "success", 0},
+		{"invalid answer", "{}", "success", 1},
+		{"native validation failure", "null", "error_max_structured_output_retries", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
+			_, path := fakeClaude(t, "/bin/cat >/dev/null\n/bin/cat \"$0.events\"")
+			event, err := json.Marshal(map[string]any{
+				"type": "result", "subtype": tc.subtype, "is_error": tc.subtype != "success", "structured_output": json.RawMessage(tc.answer),
+				"usage": map[string]int{"input_tokens": 17, "cache_read_input_tokens": 0, "output_tokens": 9}, "total_cost_usd": 0.012,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, path+".events", claudeInit+"\n"+string(event))
+			exit, stdout, stderr := runReviewFixture(t, filepath.Dir(path), project, "", "SKILL.md", "--runner", "claude")
+			var envelope struct {
+				Result struct {
+					Usage        map[string]int
+					TotalCostUSD float64 `json:"total_cost_usd"`
+					Total        json.RawMessage
+				}
+			}
+			if exit != tc.exit || json.Unmarshal([]byte(stdout+stderr), &envelope) != nil {
+				t.Fatalf("exit %d: %s %s", exit, stdout, stderr)
+			}
+			r := envelope.Result
+			if !maps.Equal(r.Usage, map[string]int{"input_tokens": 17, "cache_read_input_tokens": 0, "output_tokens": 9}) || r.TotalCostUSD != 0.012 {
+				t.Fatalf("lost native accounting: %+v", r)
+			}
+			if tc.exit == 1 && (stdout != "" || !strings.Contains(stderr, "review_response_invalid") || r.Total != nil) {
+				t.Fatalf("unusable answer: %s %s", stdout, stderr)
+			}
+		})
 	}
 }

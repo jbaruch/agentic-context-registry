@@ -10,6 +10,7 @@ import (
 )
 
 type agentReview struct {
+	usage  *runnerUsage
 	runner string
 	model  string
 	text   string
@@ -50,9 +51,9 @@ func (s reviewStream) Err() error {
 	return nil
 }
 
-func readAgentReview(reader io.Reader, runner string, parse func([]byte, *agentReview) error) ([]byte, string, error) {
+func readAgentReview(reader io.Reader, runner string, parse func([]byte, *agentReview) error, usage *runnerUsage) ([]byte, string, error) {
 	s := reviewScanner(reader)
-	review := agentReview{runner: runner}
+	review := agentReview{runner: runner, usage: usage}
 	for s.Scan() {
 		if review.done {
 			return nil, "", errInvalidResponse
@@ -75,6 +76,7 @@ func readAgentReview(reader io.Reader, runner string, parse func([]byte, *agentR
 
 func cursorOrGrokEvent(line []byte, review *agentReview) error {
 	var e struct {
+		runnerUsage
 		Type    string `json:"type"`
 		Subtype string `json:"subtype"`
 		Model   string `json:"model"`
@@ -115,6 +117,10 @@ func cursorOrGrokEvent(line []byte, review *agentReview) error {
 		return nil
 	case "thinking", "retry":
 	case "result":
+		*review.usage = e.runnerUsage
+		if review.runner == "grok" && e.Subtype == "error_max_structured_output_retries" {
+			return fmt.Errorf("%w: Grok could not produce the structured answer", errInvalidResponse)
+		}
 		if e.Error || e.Subtype != "success" {
 			return errAgentFailed
 		}
@@ -149,6 +155,7 @@ func antigravityEvent(line []byte, review *agentReview) error {
 			Subagent jsontext.Value `json:"subagent_info"`
 		} `json:"step_update"`
 		Result struct {
+			runnerUsage
 			Status string         `json:"status"`
 			Output jsontext.Value `json:"structured_output"`
 		} `json:"result"`
@@ -169,6 +176,7 @@ func antigravityEvent(line []byte, review *agentReview) error {
 			return errAgentActivity
 		}
 	case "result":
+		*review.usage = e.Result.runnerUsage
 		if e.Result.Status != "SUCCESS" {
 			return errAgentFailed
 		}
@@ -181,6 +189,7 @@ func antigravityEvent(line []byte, review *agentReview) error {
 
 func copilotEvent(line []byte, review *agentReview) error {
 	var e struct {
+		runnerUsage
 		Type string `json:"type"`
 		Data struct {
 			Model        string `json:"model"`
@@ -229,6 +238,7 @@ func copilotEvent(line []byte, review *agentReview) error {
 		}
 		return errAgentFailed
 	case "result":
+		*review.usage = e.runnerUsage
 		if e.Exit == nil {
 			return errInvalidResponse
 		}

@@ -45,7 +45,7 @@ const reviewSkill = "# Review\r\nSend the result.\r\n\r\n  [do not read](hidden.
 
 type fakeReview func(context.Context, []byte) ([]byte, string, error)
 
-func (fake fakeReview) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
+func (fake fakeReview) run(ctx context.Context, prompt []byte, _ *runnerUsage) ([]byte, string, error) {
 	return fake(ctx, prompt)
 }
 

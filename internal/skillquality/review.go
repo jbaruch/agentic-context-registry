@@ -30,7 +30,7 @@ const (
 )
 
 type reviewRunner interface {
-	run(ctx context.Context, prompt []byte) (response []byte, model string, err error)
+	run(ctx context.Context, prompt []byte, usage *runnerUsage) (response []byte, model string, err error)
 }
 
 type rating struct {
@@ -79,7 +79,14 @@ type reviewAnswer struct {
 	HighestValue jsontext.Value `json:"highest_value_change"`
 }
 
+// Terminal accounting comes from the native envelope, outside the model answer.
+type runnerUsage struct {
+	Usage        map[string]jsontext.Value `json:"usage,omitempty"`
+	TotalCostUSD *float64                  `json:"total_cost_usd,omitempty"`
+}
+
 type reviewResult struct {
+	runnerUsage
 	RubricVersion string `json:"rubric_version"`
 	Runner        string `json:"runner"`
 	Model         string `json:"model,omitzero"`
@@ -115,32 +122,37 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 	if err != nil {
 		return cli.Result{}, skillReadError(invocation.SkillPath, err)
 	}
-	response, model, err := runner.run(ctx, prompt)
+	var usage runnerUsage
+	response, model, err := runner.run(ctx, prompt, &usage)
+	var receipt cli.Result
+	if len(usage.Usage) != 0 || usage.TotalCostUSD != nil {
+		receipt.Value = usage
+	}
 	if err != nil {
 		if errors.Is(err, errInvalidResponse) {
-			return cli.Result{}, invalidReview(err)
+			return receipt, invalidReview(err)
 		}
 		if errors.Is(err, context.Canceled) {
-			return cli.Result{}, adviceRefusal(cli.ExitOperational, "review_runner_unavailable",
+			return receipt, adviceRefusal(cli.ExitOperational, "review_runner_unavailable",
 				fmt.Sprintf("%s review interrupted (%s)", invocation.SkillReviewRunner, err), "To score this skill, run the review again.", err)
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("%s review interrupted (%s)", invocation.SkillReviewRunner, err)
+			return receipt, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("%s review interrupted (%s)", invocation.SkillReviewRunner, err)
 		}
-		return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
+		return receipt, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
 	}
 	answer, total, err := parseReview(response, lines, invocation.SkillReviewRunner == "cursor" || invocation.SkillReviewRunner == "copilot")
 	if err != nil {
-		return cli.Result{}, invalidReview(err)
+		return receipt, invalidReview(err)
 	}
 	if model == "" {
 		model = invocation.SkillReviewModel
 	}
 	if model != "" && !brief(model, 100) {
-		return cli.Result{}, invalidReview(errors.New("invalid model name in review"))
+		return receipt, invalidReview(errors.New("invalid model name in review"))
 	}
 	out := reviewResult{
-		RubricVersion: rubricVersion, Runner: invocation.SkillReviewRunner, Model: model,
+		runnerUsage: usage, RubricVersion: rubricVersion, Runner: invocation.SkillReviewRunner, Model: model,
 		InputDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
 		Total:       total, MaxTotal: 16, reviewAnswer: answer,
 	}

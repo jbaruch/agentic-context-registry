@@ -87,7 +87,7 @@ func TestAgentReviews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const result = `{"type":"result","subtype":"success","is_error":false,"result":%s}`
+	const result = `{"type":"result","subtype":"success","is_error":false,"result":%s,"usage":{"inputTokens":17}}`
 	for _, agent := range []struct {
 		name, exe, header, finish, tool, failed string
 		flags                                   []string
@@ -104,13 +104,13 @@ func TestAgentReviews(t *testing.T) {
 		},
 		{
 			name: "grok", exe: "grok",
-			header: `{"type":"system","subtype":"init","model":"reported"}`, finish: `{"type":"result","subtype":"success","structured_output":%s}`,
+			header: `{"type":"system","subtype":"init","model":"reported"}`, finish: `{"type":"result","subtype":"success","structured_output":%s,"usage":{"input_tokens":17}}`,
 			tool: `{"type":"tool_call"}`, failed: `{"type":"result","subtype":"error","is_error":true}`,
 			flags: []string{"--json-schema\n" + string(reviewSchema), "--tools\n", "--deny\nMCPTool", "--deny\nBash", "--deny\nRead", "--deny\nGrep", "--deny\nEdit", "--deny\nWebFetch", "--deny\nWebSearch", "--sandbox\nstrict", "--no-memory", "--no-subagents"},
 		},
 		{
 			name: "antigravity", exe: "agy", header: `{"event":"init","init":{"model":"reported"}}`,
-			finish: `{"event":"result","result":{"status":"SUCCESS","structured_output":%s}}`,
+			finish: `{"event":"result","result":{"status":"SUCCESS","structured_output":%s,"usage":{"input_tokens":17}}}`,
 			tool:   `{"event":"step_update","step_update":{"step_type":"tool"}}`, failed: `{"event":"result","result":{"status":"ERROR"}}`,
 			flags: []string{"--json-schema\n" + string(reviewSchema), "--mode\nplan", "--sandbox", "--settings", "--no-server"},
 		},
@@ -121,12 +121,12 @@ func TestAgentReviews(t *testing.T) {
 {"type":"model.call_start","data":{}}
 {"type":"assistant.usage","data":{"model":"reported"}}`,
 			finish: `{"type":"assistant.message","data":{"content":%s}}
-{"type":"result","exitCode":0}`,
+{"type":"result","exitCode":0,"usage":{"premiumRequests":0.5}}`,
 			tool: `{"type":"assistant.message","data":{"toolRequests":[{"name":"write"}]}}`, failed: `{"type":"session.error"}`,
 			flags: []string{"--available-tools=", "--deny-tool", "--sync-session=off", "--disable-builtin-mcps", "--disable-mcp-server=fixture", "--no-custom-instructions"},
 		},
 	} {
-		scenarios := []string{"success", "requested model", "unreported model", "malformed", "missing login", "unknown model", "exit after init", "interrupt", "tool attempt"}
+		scenarios := []string{"success", "invalid answer", "requested model", "unreported model", "malformed", "missing login", "unknown model", "exit after init", "interrupt", "tool attempt"}
 		if agent.name == "cursor" || agent.name == "grok" {
 			scenarios = append(scenarios, "unknown usage")
 		}
@@ -199,6 +199,13 @@ fi
 				case "unknown model":
 					stream = agent.failed + "\n"
 					wantError = "review_runner_unavailable"
+				case "invalid answer":
+					bad := `"{}"`
+					if agent.name == "grok" || agent.name == "antigravity" {
+						bad = "{}"
+					}
+					stream = header + "\n" + fmt.Sprintf(agent.finish, bad)
+					wantError = "review_response_invalid"
 				case "malformed":
 					stream = "{broken\n"
 					wantError = "review_response_invalid"
@@ -231,6 +238,16 @@ fi
 				}
 				if scenario == "quota" && (!strings.Contains(stderr, "quota is used up") || !strings.Contains(stderr, "another --runner") || strings.Contains(stderr, "login") || strings.Contains(stderr, "Request ID")) {
 					t.Errorf("unexpected quota diagnostic: %s", stderr)
+				}
+				if scenario == "success" || scenario == "invalid answer" {
+					payload := out
+					if scenario == "invalid answer" {
+						payload = stderr
+					}
+					var envelope struct{ Result runnerUsage }
+					if err := json.Unmarshal([]byte(payload), &envelope); err != nil || len(envelope.Result.Usage) != 1 {
+						t.Fatalf("missing native accounting: %s", payload)
+					}
 				}
 				if wantError != "" {
 					if code != cli.ExitOperational || out != "" || !strings.Contains(stderr, wantError) || strings.Contains(stderr, "private login") {

@@ -20,7 +20,7 @@ type codexRunner struct {
 	input *cli.Invocation
 }
 
-func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
+func (r codexRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage) ([]byte, string, error) {
 	// exec's thread.started event omits the model. Select one explicitly and
 	// reject reroute notifications so the JSON result identifies the scorer.
 	model := r.input.SkillReviewModel
@@ -40,7 +40,7 @@ func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 		"-c", `permissions.review.filesystem={":workspace_roots"="read"}`,
 		"-c", "permissions.review.network.enabled=false", "--model", model, "--json", "-"}
 	return runNativeReview(ctx, r.input, "codex", "", args, prompt, func(reader io.Reader) ([]byte, string, error) {
-		response, err := readCodexReview(reader)
+		response, err := readCodexReview(reader, usage)
 		if err != nil {
 			return nil, "", err
 		}
@@ -48,13 +48,14 @@ func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 	})
 }
 
-func readCodexReview(reader io.Reader) ([]byte, error) {
+func readCodexReview(reader io.Reader, usage *runnerUsage) ([]byte, error) {
 	lines := reviewScanner(reader)
 	var answer []byte
 	var thread, turn, done, reportedError bool
 	invalid := fmt.Errorf("%w: invalid or incomplete Codex event stream", errInvalidResponse)
 	for lines.Scan() {
 		var event struct {
+			runnerUsage
 			Type string `json:"type"`
 			Item struct {
 				Type  string `json:"type"`
@@ -93,6 +94,7 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 				return nil, diagnostic.WithAdvice(errCodexActivity, "check the selected model and native CLI compatibility")
 			}
 		case "turn.completed":
+			*usage = event.runnerUsage
 			if !turn || answer == nil {
 				return nil, invalid
 			}

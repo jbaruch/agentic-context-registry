@@ -478,7 +478,9 @@ same text, so read the cited evidence when a score is near your pass mark.
 
 Valid low scores exit 0. Apply your own threshold. Native failures and
 five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable
-response exits 1 with `review_response_invalid`. For project runs, read
+response exits 1 with `review_response_invalid`. On success or failure, JSON
+includes the native terminal event’s `result.usage` and `result.total_cost_usd`
+when reported. A failed review can therefore carry accounting alone. For project runs, read
 `result.skills[].result` and check for per-skill errors.
 
 ## Package evals

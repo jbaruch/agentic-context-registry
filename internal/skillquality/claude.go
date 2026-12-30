@@ -21,17 +21,17 @@ type claudeRunner struct {
 	input      *cli.Invocation
 }
 
-func (r claudeRunner) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
+func (r claudeRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage) ([]byte, string, error) {
 	args := []string{"-p", "--restricted", "--safe-mode", "--settings", `{"disableAllHooks":true}`, "--include-hook-events", "--tools", "",
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "",
 		"--no-session-persistence", "--output-format", "stream-json", "--verbose", "--json-schema", string(reviewSchema)}
 	if r.input != nil && r.input.SkillReviewModel != "" {
 		args = append(args, "--model", r.input.SkillReviewModel)
 	}
-	return runNativeReview(ctx, r.input, "claude", r.executable, args, prompt, readClaudeReview)
+	return runNativeReview(ctx, r.input, "claude", r.executable, args, prompt, func(stdout io.Reader) ([]byte, string, error) { return readClaudeReview(stdout, usage) })
 }
 
-func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
+func readClaudeReview(stdout io.Reader, usage *runnerUsage) ([]byte, string, error) {
 	lines := reviewScanner(stdout)
 	var initialized bool
 	var outputID string
@@ -39,6 +39,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 	var response []byte
 	for lines.Scan() {
 		var event struct {
+			runnerUsage
 			Type    string           `json:"type"`
 			Subtype string           `json:"subtype"`
 			Model   string           `json:"model"`
@@ -95,11 +96,15 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 			}
 		case event.Type == "rate_limit_event", event.Type == "system" && (event.Subtype == "thinking_tokens" || event.Subtype == "api_retry"):
 		case event.Type == "result":
+			*usage = event.runnerUsage
 			if len(event.Denials) != 0 {
 				return nil, "", fmt.Errorf("%w: Claude Code attempted a denied tool", errInvalidResponse)
 			}
 			if !initialized {
 				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code omitted its restricted session inventory"), "check CLI compatibility")
+			}
+			if event.Subtype == "error_max_structured_output_retries" {
+				return nil, "", fmt.Errorf("%w: Claude Code could not produce the structured answer", errInvalidResponse)
 			}
 			if event.Subtype != "success" || event.IsError == nil || *event.IsError {
 				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code reported an unsuccessful review"), "check native login and model availability")

@@ -20,13 +20,14 @@ func TestCodexNativeReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	const start = "{\"type\":\"thread.started\",\"thread_id\":\"fixture\"}\n{\"type\":\"turn.started\"}\n"
-	const end = "\n{\"type\":\"turn.completed\"}\n"
+	const end = "\n{\"type\":\"turn.completed\",\"usage\":{\"cached_input_tokens\":7}}\n"
 	for _, tc := range []struct {
 		name, stream string
 		exit         int
 	}{
 		{"success", start + `{"type":"error","message":"Reconnecting... 1/5"}` + "\n" + string(message) + end, 0},
 		{"default model", start + string(message) + end, 0},
+		{"invalid answer", start + `{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}` + end, 0},
 		{"malformed", start + "{broken", 0},
 		{"missing login", "", 1},
 		{"unknown model", start + `{"type":"turn.failed","error":{"message":"private model detail"}}`, 1},
@@ -75,7 +76,10 @@ done
 			code, stdout, stderr := runReviewFixture(t, dir, project, mode, options...)
 			if tc.name != "success" && tc.name != "default model" {
 				expected := "review_runner_unavailable"
-				if tc.name == "malformed" {
+				if tc.name == "invalid answer" && !strings.Contains(stderr, `"usage":{"cached_input_tokens":7}`) {
+					t.Fatal(stderr)
+				}
+				if tc.name == "malformed" || tc.name == "invalid answer" {
 					expected = "review_response_invalid"
 				}
 				if code != cli.ExitOperational || len(stdout) != 0 || !strings.Contains(stderr, expected) || strings.Contains(stderr, "private") {
