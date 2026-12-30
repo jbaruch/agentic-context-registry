@@ -138,7 +138,8 @@ func CheckMissingLock(directory string) error {
 		return err
 	}
 	defer root.Close()
-	if _, err := root.Lstat(dependency.LockFilename); !errors.Is(err, os.ErrNotExist) {
+	state, _, err := dependency.LoadRootStateFiles(root)
+	if err != nil || len(state.Lock.Realization) != 0 {
 		return err
 	}
 	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
@@ -165,7 +166,7 @@ func CheckMissingLock(directory string) error {
 }
 
 // Receipt-only paths can block a rebuild, but never authorize removing a file.
-func checkReceiptCoverage(root *os.Root, file realize.StateFile, next realize.Ledger) error {
+func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.StateFile, next realize.Ledger) error {
 	if !file.BeforeExists {
 		return nil
 	}
@@ -195,5 +196,5 @@ func checkReceiptCoverage(root *os.Root, file realize.StateFile, next realize.Le
 		return nil
 	}
 	slices.Sort(paths)
-	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("The ownership lock does not cover these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents and run acr install.", appliedPath, strings.Join(paths, ", "))
+	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("The ownership lock does not cover these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents and run:\n%s", appliedPath, strings.Join(paths, ", "), cli.InstallForUninstall(ctx, root.Name(), ""))
 }

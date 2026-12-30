@@ -93,13 +93,13 @@ artifacts:
 func TestUninstallRebuildsLostOwnership(t *testing.T) {
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	pkg := recoveryPackage(t)
-	for _, tc := range []struct{ agent, config, personal string }{
-		{"claude-code", ".claude/settings.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo user-hook"}]}]}}`},
-		{"codex", ".codex/config.toml", "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"echo user-hook\"\n"},
-		{"cursor", ".cursor/hooks.json", `{"version":1,"hooks":{"stop":[{"command":"echo user-hook"}]}}`},
-		{"antigravity", ".agent/hooks.json", `{"user-hook":{"Stop":[{"type":"command","command":"echo user-hook"}]}}`},
-		{"grok", ".grok/hooks/acr.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo user-hook"}]}]}}`},
-		{"copilot", ".github/hooks/acr.json", `{"version":1,"hooks":{"sessionStart":[{"type":"command","bash":"echo user-hook"}]}}`},
+	for _, tc := range []struct{ agent, config, insertAfter, personal string }{
+		{"claude-code", ".claude/settings.json", `"hooks":{`, `"Stop":[{"hooks":[{"type":"command","command":"echo user-hook"}]}],`},
+		{"codex", ".codex/config.toml", "", "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"echo user-hook\"\n"},
+		{"cursor", ".cursor/hooks.json", `"hooks":{`, `"stop":[{"command":"echo user-hook"}],`},
+		{"antigravity", ".agent/hooks.json", "{", `"user-hook":{"Stop":[{"type":"command","command":"echo user-hook"}]},`},
+		{"grok", ".grok/hooks/acr.json", `"hooks":{`, `"Stop":[{"hooks":[{"type":"command","command":"echo user-hook"}]}],`},
+		{"copilot", ".github/hooks/acr.json", `"sessionStart":[`, `{"type":"command","bash":"echo user-hook"},`},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			project := t.TempDir()
@@ -109,7 +109,6 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 				agents += ", codex" // Codex supplies the root AGENTS.md Antigravity reads.
 			}
 			writeFixture(t, filepath.Join(project, dependency.ProjectFilename), []byte(fmt.Sprintf("schemaVersion: 13\nagents: [%s]\nfreshness: none\n", agents)), 0644)
-			writeFixture(t, filepath.Join(project, tc.config), []byte(tc.personal), 0644)
 			note := filepath.Join(strings.Split(tc.config, "/")[0], "hooks", "acr__example__first__notes")
 			writeFixture(t, filepath.Join(project, note), []byte("personal"), 0644)
 			app := NewApplication(noRemote{})
@@ -143,6 +142,14 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 			if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
 				t.Fatal(err)
 			}
+			// Add personal content to hosts ACR created.
+			host := string(readProjectFile(t, project, tc.config))
+			withPersonal := strings.Replace(host, tc.insertAfter, tc.insertAfter+tc.personal, 1)
+			writeFixture(t, filepath.Join(project, tc.config), []byte(withPersonal), 0644)
+			if tc.agent != "cursor" {
+				prose := append(readProjectFile(t, project, rule), []byte("Personal note\n")...)
+				writeFixture(t, filepath.Join(project, rule), prose, 0644)
+			}
 			before := hashProjectTree(t, project)
 			diag := run(cli.ExitConflict, "uninstall", "--non-interactive", firstSource, "--project", project)
 			if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
@@ -168,33 +175,52 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 				}
 				argv := strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")
 				if command == "install" {
+					run(0, append(argv, "--lock-only")...)
+					uncovered := run(cli.ExitConflict, "uninstall", "--project", project, firstSource)
+					if !strings.Contains(uncovered, "acr install --project '"+project+"'") {
+						t.Errorf("uncovered file recovery: %s", uncovered)
+					}
 					originals := make(map[string][]byte)
-					for _, path := range []string{hook, skill, rule, tc.config} {
-						name := filepath.Join(project, path)
-						original := readProjectFile(t, project, path)
-						originals[path] = original
-						edited := append(bytes.Clone(original), []byte("owner edit\n")...)
-						if path == tc.config {
-							edited = bytes.ReplaceAll(original, []byte("acr__example__first__session"), []byte("edited-session"))
-						} else if path == rule {
-							edited = bytes.Replace(original, []byte("# Package guidance"), []byte("# Owner guidance"), 1)
+					for _, missing := range []bool{false, true} {
+						if missing {
+							// Rebuild with the personal additions so the next receipt records shared hosts.
+							for path, original := range originals {
+								if err := os.WriteFile(filepath.Join(project, path), original, 0); err != nil {
+									t.Fatal(err)
+								}
+							}
+							run(0, argv...)
+							if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+								t.Fatal(err)
+							}
 						}
-						if err := os.WriteFile(name, edited, 0); err != nil {
-							t.Fatal(err)
+						for _, path := range []string{hook, skill, rule, tc.config} {
+							name := filepath.Join(project, path)
+							original := readProjectFile(t, project, path)
+							originals[path] = original
+							edited := append(bytes.Clone(original), []byte("owner edit\n")...)
+							if path == tc.config {
+								edited = bytes.ReplaceAll(original, []byte("acr__example__first__session"), []byte("edited-session"))
+							} else if path == rule {
+								edited = bytes.Replace(original, []byte("# Package guidance"), []byte("# Owner guidance"), 1)
+							}
+							if err := os.WriteFile(name, edited, 0); err != nil {
+								t.Fatal(err)
+							}
 						}
-					}
-					editedTree := hashProjectTree(t, project)
-					refusal := run(cli.ExitConflict, argv...)
-					for path := range originals {
-						if !strings.Contains(refusal, path) {
-							t.Errorf("missing %s in %s", path, refusal)
+						editedTree := hashProjectTree(t, project)
+						refusal := run(cli.ExitConflict, argv...)
+						for path := range originals {
+							if !strings.Contains(refusal, path) {
+								t.Errorf("missing %s in %s", path, refusal)
+							}
 						}
-					}
-					if !reflect.DeepEqual(editedTree, hashProjectTree(t, project)) {
-						t.Fatal("refusal changed edited outputs or state")
-					}
-					if !strings.Contains(refusal, "from Git") || !strings.Contains(refusal, "delete the listed files") {
-						t.Fatal(refusal)
+						if !reflect.DeepEqual(editedTree, hashProjectTree(t, project)) {
+							t.Fatal("refusal changed edited outputs or state")
+						}
+						if !strings.Contains(refusal, "from Git") || !strings.Contains(refusal, "delete the listed files") {
+							t.Fatal(refusal)
+						}
 					}
 					for path := range originals {
 						if err := os.Remove(filepath.Join(project, path)); err != nil {
@@ -204,10 +230,18 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 					// Restore the shared config with a personal edit outside the registration.
 					personal := bytes.ReplaceAll(originals[tc.config], []byte("echo user-hook"), []byte("echo user-hook changed"))
 					writeFixture(t, filepath.Join(project, tc.config), personal, 0644)
+					if tc.agent != "cursor" {
+						writeFixture(t, filepath.Join(project, rule), originals[rule], 0644)
+					}
 				}
 				run(0, argv...)
 			}
-			requireExists(t, project, false, hook, skill, support, rule)
+			requireExists(t, project, false, hook, skill, support)
+			if tc.agent == "cursor" {
+				requireExists(t, project, false, rule)
+			} else if prose := string(readProjectFile(t, project, rule)); strings.TrimSpace(prose) != "Personal note" {
+				t.Fatalf("unexpected rule host: %s", prose)
+			}
 			config := string(readProjectFile(t, project, tc.config))
 			if strings.Contains(config, "acr__example__first__session") || strings.Count(config, "echo user-hook changed") != 1 || string(readProjectFile(t, project, note)) != "personal" {
 				t.Fatalf("wrong hook or personal file after recovery: %s", config)

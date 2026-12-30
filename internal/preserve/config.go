@@ -260,7 +260,7 @@ func validateDesiredConfig(path string, format adapter.ConfigFormat, desired []a
 
 // MatchesOutput checks whole generated files and only the managed parts of shared hosts.
 func MatchesOutput(previous realize.Target, content []byte, format adapter.ConfigFormat) bool {
-	if previous.Ownership == realize.OwnershipGenerated {
+	if len(previous.Entries) > 0 && previous.Entries[0].ArtifactKind == realize.ArtifactFile {
 		return hashBytes(content) == previous.OutputHash
 	}
 	if format == "" {
