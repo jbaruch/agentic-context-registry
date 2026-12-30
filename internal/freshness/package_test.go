@@ -354,15 +354,44 @@ func TestFreshnessPackageNoneContributesNothing(t *testing.T) {
 	}
 }
 
+func editTestHook(t *testing.T, hook, old, new string) {
+	t.Helper()
+	body, err := os.ReadFile(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(body, []byte(old)) {
+		t.Fatalf("the hook has no %s", old)
+	}
+	if err := os.WriteFile(hook, bytes.Replace(body, []byte(old), []byte(new), 1), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSessionCheckWithUnlimitedOpenFiles(t *testing.T) {
 	root := t.TempDir()
 	hook := installTestHook(t, root, "codex", PolicyOutdated, "")
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	t.Setenv("ACR_BIN", "/bin/echo")
-	// Hosts that forbid raising the limit still exercise the default one.
-	command := exec.Command("/bin/bash", "-c", `ulimit -n unlimited 2>/dev/null || true; exec /bin/bash "$0"`, hook)
-	out, err := command.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "freshness run --project") {
-		t.Fatalf("session check: %q, %v", out, err)
+	editTestHook(t, hook, `os.sysconf("SC_OPEN_MAX")`, "2**63 - 1")
+	if out := session(t, hook, "/bin/echo", PolicyOutdated); !strings.Contains(out, "freshness run --project") {
+		t.Fatalf("session check: %q", out)
+	}
+}
+
+func TestSessionReportsUnusableWorkerLock(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "codex", PolicyOutdated, "")
+	session(t, hook, "true", PolicyOutdated)
+	locks, err := filepath.Glob(filepath.Join(filepath.Dir(hook), "freshness/*/*/worker.lock"))
+	if err != nil || len(locks) != 1 {
+		t.Fatalf("worker locks: %v, %v", locks, err)
+	}
+	if err := os.Remove(locks[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(locks[0], 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out := session(t, hook, "true", PolicyOutdated); !strings.Contains(out, "Check ACR_STATE_HOME permissions") {
+		t.Fatalf("session without a worker lock: %q", out)
 	}
 }

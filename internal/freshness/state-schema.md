@@ -17,4 +17,4 @@ The session hook owns one transient result at `freshness/delivery-v4/<key>/notic
 
 The worker atomically replaces `notice` with a JSON object containing `schema_version: 4` and a nonempty string `message`. Silent checks and standalone busy notices write nothing. The hook ignores other delivery directories, malformed records and unknown versions.
 
-The hook renames a result to a private name before printing. It removes the claimed file after flushing stdout. On output failure it restores the result only if no newer notice is pending. Results found at startup are labelled as earlier checks.
+The hook holds `notice.lock` while it prints a result, flushes stdout and removes the file. The worker holds the same lock while it replaces the file. If output fails or the host kills the hook, the file stays for the next session. A worker that cannot use its state writes one byte to the private pipe, and the waiting hook reports it. Results found at startup are labelled as earlier checks.
