@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -29,6 +30,18 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 		references, err := adapter.PackageSkillReferences(pkg, candidate.SkillsRoot())
 		if err != nil {
 			return nil, err
+		}
+		for _, rule := range candidate.rules(pkg) {
+			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
+			if err != nil {
+				return nil, err
+			}
+			content, err := RuleContent(pkg, rule, references)
+			if err != nil {
+				return nil, fmt.Errorf("rule %q from %s: %w", rule.ID, pkg.Source, err)
+			}
+			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule}
+			outputs = append(outputs, adapter.GeneratedOutput(path.Join(".cursor/rules", name), 0o644, owner, content))
 		}
 		for _, skill := range candidate.skills(pkg) {
 			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
@@ -129,4 +142,29 @@ func planHasOwner(plan adapter.NativePlan, owner adapter.OwnerRef) bool {
 		}
 	}
 	return false
+}
+
+// RuleContent renders the native MDC projection used for installation and migration.
+func RuleContent(pkg adapter.Package, rule manifest.RuleArtifact, refs adapter.SkillReferences) ([]byte, error) {
+	file, err := adapter.ReadPackageFile(pkg, rule.Path)
+	if err != nil {
+		return nil, err
+	}
+	body, err := adapter.StripLeadingFrontmatter(file.Content)
+	if err != nil {
+		return nil, err
+	}
+	header := "---\nalwaysApply: true\n---\n"
+	switch rule.Activation.Mode {
+	case manifest.ActivationAlways:
+	case manifest.ActivationPaths:
+		var globs []string
+		for _, glob := range rule.Activation.Paths {
+			globs = append(globs, strconv.Quote(glob))
+		}
+		header = "---\nglobs: [" + strings.Join(globs, ", ") + "]\nalwaysApply: false\n---\n"
+	default:
+		return nil, adapter.NativeError(adapter.CodeMalformedFrontmatter, "unknown rule activation %q", rule.Activation.Mode)
+	}
+	return append([]byte(header), adapter.RebaseMarkdownReferences(body, refs)...), nil
 }

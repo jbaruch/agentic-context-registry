@@ -19,6 +19,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -275,8 +276,7 @@ func TestSixAgentsMigrateRealizedProjects(t *testing.T) {
 	ownSkill := ".agent/skills/acr__example__all-agents__release/SKILL.md"
 
 	realizeAgents([]string{"cursor"}, false)
-	requireExists(t, root, true, "AGENTS.md", cursorSkill)
-	requireExists(t, root, false, cursorRule)
+	requireExists(t, root, true, "AGENTS.md", cursorSkill, cursorRule)
 	realizeAgents([]string{"antigravity", "codex", "cursor"}, true)
 	requireExists(t, root, false, cursorRule, cursorSkill, ownSkill)
 	requireExists(t, root, true, sharedSkill, ".cursor/rules/user.mdc")
@@ -285,6 +285,12 @@ func TestSixAgentsMigrateRealizedProjects(t *testing.T) {
 	realizeAgents(sixAgents, false)
 	requireExists(t, root, false, sharedSkill, cursorRule)
 	requireExists(t, root, true, ownSkill, cursorSkill, ".cursor/rules/user.mdc")
+
+	realizeAgents([]string{"cursor"}, false)
+	requireExists(t, root, true, cursorRule, ".cursor/rules/user.mdc")
+	if body := string(readProjectFile(t, root, "AGENTS.md")); body != "Project notes.\n" {
+		t.Fatalf("reverting to native Cursor rules left root content %q", body)
+	}
 }
 
 // A subset whose agent would load skills or rules another agent writes, or
@@ -537,7 +543,7 @@ func seedLegacyCursorRule(t *testing.T, root string) string {
 }
 
 func TestEditedCursorRuleRetryKeepsPreview(t *testing.T) {
-	root, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
+	root, _, app := uninstallFixture(t, []string{"codex", "cursor"}, firstSource)
 	legacy := seedLegacyCursorRule(t, root)
 	writeFixture(t, filepath.Join(root, legacy), []byte("My local rule\n"), 0644)
 	_, stderr, status := runCLI(t, app, "realize", "--dry-run", "--json", "--project", root)
@@ -553,7 +559,7 @@ func TestEditedCursorRuleRetryKeepsPreview(t *testing.T) {
 	}
 }
 
-func TestCursorUsesRootRulesAcrossSubsets(t *testing.T) {
+func TestCursorUsesNativeRulesAcrossSubsets(t *testing.T) {
 	root, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
 	legacy := seedLegacyCursorRule(t, root)
 	before := hashProjectTree(t, root)
@@ -561,9 +567,9 @@ func TestCursorUsesRootRulesAcrossSubsets(t *testing.T) {
 		t.Fatalf("legacy rule survived beside new root: %v", err)
 	}
 	realizeProject(t, app, root)
-	requireExists(t, root, false, legacy)
-	if countIn(t, root, []string{"AGENTS.md"}, "# Guidance from") != 1 || countIn(t, root, []string{".cursor/rules"}, "# Guidance from") != 0 {
-		t.Fatal("Cursor must read exactly one rule from AGENTS.md")
+	requireExists(t, root, true, legacy)
+	if countIn(t, root, []string{"AGENTS.md"}, "# Guidance from") != 0 || countIn(t, root, []string{legacy}, "# Guidance from") != 1 {
+		t.Fatal("Cursor must read exactly one native rule")
 	}
 	if _, err := app.service.Run(isolatedSkillContext(t), root, []string{"codex"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "cursor") {
 		t.Fatalf("expected retained Cursor owner refusal: %v", err)
@@ -1866,5 +1872,86 @@ func TestClaudeImportUsesRetainedRuleOwner(t *testing.T) {
 	_, err = app.service.Run(isolatedSkillContext(t), root, []string{"claude-code"}, realize.ModeApply)
 	if err == nil || !strings.Contains(err.Error(), "--agent antigravity") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 		t.Fatalf("expected a refusal naming the retained owner: %v", err)
+	}
+}
+
+func TestNativeRuleDeliveryForSinglesAndPairs(t *testing.T) {
+	for i, first := range sixAgents {
+		for _, last := range sixAgents[i:] {
+			selected := []string{first}
+			if last != first {
+				selected = append(selected, last)
+			}
+			t.Run(strings.Join(selected, "+"), func(t *testing.T) {
+				root, pkg, state, value := realizationFixture(t)
+				policyPackage(t, pkg, &value)
+				value.Artifacts.Skills, value.Artifacts.Hooks = nil, nil
+				state.Project.Agents, state.Project.Freshness = selected, "none"
+				if err := dependency.WriteState(root, state); err != nil {
+					t.Fatal(err)
+				}
+				service := NewService(fixtureLoader{root: pkg, manifest: value})
+				if _, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
+					t.Fatal(err)
+				}
+				for _, agent := range selected {
+					hosts := hostDiscovery[agent].rules
+					if agent == "claude-code" && countIn(t, root, []string{"CLAUDE.md"}, "@AGENTS.md") == 0 {
+						hosts = []string{"CLAUDE.md"}
+					}
+					for _, marker := range []string{"rule-marker-always", "rule-marker-scoped"} {
+						if n := countIn(t, root, hosts, marker); n != 1 {
+							t.Errorf("%s sees %d copies of %s in %v", agent, n, marker, hosts)
+						}
+					}
+				}
+				if first == "cursor" && first == last {
+					rule := readProjectFile(t, root, ".cursor/rules/acr__example__all-agents__scoped.mdc")
+					if !bytes.HasPrefix(rule, []byte("---\nglobs: [\"skills/**\"]\nalwaysApply: false\n---\n")) {
+						t.Errorf("scoped Cursor rule = %q", rule)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSharingOffReportsEachTrackedSharedFile(t *testing.T) {
+	for _, agents := range [][]string{{"claude-code", "codex"}, {"codex", "cursor"}} {
+		t.Run(strings.Join(agents, "+"), func(t *testing.T) {
+			root, _, service := sharedSkillFixture(t, agents, true, firstSource)
+			initRepository(t, root)
+			app := &Application{service: service}
+			realizeProject(t, app, root)
+			const shared = ".agents/skills/acr__example__first__skill0/"
+			files := []string{shared + "SKILL.md", shared + "references/notes.md"}
+			gitFixtureCommand(t, root, "add", "-f", "--", files[0], files[1])
+			state := loadStateForRecovery(t, root)
+			state.Project.SharedSkills = false
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			_, stderr, status := runCLI(t, app, "realize", "--project", root)
+			if status != 0 {
+				t.Fatal(stderr)
+			}
+			for _, file := range files {
+				requireExists(t, root, true, file, strings.Replace(file, ".agents/", ".codex/", 1))
+				command := "git -C " + diagnostic.ShellQuote(root) + " --literal-pathspecs rm -f -- " + diagnostic.ShellQuote(file)
+				if !strings.Contains(stderr, command) || !strings.Contains(stderr, "Git tracks this file") {
+					t.Fatalf("missing tracked file remedy %q in %s", command, stderr)
+				}
+				gitFixtureCommand(t, root, "--literal-pathspecs", "rm", "-f", "--", file)
+			}
+			result, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
+			if err != nil || result.Plan.HasChanges() {
+				t.Fatalf("realize after removal: %v, changes %t", err, result.Plan.HasChanges())
+			}
+			for _, notice := range result.Notices {
+				if notice.Code != adapter.CodeSkillLayout {
+					t.Errorf("unexpected notice after cleanup: %v", notice)
+				}
+			}
+		})
 	}
 }

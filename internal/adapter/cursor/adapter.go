@@ -19,7 +19,7 @@ const SkillsRoot = ".cursor/skills"
 
 const (
 	adapterID      = "cursor"
-	adapterVersion = "1.2.0"
+	adapterVersion = "1.3.0"
 	hooksPath      = ".cursor/hooks.json"
 )
 
@@ -39,7 +39,21 @@ type Adapter struct {
 	FreshnessStandDown []string
 	// Skills names another realized tree Cursor loads package skills from,
 	// so it writes no .cursor/skills copy. Empty writes .cursor/skills.
-	Skills string
+	Skills    string
+	rootRules bool
+}
+
+// WithRootRules uses the package rules a companion delivers in AGENTS.md.
+func (candidate Adapter) WithRootRules() adapter.Adapter {
+	candidate.rootRules = true
+	return candidate
+}
+
+func (candidate Adapter) rules(pkg adapter.Package) []manifest.RuleArtifact {
+	if candidate.rootRules {
+		return nil
+	}
+	return pkg.Manifest.Artifacts.Rules
 }
 
 // SkillsRoot is the tree Cursor loads package skills from.
@@ -110,6 +124,16 @@ func (candidate Adapter) planGeneratedFiles(packages []adapter.Package) ([]adapt
 	var items []adapter.PlanItem
 	hookCount := 0
 	for _, pkg := range adapter.SortedPackages(packages) {
+		for _, rule := range candidate.rules(pkg) {
+			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
+			if err != nil {
+				return nil, 0, err
+			}
+			items = append(items, adapter.PlanItem{
+				Owner:  adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule},
+				Target: path.Join(".cursor/rules", name), Kind: adapter.OutputGeneratedFile, Mode: 0o644,
+			})
+		}
 		for _, skill := range candidate.skills(pkg) {
 			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
 			if err != nil {

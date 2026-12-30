@@ -828,7 +828,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return Result{}, err
 		}
-		if err := refuseStaleSkills(ctx, root, selected, scoped, skillLayout, skills, intents, skillAliases); err != nil {
+		if err := refuseStaleSkills(ctx, root, selected, scoped, state.Project.SharedSkills, skillLayout, skills, intents, skillAliases); err != nil {
 			return Result{}, err
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
@@ -1034,6 +1034,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	// realization drift, a native change, or a reason to restart an agent.
 	operations := plan.Operations[:0]
 	for _, operation := range plan.Operations {
+		if runErr == nil && !state.Project.SharedSkills && strings.HasPrefix(operation.Path, realize.SharedSurfaceRoot+"/") &&
+			operation.Kind == realize.OperationRemove && !operation.DeletesFile() && operation.OwnershipBefore == realize.OwnershipGenerated {
+			command := "git -C " + diagnostic.ShellQuote(projectDirectory) + " --literal-pathspecs rm -f -- " + diagnostic.ShellQuote(operation.Path)
+			notices = append(notices, adapter.Notice{Code: "tracked_shared_skill_retained", Path: operation.Path,
+				Message: "Git tracks this file, so ACR leaves it in the shared skills folder. Review the staged and working copies, then remove the shared file with " + command})
+		}
 		if operation.Path != appliedPath && operation.Path != appliedIgnorePath {
 			operations = append(operations, operation)
 		}
@@ -1292,9 +1298,9 @@ func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize
 	return trees, nil
 }
 
-// After a lock or selection change, only an owned, untracked skill will
-// actually be retired. Report the other visible copies before applying.
-func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, layout adapter.SkillLayout, skills map[string][]string, intents []realize.Intent, aliases map[string]map[string]string) error {
+// After a lock or selection change, check discovery trees for copies the plan cannot retire.
+// Turning sharing off reports retained tracked files from the final removal plan.
+func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, sharedSkills bool, layout adapter.SkillLayout, skills map[string][]string, intents []realize.Intent, aliases map[string]map[string]string) error {
 	candidates, err := grokSkillCopies(root, layout.UnownedRoots("grok", nil), skills, intents)
 	if err != nil {
 		return err
@@ -1368,7 +1374,7 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 			return err
 		}
 		for _, filename := range retiring {
-			if tracked[filename] {
+			if tracked[filename] && (sharedSkills || !strings.HasPrefix(filename, realize.SharedSurfaceRoot+"/")) {
 				extra = append(extra, filename)
 			}
 		}

@@ -21,8 +21,9 @@ import (
 )
 
 type ruleBundleContributions struct {
-	items   []PlanItem
-	outputs []Output
+	cursorReadsRoot bool
+	items           []PlanItem
+	outputs         []Output
 }
 
 type instructionRoot struct {
@@ -91,7 +92,9 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 					return nil, err
 				}
 			}
-			hosts = []ruleHost{{owner: id, path: "AGENTS.md"}}
+			if id != "cursor" || len(planned) > 1 {
+				hosts = []ruleHost{{owner: id, path: "AGENTS.md"}}
+			}
 			break
 		}
 		if selected["claude-code"] {
@@ -116,6 +119,11 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 	}
 	for _, target := range hosts {
 		host, ownerAdapter := target.path, target.owner
+		if host == "AGENTS.md" && selected["cursor"] {
+			bundle := result["cursor"]
+			bundle.cursorReadsRoot = true
+			result["cursor"] = bundle
+		}
 		if target.forward {
 			if selected["claude-code"] {
 				addRuleBlock(result, ownerAdapter, host, claudeImportOwner, []byte("@AGENTS.md"), false)
@@ -431,7 +439,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		}
 		// A root created for another reader is also a Codex host on the
 		// next run. Plan its final owner before writing it for the first time.
-		if (planned["antigravity"] || planned["cursor"]) && !slices.Contains(codexRoots, "AGENTS.md") {
+		if planned["antigravity"] && !slices.Contains(codexRoots, "AGENTS.md") {
 			codexRoots = append(codexRoots, "AGENTS.md")
 		}
 		for _, root := range codexRoots {
@@ -550,6 +558,9 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	}
 	var hosts []ruleHost
 	for _, group := range groups {
+		if len(group) == 1 && group[0].adapterID == "cursor" {
+			continue // Cursor can apply native glob activation when no other reader needs this host.
+		}
 		groupRoots := make([]string, len(group))
 		for index, root := range group {
 			groupRoots[index] = root.path

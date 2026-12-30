@@ -10,10 +10,10 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -189,32 +189,15 @@ func unverifiedCursorRule(filename string) realize.Operation {
 }
 
 func matchesLegacyCursorRule(pkg adapter.Package, rule manifest.RuleArtifact, hash string) (bool, error) {
-	file, err := adapter.ReadPackageFile(pkg, rule.Path)
-	if err != nil {
-		return false, err
-	}
-	body, err := adapter.StripLeadingFrontmatter(file.Content)
-	if err != nil {
-		return false, err
-	}
-	header := "---\nalwaysApply: true\n---\n"
-	switch rule.Activation.Mode {
-	case manifest.ActivationAlways:
-	case manifest.ActivationPaths:
-		var globs []string
-		for _, glob := range rule.Activation.Paths {
-			globs = append(globs, strconv.Quote(glob))
-		}
-		header = "---\nglobs: [" + strings.Join(globs, ", ") + "]\nalwaysApply: false\n---\n"
-	default:
-		return false, fmt.Errorf("unknown rule activation %q", rule.Activation.Mode)
-	}
 	for _, tree := range []string{".cursor/skills", ".claude/skills", ".codex/skills", ".grok/skills", realize.SharedSurfaceRoot} {
 		refs, err := adapter.PackageSkillReferences(pkg, tree)
 		if err != nil {
 			return false, err
 		}
-		content := append([]byte(header), adapter.RebaseMarkdownReferences(body, refs)...)
+		content, err := cursor.RuleContent(pkg, rule, refs)
+		if err != nil {
+			return false, err
+		}
 		if fmt.Sprintf("sha256:%x", sha256.Sum256(content)) == hash {
 			return true, nil
 		}
