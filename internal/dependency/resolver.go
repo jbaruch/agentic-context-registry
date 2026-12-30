@@ -123,7 +123,7 @@ func (resolver *Resolver) candidate(ctx context.Context, declaration Declaration
 		return resolutionCandidate{npm: version}, err
 	}
 	release, err := resolver.Candidate(ctx, declaration)
-	return resolutionCandidate{github: release}, err
+	return resolutionCandidate{github: release}, resolver.missingRepository(ctx, declaration.Source, err)
 }
 
 // Candidate selects only GitHub release metadata, as needed by Tessl
@@ -136,16 +136,14 @@ func (resolver *Resolver) Candidate(ctx context.Context, declaration Declaration
 	if err := validateRequested(declaration.Requested); err != nil {
 		return Release{}, fmt.Errorf("invalid requested policy %s for %s: %w", cli.DiagnosticToken(declaration.Requested), cli.DiagnosticToken(declaration.Source), err)
 	}
-	var release Release
 	switch {
 	case declaration.Requested == "latest":
-		release, err = resolver.github.LatestRelease(ctx, repository)
+		return resolver.github.LatestRelease(ctx, repository)
 	case isCommitRequest(declaration.Requested):
 		return Release{}, nil
 	default:
-		release, err = resolver.github.ReleaseByTag(ctx, repository, declaration.Requested)
+		return resolver.github.ReleaseByTag(ctx, repository, declaration.Requested)
 	}
-	return release, resolver.missingRepository(ctx, repository, err)
 }
 
 // RepositoryNotFoundError is a GitHub source whose repository the credentials
@@ -163,12 +161,17 @@ func (err *RepositoryNotFoundError) Unwrap() error { return err.Err }
 
 // missingRepository tells a missing repository from a missing release, which
 // GitHub both answers with 404. Any other failure, including one of the
-// repository read itself, keeps the release lookup's error.
-func (resolver *Resolver) missingRepository(ctx context.Context, repository Repository, err error) error {
+// repository read itself, keeps the release lookup's error. Tessl migration
+// runs its own check, so Candidate does not call this.
+func (resolver *Resolver) missingRepository(ctx context.Context, source string, err error) error {
 	probe, ok := resolver.github.(interface {
 		RepositoryReadable(context.Context, Repository) (bool, error)
 	})
 	if !ok || !IsGitHubStatus(err, http.StatusNotFound) {
+		return err
+	}
+	repository, _, parseErr := parseGitHubSource(source)
+	if parseErr != nil {
 		return err
 	}
 	if readable, probeErr := probe.RepositoryReadable(ctx, repository); probeErr != nil || readable {

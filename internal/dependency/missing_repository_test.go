@@ -38,7 +38,7 @@ func TestCandidateNamesOnlyAMissingRepository(t *testing.T) {
 		{"rate limited", notFoundGitHub{probe: limited}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := NewResolver(test.github).Candidate(t.Context(), Declaration{Source: "github:example/alhpa", Requested: "latest"})
+			_, err := NewResolver(test.github).Resolve(t.Context(), Declaration{Source: "github:example/alhpa", Requested: "latest"})
 			var missing *RepositoryNotFoundError
 			if errors.As(err, &missing) != test.missing || !IsGitHubStatus(err, http.StatusNotFound) {
 				t.Fatalf("error %v, want missing repository %t with the release lookup kept", err, test.missing)
