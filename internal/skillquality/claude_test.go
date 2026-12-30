@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,12 +19,6 @@ import (
 )
 
 const claudeInit = `{"type":"system","subtype":"init","model":"fixture-model","tools":[],"mcp_servers":[]}`
-
-func fakeClaude(t *testing.T, body string) (claudeRunner, string) {
-	t.Helper()
-	path := claudeScript(t, body)
-	return claudeRunner{executable: path}, path
-}
 
 func claudeScript(t *testing.T, body string) string {
 	t.Helper()
@@ -41,7 +36,7 @@ func TestClaudeNativeReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, path := fakeClaude(t, `
+	path := claudeScript(t, `
 shopt -s nullglob dotglob
 files=(*)
 [[ ${#files[@]} -eq 0 ]]
@@ -54,13 +49,10 @@ printf '%s\n' '{"type":"ui_progress"}' '`+claudeInit+`' '{"type":"system","subty
 	writeFile(t, path+".result", string(result))
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
-	r.input = &cli.Invocation{ProjectDirectory: project, SkillPath: "demo"}
-	response, model, err := r.run(t.Context(), []byte(reviewSkill), &runnerUsage{})
-	if err != nil || string(response) != goodAnswer || model != "native-scorer" {
-		t.Fatalf("native review failed: model=%q err=%v", model, err)
-	}
-	if _, _, err := parseReview(response, normalizedLines([]byte(reviewSkill))); err != nil {
-		t.Fatal(err)
+	r := agentRunner{executable: path, input: &cli.Invocation{SkillReviewRunner: "claude", ProjectDirectory: project, SkillPath: "demo"}}
+	var stream agentReview
+	if err := r.run(t.Context(), []byte(reviewSkill), &stream); err != nil || stream.text != goodAnswer || stream.model != "native-scorer" {
+		t.Fatalf("native review failed: model=%q err=%v", stream.model, err)
 	}
 	read := func(suffix string) []byte {
 		t.Helper()
@@ -90,8 +82,12 @@ func TestClaudeStderrOnlyFailure(t *testing.T) {
 		{"authentication failed", "sign in"},
 		{"private-output", "exited unsuccessfully"},
 	} {
-		r := claudeRunner{executable: claudeScript(t, "echo '"+tc.message+"' >&2\nexit 1")}
-		_, _, err := r.run(t.Context(), nil, &runnerUsage{})
+		path := claudeScript(t, "echo '"+tc.message+"' >&2\nexit 1")
+		var stream agentReview
+		if err := runNativeReview(t.Context(), nil, "claude", path, nil, nil, &stream); err != nil {
+			t.Fatal(err)
+		}
+		err := stream.outcome(nil, &reviewResult{})
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.want) ||
 			strings.Contains(err.Error(), "private-output") || strings.Contains(err.Error(), "login") {
 			t.Errorf("stderr-only failure: %v", err)
@@ -100,7 +96,7 @@ func TestClaudeStderrOnlyFailure(t *testing.T) {
 }
 
 func TestClaudeNativeFailures(t *testing.T) {
-	const success = `{"type":"result","subtype":"success","is_error":false,"result":"{}"}`
+	success := `{"type":"result","subtype":"success","is_error":false,"result":` + strconv.Quote(goodAnswer) + `}`
 	for _, tc := range []struct {
 		name, stream string
 		exit         string
@@ -124,11 +120,10 @@ func TestClaudeNativeFailures(t *testing.T) {
 		{"malformed stream", claudeInit + "\nprivate-output", "0", false},
 		{"trailing result", claudeInit + "\n" + success + "\n" + success, "0", false},
 		{"oversized event", strings.Repeat(" ", 2<<20) + claudeInit + "\n" + success, "0", false},
-		{"nonzero exit", claudeInit + "\n" + success, "3", false},
 		{"canceled before start", claudeInit + "\n" + success, "0", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, path := fakeClaude(t, "/bin/cat > /dev/null\necho private-output >&2\n/bin/cat \"$0.events\"\nexit "+tc.exit)
+			path := claudeScript(t, "/bin/cat > /dev/null\necho private-output >&2\n/bin/cat \"$0.events\"\nexit "+tc.exit)
 			writeFile(t, path+".events", tc.stream)
 			ctx := t.Context()
 			if tc.canceled {
@@ -136,16 +131,19 @@ func TestClaudeNativeFailures(t *testing.T) {
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			var usage runnerUsage
-			response, model, err := r.run(ctx, []byte("fixture"), &usage)
-			if tc.name == "tool attempt" && string(usage.Usage["input_tokens"]) != "100" {
-				t.Fatalf("lost reported usage: %+v", usage)
+			var stream agentReview
+			err := runNativeReview(ctx, nil, "claude", path, nil, []byte("fixture"), &stream)
+			if err == nil {
+				err = stream.outcome(normalizedLines([]byte(reviewSkill)), &reviewResult{})
+			}
+			if tc.name == "tool attempt" && string(stream.Usage["input_tokens"]) != "100" {
+				t.Fatalf("lost reported usage: %+v", stream.Usage)
 			}
 			if tc.canceled && !errors.Is(err, context.Canceled) {
 				t.Fatalf("run with canceled context: got %v, want context.Canceled", err)
 			}
-			if err == nil || response != nil || model != "" || strings.Contains(err.Error(), "private-output") {
-				t.Fatalf("unexpected failure response: model=%q err=%v", model, err)
+			if err == nil || strings.Contains(err.Error(), "private-output") {
+				t.Fatalf("unexpected failure response: %v", err)
 			}
 		})
 	}
@@ -207,7 +205,7 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 	writeFile(t, filepath.Join(gitDir, "HEAD"), "ref: refs/heads/demo\n")
 	writeFile(t, filepath.Join(checkout, ".git"), "gitdir: "+gitDir+"\n")
 	writeFile(t, filepath.Join(checkout, "scratch", "keep"), "")
-	_, executable := fakeClaude(t, "touch_marker=$0.started\nprintf started > \"$touch_marker\"")
+	executable := claudeScript(t, "touch_marker=$0.started\nprintf started > \"$touch_marker\"")
 	for _, tc := range []struct {
 		temp string
 		args []string
@@ -254,7 +252,7 @@ func TestClaudeReviewUsage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			project := t.TempDir()
 			writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
-			_, path := fakeClaude(t, "/bin/cat >/dev/null\n/bin/cat \"$0.events\"")
+			path := claudeScript(t, "/bin/cat >/dev/null\n/bin/cat \"$0.events\"")
 			event, err := json.Marshal(map[string]any{
 				"type": "result", "subtype": "success", "is_error": false, "result": tc.answer,
 				"usage": map[string]int{"input_tokens": 17, "cache_read_input_tokens": 0, "output_tokens": 9}, "total_cost_usd": 0.012,

@@ -419,10 +419,10 @@ the available results on stderr. An empty project returns an empty list.
 Run `acr review` to list installed review CLIs. Use any listed agent,
 for example `acr review demo/SKILL.md --runner cursor --json`. Omit the
 path to score up to 100 project skills. If discovery finds more, ACR asks
-you to pass a skill path before starting a session. If the agent itself
-fails, for example on login, quota, model or isolation, ACR starts no further
-reviews. It keeps completed scores and lists each skipped skill. A timeout, a tool
-call or an unusable answer affects one skill, and the next one still runs.
+you to pass a skill path before starting a session. ACR keeps completed scores
+and lists each skill skipped after a runner failure.
+A refusal, turn limit, truncated answer, tool call or timeout affects one skill.
+The next skill still runs.
 
 Listing runners only looks up unambiguous CLI names on absolute PATH entries.
 If Cursor is installed as just `agent`, use `--runner cursor` explicitly.
@@ -447,11 +447,14 @@ A missing required answer, duplicate field, invalid verdict or conflicting secti
 verdicts fail validation. When the native CLI reports an error or retry, ACR
 discards the previous answer. The successful attempt must supply its own answer.
 Reported tool, permission, subagent or hook activity takes precedence over runner
-errors. Token accounting alone leaves the review eligible for scoring. At exit 0,
-only stream events can identify a runner failure. At a nonzero exit, a login,
-quota or model diagnosis from the stream or stderr takes precedence over a parse
-error. Otherwise ACR reports the parse error with the exit status and CLI
-compatibility advice. Only an explicit rerun sends another review prompt.
+errors. Token accounting alone leaves the review eligible for scoring. A complete,
+valid answer keeps its score even if the CLI then exits with an error. ACR
+reports this on one line and in the JSON field `exit_warning`.
+A named login, quota or model failure stops the project, even after a bad stream
+line or a timeout. ACR also checks stderr for these diagnoses on a failed exit.
+Other failed exits stop the project when the answer is unusable. A clean exit
+with an unusable answer lets the next skill run. Only an explicit rerun sends
+another review prompt.
 
 The native CLI controls network attempts within that session, so one ACR request
 can incur usage from multiple attempts. Claude Code can retry failed API requests,
@@ -496,13 +499,13 @@ when the CLI supplies no name. `input_digest` identifies the original
 SKILL.md bytes by SHA-256. Model judgments can vary across reviews of the
 same text, so read the cited evidence when a score is near your pass mark.
 
-Valid low scores exit 0. Apply your own threshold. Native failures and
-five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable
+Valid low scores exit 0. Apply your own threshold. Runner failures that prevent a valid
+review and five-minute timeouts without an answer exit 1 with `review_runner_unavailable`. An unusable
 response exits 1 with `review_response_invalid`. On success or failure, JSON
-includes the latest `result.usage` and `result.total_cost_usd` the agent
-reported. A run that stops early can cost more than it reported. A failed
-review can carry accounting alone. For project runs, read `result.skills[].result` and check for
-per-skill errors.
+includes the latest reported value for each `result.usage` field and for
+`result.total_cost_usd`. A run that stops early can cost more than it reported.
+A failed review can carry accounting alone. For project runs, read
+`result.skills[].result` and check for per-skill errors.
 
 ## Package evals
 

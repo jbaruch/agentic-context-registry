@@ -45,8 +45,10 @@ const reviewSkill = "# Review\r\nSend the result.\r\n\r\n  [do not read](hidden.
 
 type fakeReview func(context.Context, []byte) ([]byte, string, error)
 
-func (fake fakeReview) run(ctx context.Context, prompt []byte, _ *runnerUsage) ([]byte, string, error) {
-	return fake(ctx, prompt)
+func (fake fakeReview) run(ctx context.Context, prompt []byte, r *agentReview) error {
+	response, model, err := fake(ctx, prompt)
+	r.text, r.model, r.done = string(response), model, true
+	return err
 }
 
 func TestReviewUsesOnlySkillAndCanonicalRubric(t *testing.T) {

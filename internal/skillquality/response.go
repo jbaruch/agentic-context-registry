@@ -16,6 +16,8 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
 
+var errTruncatedJSON = errors.New("truncated JSON review")
+
 // Validate against the same embedded schema that every native runner receives.
 var compiledReviewSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	const resource = "urn:acr:skill-review"
@@ -44,7 +46,7 @@ func decodeReview(response []byte, dest any, ignored *[]string) error {
 	}
 	if _, err := jsontext.NewDecoder(bytes.NewReader(response)).ReadValue(); err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) && len(bytes.TrimSpace(response)) > 0 {
-			return errors.New("truncated JSON review")
+			return errTruncatedJSON
 		}
 		if syntax, ok := errors.AsType[*jsontext.SyntacticError](err); ok && errors.Is(syntax, jsontext.ErrDuplicateName) {
 			return fmt.Errorf("duplicate field %s", diagnosticField(syntax.JSONPointer.LastToken()))

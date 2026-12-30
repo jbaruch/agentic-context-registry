@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -14,6 +16,9 @@ import (
 )
 
 type agentReview struct {
+	runnerUsage
+	streamErr, exit, deadline     error
+	stderr                        attemptFailure
 	runner, model, text           string
 	started, turn, answered, done bool
 	pending                       attemptFailure
@@ -29,22 +34,33 @@ type attemptFailure string
 
 func (f attemptFailure) Error() string { return string(f) }
 
-const errAgentFailed attemptFailure = "native review failed"
+const (
+	errAgentFailed attemptFailure = "native review failed"
+	errRefused     attemptFailure = "model refused the review"
+	errTurnLimit   attemptFailure = "turn limit reached"
+	errTruncated   attemptFailure = "truncated output"
+)
+
+func (f attemptFailure) local() bool {
+	return f == errRefused || f == errTurnLimit || f == errTruncated
+}
 
 const reviewStreamLimit = 2 << 20
 
 // Keep native accounting outside the model answer. Later snapshots supersede
 // earlier ones only when the native CLI supplies the corresponding field.
 func (u *runnerUsage) observe(snapshot runnerUsage) {
-	if len(snapshot.Usage) > 0 {
+	if u.Usage == nil {
 		u.Usage = snapshot.Usage
+	} else {
+		maps.Copy(u.Usage, snapshot.Usage)
 	}
 	if snapshot.TotalCostUSD != nil {
 		u.TotalCostUSD = snapshot.TotalCostUSD
 	}
 }
 
-func readAgentReview(reader io.Reader, review agentReview, usage *runnerUsage) ([]byte, string, error) {
+func (review *agentReview) read(reader io.Reader) error {
 	input := &io.LimitedReader{R: reader, N: reviewStreamLimit + 1}
 	lines := bufio.NewScanner(input)
 	lines.Buffer(nil, reviewStreamLimit)
@@ -80,12 +96,12 @@ func readAgentReview(reader io.Reader, review agentReview, usage *runnerUsage) (
 					}
 				}
 			}
-			usage.observe(nested)
-			usage.observe(event.runnerUsage)
+			review.observe(nested)
+			review.observe(event.runnerUsage)
 		}
 		eventErr := review.consume(line)
 		if stopsReview(eventErr) {
-			return nil, "", eventErr
+			return eventErr
 		}
 		if failure == nil {
 			failure = eventErr
@@ -95,29 +111,13 @@ func readAgentReview(reader io.Reader, review agentReview, usage *runnerUsage) (
 		}
 	}
 	if input.N == 0 || errors.Is(lines.Err(), bufio.ErrTooLong) {
-		failure = errStreamLimit
-	} else if lines.Err() != nil {
-		failure = fmt.Errorf("%w: could not read complete review event stream", errInvalidResponse)
+		return errStreamLimit
 	}
-	switch {
-	case review.pending != "" && errors.Is(failure, errStreamLimit):
-		// Keep the limit so the caller stops a runner blocked on its output.
-		return nil, "", errors.Join(review.pending, failure)
-	case review.pending != "" && failure != nil:
-		// The agent reported its own failure. A bad line is only detail.
-		return nil, "", fmt.Errorf("%w\n%v", review.pending, failure)
-	case review.pending != "":
-		return nil, "", review.pending
-	case failure != nil:
-		return nil, "", failure
-	case review.runner == "claude" && !review.done:
-		return nil, "", diagnostic.WithAdvice(fmt.Errorf("Claude Code returned no successful result: %w", io.ErrUnexpectedEOF), "check login and restricted mode support")
-	case input.N == reviewStreamLimit+1:
-		return nil, "", diagnostic.WithAdvice(fmt.Errorf("%s returned no review events: %w", review.runner, io.ErrUnexpectedEOF), "check native login and model availability, including quota")
-	case !review.done:
-		return nil, "", fmt.Errorf("%w: %w", errInvalidResponse, io.ErrUnexpectedEOF)
+	// Only deadline or cancellation closes our pipe during a scan. Keep any completed frames.
+	if lines.Err() != nil && !errors.Is(lines.Err(), os.ErrClosed) {
+		return fmt.Errorf("%w: could not read complete review event stream", errInvalidResponse)
 	}
-	return []byte(review.text), review.model, nil
+	return failure
 }
 
 func stopsReview(err error) bool {
@@ -170,9 +170,9 @@ func (r *agentReview) consume(line []byte) error {
 		err = r.messageEvent(kind, fields, line)
 	}
 	if cause, ok := err.(attemptFailure); ok {
-		// Keep the native diagnosis until a subsequent attempt completes with its own answer.
+		// Discard the failed attempt’s answer. Keep its diagnosis until a new answer validates.
 		r.text, r.answered, r.done = "", false, false
-		if r.pending == "" || cause != errAgentFailed {
+		if r.pending == "" || cause != errAgentFailed && (!cause.local() || r.pending == errAgentFailed) {
 			r.pending = cause
 		}
 		return nil
@@ -182,9 +182,6 @@ func (r *agentReview) consume(line []byte) error {
 			return errInvalidResponse
 		}
 		r.done = true
-		if strings.TrimSpace(r.text) != "" {
-			r.pending = ""
-		}
 	}
 	return err
 }
