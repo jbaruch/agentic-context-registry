@@ -80,6 +80,7 @@ func previewSuite(ctx context.Context, input cli.Invocation, dir string) (pkg ma
 type revision struct {
 	commit, suite, source, skill string
 	pkg                          manifest.Manifest
+	scenarios                    []scenario
 }
 
 func snapshot(ctx context.Context, source, dest, skill string) (revision, error) {

@@ -29,11 +29,6 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 	if err := rev.install(ctx, dir, target); err != nil {
 		return nil, nil, err
 	}
-	version, err := evalVersion(ctx, executable, dir, "grok")
-	if err != nil {
-		return nil, nil, err
-	}
-	report.AgentVersion = version
 	skills := map[string]string{}
 	for _, s := range rev.pkg.Artifacts.Skills {
 		if rev.skill != "" && s.ID != rev.skill {
@@ -51,6 +46,12 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 		if err != nil {
 			return nil, nil, err
 		}
+		if visible, set := meta["user-invocable"]; set && fmt.Sprint(visible) != "true" {
+			if slices.ContainsFunc(rev.scenarios, func(sc scenario) bool { return sc.Skill != nil && *sc.Skill == s.ID }) {
+				return nil, nil, failure("eval_runner_unavailable", "Grok hides skill %s. Set user-invocable to true to evaluate its activation.", s.ID)
+			}
+			continue
+		}
 		alias, _ := meta["name"].(string)
 		for _, key := range []string{name, alias} {
 			if key == "" {
@@ -62,9 +63,14 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 			skills[key] = s.ID
 		}
 	}
+	version, err := evalVersion(ctx, executable, dir, "grok")
+	if err != nil {
+		return nil, nil, err
+	}
+	report.AgentVersion = version
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
 		args := []string{"--model", grokModel, "--output-format", "stream-json", "--permission-mode", "dontAsk",
-			"--sandbox", "strict", "--no-memory", "--no-subagents", "--disable-web-search", "--verbatim",
+			"--sandbox", "off", "--no-memory", "--no-subagents", "--disable-web-search", "--verbatim",
 			"--deny", "Bash", "--deny", "Edit", "--deny", "Write", "--deny", "MCPTool"}
 		if in.role == judge {
 			args = append(args, "--tools", "", "--deny", "Read", "--deny", "Grep", "--deny", "Skill", "--max-turns", "1")
@@ -105,7 +111,10 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 			Message jsontext.Value   `json:"message"`
 			Errors  []string         `json:"errors"`
 		}
-		if done || json.Unmarshal(lines.Bytes(), &e) != nil {
+		if json.Unmarshal(lines.Bytes(), &e) != nil {
+			return invocationResult{}, fmt.Errorf("%w: %s", invalid, cleanNativeText(lines.Text()))
+		}
+		if done {
 			return invocationResult{}, invalid
 		}
 		switch e.Type {
@@ -207,10 +216,13 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 			init = true
 		case "result":
 			if e.Subtype != "success" || e.Failed == nil || *e.Failed || len(e.Errors) > 0 {
-				if accountDiagnostic(e.Subtype+" "+strings.Join(e.Errors, " ")) || e.Result != nil && accountDiagnostic(*e.Result) {
-					return invocationResult{}, agentexec.ErrAccount
+				if e.Result != nil {
+					e.Errors = append(e.Errors, *e.Result)
 				}
-				return invocationResult{}, errors.New("Grok failed the prompt; check turn count and retry")
+				if len(e.Errors) == 0 && len(e.Message) > 0 {
+					e.Errors = append(e.Errors, e.Message.String())
+				}
+				return invocationResult{}, nativePromptFailure(e.Subtype, strings.Join(e.Errors, " "))
 			}
 			if !init || e.Result == nil || len(*e.Result) > maxFileBytes || e.Stop != "" && e.Stop != "end_turn" {
 				return invocationResult{}, invalid
@@ -221,14 +233,9 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 			out.answer = *e.Result
 			done = true
 		case "error", "retry":
-			if accountDiagnostic(string(lines.Bytes())) {
-				return invocationResult{}, agentexec.ErrAccount
-			}
-			if e.Type == "error" {
-				return invocationResult{}, errors.New("Grok failed; inspect the repeat and retry")
-			}
+			return invocationResult{}, nativePromptFailure(e.Type, lines.Text())
 		default:
-			return invocationResult{}, invalid
+			return invocationResult{}, fmt.Errorf("%w: %s", invalid, cleanNativeText(lines.Text()))
 		}
 	}
 	if err := lines.Err(); err != nil {

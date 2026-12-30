@@ -23,7 +23,22 @@ set -euo pipefail
 echo "$*" >> "$HOME/launch"
 if [[ "$1" == --version ]]; then echo 'codex-cli 0.180.0'; exit 0; fi
 [[ "$CODEX_HOME" == "$PWD/.tmp/.codex" && "$HOME" == "$TMPDIR" && -z "${GIT_DIR:-}" ]]
-[[ " $* " == *" exec "*" --json - " && " $* " == *" --model gpt-6.2-sol "* ]]
+if [[ -d .git ]]; then
+  prefix=(--dangerously-bypass-hook-trust --ask-for-approval never exec)
+else
+  prefix=(--ask-for-approval never exec --ignore-user-config --disable goals --disable remote_plugin --disable memories
+          --disable tool_suggest --disable hooks --disable shell_tool --disable unified_exec --disable multi_agent_v2
+          --disable browser_use --disable computer_use --disable code_mode -c project_doc_max_bytes=0 -c skills.include_instructions=false)
+fi
+expected=("${prefix[@]}" --ephemeral --ignore-rules --skip-git-repo-check --web-search disabled --no-read-memories --no-subagents
+          --disable apps --disable plugins --disable image_generation -c 'mcp_servers={}' -c "shell_environment_policy.inherit='none'"
+          -c "default_permissions='eval'" -c permissions.eval.network.enabled=false -c 'permissions.eval.filesystem={":workspace_roots"="read"}'
+          --model gpt-6.2-sol --json -)
+[[ "$#" -eq "${#expected[@]}" ]]
+actual=("$@")
+for i in "${!expected[@]}"; do
+  if [[ "${actual[i]}" != "${expected[i]}" ]]; then echo "argument $i differs" >&2; exit 2; fi
+done
 if (echo leak > "${0%/*}/leak") 2>/dev/null; then exit 9; fi
 input=$(/bin/cat)
 echo '{"type":"thread.started","thread_id":"one"}'
@@ -33,6 +48,9 @@ if [[ "$*" == *"shell_tool"* ]]; then
   echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}"}}'
 else
   [[ "$input" == 'Find a route.' && -d .git ]]
+  for lifecycle in started updated completed; do
+    printf '{"type":"item.%s","item":{"type":"todo_list","items":[{"text":"find routes","completed":true}]}}\n' "$lifecycle"
+  done
   if [[ -d .codex ]]; then
     [[ -f .codex/skills/acr__example__routes__search/SKILL.md && -s .codex/config.toml ]]
     echo '{"type":"item.completed","item":{"type":"command_execution","command":"cat .codex/skills/acr__example__routes__search/SKILL.md","status":"completed","exit_code":0}}'
@@ -68,6 +86,7 @@ func TestCodexFailures(t *testing.T) {
 	}{
 		{`{"type":"turn.failed","error":{"message":"usage limit reached"}}`, agentexec.ErrAccount},
 		{`{"type":"item.started","item":{"type":"command_execution"}}`, errRunnerPolicy},
+		{`{"type":"item.started","item":{"type":"todo_list"}}`, errRunnerPolicy},
 		{`{"type":"item.completed","item":{"type":"error","message":"model rerouted: a -> b"}}`, errRunnerPolicy},
 	} {
 		_, err := readCodex(strings.NewReader(start+tc.event), revision{}, invocation{role: judge})

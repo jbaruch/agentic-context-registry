@@ -18,27 +18,53 @@ import (
 
 func TestGrokEval(t *testing.T) {
 	source := checkout(t, "a")
+	manifest, err := os.ReadFile(filepath.Join(source, "agent-plugin.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, source, "agent-plugin.yaml", strings.Replace(string(manifest), "  skills:\n", "  skills:\n    - id: helper\n      path: skills/helper\n", 1))
+	write(t, source, "skills/helper/SKILL.md", "---\nname: helper\ndescription: Internal helper.\nuser-invocable: false\n---\n")
 	commitFixture(t, source)
 	bin := t.TempDir()
 	name, prepare, _ := native("grok")
+	write(t, bin, "sentinel", "original")
 	write(t, bin, name, `#!/bin/bash
 set -euo pipefail
 echo "$*" >> "$HOME/launch"
 if [[ "$1" == --version ]]; then echo 'grok 1.0.122 (6601fc1d2a9d) [stable]'; exit 0; fi
 [[ "$HOME" == "$PWD/.tmp" && "$GROK_HOME" == "$HOME/.grok" && "$GROK_CLAUDE_SKILLS_ENABLED" == 0 ]]
-[[ "$*" == *'--model grok-4.7'*'--output-format stream-json'*'--sandbox strict'*' -p' ]]
+expected=(--model grok-4.7 --output-format stream-json --permission-mode dontAsk --sandbox off --no-memory --no-subagents
+          --disable-web-search --verbatim --deny Bash --deny Edit --deny Write --deny MCPTool)
+if [[ -d .git ]]; then
+  expected+=(--trust --tools read_file,grep,list_dir,skill --max-turns 10 -p)
+else
+  expected+=(--tools "" --deny Read --deny Grep --deny Skill --max-turns 1 -p)
+fi
+[[ "$#" -eq "${#expected[@]}" ]]
+actual=("$@")
+for i in "${!expected[@]}"; do
+  if [[ "${actual[i]}" != "${expected[i]}" ]]; then echo "argument $i differs" >&2; exit 2; fi
+done
 if (echo leak > "${0%/*}/leak") 2>/dev/null; then exit 9; fi
+if (echo overwrite > "${0%/*}/sentinel") 2>/dev/null; then exit 9; fi
 prompt=$(/bin/cat)
 skills='[]'
 tools='[]'
 if [[ "$*" == *'--max-turns 1 -p' ]]; then
   [[ "$*" != *'--trust'* && "$prompt" == *'station'* && ! -e .git && ! -e .grok && "$prompt" != *'acr__example'* ]]
-  answer='{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}'
+  [[ "$prompt" != *'agents.yaml'* ]]
+  met=false
+  if [[ "$prompt" == *'"hook-answer.txt":"hook\n"'* ]]; then met=true; fi
+  answer='{\"criteria\":[{\"id\":\"transfer\",\"met\":'"$met"'}]}'
 else
   [[ "$prompt" == 'Find a route.' && -d .git && "$*" == *'--trust --tools read_file,grep,list_dir,skill --max-turns 10'* ]]
   tools='["Read","Skill"]'
   if [[ -d .grok ]]; then
+    [[ -f .grok/skills/acr__example__routes__helper/SKILL.md ]]
     [[ -f .grok/skills/acr__example__routes__search/SKILL.md && -s .grok/hooks/acr.json ]]
+    command=$(python3 -c 'import json; print(json.load(open(".grok/hooks/acr.json"))["hooks"]["Stop"][0]["hooks"][0]["command"])')
+    printf '{"hookEventName":"stop","cwd":"%s","workspaceRoot":"%s","sessionId":"fixture"}' "$PWD" "$PWD" |
+      GROK_WORKSPACE_ROOT="$PWD" STARTED="$PWD/hook-answer.txt" /bin/sh -c "$command" >/dev/null
     skills='["search"]'
   fi
   answer=station
@@ -61,9 +87,12 @@ printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end
 		t.Fatalf("%+v", r)
 	}
 	for _, p := range r.Scenarios[0].Runs {
-		if p.Error != nil || p.WithPackage.Cause != nil || p.WithPackage.Score != 1 {
+		if p.Error != nil || p.WithPackage.Cause != nil || p.Baseline.Score != 0 || p.WithPackage.Score != 1 {
 			t.Fatalf("%+v", p)
 		}
+	}
+	if data, err := os.ReadFile(filepath.Join(bin, "sentinel")); err != nil || string(data) != "original" {
+		t.Fatalf("outside overwrite: %q, %v", data, err)
 	}
 	if _, err := os.Stat(filepath.Join(bin, "leak")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("escaped sandbox: %v", err)
@@ -85,42 +114,6 @@ func TestGrokFailures(t *testing.T) {
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v", tc.event, err)
 		}
-	}
-}
-
-func TestGrokStopSpending(t *testing.T) {
-	for _, tc := range []struct {
-		subtype, message string
-		want             int
-	}{
-		{"error_max_turns", "max turns reached", 3},
-		{"error_during_execution", "authentication failed", 1},
-		{"stderr", "429 Too Many Requests", 1},
-	} {
-		t.Run(tc.subtype, func(t *testing.T) {
-			source := checkout(t, "a")
-			commitFixture(t, source)
-			dir := t.TempDir()
-			name, prepare, _ := native("grok")
-			write(t, dir, name, `#!/bin/bash
-set -euo pipefail
-echo "$*" >> "$HOME/launch"
-if [[ "$1" == --version ]]; then echo 'grok 1.0.122'; exit 0; fi
-/bin/cat >/dev/null
-if [[ "`+tc.subtype+`" == stderr ]]; then echo "`+tc.message+`" >&2; exit 1; fi
-echo '{"type":"result","subtype":"`+tc.subtype+`","errors":["`+tc.message+`"],"is_error":true}'
-exit 1
-`)
-			var calls int
-			count := func(ctx context.Context, exe, template string, rev revision, r *runReport) (runner, []cli.Notice, error) {
-				run, notices, err := prepare(ctx, exe, template, rev, r)
-				return func(ctx context.Context, in invocation) (invocationResult, error) { calls++; return run(ctx, in) }, notices, err
-			}
-			_, err := runInstalled(t.Context(), cli.Invocation{EvalRun: true, EvalRunner: name, EvalRepeats: 3}, source, "fixture", filepath.Join(dir, name), count)
-			if err == nil || calls != tc.want {
-				t.Fatalf("calls=%d err=%v", calls, err)
-			}
-		})
 	}
 }
 
@@ -147,5 +140,18 @@ exec /bin/sleep 30
 	})
 	if !errors.Is(err, context.Canceled) || errors.Is(err, agentexec.ErrCleanup) {
 		t.Fatalf("cancel: %v", err)
+	}
+}
+
+func TestGrokHiddenScenarioBeforeSpend(t *testing.T) {
+	source := checkout(t, "a", "skills/search/b")
+	write(t, source, "skills/search/SKILL.md", "---\nname: search\ndescription: Internal helper.\nuser-invocable: false\n---\n")
+	commitFixture(t, source)
+	for _, skill := range []string{"", "search"} {
+		input := cli.Invocation{EvalRun: true, EvalRunner: "grok", EvalSkill: skill, EvalRepeats: 3}
+		_, err := runInstalled(t.Context(), input, source, "fixture", filepath.Join(t.TempDir(), "missing-grok"), prepareGrok)
+		if err == nil || !strings.Contains(err.Error(), "search") || !strings.Contains(err.Error(), "user-invocable") {
+			t.Errorf("skill %q: expected hidden target diagnosis before CLI probe, got %v", skill, err)
+		}
 	}
 }

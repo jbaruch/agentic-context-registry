@@ -81,7 +81,7 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 	if err != nil {
 		return result, err
 	}
-	_, scenarios, err := loadSuite(input, pinned, rev.pkg)
+	_, rev.scenarios, err = loadSuite(input, pinned, rev.pkg)
 	if err != nil {
 		return result, err
 	}
@@ -94,7 +94,7 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 	if err != nil {
 		return result, err
 	}
-	err = report.evaluate(ctx, workspace, template, scenarios, run)
+	err = report.evaluate(ctx, workspace, template, rev.scenarios, run)
 	message := report.text()
 	if err == nil && report.Skill == nil {
 		err = saveResults(ctx, dir, rev.suite, rev.commit, version, time.Now().UTC(), report)
@@ -182,5 +182,7 @@ func (rev revision) install(ctx context.Context, dir string, target adapter.Adap
 	for _, n := range messages {
 		cli.ReportNotice(ctx, cli.Notice{Code: n.Code, Message: n.Message, TextMessage: n.TextMessage})
 	}
-	return nil
+	// Native hook wrappers resolve their translator from this project marker.
+	// Keep it in the template so the blind judge excludes it from evidence.
+	return os.WriteFile(filepath.Join(dir, "agents.yaml"), []byte("schemaVersion: 2\n"), 0600)
 }
