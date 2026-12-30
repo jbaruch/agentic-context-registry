@@ -370,8 +370,9 @@ func ambiguousRewrite(format adapter.ConfigFormat, match *configLocation, locati
 		return false
 	}
 	for _, other := range locations {
-		if other == match || !slices.Equal(other.container, match.container) {
-			continue
+		if other == match || !slices.Equal(other.container, match.container) ||
+			match.kind == adapter.ConfigField && other.key != match.key {
+			continue // A named entry elsewhere has a different address.
 		}
 		if format == adapter.ConfigJSON {
 			if sameJSONBytes(match.raw, other.raw) {

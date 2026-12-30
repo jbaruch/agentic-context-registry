@@ -224,14 +224,14 @@ func TestReorderedNamedHookField(t *testing.T) {
 		`{"SessionStart":[{"command":"run","timeout":600,"type":"command"}]}`)
 	initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
 	prev := configTarget("hooks.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
-	content := []byte(`{"acr__example__start":{"SessionStart":[{"type":"command","timeout":600,"command":"run"}]},"keep":true}`)
+	content := []byte(`{"acr__example__start":{"SessionStart":[{"type":"command","timeout":600,"command":"run"}]},"mine":{"SessionStart":[{"type":"command","timeout":600,"command":"run"}]}}`)
 	result, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
 		Format: adapter.ConfigJSON, Target: adapter.SharedTarget{Previous: &prev, Path: prev.Path, Observed: ptrObserved(prev.Path, content)},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(result.Candidate.Content); got != `{"keep":true}` {
+	if got := string(result.Candidate.Content); got != `{"mine":{"SessionStart":[{"type":"command","timeout":600,"command":"run"}]}}` {
 		t.Fatalf("uninstall left %s", got)
 	}
 }
