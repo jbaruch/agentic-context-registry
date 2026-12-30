@@ -57,12 +57,17 @@ func TestReviewRecognizesEveryNativeCLI(t *testing.T) {
 	t.Parallel()
 	project, bin := t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
-	code, empty, stderr := runReviewFixture(t, bin, project, "")
+	code, empty, stderr := runReviewFixture(t, bin, project, "", "SKILL.md")
 	if code != 0 {
 		t.Fatalf("empty inventory: %s", stderr)
 	}
-	if runners := decodeQuality(t, empty).Result.Runners; runners == nil || len(runners) != 0 {
+	discovery := decodeQuality(t, empty).Result
+	if runners := discovery.Runners; runners == nil || len(runners) != 0 {
 		t.Fatalf("empty PATH inventory: %v", runners)
+	}
+	want := "acr review --runner claude-code --json --project " + diagnostic.SingleQuote(project) + " -- SKILL.md"
+	if !strings.Contains(discovery.Instructions, want) {
+		t.Errorf("missing review command: %s", discovery.Instructions)
 	}
 	for _, name := range []string{"claude", "codex", "cursor-agent", "agy", "grok", "copilot"} {
 		path := filepath.Join(bin, name)
