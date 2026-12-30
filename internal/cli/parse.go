@@ -962,8 +962,8 @@ func helpFor(command Command) string {
 		builder.WriteString("  --runner AGENT       Use claude-code (alias claude), codex, cursor, antigravity, grok or copilot.\n                      Omit for PATH lookup only. A bare agent is probed only with --runner cursor.\n")
 		builder.WriteString("                      Cursor trusts the temporary workspace. ACR removes its trust marker.\n")
 		builder.WriteString("                      Project reviews stop on runner failure and list unreviewed skills.\n                      If Copilot exhausts its monthly quota (HTTP 402), choose another --runner.\n")
-		builder.WriteString("  --model NAME         Select a native model or alias (requires --runner). Codex defaults to gpt-6.2-sol.\n")
-		builder.WriteString("                      JSON omits the model if neither requested nor reported, as seen with Antigravity.\n")
+		builder.WriteString("  --model NAME         Select a native model or alias (requires --runner). Omit for the runner default.\n")
+		builder.WriteString("                      JSON omits the model if neither requested nor reported.\n")
 	}
 	if spec.allowDryRun {
 		if command == CommandPublish {

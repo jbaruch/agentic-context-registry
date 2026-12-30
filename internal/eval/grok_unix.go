@@ -20,8 +20,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
-const grokModel = "grok-4.7"
-
 // Grok 1.0.122 advertises these tools even with an empty --tools list.
 // readGrok rejects any judge inventory left after exclusion.
 const grokJudgeExcluded = "run_terminal_command,read_file,search_replace,list_dir,grep,kill_command_or_subagent," +
@@ -76,7 +74,7 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 	}
 	report.AgentVersion = version
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
-		args := []string{"--model", grokModel, "--output-format", "streaming-messages-json", "--permission-mode", "dontAsk",
+		args := []string{"--output-format", "streaming-messages-json", "--permission-mode", "dontAsk",
 			"--sandbox", "off", "--no-memory", "--no-subagents", "--disable-web-search", "--verbatim",
 			"--deny", "Bash", "--deny", "Edit", "--deny", "Write", "--deny", "MCPTool"}
 		if in.role == judge {
@@ -103,6 +101,7 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 	out := invocationResult{activated: []string{}}
 	pending := map[string]string{}
 	models := agentexec.Models{}
+	var sessionModel string
 	var init, done bool
 	for lines.Scan() {
 		var e struct {
@@ -144,7 +143,7 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 			if !init || json.Unmarshal(e.Message, &message) != nil || message.Content == nil {
 				return invocationResult{}, invalid
 			}
-			if e.Type == "assistant" {
+			if e.Type == "assistant" && message.Model != "" && message.Model != "unknown" {
 				models[message.Model] = true
 			}
 			for _, b := range message.Content {
@@ -193,8 +192,8 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 			if init || e.Subtype != "init" || e.Tools == nil || e.Skills == nil || e.Servers == nil || len(e.Servers) != 0 || in.role == judge && len(e.Tools) > 0 {
 				return invocationResult{}, fmt.Errorf("%w: check Grok tool and MCP settings", errRunnerPolicy)
 			}
-			if e.Model != "" && e.Model != "unknown" && e.Model != grokModel {
-				return invocationResult{}, fmt.Errorf("%w: check access to %s", errRunnerPolicy, grokModel)
+			if e.Model != "unknown" {
+				sessionModel = e.Model
 			}
 			seen := map[string]bool{}
 			if in.role == solve {
@@ -251,9 +250,6 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 	if !done {
 		return invocationResult{}, io.ErrUnexpectedEOF
 	}
-	out.model = models.Single("")
-	if out.model != grokModel {
-		return invocationResult{}, fmt.Errorf("%w: Grok did not confirm %s; check model access", errRunnerPolicy, grokModel)
-	}
+	out.model = models.Single(sessionModel)
 	return out, nil
 }

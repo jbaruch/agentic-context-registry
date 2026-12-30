@@ -40,9 +40,6 @@ func prepareCursor(ctx context.Context, executable, dir string, rev revision, re
 			if err := os.Mkdir(workspace, 0700); err != nil {
 				return invocationResult{}, errors.Join(errWorkspace, err)
 			}
-			if err := os.WriteFile(filepath.Join(workspace, "evidence.txt"), in.prompt, 0600); err != nil {
-				return invocationResult{}, errors.Join(errWorkspace, err)
-			}
 			args = append(args, "--mode", "ask")
 		}
 		args = append(args, "--workspace", workspace)

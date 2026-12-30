@@ -28,7 +28,7 @@ set -euo pipefail
 echo "$*" >> "$HOME/launch"
 if [[ "$1" == --version ]]; then echo 'grok 1.0.122 (6601fc1d2a9d) [stable]'; exit 0; fi
 [[ "$HOME" == "$PWD/.tmp" && "$GROK_HOME" == "$HOME/.grok" && "$GROK_CLAUDE_SKILLS_ENABLED" == 0 ]]
-expected=(--model grok-4.7 --output-format streaming-messages-json --permission-mode dontAsk --sandbox off --no-memory --no-subagents
+expected=(--output-format streaming-messages-json --permission-mode dontAsk --sandbox off --no-memory --no-subagents
           --disable-web-search --verbatim --deny Bash --deny Edit --deny Write --deny MCPTool)
 if [[ -d .git ]]; then
   expected+=(--disallowed-tools search_tool,use_tool --trust --tools read_file,grep,list_dir,skill --max-turns 10 -p)
@@ -65,12 +65,12 @@ else
   fi
   answer=station
 fi
-printf '{"type":"system","subtype":"init","model":"grok-4.7","tools":%s,"skills":%s,"mcp_servers":[]}\n' "$tools" "$skills"
+printf '{"type":"system","subtype":"init","model":"native-grok","tools":%s,"skills":%s,"mcp_servers":[]}\n' "$tools" "$skills"
 if [[ -d .grok ]]; then
-  echo '{"type":"assistant","message":{"model":"grok-4.7","content":[{"type":"tool_use","name":"read_file","input":{"path":".grok/skills/acr__example__routes__search/SKILL.md"},"id":"1"}]}}'
+  echo '{"type":"assistant","message":{"model":"native-grok","content":[{"type":"tool_use","name":"read_file","input":{"path":".grok/skills/acr__example__routes__search/SKILL.md"},"id":"1"}]}}'
   echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1","is_error":false}]}}'
 fi
-echo '{"type":"assistant","message":{"model":"grok-4.7","content":[{"type":"text","text":"done"}]}}'
+echo '{"type":"assistant","message":{"model":"native-grok","content":[{"type":"text","text":"done"}]}}'
 printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"%s"}\n' "$answer"
 `)
 	input := cli.Invocation{Command: cli.CommandEval, EvalRun: true, EvalRunner: "grok", EvalRepeats: 3}
@@ -79,7 +79,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end
 		t.Fatal(err, result.Message)
 	}
 	r := result.Value.(*runReport)
-	if r.Invocations != 12 || r.Model == nil || *r.Model != grokModel || r.JudgeModel == nil || *r.JudgeModel != grokModel || r.AgentVersion != "1.0.122" {
+	if r.Invocations != 12 || r.Model == nil || *r.Model != "native-grok" || r.JudgeModel == nil || *r.JudgeModel != "native-grok" || r.AgentVersion != "1.0.122" {
 		t.Fatalf("%+v", r)
 	}
 	for _, p := range r.Scenarios[0].Runs {
@@ -95,6 +95,23 @@ printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end
 	}
 }
 
+func TestGrokModelEvidence(t *testing.T) {
+	const start = `{"type":"system","subtype":"init","model":"session","tools":[],"skills":[],"mcp_servers":[]}` + "\n"
+	const end = `{"type":"result","subtype":"success","is_error":false,"result":"text"}`
+	for _, tc := range []struct{ events, want string }{
+		{start, "session"},
+		{start + `{"type":"assistant","message":{"model":"a","content":[]}}` + "\n" +
+			`{"type":"assistant","message":{"model":"b","content":[]}}` + "\n", ""},
+		{strings.Replace(start, "session", "unknown", 1), ""},
+		{start + `{"type":"assistant","message":{"model":"other","content":[]}}` + "\n", "other"},
+	} {
+		out, err := readGrok(strings.NewReader(tc.events+end), nil, invocation{role: judge})
+		if err != nil || out.model != tc.want {
+			t.Errorf("%s: %+v %v", tc.events, out, err)
+		}
+	}
+}
+
 func TestGrokFailures(t *testing.T) {
 	const init = `{"type":"system","subtype":"init","tools":[],"skills":[],"mcp_servers":[]}` + "\n"
 	for _, tc := range []struct {
@@ -103,8 +120,6 @@ func TestGrokFailures(t *testing.T) {
 	}{
 		{`{"type":"result","subtype":"error_during_execution","errors":["rate_limit"],"is_error":true}`, agentexec.ErrAccount},
 		{`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","id":"a"}]}}`, errRunnerPolicy},
-		{`{"type":"assistant","message":{"model":"other","content":[]}}
-{"type":"result","subtype":"success","is_error":false,"result":"text"}`, errRunnerPolicy},
 	} {
 		_, err := readGrok(strings.NewReader(init+tc.event), nil, invocation{role: judge})
 		if !errors.Is(err, tc.want) {

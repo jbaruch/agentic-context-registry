@@ -22,7 +22,8 @@ if [[ "$1" == --version ]]; then echo 'GitHub Copilot CLI 1.0.129.'; exit 0; fi
 if (echo leak > "${0%/*}/outside") 2>/dev/null; then exit 9; fi
 input=$(/bin/cat)
 [[ "$HOME" == "$PWD/.tmp" && "$COPILOT_HOME" == "$HOME/.copilot" && "$TMPDIR" == "$HOME" ]]
-[[ "$*" == *--model=gpt-5.4* && "$*" == *--output-format=json* ]]
+if [[ "$*" == *--model* ]]; then echo "unexpected model override" >&2; exit 8; fi
+[[ "$*" == *--output-format=json* ]]
 case "$input" in
   *quota*) echo '{"type":"session.error","data":{"errorType":"quota"}}'; exit 1 ;;
   *broken*) exit 1 ;;
@@ -34,11 +35,11 @@ if [[ "$*" != *'--no-custom-instructions'* ]]; then
   echo '{"type":"session.skills_loaded","data":{"skills":[{"source":"builtin","enabled":true,"path":"/builtin/helper"}]}}'
   echo '{"type":"skill.invoked","data":{"path":"/builtin/helper/SKILL.md"}}'
 fi
-echo '{"type":"assistant.usage","data":{"model":"actual"}}'
 if [[ "$*" == *'--available-tools= '* ]]; then
   [[ -d .git && ! -e agents.yaml && ! -e .github && "$input" == *'names a station'* && "$input" != *'acr__example'* ]]
   echo '{"type":"assistant.message","data":{"content":"{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}"}}'
 else
+  echo '{"type":"assistant.usage","data":{"model":"actual"}}'
   [[ -d .git && "$input" == *'Find a route.'* && "$*" == *--trust-folder* ]]
   if [[ -d .github ]]; then
     path="$PWD/.github/skills/acr__example__routes__search/SKILL.md"
@@ -69,7 +70,7 @@ func TestCopilotPackage(t *testing.T) {
 		t.Fatalf("%v %s", err, result.Message)
 	}
 	report := result.Value.(*runReport)
-	if report.Invocations != 12 || report.Model == nil || *report.Model != "actual" || report.JudgeModel == nil || *report.JudgeModel != "actual" {
+	if report.Invocations != 12 || report.Model == nil || *report.Model != "actual" || report.JudgeModel != nil {
 		t.Fatalf("%+v", report)
 	}
 	for _, row := range report.Scenarios[0].Runs {

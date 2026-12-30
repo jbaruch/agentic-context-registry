@@ -246,9 +246,17 @@ func (s *scenarioReport) aggregate() {
 	}
 }
 
+func modelLabel(id *string) string {
+	if id == nil {
+		return "unknown or mixed"
+	}
+	return *id
+}
+
 func (r runReport) text() string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s %s · %s %s · %d repeats\n", r.Package, r.Version, r.Agent, r.AgentVersion, r.Repeats)
+	fmt.Fprintf(&out, "Solver model: %s, judge model: %s\n", modelLabel(r.Model), modelLabel(r.JudgeModel))
 	for _, s := range r.Scenarios {
 		fmt.Fprintln(&out, diagnostic.Escape(s.ID))
 		if s.Score.Lift != nil {

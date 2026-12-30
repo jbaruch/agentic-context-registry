@@ -17,8 +17,6 @@ const antigravityNotice = "Antigravity uses GEMINI_API_KEY in a private home. Th
 
 const cursorNotice = "Cursor uses its configured model and cannot pin reasoning effort. Supply CURSOR_API_KEY. Its Ask judge can read files, and host writes are limited to the invocation directory."
 
-const copilotModel = "gpt-5.4"
-
 type preview struct {
 	Run             bool       `json:"run"`
 	Package         string     `json:"package"`
@@ -76,17 +74,17 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 	notice := func(code, message string) {
 		notices = append(notices, cli.Notice{Code: code, Message: message, JSONOnly: true})
 	}
-	notice("eval_preview", "Solvers may be read-only. The judge model sees new answer files, including hook output. Keep secrets out.")
+	notice("eval_preview", "Both roles use the CLI default model. ACR reports each role’s model when available. Solvers may be read-only. The judge model sees new answer files, including hook output. Keep secrets out.")
 	if input.EvalRunner != "" {
 		notice("eval_activation_unverified", "Activation unverified: preview skips version checks.")
 	}
 	if input.EvalRunner == "copilot" {
-		notice("eval_preview", "Copilot uses "+copilotModel+" with an isolated home. Supply a Copilot token through COPILOT_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN.")
+		notice("eval_preview", "Copilot uses an isolated home. Supply a Copilot token through COPILOT_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN.")
 	} else if input.EvalRunner == "" || input.EvalRunner == "claude-code" {
 		notice("eval_preview", "User settings and instructions may affect both solves.")
 	}
 	if input.EvalRunner == "codex" {
-		notice("eval_preview", "Codex solves read-only. Both roles override the default model with a fixed ID and require CODEX_API_KEY.")
+		notice("eval_preview", "Codex solves read-only. Both roles require CODEX_API_KEY.")
 	}
 	if input.EvalRunner == "grok" {
 		notice("eval_preview", "Grok requires XAI_API_KEY. Both solves trust the temporary project and have ten turns. Each judge has one turn.")

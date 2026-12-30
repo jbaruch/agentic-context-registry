@@ -447,8 +447,8 @@ prompt because its native `--json-schema` option adds a tool and can re-prompt o
 validation failure. ACR checks the response locally and gives a retry command
 when validation fails. See [Claude Code structured output](https://code.claude.com/docs/en/agent-sdk/structured-outputs#recognize-the-structuredoutput-tool-call) and [review isolation](safety.md#skill-review-isolation).
 
-Use `--model NAME` with an explicit runner. Codex defaults to `gpt-6.2-sol`.
-Other runners use their native default. Quote bracketed aliases such as
+Each runner uses its native default. Use `--model NAME` with an explicit runner
+to override it. Quote bracketed aliases such as
 `'sonnet[1m]'`. Names may contain up to 100 bytes, with no whitespace, control
 characters or leading hyphen.
 
@@ -499,6 +499,12 @@ Preview reports whether the selected executable is available. It works with
 an absent runner. Human output groups execution risks below the plan.
 JSON preserves individual notices.
 
+All six runners use the installed CLI default for both roles. Preview leaves
+`model` and `judgeModel` null. A run reports the solver and judge separately
+in `model` and `judgeModel`. If the IDs differ, text flags the difference and
+JSON includes an `eval_model_mismatch` notice. A missing or inconsistent ID
+gives null for that role. If either ID is null, model equality is unverified.
+
 Each repeat plans a solve and a judge both without and with the package.
 Three scenarios at the default three repeats give 36 invocations and up to
 270 minutes of agent time, allowing ten minutes per solve and five per judge
@@ -509,7 +515,7 @@ temporary directories and the Go build cache. Claude Code 2.1.314 or later suppo
 the required [working-directory write restriction](https://code.claude.com/docs/en/permissions#block-file-tool-reads-and-writes-outside-the-working-directories).
 
 For Codex, export `CODEX_API_KEY` and select `--runner codex`. ACR uses a fresh
-home and pins the skill review model for each solve and judgment. Before spending,
+home for each solve and judgment. Before spending,
 ACR checks the CLI version under the host write limit and runs an offline
 `codex sandbox` read of a sample `SKILL.md` without credentials. A failed check
 stops the run with `eval_runner_unavailable`.
@@ -532,9 +538,8 @@ in a separate directory without the package.
 Treat it as capable of running commands within those limits. ACR requests disabled
 shell tools, but Codex 0.180.0 still reports `unified_exec=true`. ACR rejects
 reported judge tool activity and model reroutes. The judge has a five-minute
-deadline for one prompt. The report identifies the requested model because
-JSONL omits provider confirmation. A successful direct `cat` of an installed
-skill descriptor counts as activation. Other reads can leave activation unverified.
+deadline for one prompt. Codex JSONL may omit the model. A successful direct
+`cat` of an installed skill descriptor counts as activation. Other reads can leave activation unverified.
 
 Use only trusted packages. On macOS, ACR starts each generated Codex treatment
 hook through `codex sandbox`. Hooks can write the solve workspace and read it,
@@ -555,9 +560,10 @@ can include hidden helpers. A scenario targeting a hidden skill stops before
 the first solve. Check the installed Grok version and project trust if a
 visible skill is missing.
 
-All six runners use ten-minute solve and five-minute judge deadlines. A per-prompt
-timeout or a recognized turn or context limit excludes that pair and allows later
-repeats. Account failures and unclassified errors stop further launches. The
+All six runners use ten-minute solve and five-minute judge deadlines.
+Only Claude Code and Grok enforce a ten-turn solve limit. ACR sets no spending limit.
+A per-prompt timeout or a recognized turn or context limit excludes that pair
+and allows later repeats. Account failures and unclassified errors stop further launches. The
 runner classifies failures before redaction. In text, JSON and errors, ACR
 removes configured provider keys and withholds the rest of a native diagnostic
 from the first credential marker, including continuation lines. Other private
@@ -578,14 +584,14 @@ Hooks and their children running outside the agent’s supervised process group 
 
 For GitHub Copilot, use `acr eval PATH --run --runner copilot` with Copilot CLI
 1.0.129 or later and a token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`.
-Each prompt gets a fresh home. Both solves and judges request `gpt-5.4`.
+Each prompt gets a fresh home.
 The CLI parser preserves the judge’s empty tool allowlist. ACR rejects reported
 judge tool requests or executions. Copilot’s final model-visible inventory
-has not been observed offline. ACR stops if Copilot omits model evidence or fails to confirm the package skills.
+has not been observed offline. ACR stops if Copilot fails to confirm the package skills.
 
 For Cursor, select `--runner cursor` and export `CURSOR_API_KEY`. Both roles use the CLI's
 model in a private home. Cursor exposes no effort flag. The Ask judge receives the same
-evidence as the other judges in a fresh evidence-only workspace. It can read files.
+evidence once on stdin in an empty workspace. It can read files.
 Cursor runs with its native sandbox disabled under the host write limit. Its judge can
 read outside the evidence workspace. An evidence-only host read policy would also
 have to admit the installed launcher, its Node runtime, modules and system files.
@@ -611,10 +617,10 @@ judge against human grades before using scores for curation.
 | Runner | Model and activation reported by ACR | What a paid run can establish for the installed CLI |
 | --- | --- | --- |
 | `claude-code` | Assistant model or session fallback. Completed native `Skill` calls. | Login, discovered skills and the skill call emitted for this task. |
-| `codex` | Requested `gpt-6.2-sol`. A completed direct read of the installed descriptor. | Model access, project trust and whether a real solve emits the recognized read. |
+| `codex` | Model from JSONL events when present, otherwise null. A completed direct read of the installed descriptor. | Model access, project trust and whether a real solve emits the recognized read. |
 | `cursor` | Consistent model from init or assistant events. Completed successful `readToolCall` on the descriptor. | Account model, native discovery, read-event shape and an Ask verdict on the supplied evidence. |
 | `antigravity` | Model from init when present, otherwise null. Completed successful descriptor read in the shared tree or the companion tree used by root rules. | Gemini key access, model-field presence, skill read steps and a verdict with judge tools denied. |
-| `grok` | Confirmed assistant model. A successful skill invocation or descriptor read. | Project trust, model access and the skill inventory that the installed CLI emits. |
+| `grok` | Assistant model or session fallback. A successful skill invocation or descriptor read. | Project trust, model access and the skill inventory that the installed CLI emits. |
 | `copilot` | Consistent model from assistant or usage events. Native invocation of a loaded package skill. | Token access and which model, skill inventory and invocation events reach CLI JSONL. |
 
 ### Offline runner checks

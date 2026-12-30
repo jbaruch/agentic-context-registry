@@ -26,6 +26,7 @@ func TestCodexNativeReview(t *testing.T) {
 	}{
 		{"success", start + `{"type":"error","message":"Reconnecting... 1/5"}` + "\n" + string(message) + end, 0},
 		{"default model", start + string(message) + end, 0},
+		{"reported model", strings.Replace(start, `"turn.started"`, `"turn.started","model":"native"`, 1) + string(message) + end, 0},
 		{"malformed", start + "{broken", 0},
 		{"missing login", "", 1},
 		{"unknown model", start + `{"type":"turn.failed","error":{"message":"private model detail"}}`, 1},
@@ -62,13 +63,13 @@ printf '%s\n' "$@" > "$0.args"
 			writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
 			model := "fixture-model"
 			options := []string{"SKILL.md", "--runner", "codex"}
-			if tc.name == "default model" {
-				model = "gpt-6.2-sol"
+			if tc.name == "default model" || tc.name == "reported model" {
+				model = ""
 			} else {
 				options = append(options, "--model", model)
 			}
 			code, stdout, stderr := runReviewFixture(t, dir, project, mode, options...)
-			if tc.name != "success" && tc.name != "default model" {
+			if tc.name != "success" && tc.name != "default model" && tc.name != "reported model" {
 				expected := "review_runner_unavailable"
 				if tc.name == "malformed" {
 					expected = "review_response_invalid"
@@ -81,8 +82,20 @@ printf '%s\n' "$@" > "$0.args"
 				}
 				return
 			}
-			if code != 0 || len(stderr) != 0 || !strings.Contains(stdout, `"runner":"codex"`) ||
-				!strings.Contains(stdout, `"model":"`+model+`"`) {
+			want := model
+			if tc.name == "reported model" {
+				want = "native"
+			}
+			var response struct {
+				Result struct {
+					Runner string
+					Model  *string
+				}
+			}
+			if code != 0 || len(stderr) != 0 || json.Unmarshal([]byte(stdout), &response) != nil || response.Result.Runner != "codex" {
+				t.Fatalf("review returned %d: %s %s", code, stdout, stderr)
+			}
+			if got := response.Result.Model; got == nil && want != "" || got != nil && *got != want {
 				t.Fatalf("review returned %d: %s %s", code, stdout, stderr)
 			}
 			checkV5Scores(t, json.RawMessage(stdout))
@@ -90,7 +103,13 @@ printf '%s\n' "$@" > "$0.args"
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, flag := range []string{"--ask-for-approval\nnever", "--ephemeral", "--ignore-user-config", "--no-subagents", "--disable\nhooks", "--disable\napps", "--disable\nplugins", "--disable\nshell_tool", "permissions.review.network.enabled=false", `permissions.review.filesystem={":workspace_roots"="read"}`, "--model\n" + model} {
+			flags := []string{"--ask-for-approval\nnever", "--ephemeral", "--ignore-user-config", "--no-subagents", "--disable\nhooks", "--disable\napps", "--disable\nplugins", "--disable\nshell_tool", "permissions.review.network.enabled=false", `permissions.review.filesystem={":workspace_roots"="read"}`}
+			if model != "" {
+				flags = append(flags, "--model\n"+model)
+			} else if strings.Contains(string(args), "--model") {
+				t.Errorf("unexpected model selection: %s", args)
+			}
+			for _, flag := range flags {
 				if !strings.Contains("\n"+string(args), "\n"+flag+"\n") {
 					t.Errorf("missing %q in args", flag)
 				}

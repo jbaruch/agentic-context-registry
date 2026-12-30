@@ -55,7 +55,7 @@ fi
 expected=("${prefix[@]}" --ephemeral --ignore-rules --skip-git-repo-check --web-search disabled --no-read-memories --no-subagents
           --disable apps --disable plugins --disable image_generation -c 'mcp_servers={}' -c "shell_environment_policy.inherit='none'"
           -c "default_permissions='eval'" -c permissions.eval.network.enabled=false -c "$reads"
-          --model gpt-6.2-sol --json -)
+          --json -)
 [[ "$#" -eq "${#expected[@]}" ]]
 actual=("$@")
 for i in "${!expected[@]}"; do
@@ -68,7 +68,11 @@ else
   if (echo leak > "${0%/*}/leak") 2>/dev/null; then exit 9; fi
   input=$(/bin/cat)
 fi
-echo '{"type":"thread.started","thread_id":"one"}'
+if [[ "$*" == *"shell_tool"* ]]; then
+  echo '{"type":"thread.started","thread_id":"one"}'
+else
+  echo '{"type":"thread.started","thread_id":"one","model":"native-solver"}'
+fi
 echo '{"type":"turn.started"}'
 if [[ "$*" == *"shell_tool"* ]]; then
   [[ "$input" == *'station'* && "$input" != *'acr__example'* && ! -e .codex && ! -e .git ]]
@@ -92,7 +96,7 @@ echo '{"type":"turn.completed","usage":{}}'
 		t.Fatal(err, result.Message)
 	}
 	r := result.Value.(*runReport)
-	if r.Invocations != 12 || r.Model == nil || *r.Model != codexModel || r.JudgeModel == nil || *r.JudgeModel != codexModel || r.AgentVersion != "0.180.0" {
+	if r.Invocations != 12 || r.Model == nil || *r.Model != "native-solver" || r.JudgeModel != nil || r.AgentVersion != "0.180.0" {
 		t.Fatalf("%+v", r)
 	}
 	for _, p := range r.Scenarios[0].Runs {

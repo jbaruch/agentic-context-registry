@@ -31,6 +31,7 @@ set -euo pipefail
 if [[ "$1" == --version ]]; then echo '2.1.314 (Claude Code)'; exit 0; fi
 bin="${0%/*}"
 args=" $* "
+if [[ "$args" == *--model* ]]; then exit 8; fi
 [[ "$args" == *' --effort low '* && "$CLAUDE_CODE_EFFORT_LEVEL" == low ]]
 [[ "$args" == *' --strict-mcp-config '* ]]
 [[ "$args" != *'acceptEdits'* && "$args" != *'bypassPermissions'* ]]
@@ -123,6 +124,12 @@ func TestRunCommittedPackage(t *testing.T) {
 	report := result.Value.(*runReport)
 	if report.Invocations != 12 || *report.Model != "solver" || *report.JudgeModel != "judge" || report.AgentVersion != "2.1.314" {
 		t.Fatalf("%+v", report)
+	}
+	if !slices.ContainsFunc(result.Notices, func(n cli.Notice) bool { return n.Code == "eval_model_mismatch" }) {
+		t.Fatalf("missing model mismatch in JSON notices: %+v", result.Notices)
+	}
+	if !strings.Contains(result.Message, "Solver model: solver") || !strings.Contains(result.Message, "judge model: judge") || !strings.Contains(result.Message, "differ") {
+		t.Fatalf("missing model mismatch: %s", result.Message)
 	}
 	s := report.Scenarios[0]
 	if len(s.Runs) != 3 || *s.Score.Lift != -1 || *s.Criteria[0].BaselineRate != 1 || *s.Criteria[0].WithPackageRate != 0 || *s.Criteria[0].Lift != -1 {

@@ -5,6 +5,7 @@ package eval
 import "testing"
 
 const fakeCursor = `if [[ "$1" == --version ]]; then echo 2026.12.23-045d656; exit; fi
+if [[ "$*" == *--model* ]]; then exit 8; fi
 echo "$PWD" > "$HOME/launched"
 [[ "$CURSOR_CONFIG_DIR" == "$HOME/cursor" && "$CURSOR_DATA_DIR" == "$HOME/cursor" ]]
 [[ "$*" == *"--workspace $PWD"* && "$*" == *"--sandbox disabled"* ]]
@@ -16,8 +17,8 @@ if (echo unexpected > "${0%/*}/outside") 2>/dev/null; then exit 9; fi
 echo '{"type":"system","subtype":"init","model":"gpt-5"}'
 echo '{"type":"usage","subtype":"model_call"}'
 if [[ "$*" == *"--mode ask"* ]]; then
-  [[ "$PWD" == "${HOME%/.tmp}/evidence" && "$(/bin/cat evidence.txt)" == "$prompt" && "$prompt" == *"station"* && "$prompt" != *"acr__example"* ]]
-  [[ "$(/bin/ls -A)" == evidence.txt ]]
+  [[ "$PWD" == "${HOME%/.tmp}/evidence" && "$prompt" == *"station"* && "$prompt" != *"acr__example"* ]]
+  if [[ -n "$(/bin/ls -A)" ]]; then echo "duplicate judge evidence" >&2; exit 8; fi
   echo '{"type":"result","subtype":"success","result":"{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}"}'
 else
   [[ "$prompt" == "Find a route." && -d .git && ! -e evals ]]

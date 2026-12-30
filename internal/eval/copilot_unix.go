@@ -55,7 +55,7 @@ func runCopilot(ctx context.Context, executable string, skills map[string]string
 			break
 		}
 	}
-	args := []string{"--output-format=json", "--stream=off", "--sync-session=off", "--model=" + copilotModel,
+	args := []string{"--output-format=json", "--stream=off", "--sync-session=off",
 		"--disable-builtin-mcps", "--no-ask-user", "--disallow-temp-dir", "--no-auto-update"}
 	if in.role == judge {
 		args = append(args, "--available-tools=", "--no-custom-instructions", "--deny-tool=shell,write,read,memory,url")
@@ -185,9 +185,6 @@ func readCopilot(r io.Reader, skills map[string]string, in invocation) (invocati
 		if in.treatment && loaded[filepath.Join(in.dir, path)] != id {
 			return result, fmt.Errorf("%w: check Copilot package skill inventory", errRunnerPolicy)
 		}
-	}
-	if result.model == "" {
-		return result, fmt.Errorf("%w: check Copilot model usage", errRunnerPolicy)
 	}
 	return result, nil
 }

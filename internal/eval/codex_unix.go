@@ -23,7 +23,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
-const codexModel = "gpt-6.2-sol"
 const codexSolverReads = `permissions.eval.filesystem={":workspace_roots"="read",":minimal"="read"}`
 const codexNetwork = "permissions.eval.network.enabled=false"
 
@@ -116,7 +115,7 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 			"--skip-git-repo-check", "--web-search", "disabled", "--no-read-memories", "--no-subagents",
 			"--disable", "apps", "--disable", "plugins", "--disable", "image_generation",
 			"-c", "mcp_servers={}", "-c", "shell_environment_policy.inherit='none'",
-			"-c", "default_permissions='eval'", "-c", codexNetwork, "-c", reads, "--model", codexModel, "--json", "-"}
+			"-c", "default_permissions='eval'", "-c", codexNetwork, "-c", reads, "--json", "-"}
 		env := []string{"CODEX_HOME=" + home, "CODEX_API_KEY=" + os.Getenv("CODEX_API_KEY")}
 		return runIsolatedInput(ctx, codexCommand, executable, in, in.dir, append(prefix, args...), env, bytes.NewReader(in.prompt), in.role == solve, func(r io.Reader) (invocationResult, error) {
 			return readCodex(r, rev, in)
@@ -165,6 +164,7 @@ func readCodex(r io.Reader, rev revision, in invocation) (invocationResult, erro
 	invalid := errors.New("invalid Codex event stream; check codex exec --json")
 	lines := agentexec.NewStream(r, invalid)
 	out := invocationResult{activated: []string{}}
+	models := agentexec.Models{}
 	var thread, turn, answer, done bool
 	for lines.Scan() {
 		var e struct {
@@ -193,8 +193,11 @@ func readCodex(r io.Reader, rev revision, in invocation) (invocationResult, erro
 		if e.Item.Type == "error" {
 			e.Message = e.Item.Message
 		}
-		if e.Model != "" && e.Model != codexModel || strings.HasPrefix(strings.ToLower(e.Message), "model rerout") {
-			return invocationResult{}, fmt.Errorf("%w: Codex changed model; check access to %s", errRunnerPolicy, codexModel)
+		if e.Model != "" {
+			models[e.Model] = true
+		}
+		if strings.HasPrefix(strings.ToLower(e.Message), "model rerout") {
+			return invocationResult{}, fmt.Errorf("%w: Codex rerouted the model; check model access", errRunnerPolicy)
 		}
 		switch e.Type {
 		case "thread.started":
@@ -265,7 +268,7 @@ func readCodex(r io.Reader, rev revision, in invocation) (invocationResult, erro
 	if !done {
 		return invocationResult{}, io.ErrUnexpectedEOF
 	}
-	out.model = codexModel
+	out.model = models.Single("")
 	return out, nil
 }
 

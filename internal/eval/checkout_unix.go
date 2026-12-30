@@ -22,6 +22,7 @@ import (
 
 type prepareRunner func(context.Context, string, string, revision, *runReport) (runner, []cli.Notice, error)
 
+// Public IDs restrict publication only. The CLI selects the model.
 func native(id string) (command string, prepare prepareRunner, public []string) {
 	switch id {
 	case "antigravity":
@@ -29,13 +30,13 @@ func native(id string) (command string, prepare prepareRunner, public []string) 
 	case "cursor":
 		return "cursor-agent", prepareCursor, []string{"gpt-5", "sonnet-4-thinking"}
 	case "copilot":
-		return "copilot", prepareCopilot, []string{copilotModel}
+		return "copilot", prepareCopilot, []string{"gpt-5.4"}
 	case "claude-code":
 		return "claude", prepareClaude, claudeModels
 	case "grok":
-		return "grok", prepareGrok, []string{grokModel}
+		return "grok", prepareGrok, []string{"grok-4.7"}
 	case "codex":
-		return "codex", prepareCodex, []string{codexModel}
+		return "codex", prepareCodex, []string{"gpt-6.2-sol"}
 	}
 	return "", nil, nil
 }
@@ -96,6 +97,11 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 	}
 	err = report.evaluate(ctx, workspace, template, rev.scenarios, run)
 	message := report.text()
+	if report.Model != nil && report.JudgeModel != nil && *report.Model != *report.JudgeModel {
+		const mismatch = "Solver and judge models differ."
+		message += "\n" + mismatch
+		notices = append(notices, cli.Notice{Code: "eval_model_mismatch", Message: mismatch, JSONOnly: true})
+	}
 	if err == nil && report.Skill == nil {
 		err = saveResults(ctx, dir, rev.suite, rev.commit, version, time.Now().UTC(), report)
 		if err == nil {

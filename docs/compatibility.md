@@ -50,9 +50,9 @@ and signed `lift`. Repeats carry an ordinal, baseline and with-package grades
 `activated` and a nullable `cause` (`not_activated` or `wrong_skill`). Missing
 grades and undefined means are null. Agent version comes from the installed CLI.
 Each model field is null when unknown or inconsistent within or across invocations.
-Codex uses the pinned model ID and rejects reroutes. Grok confirms the model
-from assistant messages and refuses missing or conflicting IDs.
-Cursor reports model evidence from initialization or assistant events. Antigravity reports its init model when present. Its default model may be null. Copilot requires a consistent model from assistant or usage events.
+Codex reports the model from JSONL events when present and rejects reroute notices.
+Grok uses assistant messages with a session fallback.
+Cursor reports model evidence from initialization or assistant events. Antigravity reports its init model when present. Its default model may be null. Copilot reports a consistent model from assistant or usage events.
 Only whole-package runs update schema-1 suite results. Each agent has one total
 for the tested commit. Published model IDs are limited to recognized public IDs.
 

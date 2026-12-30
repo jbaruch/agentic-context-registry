@@ -213,8 +213,12 @@ func TestEvalRunnerSelection(t *testing.T) {
 	}
 	code, out, errout = invokeWithEnv(t, env, dir, "--runner", "codex")
 	out += errout
-	if code != 0 || !strings.Contains(out, "codex is unavailable") || !strings.Contains(out, "No agents or hooks ran") || strings.Contains(out, "eval_preview:") || strings.Contains(out, "No supported runners detected") || !strings.Contains(out, "default model") || strings.Contains(errout, "eval_preview:") || strings.Contains(out, "skips hook") {
+	if code != 0 || !strings.Contains(out, "codex is unavailable") || !strings.Contains(out, "No agents or hooks ran") || strings.Contains(out, "eval_preview:") || strings.Contains(out, "No supported runners detected") || !strings.Contains(out, "CLI default model") || strings.Contains(errout, "eval_preview:") || strings.Contains(out, "skips hook") {
 		t.Fatalf("offline selection: %d %s %s", code, out, errout)
+	}
+	code, out, errout = invokeWithEnv(t, env, dir, "--runner", "copilot")
+	if code != 0 || strings.Contains(out+errout, "gpt-") || !strings.Contains(out+errout, "CLI default model") {
+		t.Fatalf("Copilot preview: %d %s %s", code, out, errout)
 	}
 }
 
