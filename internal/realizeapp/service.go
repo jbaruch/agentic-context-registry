@@ -1119,9 +1119,7 @@ func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter
 	for i, candidate := range adapters {
 		switch native := candidate.(type) {
 		case grok.Adapter:
-			if !hasGrokPackageEvent(packages) {
-				continue
-			}
+			// Looked up without package hooks too: the update-check notice depends on it.
 			prefix, found, err := realize.GitProjectPrefix(ctx, root)
 			if err != nil {
 				return false, false, fmt.Errorf("discover Git root for Grok hooks: %w", err)
@@ -1129,21 +1127,18 @@ func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter
 			if found {
 				native.GitPrefix = &prefix
 				adapters[i] = native
-				grokHookLayout = true
+				grokHookLayout = hasGrokPackageEvent(packages)
 			}
 		case copilot.Adapter:
 			if slices.Contains(agentIDs, "claude-code") {
-				continue
-			}
-			if !slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 }) {
 				continue
 			}
 			prefix, found, err := realize.GitProjectPrefix(ctx, root)
 			if err != nil {
 				return false, false, fmt.Errorf("discover Git root for Copilot hooks: %w", err)
 			}
-			copilotHookLayout = found && prefix == ""
-			native.GitRoot = copilotHookLayout
+			native.GitRoot = found && prefix == ""
+			copilotHookLayout = native.GitRoot && slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 })
 			adapters[i] = native
 		}
 	}

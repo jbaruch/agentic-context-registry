@@ -135,9 +135,8 @@ func selectionOptions(ctx context.Context, root *os.Root, project dependency.Pro
 	skills := slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Skills) > 0 })
 	requested := project.Agents
 	// An alternative's reason must not replace the requested selection's own.
-	if own := refused.SelectionNote; own != "" {
-		defer func() { refused.SelectionNote = own }()
-	}
+	own := refused.SelectionNote
+	defer func() { refused.SelectionNote = own }()
 	validate := func(ids []string) (valid, shared bool, err error) {
 		project.Agents = ids
 		valid, err = validSelection(ctx, root, &project, packages, refused, sharing, skills, command)

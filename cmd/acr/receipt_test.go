@@ -232,6 +232,24 @@ func TestGrokUpdateCheckNoticeOnlyAtSetup(t *testing.T) {
 	}
 }
 
+// A project without packages is measured too: in a Git checkout Grok runs
+// Claude Code's update check, so setup must not call it hookless.
+func TestBareSetupKeepsGrokUpdateCheck(t *testing.T) {
+	for _, checkout := range []bool{true, false} {
+		project := newJourneyProject(t, newJourneyGitHub(t))
+		if checkout {
+			if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %s: %v", out, err)
+			}
+		}
+		project.run(0, "init", "--agent", "claude-code", "--agent", "grok", "--freshness", "outdated", "--non-interactive")
+		out := project.run(0, "realize").stderr
+		if strings.Contains(out, "Grok runs no project hooks here") == checkout {
+			t.Errorf("Git checkout %v:\n%s", checkout, out)
+		}
+	}
+}
+
 // A misspelled repository gets one line naming it and the two fixes. A
 // repository without that release keeps the release lookup's own error.
 func TestUnknownRepositoryIsNamed(t *testing.T) {
