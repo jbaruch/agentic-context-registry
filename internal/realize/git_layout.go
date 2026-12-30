@@ -257,6 +257,9 @@ func discoverGitLayoutWithEnv(ctx context.Context, project *os.Root, environment
 			if errors.Is(accessErr, os.ErrPermission) {
 				return gitLayout{}, gitMetadata(gitDiscoverOperation, gitMarker, "", accessErr)
 			}
+			if errors.Is(accessErr, os.ErrNotExist) && metadata != nil && metadata.reason == gitNoWorktree {
+				return gitLayout{}, gitMetadata(gitDiscoverOperation, gitMarker, gitMissing, metadata.cause)
+			}
 		} else if metadata != nil && metadata.reason == gitInvalid && metadata.component == gitWorktree {
 			var exit *exec.ExitError
 			if errors.As(err, &exit) && bytes.HasPrefix(exit.Stderr, []byte("fatal: not a git repository: ")) {

@@ -6,7 +6,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 
 | Command | Contract | Domain implementation |
 | --- | --- | --- |
-| `acr version [--json]` | Print labeled Version and Commit lines when the commit is known; `--version` and `-v` are aliases | Available |
+| `acr version [--json]` | Print the bare version, or labeled Version and Commit lines when the commit is known. `--version` and `-v` are aliases | Available |
 | `acr help [COMMAND] [SUBCOMMAND]` | Show help for a command or subcommand, such as `acr help freshness run` | Available |
 | `acr init [--agent NAME] [--freshness POLICY] [--track] [--non-interactive] [--dry-run]` | Initialize project agent and freshness selections | Available |
 | `acr install [SOURCE[@VERSION] \| PATH] [--hold \| --pin \| --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--lock-only] [--dry-run]` | Resolve one package, or reconcile declared dependencies when no source is supplied | Available |

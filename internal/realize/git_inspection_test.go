@@ -16,6 +16,17 @@ import (
 	"time"
 )
 
+func TestGitDiscoveryRefusesEmptyMetadataDirectory(t *testing.T) {
+	project := t.TempDir()
+	if err := os.Mkdir(filepath.Join(project, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := inspectGitFixture(t, t.Context(), project, nil)
+	if err == nil || !strings.Contains(err.Error(), "repair the worktree metadata") {
+		t.Fatalf("empty .git directory should report how to repair metadata: %v", err)
+	}
+}
+
 func TestGitInspectionRejectsCheckIgnoreStderrOnSuccess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Git shim requires a Unix shell")

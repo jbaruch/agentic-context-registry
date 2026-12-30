@@ -13,6 +13,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -26,7 +27,7 @@ func journeyCrashedExclusion(t *testing.T) (*journeyProject, string) {
 	writeProjectText(t, project.root, gitExcludePath, exclusionJourneyBefore)
 	runDocsGit(t, project.root, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "--allow-empty", "-qm", "Seed")
 	project.runBinary(binary, 0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
-	owner := filepath.Join(t.TempDir(), "owner's checkout")
+	owner := filepath.Join(t.TempDir(), "owner's fence checkout")
 	runDocsGit(t, project.root, "worktree", "add", "--quiet", "--detach", owner)
 	crash := exec.CommandContext(t.Context(), os.Args[0])
 	crash.Env = append(crash.Environ(), "ACR_TEST_RECONCILE_OWNER="+owner)
@@ -43,8 +44,13 @@ func journeyReconcileExclusionSuccess(t *testing.T) int {
 	owningProject := *project
 	owningProject.root = owner
 	text := owningProject.runBinary(binary, 0, "prepare-exclusion")
-	if !strings.Contains(text.stdout, "git worktree remove '"+strings.ReplaceAll(owner, "'", `'"'"'`)+"'") || strings.Contains(text.stdout, "fence") {
+	remove := "git worktree remove " + diagnostic.SingleQuote(canonicalJourneyTarget(t, owner))
+	if !strings.Contains(text.stdout, remove) || strings.Contains(strings.ReplaceAll(text.stdout, remove, ""), "fence") {
 		t.Fatalf("preparation did not report the next step: %s", text.stdout)
+	}
+	const lock = ".agents/.acr-transactions/.lock"
+	if !strings.Contains(text.stdout, lock) || !strings.Contains(text.stdout, "private backup") {
+		t.Errorf("missing idle lock backup guidance after preparation: %s", text.stdout)
 	}
 	prepared := owningProject.runBinary(binary, 0, "prepare-exclusion", "--json")
 	if envelope := journeyEnvelope(t, prepared.stdout); envelope["ok"] != true || envelope["command"] != "prepare-exclusion" ||
@@ -56,13 +62,17 @@ func journeyReconcileExclusionSuccess(t *testing.T) int {
 		t.Errorf("preparation omitted the published digest: %s, %s", text.stdout, prepared.stdout)
 	}
 	early := project.runBinary(binary, 1, "reconcile-exclusion", digest)
-	if !strings.Contains(early.stderr, "Already prepared") || !strings.Contains(early.stderr, "git worktree remove") ||
+	if !strings.Contains(early.stderr, "Already prepared") || !strings.Contains(early.stderr, remove) ||
+		!strings.Contains(early.stderr, lock) || !strings.Contains(early.stderr, "private backup") ||
 		strings.Contains(early.stderr, "acr prepare-exclusion") || strings.Contains(early.stderr, "Report persistent") {
 		t.Errorf("wrong advice before removal: %s", early.stderr)
 	}
-	runDocsGit(t, project.root, "worktree", "remove", "--force", owner)
+	if err := os.Rename(filepath.Join(owner, lock), filepath.Join(t.TempDir(), "saved-lock")); err != nil {
+		t.Fatal(err)
+	}
+	runDocsGit(t, project.root, "worktree", "remove", owner)
 	blocked := project.runBinary(binary, 1, "realize")
-	if !strings.Contains(blocked.stderr, "acr reconcile-exclusion "+digest+" --project '"+project.root+"'") {
+	if !strings.Contains(blocked.stderr, "acr reconcile-exclusion "+digest+" --project "+diagnostic.SingleQuote(canonicalJourneyTarget(t, project.root))) {
 		t.Errorf("missing recovery command: %s", blocked.stderr)
 	}
 	result := project.runBinary(binary, 0, "reconcile-exclusion", digest, "--json")

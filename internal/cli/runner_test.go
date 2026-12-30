@@ -684,6 +684,16 @@ func TestRunnerVersionTextAndJSON(t *testing.T) {
 		}
 	})
 
+	t.Run("module release", func(t *testing.T) {
+		t.Parallel()
+
+		var stdout, stderr bytes.Buffer
+		exitCode := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "v1.2.3"}).Run(t.Context(), []string{"version"})
+		if exitCode != ExitSuccess || stdout.String() != "v1.2.3\n" || stderr.Len() != 0 {
+			t.Fatalf("Run(version) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
+		}
+	})
+
 	t.Run("json", func(t *testing.T) {
 		t.Parallel()
 
@@ -712,7 +722,7 @@ func TestRunnerVersionTextAndJSON(t *testing.T) {
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
 		exitCode := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "1.2.3"}).Run(context.Background(), []string{"version", "--"})
-		if exitCode != ExitSuccess || strings.TrimSpace(stdout.String()) != "Version 1.2.3" || stderr.Len() != 0 {
+		if exitCode != ExitSuccess || stdout.String() != "1.2.3\n" || stderr.Len() != 0 {
 			t.Fatalf("Run(version --) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
 		}
 	})

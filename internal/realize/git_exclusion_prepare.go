@@ -12,13 +12,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
-// PrepareGitExclusion rolls back the linked owner's exact pending transaction
-// and records durable retirement before an operator removes its worktree.
-// authorize checks local recovery consent under both claims before rollback.
-func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize func(string) error) error {
-	_, err := PrepareExclusionRemoval(ctx, projectDirectory, authorize)
-	return err
-}
+const idleLockAdvice = "If Git refuses removal because of .agents/.acr-transactions/.lock in the owning project, stop ACR mutations, move the idle lock to a private backup outside the worktree, then retry removal."
 
 // PrepareExclusionRemoval returns the verified next steps only after durable cleanup.
 func PrepareExclusionRemoval(ctx context.Context, projectDirectory string, authorize func(string) error) (message string, err error) {
@@ -49,6 +43,9 @@ func PrepareExclusionRemoval(ctx context.Context, projectDirectory string, autho
 		return "", claim.fenceRefused(original, "cannot read the claim", err)
 	}
 	if !original.exists {
+		if _, err := inspectTransactionDirectory(projectClaim.directory); err != nil {
+			return "", err
+		}
 		return "There is no interrupted update here to prepare. Nothing was written.", nil
 	}
 	if fence.Registration == (gitFenceRegistration{}) {
@@ -241,7 +238,7 @@ func PrepareExclusionRemoval(ctx context.Context, projectDirectory string, autho
 	if !sealing {
 		status = "Already prepared. There is no update left to roll back."
 	}
-	return fmt.Sprintf("%s\nFrom a surviving checkout, if you want to remove this worktree, run:\n  git worktree remove %s\nAfter removal, run from that checkout:\n  acr reconcile-exclusion %s", status, diagnostic.SingleQuote(filepath.Dir(layout.marker.path)), digest), nil
+	return fmt.Sprintf("%s\nFrom a surviving checkout, if you want to remove this worktree, run:\n  git worktree remove %s\n%s\nAfter removal, run from that checkout:\n  acr reconcile-exclusion %s", status, diagnostic.SingleQuote(filepath.Dir(layout.marker.path)), idleLockAdvice, digest), nil
 }
 
 func (fence gitExclusionFence) matchesJournal(manifest journalManifest) bool {

@@ -2,6 +2,7 @@ package realize
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,6 +12,25 @@ import (
 	"testing"
 	"testing/synctest"
 )
+
+func PrepareGitExclusion(ctx context.Context, project string, authorize func(string) error) error {
+	_, err := PrepareExclusionRemoval(ctx, project, authorize)
+	return err
+}
+
+func TestPrepareExclusionWithPendingJournalOnly(t *testing.T) {
+	project := t.TempDir()
+	initGit(t, project)
+	const id = "interrupted-update"
+	writeJournalFixture(t, project, journalManifest{SchemaVersion: journalSchemaVersion, ID: id, Entries: []journalEntry{{
+		Path: "output.md", AfterExists: true, AfterHash: contentHash([]byte("generated\n")), AfterMode: 0o644,
+	}}}, nil)
+	message, err := PrepareExclusionRemoval(t.Context(), project, nil)
+	var pending *PendingTransactionError
+	if message != "" || !errors.As(err, &pending) || pending.ID != id {
+		t.Fatalf("prepare with pending journal returned %q, %v", message, err)
+	}
+}
 
 func TestGitExclusionRetirement(t *testing.T) {
 	authorize := func(string) error { return nil } // No local dependencies in these fixtures.

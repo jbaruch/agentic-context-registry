@@ -307,6 +307,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 			remove := "git worktree remove " + diagnostic.SingleQuote(worktree)
 			return claim.fenceBusy(original, "Already prepared. The linked worktree still exists.",
 				"From another checkout, if you want to remove it, run "+remove,
+				idleLockAdvice,
 				"After removal, run acr reconcile-exclusion "+original.hash+" from that checkout")
 		case staged:
 			return claim.fenceBusy(original, "Preparation was interrupted.", "run acr prepare-exclusion --project "+diagnostic.SingleQuote(fence.Project.Path))
