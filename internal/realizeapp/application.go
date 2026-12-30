@@ -136,13 +136,6 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track, mode == realize.ModeApply, nil, &invocation)
 	const rollbackMessage = "Rolled back the interrupted transaction."
 	if err != nil {
-		var pending *realize.PendingTransactionError
-		if (mode == realize.ModeCheck || mode == realize.ModeDryRun) && errors.As(err, &pending) && pending.Phase == realize.PendingRollback {
-			refusal := dependency.StateTransactionCLIError(err)
-			refusal.Message += ". Recover with the appropriate mutating ACR command in the verified owning project. For interrupted setup, run plain 'acr realize' there before retrying setup."
-			refusal.Actionable = true
-			return cli.Result{}, refusal
-		}
 		var output cli.Result
 		if result.RolledBack {
 			output = cli.Result{Message: rollbackMessage, Value: map[string]bool{"rolledBack": true}}

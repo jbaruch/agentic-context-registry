@@ -281,8 +281,13 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		return busy(err)
 	}
 	if owner != nil {
+		ownerPath, survivor := claim.layout.project.path, ""
 		if owner != selected {
 			defer owner.Close()
+			ownerPath = fence.Project.Path
+			if repo.registration != fence.Registration {
+				survivor = claim.layout.project.path
+			}
 		}
 		pending, err := pendingFenceJournal(owner, fence.Journal)
 		if err != nil {
@@ -304,13 +309,10 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		case fence.draftRetirement && !staged:
 			return claim.fenceBusy(original, draftRetirementDetail, draftRetirementAdvice)
 		case fence.Retirement != "" && !staged:
-			remove := "git worktree remove " + diagnostic.SingleQuote(worktree)
 			return claim.fenceBusy(original, "Already prepared. The linked worktree still exists.",
-				"From another checkout, if you want to remove it, run "+remove,
-				idleLockAdvice,
-				"After removal, run acr reconcile-exclusion "+original.hash+" from that checkout")
+				removalSteps(ownerPath, worktree, survivor, original.hash)...)
 		case staged:
-			return claim.fenceBusy(original, "Preparation was interrupted.", "run acr prepare-exclusion --project "+diagnostic.SingleQuote(fence.Project.Path))
+			return claim.fenceBusy(original, "Preparation was interrupted.", "run acr prepare-exclusion --project "+diagnostic.SingleQuote(ownerPath))
 		case reconcile:
 			return claim.fenceBusy(original, "the owning project is still live", "retry the interrupted mutating command only in the verified owning project")
 		default:
@@ -358,7 +360,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		if _, err := claim.verifyFenceBefore(fence, false); err != nil {
 			return busy(err)
 		}
-		return claim.fenceBusy(original, "Git removed the prepared worktree", fmt.Sprintf("run acr reconcile-exclusion %s --project %s", original.hash, diagnostic.SingleQuote(claim.layout.project.path)))
+		return claim.fenceBusy(original, "Git removed the prepared worktree", "run "+reconcileCommand(original.hash, claim.layout.project.path))
 	}
 	before, err := claim.verifyFenceBefore(fence, true)
 	if err != nil {
@@ -443,6 +445,9 @@ func ReconcileGitExclusion(ctx context.Context, projectDirectory, fenceHash stri
 	}
 	defer project.Close()
 	layout, err := requireGitLayout(ctx, project)
+	if errors.Is(err, errGitInfoAbsent) {
+		return ErrNoPendingExclusion
+	}
 	if err != nil {
 		return err
 	}

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 func PrepareGitExclusion(ctx context.Context, project string, authorize func(string) error) error {
@@ -27,7 +29,7 @@ func TestPrepareExclusionWithPendingJournalOnly(t *testing.T) {
 	}}}, nil)
 	message, err := PrepareExclusionRemoval(t.Context(), project, nil)
 	var pending *PendingTransactionError
-	if message != "" || !errors.As(err, &pending) || pending.ID != id {
+	if message != "" || !errors.As(err, &pending) || pending.ID != id || !pending.Actionable() || !strings.Contains(err.Error(), "run plain 'acr realize'") {
 		t.Fatalf("prepare with pending journal returned %q, %v", message, err)
 	}
 }
@@ -390,9 +392,26 @@ func TestGitExclusionRetirement(t *testing.T) {
 				}
 				checkSiblingBusy("acr prepare-exclusion")
 				refuse(reconcile(originalFence.hash), "acr prepare-exclusion")
+				if fixture.legacyFence {
+					moved := filepath.Join(worktrees, "moved owner")
+					git("worktree", "move", owner, moved)
+					owner = moved
+					physical, err := filepath.EvalSymlinks(owner)
+					if err != nil {
+						t.Fatal(err)
+					}
+					refuse(apply(owner), "acr prepare-exclusion --project "+diagnostic.SingleQuote(physical))
+					// Later checks exercise the separately opened owner as well.
+					git("worktree", "move", owner, recorded.Project.Path)
+					owner = recorded.Project.Path
+				}
 			}
-			if err := PrepareGitExclusion(t.Context(), owner, authorize); err != nil {
+			message, err := PrepareExclusionRemoval(t.Context(), owner, authorize)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if !strings.Contains(message, "status --short --ignored") || !strings.Contains(message, "mv -i ") {
+				t.Errorf("missing inspection or lock backup command before removal: %s", message)
 			}
 			originalFence = snapshot(fenceName)
 			var proof gitExclusionFence
@@ -444,7 +463,18 @@ func TestGitExclusionRetirement(t *testing.T) {
 					t.Fatalf("mixed v3 preparation lost edits made to the retired tree: %q", got)
 				}
 			} else {
-				refuse(reconcile(originalFence.hash), "Already prepared")
+				early := reconcile(originalFence.hash)
+				physical, err := filepath.EvalSymlinks(sibling)
+				if err != nil {
+					t.Fatal(err)
+				}
+				refuse(early, "Already prepared")
+				refuse(early, "acr reconcile-exclusion "+originalFence.hash+" --project "+diagnostic.SingleQuote(physical))
+				ownerRefusal := ReconcileGitExclusion(t.Context(), owner, originalFence.hash)
+				refuse(ownerRefusal, "acr reconcile-exclusion "+originalFence.hash)
+				if strings.Contains(ownerRefusal.Error(), "--project ") {
+					t.Fatalf("recovery points back into the worktree to be removed: %v", ownerRefusal)
+				}
 			}
 			replacement := filepath.Join(repository, ".git", "spare-registration")
 			if err := os.Mkdir(replacement, 0o700); err != nil {

@@ -679,7 +679,7 @@ func TestRunnerVersionTextAndJSON(t *testing.T) {
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
 		exitCode := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "1.2.3", Commit: "abc123"}).Run(context.Background(), []string{"version"})
-		if exitCode != ExitSuccess || strings.TrimSpace(stdout.String()) != "Version 1.2.3\nCommit abc123" || stderr.Len() != 0 {
+		if exitCode != ExitSuccess || strings.TrimSpace(stdout.String()) != "1.2.3" || stderr.Len() != 0 {
 			t.Fatalf("Run(version) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
 		}
 	})

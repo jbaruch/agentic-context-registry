@@ -44,12 +44,19 @@ func journeyReconcileExclusionSuccess(t *testing.T) int {
 	owningProject := *project
 	owningProject.root = owner
 	text := owningProject.runBinary(binary, 0, "prepare-exclusion")
-	remove := "git worktree remove " + diagnostic.SingleQuote(canonicalJourneyTarget(t, owner))
-	if !strings.Contains(text.stdout, remove) || strings.Contains(strings.ReplaceAll(text.stdout, remove, ""), "fence") {
+	const lock = ".agents/.acr-transactions/.lock"
+	physicalOwner := canonicalJourneyTarget(t, owner)
+	quotedOwner := diagnostic.SingleQuote(physicalOwner)
+	quotedLock := diagnostic.SingleQuote(filepath.Join(physicalOwner, lock))
+	remove := "git worktree remove " + quotedOwner
+	prose := strings.NewReplacer(quotedOwner, "", quotedLock, "").Replace(text.stdout)
+	if !strings.Contains(text.stdout, remove) || strings.Contains(prose, "fence") {
 		t.Fatalf("preparation did not report the next step: %s", text.stdout)
 	}
-	const lock = ".agents/.acr-transactions/.lock"
-	if !strings.Contains(text.stdout, lock) || !strings.Contains(text.stdout, "private backup") {
+	backup := "mv -i " + quotedLock
+	inspect := "git -C " + quotedOwner + " status --short --ignored"
+	if inspectAt, backupAt := strings.Index(text.stdout, inspect), strings.Index(text.stdout, backup); inspectAt < 0 || backupAt <= inspectAt ||
+		strings.Index(text.stdout, remove) <= backupAt || !strings.Contains(text.stdout, "private backup") {
 		t.Errorf("missing idle lock backup guidance after preparation: %s", text.stdout)
 	}
 	prepared := owningProject.runBinary(binary, 0, "prepare-exclusion", "--json")
@@ -63,7 +70,7 @@ func journeyReconcileExclusionSuccess(t *testing.T) int {
 	}
 	early := project.runBinary(binary, 1, "reconcile-exclusion", digest)
 	if !strings.Contains(early.stderr, "Already prepared") || !strings.Contains(early.stderr, remove) ||
-		!strings.Contains(early.stderr, lock) || !strings.Contains(early.stderr, "private backup") ||
+		!strings.Contains(early.stderr, backup) || !strings.Contains(early.stderr, "private backup") ||
 		strings.Contains(early.stderr, "acr prepare-exclusion") || strings.Contains(early.stderr, "Report persistent") {
 		t.Errorf("wrong advice before removal: %s", early.stderr)
 	}

@@ -117,7 +117,7 @@ func journeyVersionSuccess(t *testing.T) int {
 	before := project.snapshot()
 
 	text := project.runBinaryBare(binary, 0, "version")
-	if strings.TrimSpace(text.stdout) != "Version 9.8.7\nCommit c0ffee1" || text.stderr != "" {
+	if strings.TrimSpace(text.stdout) != "9.8.7" || text.stderr != "" {
 		t.Fatalf("acr version stdout = %q, stderr = %q", text.stdout, text.stderr)
 	}
 	for _, alias := range []string{"-v", "--version"} {

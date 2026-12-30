@@ -29,7 +29,7 @@ type gitAnchor struct {
 }
 
 func (anchor gitAnchor) read() (os.FileInfo, error) {
-	if anchor.component == gitMarker || anchor.component == gitCommonMarker {
+	if anchor.component == gitMarker || anchor.component == gitCommonMarker || anchor.info == nil {
 		return namedTransactionLstat(anchor.path)
 	}
 	return namedTransactionStat(anchor.path)
@@ -124,6 +124,8 @@ func (layout gitLayout) resample(ctx context.Context, project *os.Root) error {
 	return nil
 }
 
+var errGitInfoAbsent = errors.New("Git info directory is absent")
+
 func requireGitLayout(ctx context.Context, project *os.Root) (gitLayout, error) {
 	layout, err := discoverGitLayout(ctx, project)
 	if err != nil {
@@ -132,7 +134,11 @@ func requireGitLayout(ctx context.Context, project *os.Root) (gitLayout, error) 
 	if !layout.present() {
 		return gitLayout{}, gitMetadata(gitDiscoverOperation, gitWorktree, gitNoWorktree, nil)
 	}
-	return layout, layout.resample(ctx, project)
+	err = layout.resample(ctx, project)
+	if errors.Is(err, errGitInfoAbsent) {
+		return gitLayout{}, gitMetadata(gitVerifyOperation, gitExclude, gitChanged, nil)
+	}
+	return layout, err
 }
 
 // GitProjectPrefix returns the verified project path relative to the Git
@@ -257,8 +263,12 @@ func discoverGitLayoutWithEnv(ctx context.Context, project *os.Root, environment
 			if errors.Is(accessErr, os.ErrPermission) {
 				return gitLayout{}, gitMetadata(gitDiscoverOperation, gitMarker, "", accessErr)
 			}
-			if errors.Is(accessErr, os.ErrNotExist) && metadata != nil && metadata.reason == gitNoWorktree {
-				return gitLayout{}, gitMetadata(gitDiscoverOperation, gitMarker, gitMissing, metadata.cause)
+			if metadata != nil && metadata.reason == gitNoWorktree {
+				reason := gitInvalid
+				if errors.Is(accessErr, os.ErrNotExist) {
+					reason = gitMissing
+				}
+				return gitLayout{}, gitMetadata(gitDiscoverOperation, gitMarker, reason, metadata.cause)
 			}
 		} else if metadata != nil && metadata.reason == gitInvalid && metadata.component == gitWorktree {
 			var exit *exec.ExitError
@@ -268,7 +278,7 @@ func discoverGitLayoutWithEnv(ctx context.Context, project *os.Root, environment
 		}
 	}
 	if err != nil {
-		if probe && observed.info == nil && metadata != nil && (metadata.reason == gitNoWorktree || metadata.reason == gitNoCommand) {
+		if probe && observed.info == nil && metadata != nil && (metadata.reason == gitNoWorktree || metadata.reason == gitBare || metadata.reason == gitNoCommand) {
 			// Standalone realization has never required Git. Check again
 			// before relying on that initial absence.
 			marker, probeErr := enclosingGitMarker(probeDirectory, ceiling, across, device)
@@ -326,14 +336,24 @@ func discoverGitLayoutWithEnv(ctx context.Context, project *os.Root, environment
 	if err != nil {
 		return gitLayout{}, err
 	}
+	var absentInfo error
 	layout.commonOverride = commonOverride
 	if !skipsGitExclusion(ctx) {
 		exclude := absolute(paths[4])
 		if filepath.ToSlash(filepath.Clean(paths[4])) != filepath.ToSlash(paths[4]) || filepath.Base(exclude) != gitExcludeName || filepath.Base(filepath.Dir(exclude)) != "info" {
 			return gitLayout{}, gitMetadata(gitDiscoverOperation, gitExclude, gitInvalid, nil)
 		}
-		layout.info, _, err = layout.directory(filepath.Dir(exclude), gitExclude)
-		if err != nil {
+		infoDir := filepath.Dir(exclude)
+		layout.info, _, err = layout.directory(infoDir, gitExclude)
+		if errors.Is(err, os.ErrNotExist) {
+			// Git templates are optional. Distinguish an absent directory
+			// from a dangling link, and verify its absence with the layout.
+			if _, statErr := namedTransactionLstat(infoDir); errors.Is(statErr, os.ErrNotExist) {
+				layout.anchors = append(layout.anchors, gitAnchor{path: infoDir, component: gitExclude})
+				absentInfo = gitMetadata(gitDiscoverOperation, gitExclude, gitMissing, errors.Join(errGitInfoAbsent, err))
+			}
+		}
+		if err != nil && absentInfo == nil {
 			return gitLayout{}, err
 		}
 	}
@@ -371,7 +391,7 @@ func discoverGitLayoutWithEnv(ctx context.Context, project *os.Root, environment
 	if err := layout.verify(project); err != nil {
 		return gitLayout{}, err
 	}
-	return layout, nil
+	return layout, absentInfo
 }
 
 func readGitMarker(path string) (os.FileInfo, error) {

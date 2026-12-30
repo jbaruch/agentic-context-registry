@@ -83,13 +83,15 @@ type PendingTransactionError struct {
 }
 
 // Actionable reports whether this refusal already names a recovery action.
-func (err *PendingTransactionError) Actionable() bool { return err.detail != "" }
+func (err *PendingTransactionError) Actionable() bool {
+	return err.Phase == PendingRollback || err.detail != ""
+}
 
 func (err *PendingTransactionError) Error() string {
 	if err.detail != "" {
 		return err.detail
 	}
-	return fmt.Sprintf("pending_transaction: transaction %s (schemaVersion %d) requires a mutating command to recover", err.ID, err.SchemaVersion)
+	return fmt.Sprintf("pending_transaction: transaction %s (schemaVersion %d) requires a mutating command to recover. Recover with the appropriate mutating ACR command in the verified owning project. For interrupted setup, run plain 'acr realize' there before retrying setup.", err.ID, err.SchemaVersion)
 }
 
 // RecoveryConflictError means recovery could not verify the state it needs.

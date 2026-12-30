@@ -8,11 +8,35 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
-const idleLockAdvice = "If Git refuses removal because of .agents/.acr-transactions/.lock in the owning project, stop ACR mutations, move the idle lock to a private backup outside the worktree, then retry removal."
+// removalSteps uses the verified project for its lock and the worktree root for Git.
+func removalSteps(project, worktree, survivor, digest string) []string {
+	root := diagnostic.SingleQuote(worktree)
+	lock := diagnostic.SingleQuote(filepath.Join(project, transactionLockPath))
+	return []string{
+		"Before removal, inspect tracked, untracked and ignored files:",
+		"  git -C " + root + " status --short --ignored --untracked-files=all",
+		"Save any files you need outside the worktree, including ignored files. Git can delete them during removal.",
+		"If the idle lock remains, stop ACR mutations. Create a private backup directory outside the worktree and set BACKUP_DIR to its absolute path, then run:",
+		"  mv -i " + lock + " \"${BACKUP_DIR:?set BACKUP_DIR}/idle-lock\"",
+		"From a surviving checkout, if you want to remove this worktree, run:",
+		"  git worktree remove " + root,
+		"After removal, run from that checkout:",
+		"  " + reconcileCommand(digest, survivor),
+	}
+}
+
+func reconcileCommand(digest, survivor string) string {
+	reconcile := "acr reconcile-exclusion " + digest
+	if survivor != "" {
+		reconcile += " --project " + diagnostic.SingleQuote(survivor)
+	}
+	return reconcile
+}
 
 // PrepareExclusionRemoval returns the verified next steps only after durable cleanup.
 func PrepareExclusionRemoval(ctx context.Context, projectDirectory string, authorize func(string) error) (message string, err error) {
@@ -29,8 +53,11 @@ func PrepareExclusionRemoval(ctx context.Context, projectDirectory string, autho
 	claim := &projectClaim.exclusion
 	layout, err := requireGitLayout(ctx, projectClaim.project)
 	var metadata *GitMetadataError
-	if errors.As(err, &metadata) && metadata.reason == gitNoWorktree {
+	if errors.As(err, &metadata) && (metadata.reason == gitNoWorktree || metadata.reason == gitBare) {
 		return "", diagnostic.WithAdvice(errors.New("this directory is outside a Git worktree"), "run acr prepare-exclusion only in the linked worktree that reported an interrupted update")
+	}
+	if errors.Is(err, errGitInfoAbsent) {
+		return unpreparedProject(projectClaim)
 	}
 	if err != nil {
 		return "", err
@@ -43,10 +70,7 @@ func PrepareExclusionRemoval(ctx context.Context, projectDirectory string, autho
 		return "", claim.fenceRefused(original, "cannot read the claim", err)
 	}
 	if !original.exists {
-		if _, err := inspectTransactionDirectory(projectClaim.directory); err != nil {
-			return "", err
-		}
-		return "There is no interrupted update here to prepare. Nothing was written.", nil
+		return unpreparedProject(projectClaim)
 	}
 	if fence.Registration == (gitFenceRegistration{}) {
 		return "", claim.fenceBusy(original, "preparation requires the linked worktree that owns the recovery record")
@@ -238,7 +262,14 @@ func PrepareExclusionRemoval(ctx context.Context, projectDirectory string, autho
 	if !sealing {
 		status = "Already prepared. There is no update left to roll back."
 	}
-	return fmt.Sprintf("%s\nFrom a surviving checkout, if you want to remove this worktree, run:\n  git worktree remove %s\n%s\nAfter removal, run from that checkout:\n  acr reconcile-exclusion %s", status, diagnostic.SingleQuote(filepath.Dir(layout.marker.path)), idleLockAdvice, digest), nil
+	return status + "\n" + strings.Join(removalSteps(layout.project.path, filepath.Dir(layout.marker.path), "", digest), "\n"), nil
+}
+
+func unpreparedProject(claim *transactionClaim) (string, error) {
+	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+		return "", err
+	}
+	return "There is no interrupted update here to prepare. Nothing was written.", nil
 }
 
 func (fence gitExclusionFence) matchesJournal(manifest journalManifest) bool {

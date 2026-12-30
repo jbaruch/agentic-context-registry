@@ -194,10 +194,7 @@ func (r *Runner) runVersion(args []string) int {
 	if jsonOutput {
 		return r.renderJSONResult("version", Result{Value: r.build}, true)
 	}
-	if r.build.Commit == "" {
-		return r.renderText(r.build.Version + "\n")
-	}
-	return r.renderText("Version " + r.build.Version + "\nCommit " + r.build.Commit + "\n")
+	return r.renderText(r.build.String() + "\n")
 }
 
 func (r *Runner) renderText(output string) int {
