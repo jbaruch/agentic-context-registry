@@ -472,27 +472,42 @@ signal.pause()
 	}
 }
 
-func TestDeferredInstallFailureAfterLockWrite(t *testing.T) {
-	root := t.TempDir()
-	hook := installTestHook(t, root, "")
-	child := filepath.Join(root, "acr")
-	const install = `#!/usr/bin/env bash
+func TestDeferredInstallFailureAfterProjectWrites(t *testing.T) {
+	for _, test := range []struct {
+		name, declarations string
+		kept               bool
+	}{
+		{"own lock and unchanged declarations", "agents: [codex]", true},
+		{"declarations changed meanwhile", "agents: []", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			hook := installTestHook(t, root, "")
+			if err := os.WriteFile(filepath.Join(root, "agents.yaml"), []byte("agents: [codex]\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			child := filepath.Join(root, "acr")
+			install := `#!/usr/bin/env bash
 set -euo pipefail
+echo '` + test.declarations + `' > "$4/agents.new"
+mv "$4/agents.new" "$4/agents.yaml"
 mkdir "$4/.agents"
 echo 'new lock' > "$4/.agents/registry.lock"
 echo 'realization_conflict: AGENTS.md was edited'
 exit 4
 `
-	if err := os.WriteFile(child, []byte(install), 0755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	t.Setenv("ACR_BIN", child)
-	deferSessionNotice(t, root, hook, "--policy", "install")
-	t.Setenv("ACR_BIN", "true")
-	out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "AGENTS.md was edited") || strings.Contains(string(out), " realize --project ") {
-		t.Fatalf("session after failed install: %q, %v", out, err)
+			if err := os.WriteFile(child, []byte(install), 0755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			t.Setenv("ACR_BIN", child)
+			deferSessionNotice(t, root, hook, "--policy", "install")
+			t.Setenv("ACR_BIN", "true")
+			out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput()
+			if err != nil || strings.Contains(string(out), "AGENTS.md was edited") != test.kept || strings.Contains(string(out), " realize --project ") {
+				t.Fatalf("session after failed install: %q, %v", out, err)
+			}
+		})
 	}
 }
 
