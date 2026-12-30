@@ -333,14 +333,8 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 				continue
 			}
 			matched := ownedEntryMatches(format, location, managedHash)
-			if location.incompleteHook() {
-				if matched {
-					return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("another table splits the hook for %s: keep the hook's tables together and retry", entry.Owner.ArtifactID))
-				}
-				continue
-			}
-			if matched && ambiguousRewrite(format, location, locations, managedHash) {
-				return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one entry has the value ACR would write for %s", entry.Owner.ArtifactID))
+			if matched && !location.incompleteHook() && ambiguousRewrite(format, location, locations, managedHash) {
+				return nil, diagnostic.WithAdvice(conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one entry has the value ACR would write for %s", entry.Owner.ArtifactID)), "keep one")
 			}
 			if !matched && target.Previous == nil && location.kind == entry.Kind && slices.Equal(location.container, entry.Container) && (entry.Kind == adapter.ConfigElement || entry.Key == location.key) {
 				value := location.raw
@@ -351,6 +345,9 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 				if err != nil {
 					return nil, conflict(CodeConfigConflict, target.Path, err.Error())
 				}
+			}
+			if matched && location.incompleteHook() {
+				return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("another table splits the hook for %s: keep the hook's tables together and retry", entry.Owner.ArtifactID))
 			}
 			if matched {
 				matches = append(matches, location)

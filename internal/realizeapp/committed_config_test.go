@@ -128,11 +128,17 @@ func TestFreshCheckoutRealizesCommittedSharedConfig(t *testing.T) {
 	})
 
 	refusals := []struct {
-		name, file, old, new, want string
+		name, file, old, new, tail, want string
 	}{
 		{
 			name: "field holding another value", file: ".cursor/hooks.json",
 			old: `"version":1`, new: `"version":2`, want: "requires root version 1",
+		},
+		{
+			name: "stale hook split by another table", file: ".codex/config.toml",
+			old: "__start/start.sh", new: "__start/old.sh",
+			tail: "[mcp_servers.docs]\ncommand = \"docs\"\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"mine\"\n",
+			want: "another table splits the hook",
 		},
 		{
 			name: "same shell command with args", file: ".claude/settings.json",
@@ -143,10 +149,11 @@ func TestFreshCheckoutRealizesCommittedSharedConfig(t *testing.T) {
 	for _, refusal := range refusals {
 		t.Run(refusal.name, func(t *testing.T) {
 			t.Parallel()
-			content := bytes.Replace(committed[refusal.file], []byte(refusal.old), []byte(refusal.new), 1)
+			content := bytes.ReplaceAll(committed[refusal.file], []byte(refusal.old), []byte(refusal.new))
 			if bytes.Equal(content, committed[refusal.file]) {
 				t.Fatalf("committed %s has no %s: %s", refusal.file, refusal.old, committed[refusal.file])
 			}
+			content = append(content, refusal.tail...)
 			project, _, application := hookCheckout(t)
 			writeFixture(t, filepath.Join(project, refusal.file), content, 0o644)
 			stdout, stderr, code := runCLI(t, application, "realize", "--project", project)
