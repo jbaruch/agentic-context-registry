@@ -33,6 +33,7 @@ type UninstallResult struct {
 	// unselected names the ledger's agents when agents.yaml selects none, so
 	// a --lock-only follow-up can name what plain realize would not select.
 	unselected []string
+	hasOutputs bool
 }
 
 var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original uninstall command with the same arguments")
@@ -189,8 +190,12 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 		if err != nil {
 			return false, err
 		}
-		agents, shared, err := coveredAgents(state)
-		if err != nil || len(agents) == 0 && !shared {
+		ledger, err := realize.DecodeLedger(state.Lock.Realization)
+		if err != nil {
+			return false, err
+		}
+		agents, shared := coveredAgents(state, ledger)
+		if len(agents) == 0 && !shared {
 			return false, err
 		}
 	}
@@ -212,10 +217,11 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		vendorRemoval = &plan
 	}
-	agents, shared, err := coveredAgents(state)
+	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
 		return UninstallResult{}, err
 	}
+	agents, shared := coveredAgents(state, ledger)
 	var unselected []string
 	if lockOnly {
 		if len(state.Project.Agents) == 0 {
@@ -224,6 +230,14 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		agents = []string{}
 	}
 	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
+	if lockOnly && !dryRun {
+		for _, target := range ledger.Targets {
+			if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return removedEntry(entry, source, false) }) {
+				result.hasOutputs = true
+				break
+			}
+		}
+	}
 	if lockOnly || len(agents) == 0 && !shared {
 		// No adapter work is needed. Publish the prune and any vendor cleanup
 		// intent without rendering, writing a receipt, or inspecting Git.
@@ -368,13 +382,9 @@ func settledState(state dependency.State) dependency.State {
 }
 
 // coveredAgents includes configured agents and owners of existing outputs.
-func coveredAgents(state dependency.State) ([]string, bool, error) {
-	ledger, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil {
-		return nil, false, err
-	}
+func coveredAgents(state dependency.State, ledger realize.Ledger) ([]string, bool) {
 	agents, shared := retainedOutputs(ledger)
 	agents = append(agents, state.Project.Agents...)
 	slices.Sort(agents)
-	return slices.Compact(agents), shared, nil
+	return slices.Compact(agents), shared
 }

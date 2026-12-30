@@ -91,13 +91,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if preflight.sharingNotice.Code != "" {
 			notices = append(notices, preflight.sharingNotice)
 		}
+		ctx = result.PreviewContext(ctx)
 		for _, locked := range result.Dependencies {
 			if locked.Kind == ResolutionLocal {
-				message, text := LocalNotice(invocation.ProjectDirectory, Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path})
-				if invocation.DryRun && invocation.LocalPath != "" {
-					prefix := "Would authorize local directory %s on this machine. "
-					message, text = fmt.Sprintf(prefix, invocation.LocalPath)+message, fmt.Sprintf(prefix, diagnostic.Escape(invocation.LocalPath))+text
-				}
+				message, text := LocalNotice(ctx, invocation.ProjectDirectory, Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path})
 				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: message, TextMessage: text})
 			}
 		}
@@ -423,7 +420,7 @@ func (result ChangeResult) installReceipt(invocation cli.Invocation) string {
 		identity = status.description()
 	}
 	switch {
-	case !result.Changed && invocation.LockOnly:
+	case !result.Changed && (invocation.LockOnly || invocation.DryRun):
 		return "Already locked " + identity + "."
 	case !result.Changed:
 		return "Already installed " + identity + "."

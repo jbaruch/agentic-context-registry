@@ -2,6 +2,7 @@ package dependency
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -150,7 +151,10 @@ func authorizeLocal(project string, declaration Declaration) (string, error) {
 
 // LocalNotice reports authorization without adopting content or accessing a
 // network. The text form puts the advice on its own line.
-func LocalNotice(project string, declaration Declaration) (message, text string) {
+func LocalNotice(ctx context.Context, project string, declaration Declaration) (message, text string) {
+	if preview, ok := ctx.Value(localPreviewKey{}).(*localPreview); ok && preview.source == declaration.Source && preview.path == declaration.Path {
+		return localAdvice(fmt.Sprintf("Would authorize local directory %s on this machine.", preview.path))
+	}
 	_, err := authorizeLocal(project, declaration)
 	return localNotice(declaration, true, err)
 }
@@ -164,7 +168,11 @@ func localNotice(declaration Declaration, locked bool, err error) (message, text
 	if locked {
 		verb = "installed"
 	}
-	message = fmt.Sprintf("%s is %s from local path %q (%s). Local dependency state is user/machine-specific", declaration.Source, verb, declaration.Path, status)
+	return localAdvice(fmt.Sprintf("%s is %s from local path %q (%s).", declaration.Source, verb, declaration.Path, status))
+}
+
+func localAdvice(message string) (string, string) {
+	message += " Local dependency state is user/machine-specific"
 	const advice = "do not commit this local row."
 	return message + "; " + advice, diagnostic.Escape(message) + "\n" + advice
 }
