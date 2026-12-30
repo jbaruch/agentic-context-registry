@@ -1034,11 +1034,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	} else {
 		plan, runErr = engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
-	if runErr == nil && removal != nil {
-		removal.remaining = finalLedger
-		if mode == realize.ModeApply && !tracked {
-			removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
-		}
+	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
+		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.

@@ -1263,26 +1263,19 @@ func (noRemote) DownloadReleaseAsset(context.Context, dependency.Repository, dep
 	return nil, errors.New("remote must not be called")
 }
 
-func TestUninstallNamesRemovedAndRemainingEntries(t *testing.T) {
+func TestUninstallReportsSharedEdits(t *testing.T) {
 	t.Parallel()
-	project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code"}, firstSource, secondSource)
+	project, _, app := uninstallFixtureWithHooks(t, []string{"claude-code"}, firstSource, secondSource)
 	initRepository(t, project)
-	pkg := loader.packages[firstSource]
-	pkg.manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "demo", Path: "skills/demo"}, {ID: "kept", Path: "skills/kept"}}
-	writeFixture(t, filepath.Join(pkg.root, "skills/demo/SKILL.md"), []byte("# Demo\n"), 0644)
-	writeFixture(t, filepath.Join(pkg.root, "skills/kept/SKILL.md"), []byte("# Kept\n"), 0644)
-	loader.packages[firstSource] = pkg
 	realizeProject(t, app, project)
-	const kept = ".claude/skills/acr__example__first__kept/SKILL.md"
-	gitFixtureCommand(t, project, "add", "-f", "--", kept)
 	out, stderr, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
 	if code != 0 {
 		t.Fatal(stderr)
 	}
-	removed, remaining, found := strings.Cut(out, "Remaining entries:")
-	if !found || !strings.Contains(removed, "hook session") || !strings.Contains(removed, "skill demo") || !strings.Contains(removed, "rules in CLAUDE.md") ||
-		strings.Contains(removed, "skill kept") || !strings.Contains(remaining, kept) || !strings.Contains(remaining, secondSource) || !strings.Contains(remaining, "hook session") || !strings.Contains(remaining, "rules in CLAUDE.md") || strings.Contains(remaining, "skill demo") {
-		t.Fatalf("receipt: %s", out)
+	for _, line := range []string{"Edited CLAUDE.md", "Edited .claude/settings.json"} {
+		if !slices.Contains(strings.Split(strings.TrimSpace(out), "\n"), line) {
+			t.Errorf("missing %q in %s", line, out)
+		}
 	}
 	config := string(readProjectFile(t, project, ".claude/settings.json"))
 	if strings.Contains(config, "acr__example__first__session") || !strings.Contains(config, "acr__example__second__session") {
@@ -1297,62 +1290,139 @@ func TestUninstallMissingOwnershipSummary(t *testing.T) {
 	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr, code := runCLI(t, app, "uninstall", firstSource, "--project", project)
-	if code != cli.ExitSuccess || !strings.Contains(stdout, "entries are unknown") ||
-		!strings.Contains(stdout, "ownership record") || strings.Contains(strings.TrimSpace(stdout), "\n") {
-		t.Fatalf("uninstall exit %d: %s%s", code, stdout, stderr)
+	for _, preview := range []bool{true, false} {
+		args := []string{"uninstall", firstSource, "--project", project}
+		create := "Created "
+		if preview {
+			args = append(args, "--dry-run")
+			create = "Would create "
+		}
+		stdout, stderr, code := runCLI(t, app, args...)
+		if code != cli.ExitSuccess || !strings.Contains(stdout, "no prior ownership record") ||
+			!slices.Contains(strings.Split(stdout, "\n"), create+dependency.LockFilename) {
+			t.Fatalf("uninstall exit %d: %s%s", code, stdout, stderr)
+		}
+		requireExists(t, project, !preview, dependency.LockFilename)
 	}
 }
 
-func TestUninstallTrackedSkillInventory(t *testing.T) {
+func TestUninstallPlanReceipt(t *testing.T) {
 	for _, tc := range []struct {
-		agents []string
-		root   string
+		agent, root string
 	}{
-		{[]string{"claude-code", "codex"}, ".claude"},
-		{[]string{"codex"}, ".codex"},
-		{[]string{"cursor"}, ".cursor"},
-		{[]string{"antigravity"}, ".agents"},
-		{[]string{"grok"}, ".grok"},
-		{[]string{"copilot"}, ".github"},
+		{"claude-code", ".claude"}, {"codex", ".codex"}, {"cursor", ".cursor"},
+		{"antigravity", ".agents"}, {"grok", ".grok"}, {"copilot", ".github"},
 	} {
-		t.Run(tc.agents[0], func(t *testing.T) {
-			project, loader, service := sharedSkillFixture(t, tc.agents, tc.agents[0] == "antigravity", firstSource)
-			writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("---\nname: skill0\ndescription: Example skill.\n---\n"), 0o644)
-			setFreshnessPolicy(t, project, "none")
-			app := &Application{service: service}
-			initRepository(t, project)
-			realizeProject(t, app, project)
-			const skill = "/skills/acr__example__first__skill0"
-			kept := tc.root + skill + "/SKILL.md"
-			before := readProjectFile(t, project, kept)
-			gitFixtureCommand(t, project, "add", "-f", "--", kept)
-			for _, preview := range []bool{true, false} {
-				args := []string{"uninstall", firstSource, "--project", project}
-				if preview {
-					args = append(args, "--dry-run")
+		for _, scenario := range []string{"tracked descriptor", "tracked template", "absent tree"} {
+			t.Run(tc.agent+"/"+scenario, func(t *testing.T) {
+				agents := []string{tc.agent}
+				if tc.agent == "claude-code" {
+					agents = append(agents, "codex")
 				}
-				out, stderr, code := runCLI(t, app, args...)
-				if code != cli.ExitSuccess {
+				project, loader, service := sharedSkillFixture(t, agents, tc.agent == "antigravity", firstSource)
+				const guide = "docs/skills/guide.md"
+				const owner = "Owner notes.\n"
+				for _, host := range []string{"CLAUDE.md", "AGENTS.md"} {
+					writeFixture(t, filepath.Join(project, host), []byte("@"+guide+"\n"), 0644)
+				}
+				writeFixture(t, filepath.Join(project, guide), []byte(owner), 0644)
+				pkg := loader.packages[firstSource]
+				pkg.manifest.Artifacts.Rules = []manifest.RuleArtifact{{ID: "guide", Path: "guide.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}}
+				loader.packages[firstSource] = pkg
+				writeFixture(t, filepath.Join(pkg.root, "guide.md"), []byte("Release guidance.\n"), 0644)
+				const template = "assets/template/SKILL.md"
+				for path, name := range map[string]string{"SKILL.md": "skill0", template: "starter-template"} {
+					writeFixture(t, filepath.Join(pkg.root, "skills/skill0", path), []byte("---\nname: "+name+"\ndescription: Example skill.\n---\nRead references/notes.md.\n"), 0644)
+				}
+				setFreshnessPolicy(t, project, "none")
+				app := &Application{service: service}
+				initRepository(t, project)
+				realizeProject(t, app, project)
+				if tc.agent == "claude-code" && string(readProjectFile(t, project, guide)) == owner {
+					t.Fatal("fixture did not install the rule in the imported guide")
+				}
+				const tree = "/skills/acr__example__first__skill0"
+				kept := tc.root + tree + "/SKILL.md"
+				if scenario == "absent tree" {
+					for _, target := range loadLedger(t, project).Targets {
+						if strings.Contains(target.Path, tree+"/") {
+							if err := os.Remove(filepath.Join(project, target.Path)); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					kept = ""
+				} else {
+					if scenario == "tracked template" {
+						kept = tc.root + tree + "/" + template
+					}
+					gitFixtureCommand(t, project, "add", "-f", "--", kept)
+				}
+				snapshot := func() map[string]string {
+					files := hashProjectTree(t, project)
+					files[".git/info/exclude"] = string(readProjectFile(t, project, ".git/info/exclude"))
+					return files
+				}
+				before := snapshot()
+				args := []string{"uninstall", firstSource, "--project", project}
+				preview, stderr, code := runCLI(t, app, append(args, "--dry-run")...)
+				if code != 0 || !reflect.DeepEqual(before, snapshot()) {
+					t.Fatalf("preview exit %d or changed files: %s", code, stderr)
+				}
+				applied, stderr, code := runCLI(t, app, args...)
+				if code != 0 {
 					t.Fatal(stderr)
 				}
-				removed, rest, found := strings.Cut(out, "Remaining entries: ")
-				remaining, _, _ := strings.Cut(rest, "\n")
-				if !found || !strings.Contains(remaining, "skill skill0") || !strings.Contains(remaining, tc.root+skill) ||
-					strings.Contains(removed, tc.root+skill) || !strings.Contains(out, kept) || !strings.Contains(out, "tracked") {
-					t.Errorf("uninstall preview=%t: %s", preview, out)
+				after := snapshot()
+				if string(readProjectFile(t, project, guide)) != owner || (kept != "" && before[kept] != after[kept]) {
+					t.Fatal("uninstall changed retained content")
 				}
-				if !bytes.Equal(readProjectFile(t, project, kept), before) {
-					t.Fatal("tracked descriptor changed")
-				}
-				requireExists(t, project, preview, tc.root+skill+"/references/notes.md")
-				if len(tc.agents) == 2 {
-					if !strings.Contains(removed, ".codex"+skill) {
-						t.Errorf("missing removed Codex copy: %s", out)
+				// The public plan omits the checkout-local applied receipt.
+				delete(before, appliedPath)
+				delete(after, appliedPath)
+				lines := []string{"Removed " + firstSource + "@v1.0.0.", "Agents: " + strings.Join(agents, ", ")}
+				for path, original := range before {
+					switch updated, exists := after[path]; {
+					case !exists:
+						lines = append(lines, "Deleted "+path)
+					case updated != original:
+						line := "Edited " + path
+						if path == guide || path == "AGENTS.md" || path == "CLAUDE.md" {
+							line += " (remove final managed entries while preserving unmanaged content)"
+						}
+						lines = append(lines, line)
+					case path == kept:
+						lines = append(lines, "Kept "+path+" (drop ownership while retaining a tracked target)")
 					}
-					requireExists(t, project, preview, ".codex"+skill+"/SKILL.md")
 				}
-			}
-		})
+				sort.Strings(lines)
+				past := strings.NewReplacer("Would delete ", "Deleted ", "Would edit ", "Edited ", "Would keep ", "Kept ", "Would remove ", "Removed ")
+				for _, receipt := range []string{past.Replace(preview), applied} {
+					got := strings.Split(strings.TrimSpace(receipt), "\n")
+					sort.Strings(got)
+					if !slices.Equal(got, lines) {
+						t.Errorf("receipt %q, want %q", got, lines)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Preserve operations can also describe an adapter leaving an absent path alone.
+func TestUninstallExplicitPreserve(t *testing.T) {
+	result := UninstallResult{Source: firstSource, Plan: realize.Plan{Operations: []realize.Operation{
+		{Kind: realize.OperationPreserve, Path: "local.md", BeforeHash: "observed", Reason: "adapter explicitly preserved the current target"},
+		{Kind: realize.OperationPreserve, Path: "absent.md", Reason: "adapter explicitly preserved the current target"},
+	}}}
+	for _, preview := range []bool{true, false} {
+		out := uninstallMessage(result, ".", preview, false)
+		verb := "Kept"
+		if preview {
+			verb = "Would keep"
+		}
+		if !strings.Contains(out, verb+" local.md (adapter explicitly preserved the current target)") || strings.Contains(out, "absent.md") {
+			t.Fatalf("preview=%t: %s", preview, out)
+		}
 	}
 }

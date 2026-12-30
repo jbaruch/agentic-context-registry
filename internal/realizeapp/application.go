@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -364,7 +363,7 @@ func uninstallError(ctx context.Context, err error, invocation cli.Invocation) e
 	return realizationError(ctx, err, invocation)
 }
 
-// uninstallMessage reports the native entries covered by the removal.
+// uninstallMessage describes the filesystem operations in the uninstall plan.
 func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, lockOnly bool) string {
 	removed := result.Source
 	if result.Removed != nil {
@@ -385,79 +384,36 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 		return fmt.Sprintf("%s %s from %s and %s.\nAny generated files and hooks from this package are still on disk. Its hooks can still run.\nRun '%s' to remove them.",
 			verb, removed, dependency.ProjectFilename, dependency.LockFilename, retry)
 	}
-	if result.before == nil {
-		return fmt.Sprintf("%s %s. Removed and remaining entries are unknown because the lock has no ownership record.", verb, removed)
+	var message strings.Builder
+	fmt.Fprintf(&message, "%s %s.", verb, removed)
+	if !result.hasOwnership {
+		message.WriteString(" The lock has no prior ownership record.")
+	} else if len(result.Agents) > 0 {
+		fmt.Fprintf(&message, "\nAgents: %s", strings.Join(result.Agents, ", "))
 	}
-	var keptFiles []string
-	intact := make(map[string]bool)
 	for _, op := range result.Plan.Operations {
-		if op.Kind == realize.OperationRemove && op.AfterHash != "" {
-			keptFiles = append(keptFiles, diagnostic.Escape(op.Path)+" ("+op.Reason+")")
-			intact[op.Path] = op.OwnershipBefore == realize.OwnershipGenerated && op.AfterHash == op.BeforeHash
-		}
-	}
-	removedEntries := make(map[string]bool)
-	remaining := make(map[string]bool)
-	for _, target := range result.after.Targets {
-		for _, entry := range target.Entries {
-			if label := uninstallEntry(target.Path, entry); label != "" {
-				remaining[label] = true
-			}
-		}
-	}
-	for _, target := range result.before.Targets {
-		for _, entry := range target.Entries {
-			label := uninstallEntry(target.Path, entry)
-			if label == "" {
+		action, preview := "Edited", "Would edit"
+		reason := ""
+		switch {
+		case op.DeletesFile():
+			action, preview = "Deleted", "Would delete"
+		case op.Kind == realize.OperationPreserve || op.Kind == realize.OperationRemove:
+			if op.BeforeHash == "" {
 				continue
 			}
-			if intact[target.Path] {
-				remaining[label] = true
-			} else if entry.Source == result.Source && !remaining[label] {
-				removedEntries[label] = true
+			if op.Kind == realize.OperationPreserve || op.BeforeHash == op.AfterHash {
+				action, preview = "Kept", "Would keep"
 			}
+			reason = " (" + diagnostic.Escape(op.Reason) + ")"
+		case op.Kind == realize.OperationCreate:
+			action, preview = "Created", "Would create"
 		}
-	}
-	list := func(entries map[string]bool) string {
-		if len(entries) == 0 {
-			return "none"
+		if dryRun {
+			action = preview
 		}
-		return strings.Join(slices.Sorted(maps.Keys(entries)), ", ")
+		fmt.Fprintf(&message, "\n%s %s%s", action, diagnostic.Escape(op.Path), reason)
 	}
-	heading := "Removed entries"
-	if dryRun {
-		heading = "Entries to remove"
-	}
-	message := fmt.Sprintf("%s %s.", verb, removed)
-	if len(result.Agents) > 0 {
-		message += "\nAgents: " + strings.Join(result.Agents, ", ")
-	}
-	message += fmt.Sprintf("\n%s: %s\nRemaining entries: %s", heading, list(removedEntries), list(remaining))
-	if len(keptFiles) > 0 {
-		message += "\nFiles kept: " + strings.Join(keptFiles, ", ")
-	}
-	return message
-}
-
-func uninstallEntry(path string, entry realize.Entry) string {
-	var label string
-	switch {
-	case strings.Contains(path, "/skills/"):
-		// The descriptor identifies the skill even when only its support files are removed.
-		if !strings.HasSuffix(path, "/SKILL.md") {
-			return ""
-		}
-		label = "skill " + entry.ArtifactID + " in " + path
-	case entry.Source == adapter.HookTranslatorOwner.Source && entry.SourcePath == adapter.HookTranslatorOwner.SourcePath:
-		label = "hook runner in " + path
-	case strings.Contains(path, "/hooks/"):
-		label = "hook " + entry.ArtifactID + " in " + path
-	case entry.ArtifactKind == realize.ArtifactManagedBlock || strings.Contains(path, "/rules/"):
-		label = "rules in " + path
-	default:
-		label = entry.ArtifactID + " in " + path
-	}
-	return diagnostic.Escape(label + " (" + entry.Source + ")")
+	return message.String()
 }
 
 func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {

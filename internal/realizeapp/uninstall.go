@@ -21,8 +21,7 @@ import (
 // UninstallResult reports one removed dependency and the realization pass that
 // removed its owned artifacts.
 type UninstallResult struct {
-	before            *realize.Ledger
-	after             realize.Ledger
+	hasOwnership      bool
 	contents          *cli.PackageContents
 	Source            string                         `json:"source"`
 	Changed           bool                           `json:"changed"`
@@ -232,9 +231,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		agents = []string{}
 	}
 	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
-	if state.Lock.Realization != nil {
-		result.before = &ledger
-	}
+	result.hasOwnership = state.Lock.Realization != nil
 	if lockOnly && !dryRun {
 		for _, target := range ledger.Targets {
 			if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return removedEntry(entry, source, false) }) {
@@ -283,7 +280,6 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		return UninstallResult{}, err
 	}
-	result.after = removal.remaining
 	result.contents = realized.PackageContents
 	result.Plan, result.Notices = realized.Plan, realized.Notices
 	result.Changed = result.Changed || realized.Plan.HasChanges()
@@ -293,10 +289,9 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 // uninstallRecovery permits removal without rendering when a locked survivor
 // cannot run on the current OS. It does not waive materialization failures.
 type uninstallRecovery struct {
-	source    string
-	vendor    *realize.VendorTreeRemovalPlan
-	cleanup   realize.DirectoryCleanup
-	remaining realize.Ledger
+	source  string
+	vendor  *realize.VendorTreeRemovalPlan
+	cleanup realize.DirectoryCleanup
 }
 
 func removedEntry(entry realize.Entry, source string, sourceMode bool) bool {
