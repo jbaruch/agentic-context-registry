@@ -58,15 +58,21 @@ func journeyHelpSuccess(t *testing.T) int {
 		if leaf.Subcommand != "" && !strings.Contains(perCommand.stdout, leaf.Command+" "+leaf.Subcommand) {
 			t.Errorf("acr help %s does not document the %q subcommand: %q", leaf.Command, leaf.Subcommand, perCommand.stdout)
 		}
+		want := perCommand.stdout
 		if leaf.Subcommand != "" {
 			direct := project.runBinaryBare(binary, 0, append([]string{"help"}, leaf.Args()...)...)
-			if direct.stdout != perCommand.stdout {
+			if leaf.String() == "migrate tessl-plugin" {
+				if !strings.Contains(direct.stdout, "remove supported Tessl metadata") || strings.Contains(direct.stdout, "--vendor-unmapped") {
+					t.Errorf("expected producer-specific migration help: %s", direct.stdout)
+				}
+			} else if direct.stdout != perCommand.stdout {
 				t.Errorf("acr help %s differs from parent help", leaf.String())
 			}
+			want = direct.stdout
 		}
 		flagForm := project.runBinaryBare(binary, 0, append(leaf.Args(), "--help")...)
-		if flagForm.stdout != perCommand.stdout {
-			t.Errorf("acr %s --help differs from acr help %s", leaf.String(), leaf.Command)
+		if flagForm.stdout != want {
+			t.Errorf("acr %s --help differs from acr help %s", leaf.String(), leaf.String())
 		}
 		proven++
 	}
