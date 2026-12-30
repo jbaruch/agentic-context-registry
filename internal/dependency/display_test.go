@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,9 +72,9 @@ func TestOutdatedTextSummaryCountsActionableRowsSeparately(t *testing.T) {
 		t.Fatalf("Run(outdated) stdout = %q, want the held row excluded from the count", output)
 	}
 	for _, want := range []string{
-		siblingSourc + " v2.0.0 -> v2.1.0\nRun acr update " + siblingSourc + " --project '" + root + "'",
+		siblingSourc + " v2.0.0 -> v2.1.0\nRun " + cli.ProjectCommand(root, "acr", "update", siblingSourc),
 		heldSource + " " + heldTag + " (held after rolling back " + rejectedTag + ")",
-		"github:owner/beyond " + heldTag + " (held after rolling back " + rejectedTag + "). v1.4.1 is available.\nRun acr resume github:owner/beyond --project '" + root + "'",
+		"github:owner/beyond " + heldTag + " (held after rolling back " + rejectedTag + "). v1.4.1 is available.\nRun " + cli.ProjectCommand(root, "acr", "resume", "github:owner/beyond"),
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("outdated = %q, missing %q", output, want)
@@ -176,7 +177,7 @@ func TestHoldJSONStdoutDistinctFromTextNotices(t *testing.T) {
 				t.Fatalf("held row = %#v", row)
 			}
 		case "beyond-barrier":
-			if row.Hold == nil || row.ResumeCommand != "acr resume "+row.Source+" --project '"+root+"'" || !strings.Contains(row.Notice, row.ResumeCommand) {
+			if row.Hold == nil || row.ResumeCommand != cli.ProjectCommand(root, "acr", "resume", row.Source) || !strings.Contains(row.Notice, row.ResumeCommand) {
 				t.Fatalf("beyond-barrier row = %#v", row)
 			}
 		default:
@@ -190,8 +191,8 @@ func TestDependencyCommandsQuoteProjectAndSource(t *testing.T) {
 	report := OutdatedReport{Dependencies: []OutdatedDependency{
 		{Source: "github:owner/plugin#demo", Status: OutdatedUpdate, LatestTag: "v2.0.0"},
 	}}
-	output := outdatedMessage(report, "/Sam's Project")
-	if !strings.Contains(output, "not locked -> v2.0.0\nRun acr update github:owner/plugin#demo --project '/Sam'\"'\"'s Project'") {
+	output := outdatedMessage(report, "Sam's Project")
+	if !strings.Contains(output, "not locked -> v2.0.0\nRun "+cli.ProjectCommand("Sam's Project", "acr", "update", "github:owner/plugin#demo")) {
 		t.Fatalf("outdated = %q", output)
 	}
 
@@ -214,7 +215,7 @@ func TestListLocalEntry(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	exit := cli.New(&stdout, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(t.Context(), []string{"list", "--project", project})
-	want := "github:owner/plugin 1.0.0 from " + source + " (authorized on this machine). Keep this machine-specific entry in agents.yaml and .agents/registry.lock out of commits."
+	want := "github:owner/plugin 1.0.0 from " + source + " (authorized on this machine)\nKeep machine-specific entries in " + ProjectFilename + " and " + LockFilename + " out of commits."
 	if exit != cli.ExitSuccess || strings.TrimSpace(stdout.String()) != want || stderr.Len() != 0 {
 		t.Fatalf("list exit %d, stdout %q, stderr %q", exit, stdout.String(), stderr.String())
 	}
@@ -356,8 +357,8 @@ func TestUnlockedDescriptions(t *testing.T) {
 		{"vendor:owner/plugin", "vendored", "vendor:owner/plugin: not locked"},
 	} {
 		row := DependencyStatus{Declaration: Declaration{Source: tc.source, Requested: tc.request}}
-		got := describeDependencies("-demo", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).message()
-		if !strings.Contains(got, tc.want) || !strings.Contains(got, "/-demo'") {
+		got := projectNextSteps("-demo", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).message()
+		if !strings.Contains(got, tc.want) || !strings.Contains(got, "--project=-demo") {
 			t.Errorf("%s: %s", tc.source, got)
 		}
 	}
@@ -366,7 +367,7 @@ func TestUnlockedDescriptions(t *testing.T) {
 func TestProjectControlCharactersInRecovery(t *testing.T) {
 	t.Parallel()
 	row := DependencyStatus{Declaration: Declaration{Source: heldSource, Requested: "latest"}}
-	got := describeDependencies("-bad\nproj", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).recovery
+	got := projectNextSteps("-bad\nproj", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).recovery
 	if strings.Contains(got, "-bad\nproj") || !strings.Contains(got, `\012`) {
 		t.Fatal(got)
 	}
@@ -470,7 +471,7 @@ func TestChangedLocalSuppressesSiblingCommands(t *testing.T) {
 		}
 		plain := strings.TrimSpace(out.String())
 		lines := strings.Split(plain, "\n")
-		if len(lines) != 2 || !strings.HasPrefix(lines[0], "github:owner/local: local files changed") || !strings.Contains(lines[1], "also updates packages tracking latest. To repair, run "+cli.ProjectCommand(root, "acr", "install")) {
+		if len(lines) < 4 || !strings.Contains(plain, heldSource+" ") || !strings.HasPrefix(lines[0], "github:owner/local: local files changed") || !strings.Contains(lines[1], "also updates packages tracking latest. To repair, run "+cli.ProjectCommand(root, "acr", "install")) {
 			t.Fatal(plain)
 		}
 		out.Reset()
@@ -488,48 +489,9 @@ func TestChangedLocalSuppressesSiblingCommands(t *testing.T) {
 				t.Fatal(out.String())
 			}
 		}
-		if len(envelope.Result.Notices) == 0 || envelope.Result.Notices[0].Message != plain {
+		if len(envelope.Result.Notices) == 0 || envelope.Result.Notices[0].Message != strings.Join(lines[:2], "\n") {
 			t.Fatal(out.String())
 		}
-	}
-}
-
-func TestInstallAfterLocalReport(t *testing.T) {
-	for _, name := range []string{"missing", "unauthorized", "unusable-store", "changed", "unlocked"} {
-		t.Run(name, func(t *testing.T) {
-			project, source, service, _ := localFixture(t)
-			if err := os.WriteFile(filepath.Join(project, ProjectFilename), []byte("schemaVersion: 1\nagents: [codex]\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := service.InstallLocal(t.Context(), project, source, false); err != nil {
-				t.Fatal(err)
-			}
-			var reason, fix string
-			switch name {
-			case "missing":
-				if err := os.RemoveAll(source); err != nil {
-					t.Fatal(err)
-				}
-				reason, fix = "is missing", "Restore the local directory"
-			case "unauthorized":
-				t.Setenv("ACR_STATE_HOME", t.TempDir())
-				reason, fix = "not authorized", "To authorize and refresh"
-			case "unusable-store":
-				t.Setenv("ACR_STATE_HOME", filepath.Join(project, "state"))
-				reason, fix = "local authorization store is unavailable", "Correct the authorization store location or permissions"
-			case "changed":
-				if err := os.WriteFile(filepath.Join(source, "guidance.md"), []byte("edit"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				reason = "local files changed"
-			case "unlocked":
-				if err := os.Remove(filepath.Join(project, LockFilename)); err != nil {
-					t.Fatal(err)
-				}
-				reason = "not locked"
-			}
-			checkReportInstall(t, project, reason, fix)
-		})
 	}
 }
 
@@ -538,82 +500,251 @@ func TestTwoMissingDirectoriesOfferNoUninstall(t *testing.T) {
 	declare := func(name string) Declaration {
 		return Declaration{Source: "github:owner/" + name, Requested: RequestedLocal, Path: name}
 	}
-	list := describeDependencies(t.TempDir(), State{Project: Project{Dependencies: []Declaration{declare("one"), declare("two")}}})
-	if strings.Count(list.recovery, "is missing or inaccessible\n") != 2 || strings.Contains(list.recovery, "uninstall") {
+	list := projectNextSteps(t.TempDir(), State{Project: Project{Dependencies: []Declaration{declare("one"), declare("two")}}})
+	if strings.Count(list.recovery, "is missing or inaccessible.") != 2 || strings.Contains(list.recovery, "uninstall") {
 		t.Fatal(list.recovery)
 	}
 }
 
-func TestInstallAfterVendoredReport(t *testing.T) {
-	for _, name := range []string{"missing", "edited", "unlocked", "unlocked-missing"} {
-		t.Run(name, func(t *testing.T) {
-			project, lock := writeVendorFixture(t)
-			state := State{Project: Project{SchemaVersion: VendorSchemaVersion, Agents: []string{"codex"}, Dependencies: []Declaration{{Source: lock.Source, Requested: "vendored"}}}, Lock: Lockfile{SchemaVersion: VendorSchemaVersion, Dependencies: []LockedDependency{lock}}}
-			reason, fix := "vendored content", "restore the vendored tree from version control"
-			if strings.HasPrefix(name, "unlocked") {
-				state.Lock.Dependencies = nil
-				reason = "not locked"
-			}
-			if err := WriteState(project, state); err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(project, ".agents/vendor/example/orphan")
-			switch name {
-			case "missing", "unlocked-missing":
-				if err := os.RemoveAll(path); err != nil {
-					t.Fatal(err)
-				}
-			case "edited":
-				if err := os.WriteFile(filepath.Join(path, "rules/always.md"), []byte("edit"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			default:
-				fix = ""
-			}
-			checkReportInstall(t, project, reason, fix)
-		})
-	}
-}
-
-func checkReportInstall(t *testing.T, project, reason, fix string) {
-	t.Helper()
+func TestListRepair(t *testing.T) {
 	binary := localCallerBinary(t)
-	run := func(command string) (string, error) {
-		cmd := exec.Command(binary, command, "--project", project)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			return stderr.String(), err
-		}
-		return strings.TrimSpace(string(out)), nil
-	}
-	report, err := run("list")
-	if err != nil || !strings.Contains(report, reason) || !strings.Contains(report, "To repair, run ") {
-		t.Fatalf("list: %v, %s", err, report)
-	}
-	if other, err := run("outdated"); err != nil || other != report {
-		t.Fatalf("outdated: %v, %s; list: %s", err, other, report)
-	}
-	start := strings.Index(report, "acr ")
-	if start < 0 {
-		t.Fatalf("missing recovery command: %s", report)
-	}
-	command, _, _ := strings.Cut(report[start:], "\n")
 	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	got, err := exec.Command("sh", "-c", command).CombinedOutput()
-	if fix != "" {
-		if err == nil || !strings.Contains(string(got), fix) {
-			t.Fatalf("%s: %v, %s", command, err, got)
+	t.Chdir(t.TempDir())
+	for _, agents := range [][]string{nil, {"codex"}} {
+		for _, tc := range []struct {
+			name, reason, prerequisite string
+		}{
+			{"local missing", "is missing", "Restore the local directory"},
+			{"local missing rule", "guidance.md", "Fix the local package"},
+			{"local renamed", "manifest identifies", "Restore the original package name"},
+			{"local edited", "local files changed", ""},
+			{"local unauthorized", "not authorized", ""},
+			{"local edited sibling", "local files changed", ""},
+			{"local unlocked", "not locked", ""},
+			{"local unusable store", "authorization store is unavailable", "Correct the authorization store location or permissions"},
+			{"vendor missing", "vendored content", "restore the vendored tree from version control"},
+			{"vendor edited", "vendored content", "restore the vendored tree from version control"},
+			{"vendor unlocked project version", "not locked", ""},
+			{"vendor unlocked", "not locked", ""},
+			{"vendor unlocked missing rule", "not locked", "restore the vendored tree from version control"},
+			{"vendor unlocked missing", "not locked", "restore the vendored tree from version control"},
+		} {
+			t.Run(tc.name+"/"+strings.Join(agents, ""), func(t *testing.T) {
+				t.Setenv("ACR_STATE_HOME", t.TempDir())
+				var project, path, originalStore string
+				if strings.HasPrefix(tc.name, "vendor") {
+					var lock LockedDependency
+					project, lock = writeVendorFixture(t)
+					state := State{
+						Project: Project{SchemaVersion: VendorSchemaVersion, Agents: agents, Dependencies: []Declaration{{Source: lock.Source, Requested: "vendored"}}},
+						Lock:    Lockfile{SchemaVersion: VendorSchemaVersion, Dependencies: []LockedDependency{lock}},
+					}
+					if strings.Contains(tc.name, "unlocked") {
+						state.Lock.Dependencies = nil
+					}
+					if err := WriteState(project, state); err != nil {
+						t.Fatal(err)
+					}
+					path = filepath.Join(project, ".agents/vendor/example/orphan")
+					if tc.name == "vendor unlocked project version" {
+						writeLocalTestFile(t, project, "tessl.json", `{"dependencies":{"example/orphan":{"version":"legacy"}}}`, 0644)
+						writeLocalTestFile(t, path, ".tessl-plugin/plugin.json", `{"name":"example/orphan","rules":["rules"]}`, 0644)
+					}
+					if tc.name == "vendor unlocked missing rule" {
+						writeLocalTestFile(t, path, ".tessl-plugin/plugin.json", `{"version":"legacy","rules":["rules/always.md"]}`, 0644)
+						path = filepath.Join(path, "rules/always.md")
+					}
+					if tc.name == "vendor edited" {
+						writeLocalTestFile(t, path, "rules/always.md", "edited", 0644)
+					}
+				} else {
+					var service *Service
+					project, path, service, _ = localFixture(t)
+					if len(agents) > 0 {
+						writeLocalTestFile(t, project, ProjectFilename, "schemaVersion: 1\nagents: [codex]\n", 0600)
+					}
+					if tc.name == "local edited sibling" {
+						sibling := filepath.Join(t.TempDir(), "acr tests")
+						if err := os.Mkdir(sibling, 0700); err != nil {
+							t.Fatal(err)
+						}
+						if err := ExtractPackageArchive(packageArchiveFor(t, "owner/sibling", "1.0.0", "original\n"), sibling); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := service.InstallLocal(t.Context(), project, sibling, false); err != nil {
+							t.Fatal(err)
+						}
+						t.Setenv("ACR_STATE_HOME", t.TempDir())
+					}
+					if _, err := service.InstallLocal(t.Context(), project, path, false); err != nil {
+						t.Fatal(err)
+					}
+					switch tc.name {
+					case "local missing rule":
+						path = filepath.Join(path, "guidance.md")
+					case "local renamed":
+						path = filepath.Join(path, "agent-plugin.yaml")
+					case "local edited", "local edited sibling":
+						writeLocalTestFile(t, path, "guidance.md", "edited", 0644)
+					case "local unauthorized":
+						t.Setenv("ACR_STATE_HOME", t.TempDir())
+					case "local unusable store":
+						originalStore = os.Getenv("ACR_STATE_HOME")
+						t.Setenv("ACR_STATE_HOME", filepath.Join(project, "state"))
+					case "local unlocked":
+						if err := os.Remove(filepath.Join(project, LockFilename)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				backup := filepath.Join(t.TempDir(), "original")
+				if strings.Contains(tc.name, "missing") || tc.name == "local renamed" {
+					if err := os.Rename(path, backup); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.name == "local renamed" {
+					data, err := os.ReadFile(backup)
+					if err != nil {
+						t.Fatal(err)
+					}
+					writeLocalTestFile(t, filepath.Dir(path), filepath.Base(path), strings.ReplaceAll(string(data), "owner/plugin", "owner/renamed"), 0644)
+				}
+				run := func(exit int, args ...string) string {
+					t.Helper()
+					cmd := exec.Command(binary, append(args, "--project", project)...)
+					var stdout, stderr bytes.Buffer
+					cmd.Stdout, cmd.Stderr = &stdout, &stderr
+					err := cmd.Run()
+					if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != exit {
+						t.Fatalf("%v: %v\n%s%s", args, err, &stdout, &stderr)
+					}
+					if slices.Contains(args, "--json") && stdout.Len() > 0 {
+						return stdout.String()
+					}
+					return strings.TrimSpace(stdout.String() + stderr.String())
+				}
+				report := run(0, "list")
+				if other := run(0, "outdated"); other != report {
+					t.Fatalf("outdated: %s; list: %s", other, report)
+				}
+				state, err := LoadState(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, d := range state.Project.Dependencies {
+					row := d.Source + " "
+					if d.Requested == "vendored" && len(state.Lock.Dependencies) != 0 {
+						row += "vendored legacy"
+					}
+					if d.Requested == RequestedLocal && len(state.Lock.Dependencies) != 0 {
+						row += "1.0.0 from "
+					}
+					if !strings.Contains(report, "\n"+row) {
+						t.Fatal(report)
+					}
+				}
+				if strings.HasPrefix(tc.name, "local") && strings.Count(report, "out of commits.") != 1 {
+					t.Fatal(report)
+				}
+				report, _, _ = strings.Cut(report, "\n\n")
+				if !strings.Contains(report, tc.reason) || !strings.Contains(report, tc.prerequisite) {
+					t.Fatal(report)
+				}
+
+				checkAdvice := func(exit int, args ...string) {
+					t.Helper()
+					got := run(exit, args...)
+					if !strings.Contains(got, report) {
+						t.Fatalf("%v advice differs from list:\n%s\nwant:\n%s", args, got, report)
+					}
+				}
+				checkAdvice(0, "freshness", "run", "--policy", "outdated")
+				if tc.name != "local unusable store" {
+					// This local authorization succeeds without repairing any sibling.
+					other := t.TempDir()
+					if err := ExtractPackageArchive(packageArchiveFor(t, "owner/other", "1.0.0", "other\n"), other); err != nil {
+						t.Fatal(err)
+					}
+					checkAdvice(0, "install", "file:"+other, "--lock-only")
+					if strings.HasPrefix(tc.name, "local") && tc.name != "local unauthorized" && strings.Count(run(0, "list"), "out of commits.") != 1 {
+						t.Fatal("repeated local reminder")
+					}
+					checkAdvice(0, "uninstall", "github:owner/other", "--lock-only")
+					got := run(0, "install", "file:"+other, "--lock-only", "--json")
+					var envelope struct{ Result struct{ FollowUp string } }
+					if err := json.Unmarshal([]byte(got), &envelope); err != nil || envelope.Result.FollowUp != report {
+						t.Fatalf("lock-only JSON follow-up: %v, %s", err, got)
+					}
+				}
+				if tc.name == "local edited" && len(agents) == 0 {
+					got := run(1, "freshness", "run", "--policy", "install")
+					if !strings.Contains(got, LockFilename) || !strings.Contains(got, "no agent") || strings.Contains(got, "install --dry-run") || strings.Contains(run(0, "list"), tc.reason) {
+						t.Fatal(got)
+					}
+					return
+				}
+				switch tc.name {
+				case "local missing rule", "local renamed", "local missing", "vendor missing", "vendor unlocked missing", "vendor unlocked missing rule":
+					if tc.name == "local renamed" {
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := os.Rename(backup, path); err != nil {
+						t.Fatal(err)
+					}
+				case "vendor edited":
+					writeLocalTestFile(t, path, "rules/always.md", "Always.\n", 0644)
+				case "local unusable store":
+					t.Setenv("ACR_STATE_HOME", originalStore)
+				}
+				lines := strings.Split(report, "\n")
+				_, install, ok := strings.Cut(lines[len(lines)-1], "To repair, run ")
+				want := cli.ProjectCommand(project, "acr", "install")
+				if !ok || install != want {
+					t.Fatal(report)
+				}
+				execute := func(command string) string {
+					t.Helper()
+					out, err := exec.Command("sh", "-c", command).CombinedOutput()
+					if err != nil {
+						t.Fatalf("%s: %v, %s", command, err, out)
+					}
+					return string(out)
+				}
+				if tc.name == "local edited sibling" || tc.name == "local unauthorized" {
+					authorize, ok := strings.CutPrefix(lines[len(lines)-2], "1. To authorize and refresh this directory, run ")
+					if !ok || !strings.Contains(authorize, "--lock-only") || !strings.HasPrefix(lines[len(lines)-1], "2. ") {
+						t.Fatal(report)
+					}
+					result := execute(authorize)
+					advice, _, _ := strings.Cut(run(0, "list"), "\n\n")
+					if tc.name == "local edited sibling" && (!strings.Contains(result, advice) || strings.Contains(result, "acr realize")) {
+						t.Fatal(result)
+					}
+				}
+				execute(install)
+				if tc.name == "local unauthorized" {
+					result := run(0, "install", "file:"+path, "--lock-only")
+					_, rest, offered := strings.Cut(result, "Run `")
+					if offered != (len(agents) > 0) {
+						t.Fatal(result)
+					}
+					if offered {
+						command, _, _ := strings.Cut(rest, "`")
+						execute(command)
+					}
+				}
+				healthy := " (authorized on this machine)"
+				if strings.HasPrefix(tc.name, "vendor") {
+					healthy = "vendored legacy sha256:"
+				}
+				if after := run(0, "list"); strings.Contains(after, "To repair, run ") || !strings.Contains(after, healthy) {
+					t.Fatalf("after repair: %s", after)
+				}
+			})
 		}
-		return
-	}
-	if err != nil {
-		t.Fatalf("%s: %v, %s", command, err, got)
-	}
-	report, err = run("list")
-	if err != nil || strings.Contains(report, "To repair, run") {
-		t.Fatalf("after install: %v, %s", err, report)
 	}
 }
 
@@ -651,8 +782,17 @@ func TestReportsNameEveryUnlockedPin(t *testing.T) {
 			t.Fatal(stderr.String())
 		}
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-		if len(lines) != 3 || lines[0] != "tessl:owner/first: not locked" || lines[1] != "tessl:owner/second: not locked" || lines[2] != "To repair, run "+cli.ProjectCommand(project, "acr", "install") {
-			t.Fatal(out.String())
+		for _, instruction := range []string{
+			"tessl:owner/first: not locked", "tessl:owner/second: not locked",
+			cli.ProjectCommand(project, "acr", "install", "tessl:owner/first@1.0.0", "--lock-only"),
+			cli.ProjectCommand(project, "acr", "install", "tessl:owner/second@2.0.0", "--lock-only"),
+			"To repair, run " + cli.ProjectCommand(project, "acr", "install"),
+		} {
+			index := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, instruction) })
+			if index < 0 {
+				t.Fatalf("missing or out-of-order %q in %s", instruction, out.String())
+			}
+			lines = lines[index+1:]
 		}
 	}
 }

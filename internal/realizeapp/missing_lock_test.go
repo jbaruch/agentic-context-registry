@@ -367,7 +367,7 @@ func TestCopiedSchemaGrantSequence(t *testing.T) {
 		replayCommands(t, app, command, 1)
 	}
 	state := loadStateForRecovery(t, root)
-	if state.Project.SchemaVersion != dependency.LocalSchemaVersion || len(state.Lock.Dependencies) != 2 || len(state.Project.UnavailableLocalPaths(root)) != 0 {
+	if state.Project.SchemaVersion != dependency.LocalSchemaVersion || len(state.Lock.Dependencies) != 2 || len(state.Project.SchemaUpgradeCommands(root)) != 1 {
 		t.Fatalf("repair failed to authorize both declarations: %+v", state.Project)
 	}
 }

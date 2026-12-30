@@ -174,7 +174,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if err != nil {
 		return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: err.Error(), TextMessage: diagnostic.AdviceText(err), Cause: err}
 	}
-	report, err := application.service.Migrate(ctx, invocation.ProjectDirectory, Options{
+	report, err := application.service.Migrate(ctx, cli.RecoveryProject(ctx, invocation.ProjectDirectory), Options{
 		DryRun: invocation.DryRun, Finalize: invocation.Finalize, VendorUnmapped: invocation.VendorUnmapped, FileMappings: fileMappings, CLIMappings: cliMappings,
 		AcceptReviewedChanges: invocation.AcceptReviewedChanges,
 		InstallLatest:         invocation.Freshness == cli.FreshnessInstall,

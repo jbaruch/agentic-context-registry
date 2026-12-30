@@ -82,7 +82,7 @@ func (candidate resolutionCandidate) packageVersion() string {
 
 func (resolver *Resolver) candidate(ctx context.Context, declaration Declaration) (resolutionCandidate, error) {
 	if strings.HasPrefix(declaration.Source, "tessl:") {
-		if err := validateInstallSource(".", declaration.Source, declaration.Requested); err != nil {
+		if err := validateInstallSource(cli.RecoveryProject(ctx, ""), declaration.Source, declaration.Requested); err != nil {
 			return resolutionCandidate{}, err
 		}
 		version := declaration.Requested
@@ -411,7 +411,7 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 		return MaterializedPackage{}, nil, err
 	}
 	if len(locked.Commit) != 40 || !isCommitRequest(locked.Commit) {
-		return MaterializedPackage{}, nil, cli.WithCommand(fmt.Errorf("locked commit %q for %s is invalid", locked.Commit, locked.Source), fmt.Sprintf("regenerate %s from the project declarations", LockFilename), "install")
+		return MaterializedPackage{}, nil, diagnostic.WithAdvice(fmt.Errorf("locked commit %q for %s is invalid", locked.Commit, locked.Source), fmt.Sprintf("run `%s` to regenerate %s", cli.ProjectCommand(cli.RecoveryProject(ctx, ""), "acr", "install"), LockFilename))
 	}
 	cache, enabled := ctx.Value(archiveCacheContextKey{}).(*archiveCache)
 	access, canCheck := resolver.github.(interface {
@@ -471,7 +471,7 @@ func materializeVerifiedLock(ctx context.Context, archive []byte, repository Rep
 		return MaterializedPackage{}, nil, err
 	}
 	if pkg.Manifest.Version != locked.PackageVersion {
-		mismatch := cli.WithCommand(fmt.Errorf("locked package version mismatch for %s: expected %s, downloaded %s", locked.Source, cli.DiagnosticToken(locked.PackageVersion), cli.DiagnosticToken(pkg.Manifest.Version)), fmt.Sprintf("remove %s and repeat installation", LockFilename), "install")
+		mismatch := diagnostic.WithAdvice(fmt.Errorf("locked package version mismatch for %s: expected %s, downloaded %s", locked.Source, cli.DiagnosticToken(locked.PackageVersion), cli.DiagnosticToken(pkg.Manifest.Version)), fmt.Sprintf("restore the reviewed %s or regenerate it with `%s`", LockFilename, cli.ProjectCommand(cli.RecoveryProject(ctx, ""), "acr", "install")))
 		return MaterializedPackage{}, nil, errors.Join(mismatch, remove())
 	}
 	if contentHash != locked.ContentHash {
@@ -492,13 +492,16 @@ func (resolver *Resolver) MaterializeLockedAt(ctx context.Context, projectDirect
 		resolver.previewMu.RLock()
 		preview, ok := resolver.vendorPreview[locked.Source]
 		resolver.previewMu.RUnlock()
+		var err error
 		if ok {
-			if err := verifyLockedVendorTree(preview.Root, locked); err != nil {
-				return MaterializedPackage{}, nil, err
-			}
-			return preview, func() error { return nil }, nil
+			err = verifyLockedVendorTree(projectDirectory, preview.Root, locked)
+		} else {
+			preview, _, err = readVendor(projectDirectory, locked.Source, &locked)
 		}
-		return materializeVendor(projectDirectory, locked)
+		if err != nil {
+			return MaterializedPackage{}, nil, err
+		}
+		return preview, func() error { return nil }, nil
 	}
 	return resolver.MaterializeLocked(ctx, locked)
 }

@@ -66,7 +66,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.FreshnessExplicit {
 		requested = freshness.Policy(invocation.Freshness)
 	}
-	policy, _ := configuration(root, requested)
+	policy, _, _ := configuration(root, requested)
 	if application.setupErr != nil {
 		result := Result{
 			Policy:   policy,

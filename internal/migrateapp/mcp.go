@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 )
@@ -32,7 +31,7 @@ func malformedConfigBlockers(projectDirectory string, inventory migrate.Report) 
 		blockers = append(blockers, migrate.Blocker{
 			Code: blockerMCPMalformed, Path: entry.Path, Kind: "structured-entry",
 			Detail: detail, DisplayDetail: displayDetail,
-			Remedy: fmt.Sprintf("repair %s so it parses, then re-run '%s'", entry.Path, cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize")),
+			Remedy: fmt.Sprintf("repair %s so it parses, then re-run '%s'", entry.Path, migrationCommand(projectDirectory, "--finalize")),
 		})
 	}
 	return blockers
@@ -81,10 +80,10 @@ func mcpRetirementDecisions(projectDirectory string, inventory migrate.Report) (
 			retained = append(retained, migrate.RetentionRecord{Path: entry.Path, Kind: "mcp-config", Reason: entry.Reason})
 		case migrate.MCPAmbiguous:
 			code := blockerMCPAmbiguous
-			remedy := fmt.Sprintf("remove the %q server from %s yourself, then re-run '%s'", entry.Key, entry.Path, cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize"))
+			remedy := fmt.Sprintf("remove the %q server from %s yourself, then re-run '%s'", entry.Key, entry.Path, migrationCommand(projectDirectory, "--finalize"))
 			if entry.Reason == "malformed-config" {
 				code = blockerMCPMalformed
-				remedy = fmt.Sprintf("repair %s so it parses, then re-run '%s'", entry.Path, cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize"))
+				remedy = fmt.Sprintf("repair %s so it parses, then re-run '%s'", entry.Path, migrationCommand(projectDirectory, "--finalize"))
 			}
 			retained = append(retained, migrate.RetentionRecord{
 				Path: entry.Path, Kind: "structured-entry", ID: entry.Container + "." + entry.Key, Reason: entry.Reason,
@@ -109,7 +108,7 @@ func mcpLayoutBlocker(projectDirectory string, entry migrate.MCPEntry) migrate.B
 	return migrate.Blocker{
 		Code: blockerMCPLayout, Path: entry.Path, Kind: "structured-entry", ID: entry.Container + "." + entry.Key,
 		Detail: "the " + entry.Key + " entry is not written as its own table, which this removal cannot address",
-		Remedy: fmt.Sprintf("remove the %q server from %s yourself, then re-run '%s'", entry.Key, entry.Path, cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--finalize")),
+		Remedy: fmt.Sprintf("remove the %q server from %s yourself, then re-run '%s'", entry.Key, entry.Path, migrationCommand(projectDirectory, "--finalize")),
 	}
 }
 
@@ -119,7 +118,7 @@ func mcpOwnershipBlocker(projectDirectory string, entry migrate.MCPEntry, reason
 	return migrate.Blocker{
 		Code: blockerMCPOwnership, Path: entry.Path, Kind: "structured-entry", ID: entry.Container + "." + entry.Key,
 		Detail: "the " + entry.Key + " entry changed after it was inventoried: " + reason,
-		Remedy: fmt.Sprintf("re-run '%s' to re-inventory %s, then finalize", cli.ProjectCommand(projectDirectory, "acr", "migrate", "tessl", "--vendor-unmapped"), entry.Path),
+		Remedy: fmt.Sprintf("re-run '%s' to re-inventory %s, then finalize", migrationCommand(projectDirectory, "--vendor-unmapped"), entry.Path),
 	}
 }
 

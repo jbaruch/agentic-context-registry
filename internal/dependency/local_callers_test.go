@@ -107,7 +107,7 @@ func TestLocalReaderSourceBoundary(t *testing.T) {
 				status = "not authorized on this machine; " + fmt.Sprint(authErr)
 			}
 			expectedNotice := fmt.Sprintf("%s is installed from local path %q (%s). Local dependency state is user/machine-specific; do not commit this local row.", state.Project.Dependencies[0].Source, state.Project.Dependencies[0].Path, status)
-			message, text := LocalNotice(ctx, p, state.Project.Dependencies[0])
+			message, text := LocalNotice(p, state.Project.Dependencies[0])
 			for _, notice := range []string{statuses[0].LocalAuthorization, outdated[0].Notice, message} {
 				if notice != expectedNotice {
 					t.Errorf("authorization notice = %q, want %q", notice, expectedNotice)

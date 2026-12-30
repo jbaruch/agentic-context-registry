@@ -152,7 +152,7 @@ func TestMissingLocalLockProtectsEdits(t *testing.T) {
 	before = hashTreeWithModes(t, root)
 	t.Chdir(root)
 	_, stderr, exit = runCLI(t, app, "migrate", "tessl", "--non-interactive")
-	requireCommandLine(t, stderr, args...)
+	requireCommandLine(t, stderr, "migrate", "tessl", "--non-interactive")
 	if exit != cli.ExitOperational || !strings.Contains(stderr, "\nacr install file:package --lock-only --project '"+root+"'\nacr install --project '"+root+"'\n") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
 		t.Fatalf("copied declaration: %d %s", exit, stderr)
 	}

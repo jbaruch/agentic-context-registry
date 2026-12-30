@@ -104,7 +104,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandCheck:
 		mode = realize.ModeCheck
 	case cli.CommandVerify:
-		return verify(ctx, invocation.ProjectDirectory)
+		return verify(ctx, cli.RecoveryProject(ctx, invocation.ProjectDirectory))
 	case cli.CommandUninstall:
 		return application.uninstall(ctx, invocation)
 	case cli.CommandInstall, cli.CommandUpdate, cli.CommandResume:
@@ -113,7 +113,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		authorize := func(projectDirectory string) error {
 			err := dependency.AuthorizePendingLocalRecovery(projectDirectory)
 			if local := dependency.LocalCLIError(err); local != nil {
-				local.Message = local.Code + ": local recovery authorization could not be verified. To recover, preserve the owning worktree, journal and recovery record. Locate or restore the verified owning project with its original Git registration and matching authorization, then retry 'acr prepare-exclusion' there. If you cannot verify the owner or authorization, leave the records intact and escalate."
+				local.Message = local.Code + ": local recovery authorization could not be verified. To recover, preserve the owning worktree, journal and recovery record. Locate or restore the verified owning project with its original Git registration and matching authorization, then change to that restored project and retry with `" + cli.ProjectCommand(".", "acr", "prepare-exclusion") + "`. If you cannot verify the owner or authorization, leave the records intact and escalate."
 				local.Actionable = true
 				return local
 			}
@@ -146,7 +146,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		var output cli.Result
 		if result.RolledBack {
 			output = cli.Result{Message: rollbackMessage, Value: map[string]bool{"rolledBack": true}}
-			if errors.Is(err, errNoAgentsSelected) {
+			if errors.Is(err, ErrNoAgentsSelected) {
 				return output, cli.NewActionableError(cli.Error{
 					ExitCode: cli.ExitOperational, Code: "realization_failed", Cause: err,
 					Message: "Realization did not run because no agents are configured. Retry your original setup command.",
@@ -156,8 +156,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		failure := realizationError(ctx, err, invocation)
 		var scoped *cli.Error
 		if result.dependencyRecovery != "" && errors.As(failure, &scoped) {
-			scoped.Message = scoped.Code + ": " + result.dependencyRecovery
-			scoped.TextMessage, scoped.Actionable = scoped.Message, true
+			scoped.TextMessage = scoped.Code + ": " + result.dependencyRecovery
+			scoped.Message, scoped.Actionable = strings.ReplaceAll(scoped.TextMessage, "\n", "; "), true
 		}
 		return output, failure
 	}
@@ -196,7 +196,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		if invocation.DryRun {
 			outcome = "nothing would be realized"
 		}
-		result.Message += "\nNo agents are configured in " + dependency.ProjectFilename + ", so " + outcome + ".\nRun '" + cli.ProjectCommand(invocation.ProjectDirectory, "acr", "init") + "' to select agents."
+		result.Message += "\nNo agents are configured in " + dependency.ProjectFilename + ", so " + outcome + ".\nRun `" + cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "init") + "` to select agents."
 		return result, nil
 	}
 	mode := realize.ModeApply
@@ -369,18 +369,18 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		Notices:         realizationNotices(invocation, result.Notices, false),
 	}
 	if invocation.Output != cli.OutputJSON {
-		response.Message = uninstallMessage(result, invocation.ProjectDirectory, invocation.DryRun)
+		response.Message = uninstallMessage(result, cli.RecoveryProject(ctx, invocation.ProjectDirectory), invocation.DryRun)
 	}
 	return response, nil
 }
 
 func uninstallError(ctx context.Context, err error, invocation cli.Invocation) error {
-	if notDeclared := dependency.NotDeclaredCLIError(err, invocation.ProjectDirectory); notDeclared != nil {
+	if notDeclared := dependency.NotDeclaredCLIError(cli.RecoveryProject(ctx, ""), err); notDeclared != nil {
 		return notDeclared
 	}
 	var remaining *RemainingPackagesError
 	if errors.As(err, &remaining) {
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: "remaining_packages_unavailable", Message: err.Error(), Cause: err}
+		return &cli.Error{ExitCode: cli.ExitOperational, Code: "remaining_packages_unavailable", Message: err.Error(), TextMessage: remaining.TextMessage(), Actionable: true, Cause: err}
 	}
 	return realizationError(ctx, err, invocation)
 }
@@ -400,12 +400,15 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun bo
 	if tree := result.VendorTreeRemoval; tree != nil && tree.Exists() {
 		fmt.Fprintf(&message, "\n%s the entire vendor folder %s (%d files, including any files you added).", verb, diagnostic.Escape(tree.Path), tree.Files)
 	}
+	if result.followUp != "" {
+		message.WriteString("\n" + result.followUp)
+	}
 	if !result.hasOwnership {
 		message.WriteString("\nNo prior ownership record. Review any previously generated files before removing them manually.")
 	} else if len(result.Agents) > 0 {
 		fmt.Fprintf(&message, "\nAgents: %s", strings.Join(result.Agents, ", "))
 	} else if result.hasOutputs {
-		fmt.Fprintf(&message, "\nAny generated files still on disk can include runnable hooks. Run %s to remove them. Files tracked by Git stay.", cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
+		fmt.Fprintf(&message, "\nAny generated files still on disk can include runnable hooks. Run `%s` to remove them. Files tracked by Git stay.", cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
 	}
 	for _, op := range result.Plan.Operations {
 		if op.GitExclusion || op.Path == dependency.ProjectFilename || op.Path == dependency.LockFilename {
@@ -546,9 +549,9 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 				lines = append(lines, "resolve the conflicting managed content")
 			}
 			if command == cli.CommandRealize || command == cli.CommandUninstall {
-				lines[len(lines)-1] += ", then retry the original " + string(command) + " command"
+				lines[len(lines)-1] += ", then retry your original command"
 			}
-			lines[len(lines)-1] += ", then run '" + cli.AgentProjectCommand(invocation.ProjectDirectory, invocation.Agents, "check") + "'"
+			lines[len(lines)-1] += ", then run `" + cli.ProjectCommand(cli.RecoveryProject(ctx, ""), "acr", "check") + "`"
 			conflict.Actionable = true
 		}
 		conflict.TextMessage = strings.Join(lines, "\n")

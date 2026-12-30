@@ -56,3 +56,34 @@ func TestRecoveryAfterInvokingDirectoryIsRemoved(t *testing.T) {
 		t.Fatalf("pasting %q returned %q, %v", command, output, err)
 	}
 }
+
+// Cleaning ".." after a symlink would select the link's own parent instead of
+// the directory the caller named.
+func TestRecoveryKeepsDotDotAfterSymlink(t *testing.T) {
+	caller, other := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(other, "target"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "marker"), []byte("selected project"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "target"), filepath.Join(caller, "link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	var command string
+	app := ApplicationFunc(func(ctx context.Context, invocation Invocation) (Result, error) {
+		command = RecoveryCommand(ctx, invocation.Command, nil)
+		return Result{}, nil
+	})
+	var stderr bytes.Buffer
+	if exit := New(io.Discard, &stderr, app, Build{}).Run(t.Context(), []string{"realize", "--project", "link/.."}); exit != ExitSuccess {
+		t.Fatalf("exit %d: %s", exit, &stderr)
+	}
+	// Read through the path as ACR opens it; the shell's cd would clean "..".
+	cmd := exec.Command("sh", "-c", "acr() { cat \"$3/marker\"; }\n"+command)
+	cmd.Dir = t.TempDir()
+	if output, err := cmd.CombinedOutput(); err != nil || string(output) != "selected project" {
+		t.Fatalf("pasting %q returned %q, %v", command, output, err)
+	}
+}

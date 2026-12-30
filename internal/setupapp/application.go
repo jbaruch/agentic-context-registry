@@ -60,7 +60,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInit {
 		return application.initialize(ctx, invocation)
 	}
-	firstInstall, err := needsInstallSetup(invocation)
+	firstInstall, err := needsInstallSetup(ctx, invocation)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
@@ -143,7 +143,7 @@ func (application *Application) chooseHost(ctx context.Context, kind realizeapp.
 }
 
 // needsInstallSetup checks the first-install boundary before resolving a package.
-func needsInstallSetup(invocation cli.Invocation) (bool, error) {
+func needsInstallSetup(ctx context.Context, invocation cli.Invocation) (bool, error) {
 	if invocation.Command != cli.CommandInstall || (invocation.Source == "" && invocation.LocalPath == "") {
 		return false, nil
 	}
@@ -151,7 +151,7 @@ func needsInstallSetup(invocation cli.Invocation) (bool, error) {
 	if err != nil || configured {
 		return false, err
 	}
-	if err := dependency.ValidateInstallSource(invocation); err != nil {
+	if err := dependency.ValidateInstallSource(ctx, invocation); err != nil {
 		return false, err
 	}
 	if !invocation.DryRun {

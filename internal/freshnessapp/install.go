@@ -2,6 +2,7 @@ package freshnessapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -37,6 +38,7 @@ type installExecutor struct {
 func (executor installExecutor) execute(ctx context.Context, root string) (Result, error) {
 	var previous realize.Ledger
 	var realized realizeapp.Result
+	var noAgents error
 	reconciled, err := executor.reconciler.ReconcileForFreshness(ctx, root, func(project *os.Root, state dependency.State, before []realize.StateFile) error {
 		var err error
 		previous, err = realize.DecodeLedger(state.Lock.Realization)
@@ -44,10 +46,21 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 			return err
 		}
 		realized, err = executor.realizer.ApplyReconciled(ctx, project, state, before)
+		if errors.Is(err, realizeapp.ErrNoAgentsSelected) {
+			// No agent output to check, so the lock can still be published.
+			noAgents = err
+			_, err = dependency.WriteRootStateFrom(ctx, project, before, state)
+		}
 		return err
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("reconcile latest dependencies: %w", err)
+	}
+	if noAgents != nil {
+		if reconciled.Changed {
+			return Result{}, fmt.Errorf("Updated %s. Realization still needs an agent: %w", dependency.LockFilename, noAgents)
+		}
+		return Result{}, fmt.Errorf("realize reconciled dependencies: %w", noAgents)
 	}
 	result := Result{contents: realized.PackageContents, Agents: append([]string(nil), realized.Agents...), Outdated: []dependency.OutdatedDependency{}}
 	for i, notice := range reconciled.Notices {

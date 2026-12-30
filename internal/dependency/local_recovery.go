@@ -103,7 +103,7 @@ func authorizeRootRecovery(root *os.Root, pendingOnly bool) (err error) {
 					return conflict
 				}
 			}
-			return diagnostic.WithAdvice(fmt.Errorf("inspect %s before recovery: %w", name, decodeErr), "for a local plugin run '"+cli.ProjectCommand(root.Name(), "acr", "install", "file:PATH")+"' to authorize and repair explicitly")
+			return diagnostic.WithAdvice(fmt.Errorf("inspect %s before recovery: %w", name, decodeErr), "for a local plugin run `"+cli.ProjectCommand(project, "acr", "install", "file:PATH")+"` to authorize and repair explicitly")
 		}
 		if err := authorizeRecoveryDeclarations(project, declarations); err != nil {
 			return err

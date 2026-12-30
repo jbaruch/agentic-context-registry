@@ -94,14 +94,14 @@ func TestLocalApplicationRecoveryBoundaries(t *testing.T) {
 				if err := os.MkdirAll(root, 0755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(root, "tile.json"), []byte(`{"name":"owner/vendor","version":"1.0.0"}`), 0644); err != nil {
+				if err := os.WriteFile(filepath.Join(root, "tile.json"), []byte(`{"name":"owner/vendor","version":"1.0.0","rules":{"guidance":{"rules":"guidance.md"}}}`), 0644); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(filepath.Join(root, "guidance.md"), []byte("vendor content\n"), 0644); err != nil {
 					t.Fatal(err)
 				}
 				declaration := Declaration{Source: "vendor:owner/vendor", Requested: "vendored"}
-				locked, err := rebuildVendorLock(p, declaration)
+				_, locked, err := readVendor(p, declaration.Source, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

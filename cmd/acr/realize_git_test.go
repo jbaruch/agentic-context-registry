@@ -92,7 +92,7 @@ func journeyReconcileExclusionSuccess(t *testing.T) int {
 	}
 	runDocsGit(t, project.root, "worktree", "remove", owner)
 	blocked := project.runBinary(binary, 1, "realize")
-	if !strings.Contains(blocked.stderr, "acr reconcile-exclusion "+digest+" --project "+diagnostic.SingleQuote(canonicalJourneyTarget(t, project.root))) {
+	if !strings.Contains(blocked.stderr, cli.ProjectCommand(canonicalJourneyTarget(t, project.root), "acr", "reconcile-exclusion", digest)) {
 		t.Errorf("missing recovery command: %s", blocked.stderr)
 	}
 	result := project.runBinary(binary, 0, "reconcile-exclusion", digest, "--json")
@@ -262,7 +262,7 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 			!strings.Contains(refusal.stderr, "preserve the owning worktree, journal and recovery record") ||
 			!strings.Contains(refusal.stderr, "original Git registration and matching authorization") ||
 			!strings.Contains(refusal.stderr, "leave the records intact and escalate") ||
-			strings.Count(refusal.stderr, "retry 'acr prepare-exclusion' there") != 1 ||
+			strings.Count(refusal.stderr, "retry with `"+cli.ProjectCommand(".", "acr", "prepare-exclusion")+"`") != 1 ||
 			strings.Contains(refusal.stderr, "acr install") || strings.Contains(refusal.stderr, "acr uninstall") ||
 			strings.Contains(refusal.stderr, "retry the command") ||
 			strings.Contains(refusal.stderr, "git worktree remove") {

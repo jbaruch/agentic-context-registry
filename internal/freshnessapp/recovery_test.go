@@ -155,6 +155,16 @@ func TestOfflineHeldProjectRecovery(t *testing.T) {
 					strings.Contains(message, "acr uninstall") || strings.Contains(message, "acr install") {
 					t.Errorf("check exit %d: %s", code, output.String())
 				}
+				if missing == "a-local" {
+					if err := os.Mkdir(filepath.Join(project, "absent"), 0700); err != nil {
+						t.Fatal(err)
+					}
+					output.Reset()
+					code = cli.New(&output, &output, app, cli.Build{Version: "test"}).Run(t.Context(), []string{"check", "--project", project, "--json"})
+					if code != 1 || !strings.Contains(output.String(), `"code":"local_source_unauthorized"`) || !strings.Contains(output.String(), "github:owner/plugin: unexpected DownloadArchive") || !strings.Contains(output.String(), "file:absent") {
+						t.Errorf("lost local refusal before offline package: exit %d: %s", code, output.String())
+					}
+				}
 			}
 		})
 	}

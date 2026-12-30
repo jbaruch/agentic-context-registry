@@ -423,9 +423,9 @@ func TestApplicationMixedIncludeGuidance(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			wantMessage := evidenceAndRepairs
 			if test.command == "realize" {
-				wantMessage += ", then retry the original realize command"
+				wantMessage += ", then retry your original command"
 			}
-			wantMessage += ", then run 'acr check --agent codex --project '" + projectRoot + "''"
+			wantMessage += ", then run `" + cli.ProjectCommand(projectRoot, "acr", "check") + "`"
 			args := append([]string{test.command, "--project", projectRoot, "--agent", "codex"}, test.flags...)
 			stdout, stderr, exitCode := runCLI(t, application, args...)
 			if exitCode != cli.ExitConflict || stdout != "" || stderr != "acr "+test.command+": "+strings.ReplaceAll(wantMessage, "; ", "\n")+"\n" {
@@ -494,9 +494,9 @@ func TestApplicationIncludeNormalizationFailures(t *testing.T) {
 			for _, command := range []string{"realize", "check"} {
 				wantGuidance := guidance[test.code]
 				if command == "realize" {
-					wantGuidance += ", then retry the original realize command"
+					wantGuidance += ", then retry your original command"
 				}
-				wantGuidance += ", then run 'acr check --agent codex --project '" + projectRoot + "''"
+				wantGuidance += ", then run `" + cli.ProjectCommand(projectRoot, "acr", "check") + "`"
 				for _, format := range []string{"text", "json"} {
 					t.Run(command+"/"+format, func(t *testing.T) {
 						args := []string{command, "--project", projectRoot, "--agent", "codex"}
@@ -530,9 +530,10 @@ func TestApplicationIncludeNormalizationFailures(t *testing.T) {
 						if strings.Contains(message, "resolve the conflicting managed content") {
 							t.Errorf("diagnostic includes generic guidance: %q", message)
 						}
-						outsideCommand := strings.Replace(message, "--project '"+projectRoot+"''", "--project PROJECT'", 1)
+						// Only the scoped check command may name the project.
+						scrubbed := strings.ReplaceAll(message, cli.ProjectCommand(projectRoot, "acr", "check"), "")
 						for _, prefix := range []string{filepath.Dir(projectRoot), filepath.Dir(canonicalRoot)} {
-							if strings.Contains(outsideCommand, filepath.ToSlash(prefix)) {
+							if strings.Contains(scrubbed, filepath.ToSlash(prefix)) {
 								t.Fatalf("diagnostic exposes machine prefix: %q", stderr)
 							}
 						}

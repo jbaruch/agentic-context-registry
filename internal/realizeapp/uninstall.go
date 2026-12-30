@@ -36,9 +36,11 @@ type UninstallResult struct {
 	// a --lock-only follow-up can name what plain realize would not select.
 	unselected []string
 	hasOutputs bool
+	// followUp lists the repairs the surviving declarations need after --lock-only.
+	followUp string
 }
 
-var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original uninstall command with the same arguments")
+var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun the original uninstall command with the same arguments")
 
 // RemainingPackagesError reports that re-rendering the packages surviving an
 // uninstall needs sources this run could not reach. Only the last dependency
@@ -46,7 +48,7 @@ var errUninstallRolledBack = errors.New("rolled back the interrupted transaction
 type RemainingPackagesError struct {
 	Source    string
 	Remaining int
-	retry     string
+	project   string
 	Err       error
 }
 
@@ -54,8 +56,8 @@ type RemainingPackagesError struct {
 func (err *RemainingPackagesError) Error() string       { return err.message(false) }
 func (err *RemainingPackagesError) TextMessage() string { return err.message(true) }
 func (err *RemainingPackagesError) message(human bool) string {
-	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nwith access to those sources, run %s",
-		err.Remaining, err.Source, err.Err, err.retry)
+	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nre-run `%s` with access to those sources",
+		err.Remaining, err.Source, err.Err, cli.ProjectCommand(err.project, "acr", "uninstall", err.Source))
 }
 
 // Unwrap exposes the materialization failure.
@@ -175,6 +177,9 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 	}
 	if err == nil && !dryRun {
 		result.Notices = append(result.Notices, directoryNotices(removal.cleanup.Prune(project))...)
+		if lockOnly {
+			result.followUp = dependency.RecoveryAdvice(cli.RecoveryProject(ctx, invocation.ProjectDirectory), pruned)
+		}
 	}
 	return result, err
 }
@@ -243,13 +248,9 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 		if err != nil {
 			return false, err
 		}
-		ledger, err := realize.DecodeLedger(state.Lock.Realization)
-		if err != nil {
+		agents, shared, err := state.CoveredAgents()
+		if err != nil || len(agents) == 0 && !shared {
 			return false, err
-		}
-		agents, shared := coveredAgents(state, ledger)
-		if len(agents) == 0 && !shared {
-			return false, nil
 		}
 	}
 	return project.Recover(ctx)
@@ -282,7 +283,10 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	if err := checkReceiptCoverage(ctx, root, receipt, ledger); err != nil {
 		return UninstallResult{}, err
 	}
-	agents, shared := coveredAgents(state, ledger)
+	agents, shared, err := pruned.CoveredAgents()
+	if err != nil {
+		return UninstallResult{}, err
+	}
 	var unselected []string
 	if lockOnly {
 		if len(state.Project.Agents) == 0 {
@@ -336,7 +340,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {
-			return UninstallResult{}, &RemainingPackagesError{Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err, retry: cli.UninstallRetry(ctx, root.Name(), source, dryRun, lockOnly)}
+			return UninstallResult{}, &RemainingPackagesError{project: cli.RecoveryProject(ctx, root.Name()), Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err}
 		}
 		return UninstallResult{}, err
 	}
@@ -445,12 +449,4 @@ func settledState(state dependency.State) dependency.State {
 		state.Project.Freshness = string(policy)
 	}
 	return state
-}
-
-// coveredAgents includes configured agents and owners of existing outputs.
-func coveredAgents(state dependency.State, ledger realize.Ledger) ([]string, bool) {
-	agents, shared := retainedOutputs(ledger)
-	agents = append(agents, state.Project.Agents...)
-	slices.Sort(agents)
-	return slices.Compact(agents), shared
 }

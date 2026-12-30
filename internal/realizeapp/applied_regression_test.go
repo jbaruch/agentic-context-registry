@@ -595,7 +595,7 @@ func TestAppliedReceiptTrackedSpellingsRefuseBeforeMutation(t *testing.T) {
 				before := hashProjectTree(t, a)
 				index := gitFixtureCommand(t, a, "ls-files", "--stage", "-z")
 				result, err := serviceB.Run(context.Background(), a, nil, realize.ModeApply)
-				if err == nil || !strings.Contains(err.Error(), "git rm --cached -- "+spelling) {
+				if err == nil || !strings.Contains(err.Error(), cli.GitCommand(a, "rm", "--cached", "--", spelling)) {
 					t.Fatalf("tracked %s not refused with indexed spelling: %v, %#v", spelling, err, result)
 				}
 				if !reflect.DeepEqual(before, hashProjectTree(t, a)) || index != gitFixtureCommand(t, a, "ls-files", "--stage", "-z") {

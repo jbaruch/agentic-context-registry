@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -103,7 +101,9 @@ func (line commandLine) recoveryCommand(command Command, agents []string) string
 	return renderProjectCommand(args, line.project, line.operands)
 }
 
-// RecoveryProject returns the original project directory for a continuation.
+// RecoveryProject returns the original project directory for a continuation:
+// an absolute path to the same directory that joins relative local paths the
+// same way, so it serves both file access and printed commands.
 func RecoveryProject(ctx context.Context, fallback string) string {
 	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok && line.project != "" {
 		return line.project
@@ -111,29 +111,23 @@ func RecoveryProject(ctx context.Context, fallback string) string {
 	return fallback
 }
 
+// GitCommand directs Git to the selected checkout using its own directory option.
+func GitCommand(project string, args ...string) string {
+	return ProjectCommand("", append([]string{"git", "-C", project}, args...)...)
+}
+
+// RealizeCommand selects the recorded owners of native outputs when a project has no configured agents.
+func RealizeCommand(project string, agents []string) string {
+	words := []string{"acr", "realize"}
+	for _, agent := range agents {
+		words = append(words, "--agent", agent)
+	}
+	return ProjectCommand(project, words...)
+}
+
 // ProjectCommand quotes a command and its project for use from a shell.
 func ProjectCommand(root string, words ...string) string {
 	return renderProjectCommand(words, root, nil)
-}
-
-const noProjectCommand = "restore access to the working directory and retry the original command"
-
-// projectArgument keeps ".." after symlinks meaningful in a copied command.
-func projectArgument(root string) ([]string, error) {
-	if !filepath.IsAbs(root) {
-		var err error
-		if filepath.Separator == '/' && root != "" && root != "." {
-			var cwd string
-			cwd, err = os.Getwd()
-			root = strings.TrimSuffix(cwd, "/") + "/" + root
-		} else {
-			root, err = filepath.Abs(root)
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return []string{"--project", root}, nil
 }
 
 func renderProjectCommand(words []string, root string, operands []string) string {
@@ -141,11 +135,11 @@ func renderProjectCommand(words []string, root string, operands []string) string
 	for _, word := range words {
 		args = append(args, recoveryWord(word, false))
 	}
-	project, err := projectArgument(root)
-	if err != nil {
-		return noProjectCommand
+	if strings.HasPrefix(root, "-") {
+		args = append(args, recoveryWord("--project="+root, false))
+	} else if root != "" {
+		args = append(args, "--project", recoveryWord(root, true))
 	}
-	args = append(args, project[0], recoveryWord(project[1], true))
 	if len(operands) > 0 {
 		args = append(args, "--")
 		for _, operand := range operands {

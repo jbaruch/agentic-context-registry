@@ -49,7 +49,7 @@ func journeyTrackedVerify(t *testing.T) int {
 	project.run(cli.ExitUsage, "realize", "--track", "--agent", "codex")
 	project.assertUnchanged(before, "dry-run and rejected subset opt-in")
 	adopt := project.run(0, "realize", "--track")
-	if !strings.Contains(adopt.stderr, "git --literal-pathspecs add -f -- PATH") {
+	if !strings.Contains(adopt.stderr, cli.GitCommand(project.root, "--literal-pathspecs", "add", "-f", "--", "PATH")) {
 		t.Fatalf("missing explicit staging guidance: %s", adopt.stderr)
 	}
 	if readProjectText(t, project.root, gitExcludePath) != exclusions || readProjectText(t, project.root, ".git/index") != index {
@@ -165,7 +165,7 @@ func journeyTrackedVerifyRefusals(t *testing.T) int {
 	}
 	refuse("no complete tracked realization")
 	preview := project.run(cli.ExitChanges, "verify")
-	if !strings.Contains(preview.stderr, "the realized files\nor run 'acr realize --track --project '"+project.root+"''\n") {
+	if !strings.Contains(preview.stderr, "the realized files\nor run `"+cli.ProjectCommand(project.root, "acr", "realize", "--track")+"`\n") {
 		t.Fatalf("verify recovery options = %q", preview.stderr)
 	}
 	writeProjectText(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\ntrack_realized: true\n")
@@ -588,7 +588,7 @@ func TestFirstInstallRecoveryAndRetry(t *testing.T) {
 
 			ordinary := project.runBinary(binary, cli.ExitOperational, "realize", "--json")
 			if journeyError(t, ordinary.stderr)["code"] != "realization_failed" || !strings.Contains(ordinary.stderr, "no agent adapters selected") ||
-				!strings.Contains(ordinary.stderr, "pass --agent") || journeyEnvelope(t, ordinary.stderr)["result"] != nil {
+				!strings.Contains(ordinary.stderr, "run acr realize --agent NAME") || journeyEnvelope(t, ordinary.stderr)["result"] != nil {
 				t.Fatalf("journal-free realization changed the ordinary no-agent diagnostic: %s", ordinary.stderr)
 			}
 			project.assertUnchanged(wantRecovered, "journal-free realization without agents")
