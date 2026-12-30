@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"sort"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -25,7 +24,7 @@ type Selection struct {
 	SharedSkills bool
 }
 
-// Result reports what the project declares after Apply.
+// Result reports what the project declares after initialization.
 type Result struct {
 	Changed           bool       `json:"changed"`
 	Agents            []string   `json:"agents"`
@@ -62,26 +61,11 @@ func Stored(root string) (Selection, error) {
 	return Selection{Agents: append([]string(nil), state.Project.Agents...), Freshness: state.Project.Freshness, Track: state.Project.TrackRealized, SharedSkills: state.Project.SharedSkills}, nil
 }
 
-// Apply writes selection through the ordinary dependency-state transaction, so
-// every other field — dependencies, holds, and unknown top-level keys other
-// owners add — is preserved. Re-applying the same selection reports no change
-// and writes nothing, and a dry run never writes.
-func Apply(ctx context.Context, root string, selection Selection, dryRun bool) (Result, error) {
-	return apply(ctx, root, selection, dryRun, false, nil)
-}
-
-// Initialize also migrates tracked project instructions on explicit init.
-func Initialize(ctx context.Context, root string, selection Selection, dryRun bool, checks ...CapabilityCheck) (Result, error) {
-	var check CapabilityCheck
-	if len(checks) > 0 {
-		check = checks[0]
-	}
-	return apply(ctx, root, selection, dryRun, true, check)
-}
-
 type CapabilityCheck func(context.Context, *os.Root, *dependency.State, []byte, []string) error
 
-func apply(ctx context.Context, root string, selection Selection, dryRun, initializing bool, check CapabilityCheck) (result Result, err error) {
+// Initialize saves the selection and migrates tracked project instructions.
+// A dry run reports the planned changes without writing them.
+func Initialize(ctx context.Context, root string, selection Selection, dryRun bool, check CapabilityCheck) (result Result, err error) {
 	readRoot, err := realize.OpenProjectRoot(root)
 	if err != nil {
 		return Result{}, err
@@ -104,13 +88,13 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, initia
 		before = files
 		project := state.Project
 		var migration instructionMigration
-		if initializing && !(selection.Track || project.TrackRealized) {
+		if !(selection.Track || project.TrackRealized) {
 			migration, err = planInstructionMigration(ctx, root, state)
 			if err != nil {
 				return dependency.State{}, Result{}, instructionMigration{}, err
 			}
 		}
-		if initializing && selection.SharedSkills {
+		if selection.SharedSkills {
 			state.Project.SharedSkills = true
 			state.Project.SchemaVersion = max(state.Project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 		}
@@ -198,9 +182,8 @@ type Snapshot struct {
 	Content []byte
 }
 
-// StoredSnapshot returns the stored selection and the exact agents.yaml
-// before-image it was decoded from, so a proposal and the compare-and-set in
-// SelectAgents rest on one read. The error names the state file that failed.
+// StoredSnapshot returns the selection and its agents.yaml bytes together
+// so Initialize can detect edits made while the user chose agents.
 func StoredSnapshot(root string) (Selection, Snapshot, error) {
 	state, files, err := dependency.LoadStateFiles(root)
 	if err != nil {
@@ -214,46 +197,4 @@ func StoredSnapshot(root string) (Selection, Snapshot, error) {
 	}
 	project := state.Project
 	return Selection{Agents: append([]string(nil), project.Agents...), Freshness: project.Freshness, Track: project.TrackRealized, SharedSkills: project.SharedSkills}, snapshot, nil
-}
-
-// Selected is what SelectAgents did. Stored is the agents stored when it
-// returned. Written reports that it replaced them. Conflicts is the refusal
-// that stopped the write when the live instruction layout rejects the
-// selection.
-type Selected struct {
-	Stored    []string
-	Written   bool
-	Conflicts []adapter.SelectionConflict
-}
-
-// SelectAgents replaces only the stored agents, and only while agents.yaml
-// still holds exactly the before-image snapshot (a deleted file included) and layout accepts the selection
-// under the setup claim, so any change another acr init or an editor made
-// meanwhile is kept and a selection realization would refuse is never written.
-func SelectAgents(ctx context.Context, root string, snapshot Snapshot, agents []string, layout Layout) (selected Selected, err error) {
-	project, release, err := realize.ClaimSetupMutation(ctx, root, false)
-	if err != nil {
-		return Selected{}, err
-	}
-	defer func() { err = errors.Join(err, release()) }()
-	state, before, err := dependency.LoadRootStateFiles(project)
-	if err != nil {
-		return Selected{}, err
-	}
-	current, err := project.ReadFile(dependency.ProjectFilename)
-	exists := err == nil
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return Selected{}, err
-	}
-	if exists != snapshot.Exists || !bytes.Equal(current, snapshot.Content) {
-		return Selected{Stored: state.Project.Agents}, nil
-	}
-	if conflicts := layout.Conflicts(agents); len(conflicts) != 0 {
-		return Selected{Stored: state.Project.Agents, Conflicts: conflicts}, nil
-	}
-	state.Project.Agents = append([]string(nil), agents...)
-	if err := dependency.WriteSetupState(project, before, state); err != nil {
-		return Selected{}, err
-	}
-	return Selected{Stored: state.Project.Agents, Written: true}, nil
 }

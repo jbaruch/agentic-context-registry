@@ -20,7 +20,7 @@ func TestInitializeRetainsInstructionSourceAfterStateWriteFailure(t *testing.T) 
 	}
 
 	// An invalid selection fails state validation after migration has copied the source.
-	_, err := Initialize(t.Context(), root, Selection{Freshness: "invalid"}, false)
+	_, err := Initialize(t.Context(), root, Selection{Freshness: "invalid"}, false, nil)
 	name := realize.ProjectInstructionsPath
 	if err == nil || !strings.Contains(err.Error(), "freshness has unsupported policy") ||
 		!strings.Contains(err.Error(), name+" was created") {

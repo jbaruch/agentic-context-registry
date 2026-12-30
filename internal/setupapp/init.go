@@ -396,39 +396,16 @@ func refusedSelection(conflicts []adapter.SelectionConflict, given string, conte
 	return refused + "."
 }
 
-// unselectedOffer is what the stored selection lacks among the agents
-// installed on this machine, and how to add it.
-type unselectedOffer struct {
-	omitted  []string
-	missing  []string
-	proposed []string
-	withheld []setup.Withheld
-	// conflicts is why the proposed selection cannot be written. It is empty
-	// when the command is safe to print or run.
-	conflicts    []adapter.SelectionConflict
-	sharedSkills bool
-}
-
-// unselectedFor reads agents.yaml and names every agent installed on this
-// machine that it does not select. The agents realization accepts beside the
-// stored selection are missing; the rest are withheld with the reason. An
-// agents.yaml that selects nothing omits every installed agent, so only a
-// project without the file stays silent. A read that fails is dropped: the
-// advisory must not fail a command.
-func (application *Application) unselectedFor(ctx context.Context, projectDirectory string, contents *cli.PackageContents) (unselectedOffer, bool) {
+// unselectedNotices skips the advisory when project settings cannot be read.
+func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, interactive bool) []cli.Notice {
 	configured, err := setup.Configured(projectDirectory)
 	if err != nil || !configured {
-		return unselectedOffer{}, false
+		return nil
 	}
 	stored, err := setup.Stored(projectDirectory)
 	if err != nil {
-		return unselectedOffer{}, false
+		return nil
 	}
-	return application.unselectedFrom(ctx, projectDirectory, stored, contents)
-}
-
-// unselectedFrom judges an already-read stored selection.
-func (application *Application) unselectedFrom(ctx context.Context, projectDirectory string, stored setup.Selection, contents *cli.PackageContents) (unselectedOffer, bool) {
 	var omitted []string
 	for _, agent := range setup.Installed(application.host) {
 		if !contains(stored.Agents, agent) {
@@ -436,38 +413,24 @@ func (application *Application) unselectedFrom(ctx context.Context, projectDirec
 		}
 	}
 	if len(omitted) == 0 {
-		return unselectedOffer{}, false
+		return nil
 	}
 	omitted = setup.Union(omitted)
-	// The stored selection is kept whole: the suggested command repeats every
-	// stored agent, because --agent replaces the selection and must not drop
-	// one. Compatible judges only the additions.
+	root := cli.RecoveryProject(ctx, projectDirectory)
+	if interactive {
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: "Unselected agents: " + strings.Join(omitted, ", ") + ". To change agents, run " + cli.ProjectCommand(root, "acr", "init") + "."}}
+	}
+	// --agent replaces the selection, so keep every stored agent in the suggestion.
 	layout := projectLayout(ctx, projectDirectory, stored.SharedSkills, stored.Track, contents)
-	compatible, withheld := setup.Compatible(stored.Agents, omitted, layout)
+	proposed, withheld := setup.Compatible(stored.Agents, omitted, layout)
 	var missing []string
 	for _, agent := range omitted {
-		if contains(compatible, agent) {
+		if contains(proposed, agent) {
 			missing = append(missing, agent)
 		}
 	}
-	proposed := setup.Union(stored.Agents, missing)
-	return unselectedOffer{sharedSkills: stored.SharedSkills, omitted: omitted, missing: missing, proposed: proposed, withheld: withheld, conflicts: layout.Conflicts(proposed)}, true
-}
-
-// unselectedNotices renders the offer as the installed_agent_not_selected
-// notice.
-func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, interactive bool) []cli.Notice {
-	offer, ok := application.unselectedFor(ctx, projectDirectory, contents)
-	if !ok {
-		return nil
-	}
-	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
-	// Adding agents is a separate opt-in write, even if a preview revealed them.
-	root := cli.RecoveryProject(ctx, projectDirectory)
-	if interactive {
-		return []cli.Notice{{Code: "installed_agent_not_selected", Message: "Unselected agents: " + strings.Join(offer.omitted, ", ") + ". To change agents, run " + cli.ProjectCommand(root, "acr", "init") + "."}}
-	}
-	share := contents != nil && contents.Skills && !offer.sharedSkills
+	conflicts := layout.Conflicts(proposed)
+	share := contents != nil && contents.Skills && !stored.SharedSkills
 	initArgs := append([]string{"acr", "init"}, cli.InitAgentFlags(proposed, share)...)
 	realizeArgs := []string{"acr", "realize"}
 	if output == cli.OutputJSON {
@@ -479,8 +442,8 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	if output != cli.OutputJSON {
 		lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
 		if len(missing) != 0 {
-			if remaining := offer.conflicts; len(remaining) != 0 {
-				for _, conflict := range remaining {
+			if len(conflicts) != 0 {
+				for _, conflict := range conflicts {
 					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict, contents).label+".")
 				}
 			} else {
@@ -506,8 +469,8 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	// The command is printed only when the whole selection it names has no
 	// conflict; one the stored selection or the project's instruction files
 	// already cause would make realization refuse the command's result too.
-	if remaining := offer.conflicts; len(missing) != 0 && len(remaining) != 0 {
-		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "", contents)
+	if len(missing) != 0 && len(conflicts) != 0 {
+		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(conflicts, "", contents)
 	} else if len(missing) != 0 {
 		message += fmt.Sprintf(" To also save %s in agents.yaml and write their files, run `%s`, then `%s`.", strings.Join(missing, ", "), addCommand, realizeCommand)
 	}
