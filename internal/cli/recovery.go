@@ -64,7 +64,9 @@ func (line commandLine) recoveryCommand(command Command, agents []string) string
 	return renderProjectCommand(args, line.project, line.operands)
 }
 
-// RecoveryProject returns the original project directory for a continuation.
+// RecoveryProject returns the original project directory for a continuation:
+// an absolute path to the same directory that joins relative local paths the
+// same way, so it serves both file access and printed commands.
 func RecoveryProject(ctx context.Context, fallback string) string {
 	if line, ok := ctx.Value(commandLineKey{}).(commandLine); ok && line.project != "" {
 		return line.project

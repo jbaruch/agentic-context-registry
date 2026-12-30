@@ -163,3 +163,68 @@ func TestImplicitCommandsLeaveUnauthorizedLocalUnread(t *testing.T) {
 		}
 	}
 }
+
+// A project reached through a symlink resolves "../plugin" beside the link,
+// the same way for every command and for every printed step pasted elsewhere.
+func TestLinkedProjectLocalParentPath(t *testing.T) {
+	for _, linkedCwd := range []bool{false, true} {
+		t.Run(map[bool]string{false: "project flag", true: "working directory"}[linkedCwd], func(t *testing.T) {
+			project := newJourneyProject(t, nil)
+			base := t.TempDir()
+			target, links, elsewhere := filepath.Join(base, "real", "project"), filepath.Join(base, "links"), filepath.Join(base, "elsewhere")
+			for _, dir := range []string{target, links, elsewhere} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(target, filepath.Join(links, "project")); err != nil {
+				t.Fatal(err)
+			}
+			// The package sits beside the link; a decoy sits beside the target.
+			for dir, fullName := range map[string]string{filepath.Join(links, "plugin"): "local/linked", filepath.Join(base, "real", "plugin"): "local/decoy"} {
+				if err := dependency.ExtractPackageArchive(newJourneySmallPackage(t, fullName, "1.0.0").archive, dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			project.root = target
+			var scope []string
+			cwd := filepath.Join(links, "project")
+			if !linkedCwd {
+				cwd, scope = links, []string{"--project", "./project"}
+			}
+			run := func(want int, args ...string) journeyRun {
+				t.Helper()
+				t.Chdir(cwd)
+				return project.runExact(want, append(args, scope...)...)
+			}
+			run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			run(0, "install", "file:../plugin", "--non-interactive")
+			for _, args := range [][]string{{"list"}, {"check"}, {"update"}, {"realize"}, {"check"}} {
+				out := run(0, args...)
+				if strings.Contains(out.stdout+out.stderr, "not authorized") {
+					t.Fatalf("acr %v:\n%s%s", args, out.stdout, out.stderr)
+				}
+			}
+			for record := range localAuthorizations(t, project.stateHome) {
+				if err := os.Remove(record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refusal := run(1, "check").stderr
+			steps := printedCommand.FindAllStringSubmatch(refusal, -1)
+			if len(steps) == 0 || !strings.Contains(steps[0][1], "file:../plugin") {
+				t.Fatalf("no authorization step:\n%s", refusal)
+			}
+			for _, step := range steps {
+				t.Chdir(elsewhere)
+				fields := strings.Fields(strings.ReplaceAll(step[1], "'", ""))
+				project.runExact(0, fields[1:]...)
+			}
+			listed := run(0, "list").stdout
+			if !strings.Contains(listed, "github:local/linked") || strings.Contains(listed, "local/decoy") || strings.Contains(listed, "not authorized") {
+				t.Fatalf("pasted steps named another directory:\n%s", listed)
+			}
+			run(0, "uninstall", "github:local/linked")
+		})
+	}
+}
