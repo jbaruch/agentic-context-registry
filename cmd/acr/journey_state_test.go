@@ -1064,27 +1064,48 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 			if !ok {
 				t.Fatal(report)
 			}
-			for i := 0; i < authorizations; i++ {
+			var authorize string
+			if authorizations > 0 {
 				out, code := runPrintedRepair(t, remote, command)
-				_, rest, ok := strings.Cut(out, "To authorize and refresh this directory, run `")
-				authorize, _, _ := strings.Cut(rest, "`")
-				if code != 1 || !ok {
+				_, rest, found := strings.Cut(out, "To authorize and refresh this directory, run `")
+				if code != 1 || !found {
 					t.Fatal(out)
 				}
-				if scenario == "sibling collision" {
+				authorize, _, _ = strings.Cut(rest, "`")
+			}
+			if scenario == "sibling collision" {
+				alias := filepath.Join(t.TempDir(), "alias")
+				if err := os.Symlink(dir, alias); err != nil {
+					t.Fatal(err)
+				}
+				paths := []string{"first", dir, alias, "first/"}
+				if _, err := os.Stat(project.path("FIRST")); err == nil {
+					paths = append(paths, "FIRST") // Case-insensitive filesystem.
+				} else if !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				for _, path := range paths {
 					snapshot := project.snapshot()
-					out, code := runPrintedRepair(t, remote, authorize)
+					out, code := runPrintedRepair(t, remote, cli.ProjectCommand(project.root, "acr", "install", "file:"+path, "--lock-only"))
 					project.assertUnchanged(snapshot, "manifest name collision")
 					if code != 1 || !strings.Contains(out, "local/first") || !strings.Contains(out, "example/beta") || !strings.Contains(out, "Restore the original package name") {
-						t.Fatal(out)
+						t.Errorf("%q: %s", path, out)
 					}
-					return
 				}
-				out, code = runPrintedRepair(t, remote, authorize)
+				return
+			}
+			for i := 0; i < authorizations; i++ {
+				out, code := runPrintedRepair(t, remote, authorize)
 				if code != 0 {
 					t.Fatal(out)
 				}
-				if scenario == "two authorizations" && i == 1 {
+				if i+1 < authorizations {
+					_, rest, found := strings.Cut(out, "Run `")
+					authorize, _, _ = strings.Cut(rest, "`")
+					if !found || !strings.Contains(authorize, "file:second") || strings.Contains(out, "acr realize") {
+						t.Fatal(out)
+					}
+				} else if scenario == "two authorizations" {
 					_, rest, found := strings.Cut(out, "Run `")
 					realize, _, _ := strings.Cut(rest, "`")
 					if !found || !strings.HasPrefix(realize, "acr realize --project ") {

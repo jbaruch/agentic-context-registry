@@ -385,7 +385,7 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			pin := lockFor(state, declaration.Source)
 			if pin == nil && !selection.installLatest && state.Project.Freshness == string(cli.FreshnessInstall) {
 				refresh[declaration.Source] = true
-			} else if pin == nil || pin.Requested != declaration.Requested {
+			} else if pin == nil {
 				return ChangeResult{}, tesslPinRequired(cli.RecoveryProject(ctx, root), state, declaration)
 			}
 		}

@@ -41,9 +41,12 @@ func localNameMismatch(declaration Declaration, source string) error {
 	return &LocalSourceError{Code: cli.CodeLocalSourceChanged, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: manifest identifies %s", declaration.Source, declaration.Path, source), "Restore the original package name or remove the old declaration before installing the renamed package")}
 }
 
+func (declaration Declaration) authorizeCommand(project string) string {
+	return cli.ProjectCommand(project, "acr", "install", "file:"+declaration.Path, "--lock-only")
+}
+
 func localError(project, code string, declaration Declaration, err error) error {
-	install := cli.ProjectCommand(project, "acr", "install", "file:"+declaration.Path, "--lock-only")
-	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`, then retry the project install.", install)
+	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`, then retry the project install.", declaration.authorizeCommand(project))
 	if code == cli.CodeLocalSourceUnavailable {
 		advice = "Restore the local directory first. " + advice
 	}
@@ -68,11 +71,15 @@ func validateLocalPath(requested, value string) error {
 	return nil
 }
 
-func localRoot(project, value string) (string, error) {
+func localDirectory(project, value string) string {
 	if !filepath.IsAbs(value) {
-		value = filepath.Join(project, filepath.FromSlash(value))
+		return filepath.Join(project, filepath.FromSlash(value))
 	}
-	absolute, err := filepath.Abs(value)
+	return value
+}
+
+func localRoot(project, value string) (string, error) {
+	absolute, err := filepath.Abs(localDirectory(project, value))
 	if err != nil {
 		return "", err
 	}
@@ -292,6 +299,10 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	if err != nil {
 		return result, localError(project, cli.CodeLocalSourceUnavailable, Declaration{Path: localPath}, err)
 	}
+	target, err := os.Stat(root)
+	if err != nil {
+		return result, err
+	}
 	pkg, locked, cleanup, err := snapshotLocal(root)
 	if err != nil {
 		return result, err
@@ -324,7 +335,17 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 			return err
 		}
 		for _, declared := range state.Project.Dependencies {
-			if declared.Requested == RequestedLocal && declared.Path == localPath && declared.Source != locked.Source {
+			if declared.Path == "" || declared.Source == locked.Source {
+				continue
+			}
+			info, err := os.Stat(localDirectory(project, declared.Path))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return localError(project, cli.CodeLocalSourceUnavailable, declared, err)
+			}
+			if os.SameFile(target, info) {
 				return localNameMismatch(declared, locked.Source)
 			}
 		}

@@ -405,11 +405,7 @@ func changeMessage(ctx context.Context, invocation cli.Invocation, result Change
 	}
 	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
 		project := cli.RecoveryProject(ctx, invocation.ProjectDirectory)
-		if result.proposed != nil && len(result.proposed.Lock.Dependencies) < len(result.proposed.Project.Dependencies) {
-			message += ".\nRun `" + cli.ProjectCommand(project, "acr", "install") + "` to finish resolving dependencies."
-		} else {
-			message += RealizeFollowUp(project)
-		}
+		message += lockFollowUp(project, result.proposed)
 	} else {
 		message += "."
 	}
@@ -417,6 +413,26 @@ func changeMessage(ctx context.Context, invocation cli.Invocation, result Change
 		message += "\n" + details
 	}
 	return message
+}
+
+func lockFollowUp(project string, state *State) string {
+	if state == nil {
+		return RealizeFollowUp(project)
+	}
+	for _, declaration := range state.Project.Dependencies {
+		if declaration.Requested != RequestedLocal {
+			continue
+		}
+		_, err := authorizeLocal(project, declaration)
+		var local *LocalSourceError
+		if errors.As(err, &local) && local.Code == cli.CodeLocalSourceUnauthorized && !local.storeUnavailable {
+			return ".\nRun `" + declaration.authorizeCommand(project) + "` to authorize and refresh this directory."
+		}
+	}
+	if len(state.Lock.Dependencies) < len(state.Project.Dependencies) {
+		return ".\nRun `" + cli.ProjectCommand(project, "acr", "install") + "` to finish resolving dependencies."
+	}
+	return RealizeFollowUp(project)
 }
 
 // Details reports versions and barriers independently of the dependency write status.
