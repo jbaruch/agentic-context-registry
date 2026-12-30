@@ -19,7 +19,7 @@ func TestReceiptDestinationsCountFoldersAndNameSharedFiles(t *testing.T) {
 	}
 	operations = append(operations, realize.Operation{Path: ".cursor/rules/kept.mdc", Kind: realize.OperationPreserve})
 
-	got := receiptDestinations(operations)
+	got := receiptDestinations("", operations)
 	if want := ".claude/ (4 items), .codex/ (1 item), AGENTS.md, CLAUDE.md"; got != want {
 		t.Errorf("destinations = %q, want %q", got, want)
 	}
@@ -33,13 +33,15 @@ func TestReceiptDestinationsWrapAtEightyColumns(t *testing.T) {
 	for _, name := range []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"} {
 		operations = append(operations, realize.Operation{Path: name, Kind: realize.OperationUpdate})
 	}
-	lines := strings.Split(receiptDestinations(operations), "\n")
-	if len(lines) > 3 {
-		t.Errorf("receipt takes %d lines: %q", len(lines), lines)
-	}
-	for _, line := range lines {
-		if len(line) > 80 {
-			t.Errorf("line is %d columns: %q", len(line), line)
+	for _, prefix := range []string{"", "Removed from: "} {
+		lines := strings.Split(receiptDestinations(prefix, operations), "\n")
+		if len(lines) > 3 || !strings.HasPrefix(lines[0], prefix+".agent/ (") {
+			t.Errorf("receipt takes %d lines: %q", len(lines), lines)
+		}
+		for _, line := range lines {
+			if len(line) > 80 {
+				t.Errorf("line is %d columns: %q", len(line), line)
+			}
 		}
 	}
 }

@@ -136,14 +136,45 @@ func (resolver *Resolver) Candidate(ctx context.Context, declaration Declaration
 	if err := validateRequested(declaration.Requested); err != nil {
 		return Release{}, fmt.Errorf("invalid requested policy %s for %s: %w", cli.DiagnosticToken(declaration.Requested), cli.DiagnosticToken(declaration.Source), err)
 	}
+	var release Release
 	switch {
 	case declaration.Requested == "latest":
-		return resolver.github.LatestRelease(ctx, repository)
+		release, err = resolver.github.LatestRelease(ctx, repository)
 	case isCommitRequest(declaration.Requested):
 		return Release{}, nil
 	default:
-		return resolver.github.ReleaseByTag(ctx, repository, declaration.Requested)
+		release, err = resolver.github.ReleaseByTag(ctx, repository, declaration.Requested)
 	}
+	return release, resolver.missingRepository(ctx, repository, err)
+}
+
+// RepositoryNotFoundError is a GitHub source whose repository the credentials
+// in use cannot see: it does not exist, or it is private.
+type RepositoryNotFoundError struct {
+	Repository Repository
+	Err        error
+}
+
+func (err *RepositoryNotFoundError) Error() string {
+	return err.Repository.String() + " not found. Check the name, or run 'gh auth login' if it is private."
+}
+
+func (err *RepositoryNotFoundError) Unwrap() error { return err.Err }
+
+// missingRepository tells a missing repository from a missing release, which
+// GitHub both answers with 404. Any other failure, including one of the
+// repository read itself, keeps the release lookup's error.
+func (resolver *Resolver) missingRepository(ctx context.Context, repository Repository, err error) error {
+	probe, ok := resolver.github.(interface {
+		RepositoryReadable(context.Context, Repository) (bool, error)
+	})
+	if !ok || !IsGitHubStatus(err, http.StatusNotFound) {
+		return err
+	}
+	if readable, probeErr := probe.RepositoryReadable(ctx, repository); probeErr != nil || readable {
+		return err
+	}
+	return &RepositoryNotFoundError{Repository: repository, Err: err}
 }
 
 func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration, candidate resolutionCandidate) (LockedDependency, cli.PackageContents, error) {

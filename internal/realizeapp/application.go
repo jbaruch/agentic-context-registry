@@ -176,7 +176,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
-	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices, mode == realize.ModeApply && !result.Plan.HasChanges())}, nil
+	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices, mode == realize.ModeApply && !result.Plan.HasChanges(), mode == realize.ModeApply && (cli.IsInit(ctx) || result.first))}, nil
 }
 
 // resolveThenRealize runs the dependency step, which writes agents.yaml and
@@ -249,25 +249,33 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 			written = append(written, operation)
 		}
 	}
-	if destinations := receiptDestinations(written); destinations != "" {
+	if destinations := receiptDestinations("", written); destinations != "" {
 		message += "\n" + destinations
 	}
-	if destinations := receiptDestinations(removed); destinations != "" {
-		verb := "Removed: "
-		if invocation.DryRun {
-			verb = "Would remove: "
-		}
-		message += "\n" + verb + destinations
+	verb := "Removed: "
+	if invocation.DryRun {
+		verb = "Would remove: "
+	}
+	if destinations := receiptDestinations(verb, removed); destinations != "" {
+		message += "\n" + destinations
 	}
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
-	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges()))
+	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges(), invocation.ChooseInstallSetup != nil || invocation.AddingInstallAgents || realized.first))
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
 	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changes != 0 {
-		if receipt := change.Receipt(invocation, changes != 0); receipt != "" {
+		receipt := change.Receipt(invocation, changes != 0)
+		if strings.HasPrefix(receipt, "Already ") && !realized.RolledBack {
+			// The receipt already says nothing changed; keep only other details.
+			_, rest, _ := strings.Cut(result.Message, "\n")
+			rest = strings.TrimPrefix(strings.TrimPrefix(rest, dependency.CurrentStateLine), "\n")
+			result.Message = strings.TrimSuffix(receipt+"\n"+rest, "\n")
+			return result, nil
+		}
+		if receipt != "" {
 			// Locked earlier, but this run put the package's files in place.
 			_, rest, _ := strings.Cut(result.Message, "\n")
 			result.Message = receipt + "\n" + rest
@@ -355,7 +363,8 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 func (application *Application) uninstall(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	if invocation.Source == "" {
 		return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true,
-			Message: "usage: " + cli.UsageLine(cli.CommandUninstall) + installedSources(invocation.ProjectDirectory, "\n")}
+			Message:     "usage: " + cli.UsageLine(cli.CommandUninstall) + installedSources(invocation.ProjectDirectory, "\n"),
+			TextMessage: uninstallCommands(ctx, invocation.ProjectDirectory)}
 	}
 	if _, err := dependency.SourceScheme(invocation.Source); err != nil {
 		var invalid *dependency.SourceSchemeError
@@ -376,7 +385,9 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		if errors.As(failure, &undeclared) && undeclared.Code == cli.CodeDependencyNotDeclared {
 			undeclared.Actionable = true
 			undeclared.Message += installedSources(invocation.ProjectDirectory, ". ")
-			undeclared.TextMessage += installedSources(invocation.ProjectDirectory, "\n")
+			// The commands replace the advice to list the dependencies.
+			cause, _, _ := strings.Cut(undeclared.TextMessage, "\n")
+			undeclared.TextMessage = cause + "\n" + uninstallCommands(ctx, invocation.ProjectDirectory)
 		}
 		return cli.Result{}, failure
 	}
@@ -384,7 +395,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		PackageContents: result.contents,
 		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
-		Notices:         realizationNotices(invocation, result.Notices, false),
+		Notices:         realizationNotices(invocation, result.Notices, false, false),
 	}, nil
 }
 
@@ -403,6 +414,22 @@ func installedSources(project, separator string) string {
 		sources = append(sources, diagnostic.Escape(declaration.Source))
 	}
 	return separator + "Installed: " + strings.Join(sources, ", ") + "."
+}
+
+// uninstallCommands names each installed package as the command that removes it.
+func uninstallCommands(ctx context.Context, project string) string {
+	state, err := dependency.LoadState(project)
+	if err != nil {
+		return "usage: " + cli.UsageLine(cli.CommandUninstall)
+	}
+	if len(state.Project.Dependencies) == 0 {
+		return "No dependencies are installed."
+	}
+	lines := []string{"Name the package to remove:"}
+	for _, declaration := range state.Project.Dependencies {
+		lines = append(lines, cli.ProjectCommand(cli.RecoveryProject(ctx, ""), "acr", "uninstall", declaration.Source))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func uninstallError(ctx context.Context, err error, invocation cli.Invocation) error {
@@ -443,17 +470,24 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 		message += " for " + strings.Join(result.Agents, ", ")
 	}
 	message += "."
-	if destinations := receiptDestinations(result.Plan.Operations); destinations != "" {
+	if destinations := receiptDestinations(verb+" from: ", result.Plan.Operations); destinations != "" {
 		message += "\n" + destinations
 	}
 	return message
 }
 
-func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {
+// realizationNotices converts realization notices for output. A missing
+// session-start update check is said in text only when setup chose the
+// selection or this is the project's first realization (setup is true);
+// JSON always carries it.
+func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply, setup bool) []cli.Notice {
 	result := make([]cli.Notice, 0, len(notices))
 	session := invocation.SessionMaintenance()
 	for _, notice := range notices {
 		if unchangedApply && invocation.Output != cli.OutputJSON && notice.Code == adapter.CodeHookSkipped {
+			continue
+		}
+		if !setup && invocation.Output != cli.OutputJSON && notice.Code == adapter.CodeHookSkipped && freshness.RoutineRealizationNotice(notice) {
 			continue
 		}
 		if session && freshness.RoutineRealizationNotice(notice) {

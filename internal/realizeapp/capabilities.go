@@ -3,10 +3,9 @@ package realizeapp
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"slices"
-	"strconv"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -27,7 +26,7 @@ type initMigration struct {
 
 // SelectionOption is the complete configuration approved by the capability preflight.
 type SelectionOption struct {
-	Removed string
+	Removed []string
 	Agents  []string
 	shared  bool
 }
@@ -135,6 +134,10 @@ func ProjectSkillLayout(ctx context.Context, agents []string, shared, skills boo
 func selectionOptions(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, refused *adapter.UnsupportedError, sharing bool, command cli.Command) ([]SelectionOption, error) {
 	skills := slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Skills) > 0 })
 	requested := project.Agents
+	// An alternative's reason must not replace the requested selection's own.
+	if own := refused.SelectionNote; own != "" {
+		defer func() { refused.SelectionNote = own }()
+	}
 	validate := func(ids []string) (valid, shared bool, err error) {
 		project.Agents = ids
 		valid, err = validSelection(ctx, root, &project, packages, refused, sharing, skills, command)
@@ -192,15 +195,32 @@ func validSelection(ctx context.Context, root *os.Root, project *dependency.Proj
 	return true, nil
 }
 
-// VerifiedRemovals keeps the requested agents together except for a single
-// removal. The caller validates the resulting selection for its operation.
+// VerifiedRemovals keeps the requested agents together except for the fewest
+// removals: one, or two when every single removal still fails, as when two
+// agents each hold a separate conflict. The caller validates the resulting
+// selection for its operation.
 func VerifiedRemovals(requested []string, preferred string, validate func([]string) (valid, shared bool, err error)) ([]SelectionOption, error) {
 	if len(requested) < 2 {
 		return nil, nil
 	}
+	var singles, pairs [][]string
+	for i, agent := range requested {
+		singles = append(singles, []string{agent})
+		for _, other := range requested[i+1:] {
+			pairs = append(pairs, []string{agent, other})
+		}
+	}
+	options, err := removals(requested, preferred, singles, validate)
+	if err != nil || len(options) > 0 || len(requested) < 3 {
+		return options, err
+	}
+	return removals(requested, preferred, pairs, validate)
+}
+
+func removals(requested []string, preferred string, candidates [][]string, validate func([]string) (valid, shared bool, err error)) ([]SelectionOption, error) {
 	var options []SelectionOption
-	for i, removed := range requested {
-		ids := slices.Delete(slices.Clone(requested), i, i+1)
+	for _, removed := range candidates {
+		ids := slices.DeleteFunc(slices.Clone(requested), func(id string) bool { return slices.Contains(removed, id) })
 		valid, shared, err := validate(ids)
 		if err != nil {
 			return nil, err
@@ -210,7 +230,7 @@ func VerifiedRemovals(requested []string, preferred string, validate func([]stri
 		}
 		options = append(options, SelectionOption{Removed: removed, Agents: ids, shared: shared})
 		// Preselect the option that drops the reader reporting the conflict.
-		if removed == preferred {
+		if slices.Contains(removed, preferred) {
 			last := len(options) - 1
 			options[0], options[last] = options[last], options[0]
 		}
@@ -228,8 +248,8 @@ func SelectionCommands(ctx context.Context, options []SelectionOption) []string 
 	for _, option := range options {
 		command := cli.SetupRecoveryCommand(ctx, option.Agents)
 		label := "Retry with"
-		if option.Removed != "" {
-			label = "Remove " + option.Removed
+		if len(option.Removed) != 0 {
+			label = "Remove " + strings.Join(option.Removed, " and ")
 		}
 		commands = append(commands, label+": "+command)
 	}
@@ -337,7 +357,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 			for _, intent := range intents {
 				if rules && intent.Path == adapter.AntigravityRuleFile && adapter.VerifyAntigravityRuleContent(intent.Content) != nil {
 					if size := len(intent.Content); size > adapter.AntigravityRuleFileLimit {
-						refused.SelectionNote = antigravitySizeNote(size)
+						refused.SelectionNote = adapter.AntigravitySizeNote(size)
 					}
 					conflicts = append(conflicts, adapter.SelectionConflict{Kind: adapter.ConflictAntigravityRuleContent, Agents: []string{"antigravity"}})
 				}
@@ -362,7 +382,10 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		case adapter.ConflictRootRuleHost:
 			remedy = conflict.Detail
 		case adapter.ConflictAntigravityRuleContent:
-			remedy = "Shorten the package rules or root instructions so the rendered AGENTS.md fits in 24,000 bytes, and replace inline includes with ordinary links."
+			// The size note already says why; only an inline include has a fix here.
+			if !adapter.IsAntigravitySizeNote(refused.SelectionNote) {
+				remedy = "Replace inline includes in AGENTS.md with ordinary links."
+			}
 		default:
 			remedy = "Select one instruction host this agent loads, or have the other instruction hosts import it."
 		}
@@ -373,18 +396,6 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		}
 	}
 	return nil
-}
-
-func antigravitySizeNote(size int) string {
-	return fmt.Sprintf("AGENTS.md with package rules comes to %s bytes; Antigravity reads %s.", groupDigits(size), groupDigits(adapter.AntigravityRuleFileLimit))
-}
-
-func groupDigits(n int) string {
-	digits := strconv.Itoa(n)
-	for i := len(digits) - 3; i > 0; i -= 3 {
-		digits = digits[:i] + "," + digits[i:]
-	}
-	return digits
 }
 
 // CheckInitCapabilities checks the locked manifests against the proposed setup selection.

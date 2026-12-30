@@ -58,7 +58,10 @@ Install and update check the resolved plugins against the proposed selection bef
   `2` with `usage`.
 - **Grok hooks and scripts.** In Linux and macOS Git checkouts, Grok writes package
   hooks, Stop included (turn end only), to `.grok/hooks/acr.json` and reports
-  unsupported hooks with `adapter_hook_skipped`. With Claude Code or Cursor selected,
+  unsupported hooks with `adapter_hook_skipped`. Grok has no session-start update
+  check of its own: with Claude Code or Cursor selected it runs theirs, and otherwise
+  the run that first realizes the selection says once that Grok goes without it
+  (JSON output reports `adapter_hook_skipped` on every run). With Claude Code or Cursor selected,
   Grok dispatches through its own binding, including when launched inside Claude Code or Cursor. When Copilot reuses Claude Code hooks alongside Cursor, start Copilot with `CURSOR_VERSION` unset. Grok also refuses package scripts. See [Grok](adapters.md#grok), [Copilot](adapters.md#copilot), and [Antigravity](adapters.md#antigravity) for the layout and vendor links.
 
 `install`, `update` and `uninstall` accept `--lock-only`. `uninstall` accepts no `--agent`. `acr migrate tessl-plugin` takes the plugin package root as a positional PATH, the same way `acr publish [PATH]` does, and accepts `--repository URL`. Its `--acr-only` mode requires an explicit target repository. The version override `--package-version SEMVER` and reviewed replacements `--conversion-input PATH` are available only in clean mode. The standalone `version` command supports `--json` but has no project state.
@@ -228,7 +231,7 @@ Select rows with `changed: true` from `result.versions` (absent when empty). Eac
 
 ## Removing a dependency
 
-`acr uninstall` with no SOURCE, or a SOURCE that is not declared, exits `2` and lists the installed sources (or says none are installed). `acr uninstall SOURCE` drops the declaration, its rollback hold, and its lock row, then runs the ordinary realization pass over the pruned state. A generated-only target the remaining packages no longer want is deleted; a target shared with another package or with operator content keeps everything else and loses only the removed package's entries, bound to the observed hash. Unmanaged content, other packages' outputs, `freshness`, unknown `agents.yaml` fields, and the machine-local freshness timer are never touched. Uninstall keeps the saved agent selection.
+`acr uninstall` with no SOURCE, or a SOURCE that is not declared, exits `2`. In text it prints `Name the package to remove:` and one ready `acr uninstall SOURCE` command per installed package, or says none are installed; `--json` lists the installed sources in the message. After a removal, the destination line starts with `Removed from:`. `acr uninstall SOURCE` drops the declaration, its rollback hold, and its lock row, then runs the ordinary realization pass over the pruned state. A generated-only target the remaining packages no longer want is deleted; a target shared with another package or with operator content keeps everything else and loses only the removed package's entries, bound to the observed hash. Unmanaged content, other packages' outputs, `freshness`, unknown `agents.yaml` fields, and the machine-local freshness timer are never touched. Uninstall keeps the saved agent selection.
 
 If an interrupted transaction requires rollback before uninstall can plan, `acr uninstall` first checks recovery authorization. After confirmed rollback it exits `1` without applying the uninstall. Rerun the original command with the same arguments, including `--project` if supplied. With `--json`, the error result includes `rolledBack: true` even if later cleanup or claim release reports an error. Finishing committed vendor cleanup is not a rollback. A non-vendor, state-only uninstall leaves a pending rollback alone if it covers neither dependency state file. With `--dry-run`, a pending transaction is reported as `pending_transaction` before planning, without claiming or recovering the journal.
 
@@ -608,7 +611,7 @@ On a project with no `agents.yaml`, setup preselects compatible agents detected 
 
 - `grok` is left out when the project's instruction files put package rules in a file Grok does not load exactly once, such as a Codex project whose rules land in `AGENTS.override.md`. If the project shows Grok and only the machine shows Codex, setup leaves out Codex instead.
 - `copilot` is left out when the project would expose two package rule hosts, or an unreadable rule host. The selection follows the same layout checks as realization. [Copilot adapter](adapters.md#copilot)
-- `antigravity` is preselected when installed and its package artifacts are supported. Setup withholds it when preserved root `AGENTS.md` content exceeds Antigravity's 24,000-byte rule limit or holds an inline include. Realization checks the final content after it renders the package rules.
+- `antigravity` is preselected when installed and its package artifacts are supported. Setup withholds it when preserved root `AGENTS.md` content exceeds Antigravity's 24,000-byte rule limit or holds an inline include. Realization checks the final content after it renders the package rules. The picker shows the reason beside the row, such as `antigravity (AGENTS.md too large)`, and the size wherever it is reported reads `Antigravity reads 24,000 bytes; AGENTS.md would be N.` for the selection being refused. When dropping one agent is the only selection realization accepts, a terminal asks `Continue without NAME?` instead of listing the remaining agents.
 
 First install preselects all six installed agents for packages with skills and compatible rules. Setup counts the managed `@AGENTS.md` import it will add to `CLAUDE.md` alongside existing owner notes. Grok and Copilot cannot deliver standalone scripts. Antigravity needs Claude Code, Codex or Cursor to deliver those scripts. The [skill layout](adapters.md#skill-layout) uses the existing import settings. The Claude Code and Cursor hook copies stand down when another selected host runs them. Setup prefers agents the project tree shows when the verified package can deliver its artifacts to them.
 
@@ -765,7 +768,7 @@ $ acr install ./my-plugin --agent codex --freshness none --non-interactive
 # exit: 0
 Installed github:example/alpha 1.0.0 from my-plugin.
 Dependency state updated in agents.yaml and .agents/registry.lock.
-Applied 3 realization change(s) for codex.
+Updated 1 file for codex.
 Wrote .agents/.gitignore and .agents/.acr-applied.json.
 AGENTS.md
 ```

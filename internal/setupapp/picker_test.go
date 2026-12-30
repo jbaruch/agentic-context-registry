@@ -857,7 +857,7 @@ func TestConfirmationEOF(t *testing.T) {
 				_, err = app.chooseDowngrade(ctx, inv)
 			default:
 				var host *realizeapp.SelectionOption
-				host, err = app.chooseSelection(ctx, []realizeapp.SelectionOption{{Removed: "antigravity", Agents: []string{"codex"}}}, "")
+				host, err = app.chooseSelection(ctx, []realizeapp.SelectionOption{{Removed: []string{"antigravity"}, Agents: []string{"codex"}}}, "")
 				if host != nil {
 					t.Fatalf("selected option %v: %v", host, err)
 				}
@@ -947,7 +947,7 @@ func TestManualAgentConflictRetry(t *testing.T) {
 		}
 		_, stderr, exit := runSetupCLI(t, app, args...)
 		if mode == "escape" {
-			if exit != cli.ExitUsage || !strings.Contains(output.String(), "Which agents should ACR keep?") || !strings.Contains(stderr, "cancelled") || strings.Contains(stderr, "Remove grok:") || len(hashTree(t, root)) != 0 {
+			if exit != cli.ExitUsage || !strings.Contains(output.String(), "Continue without Grok?") || strings.Contains(output.String(), "claude-code+cursor") || !strings.Contains(stderr, "cancelled") || strings.Contains(stderr, "Remove grok:") || len(hashTree(t, root)) != 0 {
 				t.Fatalf("Esc exit %d: %s %s", exit, stderr, &output)
 			}
 			continue

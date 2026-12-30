@@ -256,6 +256,10 @@ func dependencyError(err error) *cli.Error {
 	if errors.As(err, &missingSkill) {
 		return cli.NewActionableError(cli.Error{ExitCode: cli.ExitOperational, Code: "artifact_not_in_package", Message: message, Cause: err})
 	}
+	var notFound *RepositoryNotFoundError
+	if errors.As(err, &notFound) {
+		return cli.NewActionableError(cli.Error{ExitCode: cli.ExitOperational, Code: "dependency_operation_failed", Message: notFound.Error(), Cause: err})
+	}
 	var vendorUsage *VendorUsageError
 	if errors.As(err, &vendorUsage) {
 		return &cli.Error{ExitCode: cli.ExitUsage, Code: "vendor_source_read_only", Message: message, Cause: err}
@@ -409,8 +413,11 @@ func outdatedMessage(report OutdatedReport, project string) string {
 	return message
 }
 
+// CurrentStateLine reports a change that left the dependency state as it was.
+const CurrentStateLine = "Dependency state is already current."
+
 func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.Notice) cli.Result {
-	message := "Dependency state is already current"
+	message := strings.TrimSuffix(CurrentStateLine, ".")
 	if result.Changed {
 		message = fmt.Sprintf("Dependency state updated in %s and %s", ProjectFilename, LockFilename)
 		if invocation.DryRun {

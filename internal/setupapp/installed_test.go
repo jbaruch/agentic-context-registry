@@ -392,12 +392,12 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 		"oversized root withholds antigravity even with sharedSkills": {
 			stored: sharedSkillsProject, commands: []string{"agy"},
 			files:      map[string]string{"AGENTS.md": strings.Repeat("é", 12_001) + "\n"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeNone+"\n", "antigravity"),
+			wantNotice: fmt.Sprintf(noticeLead+"\n", "antigravity (root AGENTS.md exceeds or cannot verify Antigravity's rule limit)"),
 		},
 		"preserved inline include with a managed block withholds antigravity": {
 			stored: sharedSkillsProject, commands: []string{"agy"}, managedBody: "Package rules.\n",
 			files:      map[string]string{"AGENTS.md": "Read @[guide](guide.md).\n", "guide.md": "Project guide.\n"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeNone+"\n", "antigravity"),
+			wantNotice: fmt.Sprintf(noticeLead+"\n", "antigravity (root AGENTS.md exceeds or cannot verify Antigravity's rule limit)"),
 		},
 		"inline include in a replaceable managed block allows antigravity": {
 			stored: sharedSkillsProject, commands: []string{"agy"}, managedBody: "Read @[guide](guide.md).\n",
@@ -662,7 +662,8 @@ func TestInstalledAgentNoticeIsEchoedInJSON(t *testing.T) {
 	}
 }
 
-// The text notice is one short line; the reasons stay in the JSON message.
+// The text notice is one short line with each agent's short reason; the full
+// reasons stay in the JSON message.
 func TestInstalledAgentNoticeKeepsReasonsOnlyInJSON(t *testing.T) {
 	t.Parallel()
 
@@ -674,7 +675,7 @@ func TestInstalledAgentNoticeKeepsReasonsOnlyInJSON(t *testing.T) {
 	}
 
 	_, stderr, _ := runSetupCLI(t, installedApplication(succeeding(), &recordingPrompter{}, nil, commands...), "check", "--project", root)
-	if want := "installed_agent_not_selected: Also installed here: antigravity. None can be added. For the reasons, run acr check --json --project '" + root + "'.\n"; stderr != want {
+	if want := "installed_agent_not_selected: Also installed here: antigravity (root AGENTS.md exceeds or cannot verify Antigravity's rule limit).\n"; stderr != want {
 		t.Fatalf("text stderr = %q, want %q", stderr, want)
 	}
 	stdout, _, _ := runSetupCLI(t, installedApplication(succeeding(), &recordingPrompter{}, nil, commands...), "check", "--project", root, "--json")
@@ -1128,14 +1129,17 @@ func TestSelectionConflictMatrix(t *testing.T) {
 						if label == "Retry with: " {
 							wantAgents = []string{"antigravity", "codex"}
 						} else {
-							removed := strings.TrimSuffix(strings.TrimPrefix(label, "Remove "), ": ")
+							subset := mask
 							wantAgents = setup.Union(requested)
-							i := slices.Index(wantAgents, removed)
-							if i < 0 {
-								t.Fatal(line)
+							for _, removed := range strings.Split(strings.TrimSuffix(strings.TrimPrefix(label, "Remove "), ": "), " and ") {
+								i := slices.Index(wantAgents, removed)
+								if i < 0 {
+									t.Fatal(line)
+								}
+								wantAgents = slices.Delete(wantAgents, i, i+1)
+								subset &^= 1 << slices.Index(setup.SupportedAgents(), removed)
 							}
-							wantAgents = slices.Delete(wantAgents, i, i+1)
-							got = append(got, mask&^(1<<slices.Index(setup.SupportedAgents(), removed)))
+							got = append(got, subset)
 						}
 						argv := printedSetupArgs(t, project, "acr "+retry)
 						if slices.Contains(argv, "--dry-run") != preview || !strings.Contains(retry, "--freshness none") || argv[0] != command || !preview && !slices.Contains(argv, source) {
@@ -1174,11 +1178,22 @@ func TestSelectionConflictMatrix(t *testing.T) {
 							t.Fatalf("%s exited %d: %s %s", line, code, out, stderr)
 						}
 					}
+					// The fewest removals: two only when no single removal fits.
 					var want []int
 					for i := range setup.SupportedAgents() {
 						subset := mask &^ (1 << i)
 						if subset != mask && valid[subset] {
 							want = append(want, subset)
+						}
+					}
+					if len(want) == 0 {
+						for i := range setup.SupportedAgents() {
+							for j := i + 1; j < len(setup.SupportedAgents()); j++ {
+								pair := 1<<i | 1<<j
+								if subset := mask &^ pair; mask&pair == pair && subset != 0 && valid[subset] {
+									want = append(want, subset)
+								}
+							}
 						}
 					}
 					slices.Sort(want)

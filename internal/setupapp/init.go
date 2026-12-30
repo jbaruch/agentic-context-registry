@@ -283,6 +283,9 @@ type explanation struct {
 func explain(conflict adapter.SelectionConflict) explanation {
 	switch conflict.Kind {
 	case adapter.ConflictAntigravityRuleContent:
+		if adapter.IsAntigravitySizeNote(conflict.Detail) {
+			return explanation{reason: conflict.Detail, label: "AGENTS.md too large"}
+		}
 		if conflict.Detail != "" {
 			return explanation{reason: conflict.Detail, label: conflict.Detail}
 		}
@@ -383,8 +386,8 @@ func refusalConflict(refused *adapter.UnsupportedError) adapter.SelectionConflic
 	for _, combination := range refused.Combinations {
 		if combination.Code == string(adapter.ConflictAntigravityRuleContent) {
 			conflict := adapter.SelectionConflict{Kind: adapter.ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}
-			if refused.SelectionNote != "" {
-				conflict.Detail = "AGENTS.md would exceed 24,000 bytes"
+			if adapter.IsAntigravitySizeNote(refused.SelectionNote) {
+				conflict.Detail = strings.TrimSuffix(refused.SelectionNote, ".")
 			}
 			return conflict
 		}
@@ -444,9 +447,20 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	addCommand := cli.ProjectCommand(root, append(initArgs, "--non-interactive")...)
 	realizeCommand := cli.ProjectCommand(root, realizeArgs...)
 	if output != cli.OutputJSON {
-		if len(missing) == 0 || len(conflicts) != 0 {
+		switch {
+		case len(missing) == 0 && len(conflicts) == 0 && len(withheld) != 0:
+			// One line: each agent with the short reason it is not added.
+			named := make([]string, len(omitted))
+			for i, agent := range omitted {
+				named[i] = agent
+				if held := slices.IndexFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agent }); held >= 0 {
+					named[i] += " (" + explain(withheld[held].Conflict).label + ")"
+				}
+			}
+			line = "Also installed here: " + strings.Join(named, ", ") + "."
+		case len(missing) == 0 || len(conflicts) != 0:
 			line += " None can be added. For the reasons, run " + cli.ProjectCommand(root, "acr", "check", "--json") + "."
-		} else {
+		default:
 			line += " To add " + strings.Join(missing, ", ") + ", run:\n" + addCommand + " && " + realizeCommand
 		}
 		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line}}
@@ -533,14 +547,17 @@ func agentQuestion(detected, preselected []string, withheld []setup.Withheld, la
 		current := layout.Conflicts(selected)
 		for _, agentID := range setup.SupportedAgents() {
 			option := Option{Value: agentID, Label: agentID, Selected: contains(selected, agentID)}
-			if agentID == "antigravity" && layout.Contents != nil && layout.Contents.Rules {
-				option.Label += " - root AGENTS.md for rules"
-			}
-			held := slices.ContainsFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agentID })
-			if held && !option.Selected {
-				option.Label += " (detected, not pre-selected)"
-			} else if contains(detected, agentID) {
-				option.Label += " (detected)"
+			held := slices.IndexFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agentID })
+			if held >= 0 && !option.Selected {
+				// Say why it is not preselected.
+				option.Label += " (" + explain(withheld[held].Conflict).label + ")"
+			} else {
+				if agentID == "antigravity" && layout.Contents != nil && layout.Contents.Rules {
+					option.Label += " - root AGENTS.md for rules"
+				}
+				if contains(detected, agentID) {
+					option.Label += " (detected)"
+				}
 			}
 			conflicts := current
 			if !option.Selected {
@@ -551,7 +568,9 @@ func agentQuestion(detected, preselected []string, withheld []setup.Withheld, la
 					continue
 				}
 				option.explanation = agentConflictLabel(c, agentID, layout.Contents)
-				option.Label += " (" + option.explanation + ")"
+				if !strings.HasSuffix(option.Label, " ("+option.explanation+")") {
+					option.Label += " (" + option.explanation + ")"
+				}
 				break
 			}
 			options = append(options, option)
@@ -565,21 +584,25 @@ func agentQuestion(detected, preselected []string, withheld []setup.Withheld, la
 	return question
 }
 
+var agentNames = map[string]string{
+	"claude-code": "Claude Code", "codex": "Codex", "cursor": "Cursor",
+	"antigravity": "Antigravity", "grok": "Grok", "copilot": "Copilot",
+}
+
 // The first conflict member reads the artifacts affected by the focused row.
 func agentConflictLabel(c adapter.SelectionConflict, agent string, contents *cli.PackageContents) string {
-	names := map[string]string{
-		"claude-code": "Claude Code", "codex": "Codex", "cursor": "Cursor",
-		"antigravity": "Antigravity", "grok": "Grok", "copilot": "Copilot",
-	}
-	reader := names[c.Agents[0]]
+	reader := agentNames[c.Agents[0]]
 	var effect, artifact string
 	switch c.Kind {
 	case adapter.ConflictGrokRuleHost, adapter.ConflictCopilotRuleHost:
 		effect, artifact = "make "+reader+" miss or duplicate rules", "rules"
+	case adapter.ConflictAntigravityRuleContent:
+		// The row already carries the short label; the focused line gives the size.
+		return explain(c).reason
 	default:
 		return explain(c).label
 	}
-	reason := "Adding " + names[agent] + " would " + effect
+	reason := "Adding " + agentNames[agent] + " would " + effect
 	if contents == nil {
 		reason += " if a package ships " + artifact
 	}

@@ -3,7 +3,7 @@ $ acr install --non-interactive
 exit 0
 stdout
 Dependency state updated in agents.yaml and .agents/registry.lock.
-Applied 18 realization change(s) for antigravity, claude-code, cursor.
+Updated 16 files for antigravity, claude-code, cursor.
 Wrote .agents/.gitignore and .agents/.acr-applied.json.
 .agents/ (7 items), .claude/ (7 items), AGENTS.md, CLAUDE.md
 stderr
