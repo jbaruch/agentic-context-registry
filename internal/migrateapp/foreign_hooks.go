@@ -104,10 +104,10 @@ func hookInvocation(words []string) []string {
 					if len(words) < 2 {
 						return nil
 					}
-					split = words[1]
+					split = inlineHookText(words[1])
 					words = words[1:]
 				}
-				words = append(hookWords.FindAllString(inlineHookText(split), -1), words[1:]...)
+				words = append(hookWords.FindAllString(split, -1), words[1:]...)
 				if len(words) == 0 {
 					return nil
 				}
@@ -621,8 +621,21 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 				script = word
 				break
 			}
-			// With -c or -s the program comes from a string or stdin.
-			if !strings.HasPrefix(word, "--") && strings.ContainsAny(word, "cs") {
+			if strings.HasPrefix(word, "--") {
+				continue
+			}
+			if strings.Contains(word, "c") {
+				break
+			}
+			if strings.Contains(word, "s") {
+				// With -s, argv is data. Only the input redirection
+				// supplies a file containing the shell program.
+				for _, span := range hookWords.FindAllStringIndex(command, -1) {
+					prefix := strings.TrimSpace(command[:span[0]])
+					if strings.HasSuffix(prefix, "<") && !strings.HasSuffix(prefix, "<<") {
+						script = inlineHookText(command[span[0]:span[1]])
+					}
+				}
 				break
 			}
 		}
