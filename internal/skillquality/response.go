@@ -70,7 +70,7 @@ func decodeReview(response []byte, dest any) error {
 	if err := json.Unmarshal(response, dest); err != nil {
 		// A schema integer can still exceed the Go field's range.
 		if issue, ok := errors.AsType[*json.SemanticError](err); ok {
-			return fmt.Errorf("invalid field %s", issue.JSONPointer)
+			return fmt.Errorf("invalid field %s: number too large", issue.JSONPointer)
 		}
 		return errors.New("cannot decode validated review")
 	}
@@ -106,6 +106,8 @@ func schemaFailure(issue *jsonschema.ValidationError) string {
 		return "invalid field " + path + ": " + rule
 	case *kind.MaxLength:
 		return "invalid field " + path + ": too long"
+	case *kind.Minimum:
+		return "invalid field " + path + ": must be at least " + k.Want.RatString()
 	}
 	return "invalid field " + path
 }

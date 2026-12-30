@@ -107,7 +107,7 @@ func (c concisionChecks) rating(lines []string) (rating, error) {
 				first = a
 			}
 		default:
-			return rating{}, fmt.Errorf("invalid field sections.%d.needed", i)
+			return rating{}, fmt.Errorf("invalid field sections.%d.needed: not an allowed value", i)
 		}
 	}
 	r, err := c.checkEvidence.rate(lines, [4]namedAnswer{{"readable", c.Readable}, {"focused", c.Focused}, {"sections", "yes"}, {"lean", c.Lean}})
