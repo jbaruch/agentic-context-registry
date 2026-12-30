@@ -279,7 +279,7 @@ func selectedProject(value string) string {
 	for os.IsNotExist(err) {
 		parent, name := filepath.Split(dir)
 		if name == ".." || parent == "" {
-			return value
+			return raw // Opening this fails. Cleaning it could name another project.
 		}
 		dir = strings.TrimRight(parent, "/")
 		info, err = os.Stat(dir)
@@ -354,9 +354,9 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 				return Invocation{}, false, usageError("Run acr skill show to read the bundled skill. For setup, use --project from an existing project directory on macOS or Linux")
 			}
 			// Shell cd processes ".." logically, so give it an existing physical directory.
-			dir, err := filepath.EvalSymlinks(selectedProject(positionals[1]))
+			dir, err := filepath.Abs(selectedProject(positionals[1]))
 			if err == nil && positionals[1] != "" {
-				if dir, err := filepath.Abs(dir); err == nil {
+				if dir, err := filepath.EvalSymlinks(dir); err == nil {
 					words := []string{"acr", "skill", "setup", "--project"}
 					for _, option := range flags.options {
 						words = append(words, option...)
