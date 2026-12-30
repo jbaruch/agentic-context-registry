@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/dependencytest"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -317,8 +318,8 @@ func TestSkillsSHCLI(t *testing.T) {
 		}
 		before := snapshotProjectTree(t, root)
 		notice := run(0, "freshness", "run", "--policy", "outdated")
-		if !strings.Contains(notice, "not locked -> "+f.tip) || strings.Contains(notice, "--hold") || len(f.reads) != 0 {
-			t.Fatalf("missing lock notice %q, reads %v", notice, f.reads)
+		if !strings.Contains(notice, cli.ProjectCommand(root, "acr", "install")) || strings.Contains(notice, "acr update") || f.lookups != 0 || len(f.reads) != 0 {
+			t.Fatalf("missing lock notice %q, lookups %d, reads %v", notice, f.lookups, f.reads)
 		}
 		if msg := run(2, "install", skillSource+"@"+f.tip); !strings.Contains(msg, "--pin") {
 			t.Fatal(msg)
