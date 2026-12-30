@@ -888,6 +888,11 @@ func TestUninstallLockOnlySharedSkill(t *testing.T) {
 			if err := dependency.WriteState(root, state); err != nil {
 				t.Fatal(err)
 			}
+			preview, diag, code := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--dry-run", "--project", root)
+			steps := "acr uninstall --lock-only --project '" + root + "' -- " + firstSource + " && acr realize --project '" + root + "'"
+			if code != 0 || !strings.Contains(preview, steps) {
+				t.Fatalf("preview exit %d: %s %s", code, preview, diag)
+			}
 			stdout, stderr, exit := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", root)
 			if exit != 0 || !strings.Contains(stdout, "Run acr realize --project '"+root+"' to remove its native outputs") {
 				t.Fatalf("uninstall exit %d: %s %s", exit, stdout, stderr)

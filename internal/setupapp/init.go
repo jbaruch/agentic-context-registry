@@ -599,7 +599,7 @@ func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectD
 		return instructionMigrationMessage(result, dryRun, projectDirectory)
 	}
 	selection := strings.Join(result.Agents, ", ")
-	followup := "To preview a package, run " + cli.InstallPreview(projectDirectory)
+	followup := "To preview a package, replace OWNER/REPO with its GitHub repository:\n" + cli.ProjectCommand(projectDirectory, "acr", "install", "OWNER/REPO", "--dry-run")
 	if result.HasLockedPackages {
 		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 	}

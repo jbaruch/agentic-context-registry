@@ -1344,14 +1344,15 @@ func TestUnattendedMaintenanceLeavesOptionalAgentSelectionToStatus(t *testing.T)
 
 func TestFirstInitInstallPreview(t *testing.T) {
 	root := t.TempDir()
-	app := installedApplication(nil, &recordingPrompter{}, nil, "codex")
-	out, diag, exit := runSetupCLI(t, app, "init", "--project", root)
+	app := installedApplication(nil, &recordingPrompter{}, nil, "antigravity")
+	out, diag, exit := runSetupCLI(t, app, "init", "--agent", "antigravity", "--freshness", "none", "--project", root)
 	_, command, found := strings.Cut(out, "acr install ")
-	if exit != 0 || !found {
+	if exit != 0 || !found || !strings.Contains(command, "OWNER/REPO") || strings.Contains(out, "coding-policy") {
 		t.Fatalf("init: %s %s", out, diag)
 	}
+	command = strings.Replace(command, "OWNER/REPO", "example/guide", 1)
 	preview := cli.ApplicationFunc(func(ctx context.Context, in cli.Invocation) (cli.Result, error) {
-		if !in.DryRun || in.Source != "github:jbaruch/coding-policy" || in.ProjectDirectory != root {
+		if !in.DryRun || in.Source != "github:example/guide" || in.ProjectDirectory != root {
 			t.Fatalf("preview: %+v", in)
 		}
 		return cli.Result{}, nil

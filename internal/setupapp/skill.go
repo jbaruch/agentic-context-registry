@@ -198,12 +198,16 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 				approved = append(approved, p)
 			}
 		}
+		var recovery strings.Builder
 		for _, p := range approved {
 			backup := filepath.Join(p.base, p.path, p.backupName)
 			if err := p.savePersonal(ctx, markdown, reference); err != nil {
+				result.Message = recovery.String()
 				return result, diagnostic.WithContext(fmt.Sprintf("save personal skill at %s", backup), err)
 			}
 			message.WriteString(diagnostic.Textf("Saved your personal skill at %s.\n", backup))
+			entry := filepath.Join(p.base, p.path, "SKILL.md")
+			recovery.WriteString(diagnostic.Textf("Moved %s to %s. To restore it, run %s\n", entry, backup, diagnostic.ShellCommand("mv", "-n", backup, entry)))
 		}
 	}
 	for i := range items {
@@ -213,6 +217,10 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		}
 		p := item.plan
 		item.Status, item.Files = p.status, p.files
+		if interactive && p.personalHash != "" {
+			item.Status, item.Files = "kept your personal SKILL.md and skipped ACR setup", nil
+			continue
+		}
 		if p.conflictPath != "" || p.editedHash != "" || p.setupRecommended {
 			scope := ""
 			if invocation.SkillProject {
