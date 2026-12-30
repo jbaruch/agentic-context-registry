@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -303,14 +304,8 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 			}
 		}
 		ownerKey := configOwnerKey(entry.Source, entry.ArtifactID, entry.Adapter)
-		if len(matches) == 0 {
-			reason := configDifference(format, document, entry, desired)
-			message := fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content", entry.ArtifactID)
-			return nil, &ConflictError{
-				Code: CodeConfigConflict, Path: target.Path,
-				Message: message + "; " + reason + expectedEntry(desired, ownerKey),
-				text:    diagnostic.Textf("Kept %s. %s\n%s", target.Path, reason, message),
-			}
+		if len(matches) == 0 || len(matches) == 1 && ambiguousRewrite(format, matches[0], locations, entry.ManagedHash) {
+			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content%s", entry.ArtifactID, expectedEntry(desired, ownerKey)))
 		}
 		if len(matches) > 1 {
 			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one current entry matches managed hash %s", entry.ManagedHash))
@@ -335,6 +330,9 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 				continue
 			}
 			matched := ownedEntryMatches(format, location, managedHash)
+			if matched && ambiguousRewrite(format, location, locations, managedHash) {
+				return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one entry has the value ACR would write for %s", entry.Owner.ArtifactID))
+			}
 			if !matched && target.Previous == nil && location.kind == entry.Kind && slices.Equal(location.container, entry.Container) && (entry.Kind == adapter.ConfigElement || entry.Key == location.key) {
 				value := location.raw
 				if compact, changed := compactJSON(format, value); changed {
@@ -359,6 +357,28 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 		}
 	}
 	return previous, nil
+}
+
+// Only a unique value can establish ownership after a rewrite. Count even
+// entries that cannot be claimed or are under another event.
+func ambiguousRewrite(format adapter.ConfigFormat, match *configLocation, locations []*configLocation, digest string) bool {
+	if match.exactHash == digest {
+		return false
+	}
+	var value any
+	if format == adapter.ConfigTOML {
+		value = tomlEntryValue(match)
+	}
+	for _, other := range locations {
+		if other == match {
+			continue
+		}
+		if format == adapter.ConfigJSON && sameJSONBytes(match.raw, other.raw) ||
+			format == adapter.ConfigTOML && reflect.DeepEqual(value, tomlEntryValue(other)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Alternate spellings can only match within the same format and ledger address.

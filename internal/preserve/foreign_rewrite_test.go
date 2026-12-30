@@ -46,24 +46,20 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 		}
 	}
 
-	for _, tc := range []struct{ old, replacement, hint string }{
-		{"600", "0x258", "unsupported integer spelling"},
-		{"600", "601", "hooks.PreToolUse[0].hooks[0].timeout differs"},
-		{"matcher = 'Bash'", "Matcher = 'Bash'", "no current element at hooks.PreToolUse"},
-		{"type = 'command'", "enabled = true\n    type = 'command'", "hooks.PreToolUse[0].hooks[0].enabled is additional"},
-		{"type = 'command'", "type = 'command' # keep", "comment"},
-		{"timeout = 600", "timeout = 600\n[other]\n[hooks.PreToolUse.hooks.extra]\nkeep = true", "continues outside the entry span at hooks.PreToolUse.hooks.extra"},
+	for _, tc := range []struct{ old, replacement string }{
+		{"600", "0x258"},
+		{"600", "601"},
+		{"matcher = 'Bash'", "Matcher = 'Bash'"},
+		{"type = 'command'", "enabled = true\n    type = 'command'"},
+		{"type = 'command'", "type = 'command' # keep"},
+		{"timeout = 600", "timeout = 600\n[other]\n[hooks.PreToolUse.hooks.extra]\nkeep = true"},
 	} {
-		t.Run(tc.hint, func(t *testing.T) {
+		t.Run(tc.replacement, func(t *testing.T) {
 			changed := request
 			changed.Target.Observed = ptrObserved(request.Target.Path, []byte(strings.Replace(rewrite, tc.old, tc.replacement, 1)))
 			_, err := NewCompiler().CompileConfig(t.Context(), changed)
-			if err == nil || !strings.Contains(err.Error(), "hook-guard") || !strings.Contains(err.Error(), tc.hint) {
-				t.Fatalf("expected conflict identifying %s on hook-guard, got %v", tc.hint, err)
-			}
-			// The foreign dispatcher has no matcher, so it is not the guard.
-			if strings.Contains(err.Error(), "PreToolUse[1]") {
-				t.Fatalf("conflict compared the guard with a neighbour: %v", err)
+			if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || !strings.Contains(err.Error(), request.Desired[0].Owner.ArtifactID) {
+				t.Fatalf("expected conflict on guard, got %v", err)
 			}
 		})
 	}
@@ -83,7 +79,7 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 		// the previous ledger's digest, so the upgrade cannot adopt it.
 		upgrade.Target.Observed = ptrObserved(request.Target.Path, []byte(strings.Replace(rewrite, "600", "601", 1)))
 		_, err = NewCompiler().CompileConfig(t.Context(), upgrade)
-		if err == nil || !strings.Contains(err.Error(), "no current entry matches recorded hash") {
+		if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) {
 			t.Fatalf("upgrade over edited entry = %v", err)
 		}
 	})
@@ -96,6 +92,22 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 			t.Fatalf("duplicate guard conflict = %v", err)
 		}
 	})
+
+	original := strings.Replace(string(initial.Candidate.Content), "timeout = 600", "timeout = 600 # keep", 1)
+	for _, tc := range []struct{ name, content string }{
+		{"commented original and Tessl copy", original + pre + guard},
+		{"inline copy under another event", "[hooks]\nPostToolUse = [" + string(request.Desired[0].EncodedValue) + "]\n" + rewrite},
+	} {
+		t.Run("uninstall with "+tc.name, func(t *testing.T) {
+			uninstall := request
+			uninstall.Desired = nil
+			uninstall.Target.Observed = ptrObserved(request.Target.Path, []byte(tc.content))
+			result, err := NewCompiler().CompileConfig(t.Context(), uninstall)
+			if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || result.Candidate != nil {
+				t.Fatalf("uninstall accepted an ambiguous guard: %v, %v", result.Action, err)
+			}
+		})
+	}
 
 	_, _, err = RemoveForeignConfigEntries(request.Format, request.Target.Path, []byte(rewrite),
 		[]ForeignSelector{{Container: request.Desired[0].Container, Kind: adapter.ConfigElement, Raw: []byte(pre + guard)}},
@@ -124,24 +136,6 @@ func TestUninstallRefusesUnsupportedHookLayout(t *testing.T) {
 	}
 }
 
-func TestChangedMatcherDoesNotImplicateNeighbour(t *testing.T) {
-	entry := testConfigEntry(adapter.ConfigTOML, []string{"hooks", "PreToolUse"}, adapter.ConfigElement, "guard",
-		`{ matcher = "Bash", hooks = [{type="command", command="guard"}] }`)
-	entry.Representation = adapter.ConfigEntryTOMLHookTables
-	initial := compileMissingConfig(t, adapter.ConfigTOML, entry)
-	previous := configTarget("config.toml", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
-	neighbour := strings.Replace(string(initial.Candidate.Content), "guard", "foreign", 1)
-	edited := strings.Replace(string(initial.Candidate.Content), "Bash", "Read", 1)
-	_, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
-		Target:  adapter.SharedTarget{Path: previous.Path, Previous: &previous, Observed: ptrObserved(previous.Path, []byte(neighbour+edited))},
-		Format:  adapter.ConfigTOML,
-		Desired: []adapter.ConfigEntry{entry},
-	})
-	if err == nil || !strings.Contains(err.Error(), "hooks.PreToolUse") || !strings.Contains(err.Error(), `matcher "Bash"`) || strings.Contains(err.Error(), "PreToolUse[") {
-		t.Fatalf("want an event and expected matcher without blaming a handler, got %v", err)
-	}
-}
-
 // A legacy entry can still match its exact bytes. After a reorder, reconstruct
 // only a current writer's spelling, including every field in the digest.
 func TestUninstallRejectsUnprovenJSONRewrite(t *testing.T) {
@@ -161,9 +155,32 @@ func TestUninstallRejectsUnprovenJSONRewrite(t *testing.T) {
 				Target: adapter.SharedTarget{Previous: &prev, Path: prev.Path, Observed: ptrObserved(prev.Path, content)},
 			})
 			if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || result.Candidate != nil {
-				t.Fatalf("uninstall accepted an unproven rewrite: %#v, %v", result, err)
+				t.Fatalf("uninstall accepted an unproven rewrite: %v, %v", result.Action, err)
 			}
 		})
+	}
+}
+
+func TestUninstallConfigCopyUnderAnotherEvent(t *testing.T) {
+	t.Parallel()
+	const written = `{"hooks":[{"type":"command","command":"run"}]}`
+	const reordered = `{"hooks":[{"command":"run","type":"command"}]}`
+	entry := testConfigEntry(adapter.ConfigJSON, []string{"hooks", "Stop"}, adapter.ConfigElement, "stop", written)
+	initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
+	prev := configTarget("settings.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	for _, value := range []string{reordered, written} {
+		content := []byte(`{"hooks":{"Stop":[` + value + `],"Start":[` + written + `]}}`)
+		result, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
+			Format: adapter.ConfigJSON,
+			Target: adapter.SharedTarget{Previous: &prev, Path: prev.Path, Observed: ptrObserved(prev.Path, content)},
+		})
+		if value == reordered {
+			if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || result.Candidate != nil {
+				t.Fatalf("uninstall accepted an ambiguous rewrite: %v, %v", result.Action, err)
+			}
+		} else if err != nil || result.Candidate == nil || !bytes.Contains(result.Candidate.Content, []byte(`"Start":[`+written+`]`)) || bytes.Count(result.Candidate.Content, []byte(written)) != 1 {
+			t.Fatalf("exact uninstall should keep only the other event's copy: %v, %v", result.Action, err)
+		}
 	}
 }
 

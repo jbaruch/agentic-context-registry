@@ -49,7 +49,7 @@ type tomlArrayMember struct {
 }
 
 type tomlNativeHookGroup struct {
-	continuation  string // descendant table outside the removable span
+	continuation  bool // descendant table outside the removable span
 	nestedHandler bool
 	arrayParent   bool
 	location      *configLocation
@@ -140,7 +140,7 @@ func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativ
 			} else {
 				// A detached descendant still belongs to the latest group for its event.
 				if len(path) > 2 && path[0] == "hooks" && latest[path[1]] != nil {
-					latest[path[1]].continuation = strings.Join(path, ".")
+					latest[path[1]].continuation = true
 				}
 				finish()
 			}
@@ -168,7 +168,7 @@ func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativ
 // entry at hooks.<event>. A matching prefix still guards against foreign removal.
 func (location *configLocation) incompleteHook() bool {
 	group, ok := location.formatData.(*tomlNativeHookGroup)
-	return ok && (group.arrayParent || group.continuation != "")
+	return ok && (group.arrayParent || group.continuation)
 }
 
 func isNativeTOMLHookEntry(entry adapter.ConfigEntry) bool {
@@ -240,6 +240,23 @@ func (value nativeTOMLHookValue) render(container []string, eol []byte) []byte {
 	return out.Bytes()
 }
 
+func tomlEntryValue(location *configLocation) any {
+	if _, native := location.formatData.(*tomlNativeHookGroup); native {
+		var doc struct{ Hooks map[string][]map[string]any }
+		if toml.Unmarshal(location.raw, &doc) == nil {
+			if groups := doc.Hooks[location.container[1]]; len(groups) == 1 {
+				return groups[0]
+			}
+		}
+		return nil
+	}
+	var doc map[string]any
+	if toml.Unmarshal(append([]byte("value = "), location.raw...), &doc) != nil {
+		return nil
+	}
+	return doc["value"]
+}
+
 // A foreign writer can change field order, indentation or string quoting in
 // the native tables. Recover the bytes the ledger hashes only if rendering
 // the observed group preserves every decoded key, type and value.
@@ -261,27 +278,27 @@ func canonicalTOMLHook(location *configLocation) []byte {
 	}
 	rendered := groups[0].render(location.container, []byte("\n"))
 	var before, after map[string]any
-	if toml.Unmarshal(raw, &before) != nil || toml.Unmarshal(rendered, &after) != nil || !reflect.DeepEqual(before, after) || unsupportedHookSyntax(raw) != "" {
+	if toml.Unmarshal(raw, &before) != nil || toml.Unmarshal(rendered, &after) != nil || !reflect.DeepEqual(before, after) || unsupportedHookSyntax(raw) {
 		return nil
 	}
 	return rendered
 }
 
 // Comments are user content. Native writers spell the integer timeout in decimal.
-func unsupportedHookSyntax(raw []byte) string {
+func unsupportedHookSyntax(raw []byte) bool {
 	parser := unstable.Parser{KeepComments: true}
 	parser.Reset(raw)
 	for parser.NextExpression() {
 		node := parser.Expression()
 		if nodeHasComment(node) {
-			return "contains a comment within the entry"
+			return true
 		}
 		if node.Kind == unstable.KeyValue && node.Value().Kind == unstable.Integer &&
 			len(bytes.Trim(parser.Raw(node.Value().Raw), "0123456789")) != 0 {
-			return "contains an unsupported integer spelling"
+			return true
 		}
 	}
-	return ""
+	return false
 }
 
 func nodeHasComment(node *unstable.Node) bool {
