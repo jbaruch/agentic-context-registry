@@ -440,7 +440,10 @@ func openPickerPTY(t *testing.T) (*os.File, *os.File) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { slave.Close() })
+	// File.Fd makes the slave blocking, so Darwin's last close waits about
+	// 600 ms for unread output. That close can happen in a child forked by a
+	// parallel test, which keeps that test's Git output pipes open meanwhile.
+	t.Cleanup(func() { unix.SetNonblock(int(slave.Fd()), true); slave.Close() })
 	size := testPickerSize()
 	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &size); err != nil {
 		t.Fatal(err)
