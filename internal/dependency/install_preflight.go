@@ -140,7 +140,7 @@ func SharedSkillsNotice(original []byte, enabled, preview bool) (cli.Notice, err
 			verb = "Would change"
 		}
 		if !enabled {
-			return cli.Notice{Code: "shared_skills_disabled", Message: verb + " sharedSkills from true to false in agents.yaml to avoid loading plugin skills twice."}, nil
+			return cli.Notice{Code: "shared_skills_disabled", Message: verb + " sharedSkills from true to false in agents.yaml. Plugin skills go to each agent's own folders."}, nil
 		}
 		return cli.Notice{Code: "shared_skills_enabled", Message: verb + " sharedSkills from false to true in agents.yaml so Antigravity can load plugin skills."}, nil
 	}

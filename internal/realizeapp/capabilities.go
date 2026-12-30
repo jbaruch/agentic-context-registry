@@ -106,7 +106,7 @@ func fittingSelection(ctx context.Context, root *os.Root, project *dependency.Pr
 	layout, shared := ProjectSkillLayout(ctx, project.Agents, sharing, skills)
 	project.SharedSkills = shared
 	refused, err := selectionRefusal(ctx, root, *project, packages, layout, candidate)
-	if err != nil || len(refused.Combinations) == 0 || sharing || !shared {
+	if err != nil || len(refused.Combinations) == 0 || !shared {
 		return layout, refused, err
 	}
 	native := adapter.Selection{Agents: project.Agents}.SkillLayout(ctx)

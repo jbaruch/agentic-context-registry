@@ -66,6 +66,19 @@ func TestSharedSkillPathsKeepFittingAntigravityRoot(t *testing.T) {
 		t.Fatalf("repeat check exit = %d, stderr = %q", status, stderr)
 	}
 
+	// The same holds after a realization that saved the shared tree.
+	writeFixture(t, rule, []byte(strings.Repeat("see skills/release/SKILL.md\n", refs)), 0o644)
+	if _, stderr, status := runCLI(t, application, "realize", "--project", root); status != cli.ExitSuccess || !strings.Contains(string(readProjectFile(t, root, "agents.yaml")), "sharedSkills: true") {
+		t.Fatalf("shared realize exit = %d, stderr = %q", status, stderr)
+	}
+	writeFixture(t, rule, []byte(strings.Repeat("x", padding)+"\n"+strings.Repeat("see skills/release/SKILL.md\n", refs)), 0o644)
+	if _, stderr, status := runCLI(t, application, "realize", "--project", root); status != cli.ExitSuccess {
+		t.Fatalf("grown rule after sharing exit = %d, stderr = %q", status, stderr)
+	}
+	if _, stderr, status := runCLI(t, application, "check", "--project", root); status != cli.ExitSuccess {
+		t.Fatalf("check after the fallback exit = %d, stderr = %q", status, stderr)
+	}
+
 	// Once even native links overflow, check refuses exactly as realize does.
 	writeFixture(t, rule, []byte(strings.Repeat("x", padding+refs)+"\n"+strings.Repeat("see skills/release/SKILL.md\n", refs)), 0o644)
 	_, checked, checkStatus := runCLI(t, application, "check", "--project", root)

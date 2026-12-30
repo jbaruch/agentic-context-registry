@@ -176,7 +176,7 @@ func (err *temporaryAntigravityError) TextMessage() string {
 func FirstInstallRuleRoot(ctx context.Context, project adapter.Snapshot, selection adapter.Selection, source []byte, pkg dependency.SetupPackage) ([]byte, error) {
 	layout, shared := ProjectSkillLayout(ctx, selection.Agents, selection.SharedSkills, len(pkg.Manifest.Artifacts.Skills) > 0)
 	content, err := proposedRuleRoot(ctx, project, selection.Agents, layout, source, pkg)
-	if err != nil || !shared || selection.SharedSkills || adapter.VerifyAntigravityRuleContent(content) == nil {
+	if err != nil || !shared || adapter.VerifyAntigravityRuleContent(content) == nil {
 		return content, err
 	}
 	// Realization falls back to native folders when shared skill paths alone overflow.
