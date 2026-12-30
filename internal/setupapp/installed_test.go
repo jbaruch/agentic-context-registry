@@ -1299,3 +1299,32 @@ func TestPreviewOffersCommandsThatSaveTheOptionalAgents(t *testing.T) {
 		t.Fatalf("preview wrote selection %v", got)
 	}
 }
+
+func TestInstallAsksBeforeSharingSkills(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := configuredProject(t, "schemaVersion: 6\nagents: [antigravity]\nfreshness: none\nsharedSkills: false # private\n")
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	source := filepath.Join(t.TempDir(), "plugin")
+	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
+		t.Fatal(err)
+	}
+	prompt := &recordingPrompter{interactive: true, answers: map[string]Answer{"shared-skills": {Values: []string{"no"}}}}
+	app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith(), unreachableGitHub{})
+	before := hashTree(t, root)
+	args := []string{"install", "--project", root, "file:" + source}
+	_, stderr, code := runSetupCLI(t, app, args...)
+	q, ok := prompt.question("shared-skills")
+	if !ok || !reflect.DeepEqual(selectedOptions(q), []string{"no"}) || !strings.Contains(q.Prompt, ".agents/skills") || code != cli.ExitUsage || !reflect.DeepEqual(hashTree(t, root), before) {
+		t.Fatalf("declined sharing: question %+v, exit %d: %s", q, code, stderr)
+	}
+	prompt.answers = map[string]Answer{"shared-skills": {Values: []string{"yes"}}}
+	_, stderr, code = runSetupCLI(t, app, args...)
+	if code != 0 || !loadedProject(t, root).SharedSkills {
+		t.Fatalf("approved sharing: exit %d: %s", code, stderr)
+	}
+}

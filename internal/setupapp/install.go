@@ -35,7 +35,7 @@ func (application *Application) installSelection(ctx context.Context, invocation
 	if !add && !change {
 		return nil
 	}
-	if invocation.CheckInstallSetup != nil {
+	if !application.interactive(*invocation) {
 		proposed := cli.InstallSetup{Agents: combined, Freshness: string(policy), SharedSkills: stored.SharedSkills}
 		if err := invocation.CheckInstallSetup(snapshot.Content, proposed); err != nil {
 			return err
@@ -86,7 +86,7 @@ func (application *Application) confirmInstall(ctx context.Context, invocation c
 
 // Compare with the transaction's original YAML. An absent setting can receive
 // its first value, including when a package capability supplies that value.
-func checkInstallSetup(ctx context.Context, original []byte, proposed cli.InstallSetup, requested []string) error {
+func (application *Application) checkInstallSetup(ctx context.Context, invocation cli.Invocation, original []byte, proposed cli.InstallSetup) error {
 	var saved struct {
 		Agents       []string `yaml:"agents"`
 		Freshness    string   `yaml:"freshness"`
@@ -99,9 +99,30 @@ func checkInstallSetup(ctx context.Context, original []byte, proposed cli.Instal
 	add := len(saved.Agents) > 0 && !slices.Equal(saved.Agents, proposed.Agents)
 	change := saved.Freshness != "" && saved.Freshness != proposed.Freshness
 	share := saved.SharedSkills != nil && *saved.SharedSkills != proposed.SharedSkills
+	if application.interactive(invocation) {
+		// Agent and freshness changes were already confirmed in installSelection.
+		if share {
+			answer, err := application.prompter.Ask(ctx, Question{
+				ID: "shared-skills", Kind: QuestionSingleChoice, Cancel: "no",
+				Prompt: "Antigravity needs shared skills. Change sharedSkills from false to true and make plugin skills available to agents that read .agents/skills?",
+				Options: []Option{
+					{Value: "no", Label: "No, cancel installation", Selected: true},
+					{Value: "yes", Label: "Yes, enable shared skills"},
+				},
+			})
+			if err != nil {
+				return err
+			}
+			if answer.Cancelled || !slices.Equal(answer.Values, []string{"yes"}) {
+				return &cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Actionable: true, Message: "Installation cancelled. Shared skills remain disabled. Nothing was written."}
+			}
+		}
+		return nil
+	}
 	if !add && !change && !share {
 		return nil
 	}
+	requested := invocation.Agents
 	message := "This project uses " + selectionText(saved.Agents) + "."
 	if add {
 		message += " You requested " + strings.Join(requested, ", ") + "."
