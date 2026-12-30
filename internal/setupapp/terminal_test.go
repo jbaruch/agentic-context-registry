@@ -135,7 +135,7 @@ func TestTypedCancel(t *testing.T) {
 	var out bytes.Buffer
 	p := NewTerminalPrompter(strings.NewReader("cancel\ncursor\n"), &out, true)
 	_, stderr, exit := runSetupCLI(t, installedApplication(succeeding(), p, nil), "init", "--project", root)
-	if exit == 0 || !strings.Contains(stderr, "nothing was written") || !strings.Contains(out.String(), "cancel") || !reflect.DeepEqual(before, hashTree(t, root)) {
+	if exit == 0 || !strings.Contains(stderr, "Nothing was written") || !strings.Contains(out.String(), "cancel") || !reflect.DeepEqual(before, hashTree(t, root)) {
 		t.Fatalf("cancel exit %d: %s, %s", exit, stderr, out.String())
 	}
 }

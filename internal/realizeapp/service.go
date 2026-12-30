@@ -670,21 +670,40 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		var unsupported *adapter.UnsupportedError
 		if errors.As(err, &unsupported) {
 			proposed := state.Project
+			// A subset can omit a rule host or leave shared skills stale.
+			// Full realization can ask for sharing before writing anything.
+			needsSharing := slices.ContainsFunc(unsupported.Combinations, func(c adapter.UnsupportedCombination) bool {
+				return c.AdapterID == "antigravity" && c.Kind == adapter.ArtifactSkill
+			})
 			proposed.Agents = setup.Union(proposed.Agents, agentIDs)
+			proposed.SharedSkills = proposed.SharedSkills || needsSharing
+			if (!ownsShared || needsSharing) && len(proposed.Agents) == len(state.Project.Agents) {
+				valid, checkErr := validSelection(ctx, root, proposed, lockedPackages, unsupported)
+				if checkErr != nil {
+					return Result{}, checkErr
+				}
+				if valid {
+					unsupported.Choices = []string{"  - For all selected agents, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})}
+					return Result{}, err
+				}
+			}
+			if slices.Equal(proposed.Agents, []string{"antigravity"}) {
+				// Removing the sole agent cannot yield a usable selection.
+				proposed.Agents = append(proposed.Agents, "codex")
+				valid, checkErr := validSelection(ctx, root, proposed, lockedPackages, unsupported)
+				if checkErr != nil {
+					return Result{}, checkErr
+				}
+				if valid {
+					unsupported.Choices = []string{"  - Add a companion: " + cli.SetupRecoveryCommand(ctx, proposed.Agents, needsSharing)}
+				}
+				return Result{}, err
+			}
 			options, optionErr := selectionOptions(ctx, root, proposed, lockedPackages, unsupported, state.Project.SharedSkills)
 			if optionErr != nil {
 				return Result{}, optionErr
 			}
-			configureAll := cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})
 			unsupported.Choices = SelectionCommands(ctx, options, !state.Project.SharedSkills)
-			if len(selected) > 0 && slices.ContainsFunc(options, func(o SelectionOption) bool { return slices.Equal(o.Agents, state.Project.Agents) }) {
-				unsupported.Choices = []string{"  - For all selected agents, run " + configureAll}
-			}
-			for i, c := range unsupported.Combinations {
-				if c.AdapterID == "antigravity" && c.Kind == adapter.ArtifactSkill {
-					unsupported.Combinations[i].Remedy = "To configure shared skills for all selected agents, run " + configureAll
-				}
-			}
 		}
 		return Result{}, err
 	}

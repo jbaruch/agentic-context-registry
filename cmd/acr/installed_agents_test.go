@@ -274,7 +274,7 @@ func TestVerifiedHookOnlySelection(t *testing.T) {
 
 func TestVerifiedGrokOfferInExplicitStatus(t *testing.T) {
 	runner, root, stderr := firstInstallCLI(t, false, "", "claude", "cursor-agent", "grok")
-	if code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none", "--agent", "claude-code", "--agent", "cursor", "--lock-only"}); code != 0 {
+	if code := runner.Run(t.Context(), []string{"install", "./local package", "--project", root, "--freshness", "none", "--agent", "claude-code", "--agent", "cursor", "--lock-only", "--non-interactive"}); code != 0 {
 		t.Fatalf("install exit %d: %s", code, stderr)
 	}
 	if !strings.Contains(stderr.String(), "acr init --agent claude-code --agent cursor --agent grok") {
@@ -287,7 +287,7 @@ func TestVerifiedGrokOfferInExplicitStatus(t *testing.T) {
 		}
 	}
 	stderr.Reset()
-	if code := runner.Run(t.Context(), []string{"check", "--project", root}); code != 0 || !strings.Contains(stderr.String(), "acr init --agent claude-code --agent cursor --agent grok") {
+	if code := runner.Run(t.Context(), []string{"check", "--project", root}); code != 0 || !strings.Contains(stderr.String(), "Unselected agents: grok. To change agents, run acr init --project") {
 		t.Fatalf("explicit check exit %d: %s", code, stderr)
 	}
 }

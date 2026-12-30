@@ -736,6 +736,15 @@ func TestRunnerVersionTextAndJSON(t *testing.T) {
 }
 
 func TestRunnerReturnsOperationalExitWhenTextOutputFails(t *testing.T) {
+	t.Run("setup terminal lost", func(t *testing.T) {
+		app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
+			return Result{}, &Error{ExitCode: ExitUsage, Code: "setup_cancelled", Message: "setup cancelled"}
+		})
+		if got := New(io.Discard, failingWriter{}, app, Build{Version: "test"}).Run(t.Context(), []string{"init"}); got != ExitUsage {
+			t.Fatalf("lost cancellation status on disconnect: %d", got)
+		}
+	})
+
 	t.Parallel()
 
 	tests := []struct {

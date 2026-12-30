@@ -957,7 +957,8 @@ func TestInstallChecksNewRuleWithAddedAgent(t *testing.T) {
 	args := []string{"install", "--project", root, "--agent", "cursor", "--lock-only", "file:" + source}
 	for _, extra := range [][]string{{"--dry-run"}, nil} {
 		_, stderr, code := runSetupCLI(t, app, append(args, extra...)...)
-		if code != cli.ExitConflict || !strings.Contains(stderr, "twice") || !reflect.DeepEqual(hashTree(t, root), before) {
+		question, asked := prompt.question("delivery-agent")
+		if code != cli.ExitUsage || !asked || !strings.Contains(question.Prompt, "twice") || !strings.Contains(stderr, "cancelled") || !reflect.DeepEqual(hashTree(t, root), before) {
 			t.Fatalf("incompatible addition %v: exit %d: %s", extra, code, stderr)
 		}
 	}

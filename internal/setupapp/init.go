@@ -147,14 +147,11 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 				return nil, err
 			}
 			if interactive && len(options) > 0 {
-				option, err := application.chooseSelection(ctx, agents, options, reason)
+				option, err := application.chooseSelection(ctx, options, reason)
 				if err != nil {
 					return nil, err
 				}
-				if option != nil {
-					return option.Agents, nil
-				}
-				return nil, cancelledSetup()
+				return option.Agents, nil
 			}
 			ctx = cli.WithSetupPolicy(ctx, cli.CommandInstall, string(invocation.Freshness))
 			commands := realizeapp.SelectionCommands(ctx, options, false)
@@ -520,11 +517,9 @@ func agentQuestion(detected, preselected []string, withheld []setup.Withheld, la
 				if !slices.Contains(c.Agents, agentID) {
 					continue
 				}
-				if reason := agentConflictLabel(c, agentID, layout.Contents); reason != "" {
-					option.explanation = reason
-					option.Label += " (" + reason + ")"
-					break
-				}
+				option.explanation = agentConflictLabel(c, agentID, layout.Contents)
+				option.Label += " (" + option.explanation + ")"
+				break
 			}
 			options = append(options, option)
 		}
@@ -549,9 +544,6 @@ func agentConflictLabel(c adapter.SelectionConflict, agent string, contents *cli
 		effect, artifact = "would load duplicate package skills", "skills"
 	case adapter.ConflictGrokRuleHost, adapter.ConflictCopilotRuleHost:
 		effect, artifact = "would miss or duplicate package rules", "rules"
-	case adapter.ConflictAntigravitySkills, adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
-		// Verified requirements already appear in Antigravity's row.
-		return ""
 	default:
 		return explain(c, contents).label
 	}
@@ -595,8 +587,7 @@ func supportedAgents(values []string) ([]string, error) {
 // that ended before the answer arrived. Nothing is written, and the refusal
 // names the flags that answer the same questions without a terminal.
 func cancelledSetup() error {
-	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled"}.WithMessage("setup cancelled\nnothing was written to " + dependency.ProjectFilename +
-		"\nrerun the same command and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none")
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Actionable: true}.WithMessage("setup cancelled. Nothing was written. For unattended setup, pass --agent and --freshness.")
 }
 
 // refuseEmptySelection rejects a selection of nothing in every mode: an

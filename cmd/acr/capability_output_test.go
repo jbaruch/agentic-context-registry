@@ -5,7 +5,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,15 +74,12 @@ func TestInstallCapabilityOutput(t *testing.T) {
 			var output strings.Builder
 			run := func(label, answer string, code int, args ...string) journeyRun {
 				t.Helper()
-				var input io.Reader = strings.NewReader("")
-				if answer != "" {
-					master, slave := openTerminalPair(t)
-					if _, err := master.WriteString(answer); err != nil {
-						t.Fatal(err)
-					}
-					input = slave
+				var r journeyRun
+				if answer == "" {
+					r = p.run(code, args...)
+				} else {
+					r = p.runTerminal(answer, code, args...)
 				}
-				r := p.runStdin(input, code, args...)
 				fmt.Fprintf(&output, "%s\n$ acr %s\nexit %d\nstdout\n%sstderr\n%s\n", label, strings.Join(args, " "), code, r.stdout, r.stderr)
 				return r
 			}
@@ -94,7 +90,7 @@ func TestInstallCapabilityOutput(t *testing.T) {
 				lock("software-factory")
 				selectAgents(owner)
 				run("unattended", "", 4, "install", "--non-interactive")
-				run("TTY", "cancel\n", 4, "install")
+				run("TTY", "cancel\n", 2, "install")
 				run("JSON", "", 4, "install", "--json")
 				run("realize", "", 4, "realize")
 				run("init", "", 4, "init", "--agent", "claude-code", "--agent", "cursor", "--agent", "antigravity", "--non-interactive")
@@ -202,14 +198,25 @@ func recoveryProject(t *testing.T) *journeyProject {
 }
 
 func TestInstallRecoveryKeepsComments(t *testing.T) {
-	for _, answer := range []string{"claude-code,codex,cursor", "antigravity,claude-code,codex"} {
+	t.Run("cancel", func(t *testing.T) {
+		p := recoveryProject(t)
+		before := p.snapshot()
+		cancelled := p.runTerminal("cancel\n", 2, "install")
+		if !strings.Contains(cancelled.stderr, "cancelled") || strings.Contains(cancelled.stderr, "Then retry:") {
+			t.Fatal(cancelled.stderr)
+		}
+		p.assertUnchanged(before, "cancelled recovery")
+	})
+	for answer, want := range map[string][]string{
+		"2":                             {"claude-code", "codex", "cursor"},
+		"antigravity+claude-code+codex": {"antigravity", "claude-code", "codex"},
+	} {
 		t.Run(answer, func(t *testing.T) {
 			p := recoveryProject(t)
-			master, slave := openTerminalPair(t)
-			if _, err := master.WriteString(answer + "\nyes\n"); err != nil {
-				t.Fatal(err)
+			p.runTerminal(answer+"\nyes\n", 0, "install")
+			if got := loadJourneyState(t, p).Project.Agents; !slices.Equal(got, want) {
+				t.Fatalf("choice %q saved %v, want %v", answer, got, want)
 			}
-			p.runStdin(slave, 0, "install")
 			data, err := os.ReadFile(p.path("agents.yaml"))
 			if err != nil {
 				t.Fatal(err)
@@ -435,6 +442,7 @@ func TestGrokScopedRecoveryCommands(t *testing.T) {
 			const manifest = "schemaVersion: 1\nname: example/scripts\nversion: 1.0.0\nsource: {repository: https://github.com/example/scripts}\nartifacts:\n  scripts: [{id: work, path: work.sh}]\n"
 			reverify2Put(t, dir, "agent-plugin.yaml", manifest, 0644)
 			reverify2Put(t, dir, "work.sh", "#!/bin/sh\nexit 0\n", 0755)
+			p.run(4, "install", dir, "--agent", "grok", "--agent", "antigravity", "--freshness", "none", "--non-interactive")
 			p.run(0, "install", dir, "--agent", "codex", "--freshness", "none", "--non-interactive")
 			out := p.run(4, command, "--agent", "grok", "--agent", "codex")
 			if command == "init" {

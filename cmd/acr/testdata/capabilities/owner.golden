@@ -12,7 +12,7 @@ Nothing was written.
 
 TTY
 $ acr install
-exit 4
+exit 2
 stdout
 stderr
 antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
@@ -20,15 +20,8 @@ cursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory 
   - Configure the selected rule host to write root AGENTS.md. For Claude Code, import @AGENTS.md from CLAUDE.md.
   - Select either Cursor or Antigravity. Cursor loads package rules twice when it also reads them from root AGENTS.md.
 Which agents should ACR keep?
-  1) antigravity
-  2) claude-code [selected]
-  3) cursor [selected]
-Answer with numbers or names, or press Enter to accept the selection, or type cancel to stop: acr install: antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
-cursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory twice.
-7 skills pending for Antigravity.
-Remove antigravity: acr init --agent claude-code --agent cursor --non-interactive --project '<project>'
-Then retry: acr install --agent claude-code --agent cursor --non-interactive --project '<project>'
-Nothing was written.
+  1) claude-code+cursor [selected]
+Answer with a number or a name, or press Enter to accept the selection, or type cancel to stop: acr install: setup cancelled. Nothing was written. For unattended setup, pass --agent and --freshness.
 
 JSON
 $ acr install --json

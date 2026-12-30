@@ -98,9 +98,13 @@ func (p *TerminalPrompter) selectKeys(q Question, size func() unix.Winsize, read
 	multi := q.Kind == QuestionMultipleChoice
 	cursor := max(0, slices.IndexFunc(q.Options, func(o Option) bool { return !multi && (o.Selected || o.Value == q.Cancel) }))
 	var feedback string
-	outcome := "Cancelled. Nothing was written.\n"
+	var outcome string
 	defer func() {
-		err = errors.Join(err, p.write("\x1b[?1049l"+outcome))
+		// The command reports cancellation once, even if the terminal has gone away.
+		restore := p.write("\x1b[?1049l" + outcome)
+		if !answer.Cancelled || !errors.Is(restore, unix.EIO) && !errors.Is(restore, unix.ENXIO) {
+			err = errors.Join(err, restore)
+		}
 	}()
 	for enter := q.Prompt + "\n\x1b[?1049h"; ; enter = "" {
 		window := size()

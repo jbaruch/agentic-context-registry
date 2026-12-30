@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -76,27 +75,24 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	return result, err
 }
 
-func (application *Application) chooseSelection(ctx context.Context, requested []string, options []realizeapp.SelectionOption, note string) (*realizeapp.SelectionOption, error) {
-	question := Question{ID: "delivery-agent", Prompt: note + "\nWhich agents should ACR keep?", Kind: QuestionMultipleChoice}
-	for _, id := range requested {
-		question.Options = append(question.Options, Option{Value: id, Label: id, Selected: slices.Contains(options[0].Agents, id)})
+func (application *Application) chooseSelection(ctx context.Context, options []realizeapp.SelectionOption, note string) (*realizeapp.SelectionOption, error) {
+	question := Question{ID: "delivery-agent", Prompt: note + "\nWhich agents should ACR keep?", Kind: QuestionSingleChoice}
+	for i, option := range options {
+		agents := strings.Join(option.Agents, "+")
+		question.Options = append(question.Options, Option{Value: agents, Label: agents, Selected: i == 0})
 	}
-	for {
-		answer, err := application.prompter.Ask(ctx, question)
-		if err != nil || answer.Cancelled {
-			return nil, err
-		}
-		ids := setup.Union(answer.Values)
-		for _, option := range options {
-			if slices.Equal(ids, option.Agents) {
-				return &option, nil
+	answer, err := application.prompter.Ask(ctx, question)
+	if err != nil {
+		return nil, err
+	}
+	if !answer.Cancelled && len(answer.Values) == 1 {
+		for i, row := range question.Options {
+			if row.Value == answer.Values[0] {
+				return &options[i], nil
 			}
 		}
-		question.Prompt = "Choose one of the compatible selections:"
-		for _, option := range options {
-			question.Prompt += "\n" + strings.Join(option.Agents, ", ")
-		}
 	}
+	return nil, cancelledSetup()
 }
 
 func (application *Application) setupInstall(ctx context.Context, invocation *cli.Invocation) (*cli.PackageContents, error) {

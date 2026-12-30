@@ -651,6 +651,12 @@ func TestPickerConflictPartners(t *testing.T) {
 			if option.Value == partner {
 				continue
 			}
+			if option.Value == "antigravity" && partner != "codex" && partner != "claude-code" {
+				if !strings.Contains(option.explanation, "root AGENTS.md") {
+					t.Errorf("missing Antigravity host reason beside %s: %q", partner, option.Label)
+				}
+				continue
+			}
 			_, reason, hasConflict := strings.Cut(option.Label, " (")
 			want := conflicting[[2]string{option.Value, partner}]
 			if hasConflict != want || want && (!strings.Contains(reason, partner) || strings.Contains(reason, option.Value) || !strings.Contains(reason, "skills")) {

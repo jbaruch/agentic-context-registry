@@ -370,7 +370,7 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 // Losing the terminal can both cancel setup and prevent its final diagnostic.
 func diagnosticWriteFailure(err error) int {
 	var cancelled *Error
-	if errors.As(err, &cancelled) && cancelled.Code == "setup_cancelled" && errors.Is(err, context.Canceled) {
+	if errors.As(err, &cancelled) && cancelled.Code == "setup_cancelled" {
 		return cancelled.ExitCode
 	}
 	return ExitOperational

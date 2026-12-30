@@ -401,7 +401,7 @@ func TestPickerRestoresTTY(t *testing.T) {
 
 func assertPickerExit(t *testing.T, screen string, accepted bool) {
 	t.Helper()
-	want := "Cancelled. Nothing was written.\n"
+	want := ""
 	if accepted {
 		want = "Selected install.\n"
 	}
@@ -451,6 +451,9 @@ func TestPickerHangup(t *testing.T) {
 	p.enablePicker(slave, "xterm")
 	var screen bytes.Buffer
 	p.writer = frameWriter(func(frame []byte) (int, error) {
+		if _, err := slave.Write(frame); err != nil {
+			return 0, err
+		}
 		screen.Write(frame)
 		if bytes.Contains(frame, []byte("Esc")) {
 			return len(frame), master.Close()
@@ -461,7 +464,9 @@ func TestPickerHangup(t *testing.T) {
 	defer cancel()
 	root := t.TempDir()
 	_, stderr, exit := runSetupCLIContext(t, ctx, installedApplication(succeeding(), p, nil), "init", "--project", root)
-	assertPickerExit(t, screen.String(), false)
+	if !strings.Contains(screen.String(), "Esc") || strings.Count(stderr, "\n") != 1 {
+		t.Fatalf("hangup at %q: %q", &screen, stderr)
+	}
 	if ctx.Err() != nil || exit != cli.ExitUsage || !strings.Contains(stderr, "cancelled") || len(hashTree(t, root)) != 0 {
 		t.Fatalf("context %v, exit %d: %s, files %v", ctx.Err(), exit, stderr, hashTree(t, root))
 	}
@@ -829,18 +834,16 @@ func TestConfirmationEOF(t *testing.T) {
 				_, err = app.chooseDowngrade(ctx, inv)
 			default:
 				var host *realizeapp.SelectionOption
-				host, err = app.chooseSelection(ctx, []string{"codex", "antigravity"}, []realizeapp.SelectionOption{{Removed: "antigravity", Agents: []string{"codex"}}}, "")
-				if host != nil || err != nil {
+				host, err = app.chooseSelection(ctx, []realizeapp.SelectionOption{{Removed: "antigravity", Agents: []string{"codex"}}}, "")
+				if host != nil {
 					t.Fatalf("selected option %v: %v", host, err)
 				}
 			}
-			if question != "selection-conflict" {
-				var failure *cli.Error
-				if !errors.As(err, &failure) || failure.ExitCode != cli.ExitUsage || !strings.HasSuffix(failure.Code, "cancelled") {
-					t.Fatalf("expected cancellation: %v", err)
-				}
+			var failure *cli.Error
+			if !errors.As(err, &failure) || failure.ExitCode != cli.ExitUsage || !strings.HasSuffix(failure.Code, "cancelled") {
+				t.Fatalf("expected cancellation: %v", err)
 			}
-			if ctx.Err() != nil || !strings.Contains(screen.String(), "Cancelled. Nothing was written.") || len(hashTree(t, root)) != 0 {
+			if ctx.Err() != nil || len(hashTree(t, root)) != 0 {
 				t.Fatalf("EOF at %s: %s, %v", question, &screen, ctx.Err())
 			}
 		})
@@ -903,11 +906,14 @@ func TestManualAgentConflictRetry(t *testing.T) {
 	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"picker", "flags", "edit"} {
+	for _, mode := range []string{"picker", "flags", "edit", "escape"} {
 		interactive := mode != "flags"
 		root := t.TempDir()
 		var output bytes.Buffer
 		p := NewTerminalPrompter(strings.NewReader("claude-code,cursor,grok,copilot\n\n"), &output, interactive)
+		if mode == "escape" {
+			p = keyPrompt("\x1b", &output)
+		}
 		app := NewApplication(realizeapp.NewApplication(nil), p, machineWith("codex"), unreachableGitHub{})
 		args := []string{"install", "file:" + source, "--project", root, "--freshness", "none"}
 		if mode == "edit" {
@@ -916,10 +922,16 @@ func TestManualAgentConflictRetry(t *testing.T) {
 			}
 			args = []string{"init", "--project", root}
 		}
-		if !interactive {
+		if !interactive || mode == "escape" {
 			args = append(args, "--agent", "claude-code", "--agent", "cursor", "--agent", "grok", "--agent", "copilot")
 		}
 		_, stderr, exit := runSetupCLI(t, app, args...)
+		if mode == "escape" {
+			if exit != cli.ExitUsage || !strings.Contains(output.String(), "Which agents should ACR keep?") || !strings.Contains(stderr, "cancelled") || strings.Contains(stderr, "Remove grok:") || len(hashTree(t, root)) != 0 {
+				t.Fatalf("Esc exit %d: %s %s", exit, stderr, &output)
+			}
+			continue
+		}
 		if !interactive {
 			_, command, found := strings.Cut(stderr, "Remove grok: acr ")
 			if exit != cli.ExitUsage || !found {
@@ -1017,12 +1029,15 @@ func TestAntigravityPickerRequirements(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var screen bytes.Buffer
-			app := installedApplication(nil, keyPrompt("\x03", &screen), nil, "agy")
+			app := installedApplication(nil, keyPrompt("BBB\x03", &screen), nil, "agy")
 			inv := cli.Invocation{Command: cli.CommandInstall, ProjectDirectory: t.TempDir(), LockOnly: tc.lockOnly}
 			if tc.contents == nil {
 				inv.Command = cli.CommandInit
 			}
 			_, err := app.chooseSetup(t.Context(), inv, false, tc.contents)
+			if tc.contents == nil && !strings.Contains(screen.String(), "needs sharedSkills and a root AGENTS.md") {
+				t.Fatalf("missing focused explanation: %s", &screen)
+			}
 			_, row, found := strings.Cut(screen.String(), "] antigravity")
 			row, _, _ = strings.Cut(row, "\n")
 			if err == nil || !found || strings.Contains(row, "sharedSkills") != tc.sharing || strings.Contains(row, "AGENTS.md") != tc.rules {

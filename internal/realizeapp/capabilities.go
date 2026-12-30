@@ -37,7 +37,7 @@ type SelectionOption struct {
 	shared  bool
 }
 
-type SelectionChoice func(context.Context, []string, []SelectionOption, string) (*SelectionOption, error)
+type SelectionChoice func(context.Context, []SelectionOption, string) (*SelectionOption, error)
 
 func WithSelectionChoice(ctx context.Context, ask SelectionChoice) context.Context {
 	return context.WithValue(ctx, selectionChoiceKey{}, ask)
@@ -61,25 +61,24 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 			return realizationError(ctx, err, command)
 		}
 		if ask, _ := ctx.Value(selectionChoiceKey{}).(SelectionChoice); ask != nil && len(options) > 0 {
-			option, err := ask(ctx, project.Agents, options, refused.TextMessage())
+			option, err := ask(ctx, options, refused.TextMessage())
 			if err != nil {
 				return err
 			}
-			if option != nil {
-				project.Agents, project.SharedSkills = option.Agents, option.shared
-				refused = nil
-			}
-		}
-		if refused != nil {
+			project.Agents, project.SharedSkills = option.Agents, option.shared
+		} else {
 			if autoShare {
 				refused.Skills = skills
 			}
 			refused.WouldEnableSharing = !originalSharing && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
 			refused.Choices = SelectionCommands(ctx, options, refused.WouldEnableSharing)
 			failure := capabilityError(ctx, refused, command, true)
-			if cli.IsFirstInstall(ctx) && slices.ContainsFunc(refused.Combinations, func(c adapter.UnsupportedCombination) bool {
-				return c.Code != "" && c.Code != string(adapter.ConflictCursorRules) ||
-					(c.AdapterID == "grok" || c.AdapterID == "copilot") && (c.Kind == adapter.ArtifactScript || c.Kind == adapter.ArtifactSkill)
+			if cli.IsFirstInstall(ctx) && len(options) > 0 && slices.ContainsFunc(refused.Combinations, func(c adapter.UnsupportedCombination) bool {
+				switch adapter.ConflictKind(c.Code) {
+				case adapter.ConflictAntigravityRuleHost, adapter.ConflictGrokRuleHost, adapter.ConflictCopilotRuleHost:
+					return true
+				}
+				return (c.AdapterID == "grok" || c.AdapterID == "copilot") && c.Kind == adapter.ArtifactSkill
 			}) {
 				failure.ExitCode, failure.Code = cli.ExitUsage, "usage"
 			}
@@ -107,28 +106,33 @@ func selectionOptions(ctx context.Context, root *os.Root, project dependency.Pro
 	return VerifiedRemovals(project.Agents, refused.Combinations[0].AdapterID, func(ids []string) (valid, shared bool, err error) {
 		project.Agents = ids
 		project.SharedSkills = sharing || skills && slices.Contains(project.Agents, "antigravity")
-		check, err := selectionRefusal(ctx, root, project, packages, true)
-		var render *selectionRenderError
-		if errors.As(err, &render) && ctx.Err() == nil {
-			refused.SelectionNote = diagnostic.Escape(render.Error())
-			return false, false, nil
-		}
-		var conflict *cli.Error
-		if errors.As(err, &conflict) && conflict.Code == "realization_conflict" {
-			refused.SelectionNote = conflict.Message
-			return false, false, nil
-		}
-		if err != nil {
-			return false, false, err
-		}
-		if len(check.Combinations) != 0 {
-			if check.SelectionNote != "" {
-				refused.SelectionNote = check.SelectionNote
-			}
-			return false, false, nil
-		}
-		return true, project.SharedSkills, nil
+		valid, err = validSelection(ctx, root, project, packages, refused)
+		return valid, project.SharedSkills, err
 	})
+}
+
+func validSelection(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, refused *adapter.UnsupportedError) (bool, error) {
+	check, err := selectionRefusal(ctx, root, project, packages, true)
+	var render *selectionRenderError
+	if errors.As(err, &render) && ctx.Err() == nil {
+		refused.SelectionNote = diagnostic.Escape(render.Error())
+		return false, nil
+	}
+	var conflict *cli.Error
+	if errors.As(err, &conflict) && conflict.Code == "realization_conflict" {
+		refused.SelectionNote = conflict.Message
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(check.Combinations) != 0 {
+		if check.SelectionNote != "" {
+			refused.SelectionNote = check.SelectionNote
+		}
+		return false, nil
+	}
+	return true, nil
 }
 
 // VerifiedRemovals keeps the requested agents together except for a single

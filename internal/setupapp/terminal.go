@@ -64,7 +64,7 @@ func (prompter *TerminalPrompter) askTyped(ctx context.Context, question Questio
 		}
 		line, readErr := prompter.readLine(ctx)
 		if errors.Is(readErr, context.Canceled) || ctx.Err() != nil {
-			return Answer{Cancelled: true}, prompter.write("\nCancelled. Nothing was written.\n")
+			return Answer{Cancelled: true}, nil
 		}
 		if readErr != nil {
 			return Answer{}, diagnostic.WithAdvice(fmt.Errorf("read the answer to %q: %w", question.ID, readErr), "rerun with --non-interactive and pass the selection as flags")
