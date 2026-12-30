@@ -230,9 +230,8 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 }
 
 func classifyFailure(err error) *RunError {
-	var repair *dependency.ProjectRepairError
 	var local *dependency.LocalSourceError
-	if errors.As(err, &repair) || errors.As(err, &local) {
+	if errors.As(err, &local) {
 		return &RunError{Code: CodeUpdateFailed, ExitCode: 1, Outcome: freshness.OutcomeFailed, Err: err}
 	}
 	var engineConflict *realize.ConflictError
@@ -295,7 +294,7 @@ func projectRootNotice(root string) Notice {
 
 func projectStateLoadNotice(root string, err error) Notice {
 	if errors.Is(err, dependency.ErrMissingProjectWithLock) {
-		return noticef(CodeUpdateFailed, "agents.yaml is missing. Keep .agents/registry.lock. Restore the tracked project file with `git -C %s restore -- agents.yaml`, or recover your untracked copy from backup.", adapter.SingleQuote(root))
+		return noticef(CodeUpdateFailed, "agents.yaml is missing. Keep .agents/registry.lock. Restore the tracked project file with `%s`, or recover your untracked copy from backup.", cli.GitCommand(root, "restore", "--", "agents.yaml"))
 	}
 	if errors.Is(err, errSetupMissing) {
 		return Notice{Code: CodeUpdateFailed, Message: fmt.Sprintf("Project setup has not run. No project files changed. To set up this project, run `%s`.", cli.ProjectCommand(root, "acr", "init"))}
@@ -343,14 +342,6 @@ func failedLookup(err error) (source, command string) {
 }
 
 func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
-	var repair *dependency.ProjectRepairError
-	if errors.As(failure.Err, &repair) {
-		return Notice{Code: failure.Code, Message: repair.Error(), TextMessage: repair.TextMessage()}
-	}
-	var local *dependency.LocalSourceError
-	if errors.As(failure.Err, &local) || errors.Is(failure.Err, realizeapp.ErrNoAgentsSelected) {
-		return Notice{Code: failure.Code, Message: failure.Err.Error()}
-	}
 	if failure.Code == CodeConflict {
 		target := ""
 		var malformed *adapter.MalformedOutputError
@@ -364,6 +355,9 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	if errors.As(failure.Err, &replay) && strings.HasPrefix(replay.Source, "tessl:") {
 		message := fmt.Sprintf("Freshness could not replay the locked Tessl snapshot: %s. Retry the exact check with `%s`.", replay, cli.ProjectCommand(root, "acr", "check"))
 		return Notice{Code: failure.Code, Message: message}
+	}
+	if text := diagnostic.AdviceText(failure.Err); failure.Code == CodeUpdateFailed && text != "" {
+		return Notice{Code: failure.Code, Message: diagnostic.Escape(failure.Err.Error()), TextMessage: text}
 	}
 	if failure.Code != CodeOffline {
 		return failureNotice(failure.Code, root, policy)

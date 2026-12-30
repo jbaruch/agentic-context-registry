@@ -1,12 +1,10 @@
 package skillquality
 
 import (
-	"context"
 	json "encoding/json/v2"
 	"errors"
 	"regexp"
 
-	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -16,30 +14,6 @@ var errCodexActivity = diagnostic.WithAdvice(errors.New("Codex reported a tool, 
 
 // Codex can switch models by itself and says so only in this message.
 var codexReroute = regexp.MustCompile(`^model rerouted: \S+ -> (\S+)`)
-
-type codexRunner struct {
-	input      *cli.Invocation
-	executable string
-}
-
-func (r codexRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage) ([]byte, string, error) {
-	args := []string{"--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-user-config",
-		"--ignore-rules", "--skip-git-repo-check", "--web-search", "disabled",
-		"--no-read-memories", "--no-subagents", "--disable", "hooks", "--disable", "apps",
-		"--disable", "plugins", "--disable", "shell_tool", "--disable", "unified_exec",
-		"--disable", "multi_agent_v2", "--disable", "tool_suggest", "--disable", "memories",
-		"--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation",
-		"--disable", "goals", "--disable", "code_mode", "--disable", "remote_plugin",
-		"-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false",
-		"-c", `mcp_servers={}`, "-c", `default_permissions="review"`,
-		"-c", `permissions.review.filesystem={":workspace_roots"="read"}`,
-		"-c", "permissions.review.network.enabled=false"}
-	if model := r.input.SkillReviewModel; model != "" {
-		args = append(args, "--model", model)
-	}
-	args = append(args, "--json", "-")
-	return runNativeReview(ctx, r.input, agentReview{runner: "codex"}, r.executable, args, prompt, usage)
-}
 
 func (r *agentReview) codexEvent(kind string, fields map[string]any, line []byte) error {
 	switch kind {

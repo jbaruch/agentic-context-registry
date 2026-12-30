@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packagemode"
@@ -59,7 +60,7 @@ func readVendor(project, source string, existing *LockedDependency) (pkg Materia
 		}
 	} else {
 		locked = *existing
-		err = verifyLockedVendorTree(root, locked)
+		err = verifyLockedVendorTree(project, root, locked)
 	}
 	if err != nil {
 		return pkg, locked, err
@@ -74,13 +75,13 @@ func readVendor(project, source string, existing *LockedDependency) (pkg Materia
 	return MaterializedPackage{Root: root, Manifest: value}, locked, nil
 }
 
-func verifyLockedVendorTree(root string, locked LockedDependency) error {
+func verifyLockedVendorTree(project, root string, locked LockedDependency) error {
 	contentHash, err := HashVendorTree(root)
 	if err != nil {
 		return fmt.Errorf("verify vendored package %s: %w", locked.Source, err)
 	}
 	if contentHash != locked.ContentHash {
-		return diagnostic.WithAdvice(fmt.Errorf("content hash mismatch for %s: expected %s, found %s", locked.Source, locked.ContentHash, contentHash), "restore the vendored tree from version control or rerun 'acr migrate tessl --vendor-unmapped'")
+		return diagnostic.WithAdvice(fmt.Errorf("content hash mismatch for %s: expected %s, found %s", locked.Source, locked.ContentHash, contentHash), "restore the vendored tree from version control or rerun `"+cli.ProjectCommand(project, "acr", "migrate", "tessl", "--vendor-unmapped")+"`")
 	}
 	return nil
 }

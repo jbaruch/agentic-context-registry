@@ -61,14 +61,14 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 	for _, record := range inventory.Unsupported {
 		plan.Retained = append(plan.Retained, migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
 	}
-	sharedEdits, sharedRetained, sharedBlockers, err := sharedSurfacePlan(snapshot, inventory, ledger)
+	sharedEdits, sharedRetained, sharedBlockers, err := sharedSurfacePlan(projectDirectory, snapshot, inventory, ledger)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
 	}
 	plan.Edits = append(plan.Edits, sharedEdits...)
 	plan.Retained = append(plan.Retained, sharedRetained...)
 	blockers = append(blockers, sharedBlockers...)
-	canonicalMCP, mcpRetained, mcpBlockers := mcpRetirementDecisions(inventory)
+	canonicalMCP, mcpRetained, mcpBlockers := mcpRetirementDecisions(projectDirectory, inventory)
 	plan.Retained = append(plan.Retained, mcpRetained...)
 	blockers = append(blockers, mcpBlockers...)
 	for _, host := range finalizationConfigHosts() {
@@ -126,12 +126,12 @@ func planFinalization(projectDirectory string, inventory migrate.Report, ledger 
 			}
 			switch {
 			case !owned:
-				blockers = append(blockers, mcpOwnershipBlocker(entry, reason))
+				blockers = append(blockers, mcpOwnershipBlocker(projectDirectory, entry, reason))
 				plan.Retained = append(plan.Retained, migrate.RetentionRecord{
 					Path: host.path, Kind: "structured-entry", ID: entry.Container + "." + entry.Key, Reason: reason,
 				})
 			case !addressable:
-				blockers = append(blockers, mcpLayoutBlocker(entry))
+				blockers = append(blockers, mcpLayoutBlocker(projectDirectory, entry))
 				plan.Retained = append(plan.Retained, migrate.RetentionRecord{
 					Path: host.path, Kind: "structured-entry", ID: entry.Container + "." + entry.Key, Reason: "unsupported-representation",
 				})
@@ -304,8 +304,9 @@ func ensureFinalizationTracked(projectDirectory string, state dependency.State) 
 		}
 	}
 	if !tracked["tessl.json"] {
-		const message = "tessl.json is not tracked by Git\nrun `git add tessl.json && git commit` first — the committed manifest is the only undo for finalization (`git checkout tessl.json && tessl install`)."
-		return true, &Error{Code: "finalization_blocked", Message: strings.ReplaceAll(message, "\n", "; "), TextMessage: message, Remedy: "git add tessl.json && git commit", Actionable: true}
+		remedy := cli.GitCommand(projectDirectory, "add", "tessl.json") + " && " + cli.GitCommand(projectDirectory, "commit")
+		message := "tessl.json is not tracked by Git\nrun `" + remedy + "` first so you can restore the committed manifest and reinstall Tessl in this project."
+		return true, &Error{Code: "finalization_blocked", Message: strings.ReplaceAll(message, "\n", "; "), TextMessage: message, Remedy: remedy, Actionable: true}
 	}
 	var untracked []string
 	for _, locked := range state.Lock.Dependencies {
@@ -348,10 +349,10 @@ func ensureFinalizationTracked(projectDirectory string, state dependency.State) 
 		if len(untracked) > 1 {
 			lines = append(lines, fmt.Sprintf("and %d more", len(untracked)-1))
 		}
-		remedy := "git add .agents/vendor && git commit"
+		remedy := cli.GitCommand(projectDirectory, "add", ".agents/vendor") + " && " + cli.GitCommand(projectDirectory, "commit")
 		if ignoredBy != "" {
 			lines = append(lines, "the surviving ignore pattern "+migrate.DiagnosticToken(ignoredBy)+" hides the vendor tree")
-			remedy = "replace the surviving .gitignore pattern identified above with /.agents/* and !/.agents/vendor/, then run git add .agents/vendor && git commit"
+			remedy = "replace the surviving .gitignore pattern identified above with /.agents/* and !/.agents/vendor/, then run " + remedy
 		} else {
 			lines = append(lines, "track the vendor tree before finalization")
 		}
@@ -440,7 +441,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 	// Build the registry.lock edit from the same exclusion snapshot that
 	// the transaction will apply, while holding the shared Git claim.
 	next := *state
-	const retryFinalization = "review and reconcile the reported change, then preview with 'acr migrate tessl --finalize --dry-run' and your original options before retrying finalization"
+	retryFinalization := "review and reconcile the reported change, then preview with `" + migrationCommand(projectDirectory, "--finalize", "--dry-run") + "` and your original mapping options before retrying finalization"
 	err = realize.ApplyFileTransactionWithGitExclusion(ctx, projectDirectory, ledger, func(ledger realize.Ledger) ([]realize.FileTransactionEdit, error) {
 		project, err := realize.OpenProjectRoot(projectDirectory)
 		if err != nil {
@@ -492,7 +493,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 			remedy := retryFinalization
 			var incomplete *realize.IncompleteRecoveryError
 			if errors.As(err, &incomplete) {
-				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then rerun 'acr migrate tessl --finalize' with the same options to retry recovery", migrate.DiagnosticToken(incomplete.JournalDir))
+				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then repeat the original finalization command to retry recovery", migrate.DiagnosticToken(incomplete.JournalDir))
 			}
 			return nil, recoveryError(cli.CodeFinalizationConflict, err.Error(), remedy, err)
 		}

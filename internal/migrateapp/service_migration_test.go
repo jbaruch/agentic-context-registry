@@ -138,7 +138,7 @@ func TestResolveStatePreservesReusedDeclarationMetadata(t *testing.T) {
 	}
 	mappings := []migrate.Mapping{{From: "example/pkg", Source: source, Requested: "latest", Explicit: true}}
 
-	desired, _, err := newService(&migrationGitHub{}).resolveState(context.Background(), existing, mappings, nil)
+	desired, _, err := newService(&migrationGitHub{}).resolveState(context.Background(), t.TempDir(), existing, mappings, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestCompatibleProjectStateRejectsDisagreement(t *testing.T) {
 		Project: dependency.Project{Agents: []string{"cursor"}, Dependencies: []dependency.Declaration{{Source: "github:two/pkg", Requested: "latest"}}},
 	}
 	var migrationErr *Error
-	if err := compatibleProjectState(existing, desired); !errors.As(err, &migrationErr) || migrationErr.Code != "project_state_conflict" {
+	if err := compatibleProjectState("", existing, desired); !errors.As(err, &migrationErr) || migrationErr.Code != "project_state_conflict" {
 		t.Fatalf("error = %#v", err)
 	}
 }
@@ -580,8 +580,8 @@ func TestSourceNotAPackageIsNamed(t *testing.T) {
 	cause := errors.New("validate downloaded github:example/pkg package: open agent-plugin.yaml: file does not exist")
 	var migrationErr *Error
 	err := classifyResolutionError("github:example/pkg", cause)
-	const remedy = "complete producer stage 0: run 'acr migrate tessl-plugin' in the producer repository, publish a stable release with 'acr publish', then re-run 'acr migrate tessl'"
-	const message = `"github:example/pkg" is not an ACR package: validate downloaded github:example/pkg package: open agent-plugin.yaml: file does not exist; ` + remedy
+	remedy := sourceNotPublishedRemedy
+	message := `"github:example/pkg" is not an ACR package: validate downloaded github:example/pkg package: open agent-plugin.yaml: file does not exist; ` + remedy
 	if !errors.As(err, &migrationErr) || migrationErr.Code != "source_not_a_package" || migrationErr.Message != message || strings.Contains(migrationErr.Message, `\`) || migrationErr.Remedy != remedy || !errors.Is(err, cause) {
 		t.Fatalf("error = %#v", err)
 	}

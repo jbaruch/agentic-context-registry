@@ -161,7 +161,7 @@ func TestOfflineHeldProjectRecovery(t *testing.T) {
 					}
 					output.Reset()
 					code = cli.New(&output, &output, app, cli.Build{Version: "test"}).Run(t.Context(), []string{"check", "--project", project, "--json"})
-					if code != 1 || !strings.Contains(output.String(), `"code":"local_source_unauthorized"`) {
+					if code != 1 || !strings.Contains(output.String(), `"code":"local_source_unauthorized"`) || !strings.Contains(output.String(), "github:owner/plugin: unexpected DownloadArchive") || !strings.Contains(output.String(), "file:absent") {
 						t.Errorf("lost local refusal before offline package: exit %d: %s", code, output.String())
 					}
 				}

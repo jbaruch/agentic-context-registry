@@ -60,7 +60,7 @@ printf '%s\n' "$@" > "$0.args"
 			if tc.name == "interrupt" {
 				body += interruptReview + blockReview(t, path)
 			}
-			if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+			if err := writeExecutable(path, []byte(body)); err != nil {
 				t.Fatal(err)
 			}
 			writeFile(t, path+".events", tc.stream)

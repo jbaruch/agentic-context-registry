@@ -72,9 +72,9 @@ func TestOutdatedTextSummaryCountsActionableRowsSeparately(t *testing.T) {
 		t.Fatalf("Run(outdated) stdout = %q, want the held row excluded from the count", output)
 	}
 	for _, want := range []string{
-		siblingSourc + " v2.0.0 -> v2.1.0\nRun acr update " + siblingSourc + " --project '" + root + "'",
+		siblingSourc + " v2.0.0 -> v2.1.0\nRun " + cli.ProjectCommand(root, "acr", "update", siblingSourc),
 		heldSource + " " + heldTag + " (held after rolling back " + rejectedTag + ")",
-		"github:owner/beyond " + heldTag + " (held after rolling back " + rejectedTag + "). v1.4.1 is available.\nRun acr resume github:owner/beyond --project '" + root + "'",
+		"github:owner/beyond " + heldTag + " (held after rolling back " + rejectedTag + "). v1.4.1 is available.\nRun " + cli.ProjectCommand(root, "acr", "resume", "github:owner/beyond"),
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("outdated = %q, missing %q", output, want)
@@ -177,7 +177,7 @@ func TestHoldJSONStdoutDistinctFromTextNotices(t *testing.T) {
 				t.Fatalf("held row = %#v", row)
 			}
 		case "beyond-barrier":
-			if row.Hold == nil || row.ResumeCommand != "acr resume "+row.Source+" --project '"+root+"'" || !strings.Contains(row.Notice, row.ResumeCommand) {
+			if row.Hold == nil || row.ResumeCommand != cli.ProjectCommand(root, "acr", "resume", row.Source) || !strings.Contains(row.Notice, row.ResumeCommand) {
 				t.Fatalf("beyond-barrier row = %#v", row)
 			}
 		default:
@@ -192,7 +192,7 @@ func TestDependencyCommandsQuoteProjectAndSource(t *testing.T) {
 		{Source: "github:owner/plugin#demo", Status: OutdatedUpdate, LatestTag: "v2.0.0"},
 	}}
 	output := outdatedMessage(report, "Sam's Project")
-	if !strings.Contains(output, "not locked -> v2.0.0\nRun acr update github:owner/plugin#demo --project 'Sam'\"'\"'s Project'") {
+	if !strings.Contains(output, "not locked -> v2.0.0\nRun "+cli.ProjectCommand("Sam's Project", "acr", "update", "github:owner/plugin#demo")) {
 		t.Fatalf("outdated = %q", output)
 	}
 
@@ -357,7 +357,7 @@ func TestUnlockedDescriptions(t *testing.T) {
 		{"vendor:owner/plugin", "vendored", "vendor:owner/plugin: not locked"},
 	} {
 		row := DependencyStatus{Declaration: Declaration{Source: tc.source, Requested: tc.request}}
-		got := projectNextSteps("-demo", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}, false).message()
+		got := projectNextSteps("-demo", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).message()
 		if !strings.Contains(got, tc.want) || !strings.Contains(got, "--project=-demo") {
 			t.Errorf("%s: %s", tc.source, got)
 		}
@@ -367,7 +367,7 @@ func TestUnlockedDescriptions(t *testing.T) {
 func TestProjectControlCharactersInRecovery(t *testing.T) {
 	t.Parallel()
 	row := DependencyStatus{Declaration: Declaration{Source: heldSource, Requested: "latest"}}
-	got := projectNextSteps("-bad\nproj", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}, false).recovery
+	got := projectNextSteps("-bad\nproj", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).recovery
 	if strings.Contains(got, "-bad\nproj") || !strings.Contains(got, `\012`) {
 		t.Fatal(got)
 	}
@@ -500,7 +500,7 @@ func TestTwoMissingDirectoriesOfferNoUninstall(t *testing.T) {
 	declare := func(name string) Declaration {
 		return Declaration{Source: "github:owner/" + name, Requested: RequestedLocal, Path: name}
 	}
-	list := projectNextSteps(t.TempDir(), State{Project: Project{Dependencies: []Declaration{declare("one"), declare("two")}}}, false)
+	list := projectNextSteps(t.TempDir(), State{Project: Project{Dependencies: []Declaration{declare("one"), declare("two")}}})
 	if strings.Count(list.recovery, "is missing or inaccessible.") != 2 || strings.Contains(list.recovery, "uninstall") {
 		t.Fatal(list.recovery)
 	}
@@ -659,28 +659,6 @@ func TestListRepair(t *testing.T) {
 						t.Fatalf("%v advice differs from list:\n%s\nwant:\n%s", args, got, report)
 					}
 				}
-				checkJSON := func(exit int, args ...string) {
-					t.Helper()
-					got := run(exit, append(args, "--json")...)
-					var envelope struct {
-						Result struct {
-							Notices  []cli.Notice
-							FollowUp string
-						}
-						Error struct{ Message string }
-					}
-					if err := json.Unmarshal([]byte(got), &envelope); err != nil {
-						t.Fatal(err, got)
-					}
-					for _, notice := range envelope.Result.Notices {
-						if strings.HasSuffix(notice.Message, strings.ReplaceAll(report, "\n", "; ")) {
-							return
-						}
-					}
-					if envelope.Result.FollowUp != report && !strings.HasSuffix(envelope.Error.Message, strings.ReplaceAll(report, "\n", "; ")) {
-						t.Fatalf("%v JSON advice differs from list: %s", args, got)
-					}
-				}
 				checkAdvice(0, "freshness", "run", "--policy", "outdated")
 				if tc.name != "local unusable store" {
 					// This local authorization succeeds without repairing any sibling.
@@ -693,7 +671,11 @@ func TestListRepair(t *testing.T) {
 						t.Fatal("repeated local reminder")
 					}
 					checkAdvice(0, "uninstall", "github:owner/other", "--lock-only")
-					checkJSON(0, "install", "file:"+other, "--lock-only")
+					got := run(0, "install", "file:"+other, "--lock-only", "--json")
+					var envelope struct{ Result struct{ FollowUp string } }
+					if err := json.Unmarshal([]byte(got), &envelope); err != nil || envelope.Result.FollowUp != report {
+						t.Fatalf("lock-only JSON follow-up: %v, %s", err, got)
+					}
 				}
 				if tc.name == "local edited" && len(agents) == 0 {
 					got := run(1, "freshness", "run", "--policy", "install")
@@ -701,28 +683,6 @@ func TestListRepair(t *testing.T) {
 						t.Fatal(got)
 					}
 					return
-				}
-				if tc.prerequisite != "" || strings.Contains(report, "To authorize and refresh") || tc.name == "local unauthorized" {
-					before := localStateBytes(t, project)
-					checkAdvice(1, "install")
-					if tc.name == "local unauthorized" || tc.name == "vendor missing" {
-						const source = "tessl:acme/new@1.2.3"
-						got := run(1, "install", source, "--dry-run")
-						if !strings.Contains(got, report) || strings.Count(got, source) != 1 ||
-							!strings.HasSuffix(got, "acr install --dry-run --project '"+project+"' -- "+source) {
-							t.Errorf("expected the on-disk repairs then the original install: %s", got)
-						}
-					}
-					checkJSON(1, "install", "--lock-only")
-					checkAdvice(1, "freshness", "run", "--policy", "install")
-					got := run(1, "freshness", "run", "--policy", "install")
-					if !strings.Contains(got, "The last update check failed. No new check ran.\n"+report) {
-						t.Errorf("throttled repair: %s", got)
-					}
-					checkJSON(1, "freshness", "run", "--policy", "install")
-					if after := localStateBytes(t, project); !slices.Equal(before, after) {
-						t.Fatalf("refusal changed dependency state: %v", after)
-					}
 				}
 				switch tc.name {
 				case "local missing rule", "local renamed", "local missing", "vendor missing", "vendor unlocked missing", "vendor unlocked missing rule":
@@ -742,12 +702,6 @@ func TestListRepair(t *testing.T) {
 				lines := strings.Split(report, "\n")
 				_, install, ok := strings.Cut(lines[len(lines)-1], "To repair, run ")
 				want := cli.ProjectCommand(project, "acr", "install")
-				if tc.name == "local unauthorized" {
-					want = cli.ProjectCommand(project, "acr", "install", "file:"+path)
-					if strings.Count(report, "acr install") != 1 {
-						t.Fatal(report)
-					}
-				}
 				if !ok || install != want {
 					t.Fatal(report)
 				}
@@ -759,14 +713,14 @@ func TestListRepair(t *testing.T) {
 					}
 					return string(out)
 				}
-				if tc.name == "local edited sibling" {
+				if tc.name == "local edited sibling" || tc.name == "local unauthorized" {
 					authorize, ok := strings.CutPrefix(lines[len(lines)-2], "1. To authorize and refresh this directory, run ")
 					if !ok || !strings.Contains(authorize, "--lock-only") || !strings.HasPrefix(lines[len(lines)-1], "2. ") {
 						t.Fatal(report)
 					}
 					result := execute(authorize)
 					advice, _, _ := strings.Cut(run(0, "list"), "\n\n")
-					if !strings.Contains(result, advice) || strings.Contains(result, "acr realize") {
+					if tc.name == "local edited sibling" && (!strings.Contains(result, advice) || strings.Contains(result, "acr realize")) {
 						t.Fatal(result)
 					}
 				}

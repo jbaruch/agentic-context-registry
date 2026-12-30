@@ -107,9 +107,8 @@ Finalization requires tracked Tessl evidence so the original tool can be restore
 ACR passes the selected SKILL.md, rubric and response schema to the native
 review CLI over stdin. The runner starts in a private empty directory outside
 the project, skill and Git checkouts. ACR checks the 100-skill project limit
-before starting a session. If the agent itself fails, for example on login,
-quota, model or isolation, ACR starts no further reviews. A timeout, a tool call
-or an unusable answer affects one skill, and the next one still runs. ACR
+before starting a session. A failed isolation check stops the project. A tool call,
+refusal, turn limit or truncated answer affects only the current skill. ACR
 bounds time and output, rejects reported tool activity and removes the directory
 on return.
 
@@ -127,12 +126,15 @@ history. ACR keeps the user's login and adds no review database. ACR ends
 the review immediately on a failed Claude inventory check or a reported tool,
 permission, subagent or hook action. It recognizes actions by their protocol
 type or populated call-specific fields, including in unfamiliar events. Token
-accounting alone leaves the review eligible for scoring. Activity takes precedence
-over runner failures. At exit 0, stderr warnings do not affect the result. At a
-nonzero exit, a named login, quota or model failure from the stream or stderr
-takes precedence over a parse error. Otherwise ACR reports the parse error, exit
-status and compatibility advice. Stopping the review cannot undo an action
-the native CLI already allowed.
+accounting alone leaves the review eligible for scoring. ACR rejects reported
+activity even after a complete answer. Otherwise a valid review keeps its score
+if the CLI exits with an error, and ACR reports the exit.
+A login, quota or model failure stops the project even if the stream is malformed
+or the session times out. Stderr contributes a diagnosis only on a failed exit.
+A timeout alone or a clean exit with an unusable answer lets the next skill run.
+Other unexplained failed exits stop the project. ACR sums Cursor and Copilot
+per-call token counts. Session totals replace the counts they cover.
+Stopping the review cannot undo an action the native CLI already allowed.
 
 Global hooks can run before the model sees the skill or outside the model's
 tool stream. Antigravity hooks can change the prompt, Grok hooks can send

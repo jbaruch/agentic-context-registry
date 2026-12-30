@@ -861,14 +861,6 @@ func assertRootBytecodeCaches(t *testing.T, projectRoot string, roots []string, 
 	}
 }
 
-func TestUninstallLockOnlyKeepsBothSteps(t *testing.T) {
-	got := uninstallMessage(UninstallResult{Source: firstSource, followUp: "To repair, run `acr install`", unselected: []string{"codex"}}, false, true)
-	repair, cleanup := strings.Index(got, "To repair, run `acr install`"), strings.Index(got, "acr realize --agent codex")
-	if repair < 0 || cleanup < repair {
-		t.Fatalf("repair a sibling, then remove leftover outputs: %s", got)
-	}
-}
-
 func TestUninstallLockOnlySharedSkill(t *testing.T) {
 	for _, agent := range []string{"antigravity", "grok"} {
 		t.Run(agent, func(t *testing.T) {
