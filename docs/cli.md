@@ -452,7 +452,7 @@ valid answer keeps its score even if the CLI then exits with an error. ACR
 reports this on one line and in the JSON field `exit_warning`.
 A named login, quota or model failure stops the project, even after a bad stream
 line or a timeout. ACR also checks stderr for these diagnoses on a failed exit,
-ignoring lines about MCP servers.
+ignoring failed logins to MCP servers.
 Other failed exits stop the project when the answer is unusable. A clean exit
 with an unusable answer lets the next skill run. Only an explicit rerun sends
 another review prompt.

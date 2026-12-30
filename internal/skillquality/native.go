@@ -117,7 +117,7 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 		}
 	}
 	review.exit = cmd.Wait()
-	review.deadline, review.stderr = ctx.Err(), stderr.failure
+	review.deadline, review.stderr = ctx.Err(), stderr.diagnosis()
 	// A descendant holding stderr or a stream ACR cut short gives no native exit diagnosis.
 	if errors.Is(review.exit, exec.ErrWaitDelay) || errors.Is(review.streamErr, errStreamLimit) && cmd.ProcessState.ExitCode() < 0 {
 		review.exit = nil
@@ -172,29 +172,32 @@ func copyCursorTeam(destination string) error {
 	return nil
 }
 
-// Keep the unfinished line to recognize a diagnostic across writes. A line about
-// an MCP server says nothing about the agent's own account.
+// Judge whole lines. A failed MCP server login says nothing about the agent's account.
 type reviewStderr struct {
 	tail    string
 	failure attemptFailure
 }
 
 func (s *reviewStderr) Write(p []byte) (int, error) {
-	if s.failure == "quota exhausted" {
-		return len(p), nil
-	}
 	lines := strings.Split(s.tail+string(p), "\n")
-	for _, line := range lines {
-		if strings.Contains(strings.ToLower(line), "mcp") {
-			continue
-		}
-		if cause := classifyNativeFailure(line); cause != errAgentFailed && (s.failure == "" || cause != "authentication failed") {
-			s.failure = cause
-		}
+	last := len(lines) - 1
+	for _, line := range lines[:last] {
+		s.failure = s.after(line)
 	}
-	last := lines[len(lines)-1]
-	s.tail = strings.Clone(last[max(0, len(last)-1024):])
+	s.tail = strings.Clone(lines[last][max(0, len(lines[last])-64<<10):])
 	return len(p), nil
+}
+
+// diagnosis includes a last line that ended without a newline.
+func (s *reviewStderr) diagnosis() attemptFailure { return s.after(s.tail) }
+
+func (s *reviewStderr) after(line string) attemptFailure {
+	cause := classifyNativeFailure(line)
+	login := cause == "authentication failed"
+	if s.failure == "quota exhausted" || cause == errAgentFailed || login && (s.failure != "" || strings.Contains(strings.ToLower(line), "mcp")) {
+		return s.failure
+	}
+	return cause
 }
 
 // Classify native diagnostics only. Assistant answers can quote these messages.

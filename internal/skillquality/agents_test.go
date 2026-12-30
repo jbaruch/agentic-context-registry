@@ -686,13 +686,14 @@ func TestProjectReviewOutcomes(t *testing.T) {
 		type scenario struct{ name, stream, warning, clean, failed string }
 		const score = "score"
 		const crash = "exited unsuccessfully"
-		const mcpWarning = "warning: MCP authentication failed"
+		const mcpWarning = "warning: authentication failed for MCP server demo"
 		tests := []scenario{
 			{"empty", "", mcpWarning, "unexpected EOF", crash},
 			{"malformed", "{bad", "", "invalid native review response", crash},
 			{"unterminated", unterminated, mcpWarning, "unexpected EOF", crash},
 			{"partial", prefix + fmt.Sprintf(a.answer, `"{"`) + end, mcpWarning, "truncated JSON review", "truncated JSON review"},
 			{"partial with quota", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "quota exhausted", "truncated JSON review", "quota exhausted"},
+			{"partial with model", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "unknown model: mcp-review\n", "truncated JSON review", "unknown model"},
 			{"invalid", prefix + fmt.Sprintf(a.answer, `"{}"`) + end, "", "missing field", crash},
 			{"duplicate", prefix + frame + "\n" + frame + end, "", "invalid native review response", crash},
 			{"full", full, mcpWarning, score, score},
@@ -731,8 +732,10 @@ func TestProjectReviewOutcomes(t *testing.T) {
 						if calls == 2 {
 							events = tc.stream
 							var stderr reviewStderr
-							stderr.Write([]byte(tc.warning))
-							r.stderr = stderr.failure
+							for _, b := range []byte(tc.warning) {
+								stderr.Write([]byte{b})
+							}
+							r.stderr = stderr.diagnosis()
 							if status != "clean" {
 								r.exit = errors.New(status)
 							}
@@ -759,7 +762,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 						t.Fatal(out, stderr)
 					}
 					middle := rows[1]
-					stop := want == crash || want == a.diagnosis || want == "quota exhausted" || want == "authentication failed" || want == "inventory"
+					stop := want == crash || want == a.diagnosis || want == "quota exhausted" || want == "authentication failed" || want == "unknown model" || want == "inventory"
 					if stop {
 						if calls != 2 || rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "middle/SKILL.md") {
 							t.Fatal(stderr)
