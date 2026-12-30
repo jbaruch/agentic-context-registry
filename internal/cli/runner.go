@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -177,6 +178,13 @@ func ReportNotice(ctx context.Context, notice Notice) bool {
 		*notices = append(*notices, notice)
 	}
 	return ok
+}
+
+// NoticeReported reports whether a nested operation already reported a notice
+// with this code during the running command.
+func NoticeReported(ctx context.Context, code string) bool {
+	notices, _ := ctx.Value(noticeContextKey{}).(*[]Notice)
+	return notices != nil && slices.ContainsFunc(*notices, func(notice Notice) bool { return notice.Code == code })
 }
 
 // installSourceError enriches only the refusal of the supplied bare source.

@@ -72,11 +72,15 @@ func (in Invocation) AuthorCommand() diagnostic.CommandLine {
 			args = append(args, "--finalize")
 		}
 	}
-	if in.Command == CommandMigrate && in.Subcommand == "tessl-plugin" && in.ACROnly {
-		args = append(args, "--acr-only")
+	if in.Command == CommandMigrate && in.Subcommand == "tessl-plugin" {
+		if in.ACROnly {
+			args = append(args, "--acr-only")
+		}
 		flag("--repository", in.Repository)
-		flag("--package-version", in.PackageVersion)
-		flag("--conversion-input", in.ConversionInput)
+		if in.ACROnly {
+			flag("--package-version", in.PackageVersion)
+			flag("--conversion-input", in.ConversionInput)
+		}
 	}
 	if (in.Command == CommandPublish || in.Command == CommandMigrate) && in.DryRun {
 		args = append(args, "--dry-run")

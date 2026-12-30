@@ -500,6 +500,17 @@ func LockMatchesRollbackProject(root *os.Root) bool {
 	return err == nil && files[1].BeforeExists
 }
 
+// LockImageFits reports whether contents decode as a lock that agrees with
+// project, pins source and records generated files, so restoring it would let
+// that source be removed.
+func LockImageFits(project Project, contents []byte, source string) bool {
+	lock := Lockfile{}
+	if yaml.Unmarshal(contents, &lock) != nil || migrateState(&project, &lock) != nil || validateState(project, lock) != nil {
+		return false
+	}
+	return lock.Realization != nil && slices.ContainsFunc(lock.Dependencies, func(locked LockedDependency) bool { return locked.Source == source })
+}
+
 func loadRootStateFiles(projectRoot *os.Root, includeLock bool, projectImage []byte, edit bool) (State, []realize.StateFile, error) {
 	project := Project{SchemaVersion: BaselineSchemaVersion}
 	lock := Lockfile{SchemaVersion: BaselineSchemaVersion}

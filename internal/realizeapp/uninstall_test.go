@@ -224,7 +224,7 @@ func TestUninstallLockOnlyWarnsAboutHooks(t *testing.T) {
 		}
 		stdout, stderr, code := runCLI(t, app, args...)
 		if code != 0 || !strings.Contains(stdout, "hooks") || !strings.Contains(stdout, "still on disk") ||
-			!strings.Contains(stdout, "acr realize --project '"+root+"'") || !strings.Contains(stdout, "to remove") {
+			!strings.Contains(stdout, "acr realize --project '"+root+"'") || !strings.Contains(stdout, "To remove them, run") {
 			t.Fatalf("uninstall exit %d: %s %s", code, stdout, stderr)
 		}
 	}

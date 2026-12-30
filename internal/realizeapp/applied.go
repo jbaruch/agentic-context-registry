@@ -256,11 +256,17 @@ func (d deliveredArtifacts) has(target realize.Target) bool {
 	return slices.ContainsFunc(target.Entries, func(e realize.Entry) bool { return d[[3]string{e.Source, e.ArtifactID, e.Adapter}] })
 }
 
+// blockedFailure opens with how many files are in the way and, when the caller
+// knows it, what was or was not written.
 func blockedFailure(paths adapter.BlockedOutputs, status, command string) *cli.Error {
-	message := paths.Error() + "\nMove the listed files elsewhere, then run\n" + command
-	if status != "" {
-		message = status + "\n" + message
+	message := fmt.Sprintf("%d files are in the way.", len(paths))
+	if len(paths) == 1 {
+		message = "1 file is in the way."
 	}
+	if status != "" {
+		message += " " + status
+	}
+	message += "\n" + paths.Error() + "\nMove the listed files elsewhere, then run\n" + command
 	return &cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: paths, Message: message}
 }
 

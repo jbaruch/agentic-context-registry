@@ -395,6 +395,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
+	if beforeFiles[0].BeforeExists {
+		report.AgentsSchemaFrom = existing.Project.SchemaVersion
+		if existing.UpgradeFrom != 0 {
+			report.AgentsSchemaFrom = existing.UpgradeFrom
+		}
+	}
 	for _, path := range localPaths {
 		report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "local-lock-recovery", Path: path})
 	}

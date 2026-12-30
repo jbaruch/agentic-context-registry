@@ -857,6 +857,41 @@ func TestManagedEditRecovery(t *testing.T) {
 	}
 }
 
+func TestUpdateChangedLocalRecovery(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	project, source := t.TempDir(), filepath.Join(t.TempDir(), "My Plugin")
+	writeFixture(t, filepath.Join(source, manifest.Filename), []byte("schemaVersion: 1\nname: owner/plugin\nversion: 1.0.0\nsource:\n  repository: https://github.com/owner/plugin\nartifacts:\n  rules:\n    - id: guidance\n      path: guidance.md\n      activation:\n        mode: always\n"), 0644)
+	rule := filepath.Join(source, "guidance.md")
+	writeFixture(t, rule, []byte("original\n"), 0644)
+	app := NewApplication(noRemote{})
+	if err := dependency.WriteState(project, dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex"}, Freshness: "none"},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := runCLI(t, app, "install", "file:"+source, "--project", project); code != 0 {
+		t.Fatal(stderr)
+	}
+	writeFixture(t, rule, []byte("changed\n"), 0644)
+	out, stderr, code := runCLI(t, app, "update", "--project", project)
+	if code != cli.ExitOperational || strings.Contains(out+stderr, "unchanged") || strings.Contains(stderr, "acr realize") ||
+		!strings.Contains(stderr, source) || !strings.Contains(stderr, "acr install --project '"+project+"'") {
+		t.Fatalf("update exit %d: %s%s", code, out, stderr)
+	}
+	_, preview, exit := runCLI(t, app, "update", "--dry-run", "--project", project)
+	if exit != cli.ExitOperational || !strings.Contains(preview, "No dependency changes were written") {
+		t.Fatalf("preview exit %d: %s", exit, preview)
+	}
+	runPrintedRecovery(t, app, project, preview)
+	if _, stderr, code := runCLI(t, app, "check", "--project", project); code != 0 {
+		t.Fatalf("check after recovery: %s", stderr)
+	}
+	if !strings.Contains(preview, "writes") {
+		t.Fatalf("missing write notice: %s", preview)
+	}
+}
+
 func TestSharedEditRecovery(t *testing.T) {
 	t.Parallel()
 	project, _, app := freshCheckout(t, []byte(committedProjectText))

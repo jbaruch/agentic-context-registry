@@ -147,7 +147,7 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 			if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
 				t.Fatal("refusal changed project files")
 			}
-			if !strings.Contains(diag, "which files and hooks it owns") || !strings.Contains(diag, "registrations in shared files") || strings.Contains(diag, note) {
+			if !strings.Contains(diag, "which files and hooks it owns") || !strings.Contains(diag, "Rebuild the lock, then retry:\nacr install --project ") || strings.Contains(diag, "registrations in shared files") || strings.Contains(diag, note) {
 				t.Fatal(diag)
 			}
 			for _, command := range []string{"install", "uninstall"} {

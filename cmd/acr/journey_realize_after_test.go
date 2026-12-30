@@ -785,7 +785,7 @@ func TestInstallDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 		for _, command := range []string{"install", "realize"} {
 			out := project.run(4, command, "--non-interactive")
 			project.assertUnchanged(before, command)
-			if !strings.Contains(out.stderr, tc.detail) ||
+			if !strings.Contains(out.stderr, tc.detail) || !strings.Contains(out.stderr, "1 file is in the way. Nothing was written.\n- .agent/hooks.json: ") ||
 				strings.Count(out.stderr, "\n"+cli.ProjectCommand(project.root, "acr", "install")) != 1 {
 				t.Errorf("%s with %s: %s", command, tc.config, out.stderr)
 			}

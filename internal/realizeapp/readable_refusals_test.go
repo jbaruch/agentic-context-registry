@@ -1,0 +1,175 @@
+package realizeapp
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
+)
+
+func commitAll(t *testing.T, project string) {
+	t.Helper()
+	gitFixtureCommand(t, project, "add", "-A")
+	gitFixtureCommand(t, project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture")
+}
+
+// A lost lock is restored from Git only when HEAD holds a lock that reads as
+// valid for this project and pins the package; the printed command works as
+// pasted from another directory.
+func TestLostLockUninstallSuggestsGitRestoreOnlyWhenHeadHasAUsableLock(t *testing.T) {
+	project, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
+	realizeProject(t, app, project)
+	gitFixtureCommand(t, project, "init", "-q")
+	lockPath := filepath.Join(project, dependency.LockFilename)
+	lock, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := cli.GitCommand(project, "restore", "--source=HEAD", "--", dependency.LockFilename)
+	lostLock := func() string {
+		t.Helper()
+		if err := os.Remove(lockPath); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		_, diag, code := runCLI(t, app, "uninstall", "--project", project, firstSource)
+		if code != cli.ExitConflict || strings.Contains(diag, "Older receipts") {
+			t.Fatalf("exit %d: %s", code, diag)
+		}
+		return diag
+	}
+	rebuilt := func(diag string) {
+		t.Helper()
+		if strings.Contains(diag, "git ") || !strings.Contains(diag, "Rebuild the lock, then retry:\nacr install --project '"+project+"'\n") {
+			t.Errorf("want the rebuild command only:\n%s", diag)
+		}
+	}
+
+	// Nothing committed yet: Git has no lock to give back.
+	rebuilt(lostLock())
+
+	// A committed lock that no longer agrees with agents.yaml is not offered.
+	stale := strings.Replace(string(lock), "requested: latest", "requested: v9.9.9", 1)
+	if stale == string(lock) {
+		t.Fatalf("fixture lock has no requested field:\n%s", lock)
+	}
+	for name, committed := range map[string]string{"stale": stale, "broken": "broken: ["} {
+		if err := os.WriteFile(lockPath, []byte(committed), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		commitAll(t, project)
+		diag := lostLock()
+		if strings.Contains(diag, "restore") {
+			t.Errorf("%s lock in HEAD was offered:\n%s", name, diag)
+		}
+		rebuilt(diag)
+	}
+
+	if err := os.WriteFile(lockPath, lock, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, project)
+	diag := lostLock()
+	want := "The lock is committed in Git. Restore it, then retry:\n" + restore + "\nacr uninstall --project '" + project + "' -- " + firstSource + "\n"
+	if !strings.HasSuffix(diag, want) || strings.Contains(diag, "Rebuild the lock") {
+		t.Fatalf("want the restore command:\n%s\nin:\n%s", want, diag)
+	}
+	command := exec.Command("sh", "-c", restore)
+	command.Dir = t.TempDir()
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("pasted restore failed: %v: %s", err, output)
+	}
+	if _, diag, code := runCLI(t, app, "uninstall", "--project", project, firstSource); code != 0 {
+		t.Fatalf("uninstall after restore: %d %s", code, diag)
+	}
+}
+
+func TestLockOnlyUninstallCountsLeftoverFilesAndSaysIfHooksCanRun(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, []string, ...string) (string, *multiPackageLoader, *Application)
+		hooks string
+	}{
+		{"hooks", uninstallFixtureWithHooks, "Registered hooks can still run."},
+		{"no hooks", uninstallFixture, "None of them registers a hook."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _, app := tc.setup(t, []string{"cursor"}, firstSource)
+			realizeProject(t, app, root)
+			count := 0
+			for _, target := range projectLedger(t, root).Targets {
+				if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return entry.Source == firstSource }) {
+					count++
+				}
+			}
+			stdout, stderr, code := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", root)
+			noun := " generated files are still on disk. "
+			if count == 1 {
+				noun = " generated file is still on disk. "
+			}
+			want := "\n" + strconv.Itoa(count) + noun + tc.hooks + " To remove them, run\nacr realize --project '" + root + "'"
+			if code != 0 || !strings.Contains(stdout, want) || strings.ContainsAny(stdout, "`") {
+				t.Fatalf("exit %d, want %q in:\n%s%s", code, want, stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestBlockedFilesRefusalStartsWithCountAndWhatWasWritten(t *testing.T) {
+	files := adapter.BlockedOutputs{".agent/hooks.json": "is a directory (expected a regular file)", ".cursor/hooks.json": "differs from what ACR would write"}
+	for _, tc := range []struct {
+		paths         adapter.BlockedOutputs
+		status, first string
+	}{
+		{files, "", "2 files are in the way."},
+		{adapter.BlockedOutputs{".agent/hooks.json": "x"}, "Nothing was written.", "1 file is in the way. Nothing was written."},
+		{files, "agents.yaml and .agents/registry.lock were written.", "2 files are in the way. agents.yaml and .agents/registry.lock were written."},
+	} {
+		failure := blockedFailure(tc.paths, tc.status, "acr install")
+		lines := strings.Split(failure.Message, "\n")
+		if lines[0] != tc.first || !strings.HasPrefix(lines[1], "- ") || !strings.HasSuffix(failure.Message, "Move the listed files elsewhere, then run\nacr install") {
+			t.Errorf("message:\n%s", failure.Message)
+		}
+	}
+}
+
+// A lock rebuilt without realization pins the package but cannot say which
+// generated files and hooks are its. Uninstall refuses while they are on disk.
+func TestUninstallRefusesALockWithoutOwnershipWhileOutputsRemain(t *testing.T) {
+	project, _, app := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource)
+	realizeProject(t, app, project)
+	state, err := dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Lock.Realization = nil
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(project, ".agents/.acr-applied.json")); err != nil {
+		t.Fatal(err)
+	}
+	before := hashProjectTree(t, project)
+	_, diag, code := runCLI(t, app, "uninstall", "--project", project, firstSource)
+	if code != cli.ExitConflict || !strings.Contains(diag, "The lock records no generated files.") || !strings.Contains(diag, "Registered hooks can still run.") ||
+		!strings.Contains(diag, "Rebuild the lock, then retry:\nacr install --project '"+project+"'\n") || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+		t.Fatalf("exit %d, tree changed %t: %s", code, !reflect.DeepEqual(before, hashProjectTree(t, project)), diag)
+	}
+	// Once nothing generated remains, the same lock uninstalls normally.
+	for _, generated := range []string{".cursor"} {
+		if err := os.RemoveAll(filepath.Join(project, generated)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, diag, code := runCLI(t, app, "uninstall", "--project", project, firstSource); code != 0 {
+		t.Fatalf("uninstall without outputs: %d %s", code, diag)
+	}
+}

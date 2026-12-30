@@ -154,6 +154,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 		}
 		failure := realizationError(ctx, err, invocation)
+		if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok && !result.RolledBack {
+			failure = blockedFailure(files, "Nothing was written.", cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "install"))
+		}
 		var scoped *cli.Error
 		if result.dependencyRecovery != "" && errors.As(failure, &scoped) {
 			scoped.TextMessage = scoped.Code + ": " + result.dependencyRecovery
@@ -218,6 +221,20 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		if realized.RolledBack {
 			cli.ReportNotice(ctx, cli.Notice{Code: "transaction_rolled_back", Message: "Rolled back the interrupted transaction."})
 		}
+		var local *dependency.LocalSourceError
+		if invocation.Command == cli.CommandUpdate && invocation.Output != cli.OutputJSON &&
+			errors.As(err, &local) && local.Code == cli.CodeLocalSourceChanged && errors.Is(err, dependency.ErrLocalContentChanged) {
+			result.Message = ""
+			status := "No dependency changes were written."
+			if change.Changed && !invocation.DryRun {
+				status = "Dependency changes were saved. Agent files still need refreshing."
+			}
+			failure := dependency.LocalCLIError(err)
+			failure.Actionable = true
+			failure.TextMessage = fmt.Sprintf("%s\nUpdate checks published releases. %s\nInstall writes the lock and agent files. To refresh authorized local plugins, run %s",
+				diagnostic.Escape(local.Err.Error()), status, cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandInstall, nil))
+			return result, failure
+		}
 		var concurrent *ConcurrentStateChangeError
 		if !errors.As(err, &concurrent) {
 			result.Message = change.Details(invocation.DryRun)
@@ -226,7 +243,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		if configureUpdate && errors.As(err, &refusal) && refusal.Actionable {
 			return result, err
 		}
-		return result, afterResolveError(ctx, err, invocation, change.Changed)
+		return result, afterResolveError(ctx, err, invocation, change.Changed, realized.RolledBack)
 	}
 	message := realizationMessage(mode, realized)
 	if realized.RolledBack {
@@ -264,7 +281,7 @@ type resolvedRealization struct {
 
 // afterResolveError keeps the exit classification of a realization failure
 // and says what the dependency step already wrote. A dry run wrote nothing.
-func afterResolveError(ctx context.Context, err error, invocation cli.Invocation, changed bool) error {
+func afterResolveError(ctx context.Context, err error, invocation cli.Invocation, changed, rolledBack bool) error {
 	status := "Dependency resolution completed."
 	if invocation.DryRun {
 		status = "Nothing was written."
@@ -277,7 +294,13 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 			// A preview has not saved its package or setup selection.
 			command = cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandInstall, nil)
 		}
-		return blockedFailure(files, status, command)
+		blocked := status
+		if !changed && !rolledBack {
+			blocked = "Nothing was written."
+		} else if !changed {
+			blocked = ""
+		}
+		return blockedFailure(files, blocked, command)
 	}
 	failure := cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
 	if classified := (*cli.Error)(nil); errors.As(realizationError(ctx, err, invocation), &classified) {
@@ -392,8 +415,12 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun bo
 		message.WriteString("\nNo prior ownership record. Review any previously generated files before removing them manually.")
 	} else if len(result.Agents) > 0 {
 		fmt.Fprintf(&message, "\nAgents: %s", strings.Join(result.Agents, ", "))
-	} else if result.hasOutputs {
-		fmt.Fprintf(&message, "\nAny generated files still on disk can include runnable hooks. Run `%s` to remove them. Files tracked by Git stay.", cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
+	} else if result.outputs > 0 {
+		hooks := "None of them registers a hook."
+		if result.hooks {
+			hooks = "Registered hooks can still run."
+		}
+		fmt.Fprintf(&message, "\n%d generated %s still on disk. %s To remove them, run\n%s", result.outputs, plural(result.outputs, "file is", "files are"), hooks, cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
 	}
 	for _, op := range result.Plan.Operations {
 		if op.GitExclusion || op.Path == dependency.ProjectFilename || op.Path == dependency.LockFilename {
@@ -570,4 +597,11 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	failure.TextMessage = diagnostic.AdviceText(err)
 	failure.Actionable = gitActionable || command == cli.CommandPrepareExclusion && failure.TextMessage != ""
 	return failure
+}
+
+func plural(count int, one, many string) string {
+	if count == 1 {
+		return one
+	}
+	return many
 }

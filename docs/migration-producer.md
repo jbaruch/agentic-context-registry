@@ -302,7 +302,7 @@ Emitted paths match the Tessl paths except two reversible normalizations: a trai
 
 ## Idempotency and dual manifests
 
-A second run that would write the same bytes exits 0 with `wrote: false`. On `manifest_conflict`, the converter preserves the existing manifest. Use `--dry-run` to compare it with the proposed Tessl conversion. Keep the authored version or back it up before adopting changes.
+A second run that would write the same bytes exits 0 with `wrote: false`. On `manifest_conflict`, the converter writes nothing and keeps the existing manifest. The refusal lists only the lines that differ (`-` yours, `+` the conversion) and prints a command that moves your file to a free `agent-plugin.yaml.bak` name and reruns the conversion; `--dry-run` shows the same lines.
 
 `plugin.json`, `tile.json`, `tessl-package.json`, `README.md`, and ignore files stay on disk. The published inventory includes `agent-plugin.yaml`, its declared artifacts, and matching regular root license files, so those Tessl files are not published unless they are inside a declared artifact. `manifest.Load` reads only `agent-plugin.yaml`. To retire supported Tessl producer metadata, use the explicit `--acr-only` mode described above. Default conversion never performs that cleanup.
 

@@ -168,40 +168,19 @@ Apply exactly the mapping that passed dry-run:
 $ acr migrate tessl --map example/alpha=github:example/alpha@v1.0.0
 # fixture: tessl-consumer
 # exit: 0
-Coexistence applied. Finalization: ready
-
-Tool-owned
-  ".agents/registry.lock"  path
-  ".agents/registry.lock"  state
-  ".codex/config.toml"  path
-  ".codex/config.toml"  structured-entry "freshness-session-start"
-  ".codex/hooks/acr-hook.py"  file "hook-translator"
-  ".codex/hooks/acr-hook.py"  path
-  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"  file "freshness-session-start"
-  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"  path
-  "AGENTS.md"  managed-block "package-rules-079695046314d5b347dec80132e12540fa3ae12e7722722ebbf7aed212a13e6a"
-  "AGENTS.md"  path
-  "agents.yaml"  path
-  "agents.yaml"  state
-
-Tessl-owned (frozen)
-  ".tessl/RULES.md"  path
-  ".tessl/plugins/example/alpha"  package
-  "tessl.json"  manifest
-
-Unmanaged (preserved)
-  (none)
-
-Effective differences
-  (none)
+Migrated 1 of 1 Tessl packages. Tessl files are untouched.
+To preview removing Tessl, run
+acr migrate tessl --map 'example/alpha=github:example/alpha@v1.0.0' --finalize --dry-run
 Wrote .agents/.gitignore.
 ```
+
+The text report of an apply is a summary: what migrated, any `agents.yaml` `schemaVersion` change, warnings, and the next command. The full ownership inventory is in `--json` and in the `--dry-run` text.
 
 This one journaled transaction writes `agents.yaml`, `.agents/registry.lock`, and ACR-owned native files or managed entries. It never edits `tessl.json`, `.tessl/**`, `tessl__*` native output, Tessl-owned host spans or objects, or the Tessl-managed `.gitignore` span. During coexistence, equivalent Tessl and ACR hooks can both fire; a `duplicate-effect` notice names each pair.
 
 Commit `agents.yaml`. Consumer migration keeps the project's freshness policy unless you pass `--freshness install`, and defaults to `install` when no policy is set. Under `install`, migration replaces exact versions from `tessl.json` with `latest`. It uses the mapped GitHub release or, without a mapping, the public Tessl registry. Explicit mapping versions and vendor choices take precedence. ACR also records missing `tessl:` snapshots for existing `latest` requests.
 
-A `gitignored_state` notice names the ignored ACR path and the exact `<file>:<line>` rule. ACR never edits the reported rule. Un-ignore `agents.yaml` before committing. The lock follows the [freshness policy](dependencies.md#committing-the-lockfile). With tracked realization or with `outdated` or `none`, un-ignore `.agents/registry.lock` and commit it so fresh clones can use the reviewed pins. Under `install` without tracking, the lock is ignored runtime state, and a fresh clone can resolve a different Tessl snapshot with bare `acr install`. Choose `outdated` or `none` to share reviewed Tessl pins with fresh clones. When coexistence apply stores a policy, ACR writes the matching rule in `.agents/.gitignore`. Generated-only native output may remain covered by ACR's local `.git/info/exclude` block.
+A `gitignored_state` notice names the ignored ACR path and the exact `<file>:<line>` rule. ACR never edits the reported rule. An apply's text omits the notice when the rule is ACR's own lock policy in `.agents/.gitignore`; `--json` keeps it. Un-ignore `agents.yaml` before committing. The lock follows the [freshness policy](dependencies.md#committing-the-lockfile). With tracked realization or with `outdated` or `none`, un-ignore `.agents/registry.lock` and commit it so fresh clones can use the reviewed pins. Under `install` without tracking, the lock is ignored runtime state, and a fresh clone can resolve a different Tessl snapshot with bare `acr install`. Choose `outdated` or `none` to share reviewed Tessl pins with fresh clones. When coexistence apply stores a policy, ACR writes the matching rule in `.agents/.gitignore`. Generated-only native output may remain covered by ACR's local `.git/info/exclude` block.
 
 On disk now: Tessl remains fully installed and byte-identical; ACR state and equivalent ACR-native output coexist beside it.
 

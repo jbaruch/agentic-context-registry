@@ -145,7 +145,11 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			if len(report.Unmapped) != 0 {
 				result.Value = report
 			}
-			return result, migrateError(err)
+			failure := migrateError(err)
+			if conflict, ok := errors.AsType[*tesslplugin.Error](err); ok && conflict.Code == tesslplugin.CodeManifestConflict && conflict.Backup != "" {
+				failure.TextMessage += diagnostic.Textf("\nTo use the conversion and keep your file as %s, run\n%s", conflict.Backup, takeConversionCommand(invocation, conflict.Backup))
+			}
+			return result, failure
 		}
 		return cli.Result{Message: tesslplugin.FormatText(report), Value: report}, nil
 	}
@@ -207,17 +211,50 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		}
 		return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, failure
 	}
+	applied := !invocation.Finalize && !invocation.DryRun && report.Mode == "coexistence" && len(report.Mappings) != 0
 	message := migrate.FormatCoexistenceText(report)
+	if applied {
+		message = migrate.FormatMigrated(report)
+	}
 	previewedRemoval := invocation.Finalize && invocation.DryRun
 	alreadyMigrated := !invocation.Finalize && !invocation.DryRun && !report.Wrote
-	if !report.FinalizationReady && !invocation.Finalize {
+	switch {
+	case !report.FinalizationReady && !invocation.Finalize:
 		invocation.Finalize, invocation.DryRun = true, true
-		message += diagnostic.Textf("To see what keeps Tessl in place, run\n%s\n", invocation.AuthorCommand())
-	} else if report.FinalizationReady && (previewedRemoval || alreadyMigrated) {
+		lead := "To see what keeps Tessl in place, run"
+		if applied {
+			lead = "Tessl cannot be removed yet. To see why, run"
+		}
+		message += diagnostic.Textf("%s\n%s\n", lead, invocation.AuthorCommand())
+	case report.FinalizationReady && (previewedRemoval || applied || alreadyMigrated):
 		invocation.Finalize, invocation.DryRun = true, !invocation.Finalize
-		message += diagnostic.Textf("Run\n%s\n", invocation.AuthorCommand())
+		lead := "Run"
+		if applied {
+			lead = "To preview removing Tessl, run"
+		}
+		message += diagnostic.Textf("%s\n%s\n", lead, invocation.AuthorCommand())
 	}
 	return cli.Result{Message: message, Value: report}, nil
+}
+
+// takeConversionCommand moves the conflicting manifest aside and reruns the
+// conversion from the same project and package path, without the preview flag.
+func takeConversionCommand(invocation cli.Invocation, backup string) diagnostic.CommandLine {
+	directory := invocation.PublicationPath
+	if directory == "" {
+		directory = "."
+	}
+	if !filepath.IsAbs(directory) {
+		directory = filepath.Join(invocation.ProjectDirectory, directory)
+	}
+	move := []string{"mv"}
+	from := filepath.Join(directory, manifest.Filename)
+	if strings.HasPrefix(from, "-") {
+		move = append(move, "--")
+	}
+	move = append(move, from, filepath.Join(directory, backup))
+	invocation.DryRun = false
+	return diagnostic.CommandLine(string(diagnostic.ShellCommand(move...)) + " && " + string(invocation.AuthorCommand()))
 }
 
 func manualPackageSummary(report migrate.MigrationReport, inv cli.Invocation) string {
@@ -244,36 +281,31 @@ func manualPackageSummary(report migrate.MigrationReport, inv cli.Invocation) st
 	if inv.Finalize {
 		fmt.Fprintln(&text, "Cannot remove Tessl. Nothing was removed.")
 	} else {
-		action := "Migrated"
+		action, untouched := "Migrated", " Tessl files are untouched."
 		if inv.DryRun {
-			action = "Would migrate"
+			action, untouched = "Would migrate", ""
 		}
-		fmt.Fprintf(&text, "%s %d of %d Tessl packages.", action, len(report.Mappings), len(report.Packages))
-		if report.Wrote {
-			var paths []string
-			for _, op := range report.Plan.Operations {
-				if op.Kind != "preserve" {
-					paths = append(paths, migrate.DiagnosticToken(op.Path))
-				}
-			}
-			if len(paths) != 0 {
-				fmt.Fprintf(&text, " Wrote changes to %s.", strings.Join(paths, ", "))
-			}
-		} else {
-			text.WriteString(" No files changed.")
+		fmt.Fprintf(&text, "%s %d of %d Tessl packages.%s\n", action, len(report.Mappings), len(report.Packages), untouched)
+		if !report.Wrote {
+			text.WriteString("No files changed.\n")
+		} else if written := report.WrittenSummary(); written != "" {
+			text.WriteString(written + "\n")
 		}
 		for _, v := range report.Vendored {
-			fmt.Fprintf(&text, " Local copy: %s.", migrate.DiagnosticToken(v.Destination))
+			fmt.Fprintf(&text, "Local copy: %s.\n", migrate.DiagnosticToken(v.Destination))
 		}
-		text.WriteByte('\n')
 	}
-	for _, note := range report.Notes {
+	for _, note := range migrate.WithoutOwnIgnore(report.Notes) {
 		if note.Code == "unsupported" && artifacts[note.Path] {
 			continue
 		}
 		text.WriteString(migrate.FormatCoexistenceNotes([]migrate.CoexistenceNote{note}, report.Wrote))
 	}
-	fmt.Fprintf(&text, "Still using Tessl:\n%s (root skill)\nAsk the publisher to move SKILL.md and its support files into a skill directory and reinstall through Tessl, or uninstall through Tessl and add the skill yourself.", strings.Join(manual, ", "))
+	where := "a package-root SKILL.md"
+	if len(manual) > 1 {
+		where = "package-root SKILL.md files"
+	}
+	fmt.Fprintf(&text, "Still using Tessl: %s. ACR cannot migrate %s.\nAsk the publisher to move SKILL.md and its support files into a skill directory and reinstall through Tessl, or uninstall through Tessl and add the skill yourself.", strings.Join(manual, ", "), where)
 	return text.String()
 }
 

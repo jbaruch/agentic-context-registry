@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"reflect"
 	"runtime"
@@ -35,7 +36,10 @@ type UninstallResult struct {
 	// unselected names the ledger's agents when agents.yaml selects none, so
 	// a --lock-only follow-up can name what plain realize would not select.
 	unselected []string
-	hasOutputs bool
+	// outputs counts the files still holding this package's output after
+	// --lock-only; hooks reports whether any of them registers a hook.
+	outputs int
+	hooks   bool
 	// followUp lists the repairs the surviving declarations need after --lock-only.
 	followUp string
 }
@@ -106,14 +110,17 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 	}
 	state, before, loadErr := dependency.LoadRootStateForEdit(root)
 	missingLock := loadErr == nil && !before[1].BeforeExists
-	if missingLock || loadErr != nil && !dependency.LockMatchesRollbackProject(root) {
+	// A lock rebuilt without realization pins versions but records no outputs.
+	// That is fine until the package's generated files are on disk anyway.
+	unrecorded := loadErr == nil && !missingLock && state.Lock.Realization == nil && outputsOnDisk(root, source)
+	if missingLock || unrecorded || loadErr != nil && !dependency.LockMatchesRollbackProject(root) {
 		if loadErr != nil {
 			state.Project, err = dependency.LoadProject(root.Name())
 			if err != nil {
 				return UninstallResult{}, loadErr
 			}
 		}
-		return UninstallResult{}, uninstallLockError(ctx, root.Name(), state.Project, source, loadErr)
+		return UninstallResult{}, uninstallLockError(ctx, root.Name(), state.Project, source, loadErr, unrecorded)
 	}
 	if runtime.GOOS == "windows" {
 		if err := dependency.CheckWindowsProjectTransactions(root); err != nil {
@@ -184,7 +191,7 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 	return result, err
 }
 
-func uninstallLockError(ctx context.Context, root string, project dependency.Project, source string, cause error) error {
+func uninstallLockError(ctx context.Context, root string, project dependency.Project, source string, cause error, unrecorded bool) error {
 	index := slices.IndexFunc(project.Dependencies, func(d dependency.Declaration) bool { return d.Source == source })
 	if index < 0 {
 		return &dependency.NotDeclaredError{Source: source}
@@ -193,12 +200,20 @@ func uninstallLockError(ctx context.Context, root string, project dependency.Pro
 	status := "is missing"
 	if cause != nil {
 		status = "cannot be used"
+	} else if unrecorded {
+		status = "records no generated files"
 	}
 	lines := []any{"Nothing was written. The lock " + status + ". ACR can't tell which files and hooks it owns. Registered hooks can still run."}
 	if cause != nil {
-		lines = append(lines, cause.Error(), "If the lock is damaged, move it aside before rebuilding it.")
+		lines = append(lines, cause.Error())
 	}
-	lines = append(lines, "Older receipts can omit registrations in shared files. Restore the original lock if versions or agents changed. Back up edits before rebuilding, especially if the local receipt is missing.")
+	if committedLock(ctx, root, project, source) {
+		lines = append(lines, "The lock is committed in Git. Restore it, then retry:", cli.GitCommand(root, "restore", "--source=HEAD", "--", dependency.LockFilename), retry)
+		return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: cause}.WithMessage("%s"+strings.Repeat("\n%s", len(lines)-1), lines...)
+	}
+	if cause != nil {
+		lines = append(lines, "If the lock is damaged, move it aside before rebuilding it.")
+	}
 	if len(project.Agents) == 0 {
 		lines = append(lines, "No agents are selected. If this package had native outputs, reselect the original agents in agents.yaml before rebuilding the lock.")
 	}
@@ -220,6 +235,40 @@ func uninstallLockError(ctx context.Context, root string, project dependency.Pro
 	}
 	lines = append(lines, retry)
 	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: cause}.WithMessage("%s"+strings.Repeat("\n%s", len(lines)-1), lines...)
+}
+
+// outputsOnDisk reports whether the project holds files under the package's
+// reserved native names, or a managed instruction block for it.
+func outputsOnDisk(root *os.Root, source string) bool {
+	prefix, err := adapter.NativeArtifactFilename(source, "", "")
+	if err != nil {
+		return false
+	}
+	for _, host := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if content, err := root.ReadFile(host); err == nil && strings.Contains(string(content), " source="+source+" ") {
+			return true
+		}
+	}
+	found := errors.New("found")
+	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return nil
+		case entry.IsDir() && (entry.Name() == ".git" || entry.Name() == "node_modules"):
+			return fs.SkipDir
+		case strings.HasPrefix(entry.Name(), prefix):
+			return found
+		}
+		return nil
+	})
+	return errors.Is(err, found)
+}
+
+// committedLock reports whether HEAD holds a lock that agrees with agents.yaml
+// and pins source, so a restore is known to recover what uninstall needs.
+func committedLock(ctx context.Context, root string, project dependency.Project, source string) bool {
+	contents, err := realize.RunInspectionGit(ctx, root, "git show", "show", "HEAD:./"+dependency.LockFilename)
+	return err == nil && dependency.LockImageFits(project, contents, source)
 }
 
 func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme, lockOnly bool) (bool, error) {
@@ -302,9 +351,12 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	result.hasOwnership = state.Lock.Realization != nil
 	if lockOnly && invocation.Output != cli.OutputJSON {
 		for _, target := range ledger.Targets {
-			if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return removedEntry(entry, source, false) }) {
-				result.hasOutputs = true
-				break
+			for _, entry := range target.Entries {
+				if removedEntry(entry, source, false) {
+					result.hooks = result.hooks || entry.ArtifactKind == realize.ArtifactStructuredEntry
+					result.outputs++
+					break
+				}
 			}
 		}
 	}

@@ -270,12 +270,12 @@ func TestTesslMigrationOutcomes(t *testing.T) {
 	root = seedRootSkillConsumer(t)
 	args[3] = root
 	_, stderr, exit = runCLI(t, app, args...)
-	if exit != 1 || !strings.Contains(stderr, "Wrote changes") || !strings.Contains(stderr, "registry.lock") {
+	if exit != 1 || !strings.Contains(stderr, "acr migrate: Migrated 1 of 2 Tessl packages. Tessl files are untouched.\nWrote agents.yaml, .agents/registry.lock and ") || strings.Contains(stderr, "Wrote changes") || strings.Contains(stderr, "NOTE gitignored_state") {
 		t.Errorf("partial: %d %s", exit, stderr)
 	}
 	writeFile(t, root, ".agents/.gitignore", []byte("# owner\n/registry.lock\n"), 0644)
 	_, stderr, exit = runCLI(t, app, args...)
-	if exit != 1 || !strings.Contains(stderr, ".agents/.gitignore") || strings.Contains(stderr, "No files changed") {
+	if exit != 1 || !strings.Contains(stderr, "Wrote 1 more file.") || strings.Contains(stderr, "No files changed") {
 		t.Errorf("partial ignore update: %d %s", exit, stderr)
 	}
 	const receipt = ".agents/.acr-applied.json"
@@ -300,7 +300,7 @@ func TestTesslMigrationOutcomes(t *testing.T) {
 	out, stderr, exit = runCLI(t, app, args...)
 	finalize := []string{"migrate", "tessl", "--project", root, "--non-interactive", "--vendor-unmapped", "--finalize"}
 	requireCommandLine(t, out, append(finalize, "--dry-run")...)
-	if exit != 0 || !strings.Contains(out, "Already migrated for codex. No files changed.") {
+	if exit != 0 || !strings.Contains(out, "Already migrated 1 of 1 Tessl packages. No files changed.") {
 		t.Errorf("rerun: %d %s %s", exit, out, stderr)
 	}
 	if err := os.Remove(filepath.Join(root, receipt)); err != nil {

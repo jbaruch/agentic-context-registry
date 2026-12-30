@@ -17,6 +17,9 @@ import (
 
 const manifestTempName = ".agent-plugin.yaml.tmp"
 
+// maxDiffCells bounds the alignment table lineDiff allocates.
+const maxDiffCells = 1 << 22
+
 func sortManifest(value *manifest.Manifest) {
 	sort.Slice(value.Artifacts.Rules, func(left, right int) bool {
 		return value.Artifacts.Rules[left].ID < value.Artifacts.Rules[right].ID
@@ -55,30 +58,11 @@ func writeManifest(root *os.Root, rendered []byte, dryRun bool) (wrote bool, err
 			return false, nil
 		}
 		conflict := conversionError(CodeManifestConflict, manifest.Filename,
-			"Your %s differs from the Tessl conversion. Nothing changed. Keep your manifest, or back it up before adopting the proposed changes.", manifest.Filename)
-		if !dryRun {
-			conflict.text += "\nUse --dry-run to compare the manifests."
-			return false, conflict
-		}
-		before := strings.Split(string(existing), "\n")
-		after := strings.Split(string(rendered), "\n")
-		for len(before) > 0 && len(after) > 0 && before[0] == after[0] {
-			before, after = before[1:], after[1:]
-		}
-		for len(before) > 0 && len(after) > 0 && before[len(before)-1] == after[len(after)-1] {
-			before, after = before[:len(before)-1], after[:len(after)-1]
-		}
-		var diff strings.Builder
-		for _, side := range []struct {
-			prefix string
-			lines  []string
-		}{{"- ", before}, {"+ ", after}} {
-			for _, line := range side.lines {
-				fmt.Fprintf(&diff, "\n%s%s", side.prefix, diagnostic.Escape(line))
-			}
-		}
-		conflict.text += diff.String()
-		conflict.Message += diff.String()
+			"%s differs from the Tessl conversion. Nothing was written.", manifest.Filename)
+		diff := lineDiff(strings.Split(string(existing), "\n"), strings.Split(string(rendered), "\n"))
+		conflict.text += diff
+		conflict.Message += diff
+		conflict.Backup = freeBackupName(root)
 		return false, conflict
 	}
 	if dryRun {
@@ -121,6 +105,72 @@ func writeManifest(root *os.Root, rendered []byte, dryRun bool) (wrote bool, err
 	}
 	committed = true
 	return true, nil
+}
+
+// lineDiff lists only the lines that differ, each prefixed "- " (yours) or
+// "+ " (the conversion), in file order.
+func lineDiff(before, after []string) string {
+	for len(before) > 0 && len(after) > 0 && before[0] == after[0] {
+		before, after = before[1:], after[1:]
+	}
+	for len(before) > 0 && len(after) > 0 && before[len(before)-1] == after[len(after)-1] {
+		before, after = before[:len(before)-1], after[:len(after)-1]
+	}
+	if len(before)*len(after) > maxDiffCells {
+		// Too large to align: show both sides whole rather than allocate.
+		var whole strings.Builder
+		for _, side := range []struct {
+			prefix string
+			lines  []string
+		}{{"- ", before}, {"+ ", after}} {
+			for _, text := range side.lines {
+				fmt.Fprintf(&whole, "\n%s%s", side.prefix, diagnostic.Escape(text))
+			}
+		}
+		return whole.String()
+	}
+	// Longest common subsequence over the lines both files keep.
+	common := make([][]int, len(before)+1)
+	for i := range common {
+		common[i] = make([]int, len(after)+1)
+	}
+	for i := len(before) - 1; i >= 0; i-- {
+		for j := len(after) - 1; j >= 0; j-- {
+			if before[i] == after[j] {
+				common[i][j] = common[i+1][j+1] + 1
+			} else {
+				common[i][j] = max(common[i+1][j], common[i][j+1])
+			}
+		}
+	}
+	var diff strings.Builder
+	line := func(prefix, text string) { fmt.Fprintf(&diff, "\n%s%s", prefix, diagnostic.Escape(text)) }
+	i, j := 0, 0
+	for i < len(before) || j < len(after) {
+		switch {
+		case i < len(before) && j < len(after) && before[i] == after[j]:
+			i, j = i+1, j+1
+		case i < len(before) && (j == len(after) || common[i+1][j] >= common[i][j+1]):
+			line("- ", before[i])
+			i++
+		default:
+			line("+ ", after[j])
+			j++
+		}
+	}
+	return diff.String()
+}
+
+// freeBackupName names a sibling of the manifest that does not exist yet, so
+// moving the manifest aside never replaces an earlier backup.
+func freeBackupName(root *os.Root) string {
+	name := manifest.Filename + ".bak"
+	for n := 2; ; n++ {
+		if _, err := root.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+			return name
+		}
+		name = fmt.Sprintf("%s.bak%d", manifest.Filename, n)
+	}
 }
 
 func removeIfPresent(root *os.Root, name string) error {

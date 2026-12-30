@@ -51,6 +51,16 @@ func WithHostChoice(ctx context.Context, ask HostChoice) context.Context {
 	return context.WithValue(ctx, hostChoiceKey{}, ask)
 }
 
+// preflightError reports a capability refusal. The preflight runs before the
+// command saves anything, so blocked files can say nothing was written unless
+// an interrupted transaction was rolled back first.
+func preflightError(ctx context.Context, err error, command cli.Command, root string) error {
+	if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok && !cli.NoticeReported(ctx, "transaction_rolled_back") {
+		return blockedFailure(files, "Nothing was written.", cli.ProjectCommand(cli.RecoveryProject(ctx, root), "acr", "install"))
+	}
+	return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root})
+}
+
 func checkProjectCapabilities(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, command cli.Command) error {
 	ctx = adapter.WithSkillSettings(ctx)
 	originalSharing := project.SharedSkills
@@ -68,12 +78,12 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		err = nil
 	}
 	if err != nil {
-		return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
+		return preflightError(ctx, err, command, root.Name())
 	}
 	if len(refused.Combinations) > 0 {
 		choice, options, err := selectionOptions(ctx, root, *project, packages, refused, originalSharing, command)
 		if err != nil {
-			return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
+			return preflightError(ctx, err, command, root.Name())
 		}
 		if ask, _ := ctx.Value(hostChoiceKey{}).(HostChoice); ask != nil && len(options) > 0 {
 			name, err := ask(ctx, choice, options, refused.SelectionNote)

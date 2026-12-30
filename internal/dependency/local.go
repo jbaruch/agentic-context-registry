@@ -47,6 +47,10 @@ func localNameMismatch(declaration Declaration, source string) error {
 	return &LocalSourceError{Code: cli.CodeLocalSourceChanged, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: manifest identifies %s", declaration.Source, declaration.Path, source), "Restore the original package name or remove the old declaration before installing the renamed package")}
 }
 
+// ErrLocalContentChanged is the cause of a local directory whose content no
+// longer matches the lock, as opposed to one whose manifest is unusable.
+var ErrLocalContentChanged = errors.New("source content no longer matches the lock")
+
 func localError(project, code string, declaration Declaration, err error) error {
 	local := &LocalSourceError{Code: code, path: declaration.Path, Err: fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)}
 	// Never read an unauthorized directory here: the explicit install this
@@ -273,7 +277,7 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 		return MaterializedPackage{}, nil, diagnostic.WithAdvice(broken, "Nothing was written. Fix the local package first")
 	}
 	if !locked.matchesLocalContent(actual) {
-		return MaterializedPackage{}, nil, errors.Join(localError(project, cli.CodeLocalSourceChanged, declaration, errors.New("source content no longer matches the lock")), cleanup())
+		return MaterializedPackage{}, nil, errors.Join(localError(project, cli.CodeLocalSourceChanged, declaration, ErrLocalContentChanged), cleanup())
 	}
 	return pkg, cleanup, nil
 }
