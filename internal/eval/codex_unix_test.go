@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -21,18 +22,32 @@ func TestCodexEval(t *testing.T) {
 	exe, prepare, _ := native("codex")
 	write(t, bin, exe, `#!/bin/bash
 set -euo pipefail
-echo "$*" >> "$HOME/launch"
-if [[ "$1" == --version ]]; then echo 'codex-cli 0.180.0'; exit 0; fi
+if [[ "$1" == --version ]]; then
+  if (echo leak > "${0%/*}/leak") 2>/dev/null; then exit 9; fi
+  echo 'codex-cli 0.180.0'
+  exit 0
+fi
 reads='permissions.eval.filesystem={":workspace_roots"="read",":minimal"="read"}'
 if [[ "$1" == sandbox ]]; then
+  if [[ "$OSTYPE" == darwin* ]]; then
+    [[ "${*:1:8}" == "sandbox -P eval -c permissions.eval.network.enabled=false -c $reads --" && -z "${CODEX_API_KEY:-}" ]]
+    shift 8
+    exec /usr/bin/sandbox-exec -D "PARENT=${PWD%/*}" -p '(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null"))(deny file-read-data (literal (param "PARENT")))' "$@"
+  fi
   [[ "$*" == "sandbox -P eval -c permissions.eval.network.enabled=false -c $reads -- /bin/cat SKILL.md" && -z "${CODEX_API_KEY:-}" ]]
   exec /bin/cat SKILL.md
 fi
-[[ "$CODEX_HOME" == "$PWD/.tmp/.codex" && "$HOME" == "$TMPDIR" && -z "${GIT_DIR:-}" ]]
+[[ "$HOME" == "$TMPDIR" && -z "${GIT_DIR:-}" ]]
+if [[ "$OSTYPE" == darwin* ]]; then
+  [[ "$CODEX_HOME" == "$PWD/.codex-home" ]]
+else
+  [[ "$CODEX_HOME" == "$PWD/.tmp/.codex" ]]
+fi
 if [[ -d .git ]]; then
   prefix=(--dangerously-bypass-hook-trust --ask-for-approval never exec)
+  if [[ "$OSTYPE" == darwin* && ! -d .codex ]]; then prefix=(--ask-for-approval never exec --disable hooks); fi
 else
-  reads='permissions.eval.filesystem={":workspace_roots"="read"}'
+  if [[ "$OSTYPE" != darwin* ]]; then reads='permissions.eval.filesystem={":workspace_roots"="read"}'; fi
   prefix=(--ask-for-approval never exec --ignore-user-config --disable goals --disable remote_plugin --disable memories
           --disable tool_suggest --disable hooks --disable shell_tool --disable unified_exec --disable multi_agent_v2
           --disable browser_use --disable computer_use --disable code_mode -c project_doc_max_bytes=0 -c skills.include_instructions=false)
@@ -46,8 +61,13 @@ actual=("$@")
 for i in "${!expected[@]}"; do
   if [[ "${actual[i]}" != "${expected[i]}" ]]; then echo "argument $i differs" >&2; exit 2; fi
 done
-if (echo leak > "${0%/*}/leak") 2>/dev/null; then exit 9; fi
-input=$(/bin/cat)
+if [[ "$OSTYPE" == darwin* ]]; then
+  # A real tool launch fails with exit 71 under a second Seatbelt profile.
+  input=$(/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny file-write*)' /bin/cat)
+else
+  if (echo leak > "${0%/*}/leak") 2>/dev/null; then exit 9; fi
+  input=$(/bin/cat)
+fi
 echo '{"type":"thread.started","thread_id":"one"}'
 echo '{"type":"turn.started"}'
 if [[ "$*" == *"shell_tool"* ]]; then
@@ -90,18 +110,27 @@ func TestCodexSandboxUnavailable(t *testing.T) {
 	commitFixture(t, source)
 	bin := t.TempDir()
 	exe, prepare, _ := native("codex")
-	write(t, bin, exe, `#!/bin/bash
+	cases := []string{"exit 71"}
+	if runtime.GOOS == "darwin" {
+		// A CLI that permits either operation must fail before the first solve.
+		cases = append(cases,
+			`shift 8; exec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null"))' "$@"`,
+			`shift 8; exec /usr/bin/sandbox-exec -D "PARENT=${PWD%/*}" -p '(version 1)(allow default)(deny file-read-data (literal (param "PARENT")))' "$@"`)
+	}
+	for _, behavior := range cases {
+		write(t, bin, exe, `#!/bin/bash
 set -euo pipefail
 case "$1" in
   --version) echo 'codex-cli 0.180.0' ;;
-  sandbox) exit 71 ;;
+  sandbox) `+behavior+` ;;
   *) echo 'unexpected paid launch' >&2; exit 1 ;;
 esac
 `)
-	input := cli.Invocation{EvalRun: true, EvalRunner: "codex", EvalRepeats: 3}
-	result, err := runInstalled(t.Context(), input, source, "fixture", filepath.Join(bin, exe), prepare)
-	if err == nil || !strings.Contains(err.Error(), "Codex sandbox") || result.Value != nil {
-		t.Fatalf("expected sandbox refusal before evaluation, got %+v, %v", result, err)
+		input := cli.Invocation{EvalRun: true, EvalRunner: "codex", EvalRepeats: 3}
+		result, err := runInstalled(t.Context(), input, source, "fixture", filepath.Join(bin, exe), prepare)
+		if err == nil || !strings.Contains(err.Error(), "Codex sandbox") || result.Value != nil {
+			t.Errorf("%s: expected sandbox refusal before evaluation, got %+v, %v", behavior, result, err)
+		}
 	}
 }
 

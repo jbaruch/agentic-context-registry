@@ -92,7 +92,7 @@ func prepareAntigravity(ctx context.Context, executable, dir string, rev revisio
 		if err != nil {
 			return invocationResult{}, err
 		}
-		return runIsolatedInput(ctx, executable, in, in.dir, args, []string{"GEMINI_API_KEY=" + key}, bytes.NewReader(append(payload, '\n')), in.role == solve, func(r io.Reader) (invocationResult, error) {
+		return runIsolatedInput(ctx, scratchCommand, executable, in, in.dir, args, []string{"GEMINI_API_KEY=" + key}, bytes.NewReader(append(payload, '\n')), in.role == solve, func(r io.Reader) (invocationResult, error) {
 			return readAntigravity(r, in, skills)
 		})
 	}

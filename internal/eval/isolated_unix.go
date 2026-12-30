@@ -68,24 +68,20 @@ func evalVersion(ctx context.Context, executable, template, name string) (string
 		return "", failure("eval_runner_unavailable", "Check %s --version and host sandbox availability.", filepath.Base(executable))
 	}
 	if name == "codex-cli" {
-		// Starting the CLI alone does not exercise its nested command sandbox.
-		if err := os.WriteFile(filepath.Join(probe, "SKILL.md"), []byte("probe"), 0600); err != nil {
+		if err := checkCodexSandbox(ctx, executable, probe); err != nil {
 			return "", err
-		}
-		exe, args := scratchCommand(probe, executable, []string{"sandbox", "-P", "eval", "-c", codexNetwork, "-c", codexSolverReads, "--", "/bin/cat", "SKILL.md"})
-		data, err := agentexec.Capture(ctx, probe, exe, append(env, "CODEX_HOME="+filepath.Join(probe, ".tmp")), 5, args...)
-		if err != nil || string(data) != "probe" {
-			return "", failure("eval_runner_unavailable", "Codex sandbox could not read SKILL.md inside ACR’s sandbox. Choose another runner or host.")
 		}
 	}
 	return fields[1], nil
 }
 
 func runIsolated(ctx context.Context, executable string, in invocation, args, env []string, read func(io.Reader) (invocationResult, error)) (invocationResult, error) {
-	return runIsolatedInput(ctx, executable, in, in.dir, args, env, bytes.NewReader(in.prompt), in.role == solve, read)
+	return runIsolatedInput(ctx, scratchCommand, executable, in, in.dir, args, env, bytes.NewReader(in.prompt), in.role == solve, read)
 }
 
-func runIsolatedInput(ctx context.Context, executable string, in invocation, cwd string, args, env []string, stdin io.Reader, gitRoot bool, read func(io.Reader) (invocationResult, error)) (invocationResult, error) {
+type sandboxCommand func(dir, exe string, args []string) (string, []string)
+
+func runIsolatedInput(ctx context.Context, sandbox sandboxCommand, executable string, in invocation, cwd string, args, env []string, stdin io.Reader, gitRoot bool, read func(io.Reader) (invocationResult, error)) (invocationResult, error) {
 	timeout, limit := 10*time.Minute, maxFileBytes
 	if in.role == judge {
 		timeout, limit = 5*time.Minute, 2<<20
@@ -103,7 +99,7 @@ func runIsolatedInput(ctx context.Context, executable string, in invocation, cwd
 			return invocationResult{}, errors.Join(errWorkspace, err)
 		}
 	}
-	exe, args := scratchCommand(in.dir, executable, args)
+	exe, args := sandbox(in.dir, executable, args)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Dir, cmd.Env, cmd.Stdin = cwd, append(isolatedEnv(in.dir), env...), stdin
 	var stderr evalStderr

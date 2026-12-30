@@ -3,6 +3,7 @@
 package eval
 
 import (
+	"bytes"
 	"context"
 	json "encoding/json/v2"
 	"errors"
@@ -10,8 +11,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
@@ -22,6 +26,49 @@ import (
 const codexModel = "gpt-6.2-sol"
 const codexSolverReads = `permissions.eval.filesystem={":workspace_roots"="read",":minimal"="read"}`
 const codexNetwork = "permissions.eval.network.enabled=false"
+
+// Seatbelt cannot start inside another Seatbelt profile. Use the same
+// native permissions for the offline probe and both macOS roles.
+func codexCommand(dir, exe string, args []string) (string, []string) {
+	if runtime.GOOS == "darwin" {
+		return exe, args
+	}
+	return scratchCommand(dir, exe, args)
+}
+
+func codexHome(dir string) (string, error) {
+	home := filepath.Join(dir, ".tmp", ".codex")
+	if runtime.GOOS == "darwin" {
+		// Codex refuses to install its command helpers below TMPDIR.
+		home = filepath.Join(dir, ".codex-home")
+	}
+	return home, os.MkdirAll(home, 0700)
+}
+
+func checkCodexSandbox(ctx context.Context, executable, dir string) error {
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("probe"), 0600); err != nil {
+		return err
+	}
+	home := filepath.Join(dir, ".tmp")
+	check := []string{"/bin/cat", "SKILL.md"}
+	if runtime.GOOS == "darwin" {
+		var err error
+		home, err = codexHome(dir)
+		if err != nil {
+			return err
+		}
+		check = []string{"/bin/bash", "-c", `set -euo pipefail
+if : >> SKILL.md || /bin/ls .. >/dev/null; then exit 1; fi
+exec /bin/cat SKILL.md`}
+	}
+	args := []string{"sandbox", "-P", "eval", "-c", codexNetwork, "-c", codexSolverReads, "--"}
+	exe, args := codexCommand(dir, executable, append(args, check...))
+	data, err := agentexec.Capture(ctx, dir, exe, append(isolatedEnv(dir), "CODEX_HOME="+home), 5, args...)
+	if err != nil || string(data) != "probe" {
+		return failure("eval_runner_unavailable", "Codex sandbox failed its offline permissions check. Verify native sandbox availability or choose another runner.")
+	}
+	return nil
+}
 
 func prepareCodex(ctx context.Context, executable, dir string, rev revision, report *runReport) (runner, []cli.Notice, error) {
 	if err := rev.install(ctx, dir, codex.New()); err != nil {
@@ -35,12 +82,14 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
 		prefix := []string{"--ask-for-approval", "never", "exec"}
 		reads := codexSolverReads
-		home := filepath.Join(in.dir, ".tmp", ".codex")
-		if err := os.MkdirAll(home, 0700); err != nil {
+		home, err := codexHome(in.dir)
+		if err != nil {
 			return invocationResult{}, errors.Join(errWorkspace, err)
 		}
 		if in.role == judge {
-			reads = `permissions.eval.filesystem={":workspace_roots"="read"}`
+			if runtime.GOOS == "linux" {
+				reads = `permissions.eval.filesystem={":workspace_roots"="read"}`
+			}
 			prefix = append(prefix, "--ignore-user-config", "--disable", "goals", "--disable", "remote_plugin", "--disable", "memories", "--disable", "tool_suggest", "--disable", "hooks", "--disable", "shell_tool", "--disable", "unified_exec",
 				"--disable", "multi_agent_v2", "--disable", "browser_use", "--disable", "computer_use",
 				"--disable", "code_mode", "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false")
@@ -50,7 +99,16 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 			if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
 				return invocationResult{}, errors.Join(errWorkspace, err)
 			}
-			if len(rev.pkg.Artifacts.Hooks) > 0 {
+			hooks := len(rev.pkg.Artifacts.Hooks) > 0
+			if runtime.GOOS == "darwin" {
+				hooks = hooks && in.treatment
+				if !hooks {
+					prefix = append(prefix, "--disable", "hooks")
+				} else if err := sandboxCodexHooks(executable, in.dir); err != nil {
+					return invocationResult{}, errors.Join(errWorkspace, err)
+				}
+			}
+			if hooks {
 				prefix = append([]string{"--dangerously-bypass-hook-trust"}, prefix...)
 			}
 		}
@@ -59,11 +117,48 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 			"--disable", "apps", "--disable", "plugins", "--disable", "image_generation",
 			"-c", "mcp_servers={}", "-c", "shell_environment_policy.inherit='none'",
 			"-c", "default_permissions='eval'", "-c", codexNetwork, "-c", reads, "--model", codexModel, "--json", "-"}
-		return runIsolated(ctx, executable, in, append(prefix, args...), []string{"CODEX_HOME=" + home, "CODEX_API_KEY=" + os.Getenv("CODEX_API_KEY")}, func(r io.Reader) (invocationResult, error) {
+		env := []string{"CODEX_HOME=" + home, "CODEX_API_KEY=" + os.Getenv("CODEX_API_KEY")}
+		return runIsolatedInput(ctx, codexCommand, executable, in, in.dir, append(prefix, args...), env, bytes.NewReader(in.prompt), in.role == solve, func(r io.Reader) (invocationResult, error) {
 			return readCodex(r, rev, in)
 		})
 	}
 	return run, []cli.Notice{{Code: "eval_activation_unverified", Message: "Codex reports command activity. Only successful reads of package skill descriptors count as activation."}}, nil
+}
+
+// Trusted hooks run outside Codex's tool sandbox. Apply Seatbelt directly
+// to each generated command, retaining scratch writes and the Python runtime.
+func sandboxCodexHooks(executable, dir string) error {
+	path := filepath.Join(dir, ".codex", "config.toml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var config struct {
+		Hooks map[string][]struct {
+			Matcher string           `toml:"matcher,omitempty"`
+			Hooks   []map[string]any `toml:"hooks"`
+		} `toml:"hooks"`
+	}
+	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&config); err != nil {
+		return err
+	}
+	const hookFiles = `permissions.eval.filesystem={":workspace_roots"="write",":minimal"="read","/Library/Developer/CommandLineTools"="read"}`
+	for _, groups := range config.Hooks {
+		for _, group := range groups {
+			for _, hook := range group.Hooks {
+				command, ok := hook["command"].(string)
+				if !ok {
+					return errors.New("expected a generated Codex command hook")
+				}
+				hook["command"] = adapter.ShellJoin("exec", []string{executable, "sandbox", "-C", dir, "-P", "eval", "-c", codexNetwork, "-c", hookFiles, "--", "/bin/sh", "-c", command})
+			}
+		}
+	}
+	data, err = toml.Marshal(config)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0600)
 }
 
 func readCodex(r io.Reader, rev revision, in invocation) (invocationResult, error) {

@@ -508,24 +508,39 @@ Run `acr eval PATH --run --runner AGENT` with an installed acr binary outside
 temporary directories and the Go build cache. Claude Code 2.1.314 or later supports
 the required [working-directory write restriction](https://code.claude.com/docs/en/permissions#block-file-tool-reads-and-writes-outside-the-working-directories).
 
-For Codex, export `CODEX_API_KEY` and select `--runner codex`. ACR uses a fresh home
-for each invocation and pins the skill review model for both roles. Before
-any paid call, ACR runs an offline `codex sandbox` read of a sample `SKILL.md`
-inside ACR’s file-write sandbox. The solver has read access to the workspace
-and [minimal runtime paths](https://learn.chatgpt.com/docs/permissions).
-If the read fails, ACR stops with `eval_runner_unavailable`. On macOS with
-Codex 0.180.0, the nested sandbox failed with `sandbox_apply: Operation not permitted`.
-Choose another runner or a host where the probe succeeds.
+For Codex, export `CODEX_API_KEY` and select `--runner codex`. ACR uses a fresh
+home and pins the skill review model for each solve and judgment. Before spending,
+ACR checks the CLI version under the host write limit and runs an offline
+`codex sandbox` read of a sample `SKILL.md` without credentials. A failed check
+stops the run with `eval_runner_unavailable`.
 
-The solver returns its answer as text. ACR requests disabled shell tools for the judge.
-On Codex 0.180.0, the offline feature list reports `shell_tool=false` and
-`unified_exec=true` with both disable flags. The effective tool inventory is
-unverified. ACR rejects reported judge tool activity and model reroutes. Codex uses a wall-clock
-deadline for a single judge prompt. Its JSONL omits
-provider model confirmation. The report identifies the requested model. A
-successful direct `cat` of the installed skill descriptor counts as activation.
-Other read commands can leave activation unverified. Project hooks run with
-trust granted for the disposable project. Use only packages you trust.
+- On macOS, Codex applies [Seatbelt](https://learn.chatgpt.com/docs/sandboxing)
+  to commands itself. The CLI needs its provider connection. ACR’s write limit
+  alone would also let commands connect, so ACR leaves the
+  [`--dangerously-bypass-approvals-and-sandbox` option](https://learn.chatgpt.com/docs/developer-commands?surface=cli#global-flags)
+  off. The preflight also requires denial of a sample write and a parent
+  directory listing. Solver and judge commands can read only their own workspace
+  and [minimal runtime paths](https://learn.chatgpt.com/docs/permissions).
+  Neither can write files, use the network or read the other workspace or your
+  home files. The CLI itself runs outside that command sandbox.
+- On Linux, ACR runs Codex under bubblewrap, including the offline sandbox read.
+  Codex also denies command writes and networking. Solver commands can read
+  the workspace and minimal runtime paths. Judge commands get workspace reads only.
+
+The solver returns its answer as text. The judge receives the evidence on stdin
+in a separate directory without the package.
+Treat it as capable of running commands within those limits. ACR requests disabled
+shell tools, but Codex 0.180.0 still reports `unified_exec=true`. ACR rejects
+reported judge tool activity and model reroutes. The judge has a five-minute
+deadline for one prompt. The report identifies the requested model because
+JSONL omits provider confirmation. A successful direct `cat` of an installed
+skill descriptor counts as activation. Other reads can leave activation unverified.
+
+Use only trusted packages. On macOS, ACR starts each generated Codex treatment
+hook through `codex sandbox`. Hooks can write the solve workspace and read it,
+the minimal runtime and `/Library/Developer/CommandLineTools` for Python.
+Network access is disabled. Hooks needing other paths or services may fail.
+ACR disables hooks for the macOS baseline and judge.
 
 For Grok, export `XAI_API_KEY` and select `--runner grok`. Each solve trusts only its
 temporary Git project, uses a fresh Grok home and allows up to ten turns of
@@ -554,9 +569,9 @@ in a fresh Git checkout. ACR realizes the selected artifacts through the native 
 for the with-package arm. Both solves use the same task, low effort, a ten-turn
 cap and the native approval policy. Shell, MCP and edits to agent configuration
 are denied. macOS uses `/usr/bin/sandbox-exec` and Linux uses
-`/usr/bin/bwrap` (bubblewrap with PID and mount namespaces). Each solve and judge can
-write host files only in its own scratch directory. Trusted package hooks inherit
-this boundary and retain access to credentials.
+`/usr/bin/bwrap` (bubblewrap with PID and mount namespaces). Agent commands cannot
+write files outside their invocation’s scratch directory.
+Trusted package hooks also have this write limit and may receive credentials.
 Hooks and their children running outside the agent’s supervised process group can survive completion or cancellation, even if a child never detaches itself.
 
 For GitHub Copilot, use `acr eval PATH --run --runner copilot` with Copilot CLI
@@ -607,7 +622,7 @@ These checks used the installed macOS binaries with networking denied. The parse
 | Agent and CLI version | Solve and judge arguments | Startup under the macOS write limit | Package hook in treatment only | Account and unknown failures stop on first call | Normal events and hidden skills |
 | --- | --- | --- | --- | --- | --- |
 | Claude Code 2.1.352 | Proven. Parser reached an appended invalid option in both roles. | Proven for parser startup. Inference startup unproven. | Proven for the registered Stop command. | Proven for rejected quota, a terminal error and redacted credentials. | Proven for a limit warning, a trailing idle event and an omitted manual skill. |
-| Codex 0.180.0 | Proven with `exec --help` after the full argument list. | Proven for command startup. Native tool startup unproven. | Proven for the Stop command in project TOML. | Proven for spend limits, malformed streams and redacted stderr. | Proven for plan updates and an installed hidden helper beside the target. |
+| Codex 0.180.0 | Proven with `exec --help` after the full argument list. | Both native profiles read a fixture and denied outside reads, file writes and loopback connections. | The sandboxed Stop command wrote an answer and could not write outside the solve. | Proven for spend limits, malformed streams and redacted stderr. | Proven for plan updates and an installed hidden helper beside the target. |
 | Cursor 2026.12.23-045d656 | Proven with `about --format json`. | Proven for `about` with native sandboxing disabled. | Proven for the registered stop command. | Proven for a string-valued rate-limit error and redacted stderr. | Proven for usage events and a hidden helper absent from activation evidence. |
 | Antigravity 1.6.6 | Proven. The parser rejected only the appended invalid option. | Proven for parser startup without the optional terminal sandbox. Embedded server startup unproven. | Proven for the Stop command launched from `.agent`. | Proven for quota in a waiting result and a redacted unknown error. | Proven for response steps and a hidden helper beside the target skill. |
 | Grok 1.0.122 | Proven with help and offline `inspect --json`. | Proven for inspection with native sandboxing off. | Proven for the registered Stop command. | Proven for team throttling, authentication, unknown events and redacted stderr. | Proven for an omitted hidden helper. A scenario targeting one is refused before launch. |

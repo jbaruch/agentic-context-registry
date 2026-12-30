@@ -69,7 +69,7 @@ func runCopilot(ctx context.Context, executable string, skills map[string]string
 		return invocationResult{}, err
 	}
 	stdin := strings.NewReader("Respond to this JSON-encoded prompt:\n" + strings.ReplaceAll(string(prompt), "@", `\u0040`))
-	return runIsolatedInput(ctx, executable, in, in.dir, args, env, stdin, true, func(r io.Reader) (invocationResult, error) {
+	return runIsolatedInput(ctx, scratchCommand, executable, in, in.dir, args, env, stdin, true, func(r io.Reader) (invocationResult, error) {
 		return readCopilot(r, skills, in)
 	})
 }

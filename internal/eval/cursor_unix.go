@@ -49,7 +49,7 @@ func prepareCursor(ctx context.Context, executable, dir string, rev revision, re
 		out := invocationResult{activated: []string{}}
 		models := agentexec.Models{}
 		var init bool
-		return runIsolatedInput(ctx, executable, in, workspace, args, env, bytes.NewReader(in.prompt), in.role == solve, func(r io.Reader) (invocationResult, error) {
+		return runIsolatedInput(ctx, scratchCommand, executable, in, workspace, args, env, bytes.NewReader(in.prompt), in.role == solve, func(r io.Reader) (invocationResult, error) {
 			err := readNativeStream(r, func(line []byte) (bool, error) {
 				var e struct {
 					Type, Subtype, Model string
