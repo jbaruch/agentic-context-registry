@@ -455,7 +455,11 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		valid := readProjectFile(t, project, draft.file)
 		reverify2Put(t, project.root, draft.file, strings.Replace(valid, draft.from, draft.to, 1), 0o644)
 		before := project.snapshot()
-		if refusal := project.run(cli.ExitOperational, "realize"); !strings.Contains(refusal.stderr, draft.diagnostic) {
+		command := "realize"
+		if draft.file == dependency.ProjectFilename {
+			command = "verify" // A writer can upgrade an older project schema.
+		}
+		if refusal := project.run(cli.ExitOperational, command); !strings.Contains(refusal.stderr, draft.diagnostic) {
 			t.Fatalf("realize with draft %s: %s", draft.file, refusal.stderr)
 		}
 		project.assertUnchanged(before, "refused draft npm state")
@@ -511,7 +515,6 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("update moved held lock to %+v", held)
 	}
 	project.run(0, "resume", journeyNPMSource)
-	project.run(0, "realize")
 	assertProjectFile(t, project, npmSkillDir+"/references/guide.md", "3.0.0\n", 0o644)
 	project.run(0, "uninstall", journeyNPMSource)
 	checkReceiptVersion(3)
