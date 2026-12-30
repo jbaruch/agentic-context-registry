@@ -747,6 +747,30 @@ func TestCLITesslMixedPins(t *testing.T) {
 
 func TestCLITesslInstallMissingExactPins(t *testing.T) {
 	t.Chdir(t.TempDir())
+	t.Run("edited local sibling", func(t *testing.T) {
+		newTesslJourneyRegistry(t)
+		project := newJourneyProject(t, nil)
+		reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: none\ndependencies:\n  - source: tessl:acme/demo\n    requested: 1.2.3\n", 0644)
+		source := t.TempDir()
+		if err := dependency.ExtractPackageArchive(newJourneySmallPackage(t, "local/sibling", "1.0.0").archive, source); err != nil {
+			t.Fatal(err)
+		}
+		project.run(0, "install", "file:"+source, "--lock-only")
+		reverify2Put(t, source, "rules/sibling.md", "Edited rule.\n", 0644)
+		report := project.run(0, "list").stdout
+		_, install, ok := strings.Cut(strings.TrimSpace(report), "To repair, run ")
+		if !ok || !strings.Contains(report, "local files changed") {
+			t.Fatal(report)
+		}
+		for _, command := range []string{printedTesslInstall(t, report), install} {
+			if output, exit := runPrintedRepair(t, project.composedClient(), command); exit != 0 {
+				t.Fatal(output)
+			}
+		}
+		if after := project.run(0, "list").stdout; strings.Contains(after, "To repair") || !strings.Contains(after, "tessl:acme/demo 1.2.3") {
+			t.Fatal(after)
+		}
+	})
 	for _, policy := range []string{"install", "none", "outdated"} {
 		t.Run(policy, func(t *testing.T) {
 			newTwoTesslRegistry(t)
@@ -777,7 +801,10 @@ func TestCLITesslInstallMissingExactPins(t *testing.T) {
 					}
 				}
 			}
-			project.run(0, "install")
+			out := project.run(0, "install", "--json").stdout
+			if policy == "install" && !strings.Contains(out, cli.CodeTesslSnapshotPin) {
+				t.Fatalf("bare install pinned the remaining exact version without a notice: %s", out)
+			}
 			state := loadJourneyState(t, project)
 			for _, source := range []string{tesslFixtureSource, "tessl:acme/other"} {
 				if row := journeyLock(t, state, source); row.PackageVersion != "1.2.3" || row.ContentHash == "" {

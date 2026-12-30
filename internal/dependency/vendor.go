@@ -31,36 +31,47 @@ type vendorFileRecord struct {
 
 var hashVendorTreeAfterOpen = func(string) {}
 
-func materializeVendor(projectDirectory string, locked LockedDependency) (MaterializedPackage, func() error, error) {
-	identity, err := ParseVendorSource(locked.Source)
+// readVendor validates the declared files before returning a new or verified lock.
+func readVendor(project, source string, existing *LockedDependency) (pkg MaterializedPackage, locked LockedDependency, err error) {
+	identity, err := ParseVendorSource(source)
 	if err != nil {
-		return MaterializedPackage{}, nil, err
+		return pkg, locked, err
 	}
-	root := filepath.Join(projectDirectory, ".agents", "vendor", identity.Workspace, identity.Package)
-	projectRoot, err := os.OpenRoot(projectDirectory)
+	projectRoot, err := os.OpenRoot(project)
 	if err != nil {
-		return MaterializedPackage{}, nil, diagnostic.OpaqueError(err)
+		return pkg, locked, diagnostic.OpaqueError(err)
 	}
 	defer projectRoot.Close()
 	relativeRoot := path.Join(".agents/vendor", identity.Workspace, identity.Package)
 	if err := realize.ValidateParentDirectories(projectRoot, relativeRoot); err != nil {
-		return MaterializedPackage{}, nil, fmt.Errorf("vendor_escape: %w", err)
+		return pkg, locked, fmt.Errorf("vendor_escape: %w", err)
 	}
 	info, err := projectRoot.Lstat(relativeRoot)
 	if err != nil || !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
-		return MaterializedPackage{}, nil, diagnostic.WithAdvice(fmt.Errorf("vendor_escape: %s must be a regular directory", relativeRoot), "restore the vendored tree from version control")
+		return pkg, locked, diagnostic.WithAdvice(fmt.Errorf("vendor_escape: %s must be a regular directory", relativeRoot), "restore the vendored tree from version control")
 	}
-	if err := verifyLockedVendorTree(root, locked); err != nil {
-		return MaterializedPackage{}, nil, err
+	root := filepath.Join(project, relativeRoot)
+	if existing == nil {
+		locked = LockedDependency{Source: source, Requested: "vendored", Kind: ResolutionVendor}
+		locked.ContentHash, err = HashVendorTree(root)
+		if err == nil {
+			locked.PackageVersion, err = tesslPackageVersion(root)
+		}
+	} else {
+		locked = *existing
+		err = verifyLockedVendorTree(root, locked)
+	}
+	if err != nil {
+		return pkg, locked, err
 	}
 	value, err := tesslplugin.SynthesizeVendorManifest(os.DirFS(root), identity.FullName(), locked.PackageVersion)
 	if err != nil {
-		return MaterializedPackage{}, nil, fmt.Errorf("synthesize manifest for %s: %w", locked.Source, err)
+		return pkg, locked, fmt.Errorf("synthesize manifest for %s: %w", locked.Source, err)
 	}
 	if err := manifest.ValidateArtifactsAt(root, value); err != nil {
-		return MaterializedPackage{}, nil, fmt.Errorf("validate vendored package %s: %w", locked.Source, manifest.ConsumerError(err))
+		return pkg, locked, fmt.Errorf("validate vendored package %s: %w", locked.Source, manifest.ConsumerError(err))
 	}
-	return MaterializedPackage{Root: root, Manifest: value}, func() error { return nil }, nil
+	return MaterializedPackage{Root: root, Manifest: value}, locked, nil
 }
 
 func verifyLockedVendorTree(root string, locked LockedDependency) error {
@@ -72,23 +83,6 @@ func verifyLockedVendorTree(root string, locked LockedDependency) error {
 		return diagnostic.WithAdvice(fmt.Errorf("content hash mismatch for %s: expected %s, found %s", locked.Source, locked.ContentHash, contentHash), "restore the vendored tree from version control or rerun 'acr migrate tessl --vendor-unmapped'")
 	}
 	return nil
-}
-
-func rebuildVendorLock(projectDirectory string, declaration Declaration) (LockedDependency, error) {
-	identity, err := ParseVendorSource(declaration.Source)
-	if err != nil {
-		return LockedDependency{}, err
-	}
-	root := filepath.Join(projectDirectory, ".agents", "vendor", identity.Workspace, identity.Package)
-	hash, err := HashVendorTree(root)
-	if err != nil {
-		return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("rebuild vendored lock %s: %w", declaration.Source, err), "restore the vendored tree from version control")
-	}
-	version, err := tesslPackageVersion(root)
-	if err != nil {
-		return LockedDependency{}, fmt.Errorf("read vendored version %s: %w", declaration.Source, err)
-	}
-	return LockedDependency{Source: declaration.Source, Requested: "vendored", Kind: ResolutionVendor, PackageVersion: version, ContentHash: hash}, nil
 }
 
 func tesslPackageVersion(root string) (string, error) {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -356,7 +357,7 @@ func TestUnlockedDescriptions(t *testing.T) {
 		{"vendor:owner/plugin", "vendored", "vendor:owner/plugin: not locked"},
 	} {
 		row := DependencyStatus{Declaration: Declaration{Source: tc.source, Requested: tc.request}}
-		got := describeDependencies("-demo", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).message()
+		got := projectNextSteps("-demo", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}, false).message()
 		if !strings.Contains(got, tc.want) || !strings.Contains(got, "--project=-demo") {
 			t.Errorf("%s: %s", tc.source, got)
 		}
@@ -366,7 +367,7 @@ func TestUnlockedDescriptions(t *testing.T) {
 func TestProjectControlCharactersInRecovery(t *testing.T) {
 	t.Parallel()
 	row := DependencyStatus{Declaration: Declaration{Source: heldSource, Requested: "latest"}}
-	got := describeDependencies("-bad\nproj", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).recovery
+	got := projectNextSteps("-bad\nproj", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}, false).recovery
 	if strings.Contains(got, "-bad\nproj") || !strings.Contains(got, `\012`) {
 		t.Fatal(got)
 	}
@@ -499,7 +500,7 @@ func TestTwoMissingDirectoriesOfferNoUninstall(t *testing.T) {
 	declare := func(name string) Declaration {
 		return Declaration{Source: "github:owner/" + name, Requested: RequestedLocal, Path: name}
 	}
-	list := describeDependencies(t.TempDir(), State{Project: Project{Dependencies: []Declaration{declare("one"), declare("two")}}})
+	list := projectNextSteps(t.TempDir(), State{Project: Project{Dependencies: []Declaration{declare("one"), declare("two")}}}, false)
 	if strings.Count(list.recovery, "is missing or inaccessible.") != 2 || strings.Contains(list.recovery, "uninstall") {
 		t.Fatal(list.recovery)
 	}
@@ -522,9 +523,11 @@ func TestListRepair(t *testing.T) {
 			{"vendor missing", "vendored content", "restore the vendored tree from version control"},
 			{"vendor edited", "vendored content", "restore the vendored tree from version control"},
 			{"vendor unlocked", "not locked", ""},
+			{"vendor unlocked missing rule", "not locked", "restore the vendored tree from version control"},
 			{"vendor unlocked missing", "not locked", "restore the vendored tree from version control"},
 		} {
 			t.Run(tc.name+"/"+strings.Join(agents, ""), func(t *testing.T) {
+				t.Setenv("ACR_STATE_HOME", t.TempDir())
 				var project, path, originalStore string
 				if strings.HasPrefix(tc.name, "vendor") {
 					var lock LockedDependency
@@ -540,6 +543,10 @@ func TestListRepair(t *testing.T) {
 						t.Fatal(err)
 					}
 					path = filepath.Join(project, ".agents/vendor/example/orphan")
+					if tc.name == "vendor unlocked missing rule" {
+						writeLocalTestFile(t, path, ".tessl-plugin/plugin.json", `{"version":"legacy","rules":["rules/always.md"]}`, 0644)
+						path = filepath.Join(path, "rules/always.md")
+					}
 					if tc.name == "vendor edited" {
 						writeLocalTestFile(t, path, "rules/always.md", "edited", 0644)
 					}
@@ -580,28 +587,83 @@ func TestListRepair(t *testing.T) {
 					}
 				}
 				backup := filepath.Join(t.TempDir(), "original")
-				if strings.HasSuffix(tc.name, "missing") {
+				if strings.Contains(tc.name, "missing") {
 					if err := os.Rename(path, backup); err != nil {
 						t.Fatal(err)
 					}
 				}
-				run := func(command string) string {
+				run := func(exit int, args ...string) string {
 					t.Helper()
-					out, err := exec.Command(binary, command, "--project", project).Output()
-					if err != nil {
-						t.Fatalf("%s: %v, %s", command, err, out)
+					cmd := exec.Command(binary, append(args, "--project", project)...)
+					var stdout, stderr bytes.Buffer
+					cmd.Stdout, cmd.Stderr = &stdout, &stderr
+					err := cmd.Run()
+					if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != exit {
+						t.Fatalf("%v: %v\n%s%s", args, err, &stdout, &stderr)
 					}
-					return strings.TrimSpace(string(out))
+					if slices.Contains(args, "--json") && stdout.Len() > 0 {
+						return stdout.String()
+					}
+					return strings.TrimSpace(stdout.String() + stderr.String())
 				}
-				report := run("list")
+				report := run(0, "list")
 				if !strings.Contains(report, tc.reason) || !strings.Contains(report, tc.prerequisite) {
 					t.Fatal(report)
 				}
-				if other := run("outdated"); other != report {
+				if other := run(0, "outdated"); other != report {
 					t.Fatalf("outdated: %s; list: %s", other, report)
 				}
+				checkAdvice := func(exit int, args ...string) {
+					t.Helper()
+					got := run(exit, args...)
+					if !strings.Contains(got, report) {
+						t.Fatalf("%v advice differs from list:\n%s\nwant:\n%s", args, got, report)
+					}
+				}
+				checkJSON := func(exit int, args ...string) {
+					t.Helper()
+					got := run(exit, append(args, "--json")...)
+					var envelope struct {
+						Result struct {
+							Notices  []cli.Notice
+							FollowUp string
+						}
+						Error struct{ Message string }
+					}
+					if err := json.Unmarshal([]byte(got), &envelope); err != nil {
+						t.Fatal(err, got)
+					}
+					for _, notice := range envelope.Result.Notices {
+						if strings.HasSuffix(notice.Message, report) {
+							return
+						}
+					}
+					if envelope.Result.FollowUp != report && !strings.HasSuffix(envelope.Error.Message, report) {
+						t.Fatalf("%v JSON advice differs from list: %s", args, got)
+					}
+				}
+				checkAdvice(0, "freshness", "run", "--policy", "outdated")
+				if tc.name != "local unusable store" {
+					// This local authorization succeeds without repairing any sibling.
+					other := t.TempDir()
+					if err := ExtractPackageArchive(packageArchiveFor(t, "owner/other", "1.0.0", "other\n"), other); err != nil {
+						t.Fatal(err)
+					}
+					checkAdvice(0, "install", "file:"+other, "--lock-only")
+					checkJSON(0, "install", "file:"+other, "--lock-only")
+				}
+				if tc.prerequisite != "" || strings.Contains(report, "To authorize and refresh") {
+					before := localStateBytes(t, project)
+					checkAdvice(1, "install")
+					checkJSON(1, "install", "--lock-only")
+					checkAdvice(1, "freshness", "run", "--policy", "install")
+					checkJSON(1, "freshness", "run", "--policy", "install")
+					if after := localStateBytes(t, project); !slices.Equal(before, after) {
+						t.Fatalf("refusal changed dependency state: %v", after)
+					}
+				}
 				switch tc.name {
-				case "local missing", "vendor missing", "vendor unlocked missing":
+				case "local missing", "vendor missing", "vendor unlocked missing", "vendor unlocked missing rule":
 					if err := os.Rename(backup, path); err != nil {
 						t.Fatal(err)
 					}
@@ -632,8 +694,19 @@ func TestListRepair(t *testing.T) {
 						t.Fatal(report)
 					}
 					result := execute(authorize)
-					if tc.name == "local edited sibling" && !strings.Contains(result, "Run `"+install+"`") {
-						t.Fatal(result)
+					if tc.name == "local edited sibling" {
+						if !strings.Contains(result, run(0, "list")) {
+							t.Fatal(result)
+						}
+					} else {
+						_, rest, offered := strings.Cut(result, "Run `")
+						command, _, _ := strings.Cut(rest, "`")
+						if offered != (len(agents) > 0) {
+							t.Fatal(result)
+						}
+						if offered {
+							execute(command)
+						}
 					}
 				}
 				execute(install)
@@ -641,7 +714,7 @@ func TestListRepair(t *testing.T) {
 				if strings.HasPrefix(tc.name, "vendor") {
 					healthy = "vendored legacy sha256:"
 				}
-				if after := run("list"); strings.Contains(after, "To repair, run ") || !strings.Contains(after, healthy) {
+				if after := run(0, "list"); strings.Contains(after, "To repair, run ") || !strings.Contains(after, healthy) {
 					t.Fatalf("after repair: %s", after)
 				}
 			})
@@ -683,8 +756,17 @@ func TestReportsNameEveryUnlockedPin(t *testing.T) {
 			t.Fatal(stderr.String())
 		}
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-		if len(lines) != 3 || lines[0] != "tessl:owner/first: not locked" || lines[1] != "tessl:owner/second: not locked" || lines[2] != "To repair, run "+cli.ProjectCommand(project, "acr", "install") {
-			t.Fatal(out.String())
+		for _, instruction := range []string{
+			"tessl:owner/first: not locked", "tessl:owner/second: not locked",
+			cli.ProjectCommand(project, "acr", "install", "tessl:owner/first@1.0.0", "--lock-only"),
+			cli.ProjectCommand(project, "acr", "install", "tessl:owner/second@2.0.0", "--lock-only"),
+			"To repair, run " + cli.ProjectCommand(project, "acr", "install"),
+		} {
+			index := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, instruction) })
+			if index < 0 {
+				t.Fatalf("missing or out-of-order %q in %s", instruction, out.String())
+			}
+			lines = lines[index+1:]
 		}
 	}
 }

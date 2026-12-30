@@ -376,7 +376,7 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool, project str
 			verb, removed, dependency.ProjectFilename, dependency.LockFilename, strings.Join(result.unselected, " --agent "))
 	}
 	if lockOnly {
-		return fmt.Sprintf("%s %s from %s and %s%s", verb, removed, dependency.ProjectFilename, dependency.LockFilename, dependency.RealizeFollowUp(project))
+		return fmt.Sprintf("%s %s from %s and %s.\n%s", verb, removed, dependency.ProjectFilename, dependency.LockFilename, dependency.RealizeFollowUp(project))
 	}
 	effects := "Deleted %d target(s) and spliced %d shared target(s)"
 	if dryRun {

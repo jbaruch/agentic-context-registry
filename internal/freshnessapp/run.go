@@ -104,7 +104,7 @@ func NewRunner(store freshness.Store, clock freshness.Clock, checker outdatedChe
 
 var errSetupMissing = errors.New("setup has not run: agents.yaml is missing")
 
-func configuration(root string, requested freshness.Policy) (freshness.Policy, error) {
+func configuration(root string, requested freshness.Policy) (freshness.Policy, dependency.State, error) {
 	state, files, err := dependency.LoadStateFiles(root)
 	policy, _ := freshness.Resolve(state.Project.Freshness, string(requested), requested != "")
 	if err == nil && !files[0].BeforeExists && files[1].BeforeExists {
@@ -112,12 +112,12 @@ func configuration(root string, requested freshness.Policy) (freshness.Policy, e
 	} else if err == nil && policy == freshness.PolicyInstall && !files[0].BeforeExists {
 		err = errSetupMissing
 	}
-	return policy, err
+	return policy, state, err
 }
 
 // Run executes the requested policy, or the project policy when it is omitted.
 func (runner *Runner) Run(ctx context.Context, root string, requested freshness.Policy) (result Result, runErr error) {
-	policy, configErr := configuration(root, requested)
+	policy, state, configErr := configuration(root, requested)
 	result.Policy = policy
 	result.Outdated = []dependency.OutdatedDependency{}
 	if err := inspectProjectRoot(root); err != nil {
@@ -167,6 +167,12 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 		}
 		if prior.LastOutcome != freshness.OutcomeOK {
 			failure := previousFailure(prior.LastOutcome)
+			if prior.LastOutcome == freshness.OutcomeFailed {
+				if steps := dependency.RecoveryAdvice(root, state); steps != "" {
+					result.Notices = []Notice{{Code: failure.Code, Message: steps}}
+					return result, failure
+				}
+			}
 			retry := checkNow(root, policy)
 			if prior.LastOutcome == freshness.OutcomeConflict {
 				retry = cli.ProjectCommand(root, "acr", "realize", "--dry-run")
@@ -223,8 +229,9 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 }
 
 func classifyFailure(err error) *RunError {
+	var repair *dependency.ProjectRepairError
 	var local *dependency.LocalSourceError
-	if errors.As(err, &local) {
+	if errors.As(err, &repair) || errors.As(err, &local) {
 		return &RunError{Code: CodeUpdateFailed, ExitCode: 1, Outcome: freshness.OutcomeFailed, Err: err}
 	}
 	var engineConflict *realize.ConflictError
@@ -335,13 +342,13 @@ func failedLookup(err error) (source, command string) {
 }
 
 func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
+	var repair *dependency.ProjectRepairError
+	if errors.As(failure.Err, &repair) {
+		return Notice{Code: failure.Code, Message: repair.Error()}
+	}
 	var local *dependency.LocalSourceError
 	if errors.As(failure.Err, &local) {
 		return Notice{Code: failure.Code, Message: failure.Err.Error()}
-	}
-	var pinRequired *dependency.TesslPinRequiredError
-	if errors.As(failure.Err, &pinRequired) {
-		return Notice{Code: failure.Code, Message: pinRequired.Error(), TextMessage: pinRequired.TextMessage()}
 	}
 	if failure.Code == CodeConflict {
 		target := ""
