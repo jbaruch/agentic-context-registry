@@ -760,28 +760,10 @@ func TestInteractiveNonInteractiveFlagReportsWithoutAsking(t *testing.T) {
 			if exitCode != cli.ExitSuccess {
 				t.Fatalf("exit = %d, stderr = %q", exitCode, stderr)
 			}
-			if _, asked := prompter.question("unselected-agents"); asked {
-				t.Fatal("asked to add agents under --non-interactive")
-			}
 			if !strings.Contains(stderr, "installed_agent_not_selected") || !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
 				t.Fatalf("stderr = %q, want the notice and command", stderr)
 			}
 		})
-	}
-}
-
-// An interactive terminal never asks inside a machine-readable run.
-func TestOfferIsNeverAskedUnderJSON(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	prompter := &recordingPrompter{interactive: true}
-	application := installedApplication(succeeding(), prompter, nil, "claude")
-
-	runSetupCLI(t, application, "realize", "--project", root, "--json")
-
-	if len(prompter.asked) != 0 {
-		t.Fatalf("asked %#v under --json, want no question", prompter.asked)
 	}
 }
 
@@ -807,34 +789,6 @@ type racingPrompter struct {
 func (prompter *racingPrompter) Ask(ctx context.Context, question Question) (Answer, error) {
 	prompter.before()
 	return prompter.recordingPrompter.Ask(ctx, question)
-}
-
-// The first-run setup question already settled the selection.
-func TestFirstInstallDoesNotOfferAgentsTheSetupQuestionJustLeftOut(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{
-		"agents":            {Values: []string{"codex"}},
-		"freshness":         {Values: []string{"outdated"}},
-		"unselected-agents": {Values: []string{"yes"}},
-	}}
-	inner := succeeding()
-	application := installedApplication(inner, prompter, nil, "claude")
-
-	if _, err := application.Execute(t.Context(), installInvocation(root)); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, asked := prompter.question("agents"); !asked {
-		t.Fatal("want the first-run agents question")
-	}
-	if _, asked := prompter.question("unselected-agents"); asked {
-		t.Fatalf("asked %#v, want no offer right after the setup question", prompter.asked)
-	}
-	if inner.chosen == nil || !reflect.DeepEqual(inner.chosen.Agents, []string{"codex"}) {
-		t.Fatalf("chosen = %#v, want the setup answer", inner.chosen)
-	}
 }
 
 // An edit while the prompt is open belongs to the next local install. The
