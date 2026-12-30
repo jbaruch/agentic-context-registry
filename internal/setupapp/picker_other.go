@@ -2,4 +2,4 @@
 
 package setupapp
 
-func (*TerminalPrompter) enablePicker(any) {}
+func (*TerminalPrompter) enablePicker(any, string) {}

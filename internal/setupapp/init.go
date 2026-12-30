@@ -47,16 +47,21 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if result.SharingNotice.Code != "" {
 		response.Notices = append(response.Notices, result.SharingNotice)
 	}
-	if selection.Expected != nil && result.Changed && !invocation.DryRun && len(result.InstructionHosts) == 0 {
-		applied, err := application.inner.Execute(ctx, cli.Invocation{Command: cli.CommandRealize, ProjectDirectory: invocation.ProjectDirectory})
-		applied.Notices = append(response.Notices, applied.Notices...)
-		applied.Message = "Saved " + strings.Join(result.Agents, ", ") + " in agents.yaml.\n" + applied.Message
-		if err != nil {
-			applied.Notices = append(applied.Notices, application.notRealizedNotice(ctx, invocation.ProjectDirectory, result.Agents))
-		}
-		return applied, err
+	if selection.Expected == nil || invocation.DryRun || len(result.InstructionHosts) != 0 || !result.Changed && !result.HasLockedPackages {
+		return response, nil
 	}
-	return response, nil
+	command := map[bool]cli.Command{true: cli.CommandRealize, false: cli.CommandCheck}[result.Changed]
+	next, err := application.inner.Execute(ctx, cli.Invocation{Command: command, ProjectDirectory: invocation.ProjectDirectory})
+	if reportsDrift(err) && !result.Changed {
+		return response, nil
+	}
+	next.Notices = append(response.Notices, next.Notices...)
+	if err != nil && result.Changed {
+		next.Notices = append(next.Notices, application.notRealizedNotice(ctx, invocation.ProjectDirectory, result.Agents))
+	} else if !result.HasLockedPackages {
+		next.Message += "\n" + response.Message
+	}
+	return next, err
 }
 
 // chooseSetup answers the setup questions without writing the selection.
@@ -111,12 +116,11 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 	}
 
 	question := agentQuestion(detected, preselected, withheld, layout.Contents)
-	action := map[bool]string{true: "preview", false: "continue"}[invocation.DryRun]
-	if !invocation.DryRun && invocation.Command == cli.CommandInit && (stored.Freshness != "" || invocation.FreshnessExplicit) {
-		action = "save and apply"
-	}
 	for {
-		question.action = action
+		question.action = map[bool]string{true: "preview", false: "continue"}[invocation.DryRun]
+		if !invocation.DryRun && invocation.Command == cli.CommandInit && (stored.Freshness != "" || invocation.FreshnessExplicit) {
+			question.action = "save and apply"
+		}
 		if interactive && len(selected) == 0 {
 			answer, err := application.prompter.Ask(ctx, question)
 			if err != nil {

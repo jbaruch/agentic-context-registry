@@ -31,9 +31,7 @@ type TerminalPrompter struct {
 // NewTerminalPrompter constructs a prompter over the supplied streams.
 func NewTerminalPrompter(reader io.Reader, writer io.Writer, interactive bool) *TerminalPrompter {
 	p := &TerminalPrompter{reader: bufio.NewReader(reader), writer: writer, interactive: interactive}
-	if interactive && os.Getenv("TERM") != "dumb" {
-		p.enablePicker(reader)
-	}
+	p.enablePicker(reader, os.Getenv("TERM"))
 	return p
 }
 

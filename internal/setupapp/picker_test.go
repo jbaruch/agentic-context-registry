@@ -3,19 +3,19 @@
 package setupapp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -55,10 +55,8 @@ func TestEditSavedAgentsWithKeys(t *testing.T) {
 		if len(test.want) == 1 && test.want[0] == "codex" && len(inner.calls) != 0 {
 			t.Fatalf("confirming the unchanged set applied %+v", inner.calls)
 		}
-		for _, line := range strings.FieldsFunc(out.String(), func(r rune) bool { return r == '\r' || r == '\n' }) {
-			if utf8.RuneCountInString(line) > 60 {
-				t.Errorf("wide line %q", line)
-			}
+		if !strings.HasSuffix(out.String(), "\x1b[?1049lSelected "+strings.Join(test.want, ", ")+".\n") {
+			t.Errorf("missing selection after leaving picker: %q", out.String())
 		}
 	}
 }
@@ -99,6 +97,16 @@ func TestPickerRechecksSavedSettings(t *testing.T) {
 	}
 }
 
+func TestFirstPickerInitNamesInstall(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	app := installedApplication(realizeapp.NewApplication(nil), keyPrompt("\r\x1b[B\x1b[B\r", io.Discard), nil, "codex")
+	out, stderr, exit := runSetupCLI(t, app, "init", "--project", root)
+	if exit != 0 || !strings.Contains(out, "acr install --project '"+root+"' SOURCE") {
+		t.Fatalf("exit %d: %s %s", exit, out, stderr)
+	}
+}
+
 func TestInitAppliesLockedPluginAndExplainsFailure(t *testing.T) {
 	root, source := t.TempDir(), t.TempDir()
 	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
@@ -128,6 +136,27 @@ func TestInitAppliesLockedPluginAndExplainsFailure(t *testing.T) {
 	if _, stderr, exit = runSetupCLI(t, app, "check", "--project", root); exit != 0 {
 		t.Fatalf("check %d: %s", exit, stderr)
 	}
+	app = installedApplication(realizeapp.NewApplication(nil), keyPrompt("\r", io.Discard), nil)
+	out, stderr, exit = runSetupCLI(t, app, "init", "--project", root)
+	if exit != 0 || !strings.Contains(out, "current for codex, cursor") || strings.Contains(out, "acr realize") {
+		t.Fatalf("unchanged init %d: %s %s", exit, out, stderr)
+	}
+	for _, problem := range []error{&cli.Error{Code: "realization_changes", ExitCode: cli.ExitChanges}, errors.New("cannot read receipt")} {
+		check := cli.ApplicationFunc(func(_ context.Context, inv cli.Invocation) (cli.Result, error) {
+			if inv.Command != cli.CommandCheck || inv.ProjectDirectory != root {
+				t.Fatalf("unexpected check: %+v", inv)
+			}
+			return cli.Result{}, problem
+		})
+		out, stderr, exit = runSetupCLI(t, installedApplication(check, keyPrompt("\r", io.Discard), nil), "init", "--project", root)
+		if problem.Error() == "cannot read receipt" {
+			if exit == 0 || !strings.Contains(stderr, problem.Error()) {
+				t.Fatalf("check error %d: %s %s", exit, out, stderr)
+			}
+		} else if exit != 0 || !strings.Contains(out, "acr realize --project '"+root+"'") {
+			t.Fatalf("drift %d: %s %s", exit, out, stderr)
+		}
+	}
 	failed := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
 		return cli.Result{}, errors.New("disk full")
 	})
@@ -139,6 +168,62 @@ func TestInitAppliesLockedPluginAndExplainsFailure(t *testing.T) {
 }
 
 // The first frame proves mode switching finished before injecting each input.
+func TestPickerSIGTERM(t *testing.T) {
+	if os.Getenv("ACR_PICKER_SIGNAL_CHILD") == "1" {
+		ctx, stop := signal.NotifyContext(t.Context(), unix.SIGTERM)
+		defer stop()
+		p := NewTerminalPrompter(os.Stdin, os.Stdin, true)
+		p.enablePicker(os.Stdin, "xterm")
+		p.writer = os.Stderr
+		answer, err := p.Ask(ctx, freshnessQuestion())
+		if err != nil || !answer.Cancelled || ctx.Err() == nil {
+			t.Fatalf("got %+v, %v, context %v", answer, err, ctx.Err())
+		}
+		return
+	}
+	t.Parallel()
+	_, slave := openPickerPTY(t)
+	fd := int(slave.Fd())
+	before, err := unix.IoctlGetTermios(fd, readMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPickerSIGTERM$")
+	child.Env = append(os.Environ(), "ACR_PICKER_SIGNAL_CHILD=1")
+	child.Stdin = slave
+	stream, err := child.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(stream)
+	var screen bytes.Buffer
+	for !strings.Contains(screen.String(), " Esc") {
+		line, err := reader.ReadString('c')
+		if err != nil {
+			t.Fatalf("waiting for controls: %v, %q", err, screen.String()+line)
+		}
+		screen.WriteString(line)
+	}
+	if err := child.Process.Signal(unix.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := screen.ReadFrom(reader); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Wait(); err != nil {
+		t.Fatalf("signal exit %v: %q", err, screen.String())
+	}
+	assertPickerExit(t, screen.String(), false)
+	if after, err := unix.IoctlGetTermios(fd, readMode); err != nil || *after != *before {
+		t.Fatalf("terminal after SIGTERM %v: %v", after, err)
+	}
+}
+
 func TestPickerRestoresTTY(t *testing.T) {
 	t.Parallel()
 	master, slave := openPickerPTY(t)
@@ -158,34 +243,66 @@ func TestPickerRestoresTTY(t *testing.T) {
 		}
 		return *current
 	}
-	for _, key := range []string{"\x03", "\x1b", "\r"} {
+	for _, key := range []string{"\x03", "\x04", "\x1b", "\r", "panic"} {
 		before := mode()
+		var screen bytes.Buffer
+		ctx := t.Context()
 		p := NewTerminalPrompter(slave, slave, true)
-		p.enablePicker(slave)
+		p.enablePicker(slave, "xterm")
 		p.writer = frameWriter(func(frame []byte) (int, error) {
-			if !bytes.Contains(frame, []byte("Esc cancel")) {
+			screen.Write(frame)
+			if !bytes.Contains(frame, []byte("Esc")) {
 				return len(frame), nil
 			}
 			if raw := mode(); raw.Lflag&(unix.ICANON|unix.ECHO|unix.ISIG) != 0 {
 				t.Fatalf("terminal still processing lines during picker: %v", raw)
+			}
+			if key == "panic" {
+				panic("injected frame failure")
 			}
 			if _, err := master.WriteString(key); err != nil {
 				return 0, err
 			}
 			return len(frame), nil
 		})
-		answer, err := p.Ask(t.Context(), freshnessQuestion())
+		var answer Answer
+		var err error
+		if key == "panic" {
+			func() {
+				defer func() {
+					if recover() != "injected frame failure" {
+						t.Fatal("lost frame panic")
+					}
+				}()
+				p.Ask(ctx, freshnessQuestion())
+			}()
+		} else {
+			answer, err = p.Ask(ctx, freshnessQuestion())
+		}
 		// Poll lets Darwin process its pending canonical input after ICANON returns.
 		if _, pollErr := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0); pollErr != nil {
 			t.Fatal(pollErr)
 		}
-		if after := mode(); before != after || err != nil || answer.Cancelled != (key != "\r") {
+		if after := mode(); before != after || err != nil || answer.Cancelled != (key != "\r" && key != "panic") {
 			t.Fatalf("%q got %+v, %v, terminal before %+v after %+v", key, answer, err, before, after)
 		}
 		if key == "\r" && !reflect.DeepEqual(answer.Values, []string{"install"}) {
 			t.Fatalf("policy %v", answer)
 		}
+		assertPickerExit(t, screen.String(), key == "\r")
 
+	}
+}
+
+func assertPickerExit(t *testing.T, screen string, accepted bool) {
+	t.Helper()
+	want := "Cancelled. Nothing was written.\n"
+	if accepted {
+		want = "Selected install.\n"
+	}
+	body, outcome, ok := strings.Cut(screen, "\x1b[?1049l")
+	if !ok || !strings.HasPrefix(body, "\x1b[?1049h") || strings.Count(body, "\x1b[?1049h") != 1 || outcome != want {
+		t.Errorf("unexpected picker transcript %q", screen)
 	}
 }
 
@@ -222,14 +339,20 @@ func TestPickerHangup(t *testing.T) {
 	t.Parallel()
 	master, slave := openPickerPTY(t)
 	p := NewTerminalPrompter(slave, slave, true)
-	p.enablePicker(slave)
+	p.enablePicker(slave, "xterm")
+	var screen bytes.Buffer
 	p.writer = frameWriter(func(frame []byte) (int, error) {
-		return len(frame), master.Close()
+		screen.Write(frame)
+		if bytes.Contains(frame, []byte("Esc")) {
+			return len(frame), master.Close()
+		}
+		return len(frame), nil
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	root := t.TempDir()
 	_, stderr, exit := runSetupCLIContext(t, ctx, installedApplication(succeeding(), p, nil), "init", "--project", root)
+	assertPickerExit(t, screen.String(), false)
 	if ctx.Err() != nil || exit != cli.ExitUsage || !strings.Contains(stderr, "cancelled") || len(hashTree(t, root)) != 0 {
 		t.Fatalf("context %v, exit %d: %s, files %v", ctx.Err(), exit, stderr, hashTree(t, root))
 	}
@@ -238,8 +361,9 @@ func TestPickerHangup(t *testing.T) {
 func TestPickerInputEndsDuringSelection(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []error{io.EOF, unix.EIO} {
-		p := keyPrompt("", io.Discard)
-		keys := strings.NewReader(" \r\x1b[")
+		var screen bytes.Buffer
+		p := keyPrompt("", &screen)
+		keys := strings.NewReader("\x1b[")
 		p.picker = func(_ context.Context, q Question) (Answer, error) {
 			return p.selectKeys(q, -1, func() (byte, error) {
 				if keys.Len() == 0 {
@@ -250,6 +374,7 @@ func TestPickerInputEndsDuringSelection(t *testing.T) {
 		}
 		root := t.TempDir()
 		_, stderr, exit := runSetupCLI(t, installedApplication(succeeding(), p, nil), "init", "--project", root)
+		assertPickerExit(t, screen.String(), false)
 		if exit != cli.ExitUsage || !strings.Contains(stderr, "cancelled") || len(hashTree(t, root)) != 0 {
 			t.Fatalf("%v: exit %d: %s, files %v", failure, exit, stderr, hashTree(t, root))
 		}
@@ -303,10 +428,10 @@ func TestPickerRedrawOnResize(t *testing.T) {
 	}
 	resize(80)
 	p := NewTerminalPrompter(slave, slave, true)
-	p.enablePicker(slave)
+	p.enablePicker(slave, "xterm")
 	var frames []string
 	p.writer = frameWriter(func(frame []byte) (int, error) {
-		if !bytes.Contains(frame, []byte("Esc cancel")) {
+		if !bytes.Contains(frame, []byte("Esc")) {
 			return len(frame), nil
 		}
 		frames = append(frames, string(frame))
@@ -332,15 +457,38 @@ func TestPickerRedrawOnResize(t *testing.T) {
 	if err != nil || !answer.Cancelled || len(frames) != 4 {
 		t.Fatalf("answer %+v, err %v, frames %q", answer, err, frames)
 	}
-	for i, width := range []int{80, 40, 40, 60} {
-		_, frame, _ := strings.Cut(frames[i], "\x1b[J")
-		body, _, _ := strings.Cut(frame, "\x1b[")
-		rows := 0
-		for _, line := range strings.Split(body, "\n") {
-			rows += max(1, (utf8.RuneCountInString(line)+width-1)/width)
+	for i, frame := range frames {
+		if !strings.HasPrefix(strings.TrimPrefix(frame, "\x1b[?1049h"), "\x1b[H\x1b[2J") || strings.Count(frame, "> ") != 1 || strings.Contains(frame, "[x] claude-code") != (i < 2) {
+			t.Errorf("frame %d: %q", i, frame)
 		}
-		if !strings.HasPrefix(body, q.Prompt) || !strings.Contains(frame, fmt.Sprintf("\x1b[%dA", rows-1)) || strings.Count(body, "> ") != 1 || strings.Contains(body, "[x] claude-code") != (i < 2) {
-			t.Errorf("width %d: frame %q", width, frames[i])
+	}
+}
+
+func TestPickerShortTerminal(t *testing.T) {
+	t.Parallel()
+	_, slave := openPickerPTY(t)
+	fd := int(slave.Fd())
+	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: 40, Row: 3}); err != nil {
+		t.Fatal(err)
+	}
+	var screen bytes.Buffer
+	keys := strings.NewReader("\x1b[A \r")
+	answer, err := (&TerminalPrompter{writer: &screen}).selectKeys(agentQuestion(nil, nil, nil, nil), fd, keys.ReadByte)
+	if err != nil || !reflect.DeepEqual(answer.Values, []string{"copilot"}) {
+		t.Fatalf("answer %+v: %v", answer, err)
+	}
+	frame, _, _ := strings.Cut(screen.String(), "\x1b[?1049l")
+	frame = frame[strings.LastIndex(frame, "\x1b[2J")+len("\x1b[2J"):]
+	if !strings.Contains(frame, "> [x] copilot") || !strings.Contains(frame, "Space") || !strings.Contains(frame, "Enter") || !strings.Contains(frame, "Esc") {
+		t.Fatalf("missing focus or controls: %q", frame)
+	}
+	lines := strings.Split(frame, "\n")
+	if len(lines) > 3 {
+		t.Fatalf("too many rows: %q", frame)
+	}
+	for _, line := range lines {
+		if len([]rune(line)) > 40 {
+			t.Errorf("wrapped row: %q", line)
 		}
 	}
 }
