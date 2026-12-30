@@ -109,7 +109,7 @@ func LoadInstalls(snapshot adapter.Snapshot) ([]PackageInstall, error) {
 		return nil, err
 	}
 	installs := make([]PackageInstall, 0, len(identities))
-	versions, err := DeclaredTesslVersions(snapshot)
+	versions, err := declaredTesslVersions(snapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -129,8 +129,7 @@ func LoadInstalls(snapshot adapter.Snapshot) ([]PackageInstall, error) {
 	return installs, nil
 }
 
-// DeclaredTesslVersions reads dependency identities and versions without an installation.
-func DeclaredTesslVersions(snapshot adapter.Snapshot) (map[string]string, error) {
+func declaredTesslVersions(snapshot adapter.Snapshot) (map[string]string, error) {
 	content, present, err := readOptional(snapshot, tesslJSONPath)
 	if err != nil || !present {
 		return map[string]string{}, err

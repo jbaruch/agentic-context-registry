@@ -13,10 +13,10 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 	const pre = "[[hooks.PreToolUse]]\n"
 	const start = "[[hooks.SessionStart]]\n"
 	const foreign = "hooks = [{type='command', command='tessl-dispatcher'}]\n"
-	const guard = "  matcher = 'Bash'\n\n  [[hooks.PreToolUse.hooks]]\n    command = '''printf '%s}' ready'''\n    type = 'command'\n    timeout = 600\n"
-	const ready = "hooks = [{command='echo ready', type='command'}]\n"
+	const guard = "  matcher = 'Bash'\n\n  [[hooks.PreToolUse.hooks]]\n    command = \"printf '%s}' ready\"\n    type = 'command'\n    timeout = 600\n"
+	const ready = "[[hooks.SessionStart.hooks]]\n  command = 'echo ready'\n  type = 'command'\n"
 	request := adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: ".codex/config.toml", Observed: ptrObserved(".codex/config.toml", []byte(pre+foreign+start+foreign))},
+		Target: adapter.SharedTarget{Path: ".codex/config.toml", Observed: ptrObserved(".codex/config.toml", []byte(start+foreign+pre+foreign))},
 		Format: adapter.ConfigTOML,
 		Desired: []adapter.ConfigEntry{
 			testConfigEntry(adapter.ConfigTOML, []string{"hooks", "PreToolUse"}, adapter.ConfigElement, "guard", `{ matcher = "Bash", hooks = [{type="command", command="printf '%s}' ready", timeout=600}] }`),
@@ -47,6 +47,7 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ old, replacement, hint string }{
+		{"600", "0x258", "unsupported integer spelling"},
 		{"600", "601", "hooks.PreToolUse[0].hooks[0].timeout differs"},
 		{"matcher = 'Bash'", "Matcher = 'Bash'", "no current element at hooks.PreToolUse"},
 		{"type = 'command'", "enabled = true\n    type = 'command'", "hooks.PreToolUse[0].hooks[0].enabled is additional"},
@@ -91,23 +92,8 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 		duplicate := request
 		duplicate.Target.Observed = ptrObserved(request.Target.Path, []byte(rewrite+pre+guard))
 		_, err := NewCompiler().CompileConfig(t.Context(), duplicate)
-		if err == nil || !strings.Contains(err.Error(), CodeDuplicateConfigEntry) || !strings.Contains(err.Error(), "hook-guard") {
+		if err == nil || !strings.Contains(err.Error(), CodeDuplicateConfigEntry) {
 			t.Fatalf("duplicate guard conflict = %v", err)
-		}
-	})
-
-	t.Run("uninstall from inline event array", func(t *testing.T) {
-		remove := request
-		remove.Desired = nil
-		const userHook = "{hooks=[{type='command',command='tessl-dispatcher'}]}"
-		const inline = "[hooks]\nPreToolUse=[" + userHook + ", {matcher='Bash',hooks=[{timeout=600,command='''printf '%s}' ready''',type='command'}]}]\nSessionStart=[{hooks=[{command='echo ready',type='command'}]}]\n"
-		remove.Target.Observed = ptrObserved(request.Target.Path, []byte(inline))
-		result, err := NewCompiler().CompileConfig(t.Context(), remove)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := string(result.Candidate.Content); got != "[hooks]\nPreToolUse=["+userHook+"]\nSessionStart=[]\n" {
-			t.Fatalf("uninstall from rewritten inline arrays left %s", got)
 		}
 	})
 
@@ -119,12 +105,13 @@ func TestRealizeAfterForeignHookRewrite(t *testing.T) {
 	}
 }
 
-func TestUninstallRefusesHookUnderArrayParent(t *testing.T) {
+func TestUninstallRefusesUnsupportedHookLayout(t *testing.T) {
 	entry := managedTOMLHook()
 	initial := compileMissingConfig(t, adapter.ConfigTOML, entry)
 	previous := configTarget("config.toml", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
 	for _, moved := range []string{
-		"[[hooks]]\nSessionStart = [" + string(entry.EncodedValue) + "]\n",
+		"hooks = { SessionStart = [" + string(entry.EncodedValue) + "] }\n",
+		"[[hooks.SessionStart]]\nhooks = [{type='command', command='echo ready'}]\n",
 		"[[hooks]]\n" + string(initial.Candidate.Content),
 	} {
 		result, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
@@ -132,76 +119,8 @@ func TestUninstallRefusesHookUnderArrayParent(t *testing.T) {
 			Format: adapter.ConfigTOML,
 		})
 		if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || result.Candidate != nil {
-			t.Errorf("uninstall accepted a moved hook under an array: %s, %v", moved, err)
+			t.Errorf("uninstall accepted an unsupported hook layout: %s, %v", moved, err)
 		}
-	}
-}
-
-func TestForeignRemovalRefusesContinuation(t *testing.T) {
-	const header = "[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = 'command'\n"
-	const user = header + "command = 'user'\n"
-	const foreign = header + "command = 'tessl hook run'\n"
-	const descendant = "[other]\n[hooks.SessionStart.hooks.extra]\nkeep = true\n"
-	selector := ForeignSelector{Container: []string{"hooks", "SessionStart"}, Kind: adapter.ConfigElement, Raw: []byte(foreign)}
-	got, removed, err := RemoveForeignConfigEntries(adapter.ConfigTOML, "config.toml", []byte(user+foreign+descendant), []ForeignSelector{selector}, nil)
-	if err == nil || !strings.Contains(err.Error(), "hooks.SessionStart.hooks.extra") || got != nil || len(removed) != 0 {
-		t.Fatalf("removing the dispatcher would attach its descendant to the user hook: %s, %v", got, err)
-	}
-}
-
-func TestInlineDispatcherRemovalPreservesArrayComments(t *testing.T) {
-	const user = "{hooks=[{type='command',command='echo keep'}]}"
-	const dispatcher = "{hooks=[{type='command',command='tessl hook run'}]}"
-	const other = "{hooks=[{type='command',command='tessl hook run --event=Stop'}]}"
-	for _, tc := range []struct {
-		name, members, want string
-		remove              []string
-	}{
-		{"after user", user + ", # keep this note\n " + dispatcher, user + " # keep this note\n ", []string{dispatcher}},
-		{"before delimiter", dispatcher + " # keep, including comma\r\n, " + user, " # keep, including comma\r\n " + user, []string{dispatcher}},
-		{"adjacent removals", dispatcher + ", # between\n " + other + ", # trailing\n", " # between\n  # trailing\n", []string{dispatcher, other}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const prefix = "hooks = { Stop = ["
-			const suffix = "] }\n"
-			var selectors []ForeignSelector
-			for _, raw := range tc.remove {
-				selectors = append(selectors, ForeignSelector{Container: []string{"hooks", "Stop"}, Kind: adapter.ConfigElement, Raw: []byte(raw)})
-			}
-			got, _, err := RemoveForeignConfigEntries(adapter.ConfigTOML, "config.toml", []byte(prefix+tc.members+suffix), selectors, nil)
-			if err != nil || string(got) != prefix+tc.want+suffix {
-				t.Fatalf("expected only dispatchers and delimiters removed, got %q, %v", got, err)
-			}
-		})
-	}
-}
-
-func TestInlineHooksTableRewrite(t *testing.T) {
-	entry := managedTOMLHook()
-	initial := compileMissingConfig(t, adapter.ConfigTOML, entry)
-	previous := configTarget("config.toml", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
-	const prefix = "hooks = { Stop = [], 'SessionStart' = [{hooks=[{command='user',type='command'}]}"
-	const managed = "{hooks=[{command='echo ready',type='command'}]}"
-	const suffix = "], state = {enabled=true} } # keep\n"
-	const observed = prefix + ", " + managed + suffix
-	request := adapter.ConfigCompileRequest{
-		Target:  adapter.SharedTarget{Path: previous.Path, Previous: &previous, Observed: ptrObserved(previous.Path, []byte(observed))},
-		Format:  adapter.ConfigTOML,
-		Desired: []adapter.ConfigEntry{entry},
-	}
-	result, err := NewCompiler().CompileConfig(t.Context(), request)
-	if err != nil || string(result.Candidate.Content) != observed || result.Managed[0].ManagedHash != initial.Managed[0].ManagedHash {
-		t.Fatalf("inline hook should retain its layout and ledger hash: %#v, %v", result, err)
-	}
-	request.Desired[0].EncodedValue = bytes.Replace(entry.EncodedValue, []byte("ready"), []byte("updated"), 1)
-	result, err = NewCompiler().CompileConfig(t.Context(), request)
-	if err != nil || string(result.Candidate.Content) != prefix+", "+string(request.Desired[0].EncodedValue)+suffix {
-		t.Fatalf("inline upgrade should replace just the managed element: %#v, %v", result, err)
-	}
-	request.Desired = nil
-	result, err = NewCompiler().CompileConfig(t.Context(), request)
-	if err != nil || string(result.Candidate.Content) != prefix+suffix {
-		t.Fatalf("inline uninstall should preserve the other fields and handler: %#v, %v", result, err)
 	}
 }
 
@@ -220,5 +139,48 @@ func TestChangedMatcherDoesNotImplicateNeighbour(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "hooks.PreToolUse") || !strings.Contains(err.Error(), `matcher "Bash"`) || strings.Contains(err.Error(), "PreToolUse[") {
 		t.Fatalf("want an event and expected matcher without blaming a handler, got %v", err)
+	}
+}
+
+// A legacy entry can still match its exact bytes. After a reorder, reconstruct
+// only a current writer's spelling, including every field in the digest.
+func TestUninstallRejectsUnprovenJSONRewrite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, written, observed string }{
+		{"legacy args", `{"hooks":[{"type":"command","command":"run","args":[]}]}`, `{"hooks":[{"args":[],"command":"run","type":"command"}]}`},
+		{"extra field", `{"hooks":[{"type":"command","command":"run"}]}`, `{"hooks":[{"command":"run","enabled":true,"type":"command"}]}`},
+		{"invalid Unicode", `{"hooks":[{"type":"command","command":"�"}]}`, `{"hooks":[{"command":"\ud800","type":"command"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := testConfigEntry(adapter.ConfigJSON, []string{"hooks", "Stop"}, adapter.ConfigElement, "stop", tc.written)
+			initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
+			prev := configTarget("settings.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+			content := bytes.Replace(initial.Candidate.Content, []byte(tc.written), []byte(tc.observed), 1)
+			result, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
+				Format: adapter.ConfigJSON,
+				Target: adapter.SharedTarget{Previous: &prev, Path: prev.Path, Observed: ptrObserved(prev.Path, content)},
+			})
+			if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || result.Candidate != nil {
+				t.Fatalf("uninstall accepted an unproven rewrite: %#v, %v", result, err)
+			}
+		})
+	}
+}
+
+func TestReorderedNamedHookField(t *testing.T) {
+	t.Parallel()
+	entry := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "acr__example__start",
+		`{"SessionStart":[{"command":"run","timeout":600,"type":"command"}]}`)
+	initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
+	prev := configTarget("hooks.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	content := []byte(`{"acr__example__start":{"SessionStart":[{"type":"command","timeout":600,"command":"run"}]},"keep":true}`)
+	result, err := NewCompiler().CompileConfig(t.Context(), adapter.ConfigCompileRequest{
+		Format: adapter.ConfigJSON, Target: adapter.SharedTarget{Previous: &prev, Path: prev.Path, Observed: ptrObserved(prev.Path, content)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(result.Candidate.Content); got != `{"keep":true}` {
+		t.Fatalf("uninstall left %s", got)
 	}
 }

@@ -424,7 +424,6 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 				return Invocation{}, false, usageError("--accept-reviewed-changes requires --finalize\nit accepts reviewed differences for finalization only")
 			}
 			invocation.Subcommand = "tessl"
-			invocation.MigrationArgs = slices.Clone(args)
 		case "tessl-plugin":
 			if flags.freshnessExplicit {
 				return Invocation{}, false, usageError("--freshness is only supported by acr migrate tessl")

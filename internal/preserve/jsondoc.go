@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -33,6 +34,7 @@ type jsonMember struct {
 	start       int
 	end         int
 	commaBefore int
+	commaAfter  int
 	value       *jsonNode
 	location    *configLocation
 	parent      *jsonNode
@@ -55,10 +57,8 @@ func parseJSONDocument(path string, content []byte, missing bool) (*jsonDocument
 	if len(content) == 0 {
 		return nil, conflict(CodeOwnershipConflict, path, "existing zero-byte target cannot provide a preservation proof")
 	}
-	// Reject invalid UTF-8 and unpaired surrogates before decoding can turn
-	// them into U+FFFD. The offset parser reports duplicate keys separately.
-	if !jsontext.Value(content).IsValid(jsontext.AllowDuplicateNames(true)) {
-		return nil, conflict(CodeConfigConflict, path, "existing JSON is invalid, repair its syntax or Unicode encoding and retry")
+	if !json.Valid(content) {
+		return nil, conflict(CodeConfigConflict, path, "existing JSON is invalid")
 	}
 	parser := jsonOffsetParser{data: content, path: path}
 	parser.skipWhitespace()
@@ -80,7 +80,7 @@ func (document *jsonDocument) locations() []*configLocation {
 }
 
 func (document *jsonDocument) validateDesired(entry adapter.ConfigEntry) error {
-	if !jsontext.Value(entry.EncodedValue).IsValid() {
+	if !json.Valid(entry.EncodedValue) {
 		return fmt.Errorf("entry %q is not exactly one valid JSON value", entry.Key)
 	}
 	return nil
@@ -146,10 +146,8 @@ func (document *jsonDocument) apply(desired []adapter.ConfigEntry, previous map[
 		currentIdentity := adapter.CanonicalEntryKey(location.container, location.kind, location.key)
 		sameLocation := identity == currentIdentity || (entry.Kind == adapter.ConfigElement && location.kind == adapter.ConfigElement && sameContainer(entry.Container, location.container))
 		if sameLocation {
-			if keepForeignLayout(location.raw, entry.EncodedValue) {
-				// The same value in another tool's layout or key order: keep it as written rather
-				// than fight that tool's formatter, but record ACR's value so any later layout still matches.
-				rawByIdentity[identity] = append([]byte(nil), entry.EncodedValue...)
+			if keepForeignLayout(location, entry.EncodedValue) {
+				rawByIdentity[identity] = entry.EncodedValue
 				delete(desiredByOwner, owner)
 				continue
 			}
@@ -273,18 +271,30 @@ func jsonLocationRemoved(location *configLocation, removed map[*jsonNode]map[int
 func jsonRemovalEdits(removed map[*jsonNode]map[int]bool) []configEdit {
 	var edits []configEdit
 	for parent, indexes := range removed {
-		// Only a retained member after another retained member needs its
-		// leading comma. The whitespace on either side belongs to the host.
-		kept := false
-		for i, member := range parent.members {
-			if comma := member.commaBefore; comma >= 0 && (indexes[i] || !kept) {
-				edits = append(edits, configEdit{start: comma, end: comma + 1})
+		for start := 0; start < len(parent.members); {
+			if !indexes[start] {
+				start++
+				continue
 			}
-			if indexes[i] {
-				edits = append(edits, configEdit{start: member.start, end: member.end})
-			} else {
-				kept = true
+			end := start
+			for end+1 < len(parent.members) && indexes[end+1] {
+				end++
 			}
+			first := parent.members[start]
+			last := parent.members[end]
+			removeStart := first.start
+			removeEnd := last.end
+			switch {
+			case start == 0 && end < len(parent.members)-1:
+				removeEnd = last.commaAfter + 1
+			case start > 0 && end < len(parent.members)-1:
+				removeStart = first.commaBefore
+				removeEnd = parent.members[end+1].commaBefore
+			case start > 0:
+				removeStart = first.commaBefore
+			}
+			edits = append(edits, configEdit{start: removeStart, end: removeEnd})
+			start = end + 1
 		}
 	}
 	return edits
@@ -485,7 +495,7 @@ func (parser *jsonOffsetParser) parseObject() (*jsonNode, error) {
 		if err != nil {
 			return nil, err
 		}
-		member := &jsonMember{key: key, start: start, end: value.end, commaBefore: commaBefore, value: value, parent: node, index: len(node.members)}
+		member := &jsonMember{key: key, start: start, end: value.end, commaBefore: commaBefore, commaAfter: -1, value: value, parent: node, index: len(node.members)}
 		node.members = append(node.members, member)
 		parser.skipWhitespace()
 		if parser.consume('}') {
@@ -497,6 +507,7 @@ func (parser *jsonOffsetParser) parseObject() (*jsonNode, error) {
 			return nil, conflict(CodeConfigConflict, parser.path, fmt.Sprintf("object key %q is not followed by a comma or close brace", key))
 		}
 		commaBefore = parser.offset - 1
+		member.commaAfter = commaBefore
 	}
 }
 
@@ -518,7 +529,7 @@ func (parser *jsonOffsetParser) parseArray() (*jsonNode, error) {
 		if err != nil {
 			return nil, err
 		}
-		member := &jsonMember{start: start, end: value.end, commaBefore: commaBefore, value: value, parent: node, index: len(node.members)}
+		member := &jsonMember{start: start, end: value.end, commaBefore: commaBefore, commaAfter: -1, value: value, parent: node, index: len(node.members)}
 		node.members = append(node.members, member)
 		parser.skipWhitespace()
 		if parser.consume(']') {
@@ -530,6 +541,7 @@ func (parser *jsonOffsetParser) parseArray() (*jsonNode, error) {
 			return nil, conflict(CodeConfigConflict, parser.path, "array element is not followed by a comma or close bracket")
 		}
 		commaBefore = parser.offset - 1
+		member.commaAfter = commaBefore
 	}
 }
 
@@ -665,14 +677,12 @@ func (document *jsonDocument) tableSpan([]string) ([]configEdit, []*configLocati
 	return nil, nil, false
 }
 
-// The struct writers share this relative field order. Claude's former
-// exec form wrote args after command. Keep it readable for old ledgers.
+// Field order shared by the current JSON hook writers.
 type jsonHook struct {
 	Matcher    string     `json:"matcher,omitempty"`
 	Hooks      []jsonHook `json:"hooks,omitzero"`
 	Type       string     `json:"type,omitempty"`
 	Command    string     `json:"command,omitempty"`
-	Args       []string   `json:"args,omitzero"`
 	Timeout    int        `json:"timeout,omitempty"`
 	FailClosed bool       `json:"failClosed,omitempty"`
 	Bash       string     `json:"bash,omitempty"`
@@ -681,13 +691,21 @@ type jsonHook struct {
 }
 
 func renderJSONHook(location *configLocation) []byte {
+	// A lossy Unicode decode must never turn an edit into a ledger match.
+	raw := jsontext.Value(location.raw)
+	if raw.Kind() != '{' || !raw.IsValid() {
+		return nil
+	}
 	var value any
 	if location.kind == adapter.ConfigField {
 		// Antigravity writes a named map field with sorted keys at every level.
-		if !decodeJSONNumbers(location.raw, &value) {
+		if len(location.container) != 0 || !decodeJSONNumbers(location.raw, &value) {
 			return nil
 		}
 	} else {
+		if len(location.container) != 2 || location.container[0] != "hooks" {
+			return nil
+		}
 		var hook jsonHook
 		if json.Unmarshal(location.raw, &hook) != nil {
 			return nil
@@ -705,13 +723,27 @@ func renderJSONHook(location *configLocation) []byte {
 
 // keepForeignLayout reports whether raw is ACR's value in another tool's
 // layout or key order. Literal <, > and & restore ACR's Go-escaped spelling.
-func keepForeignLayout(raw, written []byte) bool {
-	if bytes.Equal(raw, written) || !sameJSONBytes(raw, written) {
-		return false
-	}
-	escaped, changed := canonicalJSON(adapter.ConfigJSON, raw)
-	if compact, isCompact := compactJSON(adapter.ConfigJSON, raw); isCompact && bytes.Equal(compact, written) {
+func keepForeignLayout(location *configLocation, written []byte) bool {
+	compact, _ := compactJSON(adapter.ConfigJSON, location.raw)
+	if bytes.Equal(compact, written) {
 		return true
 	}
-	return !changed || !bytes.Equal(escaped, written)
+	escaped, _ := canonicalJSON(adapter.ConfigJSON, location.raw)
+	if bytes.Equal(escaped, written) {
+		return false
+	}
+	return bytes.Equal(renderJSONHook(location), written)
+}
+
+// sameJSONBytes compares two JSON values by content, so key order and layout
+// do not matter.
+func sameJSONBytes(a, b []byte) bool {
+	var have, want any
+	return decodeJSONNumbers(a, &have) && decodeJSONNumbers(b, &want) && reflect.DeepEqual(have, want)
+}
+
+func decodeJSONNumbers(raw []byte, value *any) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return decoder.Decode(value) == nil // the offset parser already validated the complete document
 }

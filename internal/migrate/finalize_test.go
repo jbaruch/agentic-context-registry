@@ -31,7 +31,7 @@ func planNativeFixture(t *testing.T, target string, extra func(t *testing.T, roo
 			Natives: []string{".claude/skills/tessl__review"},
 		}},
 	}}}
-	plan, err := PlanFinalization(openSnapshot(t, root), inventory, AcceptedSet{}, nil, nil)
+	plan, err := PlanFinalization(openSnapshot(t, root), inventory, AcceptedSet{})
 	if err != nil {
 		t.Fatalf("plan finalization: %v", err)
 	}
@@ -45,39 +45,6 @@ func plannedEdit(plan FinalizePlan, filename string) (FinalizeEdit, bool) {
 		}
 	}
 	return FinalizeEdit{}, false
-}
-
-func TestNativeRuleMustMatchInstalledCopyAtPlanning(t *testing.T) {
-	const identity = "example/orphan"
-	const native = ".cursor/rules/tessl__rule__example__orphan__always.mdc"
-	const source = "# Always\n"
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{identity: "legacy"})
-	writePluginJSON(t, root, identity, map[string]any{"name": identity, "rules": []string{"rules"}})
-	writeRuleFile(t, root, identity, "always", "", source)
-	writeCursorMDC(t, root, identity, "always", []byte(source))
-	snapshot := openSnapshot(t, root)
-	inventory, err := Inventory(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	installs := loadTestInstalls(t, root)
-	plan, err := PlanFinalization(snapshot, inventory, AcceptedSet{}, installs, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if edit, ok := plannedEdit(plan, native); !ok || edit.Operation != "delete" {
-		t.Fatalf("missing installed Cursor rule removal: %+v", plan)
-	}
-	// A change confined to the wrapper passes the rule body drift check.
-	writeFile(t, root, native, []byte("---\nalwaysApply: false\n---\n\n"+source), 0o644)
-	plan, err = PlanFinalization(snapshot, inventory, AcceptedSet{}, installs, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if edit, ok := plannedEdit(plan, native); ok {
-		t.Fatalf("planned removal of a replaced native rule: %+v", edit)
-	}
 }
 
 // TestPlanningRetiresOnlyAProvenNativeDestination is the pure half of N2. The

@@ -26,10 +26,9 @@ type tomlSection struct {
 }
 
 type tomlField struct {
-	location     *configLocation
-	value        *unstable.Node
-	array        *tomlArray
-	inlineArrays []*tomlArray
+	location *configLocation
+	value    *unstable.Node
+	array    *tomlArray
 }
 
 type tomlArray struct {
@@ -40,19 +39,22 @@ type tomlArray struct {
 }
 
 type tomlArrayMember struct {
-	location   *configLocation
-	start      int
-	end        int
-	commaAfter int
-	parent     *tomlArray
-	index      int
+	location    *configLocation
+	start       int
+	end         int
+	commaBefore int
+	commaAfter  int
+	parent      *tomlArray
+	index       int
 }
 
 type tomlNativeHookGroup struct {
-	continuation string // descendant table outside the removable span
-	location     *configLocation
-	start        int
-	end          int
+	continuation  string // descendant table outside the removable span
+	nestedHandler bool
+	arrayParent   bool
+	location      *configLocation
+	start         int
+	end           int
 }
 
 type tomlUnmanagedFragment struct {
@@ -81,6 +83,7 @@ type tomlDocument struct {
 // table headers, causing spurious fail-closed conflicts.
 func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativeHookGroup, error) {
 	var groups []*tomlNativeHookGroup
+	var arrayParent bool
 	latest := make(map[string]*tomlNativeHookGroup)
 	var current *tomlNativeHookGroup
 
@@ -105,12 +108,10 @@ func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativ
 		switch expression.Kind {
 		case unstable.Comment:
 			// Comments neither extend nor terminate a native hook group.
-		case unstable.Table, unstable.ArrayTable:
+		case unstable.ArrayTable, unstable.Table:
 			path := tomlNodeKey(expression)
-			// Neither inline event arrays nor nested array tables under
-			// [[hooks]] have the ledger address hooks.<event>.
 			if expression.Kind == unstable.ArrayTable && len(path) == 1 && path[0] == "hooks" {
-				return nil, conflict(CodeConfigConflict, documentPath, "hooks is an array of tables, restore the [hooks] table before retrying")
+				arrayParent = true
 			}
 			if expression.Kind == unstable.ArrayTable && len(path) == 2 && path[0] == "hooks" {
 				// [[hooks.E]] — start a new native hook group.  The span is
@@ -120,6 +121,7 @@ func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativ
 				finish()
 				start := tomlLineStart(content, firstTOMLKeyOffset(expression))
 				current = &tomlNativeHookGroup{start: start, end: tomlLineEnd(content, start)}
+				current.arrayParent = arrayParent
 				latest[path[1]] = current
 				current.location = &configLocation{
 					container: []string{"hooks", path[1]},
@@ -133,14 +135,12 @@ func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativ
 				// outside the group span and is preserved on removal.  Key/value pairs
 				// that follow extend current.end via the KeyValue case below, so this
 				// only takes effect when the handler has no body.
+				current.nestedHandler = true
 				current.end = tomlHeaderTokenEnd(content, lastTOMLKeyEnd(expression), true)
 			} else {
-				// TOML can attach a descendant to an earlier array element even
-				// after unrelated tables. Its contiguous span is only a prefix.
-				if len(path) > 2 && path[0] == "hooks" {
-					if group := latest[path[1]]; group != nil {
-						group.continuation = strings.Join(path, ".")
-					}
+				// A detached descendant still belongs to the latest group for its event.
+				if len(path) > 2 && path[0] == "hooks" && latest[path[1]] != nil {
+					latest[path[1]].continuation = strings.Join(path, ".")
 				}
 				finish()
 			}
@@ -164,11 +164,11 @@ func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativ
 	return groups, nil
 }
 
-func (location *configLocation) tableContinuation() string {
-	if group, ok := location.formatData.(*tomlNativeHookGroup); ok {
-		return group.continuation
-	}
-	return ""
+// A partial span or a group beneath [[hooks]] cannot prove ownership of an
+// entry at hooks.<event>. A matching prefix still guards against foreign removal.
+func (location *configLocation) incompleteHook() bool {
+	group, ok := location.formatData.(*tomlNativeHookGroup)
+	return ok && (group.arrayParent || group.continuation != "")
 }
 
 func isNativeTOMLHookEntry(entry adapter.ConfigEntry) bool {
@@ -240,14 +240,15 @@ func (value nativeTOMLHookValue) render(container []string, eol []byte) []byte {
 	return out.Bytes()
 }
 
-// A foreign writer can change field order, indentation, string quoting, or
-// array-table syntax. Recover the bytes the ledger hashes only if rendering
+// A foreign writer can change field order, indentation or string quoting in
+// the native tables. Recover the bytes the ledger hashes only if rendering
 // the observed group preserves every decoded key, type and value.
 func canonicalTOMLHook(location *configLocation) []byte {
-	if location.kind != adapter.ConfigElement || len(location.container) != 2 || location.container[0] != "hooks" {
+	group, ok := location.formatData.(*tomlNativeHookGroup)
+	if !ok || !group.nestedHandler {
 		return nil
 	}
-	raw := tomlEntryDocument(location)
+	raw := location.raw
 	var hooks struct {
 		Hooks map[string][]nativeTOMLHookValue `toml:"hooks"`
 	}
@@ -260,37 +261,27 @@ func canonicalTOMLHook(location *configLocation) []byte {
 	}
 	rendered := groups[0].render(location.container, []byte("\n"))
 	var before, after map[string]any
-	if toml.Unmarshal(raw, &before) != nil || toml.Unmarshal(rendered, &after) != nil || !reflect.DeepEqual(before, after) || hasTOMLComment(raw) {
+	if toml.Unmarshal(raw, &before) != nil || toml.Unmarshal(rendered, &after) != nil || !reflect.DeepEqual(before, after) || unsupportedHookSyntax(raw) != "" {
 		return nil
 	}
 	return rendered
 }
 
-// Wrap an inline hook in its event array so either spelling decodes as a group.
-func tomlEntryDocument(location *configLocation) []byte {
-	if _, native := location.formatData.(*tomlNativeHookGroup); native {
-		return location.raw
-	}
-	if len(location.container) == 0 {
-		return append([]byte("value = "), location.raw...)
-	}
-	return []byte(encodeTOMLPath(location.container) + " = [" + string(location.raw) + "]")
-}
-
-// Comments inside a group have no counterpart in the ledger's rendering.
-// Exclude them from ownership, including comments inside an inline array.
-func hasTOMLComment(raw []byte) bool {
-	if !bytes.ContainsRune(raw, '#') {
-		return false
-	}
+// Comments are user content. Native writers spell the integer timeout in decimal.
+func unsupportedHookSyntax(raw []byte) string {
 	parser := unstable.Parser{KeepComments: true}
 	parser.Reset(raw)
 	for parser.NextExpression() {
-		if nodeHasComment(parser.Expression()) {
-			return true
+		node := parser.Expression()
+		if nodeHasComment(node) {
+			return "contains a comment within the entry"
+		}
+		if node.Kind == unstable.KeyValue && node.Value().Kind == unstable.Integer &&
+			len(bytes.Trim(parser.Raw(node.Value().Raw), "0123456789")) != 0 {
+			return "contains an unsupported integer spelling"
 		}
 	}
-	return false
+	return ""
 }
 
 func nodeHasComment(node *unstable.Node) bool {
@@ -390,26 +381,11 @@ func parseTOMLDocument(path string, content []byte, missing bool) (*tomlDocument
 			document.entries = append(document.entries, location)
 			document.fields = append(document.fields, field)
 			if value.Kind == unstable.Array {
-				field.array = document.indexTOMLArray(&parser, fullPath, valueStart, valueEnd, value)
-			} else if value.Kind == unstable.InlineTable && len(fullPath) == 1 && fullPath[0] == "hooks" {
-				children := value.Children()
-				for children.Next() {
-					child := children.Node()
-					if child.Kind != unstable.KeyValue || child.Value().Kind != unstable.Array {
-						continue
-					}
-					event := tomlNodeKey(child)
-					if len(event) != 1 {
-						continue
-					}
-					start, err := tomlAssignmentValueStart(content, child)
-					if err != nil {
-						return nil, conflict(CodeConfigConflict, path, err.Error())
-					}
-					end := int(child.Raw.Offset + child.Raw.Length)
-					array := document.indexTOMLArray(&parser, []string{"hooks", event[0]}, start, end, child.Value())
-					field.inlineArrays = append(field.inlineArrays, array)
+				array, err := document.indexTOMLArray(&parser, fullPath, valueStart, valueEnd, value)
+				if err != nil {
+					return nil, err
 				}
+				field.array = array
 			}
 			if err := checkTOMLInlineDuplicates(&parser, value, nil, path); err != nil {
 				return nil, err
@@ -420,7 +396,7 @@ func parseTOMLDocument(path string, content []byte, missing bool) (*tomlDocument
 		return nil, conflict(CodeConfigConflict, path, fmt.Sprintf("invalid TOML: %v", err))
 	}
 	for _, group := range nativeGroups {
-		if tomlPathOrPrefixSeen(tomlIdentityKeys(group.location.container), seenKeys) {
+		if seenKeys[tomlPathKey(tomlIdentityKeys(group.location.container))] {
 			return nil, conflict(CodeDuplicateConfigEntry, path, fmt.Sprintf("TOML key %q also defines a hook group", strings.Join(group.location.container, ".")))
 		}
 		document.entries = append(document.entries, group.location)
@@ -724,18 +700,18 @@ func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[
 		currentIdentity := adapter.CanonicalEntryKey(location.container, location.kind, location.key)
 		sameLocation := identity == currentIdentity || (entry.Kind == adapter.ConfigElement && location.kind == adapter.ConfigElement && sameContainer(entry.Container, location.container))
 		if sameLocation {
-			written, err := document.written(entry)
-			if err != nil {
-				return nil, nil, conflict(CodeConfigConflict, document.path, err.Error())
-			}
-			rawByIdentity[identity] = written
-			if !ownedEntryMatches(adapter.ConfigTOML, location, structuredEntryHash(adapter.ConfigTOML, entry.Container, entry.Kind, entry.Key, written)) {
-				replacement := entry.EncodedValue
-				if _, native := location.formatData.(*tomlNativeHookGroup); native {
-					replacement = written
+			raw := append([]byte(nil), entry.EncodedValue...)
+			if _, native := location.formatData.(*tomlNativeHookGroup); native {
+				var renderErr error
+				raw, renderErr = renderNativeTOMLHookEntry(entry, document.eol)
+				if renderErr != nil {
+					return nil, nil, conflict(CodeConfigConflict, document.path, renderErr.Error())
 				}
-				edits = append(edits, configEdit{start: location.valueStart, end: location.valueEnd, data: replacement})
 			}
+			if !ownedEntryMatches(adapter.ConfigTOML, location, structuredEntryHash(adapter.ConfigTOML, entry.Container, entry.Kind, entry.Key, raw)) {
+				edits = append(edits, configEdit{start: location.valueStart, end: location.valueEnd, data: raw})
+			}
+			rawByIdentity[identity] = raw
 			delete(desiredByOwner, owner)
 			continue
 		}
@@ -764,7 +740,7 @@ func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[
 	for field := range removedFields {
 		edits = append(edits, configEdit{start: field.location.removeStart, end: field.location.removeEnd})
 	}
-	edits = append(edits, tomlArrayRemovalEdits(document.content, removedElements)...)
+	edits = append(edits, tomlArrayRemovalEdits(removedElements)...)
 	for group := range removedNativeGroups {
 		edits = append(edits, configEdit{start: group.start, end: group.end})
 	}
@@ -815,9 +791,6 @@ func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[
 		}
 		edits = append(edits, configEdit{start: len(document.content), end: len(document.content), data: inserted.Bytes()})
 	}
-	if len(edits) == 0 {
-		return document.content, rawByIdentity, nil
-	}
 	candidate, err := applyConfigEdits(document.content, edits)
 	if err != nil {
 		return nil, nil, conflict(CodeConfigConflict, document.path, err.Error())
@@ -844,31 +817,20 @@ func (document *tomlDocument) unmanagedFragments(desired []adapter.ConfigEntry, 
 	}
 	var located []tomlUnmanagedFragment
 	located = append(located, document.comments...)
-	preserveMembers := func(array *tomlArray) {
-		for _, member := range array.members {
-			if !member.location.managed {
-				located = append(located, tomlUnmanagedFragment{offset: member.start, raw: member.location.raw})
-			}
-		}
-	}
 	for _, field := range document.fields {
 		if field.location.managed {
 			continue
 		}
 		consumed := replaced[field.location.key] && sameContainer(field.location.container, []string{"hooks"})
 		if field.array != nil && (!wasShared || len(field.array.members) != 0 || consumed) {
-			preserveMembers(field.array)
+			for _, member := range field.array.members {
+				if !member.location.managed {
+					located = append(located, tomlUnmanagedFragment{offset: member.location.valueStart, raw: append([]byte(nil), member.location.raw...)})
+				}
+			}
 			continue
 		}
-		// Preserve the surrounding inline table, including other keys, but
-		// allow edits to owned elements inside its event arrays.
-		start := field.location.valueStart
-		for _, array := range field.inlineArrays {
-			located = append(located, tomlUnmanagedFragment{offset: start, raw: document.content[start : array.openStart+1]})
-			preserveMembers(array)
-			start = array.closeStart
-		}
-		located = append(located, tomlUnmanagedFragment{offset: start, raw: document.content[start:field.location.valueEnd]})
+		located = append(located, tomlUnmanagedFragment{offset: field.location.valueStart, raw: append([]byte(nil), field.location.raw...)})
 	}
 	for _, group := range document.nativeHookGroups {
 		if !group.location.managed {
@@ -894,9 +856,8 @@ func (document *tomlDocument) unmanagedFragments(desired []adapter.ConfigEntry, 
 	return fragments
 }
 
-func (document *tomlDocument) indexTOMLArray(parser *unstable.Parser, container []string, start, end int, node *unstable.Node) *tomlArray {
+func (document *tomlDocument) indexTOMLArray(parser *unstable.Parser, container []string, start, end int, node *unstable.Node) (*tomlArray, error) {
 	array := &tomlArray{container: append([]string(nil), container...), openStart: start, closeStart: end - 1}
-	cursor := start + 1
 	iterator := node.Children()
 	for iterator.Next() {
 		child := iterator.Node()
@@ -906,13 +867,16 @@ func (document *tomlDocument) indexTOMLArray(parser *unstable.Parser, container 
 			})
 			continue
 		}
-		childStart, comma := tomlSeparators(document.content, cursor)
-		if n := len(array.members); n > 0 {
-			array.members[n-1].commaAfter = comma
+		childStart := int(child.Raw.Offset)
+		childEnd := int(child.Raw.Offset + child.Raw.Length)
+		if child.Kind == unstable.Array || child.Kind == unstable.InlineTable {
+			var err error
+			childEnd, err = tomlDelimitedValueEnd(document.content, childStart, child.Kind)
+			if err != nil {
+				return nil, conflict(CodeConfigConflict, document.path, err.Error())
+			}
 		}
-		childEnd := tomlValueEnd(document.content, childStart, child)
-		cursor = childEnd
-		member := &tomlArrayMember{start: childStart, end: childEnd, parent: array, index: len(array.members)}
+		member := &tomlArrayMember{start: childStart, end: childEnd, commaBefore: -1, commaAfter: -1, parent: array, index: len(array.members)}
 		location := &configLocation{
 			container: append([]string(nil), container...), kind: adapter.ConfigElement,
 			raw:        append([]byte(nil), document.content[childStart:childEnd]...),
@@ -923,11 +887,20 @@ func (document *tomlDocument) indexTOMLArray(parser *unstable.Parser, container 
 		array.members = append(array.members, member)
 		document.entries = append(document.entries, location)
 	}
-	if n := len(array.members); n > 0 {
-		_, array.members[n-1].commaAfter = tomlSeparators(document.content, cursor)
+	for index, member := range array.members {
+		searchEnd := array.closeStart
+		if index+1 < len(array.members) {
+			searchEnd = array.members[index+1].start
+		}
+		if comma := bytes.IndexByte(document.content[member.end:searchEnd], ','); comma >= 0 {
+			member.commaAfter = member.end + comma
+			if index+1 < len(array.members) {
+				array.members[index+1].commaBefore = member.commaAfter
+			}
+		}
 	}
 	document.arrays[tomlPathKey(container)] = array
-	return array
+	return array, nil
 }
 
 func markTOMLRemoval(location *configLocation, fields map[*tomlField]bool, elements map[*tomlArray]map[int]bool, nativeGroups map[*tomlNativeHookGroup]bool) {
@@ -959,30 +932,37 @@ func tomlLocationRemoved(location *configLocation, fields map[*tomlField]bool, e
 	}
 }
 
-func tomlArrayRemovalEdits(content []byte, removed map[*tomlArray]map[int]bool) []configEdit {
+func tomlArrayRemovalEdits(removed map[*tomlArray]map[int]bool) []configEdit {
 	var edits []configEdit
 	for array, indexes := range removed {
-		kept := false
-		for i, member := range array.members {
-			if !indexes[i] {
-				kept = true
+		for start := 0; start < len(array.members); {
+			if !indexes[start] {
+				start++
 				continue
 			}
-			// Leading removals take their following comma. After a survivor,
-			// take the preceding comma, plus any final trailing comma.
-			edit := configEdit{start: member.start, end: member.end}
-			if kept {
-				comma := array.members[i-1].commaAfter
-				if bytes.IndexByte(content[comma+1:member.start], '#') < 0 {
-					edit.start = comma
-				} else {
-					edits = append(edits, configEdit{start: comma, end: comma + 1})
+			end := start
+			for end+1 < len(array.members) && indexes[end+1] {
+				end++
+			}
+			first := array.members[start]
+			last := array.members[end]
+			removeStart, removeEnd := first.start, last.end
+			switch {
+			case start == 0 && end < len(array.members)-1:
+				removeEnd = last.commaAfter + 1
+			case start > 0 && end < len(array.members)-1:
+				removeStart = first.commaBefore
+				removeEnd = array.members[end+1].commaBefore
+			case start > 0:
+				removeStart = first.commaBefore
+				if last.commaAfter >= 0 {
+					removeEnd = last.commaAfter + 1
 				}
+			case start == 0 && end == len(array.members)-1 && last.commaAfter >= 0:
+				removeEnd = last.commaAfter + 1
 			}
-			if comma := member.commaAfter; comma >= 0 && (!kept || i == len(array.members)-1) {
-				edits = append(edits, configEdit{start: comma, end: comma + 1})
-			}
-			edits = append(edits, edit)
+			edits = append(edits, configEdit{start: removeStart, end: removeEnd})
+			start = end + 1
 		}
 	}
 	return edits
@@ -1376,43 +1356,55 @@ func encodeTOMLKey(key string) string {
 	return strconv.Quote(key)
 }
 
-// The parser supplies complete spans for scalar values and assignments. For
-// containers it supplies children, so only separators and the closing token
-// remain to be counted. Delimiters inside multiline strings never participate.
-func tomlValueEnd(content []byte, start int, node *unstable.Node) int {
-	if node.Kind != unstable.Array && node.Kind != unstable.InlineTable {
-		return int(node.Raw.Offset + node.Raw.Length)
+func tomlDelimitedValueEnd(content []byte, start int, kind unstable.Kind) (int, error) {
+	open, close := byte('['), byte(']')
+	if kind == unstable.InlineTable {
+		open, close = '{', '}'
 	}
-	cursor := start + 1
-	children := node.Children()
-	for children.Next() {
-		child := children.Node()
-		if child.Kind != unstable.Comment {
-			cursor, _ = tomlSeparators(content, cursor)
-			cursor = tomlValueEnd(content, cursor, child)
+	if start >= len(content) || content[start] != open {
+		return 0, fmt.Errorf("TOML container at offset %d has no opening delimiter", start)
+	}
+	depth := 0
+	quote := byte(0)
+	escaped := false
+	comment := false
+	for offset := start; offset < len(content); offset++ {
+		character := content[offset]
+		if comment {
+			if character == '\n' {
+				comment = false
+			}
+			continue
 		}
-	}
-	cursor, _ = tomlSeparators(content, cursor)
-	return cursor + 1
-}
-
-// Called only within a container already validated by the TOML parser.
-func tomlSeparators(content []byte, offset int) (next, comma int) {
-	comma = -1
-	for offset < len(content) {
-		switch content[offset] {
-		case ',':
-			comma = offset
-			offset++
-		case ' ', '\t', '\r', '\n':
-			offset++
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if quote == '"' && character == '\\' {
+				escaped = true
+				continue
+			}
+			if character == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch character {
 		case '#':
-			offset = tomlLineEnd(content, offset)
-		default:
-			return offset, comma
+			comment = true
+		case '\'', '"':
+			quote = character
+		case open:
+			depth++
+		case close:
+			depth--
+			if depth == 0 {
+				return offset + 1, nil
+			}
 		}
 	}
-	return offset, comma
+	return 0, fmt.Errorf("TOML container at offset %d is not closed", start)
 }
 
 func checkTOMLInlineDuplicates(parser *unstable.Parser, node *unstable.Node, prefix []string, path string) error {

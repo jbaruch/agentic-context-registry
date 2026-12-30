@@ -35,7 +35,7 @@ func TestFinalizationPreservesStateChangedAfterPlanning(t *testing.T) {
 	if err := os.Chmod(lock, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = applyFinalization(t.Context(), project, before, &desired, migrate.FinalizePlan{}, nil)
+	_, err = applyFinalization(t.Context(), project, before, &desired, migrate.FinalizePlan{})
 	if err == nil || !strings.Contains(err.Error(), "changed concurrently at "+dependency.LockFilename) {
 		t.Fatalf("finalization ignored a stale lock mode: %v", err)
 	}
@@ -429,7 +429,7 @@ func TestLinkedWorktreeExclusionOwnershipAcrossRealizeAndFinalize(t *testing.T) 
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, _, err := applyFinalization(t.Context(), beta, before, &state, migrate.FinalizePlan{}, nil); err != nil {
+				if _, err := applyFinalization(t.Context(), beta, before, &state, migrate.FinalizePlan{}); err != nil {
 					t.Fatal(err)
 				}
 				if got := readProjectFile(t, repository, exclude); got != phase.after {

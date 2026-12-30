@@ -2,7 +2,6 @@ package preserve
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -67,70 +66,20 @@ func FindEmptyForeignArrays(format adapter.ConfigFormat, filename string, conten
 	return result, nil
 }
 
-// RenderHookGroup serializes one expected command with the same field order,
-// quoting and host line endings as the native config writers.
-func RenderHookGroup(agent, event, matcher, command string, args []string, content []byte) ([]byte, error) {
-	switch agent {
-	case "codex":
-		return renderNativeTOMLHookEntry(adapter.ConfigEntry{
-			Container: []string{"hooks", event}, Kind: adapter.ConfigElement,
-			Representation: adapter.ConfigEntryTOMLHookTables, EncodedValue: adapter.TOMLCommandHookValueWithTimeout(matcher, command, 0),
-		}, firstEOL(content))
-	case "cursor":
-		return json.Marshal(jsonHook{Command: command})
-	case "github":
-		return json.Marshal(jsonHook{Type: "command", Bash: command})
-	case "claude-code", "gemini":
-		return json.Marshal(jsonHook{Matcher: matcher, Hooks: []jsonHook{{Type: "command", Command: command, Args: args}}})
-	default:
-		return nil, fmt.Errorf("no hook writer for %q", agent)
-	}
-}
-
-// ManagedHookGroups reports ledger matches in event order or by top-level hook name for Antigravity.
-func ManagedHookGroups(format adapter.ConfigFormat, filename string, content []byte, managedHashes []string) (map[string][]bool, error) {
-	if len(managedHashes) == 0 {
-		return nil, nil
-	}
-	document, err := parseConfigDocument(format, filename, content, false)
-	if err != nil {
-		return nil, err
-	}
-	managed := make(map[string]struct{}, len(managedHashes))
-	for _, digest := range managedHashes {
-		managed[digest] = struct{}{}
-	}
-	groups := make(map[string][]bool)
-	for _, location := range document.locations() {
-		if location.kind == adapter.ConfigField && len(location.container) == 0 {
-			groups[location.key] = []bool{ownedByAny(format, location, managed)}
-		} else if location.kind == adapter.ConfigElement && len(location.container) == 2 && location.container[0] == "hooks" {
-			event := location.container[1]
-			groups[event] = append(groups[event], ownedByAny(format, location, managed))
-		}
-	}
-	return groups, nil
-}
-
-// FindForeignHookGroups passes complete source spans to the caller for
-// matching against the expected rendering for that event.
-func FindForeignHookGroups(format adapter.ConfigFormat, filename string, content []byte, matches func(event string, raw []byte) bool) ([]ForeignSelector, error) {
+// FindForeignConfigElementsContaining returns exact element selectors whose
+// raw value contains a required ownership literal. Container fields are not
+// selected because their raw value can include unrelated descendants.
+func FindForeignConfigElementsContaining(format adapter.ConfigFormat, filename string, content, literal []byte) ([]ForeignSelector, error) {
 	document, err := parseConfigDocument(format, filename, content, false)
 	if err != nil {
 		return nil, err
 	}
 	var result []ForeignSelector
 	for _, location := range document.locations() {
-		if location.kind != adapter.ConfigElement || len(location.container) != 2 || location.container[0] != "hooks" {
+		if location.kind != adapter.ConfigElement || !bytes.Contains(location.raw, literal) {
 			continue
 		}
-		if !matches(location.container[1], location.raw) {
-			continue
-		}
-		if location.tableContinuation() != "" {
-			return nil, conflict(CodeConfigConflict, filename, fmt.Sprintf("mixed hook group at %s, separate the foreign command from other handlers, fields and comments before retrying", strings.Join(location.container, ".")))
-		}
-		result = append(result, ForeignSelector{Container: location.container, Kind: location.kind, Raw: location.raw})
+		result = append(result, ForeignSelector{Container: append([]string(nil), location.container...), Kind: location.kind, Raw: append([]byte(nil), location.raw...)})
 	}
 	return result, nil
 }
@@ -203,7 +152,7 @@ func RemoveForeignConfigEntries(format adapter.ConfigFormat, filename string, co
 					matches = append(matches, location)
 				}
 			case adapter.ConfigElement:
-				if len(selector.Raw) != 0 && bytes.Equal(location.raw, selector.Raw) {
+				if len(selector.Raw) != 0 && bytes.Equal(bytes.TrimSpace(location.raw), bytes.TrimSpace(selector.Raw)) {
 					matches = append(matches, location)
 				}
 			}
@@ -212,14 +161,9 @@ func RemoveForeignConfigEntries(format adapter.ConfigFormat, filename string, co
 			return nil, nil, fmt.Errorf("foreign config evidence did not match %s in %q", foreignIdentity(selector), filename)
 		}
 		if len(matches) != 1 {
-			return nil, nil, conflict(CodeConfigConflict, filename, fmt.Sprintf(
-				"Found %d identical entries at %s. Review the duplicates and keep only the intended entry.",
-				len(matches), strings.Join(selector.Container, ".")))
+			return nil, nil, fmt.Errorf("foreign config evidence ambiguously matched %d entries for %s in %q", len(matches), foreignIdentity(selector), filename)
 		}
 		location := matches[0]
-		if table := location.tableContinuation(); table != "" {
-			return nil, nil, fmt.Errorf("refuse to remove %s in %q: the hook continues at %s outside its removable span, review the descendant table before retrying", foreignIdentity(selector), filename, table)
-		}
 		if _, duplicate := used[location]; duplicate {
 			return nil, nil, fmt.Errorf("foreign config evidence repeats %s in %q", foreignIdentity(selector), filename)
 		}
@@ -229,7 +173,7 @@ func RemoveForeignConfigEntries(format adapter.ConfigFormat, filename string, co
 		}
 		removed = append(removed, ForeignSplice{Container: append([]string(nil), location.container...), Kind: location.kind, Key: location.key, Raw: append([]byte(nil), location.raw...)})
 	}
-	edits := foreignRemovalEdits(format, content, used, tableEdits)
+	edits := foreignRemovalEdits(format, used, tableEdits)
 	result, err := applyConfigEdits(content, edits)
 	if err != nil {
 		return nil, nil, err
@@ -241,7 +185,7 @@ func RemoveForeignConfigEntries(format adapter.ConfigFormat, filename string, co
 // foreignRemovalEdits turns selected locations into byte edits. A table span
 // already covers the fields inside it, so those fields are dropped from the
 // per-field edit set: applyConfigEdits refuses overlapping ranges.
-func foreignRemovalEdits(format adapter.ConfigFormat, content []byte, locations map[*configLocation]struct{}, tables []configEdit) []configEdit {
+func foreignRemovalEdits(format adapter.ConfigFormat, locations map[*configLocation]struct{}, tables []configEdit) []configEdit {
 	if len(tables) != 0 {
 		remaining := make(map[*configLocation]struct{}, len(locations))
 		for location := range locations {
@@ -280,7 +224,7 @@ func foreignRemovalEdits(format adapter.ConfigFormat, content []byte, locations 
 		for field := range fields {
 			edits = append(edits, configEdit{start: field.location.removeStart, end: field.location.removeEnd})
 		}
-		edits = append(edits, tomlArrayRemovalEdits(content, elements)...)
+		edits = append(edits, tomlArrayRemovalEdits(elements)...)
 		for group := range nativeGroups {
 			edits = append(edits, configEdit{start: group.start, end: group.end})
 		}

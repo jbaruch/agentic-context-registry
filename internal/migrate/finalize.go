@@ -1,10 +1,8 @@
 package migrate
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"path"
@@ -57,76 +55,73 @@ type UnownedNative struct {
 }
 
 // PlanFinalization identifies whole files and marked host-file spans without
-// writing. A native deletion requires the installed copy's hash or a link
-// into the retiring package. generated binds ACR-owned whole files to the
-// output hashes in the realization ledger.
+// writing. Native files are removed only when inventory tied them to a
+// non-ambiguous artifact. Host selection and realization validation prevent
+// ACR ledger targets from occupying Tessl-owned whole-file paths.
 //
 // accepted names the artifacts whose reviewed differences an operator
 // accepted by token. It reaches exactly one decision: a lossy artifact the
 // acceptance covers becomes retirable instead of retained. It never widens
 // classification, ownership, or link-target proof.
-func PlanFinalization(snapshot adapter.Snapshot, inventory Report, accepted AcceptedSet, installs []PackageInstall, generated map[string]string) (FinalizePlan, error) {
+func PlanFinalization(snapshot adapter.Snapshot, inventory Report, accepted AcceptedSet) (FinalizePlan, error) {
 	plan := FinalizePlan{}
 	ambiguous := make(map[string]bool)
 	for _, record := range inventory.Ambiguous {
 		ambiguous[record.Path] = true
 		plan.Retained = append(plan.Retained, RetentionRecord{Path: record.Path, Reason: record.Reason})
 	}
-	retiring := make(map[string]bool)
-	for _, pkg := range inventory.Packages {
-		retiring[tesslPluginsRoot+"/"+pkg.TesslIdentity] = true
-	}
 	seen := make(map[string]bool)
-	addDelete := func(filename, identity string, artifact ArtifactReport) error {
+	addDelete := func(filename, kind, id string) error {
 		if seen[filename] || ambiguous[filename] {
 			return nil
 		}
-		seen[filename] = true
-		kind, id := artifact.Kind, artifact.ID
-		retain := func(reason string) {
-			plan.Retained = append(plan.Retained, RetentionRecord{Path: filename, Kind: kind, ID: id, Reason: reason})
-		}
-		const unproven = "ownership unproven, left for you to remove"
 		observed, err := snapshot.ReadFile(filename)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		if err != nil {
 			links, ok := snapshot.(adapter.LinkSnapshot)
-			if !ok || kind == "manifest" {
+			if !ok {
 				return err
 			}
 			target, linkErr := links.ReadLink(filename)
 			if linkErr != nil {
 				return err
 			}
-			if kind == "tessl-state" {
-				retain(unproven)
-				return nil
-			}
-			// Prove ownership against the very target bound to the deletion.
-			if !nativeRetirementOwned(path.Dir(filename), target, identity) {
-				plan.Unowned = append(plan.Unowned, UnownedNative{Path: filename, Kind: kind, ID: id, Target: target, Reason: reasonNativeUnowned})
-				retain(reasonNativeUnowned)
-				return nil
-			}
+			seen[filename] = true
 			plan.Edits = append(plan.Edits, FinalizeEdit{Path: filename, Kind: kind, ID: id, Operation: "delete", Mode: fs.ModeSymlink | 0o777, Hash: HashFinalizationContent([]byte(target)), LinkTarget: target})
 			return nil
 		}
-		hash := HashFinalizationContent(observed.Content)
-		owned := kind == "manifest"
-		switch kind {
-		case "tessl-state":
-			owned = retirableState(observed, installs, retiring, generated[filename] == hash)
-		case kindRule:
-			owned = hash == artifact.nativeHash && filename == cursorRuleNative(identity, id)
-		}
-		if !owned {
-			retain(unproven)
+		seen[filename] = true
+		plan.Edits = append(plan.Edits, FinalizeEdit{Path: filename, Kind: kind, ID: id, Operation: "delete", Before: append([]byte(nil), observed.Content...), Mode: observed.Mode.Perm(), Hash: HashFinalizationContent(observed.Content)})
+		return nil
+	}
+	// addNativeDelete plans one per-agent tessl__ entry. A symlink is retired
+	// only on positive evidence about the destination it actually stores:
+	// planning reads the raw bytes it is about to place in the transaction's
+	// before-image and requires them to name this installed package's Tessl
+	// plugin tree, which this same run removes in full. A repointed or
+	// unreadable destination, or a stored `name/..` the kernel would follow
+	// somewhere else, is retained instead of fingerprinted into ownership.
+	addNativeDelete := func(filename, kind, id, identity string) error {
+		if seen[filename] || ambiguous[filename] {
 			return nil
 		}
-		plan.Edits = append(plan.Edits, FinalizeEdit{Path: filename, Kind: kind, ID: id, Operation: "delete", Before: append([]byte(nil), observed.Content...), Mode: observed.Mode.Perm(), Hash: hash})
-		return nil
+		links, hasLinks := snapshot.(adapter.LinkSnapshot)
+		if hasLinks {
+			target, linkErr := links.ReadLink(filename)
+			switch {
+			case linkErr == nil && !nativeRetirementOwned(path.Dir(filename), target, identity):
+				plan.Unowned = append(plan.Unowned, UnownedNative{Path: filename, Kind: kind, ID: id, Target: target, Reason: reasonNativeUnowned})
+				plan.Retained = append(plan.Retained, RetentionRecord{Path: filename, Kind: kind, ID: id, Reason: reasonNativeUnowned})
+				return nil
+			case errors.Is(linkErr, fs.ErrNotExist):
+				return nil
+			}
+			// Every other ReadLink outcome means the entry is not a leaf
+			// symlink; addDelete classifies it from its own read.
+		}
+		return addDelete(filename, kind, id)
 	}
 	if directories, ok := snapshot.(adapter.DirectorySnapshot); ok {
 		entries, err := adapter.WalkSnapshot(directories, ".tessl")
@@ -137,7 +132,7 @@ func PlanFinalization(snapshot adapter.Snapshot, inventory Report, accepted Acce
 			if entry.Mode.IsDir() {
 				continue
 			}
-			if err := addDelete(entry.Path, "", ArtifactReport{Kind: "tessl-state"}); err != nil {
+			if err := addDelete(entry.Path, "tessl-state", ""); err != nil {
 				return FinalizePlan{}, err
 			}
 		}
@@ -162,7 +157,7 @@ func PlanFinalization(snapshot adapter.Snapshot, inventory Report, accepted Acce
 				if onSharedSurface(native) {
 					continue
 				}
-				if err := addDelete(native, pkg.TesslIdentity, artifact); err != nil {
+				if err := addNativeDelete(native, artifact.Kind, artifact.ID, pkg.TesslIdentity); err != nil {
 					return FinalizePlan{}, err
 				}
 			}
@@ -190,7 +185,7 @@ func PlanFinalization(snapshot adapter.Snapshot, inventory Report, accepted Acce
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return FinalizePlan{}, err
 	}
-	if err := addDelete("tessl.json", "", ArtifactReport{Kind: "manifest"}); err != nil {
+	if err := addDelete("tessl.json", "manifest", ""); err != nil {
 		return FinalizePlan{}, err
 	}
 	sort.Slice(plan.Edits, func(i, j int) bool {
@@ -205,52 +200,11 @@ func PlanFinalization(snapshot adapter.Snapshot, inventory Report, accepted Acce
 	return plan, nil
 }
 
-// An interpreter can run a helper of any name or mode. Outside verified
-// whole-file ownership, retire only known Tessl documents and metadata.
-func retirableState(file adapter.ObservedFile, installs []PackageInstall, retiring map[string]bool, owned bool) bool {
-	document := file.Mode.Perm()&0o111 == 0 && !bytes.HasPrefix(file.Content, []byte("#!"))
-	if file.Path == rulesIndexPath {
-		return document
-	}
-	for _, install := range installs {
-		relative, inside := strings.CutPrefix(file.Path, install.Root+"/")
-		if !inside || !retiring[install.Root] || install.Root != tesslPluginsRoot+"/"+install.TesslIdentity {
-			continue
-		}
-		if owned {
-			return true
-		}
-		if !document {
-			return false
-		}
-		// A declared hook can also have a document's name.
-		for _, hook := range install.Hooks {
-			if script, ok := hookRelPath(hook.Command, hook.Args); ok && script == relative {
-				return false
-			}
-		}
-		switch relative {
-		case pluginManifestRel, tileManifestName, "tessl-package.json", "upgrade-metadata.json":
-			return json.Valid(file.Content)
-		}
-		for _, rule := range install.Rules {
-			if relative == rule.Path && path.Ext(relative) == ".md" {
-				return true
-			}
-		}
-		for _, skill := range install.Skills {
-			if relative == path.Join(skill.Path, "SKILL.md") {
-				return true
-			}
-		}
-		return false
-	}
-	return false
-}
-
 // nativeRetirementOwned reports whether one per-agent tessl__ link's stored
-// target is inside this installed package's Tessl plugin tree. A target
-// elsewhere is a user's own destination the run never deletes.
+// target is this installed package's Tessl plugin tree. Everything under that
+// tree is removed by the same plan, so an accepted link would dangle if it
+// were kept; a target anywhere else is a user's own destination the run never
+// deletes.
 func nativeRetirementOwned(directory, target, identity string) bool {
 	if identity == "" || retirementTargetErasesComponent(directory, target) {
 		return false

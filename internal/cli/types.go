@@ -67,8 +67,6 @@ const (
 // Invocation is the parsed, shell-independent command contract passed to the
 // application layer.
 type Invocation struct {
-	// MigrationArgs preserves the original consumer operands for copyable retries.
-	MigrationArgs         []string
 	Command               Command
 	Subcommand            string
 	ProjectDirectory      string

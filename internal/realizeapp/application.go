@@ -497,8 +497,8 @@ func realizationError(ctx context.Context, err error, command cli.Command) error
 	var fileConflict *realize.FileTransactionConflictError
 	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) || errors.As(err, &duplicate) || errors.As(err, &native) || errors.As(err, &mixed) || errors.As(err, &fileConflict) {
 		// A preservation refusal with its own remedy needs no generic recovery line.
-		text := diagnostic.AdviceText(err)
-		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), TextMessage: text, Cause: err, Actionable: preserveConflict != nil && text != ""}
+		actionable := preserveConflict != nil && diagnostic.AdviceText(err) != ""
+		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err, Actionable: actionable}
 	}
 	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err, Actionable: gitActionable}
 	failure.TextMessage = diagnostic.AdviceText(err)

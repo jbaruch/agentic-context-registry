@@ -74,7 +74,7 @@ func TestRemigrationNamesRemainingRequestConflict(t *testing.T) {
 					t.Fatalf("wrong error: %s", stderr)
 				}
 				diagnostic := envelope.Error.Message + " " + envelope.Error.Remedy
-				for _, want := range []string{"github:example/alpha", "v1.0.0", "latest", "agents.yaml", `to keep the existing request, retry the original command with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value; keep the other original migration options`} {
+				for _, want := range []string{"github:example/alpha", "v1.0.0", "latest", "agents.yaml", `to keep the existing request, rerun acr migrate tessl with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value; keep the other original migration options`} {
 					if !strings.Contains(diagnostic, want) {
 						t.Errorf("diagnostic missing %q: %s", want, diagnostic)
 					}
@@ -174,7 +174,7 @@ func TestRemigrationRecoveryReferencesOriginalMappedReleaseTag(t *testing.T) {
 	if err := declarationConflict(existing, desired, mappings); !errors.As(err, &conflict) {
 		t.Fatalf("wrong error: %v", err)
 	}
-	want := `to keep the existing request, retry the original command with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value; keep the other original migration options`
+	want := `to keep the existing request, rerun acr migrate tessl with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value; keep the other original migration options`
 	if !strings.Contains(conflict.Remedy, want) {
 		t.Fatalf("recovery must refer to the original mapping identity and request: %s", conflict.Remedy)
 	}

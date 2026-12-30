@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -19,7 +18,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
-	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -44,358 +42,45 @@ func emptyMigrationReport(options Options) migrate.MigrationReport {
 	}
 }
 
-// Only a successful cleanup transaction can certify a retained manifest.
-// Include the hash of the rule index if the same hook check retained it.
-const retainedTesslProof = "x-acr-retained-tessl-v1"
-
-// Bind retries to the bytes captured by the planner. A later read could
-// certify a replacement that never participated in the first finalization.
-func retainedFileProof(plan migrate.FinalizePlan, previous string) string {
-	_, previousRules, _ := strings.Cut(previous, " ")
-	var manifest, rules string
-	for _, item := range plan.Retained {
-		switch item.Path {
-		case "tessl.json":
-			if item.Kind == "manifest" {
-				manifest = item.Hash
-			}
-		case ".tessl/RULES.md":
-			if previous == "" || item.Hash == previousRules {
-				rules = item.Hash
-			}
-		}
-	}
-	if manifest == "" || rules == "" {
-		return manifest
-	}
-	return manifest + " " + rules
-}
-
-func checkRetainedFiles(plan *migrate.FinalizePlan, proof string) bool {
-	manifestHash, rulesHash, _ := strings.Cut(proof, " ")
-	for _, edit := range plan.Edits {
-		if edit.Path == "tessl.json" && edit.Hash != manifestHash {
-			return false
-		}
-	}
-	for _, item := range plan.Retained {
-		if item.Path == "tessl.json" && item.Kind == "manifest" && item.Hash != manifestHash {
-			return false
-		}
-	}
-	plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
-		if edit.Path != ".tessl/RULES.md" || edit.Operation != "delete" || edit.Hash == rulesHash {
-			return false
-		}
-		plan.Retained = append(plan.Retained, migrate.RetentionRecord{
-			Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Reason: "the current rules index has no matching retention hash; inspect it manually",
-		})
-		return true
-	})
-	return true
-}
-
-// A retained manifest names the original package, but a repository alias
-// exists only in the plugin manifest that finalization retires.
-const retainedTesslIdentity = "x-acr-tessl-identity"
-
-func recordRetainedAliases(lock *dependency.Lockfile, mappings []migrate.Mapping) {
-	for _, mapping := range mappings {
-		if !strings.HasPrefix(mapping.Source, "github:") || mapping.Source == "github:"+mapping.From {
-			continue
-		}
-		for i := range lock.Dependencies {
-			row := &lock.Dependencies[i]
-			if row.Source != mapping.Source || row.Extra[retainedTesslIdentity] == mapping.From {
-				continue
-			}
-			if row.Extra == nil {
-				row.Extra = make(map[string]any)
-			}
-			row.Extra[retainedTesslIdentity] = mapping.From
-			break
-		}
-	}
-}
-
-// Without an installation, require both realized replacements for the
-// declared packages and a surviving hook that still protects the manifest.
-func (service *Service) completedFinalization(ctx context.Context, root *os.Root, options Options, inventory migrate.Report) (migrate.MigrationReport, error) {
-	state, before, err := dependency.LoadRootStateFiles(root)
-	if err != nil || len(state.Lock.Dependencies) == 0 {
-		return migrate.MigrationReport{}, err
-	}
-	proof, ok := state.Lock.Extra[retainedTesslProof].(string)
-	if !ok {
-		return migrate.MigrationReport{}, nil
-	}
-	manifestHash, _, _ := strings.Cut(proof, " ")
-	manifest, err := adapter.SnapshotFromRoot(root).ReadFile("tessl.json")
-	if err != nil || migrate.HashFinalizationContent(manifest.Content) != manifestHash {
-		return migrate.MigrationReport{}, err
-	}
-	ledger, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil || len(ledger.Targets) == 0 {
-		return migrate.MigrationReport{}, err
-	}
-	versions, err := migrate.DeclaredTesslVersions(adapter.SnapshotFromRoot(root))
-	if err != nil || len(versions) == 0 {
-		return migrate.MigrationReport{}, err
-	}
-	realized := make(map[string]bool)
-	for _, target := range ledger.Targets {
-		for _, entry := range target.Entries {
-			realized[entry.Source] = true
-		}
-	}
-	sources := make(map[string]migrate.Mapping)
-	aliases := make(map[string]string)
-	for _, lock := range state.Lock.Dependencies {
-		if id, ok := lock.Extra[retainedTesslIdentity].(string); ok && id != "" && strings.HasPrefix(lock.Source, "github:") {
-			aliases[lock.Source] = id
-			mapping := migrate.Mapping{From: id, Source: lock.Source}
-			if row, present := declarationBySource(state.Project.Dependencies, lock.Source); present {
-				mapping.Requested = row.Requested
-			}
-			sources[id] = mapping
-		}
-	}
-	for _, tier := range [][]migrate.Mapping{options.FileMappings, options.CLIMappings} {
-		for _, mapping := range tier {
-			sources[mapping.From] = mapping
-		}
-	}
-	policy, _ := freshness.Resolve(state.Project.Freshness, string(freshness.PolicyInstall), options.InstallLatest)
-	for id, version := range versions {
-		github := "github:" + id
-		if _, specified := sources[id]; !specified && realized[github] && aliases[github] == "" && !realized["vendor:"+id] && !realized["tessl:"+id] {
-			requested := ""
-			if policy == freshness.PolicyInstall {
-				if row, ok := declarationBySource(state.Project.Dependencies, github); ok {
-					requested = row.Requested
-				}
-			}
-			sources[id] = migrate.Mapping{From: id, Source: github, Requested: requested}
-		}
-		if mapping, mapped := sources[id]; mapped {
-			mapping.Explicit = mapping.Requested != ""
-			mapping.TesslVersion = version
-			mapping.Requested = mapping.EffectiveRequest(version, policy == freshness.PolicyInstall)
-			if _, matches := matchingLock(state, mapping); !matches || !realized[mapping.Source] {
-				return migrate.MigrationReport{}, nil
-			}
-			delete(realized, mapping.Source)
-			continue
-		}
-		if source := "vendor:" + id; realized[source] {
-			locked, ok := lockBySource(state.Lock.Dependencies, source)
-			if !ok || locked.Kind != dependency.ResolutionVendor || version != locked.PackageVersion {
-				return migrate.MigrationReport{}, nil
-			}
-			_, cleanup, err := service.resolver.MaterializeLockedAt(ctx, root.Name(), locked)
-			if err != nil {
-				return migrate.MigrationReport{}, err
-			}
-			if err := cleanup(); err != nil {
-				return migrate.MigrationReport{}, err
-			}
-		} else if !realized["tessl:"+id] {
-			return migrate.MigrationReport{}, nil
-		}
-	}
-	plan, blockers, err := options.args.planFinalization(root.Name(), inventory, ledger, migrate.AcceptedSet{}, proof)
-	if err != nil {
-		return migrate.MigrationReport{}, err
-	}
-	pending := len(plan.Edits) != 0
-	for _, edit := range plan.Edits {
-		if edit.Operation != "delete" || (edit.Path != "tessl.json" && edit.Path != ".tessl/RULES.md") {
-			return migrate.MigrationReport{}, nil
-		}
-	}
-	kept := slices.ContainsFunc(plan.Retained, func(item migrate.RetentionRecord) bool {
-		return item.Path == "tessl.json" && item.Kind == "manifest"
-	})
-	if !pending && !kept {
-		return migrate.MigrationReport{}, nil
-	}
-	report := emptyMigrationReport(options)
-	report.Project, report.Lock = state.Project, state.Lock
-	report.Blockers = append(report.Blockers, blockers...)
-	report.Blockers = append(report.Blockers, options.args.coverageBlockers(inventory, nil, migrate.AcceptedSet{}, migrate.AcceptedSet{})...)
-	for _, item := range inventory.Unmapped {
-		if item.Reason == "orphan-tessl-native" {
-			report.Blockers = append(report.Blockers, migrate.Blocker{
-				Code: blockerAmbiguousPath, Path: item.Path, Detail: "native Tessl output remains without its package manifest",
-				Remedy: "inspect the unowned native entry, move it out of the agent directory and retry " + options.args.command(dropAcceptance),
-			})
-		}
-	}
-	if err := verifyReplacementFiles(ctx, root, ledger); err != nil {
-		report.Blockers = append(report.Blockers, migrate.Blocker{
-			Code: migrate.CodeTesslNotInstalled, Path: ".tessl",
-			Detail: "the installation is missing and ACR could not verify the replacement files: " + diagnostic.Escape(err.Error()),
-			Remedy: "restore the realized output from version control or run acr realize in the project, then retry " + options.args.command(dropAcceptance),
-		})
-	}
-	if options.AcceptReviewedChanges != "" {
-		report.Blockers = append(report.Blockers, options.args.staleAcceptanceBlocker(migrate.Acceptance{}))
-	}
-	if len(report.Blockers) != 0 {
-		return report, nil
-	}
-	if pending {
-		tracked, err := ensureFinalizationTracked(root.Name(), state)
-		if err != nil {
-			var trackingErr *Error
-			if !errors.As(err, &trackingErr) {
-				return report, err
-			}
-			report.Blockers = append(report.Blockers, migrate.Blocker{
-				Code: blockerUntrackedState, Detail: trackingErr.Message, Remedy: trackingErr.Remedy,
-			})
-			return report, trackingErr
-		}
-		if !tracked {
-			report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "no-version-control", Detail: "Git tracking checks do not apply"})
-		}
-		if !options.DryRun {
-			if kept {
-				state.Lock.Extra[retainedTesslProof] = retainedFileProof(plan, proof)
-			} else {
-				delete(state.Lock.Extra, retainedTesslProof)
-			}
-			_, wrote, err := applyFinalization(ctx, root.Name(), before, &state, plan, options.args)
-			if err != nil {
-				return report, err
-			}
-			report.Wrote, report.Lock = wrote, state.Lock
-		}
-	}
-	report.Removed, report.Retained = finalizationRecords(plan, ledger)
-	report.FinalizationReady = true
-	if !options.DryRun {
-		report.Mode = "finalized"
-	}
-	return report, nil
-}
-
-// Personal edits to a shared file can remove the last dependency on the
-// retained manifest. Recheck ownership before accepting those edits locally.
-func verifyReplacementFiles(ctx context.Context, root *os.Root, ledger realize.Ledger) error {
-	ledger.Targets = slices.Clone(ledger.Targets)
-	snapshot := adapter.SnapshotFromRoot(root)
-	compiler := preserve.NewCompiler()
-	for i, target := range ledger.Targets {
-		if target.Ownership != realize.OwnershipShared || len(target.Entries) == 0 {
-			continue
-		}
-		file, err := snapshot.ReadFile(target.Path)
-		if err != nil {
-			return err
-		}
-		hash := migrate.HashFinalizationContent(file.Content)
-		if hash == target.OutputHash {
-			continue
-		}
-		shared := adapter.SharedTarget{Path: target.Path, Observed: &file, Previous: &target, Retained: target.Entries}
-		switch target.Entries[0].ArtifactKind {
-		case realize.ArtifactManagedBlock:
-			err = preserve.VerifyMarkdownProjectOwnership(target.Path, file.Content, &target)
-		case realize.ArtifactStructuredEntry:
-			format := adapter.ConfigJSON
-			if filepath.Ext(target.Path) == ".toml" {
-				format = adapter.ConfigTOML
-			}
-			_, err = compiler.CompileConfig(ctx, adapter.ConfigCompileRequest{Target: shared, Format: format})
-		default:
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		ledger.Targets[i].OutputHash = hash
-	}
-	return realize.VerifyLedgerFiles(root.Name(), ledger)
-}
-
-func (args migrationArgs) planFinalization(projectDirectory string, inventory migrate.Report, ledger realize.Ledger, accepted migrate.AcceptedSet, proof string) (plan migrate.FinalizePlan, blockers []migrate.Blocker, err error) {
+func planFinalization(projectDirectory string, inventory migrate.Report, ledger realize.Ledger, accepted migrate.AcceptedSet) (plan migrate.FinalizePlan, blockers []migrate.Blocker, err error) {
 	snapshot, err := adapter.NewRootSnapshot(projectDirectory)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
 	}
 	defer func() { err = errors.Join(err, snapshot.Close()) }()
-	installs, err := migrate.LoadInstalls(snapshot)
-	if err != nil {
-		return migrate.FinalizePlan{}, nil, err
-	}
 	managed := make(map[string][]string, len(ledger.Targets))
-	generated := make(map[string]string)
 	for _, target := range ledger.Targets {
 		for _, entry := range target.Entries {
-			if entry.ArtifactKind == realize.ArtifactStructuredEntry {
-				managed[target.Path] = append(managed[target.Path], entry.ManagedHash)
-			}
-			if target.Ownership == realize.OwnershipGenerated && entry.ArtifactKind == realize.ArtifactFile && entry.ManagedHash == target.OutputHash {
-				generated[target.Path] = target.OutputHash
-			}
+			managed[target.Path] = append(managed[target.Path], entry.ManagedHash)
 		}
 	}
-	plan, err = migrate.PlanFinalization(snapshot, inventory, accepted, installs, generated)
+	plan, err = migrate.PlanFinalization(snapshot, inventory, accepted)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
 	}
 	for _, record := range inventory.Unsupported {
 		plan.Retained = append(plan.Retained, migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
 	}
-	sharedEdits, sharedRetained, sharedBlockers, err := args.sharedSurfacePlan(snapshot, inventory, ledger)
+	sharedEdits, sharedRetained, sharedBlockers, err := sharedSurfacePlan(snapshot, inventory, ledger)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
 	}
 	plan.Edits = append(plan.Edits, sharedEdits...)
 	plan.Retained = append(plan.Retained, sharedRetained...)
 	blockers = append(blockers, sharedBlockers...)
-	canonicalMCP, mcpRetained, mcpBlockers := args.mcpRetirementDecisions(inventory)
+	canonicalMCP, mcpRetained, mcpBlockers := mcpRetirementDecisions(inventory)
 	plan.Retained = append(plan.Retained, mcpRetained...)
 	blockers = append(blockers, mcpBlockers...)
-	hosts, err := finalizationConfigHosts(snapshot, plan.Edits)
-	if err != nil {
-		return migrate.FinalizePlan{}, nil, err
-	}
-	var keepReason string
-	for _, host := range hosts {
+	for _, host := range finalizationConfigHosts() {
 		observed, readErr := snapshot.ReadFile(host.path)
 		if errors.Is(readErr, fs.ErrNotExist) {
 			continue
 		}
 		if readErr != nil {
-			var parent *realize.NonDirectoryParentError
-			if host.antigravity && errors.As(readErr, &parent) {
-				// Both aliases are inventoried. Only a link to the other
-				// configured directory can reuse its inspection.
-				if target, err := snapshot.ReadLink(parent.Path); err == nil {
-					dir := filepath.ToSlash(filepath.Clean(target))
-					if dir == parent.Path+"s" || dir+"s" == parent.Path {
-						continue
-					}
-				}
-			}
-			if strings.HasSuffix(host.path, ".md") {
-				if keepReason == "" {
-					keepReason = "cannot inspect hook frontmatter at " + migrate.DiagnosticToken(host.path)
-				}
-				continue
-			}
-			if host.readOnlyHooks {
-				return migrate.FinalizePlan{}, nil, &preserve.ConflictError{
-					Code: preserve.CodeConfigConflict, Path: host.path,
-					Message: "cannot inspect local hooks: " + diagnostic.Escape(readErr.Error()) + ". Make the settings a readable regular file in this project before retrying",
-				}
-			}
 			return migrate.FinalizePlan{}, nil, readErr
 		}
 		var selectors []preserve.ForeignSelector
-		if host.agent != "" {
+		if host.hooks {
 			emptyHooks, findErr := preserve.FindEmptyForeignArrays(host.format, host.path, observed.Content, []string{"tessl", "hooks"})
 			if findErr != nil {
 				return migrate.FinalizePlan{}, nil, findErr
@@ -405,9 +90,16 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 					Path: host.path, Kind: "structured-container", ID: "tessl.hooks." + empty.Key, Reason: "empty Tessl hook container",
 				})
 			}
-			selectors, findErr = host.tesslHooks(observed.Content, installs)
+			selectors, findErr = preserve.FindForeignConfigElementsContaining(host.format, host.path, observed.Content, []byte("tessl hook run"))
 			if findErr != nil {
 				return migrate.FinalizePlan{}, nil, findErr
+			}
+			for _, pkg := range inventory.Packages {
+				more, findErr := preserve.FindForeignConfigElementsContaining(host.format, host.path, observed.Content, []byte(".tessl/plugins/"+pkg.TesslIdentity+"/"))
+				if findErr != nil {
+					return migrate.FinalizePlan{}, nil, findErr
+				}
+				selectors = appendForeignSelectors(selectors, more...)
 			}
 		}
 		// The MCP entry and the hook dispatchers can share one config, and each
@@ -434,40 +126,27 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 			}
 			switch {
 			case !owned:
-				blockers = append(blockers, args.mcpOwnershipBlocker(entry, reason))
+				blockers = append(blockers, mcpOwnershipBlocker(entry, reason))
 				plan.Retained = append(plan.Retained, migrate.RetentionRecord{
 					Path: host.path, Kind: "structured-entry", ID: entry.Container + "." + entry.Key, Reason: reason,
 				})
 			case !addressable:
-				blockers = append(blockers, args.mcpLayoutBlocker(entry))
+				blockers = append(blockers, mcpLayoutBlocker(entry))
 				plan.Retained = append(plan.Retained, migrate.RetentionRecord{
 					Path: host.path, Kind: "structured-entry", ID: entry.Container + "." + entry.Key, Reason: "unsupported-representation",
 				})
 			default:
 				if mcpSelector, ok := mcpSelectorFor(host.path); ok {
-					selectors = append(selectors, mcpSelector)
+					selectors = appendForeignSelectors(selectors, mcpSelector)
 				}
 			}
 		}
-		after := observed.Content
-		var removed []preserve.ForeignSplice
-		if len(selectors) != 0 {
-			after, removed, err = preserve.RemoveForeignConfigEntries(host.format, host.path, observed.Content, selectors, managed[host.path])
-			if err != nil {
-				return migrate.FinalizePlan{}, nil, err
-			}
-		}
-		if host.agent != "" || host.readOnlyHooks {
-			reason, err := host.checkRetainedHooks(snapshot, after, managed[host.path])
-			if err != nil {
-				return migrate.FinalizePlan{}, nil, err
-			}
-			if keepReason == "" {
-				keepReason = reason
-			}
-		}
-		if len(removed) == 0 {
+		if len(selectors) == 0 {
 			continue
+		}
+		after, removed, removeErr := preserve.RemoveForeignConfigEntries(host.format, host.path, observed.Content, selectors, managed[host.path])
+		if removeErr != nil {
+			return migrate.FinalizePlan{}, nil, removeErr
 		}
 		edit := migrate.FinalizeEdit{
 			Path: host.path, Kind: "structured-entry", ID: "tessl-dispatcher", Operation: "splice",
@@ -481,51 +160,9 @@ func (args migrationArgs) planFinalization(projectDirectory string, inventory mi
 		}
 		plan.Edits = append(plan.Edits, edit)
 	}
-	if keepReason != "" {
-		args.keepHookInputs(&plan, keepReason)
-	}
-	// A live native link still needs the plugin that owns its target.
-	// Otherwise the next inventory would classify that link as an orphan.
-	for _, install := range installs {
-		var reason string
-		for _, item := range plan.Retained {
-			if item.Path == install.Root+"/.tessl-plugin/plugin.json" || item.Path == install.Root+"/tile.json" {
-				reason = item.Reason
-				break
-			}
-		}
-		if reason == "" {
-			for _, link := range plan.Unowned {
-				target := filepath.ToSlash(filepath.Join(filepath.Dir(link.Path), filepath.FromSlash(link.Target)))
-				if strings.HasPrefix(target, install.Root+"/") {
-					reason = link.Reason
-					break
-				}
-			}
-		}
-		if reason == "" {
-			continue
-		}
-		plan.Edits = slices.DeleteFunc(plan.Edits, func(edit migrate.FinalizeEdit) bool {
-			if edit.Operation != "delete" || (edit.Path != "tessl.json" && !strings.HasPrefix(edit.Path, install.Root+"/")) {
-				return false
-			}
-			plan.Retained = append(plan.Retained, migrate.RetentionRecord{
-				Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Hash: edit.Hash, Reason: reason + " (retained installation)",
-			})
-			return true
-		})
-	}
-	if proof != "" && !checkRetainedFiles(&plan, proof) {
-		blockers = append(blockers, migrate.Blocker{
-			Code: blockerAmbiguousPath, Path: "tessl.json",
-			Detail: "the manifest changed since finalization",
-			Remedy: "review the changed manifest and rerun " + args.command(applyCoexistence) + " with the updated installation",
-		})
-	}
 	// The dangling check runs against the finished plan: a retained link is
 	// only safe once every removal it could depend on is known.
-	dangling, err := args.danglingSharedLinkBlockers(projectDirectory, inventory, plan)
+	dangling, err := danglingSharedLinkBlockers(projectDirectory, inventory, plan)
 	if err != nil {
 		return migrate.FinalizePlan{}, nil, err
 	}
@@ -556,107 +193,29 @@ func mcpSelectorFor(filename string) (preserve.ForeignSelector, bool) {
 }
 
 type finalizationConfig struct {
-	path          string
-	format        adapter.ConfigFormat
-	agent         string
-	readOnlyHooks bool
-	antigravity   bool
+	path   string
+	format adapter.ConfigFormat
+	hooks  bool
 }
 
 // finalizationConfigs are the structured hosts finalization may splice Tessl
 // hook dispatchers out of.
 func finalizationConfigs() []finalizationConfig {
 	return []finalizationConfig{
-		{path: ".claude/settings.json", format: adapter.ConfigJSON, agent: "claude-code"},
-		{path: ".cursor/hooks.json", format: adapter.ConfigJSON, agent: "cursor"},
-		{path: ".gemini/settings.json", format: adapter.ConfigJSON, agent: "gemini"},
-		{path: ".github/hooks/tessl.json", format: adapter.ConfigJSON, agent: "github"},
-		{path: ".codex/config.toml", format: adapter.ConfigTOML, agent: "codex"},
+		{path: ".claude/settings.json", format: adapter.ConfigJSON, hooks: true},
+		{path: ".cursor/hooks.json", format: adapter.ConfigJSON, hooks: true},
+		{path: ".gemini/settings.json", format: adapter.ConfigJSON, hooks: true},
+		{path: ".github/hooks/tessl.json", format: adapter.ConfigJSON, hooks: true},
+		{path: ".codex/config.toml", format: adapter.ConfigTOML, hooks: true},
 	}
 }
 
-// Only leading parent steps can be resolved without crossing another link.
-// Leave any other alias for the confined snapshot to flag as unreadable.
-func linkedSkillPath(root, link, target string) string {
-	dir := filepath.Dir(link)
-	if filepath.IsAbs(target) {
-		dir = "."
-		target = strings.TrimPrefix(target, filepath.ToSlash(root)+"/")
-	}
-	for dir != "." && strings.HasPrefix(target, "../") {
-		dir, target = filepath.Dir(dir), target[3:]
-	}
-	if !fs.ValidPath(target) {
-		return link
-	}
-	return filepath.ToSlash(filepath.Join(dir, target))
-}
-
-// Read-only hosts participate in hook checks but never supply removal selectors.
-func finalizationConfigHosts(snapshot *adapter.RootSnapshot, edits []migrate.FinalizeEdit) ([]finalizationConfig, error) {
+// finalizationConfigHosts is every structured host finalization may splice,
+// each read exactly once. A host that carries only an MCP server map never
+// gets the hook-dispatcher search: that would widen the mutation surface to
+// entries no Tessl hook contract ever placed there.
+func finalizationConfigHosts() []finalizationConfig {
 	hosts := finalizationConfigs()
-	for _, path := range []string{".agent/hooks.json", ".agents/hooks.json", "_agent/hooks.json", "_agents/hooks.json"} {
-		hosts = append(hosts, finalizationConfig{path: path, format: adapter.ConfigJSON, readOnlyHooks: true, antigravity: true})
-	}
-	readOnly := []string{".claude/settings.local.json", ".codex/hooks.json", ".github/copilot/settings.json", ".github/copilot/settings.local.json"}
-	for _, dir := range []string{".claude/skills", ".grok/skills"} {
-		entries, err := snapshot.ReadDir(dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			name := entry.Path
-			if entry.Mode&fs.ModeSymlink != 0 {
-				if slices.ContainsFunc(edits, func(edit migrate.FinalizeEdit) bool {
-					return edit.Path == name && edit.Operation == "delete"
-				}) {
-					continue
-				}
-				target, err := snapshot.ReadLink(name)
-				if err != nil {
-					return nil, err
-				}
-				name = linkedSkillPath(snapshot.RootPath(), name, filepath.ToSlash(target))
-			} else if !entry.Mode.IsDir() {
-				continue
-			}
-			readOnly = append(readOnly, name+"/SKILL.md")
-		}
-	}
-	for _, dir := range []string{".claude/agents", ".claude/commands", ".grok/agents", ".github/agents"} {
-		files, err := adapter.WalkSnapshot(snapshot, dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		for _, file := range files {
-			if !file.Mode.IsDir() && strings.HasSuffix(file.Path, ".md") {
-				readOnly = append(readOnly, file.Path)
-			}
-		}
-	}
-	for _, dir := range []string{".github/hooks", ".grok/hooks"} {
-		files, err := snapshot.ReadDir(dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		for _, file := range files {
-			if strings.HasSuffix(file.Path, ".json") && file.Path != ".github/hooks/tessl.json" {
-				readOnly = append(readOnly, file.Path)
-			}
-		}
-	}
-	for _, path := range readOnly {
-		hosts = append(hosts, finalizationConfig{path: path, format: adapter.ConfigJSON, readOnlyHooks: true})
-	}
 	seen := make(map[string]bool, len(hosts))
 	for _, host := range hosts {
 		seen[host.path] = true
@@ -673,7 +232,7 @@ func finalizationConfigHosts(snapshot *adapter.RootSnapshot, edits []migrate.Fin
 		hosts = append(hosts, finalizationConfig{path: contract.Path, format: contract.Format})
 	}
 	sort.Slice(hosts, func(left, right int) bool { return hosts[left].path < hosts[right].path })
-	return hosts, nil
+	return hosts
 }
 
 func tesslSpliceID(splice preserve.ForeignSplice, inventory migrate.Report) string {
@@ -700,6 +259,22 @@ func mcpSpliceID(splice preserve.ForeignSplice) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+func appendForeignSelectors(values []preserve.ForeignSelector, additions ...preserve.ForeignSelector) []preserve.ForeignSelector {
+	for _, addition := range additions {
+		duplicate := false
+		for _, value := range values {
+			if value.Kind == addition.Kind && value.Table == addition.Table && value.Key == addition.Key && strings.Join(value.Container, "\x00") == strings.Join(addition.Container, "\x00") && bytes.Equal(value.Raw, addition.Raw) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			values = append(values, addition)
+		}
+	}
+	return values
 }
 
 func ensureFinalizationTracked(projectDirectory string, state dependency.State) (bool, error) {
@@ -850,23 +425,22 @@ func reanchorLedger(ledger realize.Ledger, plan migrate.FinalizePlan) (realize.L
 	return ledger, reanchored, nil
 }
 
-func applyFinalization(ctx context.Context, projectDirectory string, before []realize.StateFile, state *dependency.State, plan migrate.FinalizePlan, args migrationArgs) ([]migrate.ReanchoredTarget, bool, error) {
+func applyFinalization(ctx context.Context, projectDirectory string, before []realize.StateFile, state *dependency.State, plan migrate.FinalizePlan) ([]migrate.ReanchoredTarget, error) {
 	if state.Project.TrackRealized {
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
 	decoded, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	ledger, reanchored, err := reanchorLedger(decoded, plan)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	// Build the registry.lock edit from the same exclusion snapshot that
 	// the transaction will apply, while holding the shared Git claim.
-	var wrote bool
 	next := *state
-	retryFinalization := "review and reconcile the reported change, then preview with " + args.command(previewFinalization)
+	const retryFinalization = "review and reconcile the reported change, then preview with 'acr migrate tessl --finalize --dry-run' and your original options before retrying finalization"
 	err = realize.ApplyFileTransactionWithGitExclusion(ctx, projectDirectory, ledger, func(ledger realize.Ledger) ([]realize.FileTransactionEdit, error) {
 		project, err := realize.OpenProjectRoot(projectDirectory)
 		if err != nil {
@@ -909,7 +483,6 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 				})
 			}
 		}
-		wrote = len(transactionEdits) != 0
 		return transactionEdits, nil
 	}, func() error {
 		return removeEmptyTesslDirectories(projectDirectory)
@@ -920,14 +493,14 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 			remedy := retryFinalization
 			var incomplete *realize.IncompleteRecoveryError
 			if errors.As(err, &incomplete) {
-				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then retry recovery with %s", migrate.DiagnosticToken(incomplete.JournalDir), args.command(retryMigration))
+				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then rerun 'acr migrate tessl --finalize' with the same options to retry recovery", migrate.DiagnosticToken(incomplete.JournalDir))
 			}
-			return nil, false, recoveryError(cli.CodeFinalizationConflict, err.Error(), remedy, err)
+			return nil, recoveryError(cli.CodeFinalizationConflict, err.Error(), remedy, err)
 		}
-		return nil, false, err
+		return nil, err
 	}
 	*state = next
-	return reanchored, wrote, nil
+	return reanchored, nil
 }
 
 // plannedReanchors previews the ledger changes finalization would make, and

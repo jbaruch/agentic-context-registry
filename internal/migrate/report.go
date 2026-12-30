@@ -73,8 +73,6 @@ type ArtifactReport struct {
 	Natives        []string          `json:"natives,omitempty"`
 	Reason         string            `json:"reason,omitempty"`
 	Remedy         string            `json:"remedy,omitempty"`
-	// Only Cursor rules have a reproducible single-file Tessl rendering.
-	nativeHash string
 }
 
 // ActivationReport is the #4 rule activation after Tessl frontmatter mapping.
@@ -180,7 +178,6 @@ type RemovalRecord struct {
 
 // RetentionRecord is evidence deliberately left in place.
 type RetentionRecord struct {
-	Hash   string `json:"-"` // Before-image of a deletion vetoed by a hook.
 	Path   string `json:"path"`
 	Kind   string `json:"kind,omitempty"`
 	ID     string `json:"id,omitempty"`
@@ -268,16 +265,6 @@ func DiagnosticToken(value string) string {
 
 // FormatCoexistenceText renders ownership, diffs, and safety notes.
 func FormatCoexistenceText(report MigrationReport) string {
-	if report.Mode == "finalized" && report.FinalizationReady && !report.Wrote && len(report.Removed) == 0 && slices.ContainsFunc(report.Retained, func(item RetentionRecord) bool {
-		return item.Path == "tessl.json" && item.Kind == "manifest"
-	}) {
-		var output strings.Builder
-		output.WriteString("Tessl finalization already complete. No files were written.\n")
-		for _, item := range report.Retained {
-			fmt.Fprintf(&output, "Kept %s: %s\n", DiagnosticToken(item.Path), DiagnosticToken(item.Reason))
-		}
-		return output.String()
-	}
 	if report.finalizationSkipped() && report.Blockers[0].Path == "" {
 		blocker := report.Blockers[0]
 		advice := diagnostic.WithAdvice(errors.New(blocker.Detail), blocker.Remedy)
@@ -374,7 +361,6 @@ func FormatCoexistenceText(report MigrationReport) string {
 			}
 		}
 	}
-	tesslOwned := report.TesslOwned
 	if finalizeMode {
 		builder.WriteString("\nRetained Tessl output\n")
 		if len(report.Retained) == 0 {
@@ -384,13 +370,6 @@ func FormatCoexistenceText(report MigrationReport) string {
 		for _, item := range report.Retained {
 			retainedByPath[item.Path] = append(retainedByPath[item.Path], item)
 		}
-		// A retained file has its own cleanup notice. Keep the full
-		// inventory in JSON without listing that file a second time here.
-		tesslOwned = slices.DeleteFunc(slices.Clone(tesslOwned), func(record OwnershipRecord) bool {
-			return slices.ContainsFunc(retainedByPath[record.Path], func(item RetentionRecord) bool {
-				return record.Kind == "path" || record.Kind == item.Kind && record.ID == item.ID
-			})
-		})
 		for _, item := range report.Retained {
 			entries := retainedByPath[item.Path]
 			delete(retainedByPath, item.Path)
@@ -456,7 +435,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 		}
 	}
 	writeOwnershipSection(&builder, "Tool-owned", report.ToolOwned)
-	writeOwnershipSection(&builder, "Tessl-owned (frozen)", tesslOwned)
+	writeOwnershipSection(&builder, "Tessl-owned (frozen)", report.TesslOwned)
 	writeOwnershipSection(&builder, "Unmanaged (preserved)", report.Unmanaged)
 	builder.WriteString("\nEffective differences\n")
 	if len(report.EffectiveDiffs) == 0 {

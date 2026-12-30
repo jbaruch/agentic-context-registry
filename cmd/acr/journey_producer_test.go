@@ -676,7 +676,7 @@ func journeyMigrateConsumerSuccess(t *testing.T) int {
 		"# Review orphan\n", 0o644)
 	project.run(0, "check")
 
-	// The ACR copy has the same bytes but does not prove ownership of the Tessl script.
+	// Finalization needs the migration committed, then removes only Tessl.
 	verify8GitCommit(t, project.root)
 	finalize := []string{"migrate", "tessl", "--map", "example/alpha=" + alpha.source + "@" + alpha.tag, "--vendor-unmapped", "--finalize", "--non-interactive"}
 	preFinalize := project.snapshot()
@@ -687,38 +687,15 @@ func journeyMigrateConsumerSuccess(t *testing.T) int {
 	}
 	project.assertUnchanged(preFinalize, "a finalize preview")
 	finalizedRun := project.run(0, append(slices.Clone(finalize), "--json")...)
-	result := journeyResult(t, finalizedRun.stdout)
-	if result["mode"] != "finalized" || result["wrote"] != true {
+	if result := journeyResult(t, finalizedRun.stdout); result["mode"] != "finalized" || result["wrote"] != true {
 		t.Fatalf("finalization result = %#v", result)
 	}
-	const script = ".tessl/plugins/example/alpha/hooks/session-start.sh"
-	for _, report := range []map[string]any{removals, result} {
-		retained, _ := report["retained"].([]any)
-		if len(retained) != 1 || retained[0].(map[string]any)["path"] != script ||
-			!strings.Contains(retained[0].(map[string]any)["reason"].(string), "left for you to remove") {
-			t.Fatalf("expected one manual cleanup notice for %s, got %#v", script, retained)
-		}
-	}
-	assertProjectFile(t, project, script, alpha.body(t, "hooks/session-start.sh"), 0o755)
 	assertProjectAbsent(t, project, ".tessl/plugins/example/alpha/rules/sibling.md")
 	assertProjectAbsent(t, project, "tessl.json")
 	assertProjectFile(t, project, ".agents/vendor/example/orphan/rules/always.md", "# Tessl orphan rule\n", 0o644)
 	assertProjectFile(t, project, "notes.md", "# Operator notes\n", 0o644)
 	project.run(0, "check")
 
-	partial := project.snapshot()
-	blocked := project.run(4, append(slices.Clone(finalize), "--json")...)
-	if failure := journeyError(t, blocked.stderr); failure["code"] != "finalization_blocked" || !strings.Contains(failure["message"].(string), "manual cleanup") {
-		t.Fatalf("expected a partial-state warning, got %#v", failure)
-	}
-	project.assertUnchanged(partial, "a repeat before manual cleanup")
-	// Simulate manual cleanup. Removing each empty directory also proves
-	// the script was the only file left in the installation.
-	for name := script; name != "."; name = filepath.Dir(name) {
-		if err := os.Remove(project.path(name)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	assertProjectAbsent(t, project, ".tessl")
 	assertProjectFile(t, project, ".agents/vendor/"+second+"/rules/always.md", "# Second orphan\n", 0o644)
 	finalized := loadJourneyState(t, project)

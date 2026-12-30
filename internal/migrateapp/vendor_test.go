@@ -281,9 +281,9 @@ func TestSupersededVendorChangedBeforeRemovalOutput(t *testing.T) {
 	}
 	remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchive(t)}
 	app := &Application{service: newService(remote), fallback: cli.UnavailableApplication{}}
-	args := []string{"migrate", "tessl", "--project", root, "--non-interactive", "--map", "example/orphan=github:example/orphan@latest", "--json"}
-	remedy := `save your edits to ".agents/vendor/example/orphan" elsewhere, restore the exact vendor tree recorded in the lock, then rerun acr migrate tessl --project ` + root + ` --non-interactive --map 'example/orphan=github:example/orphan@latest' --json`
+	const remedy = `save your edits to ".agents/vendor/example/orphan" elsewhere, restore the exact vendor tree recorded in the lock, then rerun 'acr migrate tessl' with the same options`
 	message := fmt.Sprintf("refuse to remove modified %s: expected %s, found %s; %s", source, initial.Lock.Dependencies[0].ContentHash, found, remedy)
+	args := []string{"migrate", "tessl", "--project", root, "--non-interactive", "--map", "example/orphan=github:example/orphan@latest", "--json"}
 	stdout, stderr, exit := runCLI(t, app, args...)
 	want := fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":%q,\"message\":%q,\"remedy\":%q}}\n", cli.CodeVendorCollision, message, remedy)
 	if exit != cli.ExitConflict || stdout != "" || stderr != want {
@@ -699,6 +699,7 @@ func TestFinalizeScanErrorPreventsApply(t *testing.T) {
 		})
 		const diagnostic = `read tracked file "notes.md" for stale-reference report`
 		const blockerCode = "stale-reference-scan-failed"
+		const remedy = "resolve the reported read or stability problem, then retry 'acr migrate tessl --finalize --dry-run' with the same options"
 		_, scanErr := service.Migrate(ctx, root, Options{Finalize: true})
 		if !errors.Is(scanErr, fs.ErrPermission) || !strings.Contains(scanErr.Error(), diagnostic) {
 			t.Errorf("finalization error = %v, want original scan permission failure", scanErr)
@@ -714,10 +715,6 @@ func TestFinalizeScanErrorPreventsApply(t *testing.T) {
 					}
 					if format == "json" {
 						args = append(args, "--json")
-					}
-					remedy := "resolve the reported read or stability problem, then retry acr " + strings.Join(args, " ")
-					if !dryRun {
-						remedy += " --dry-run"
 					}
 					stdout, stderr, exit := runCLI(t, app, args...)
 					if exit != cli.ExitOperational || stdout != "" {
@@ -810,11 +807,11 @@ func TestStaleReferenceScanSkipsTrackedSymlinkToProjectFile(t *testing.T) {
 func TestFinalizeRollbackReportListsRemovals(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	spliceEntries := []string{
-		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --agent=claude-code --schema-version=1"}]}`,
-		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"Stop\" --agent=claude-code --schema-version=1"}]}`,
-		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionEnd\" --agent=claude-code --schema-version=1"}]}`,
+		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --slot=one"}]}`,
+		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --slot=two"}]}`,
+		`{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --slot=three"}]}`,
 	}
-	settings := []byte(`{"hooks":{"SessionStart":[` + spliceEntries[0] + `],"Stop":[` + spliceEntries[1] + `],"SessionEnd":[` + spliceEntries[2] + `]}}`)
+	settings := []byte(`{"hooks":{"SessionStart":[` + strings.Join(spliceEntries, ",") + `]}}`)
 	if err := os.WriteFile(filepath.Join(root, ".claude/settings.json"), settings, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -879,7 +876,7 @@ func TestFinalizeRollbackReportListsRemovals(t *testing.T) {
 func TestStructuredFinalizeEditHashesWholeBeforeImage(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	settingsPath := filepath.Join(root, ".claude/settings.json")
-	settings := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --agent=claude-code --schema-version=1"}]},{"hooks":[{"type":"command","command":"user-hook.sh"}]}]}}`)
+	settings := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\""}]},{"hooks":[{"type":"command","command":"user-hook.sh"}]}]}}`)
 	if err := os.WriteFile(settingsPath, settings, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -899,7 +896,7 @@ func TestStructuredFinalizeEditHashesWholeBeforeImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, _, err := migrationArgs{"tessl", "--finalize"}.planFinalization(root, inventory, ledger, migrate.AcceptedSet{}, "")
+	plan, _, err := planFinalization(root, inventory, ledger, migrate.AcceptedSet{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1099,7 +1096,7 @@ func TestFinalizeRejectsConcurrentTesslDrift(t *testing.T) {
 			var conflict *realize.FileTransactionConflictError
 			if !errors.As(err, &conflict) || !migrationErr.Actionable ||
 				!strings.Contains(migrationErr.Message, "the transaction's recorded changes were rolled back") ||
-				!strings.Contains(migrationErr.Remedy, "--dry-run") {
+				!strings.Contains(migrationErr.Remedy, "acr migrate tessl --finalize --dry-run") {
 				t.Fatalf("confirmed rollback lost its cause or remedy: %#v", migrationErr)
 			}
 			if !injected {
@@ -1115,8 +1112,8 @@ func TestFinalizeRejectsConcurrentTesslDrift(t *testing.T) {
 func TestFinalizationConflictOutput(t *testing.T) {
 	const journal = ".agents/.acr-transactions/finalize-remedy"
 	const changed = "concurrent edit\n"
-	const preview = "review and reconcile the reported change, then preview with "
-	const retry = `preserve your edits and resolve the reported recovery issue in the owning project, using any journal at "` + journal + `" as a reference only, then retry recovery with `
+	const preview = "review and reconcile the reported change, then preview with 'acr migrate tessl --finalize --dry-run' and your original options before retrying finalization"
+	const retry = `preserve your edits and resolve the reported recovery issue in the owning project, using any journal at "` + journal + `" as a reference only, then rerun 'acr migrate tessl --finalize' with the same options to retry recovery`
 	for _, test := range []struct {
 		name   string
 		path   string
@@ -1188,10 +1185,6 @@ exec "$ACR_TEST_FINALIZE_GIT" "$@"
 				if format == "json" {
 					args = append(args, "--json")
 				}
-				want := test.remedy + "acr " + strings.Join(args, " ")
-				if !incomplete {
-					want += " --dry-run"
-				}
 				stdout, stderr, exit := runCLI(t, app, args...)
 				if preflight {
 					got, err := os.ReadFile(injectionLog)
@@ -1211,7 +1204,7 @@ exec "$ACR_TEST_FINALIZE_GIT" "$@"
 					if err := json.Unmarshal([]byte(stderr), &failure); err != nil {
 						t.Fatalf("decode CLI error: %v: %q", err, stderr)
 					}
-					if failure.Error.Code != cli.CodeFinalizationConflict || failure.Error.Remedy != want {
+					if failure.Error.Code != cli.CodeFinalizationConflict || failure.Error.Remedy != test.remedy {
 						t.Fatalf("wrong finalization conflict guidance: %#v", failure.Error)
 					}
 					report := failure.Result
@@ -1225,7 +1218,7 @@ exec "$ACR_TEST_FINALIZE_GIT" "$@"
 					message, report, _ = strings.Cut(stderr, "\nTessl finalization ")
 
 					if !strings.HasPrefix(message, "acr migrate: ") ||
-						!strings.Contains(report, "\n    remedy: "+want+"\n") {
+						!strings.Contains(report, "\n    remedy: "+test.remedy+"\n") {
 						t.Fatalf("wrong finalization conflict guidance: %s", stderr)
 					}
 				}
@@ -1283,10 +1276,7 @@ func TestFinalizeSurvivesProcessKillMidSplice(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# User\n\n## Agent Rules <!-- tessl-managed -->\n\n@.tessl/RULES.md\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			// A missing local hook would protect the installation and leave
-			// no removal for the transaction helper to interrupt.
-			writeProjectFile(t, root, "user-hook.sh", "echo done\n")
-			settings := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\" --agent=claude-code --schema-version=1"}]},{"hooks":[{"type":"command","command":"user-hook.sh"}]}]}}`)
+			settings := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"tessl hook run --plugin-path=\".tessl/plugins/example/orphan\" --event=\"SessionStart\""}]},{"hooks":[{"type":"command","command":"user-hook.sh"}]}]}}`)
 			if err := os.WriteFile(filepath.Join(root, ".claude/settings.json"), settings, 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -1539,7 +1529,7 @@ func TestVendorDestinationCollisionOutput(t *testing.T) {
 	writeFile(t, root, destination+"/rules/always.md", []byte("Different.\n"), 0o644)
 	before := hashTreeWithModes(t, root)
 	app := &Application{service: newService(vendorPanicRemote{}), fallback: cli.UnavailableApplication{}}
-	const remedy = "inspect the named vendor tree and move it aside to preserve its contents, then repeat the original acr migrate tessl command"
+	const remedy = "inspect the named vendor tree and move it aside to preserve its contents, then rerun 'acr migrate tessl' with the same options"
 	diagnostic := fmt.Sprintf("vendor destination %q already exists with different content", destination)
 	args := []string{"migrate", "tessl", "--vendor-unmapped", "--project", root, "--non-interactive"}
 	assertMigrationFailureOutput(t, app, args, cli.CodeVendorCollision, diagnostic+"; "+remedy, remedy, cli.ExitConflict)
@@ -1858,12 +1848,7 @@ func (vendorPanicRemote) DownloadReleaseAsset(context.Context, dependency.Reposi
 
 func orphanPackageArchive(t *testing.T) []byte {
 	t.Helper()
-	return orphanPackageArchiveFor(t, "example/orphan")
-}
-
-func orphanPackageArchiveFor(t *testing.T, identity string) []byte {
-	t.Helper()
-	manifest := "schemaVersion: 1\nname: " + identity + "\nversion: 1.0.0\nsource:\n  repository: https://github.com/" + identity + "\nartifacts:\n  rules:\n    - id: always\n      path: rules/always.md\n      activation:\n        mode: always\n  skills:\n    - id: review\n      path: skills/review\n"
+	manifest := "schemaVersion: 1\nname: example/orphan\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/orphan\nartifacts:\n  rules:\n    - id: always\n      path: rules/always.md\n      activation:\n        mode: always\n  skills:\n    - id: review\n      path: skills/review\n"
 	files := map[string]struct {
 		content string
 		mode    int64
