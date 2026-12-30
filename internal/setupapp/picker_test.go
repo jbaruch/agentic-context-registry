@@ -559,3 +559,31 @@ func TestPickerKeepsMultilineExplanation(t *testing.T) {
 		t.Fatalf("prompt %q: %v", screen.String(), err)
 	}
 }
+
+func TestInstallConfirmationOnShortPTY(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		cols   uint16
+		answer string
+	}{{40, "add"}, {60, "1"}} {
+		master, slave := openPickerPTY(t)
+		if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: test.cols, Row: 4}); err != nil {
+			t.Fatal(err)
+		}
+		p := NewTerminalPrompter(slave, slave, true)
+		p.enablePicker(slave, "xterm")
+		var screen bytes.Buffer
+		p.writer = &screen
+		if _, err := master.WriteString(test.answer + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		root := configuredProject(t, "schemaVersion: 2\nagents: [codex]\nfreshness: none\n")
+		app := installedApplication(dependency.NewApplication(nil), p, nil)
+		_, stderr, exit := runSetupCLI(t, app, "install", "--project", root, "--agent", "cursor", "--freshness", "install", "--lock-only")
+		saved := loadedProject(t, root)
+		if exit != 0 || !reflect.DeepEqual(saved.Agents, []string{"codex", "cursor"}) || saved.Freshness != "install" ||
+			!strings.Contains(screen.String(), "Answer with a number or a name") || strings.Contains(screen.String(), "\x1b[") {
+			t.Errorf("%dx4: exit %d, %s, saved %+v, prompt %q", test.cols, exit, stderr, saved, screen.String())
+		}
+	}
+}

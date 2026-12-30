@@ -20,10 +20,13 @@ func (p *TerminalPrompter) enablePicker(reader any, term string) {
 	if !p.interactive || in == nil || out == nil || term == "dumb" {
 		return
 	}
-	if w, err := unix.IoctlGetWinsize(int(out.Fd()), unix.TIOCGWINSZ); err != nil || w.Row > 0 && w.Row < 4 {
+	if _, err := unix.IoctlGetWinsize(int(out.Fd()), unix.TIOCGWINSZ); err != nil {
 		return
 	}
 	p.picker = func(ctx context.Context, q Question) (answer Answer, err error) {
+		if pickerRoom(q, pickerSize(int(out.Fd()))) < 1 {
+			return p.askTyped(ctx, q)
+		}
 		fd := int(in.Fd())
 		saved, err := unix.IoctlGetTermios(fd, readMode)
 		if err != nil {
@@ -63,6 +66,15 @@ func pickerSize(fd int) unix.Winsize {
 	return unix.Winsize{Col: 60, Row: 24}
 }
 
+// Reserve the wrapped question, a feedback line and the keyboard controls.
+func pickerRoom(q Question, size unix.Winsize) int {
+	room := int(size.Row) - 2
+	for line := range strings.SplitSeq(q.Prompt, "\n") {
+		room -= 1 + (len(line)-1)/int(size.Col)
+	}
+	return room
+}
+
 func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, error)) (answer Answer, err error) {
 	defer func() {
 		outcome := "Cancelled. Nothing was written."
@@ -78,7 +90,7 @@ func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, err
 	for enter := q.Prompt + "\n\x1b[?1049h"; ; enter = "" {
 		window := pickerSize(fd)
 		cols := int(window.Col)
-		room := int(window.Row) - 2 - strings.Count(q.Prompt, "\n") - (len(q.Prompt)-1)/cols
+		room := pickerRoom(q, window)
 		lines := make([]string, len(q.Options))
 		for i, o := range q.Options {
 			marker := map[bool]string{true: "> ", false: "  "}[cursor == i]

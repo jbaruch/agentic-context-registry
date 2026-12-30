@@ -56,6 +56,10 @@ func (prompter *TerminalPrompter) Ask(ctx context.Context, question Question) (A
 	if prompter.picker != nil {
 		return prompter.picker(ctx, question)
 	}
+	return prompter.askTyped(ctx, question)
+}
+
+func (prompter *TerminalPrompter) askTyped(ctx context.Context, question Question) (Answer, error) {
 	for attempt := 0; attempt < maxPromptAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return Answer{}, err
