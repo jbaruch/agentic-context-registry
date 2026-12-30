@@ -461,46 +461,28 @@ func (application *Application) unselectedNotices(ctx context.Context, invocatio
 	}
 	addCommand := cli.ProjectCommand(root, append(initArgs, "--non-interactive")...)
 	realizeCommand := cli.ProjectCommand(root, realizeArgs...)
-	if output != cli.OutputJSON && !(invocation.Command == cli.CommandCheck && application.interactive(invocation)) {
-		lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
-		if len(missing) != 0 {
-			if remaining := offer.conflicts; len(remaining) != 0 {
-				for _, conflict := range remaining {
-					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict).label+".")
-				}
-			} else {
-				lines = append(lines, "To also save "+strings.Join(missing, ", ")+" in agents.yaml and write their files:", addCommand, realizeCommand)
+	fullReason := output == cli.OutputJSON || invocation.Command == cli.CommandCheck && application.interactive(invocation)
+	describe := func(conflict adapter.SelectionConflict) string {
+		found := explain(conflict)
+		if fullReason {
+			return found.reason
+		}
+		return found.label
+	}
+	lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
+	if len(missing) != 0 {
+		if remaining := offer.conflicts; len(remaining) != 0 {
+			for _, conflict := range remaining {
+				lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+describe(conflict)+".")
 			}
+		} else {
+			lines = append(lines, "To also save "+strings.Join(missing, ", ")+" in agents.yaml and write their files:", addCommand, realizeCommand)
 		}
-		for _, entry := range withheld {
-			lines = append(lines, entry.Agent+": "+explain(entry.Conflict).label+".")
-		}
-		return []cli.Notice{{Code: "installed_agent_not_selected", Message: strings.Join(lines, "\n")}}
 	}
-	held := map[string][]string{}
-	var reasons []string
 	for _, entry := range withheld {
-		reason := explain(entry.Conflict).reason
-		if held[reason] == nil {
-			reasons = append(reasons, reason)
-		}
-		held[reason] = append(held[reason], entry.Agent)
+		lines = append(lines, entry.Agent+": "+describe(entry.Conflict)+".")
 	}
-	message := fmt.Sprintf("installed on this machine but not selected in %s: %s; realization and checks cover only the selected agents unless --agent names others.",
-		dependency.ProjectFilename, strings.Join(omitted, ", "))
-	// The command is printed only when the whole selection it names has no
-	// conflict; one the stored selection or the project's instruction files
-	// already cause would make realization refuse the command's result too.
-	if remaining := offer.conflicts; len(missing) != 0 && len(remaining) != 0 {
-		message += fmt.Sprintf(" Setup cannot offer a compatible selection to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
-	} else if len(missing) != 0 {
-		message += fmt.Sprintf(" To also save %s in agents.yaml and write their files, run `%s`, then `%s`.", strings.Join(missing, ", "), addCommand, realizeCommand)
-	}
-	for _, reason := range reasons {
-		message += fmt.Sprintf(" Not offered: %s, because %s.", strings.Join(held[reason], ", "), reason)
-	}
-
-	return []cli.Notice{{Code: "installed_agent_not_selected", Message: message}}
+	return []cli.Notice{{Code: "installed_agent_not_selected", Message: strings.Join(lines, "\n")}}
 }
 
 // chooseFreshness resolves the session-start policy. An explicit --freshness

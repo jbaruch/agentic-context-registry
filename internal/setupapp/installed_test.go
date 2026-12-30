@@ -1322,7 +1322,7 @@ func TestInteractiveCheckExplainsEachOmission(t *testing.T) {
 	writeTestFile(t, filepath.Join(root, "CLAUDE.md"), "Local instructions")
 	app := installedApplication(succeeding(), &recordingPrompter{interactive: true}, nil, "claude", "grok")
 	_, notice, exit := runSetupCLI(t, app, "check", "--project", root)
-	if exit != 0 || !strings.Contains(notice, "installed on this machine but not selected in agents.yaml: claude-code, grok") || !strings.Contains(notice, "Not offered: grok, because grok loads") || !strings.Contains(notice, "AGENTS.md") {
+	if exit != 0 || !strings.Contains(notice, "claude-code, grok") || !strings.Contains(notice, "grok loads root AGENTS.md") {
 		t.Fatalf("exit %d: %s", exit, notice)
 	}
 }
