@@ -12,7 +12,7 @@
 // published. Only an explicit -bootstrap starts from an empty catalog.
 //
 // Set ACR_CATALOG_TOKEN to a read-only token for a dedicated GitHub App
-// installation or a fine-grained token for a crawler-only account. In Actions,
+// installation or a fine-grained token that reads public repositories. In Actions,
 // when using an installation token, also expose github.token as GITHUB_TOKEN
 // so the crawler can reject the shared job credential before making a request.
 // core.used reports the crawler principal's usage in the current quota window.
@@ -57,10 +57,10 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: acr-catalog (-prior FILE | -bootstrap) -out FILE")
 		fmt.Fprintln(stderr, "       acr-catalog -check FILE")
-		fmt.Fprintln(stderr, "For a refresh, set ACR_CATALOG_TOKEN to a dedicated read-only crawler token.")
+		fmt.Fprintln(stderr, "For a refresh, set ACR_CATALOG_TOKEN to a read-only token for public repositories.")
 		fmt.Fprintln(stderr, "Example: acr-catalog -prior catalog.json -out next.json")
 		fmt.Fprintln(stderr, "Recheck prior entries against GitHub, discover plugins and expire stale entries. Write a local file to -out.")
-		fmt.Fprintln(stderr, "partial=true means some work was incomplete in this or an earlier pass.")
+		fmt.Fprintln(stderr, "partial=true means some work was incomplete in this pass.")
 		fmt.Fprintln(stderr, "published counts entries in the local file. skipped counts candidates passed over for verification.")
 		flags.PrintDefaults()
 	}
@@ -117,7 +117,7 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 		return 1
 	}
 	if errors.Is(err, catalog.ErrCredentials) {
-		fmt.Fprintf(stderr, "error: %v. Nothing was written.\nSet %s to a read-only token for a dedicated GitHub App installation or a fine-grained token for a crawler-only account. In Actions, expose github.token as GITHUB_TOKEN for comparison when using an installation token.\n", err, tokenVariable)
+		fmt.Fprintf(stderr, "error: %v. Nothing was written.\nSet %s to a read-only token for a dedicated GitHub App installation or a fine-grained token that reads public repositories. In Actions, expose github.token as GITHUB_TOKEN for comparison when using an installation token.\n", err, tokenVariable)
 		return 1
 	}
 	if err != nil {

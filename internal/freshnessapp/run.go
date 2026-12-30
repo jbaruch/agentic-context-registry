@@ -35,13 +35,8 @@ const (
 	CodeStateUnwritable = "freshness_state_unwritable"
 )
 
-// Notice is one session-start diagnostic. The CLI maps it onto its notice
-// channel without writing a normal result message.
-type Notice struct {
-	TextMessage string `json:"-"`
-	Code        string `json:"code"`
-	Message     string `json:"message"`
-}
+// Notice is one session-start diagnostic.
+type Notice = cli.Notice
 
 // Result is one throttled freshness attempt.
 type Result struct {
@@ -332,7 +327,7 @@ func failedLookup(err error) (source, command string) {
 	var resolution *dependency.ResolutionError
 	if errors.As(err, &resolution) {
 		if resolution.LatestLookup {
-			return resolution.Source, "outdated"
+			return resolution.Source, "outdated --json"
 		}
 		return resolution.Source, "install --dry-run"
 	}
@@ -368,7 +363,7 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	}
 	source, command := failedLookup(failure.Err)
 	if policy == freshness.PolicyOutdated {
-		command = "outdated"
+		command = "outdated --json"
 	}
 	registry := "the dependency registry"
 	var github *dependency.RemoteError
@@ -389,7 +384,7 @@ func checkNow(root string, policy freshness.Policy) string {
 	if policy == freshness.PolicyInstall {
 		return cli.ProjectCommand(root, acrExecutable(), "install", "--dry-run")
 	}
-	return cli.ProjectCommand(root, acrExecutable(), "outdated")
+	return cli.ProjectCommand(root, acrExecutable(), "outdated", "--json")
 }
 
 func acrExecutable() string {

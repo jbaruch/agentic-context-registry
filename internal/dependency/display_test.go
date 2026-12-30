@@ -470,7 +470,7 @@ func TestChangedLocalSuppressesSiblingCommands(t *testing.T) {
 		}
 		plain := strings.TrimSpace(out.String())
 		lines := strings.Split(plain, "\n")
-		if len(lines) != 2 || !strings.HasPrefix(lines[0], "github:owner/local: local files no longer match the lock") || !strings.Contains(lines[1], cli.ProjectCommand(root, "acr", "install")) {
+		if len(lines) != 2 || !strings.HasPrefix(lines[0], "github:owner/local: local files changed") || !strings.Contains(lines[1], "also updates packages tracking latest. To repair, run "+cli.ProjectCommand(root, "acr", "install")) {
 			t.Fatal(plain)
 		}
 		out.Reset()
@@ -510,11 +510,10 @@ func TestInstallAfterLocalReport(t *testing.T) {
 				if err := os.RemoveAll(source); err != nil {
 					t.Fatal(err)
 				}
-				reason = "Restore it, or remove the dependency with " + cli.ProjectCommand(project, "acr", "uninstall", "github:owner/plugin")
-				fix = "Restore the local directory"
+				reason, fix = "is missing", "Restore the local directory"
 			case "unauthorized":
 				t.Setenv("ACR_STATE_HOME", t.TempDir())
-				reason, fix = "not authorized", cli.ProjectCommand(project, "acr", "install", "file:"+source)
+				reason, fix = "not authorized", "To authorize and refresh"
 			case "unusable-store":
 				t.Setenv("ACR_STATE_HOME", filepath.Join(project, "state"))
 				reason, fix = "local authorization store is unavailable", "Correct the authorization store location or permissions"
@@ -522,7 +521,7 @@ func TestInstallAfterLocalReport(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(source, "guidance.md"), []byte("edit"), 0600); err != nil {
 					t.Fatal(err)
 				}
-				reason = "local files no longer match the lock"
+				reason = "local files changed"
 			case "unlocked":
 				if err := os.Remove(filepath.Join(project, LockFilename)); err != nil {
 					t.Fatal(err)
@@ -540,7 +539,7 @@ func TestTwoMissingDirectoriesOfferNoUninstall(t *testing.T) {
 		return Declaration{Source: "github:owner/" + name, Requested: RequestedLocal, Path: name}
 	}
 	list := describeDependencies(t.TempDir(), State{Project: Project{Dependencies: []Declaration{declare("one"), declare("two")}}})
-	if strings.Count(list.recovery, "is unavailable. Restore it\n") != 2 || strings.Contains(list.recovery, "uninstall") {
+	if strings.Count(list.recovery, "is missing or inaccessible\n") != 2 || strings.Contains(list.recovery, "uninstall") {
 		t.Fatal(list.recovery)
 	}
 }
@@ -576,21 +575,6 @@ func TestInstallAfterVendoredReport(t *testing.T) {
 	}
 }
 
-func TestInstallAfterTesslReport(t *testing.T) {
-	for _, d := range []Declaration{
-		{Source: "tessl:owner/one", Requested: "1.0.0"},
-		{Source: "tessl:owner/one", Requested: "latest"},
-		{Source: "tessl:owner/one", Requested: "latest", Hold: &Hold{Pin: "1.0.0", Rejected: "2.0.0"}},
-	} {
-		project := t.TempDir()
-		state := State{Project: Project{SchemaVersion: TesslProjectSchemaVersion, Agents: []string{"codex"}, Freshness: "none", Dependencies: []Declaration{d}}, Lock: Lockfile{SchemaVersion: TesslLockSchemaVersion}}
-		if err := WriteState(project, state); err != nil {
-			t.Fatal(err)
-		}
-		checkReportInstall(t, project, "not locked", cli.ProjectCommand(project, "acr", "install", d.Source+"@"+d.Requested))
-	}
-}
-
 func checkReportInstall(t *testing.T, project, reason, fix string) {
 	t.Helper()
 	binary := localCallerBinary(t)
@@ -605,22 +589,30 @@ func checkReportInstall(t *testing.T, project, reason, fix string) {
 		return strings.TrimSpace(string(out)), nil
 	}
 	report, err := run("list")
-	lines := strings.Split(report, "\n")
-	if err != nil || len(lines) != 2 || !strings.Contains(lines[0], reason) || !strings.Contains(lines[1], "was reviewed or committed, restore it first") || !strings.HasSuffix(lines[1], cli.ProjectCommand(project, "acr", "install")) {
+	if err != nil || !strings.Contains(report, reason) || !strings.Contains(report, "To repair, run ") {
 		t.Fatalf("list: %v, %s", err, report)
 	}
-	got, err := run("install")
+	if other, err := run("outdated"); err != nil || other != report {
+		t.Fatalf("outdated: %v, %s; list: %s", err, other, report)
+	}
+	start := strings.Index(report, "acr ")
+	if start < 0 {
+		t.Fatalf("missing recovery command: %s", report)
+	}
+	command, _, _ := strings.Cut(report[start:], "\n")
+	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	got, err := exec.Command("sh", "-c", command).CombinedOutput()
 	if fix != "" {
-		if err == nil || !strings.Contains(got, fix) {
-			t.Fatalf("install: %v, %s", err, got)
+		if err == nil || !strings.Contains(string(got), fix) {
+			t.Fatalf("%s: %v, %s", command, err, got)
 		}
 		return
 	}
 	if err != nil {
-		t.Fatalf("install: %v, %s", err, got)
+		t.Fatalf("%s: %v, %s", command, err, got)
 	}
 	report, err = run("list")
-	if err != nil || strings.Contains(report, "restore it first") {
+	if err != nil || strings.Contains(report, "To repair, run") {
 		t.Fatalf("after install: %v, %s", err, report)
 	}
 }
@@ -659,7 +651,7 @@ func TestReportsNameEveryUnlockedPin(t *testing.T) {
 			t.Fatal(stderr.String())
 		}
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-		if len(lines) != 3 || lines[0] != "tessl:owner/first: not locked" || lines[1] != "tessl:owner/second: not locked" || !strings.HasSuffix(lines[2], cli.ProjectCommand(project, "acr", "install")) {
+		if len(lines) != 3 || lines[0] != "tessl:owner/first: not locked" || lines[1] != "tessl:owner/second: not locked" || lines[2] != "To repair, run "+cli.ProjectCommand(project, "acr", "install") {
 			t.Fatal(out.String())
 		}
 	}

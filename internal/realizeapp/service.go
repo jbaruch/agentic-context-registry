@@ -111,6 +111,8 @@ func (err *MaterializationError) Unwrap() error {
 	return err.Err
 }
 
+var errUnlocked = errors.New("not every declared dependency is locked")
+
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
 	PackageContents *cli.PackageContents `json:"-"`
@@ -118,7 +120,9 @@ type Result struct {
 	Plan            realize.Plan         `json:"plan"`
 	Notices         []adapter.Notice     `json:"notices,omitempty"`
 	RolledBack      bool                 `json:"rolledBack,omitempty"`
-	setupFiles      []string
+
+	setupFiles         []string
+	dependencyRecovery string
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -224,6 +228,11 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	}
 	result, err = service.runRootStateFrom(ctx, root, state, files, desired, selected, mode, project, nil, nil, invocation)
 	result.RolledBack = rolledBack
+	// A healthy check already verified local packages during materialization.
+	var local *dependency.LocalSourceError
+	if mode == realize.ModeCheck && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
+		result.dependencyRecovery = dependency.RecoveryAdvice(root.Name(), state)
+	}
 	return result, err
 }
 
@@ -423,7 +432,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, err
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
-		return Result{}, diagnostic.WithAdvice(fmt.Errorf("not every declared dependency is locked"), "run 'acr install' before realization")
+		return Result{}, diagnostic.WithAdvice(errUnlocked, "run 'acr install' before realization")
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
@@ -463,9 +472,18 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 
+	// Deferred before the package cleanups so it runs after them: a cleanup
+	// failure fails the command, and a failed command must not prune.
+	var directories realize.DirectoryCleanup
+	defer func() {
+		if err == nil {
+			result.Notices = append(result.Notices, directoryNotices(directories.Prune(project))...)
+		}
+	}()
 	packages := make([]adapter.Package, 0, len(state.Lock.Dependencies))
 	var contents cli.PackageContents
 	var cleanups []func() error
+	var firstLocalFailure *MaterializationError
 	defer func() {
 		for index := len(cleanups) - 1; index >= 0; index-- {
 			err = errors.Join(err, cleanups[index]())
@@ -484,7 +502,21 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			if err := realize.VerifyProjectRoot(root); err != nil {
 				return Result{}, err
 			}
-			return Result{}, &MaterializationError{Source: locked.Source, Err: loadErr}
+			failure := &MaterializationError{Source: locked.Source, Err: loadErr}
+			var local *dependency.LocalSourceError
+			if mode == realize.ModeCheck && errors.As(loadErr, &local) {
+				// A removal suggestion also depends on the remaining packages.
+				if firstLocalFailure == nil {
+					firstLocalFailure = failure
+				}
+				continue
+			}
+			if mode == realize.ModeCheck {
+				if missing := dependency.UnavailableLocalDirectories(projectDirectory, state.Project); missing != "" {
+					return Result{dependencyRecovery: diagnostic.Escape(failure.Error()) + "\n" + missing + "\nRestore the local directories and resolve the package error before retrying."}, failure
+				}
+			}
+			return Result{}, failure
 		}
 		cleanups = append(cleanups, cleanup)
 		kinds := materialized.Manifest.Artifacts.LayoutContents()
@@ -495,6 +527,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	if err := realize.VerifyProjectRoot(root); err != nil {
 		return Result{}, err
+	}
+	if firstLocalFailure != nil {
+		return Result{}, firstLocalFailure
 	}
 	// Check locked packages before package-sensitive adapter preflights. An
 	// uninstall can fall back to removing only the requested ownership.
@@ -877,8 +912,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	} else {
 		plan, runErr = engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
-	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
-		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
+	if runErr == nil && project != nil && mode == realize.ModeApply && !tracked {
+		cleanup := realize.UnneededDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan)
+		if removal != nil {
+			// Uninstall prunes after it updates the local source grant.
+			removal.cleanup = cleanup
+		} else {
+			directories = cleanup
+		}
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.
@@ -945,6 +986,14 @@ func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter
 		}
 	}
 	return grokHookLayout, copilotHookLayout, nil
+}
+
+func directoryNotices(notes []realize.TransactionNote) []adapter.Notice {
+	var notices []adapter.Notice
+	for _, note := range notes {
+		notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
+	}
+	return notices
 }
 
 // coversConfiguredAgents reports whether this invocation's selection includes

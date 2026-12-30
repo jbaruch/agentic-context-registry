@@ -32,16 +32,16 @@ type failingLock struct {
 
 func (lock failingLock) Close() error { return lock.err }
 
-func (checker *fakeOutdatedChecker) Outdated(context.Context, string) ([]dependency.OutdatedDependency, error) {
+func (checker *fakeOutdatedChecker) OutdatedReport(context.Context, string) (dependency.OutdatedReport, error) {
 	checker.calls++
-	return append([]dependency.OutdatedDependency(nil), checker.outdated...), checker.err
+	return dependency.OutdatedReport{Dependencies: checker.outdated}, checker.err
 }
 
 func TestOutdatedTesslNoticeQuotesProjectPath(t *testing.T) {
 	t.Parallel()
 
 	checker := &fakeOutdatedChecker{outdated: []dependency.OutdatedDependency{{
-		Source: "tessl:example/plugin", CurrentTag: "1.0.0", LatestTag: "1.1.0",
+		Status: dependency.OutdatedUpdate, Source: "tessl:example/plugin", CurrentTag: "1.0.0", LatestTag: "1.1.0",
 	}}}
 	result, err := (outdatedExecutor{checker: checker}).execute(context.Background(), "/work/O'Brien Project")
 	if err != nil {
@@ -181,7 +181,7 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 				t.Fatalf("notices = %#v", result.Notices)
 			}
 			if test.code == CodeOffline && (!strings.Contains(result.Notices[0].Message, "could not reach "+test.registry+".") ||
-				!strings.Contains(result.Notices[0].Message, "outdated --project "+adapter.SingleQuote(project))) {
+				!strings.Contains(result.Notices[0].Message, "outdated --json --project "+adapter.SingleQuote(project))) {
 				t.Fatalf("offline notice = %q, want registry %q and project retry", result.Notices[0].Message, test.registry)
 			}
 			if test.command != "" && (!strings.Contains(result.Notices[0].Message, test.command) || strings.Contains(result.Notices[0].Message, "acr install")) {
@@ -204,9 +204,9 @@ type stoppedChecker struct {
 	stop context.CancelFunc
 }
 
-func (checker *stoppedChecker) Outdated(ctx context.Context, project string) ([]dependency.OutdatedDependency, error) {
+func (checker *stoppedChecker) OutdatedReport(ctx context.Context, project string) (dependency.OutdatedReport, error) {
 	checker.stop()
-	return checker.fakeOutdatedChecker.Outdated(ctx, project)
+	return checker.fakeOutdatedChecker.OutdatedReport(ctx, project)
 }
 
 func TestRunnerDoesNotReportAStoppedCheckAsOffline(t *testing.T) {

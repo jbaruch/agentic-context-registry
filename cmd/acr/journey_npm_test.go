@@ -198,8 +198,8 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 		name, policy, requested, retry, lookup string
 		missingLock                            bool
 	}{
-		{"outdated latest", "outdated", "latest", "outdated", "look up stable versions", false},
-		{"install latest", "install", "latest", "outdated", "look up stable versions", false},
+		{"outdated latest", "outdated", "latest", "outdated --json", "look up stable versions", false},
+		{"install latest", "install", "latest", "outdated --json", "look up stable versions", false},
 		{"install exact", "install", "1.2.0", "check", "look up exact version", false},
 		{"install unresolved exact", "install", "1.2.0", "install --dry-run", "look up exact version", true},
 	} {
@@ -244,8 +244,23 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			args := []string{"freshness", "run", "--project", project.root, "--json"}
 			if tc.requested != "latest" {
 				stdout, stderr, status := runACR(t, binary, append(args, "--policy", "outdated"), env)
-				if status != 0 || stderr != "" || calls.Load() != 0 || len(journeyResult(t, stdout)["outdated"].([]any)) != 0 {
+				result := journeyResult(t, stdout)
+				if status != 0 || stderr != "" || calls.Load() != 0 || len(result["outdated"].([]any)) != 0 {
 					t.Fatalf("outdated exact pin exit %d, requests %d, stdout %q, stderr %q", status, calls.Load(), stdout, stderr)
+				}
+				notices, _ := result["notices"].([]any)
+				if tc.missingLock {
+					if len(notices) != 1 {
+						t.Fatalf("missing lock notices = %v", notices)
+					}
+					notice := notices[0].(map[string]any)
+					message, _ := notice["message"].(string)
+					if notice["code"] != "dependency_needs_attention" || !strings.Contains(message, journeyNPMSource) ||
+						!strings.Contains(message, cli.ProjectCommand(project.root, "acr", "install")) {
+						t.Fatalf("missing lock repair = %v", notice)
+					}
+				} else if len(notices) != 0 {
+					t.Fatalf("locked exact pin notices = %v", notices)
 				}
 			}
 			stdout, stderr, status := runACR(t, binary, args, env)

@@ -109,12 +109,12 @@ type VersionChange struct {
 
 // DependencyStatus pairs requested policy with its optional immutable lock.
 type DependencyStatus struct {
+	Problem            string            `json:"problem,omitempty"`
 	Declaration        Declaration       `json:"declaration"`
 	LocalAuthorization string            `json:"localAuthorization,omitempty"`
 	Locked             *LockedDependency `json:"locked,omitempty"`
 
 	localAuthorizationText string
-	directoryMissing       bool
 }
 
 // OutdatedStatus classifies one reported latest declaration.
@@ -135,6 +135,8 @@ const (
 
 // OutdatedDependency reports one latest declaration that has advanced.
 type OutdatedDependency struct {
+	Problem            string         `json:"problem,omitempty"`
+	UpdateCommand      string         `json:"updateCommand,omitempty"`
 	Source             string         `json:"source"`
 	Path               string         `json:"path,omitempty"`
 	Status             OutdatedStatus `json:"status"`
@@ -256,6 +258,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	selection := resolveSelection{installSource: source, ifMissing: ifMissing, explicitHold: choice == DowngradeHold}
+	selection.pinOnly = invocation != nil && invocation.LockOnly && strings.HasPrefix(source, "tessl:") && !ifMissing
 	state, outcome, err := service.resolveState(ctx, root, state, map[string]bool{source: refresh}, selection)
 	if err != nil {
 		return ChangeResult{}, err
@@ -379,8 +382,11 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 		if declaration.Requested == "latest" || declaration.Requested == RequestedLocal {
 			refresh[declaration.Source] = true
 		} else if strings.HasPrefix(declaration.Source, "tessl:") {
-			if pin := lockFor(state, declaration.Source); pin == nil || pin.Requested != declaration.Requested {
-				return ChangeResult{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested, project: cli.RecoveryProject(ctx, root)}
+			pin := lockFor(state, declaration.Source)
+			if pin == nil && !selection.installLatest && state.Project.Freshness == string(cli.FreshnessInstall) {
+				refresh[declaration.Source] = true
+			} else if pin == nil {
+				return ChangeResult{}, tesslPinRequired(cli.RecoveryProject(ctx, root), state, declaration)
 			}
 		}
 	}
@@ -572,7 +578,8 @@ func loadDependencyList(root string) (dependencyList, error) {
 // declaration counts a renderer needs to tell an empty project from one whose
 // latest dependencies were all checked and found current.
 type OutdatedReport struct {
-	recovery string
+	// Recovery names the prerequisite repair before any package action.
+	Recovery string `json:"-"`
 
 	// Declared counts every dependency in the project file.
 	Declared int
@@ -603,12 +610,12 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 }
 
 func (service *Service) outdatedReport(ctx context.Context, root string, list dependencyList) (OutdatedReport, error) {
-	report := OutdatedReport{Declared: len(list.rows), recovery: list.recovery}
+	report := OutdatedReport{Declared: len(list.rows), Recovery: list.recovery}
 	var result []OutdatedDependency
 	for _, status := range list.rows {
 		declaration := status.Declaration
 		existing := status.Locked
-		item := OutdatedDependency{Source: declaration.Source, status: status}
+		item := OutdatedDependency{Source: declaration.Source, status: status, Problem: status.Problem}
 		if declaration.Requested == RequestedLocal || declaration.Requested == "vendored" {
 			item.Status = OutdatedVendored
 			if declaration.Requested == RequestedLocal {
@@ -651,7 +658,7 @@ func (service *Service) outdatedReport(ctx context.Context, root string, list de
 				item.Status, item.Hold = OutdatedHeld, cloneHold(hold)
 				if tagStrictlyNewer(version, hold.Rejected) {
 					item.Status = OutdatedBeyondBarrier
-					if report.recovery == "" {
+					if report.Recovery == "" {
 						item.describeResume(root)
 					}
 				}
@@ -701,7 +708,7 @@ func (service *Service) outdatedReport(ctx context.Context, root string, list de
 			item.Hold = cloneHold(declaration.Hold)
 			if decision.Notice != "" {
 				item.Status = OutdatedBeyondBarrier
-				if report.recovery == "" {
+				if report.Recovery == "" {
 					item.describeResume(root)
 					if !projectPolicy {
 						item.Notice, item.noticeText = decision.Notice, decision.NoticeText
@@ -717,6 +724,11 @@ func (service *Service) outdatedReport(ctx context.Context, root string, list de
 		result = append(result, item)
 	}
 	sort.Slice(result, func(left, right int) bool { return result[left].Source < result[right].Source })
+	for i := range result {
+		if result[i].Status == OutdatedUpdate && report.Recovery == "" {
+			result[i].UpdateCommand = result[i].ActionCommand(root)
+		}
+	}
 	report.Dependencies = result
 	return report, nil
 }
@@ -765,6 +777,7 @@ type resolveOutcome struct {
 type resolveSelection struct {
 	installLatest     bool
 	installSource     string
+	pinOnly           bool
 	ifMissing         bool
 	explicitHold      bool
 	allowTesslUpdates bool // Only explicit update or resume, and only for refresh entries.
@@ -795,8 +808,13 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				continue
 			}
 			installLatest := selection.installLatest || state.Project.Freshness == string(cli.FreshnessInstall)
-			if existing != nil || selection.ifMissing || selection.allowTesslUpdates || declaration.Requested != "latest" || !installLatest {
-				return State{}, resolveOutcome{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested, project: project}
+			canResolve := installLatest && (declaration.Requested == "latest" || refreshRequested)
+			if existing == nil && selection.pinOnly && !canResolve {
+				// Save the selected snapshot without accepting its unreviewed siblings.
+				continue
+			}
+			if existing != nil || selection.ifMissing || selection.allowTesslUpdates || !canResolve {
+				return State{}, resolveOutcome{}, tesslPinRequired(project, state, declaration)
 			}
 		}
 		if declaration.Requested == RequestedLocal {
@@ -817,7 +835,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				return State{}, resolveOutcome{}, err
 			}
 			if locked.Source != declaration.Source {
-				return State{}, resolveOutcome{}, localError(root, cli.CodeLocalSourceChanged, declaration, fmt.Errorf("manifest identifies %s", cli.DiagnosticToken(locked.Source)))
+				return State{}, resolveOutcome{}, localNameMismatch(declaration, locked.Source)
 			}
 			locked.Path = declaration.Path
 			locks = append(locks, locked)

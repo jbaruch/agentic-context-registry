@@ -239,10 +239,15 @@ func TestUninstallDirectoryCaseMatchRequiresIdentity(t *testing.T) {
 			}
 			target := testTarget(alternate+"/new.md", "managed", OwnershipGenerated)
 			plan := Plan{absentGenerated: []string{target.Path}}
-			cleanup := UninstallDirectories(root, receipt, nil, testLedger(target), Ledger{}, plan, target.Entries[0].Source)
+			cleanup := UnneededDirectories(root, receipt, nil, testLedger(target), Ledger{}, plan)
 			if fixture.same {
 				if len(cleanup.bindings) != 1 || cleanup.bindings[0].Path != alternate {
 					t.Fatalf("same directory did not qualify for cleanup: %+v", cleanup.bindings)
+				}
+				kept := testTarget(alternate+"/kept.md", "retained", OwnershipGenerated)
+				cleanup = UnneededDirectories(root, receipt, nil, testLedger(target), testLedger(kept), plan)
+				if len(cleanup.bindings) != 0 {
+					t.Fatalf("protected alias qualified for cleanup: %+v", cleanup.bindings)
 				}
 			} else if len(cleanup.bindings) != 0 {
 				t.Fatalf("different directory qualified for cleanup: %+v", cleanup.bindings)
