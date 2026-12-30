@@ -169,7 +169,7 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 			failure := previousFailure(prior.LastOutcome)
 			retry := checkNow(root, policy)
 			if prior.LastOutcome == freshness.OutcomeConflict {
-				retry = cli.ProjectCommand(root, "acr", "realize", "--dry-run")
+				retry = cli.ProjectCommand(root, "acr", "install")
 			}
 			result.Notices = []Notice{noticef(failure.Code, "%s No new check ran. No project files changed. Check now with `%s`.", failure.Err, retry)}
 			return result, failure

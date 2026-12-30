@@ -67,11 +67,6 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		requested = freshness.Policy(invocation.Freshness)
 	}
 	policy, _ := configuration(root, requested)
-	if policy == freshness.PolicyInstall {
-		if err := realizeapp.CheckMissingLock(invocation.ProjectDirectory); err != nil {
-			return cli.Result{}, err
-		}
-	}
 	if application.setupErr != nil {
 		result := Result{
 			Policy:   policy,

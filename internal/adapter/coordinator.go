@@ -114,10 +114,15 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 		return nil, nil, diagnostic.WithContext("plan shared instruction hosts", err)
 	}
 
+	extra := ProjectionConflicts{Paths: make(map[string]string)}
+	observed := project
+	if coordinator.CompareUnowned {
+		observed = projectionSnapshot{project, &extra}
+	}
 	runs := make([]adapterRun, 0, len(coordinator.adapters))
 	for _, candidate := range coordinator.adapters {
 		descriptor := candidate.Descriptor()
-		plan, err := candidate.Plan(ctx, PlanRequest{Project: project, Packages: packages, Previous: previous})
+		plan, err := candidate.Plan(ctx, PlanRequest{Project: observed, Packages: packages, Previous: previous})
 		if err != nil {
 			return nil, nil, fmt.Errorf("adapter %q plan: %w", descriptor.ID, err)
 		}
@@ -137,11 +142,6 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 	sources := make([]adapterRender, len(runs))
 	for index, run := range runs {
 		sources[index] = adapterRender{Descriptor: run.descriptor, Outputs: run.outputs}
-	}
-	extra := ProjectionConflicts{Paths: make(map[string]string)}
-	observed := project
-	if coordinator.CompareUnowned {
-		observed = projectionSnapshot{project, &extra}
 	}
 	intents, notices, err := compileOutputsAndNotices(ctx, observed, previous, coordinator.compiler, sources, targetOptions...)
 	if err != nil {

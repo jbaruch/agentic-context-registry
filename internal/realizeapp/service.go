@@ -367,7 +367,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil, &cli.Invocation{Command: cli.CommandFreshness})
 	result.RolledBack = rolledBack
 	if files, ok := errors.AsType[unownedOutputs](err); ok {
-		return result, files.failure("", cli.ProjectCommand(root.Name(), "acr", "realize"))
+		return result, files.failure("", cli.ProjectCommand(root.Name(), "acr", "install"))
 	}
 	return result, err
 }

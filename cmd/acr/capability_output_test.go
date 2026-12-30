@@ -149,7 +149,9 @@ func TestInstallCapabilityOutput(t *testing.T) {
 				}
 				before := p.snapshot()
 				run("occupied shared skill", "", 4, "install", "file:../ux-skills", "--non-interactive")
-				p.assertUnchanged(before, "refused install at an unowned shared skill")
+				if after := p.snapshot(); after[skill] != before[skill] {
+					t.Fatal("install changed the unowned shared skill")
+				}
 			case "edited":
 				lock("coding-policy")
 				selectAgents("codex, antigravity")

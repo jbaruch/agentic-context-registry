@@ -27,7 +27,7 @@ type ProjectionConflicts struct {
 
 func (e *ProjectionConflicts) Unwrap() error { return e.error }
 
-// Only the compiler sees the candidate tree after blocked leaves are moved.
+// Planning and compilation see blocked paths as absent so they can describe the proposed output.
 type projectionSnapshot struct {
 	Snapshot
 	conflicts *ProjectionConflicts

@@ -478,13 +478,13 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 				f.tip = strings.Repeat("b", 40)
 
 				output := run(4, "freshness", "run", "--policy", "install", "--json")
-				command := "acr realize --project " + adapter.SingleQuote(root)
+				command := "acr install --project " + adapter.SingleQuote(root)
 				for _, want := range []string{"freshness_conflict", tc.path + ": " + tc.reason, command} {
 					if !strings.Contains(output, want) {
 						t.Fatalf("freshness omitted %q: %s", want, output)
 					}
 				}
-				if strings.Contains(output, "acr install") || strings.Contains(output, "--dry-run") || strings.Contains(output, "same command") {
+				if strings.Contains(output, "acr realize") || strings.Contains(output, "--dry-run") || strings.Contains(output, "same command") {
 					t.Fatalf("freshness gave a second recovery step: %s", output)
 				}
 				assertTreeUnchanged(t, before, root, "freshness conflict")
@@ -492,8 +492,15 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 					if out := run(4, args...); !strings.Contains(out, tc.path+": "+tc.reason) {
 						t.Fatalf("%v omitted conflict: %s", args, out)
 					}
-					assertTreeUnchanged(t, before, root, strings.Join(args, " "))
+					if args[0] == "realize" {
+						assertTreeUnchanged(t, before, root, strings.Join(args, " "))
+					}
 				}
+				if err := os.Rename(filepath.Join(root, tc.path), filepath.Join(root, "saved")); err != nil {
+					t.Fatal(err)
+				}
+				run(0, "install")
+				run(0, "check")
 			})
 		}
 	})
@@ -596,6 +603,11 @@ func TestSkillsSHSubsetCarriesRetiredOwnership(t *testing.T) {
 }
 
 func TestSkillsSHFreshnessWithLocalRefresh(t *testing.T) {
+	t.Run("apply", func(t *testing.T) { refreshLocalSkill(t, false) })
+	t.Run("retry after moving a personal skill", func(t *testing.T) { refreshLocalSkill(t, true) })
+}
+
+func refreshLocalSkill(t *testing.T, occupied bool) {
 	root := t.TempDir()
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	f := &skillFixture{Remote: dependencytest.NewRemote(), t: t, tip: strings.Repeat("e", 40)}
@@ -606,13 +618,25 @@ func TestSkillsSHFreshnessWithLocalRefresh(t *testing.T) {
 	if err := dependency.ExtractPackageArchive(pkg.archive, local); err != nil {
 		t.Fatal(err)
 	}
-	run(0, "install", "file:"+local)
-	run(0, "realize")
+	run(0, "install", "file:"+local, "--lock-only")
 	if err := os.WriteFile(filepath.Join(local, "rules", "boundaries.md"), []byte("# Updated local guidance\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	f.tip = strings.Repeat("f", 40)
-	run(0, "freshness", "run", "--policy", "install")
+	if occupied {
+		const blocked = ".codex/skills/acr__local__example__advocate/SKILL.md"
+		writeDocsFile(t, root, blocked, []byte("personal skill"), 0644)
+		out := run(4, "freshness", "run", "--policy", "install")
+		if !strings.Contains(out, blocked+": differs from what ACR would write") || !strings.Contains(out, "acr install --project "+adapter.SingleQuote(root)) {
+			t.Fatal(out)
+		}
+		if err := os.Rename(filepath.Join(root, blocked), filepath.Join(root, "saved.md")); err != nil {
+			t.Fatal(err)
+		}
+		run(0, "install")
+	} else {
+		run(0, "freshness", "run", "--policy", "install")
+	}
 	run(0, "check")
 	ffaAssertFile(t, root, ".codex/skills/acr____skills-sh__acme__demo__advocate__advocate/support", f.tip, 0755)
 	// A new machine cannot refresh the same local declaration without its grant.

@@ -11,11 +11,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
-	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -149,15 +147,11 @@ func CheckMissingLock(directory string) error {
 	if stateErr != nil || len(state.Lock.Realization) != 0 {
 		return nil
 	}
-	return checkPriorOutputs(root, unownedOutputs{})
-}
-
-func checkPriorOutputs(root *os.Root, blockers unownedOutputs, intents ...realize.Intent) error {
-	file, _, err := realize.ReadRootStateFile(root, appliedPath)
-	if err != nil {
+	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
+	if err != nil || !exists {
 		return err
 	}
-	return checkRecoveryReceipt(root, file, realize.Ledger{}, blockers, intents...)
+	return checkRecoveryReceipt(root, file, realize.Ledger{}, unownedOutputs{})
 }
 
 // Old or missing receipts may lack shared hosts. When recovering local pins,
@@ -233,62 +227,6 @@ func checkRecoveryReceipt(root *os.Root, file realize.StateFile, proposed realiz
 		return nil
 	}
 	return blockers.failure("", "")
-}
-
-// Verify native destinations while resolution still holds the locked packages,
-// before it publishes the declaration, lock or a local source grant.
-func checkInstallOutputs(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, layout adapter.SkillLayout) error {
-	state, _, err := dependency.LoadRootStateForEdit(root)
-	if err != nil {
-		return err
-	}
-	ledger, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil {
-		return err
-	}
-	adapters, ids, err := selectAdapters(project.Agents, layout)
-	if err != nil {
-		return err
-	}
-	if _, _, err := configureNativeHooks(ctx, root, adapters, ids, packages); err != nil {
-		return err
-	}
-
-	policy, _ := freshness.Resolve(project.Freshness, "", false)
-	if hook, present := freshness.HookPackage(policy); present {
-		packages = append(slices.Clone(packages), hook)
-	}
-	snapshot := adapter.SnapshotFromRoot(root)
-	coordinator, err := adapter.NewCoordinator(projectCompiler(ctx), adapters...)
-	if err != nil {
-		return err
-	}
-	coordinator.SeeAgents(ids, ids, realize.Ledger{}, layout)
-	coordinator.CompareUnowned = true
-	if !project.TrackRealized {
-		coordinator.ProjectInstructions, err = loadProjectInstructions(ctx, root, ids)
-		if err != nil {
-			return err
-		}
-	}
-	blockers := unownedOutputs{}
-	intents, err := coordinator.Realize(ctx, snapshot, packages, ledger, priorConfigOptions(ledger))
-	if extra, ok := errors.AsType[*adapter.ProjectionConflicts](err); ok {
-		blockers, intents = extra.Paths, extra.Intents
-	} else if err != nil {
-		return err
-	}
-	if project.SharedSkills {
-		shared, err := adapter.SharedSkillIntents(packages)
-		if err != nil {
-			return err
-		}
-		intents = append(intents, shared...)
-	}
-	if len(ledger.Targets) == 0 {
-		return checkPriorOutputs(root, blockers, intents...)
-	}
-	return checkUnownedIntents(root, ledger, blockers, intents)
 }
 
 func checkUnownedIntents(root *os.Root, committed realize.Ledger, blockers unownedOutputs, intents []realize.Intent) error {

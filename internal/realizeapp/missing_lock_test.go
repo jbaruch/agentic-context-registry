@@ -393,7 +393,17 @@ func TestMissingLockInstallRetry(t *testing.T) {
 				return diag
 			}
 			run(0, "install", pkg)
+			upstream := t.TempDir()
+			initRepository(t, upstream)
+			writeFixture(t, filepath.Join(upstream, dependency.ProjectFilename), readProjectFile(t, root, dependency.ProjectFilename), 0644)
+			newRule := []byte("# Revised guidance from upstream\n")
+			writeFixture(t, filepath.Join(pkg, "rule.md"), newRule, 0644)
+			if _, diag, exit := runCLI(t, app, "install", pkg, "--project", upstream); exit != 0 {
+				t.Fatal(diag)
+			}
+			writeFixture(t, filepath.Join(root, dependency.LockFilename), readProjectFile(t, upstream, dependency.LockFilename), 0644)
 			run(0, "install")
+			run(0, "check")
 			skill := tree + "/skills/acr__example__first__guide/SKILL.md"
 			support := filepath.Join(filepath.Dir(skill), "check.sh")
 			hook := strings.Split(tc.config, "/")[0] + "/hooks/acr__example__first__session/session.sh"
@@ -432,8 +442,9 @@ func TestMissingLockInstallRetry(t *testing.T) {
 			if diag := run(cli.ExitOperational, "install"); !strings.Contains(diag, cli.ProjectCommand(root, "acr", "install", operand, "--lock-only")) {
 				t.Fatal(diag)
 			}
+			native := projectFiles(t, root)
 			diag := run(cli.ExitConflict, "install", operand)
-			if !strings.Contains(diag, "Nothing was written.") || !strings.Contains(diag, "Move the listed files elsewhere, then run") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			if !reflect.DeepEqual(native, projectFiles(t, root)) || !strings.Contains(diag, "agents.yaml and .agents/registry.lock were written.") || !strings.Contains(diag, "Move the listed files elsewhere, then run") {
 				t.Fatal(diag)
 			}
 			for path, reason := range map[string]string{skill: "differs from what ACR would write", hook: "mode 0644 differs from expected 0755", support: "symlink or special file"} {
@@ -563,10 +574,10 @@ func TestMissingLockDeselectedOutputs(t *testing.T) {
 			if exit != cli.ExitConflict || !strings.Contains(diag, hook+": no longer selected") {
 				t.Fatal(diag)
 			}
-			if !bytes.Equal(beforeProject, readProjectFile(t, root, dependency.ProjectFilename)) || !strings.Contains(diag, "Nothing was written.") {
+			if !strings.Contains(diag, "agents.yaml and .agents/registry.lock were written.") {
 				t.Fatal(diag)
 			}
-			requireExists(t, root, false, dependency.LockFilename)
+			requireExists(t, root, true, dependency.LockFilename)
 			backups := moveListedFiles(t, root, diag)
 			replayCommands(t, app, diag, 1)
 			if !bytes.Equal(readProjectFile(t, backups, hook), want) {

@@ -247,7 +247,7 @@ func journeyInstallPreviewLocalRefusal(t *testing.T) int {
 	return 2
 }
 
-// An occupied whole-file destination blocks dependency publication until moved.
+// An occupied whole-file destination blocks realization until moved.
 func journeyInstallRefusesOccupiedFile(t *testing.T) int {
 	github := newJourneyGitHub(t)
 	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
@@ -268,10 +268,10 @@ func journeyInstallRefusesOccupiedFile(t *testing.T) int {
 	refused := project.run(4, "install", pin, "--non-interactive", "--json")
 	failure := journeyError(t, refused.stderr)
 	message, _ := failure["message"].(string)
-	if failure["code"] != "realization_conflict" || !strings.Contains(message, occupied+": differs from what ACR would write") || !strings.Contains(message, "Nothing was written.") {
+	if failure["code"] != "realization_conflict" || !strings.Contains(message, occupied+": differs from what ACR would write") || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written.") {
 		t.Fatalf("install over an occupied target = %q", refused.stderr)
 	}
-	project.assertUnchanged(before, "install refused before publishing the pin")
+	assertProjectFile(t, project, occupied, "# Written by the operator\n", 0755)
 
 	backup := filepath.Join(t.TempDir(), "operator.py")
 	if err := os.Rename(project.path(occupied), backup); err != nil {
@@ -282,7 +282,7 @@ func journeyInstallRefusesOccupiedFile(t *testing.T) int {
 		t.Fatalf("moved file: %q, %v", data, err)
 	}
 	project.run(0, "check")
-	for _, kind := range []string{"directory", "symlink"} {
+	for _, kind := range []string{"directory", "symlink", "invalid JSON"} {
 		t.Run(kind, func(t *testing.T) {
 			project := newJourneyProject(t, github)
 			const config = ".cursor/hooks.json"
@@ -294,18 +294,36 @@ func journeyInstallRefusesOccupiedFile(t *testing.T) int {
 				if err := os.Mkdir(project.path(config), 0755); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			} else if kind == "symlink" {
 				reason = "symlink or special file"
 				if err := os.Symlink("../personal.json", project.path(config)); err != nil {
 					t.Fatal(err)
 				}
+			} else {
+				reason = "differs from what ACR would write"
+				reverify2Put(t, project.root, config, "personal notes", 0644)
 			}
-			before := project.snapshot()
 			out := project.run(4, "install", pin, "--agent", "cursor", "--freshness", "install", "--non-interactive")
 			if !strings.Contains(out.stderr, config+": "+reason) {
 				t.Fatal(out.stderr)
 			}
-			project.assertUnchanged(before, "blocked hook configuration")
+			if kind == "invalid JSON" {
+				if err := os.Remove(project.path(dependency.LockFilename)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out = project.run(4, "freshness", "run", "--policy", "install")
+			if !strings.Contains(out.stderr, "acr install --project '"+project.root+"'") || strings.Count(out.stderr, "acr install") != 1 || strings.Contains(out.stderr, "acr realize") {
+				t.Fatal(out.stderr)
+			}
+			if !strings.Contains(out.stderr, config+": "+reason) {
+				t.Fatal(out.stderr)
+			}
+			if err := os.Rename(project.path(config), project.path("backup")); err != nil {
+				t.Fatal(err)
+			}
+			project.run(0, "install")
+			project.run(0, "check")
 		})
 	}
 	return 2
@@ -372,15 +390,34 @@ func TestFreshnessPreservesLockOnUnownedGitHubSkill(t *testing.T) {
 		t.Fatal(out.stderr)
 	}
 	project.assertUnchanged(before, "freshness refused before publishing the new lock")
-	retry := "acr realize --project '" + project.root + "'"
-	if !strings.Contains(out.stderr, retry) || strings.Count(out.stderr, "acr realize") != 1 {
+	retry := "acr install --project '" + project.root + "'"
+	if !strings.Contains(out.stderr, retry) || strings.Count(out.stderr, "acr install") != 1 || strings.Contains(out.stderr, "acr realize") {
 		t.Fatal(out.stderr)
+	}
+	if repeated := project.run(4, "freshness", "run", "--policy", "install"); !strings.Contains(repeated.stderr, retry) {
+		t.Fatal(repeated.stderr)
 	}
 	if err := os.Rename(project.path(skill), project.path("saved.md")); err != nil {
 		t.Fatal(err)
 	}
-	project.runExact(0, "realize", "--project", project.root)
-	assertProjectFile(t, project, skill, first.body(t, "skills/advocate/SKILL.md"), 0644)
+	project.runExact(0, "install", "--project", project.root)
+	assertProjectFile(t, project, skill, next.body(t, "skills/advocate/SKILL.md"), 0644)
+
+	// A new session on a fresh machine must also recover with only a receipt.
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	if err := os.Remove(project.path(dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	reverify2Put(t, project.root, skill, "Personal edits\n", 0644)
+	out = project.run(4, "freshness", "run", "--policy", "install")
+	if !strings.Contains(out.stderr, skill+": differs from what ACR would write") || !strings.Contains(out.stderr, retry) {
+		t.Fatal(out.stderr)
+	}
+	if err := os.Rename(project.path(skill), project.path("edited.md")); err != nil {
+		t.Fatal(err)
+	}
+	project.runExact(0, "install", "--project", project.root)
+	project.run(0, "check")
 }
 
 func TestMissingLockAfterSkillUpdate(t *testing.T) {
@@ -690,6 +727,19 @@ func TestInstallDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 	github := newJourneyGitHub(t)
 	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
 	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	t.Run("rebuild guarded hooks", func(t *testing.T) {
+		project := newJourneyProject(t, github)
+		project.run(0, "install", plugin.source, "--agent", "claude-code", "--agent", "cursor", "--freshness", "install", "--non-interactive")
+		settings := readProjectFile(t, project, ".claude/settings.json")
+		for _, file := range []string{dependency.LockFilename, ".agents/.acr-applied.json"} {
+			if err := os.Remove(project.path(file)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		project.run(0, "install")
+		assertProjectFile(t, project, ".claude/settings.json", settings, 0644)
+		project.run(0, "check")
+	})
 	t.Run("edited managed block without lock or receipt", func(t *testing.T) {
 		project := newJourneyProject(t, github)
 		project.run(0, "install", plugin.source, "--agent", "codex", "--freshness", "none", "--non-interactive")
@@ -700,9 +750,9 @@ func TestInstallDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 		}
 		body := readProjectFile(t, project, "AGENTS.md")
 		reverify2Put(t, project.root, "AGENTS.md", strings.Replace(body, "Verified facts only", "Personal edits", 1), 0644)
-		before := project.snapshot()
+		edited := readProjectFile(t, project, "AGENTS.md")
 		out := project.run(4, "install")
-		project.assertUnchanged(before, "refusing an edited managed rule")
+		assertProjectFile(t, project, "AGENTS.md", edited, 0644)
 		if !strings.Contains(out.stderr, "AGENTS.md: differs from what ACR would write") {
 			t.Fatal(out.stderr)
 		}
@@ -729,13 +779,14 @@ func TestInstallDuplicateHookRefusalReportsWriteStatus(t *testing.T) {
 	claude.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
 	const duplicate = `{"hooks":{},"hooks":{}}`
 	reverify2Put(t, claude.root, ".claude/settings.json", duplicate, 0644)
-	before := claude.snapshot()
-	refused := claude.run(4, "install", plugin.source, "--non-interactive")
-	claude.assertUnchanged(before, "duplicate hook entries")
-	if !strings.Contains(refused.stderr, "Nothing was written.") || strings.Count(refused.stderr, "acr install --non-interactive") != 1 {
-		t.Fatal(refused.stderr)
+	partial := claude.run(4, "install", plugin.source, "--non-interactive")
+	if !strings.Contains(partial.stderr, "agents.yaml and .agents/registry.lock were written.") ||
+		strings.Contains(partial.stderr, "Nothing was written") || strings.Count(partial.stderr, "acr realize --non-interactive") != 1 {
+		t.Fatal(partial.stderr)
 	}
-	claude.run(0, "install", plugin.source, "--non-interactive", "--lock-only")
+	if len(loadJourneyState(t, claude).Lock.Dependencies) != 1 {
+		t.Fatal("install did not retain the published lock")
+	}
 	assertProjectFile(t, claude, ".claude/settings.json", duplicate, 0644)
 
 	const interrupted = "interrupted\n"

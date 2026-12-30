@@ -93,8 +93,7 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		}
 	}
 	if skills > 0 && slices.Contains(project.Agents, "grok") {
-		packages = slices.Clone(packages)
-		if err := planGrokSkills(packages, layout); err != nil {
+		if err := planGrokSkills(slices.Clone(packages), layout); err != nil {
 			return err
 		}
 	}
@@ -102,15 +101,6 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 		if skills > 0 && !originalSharing && command != cli.CommandInstall {
 			return checkNewSharedTrees(root, packages)
-		}
-	}
-	if command == cli.CommandInstall {
-		err := checkInstallOutputs(ctx, root, *project, packages, layout)
-		if duplicate := duplicateConfigRefusal(ctx, err, command, "Nothing was written."); duplicate != nil {
-			return duplicate
-		}
-		if err != nil {
-			return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
 		}
 	}
 	return nil

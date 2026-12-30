@@ -46,6 +46,10 @@ func jsonHookVersionAbsent(project Snapshot, hooksPath string) (bool, error) {
 		return false, err
 	}
 	if err := ValidateUniqueJSONMembers(file.Content); err != nil {
+		// Let compilation compare invalid JSON against the proposed config.
+		if _, comparing := project.(projectionSnapshot); comparing && !json.Valid(file.Content) {
+			return true, nil
+		}
 		return false, fmt.Errorf("%s: %w", hooksPath, err)
 	}
 	var document map[string]json.RawMessage
