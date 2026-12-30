@@ -1405,6 +1405,32 @@ func TestPersonalSkillSecondMoveFails(t *testing.T) {
 	}
 }
 
+func TestPersonalSkillSharedConfig(t *testing.T) {
+	host := machineWith()
+	host.Home = t.TempDir()
+	file := filepath.Join(host.Home, ".agents/skills/acr/SKILL.md")
+	writeTestFile(t, file, "personal")
+	alias := filepath.Join(host.Home, ".AGENTS")
+	if _, err := os.Stat(alias); os.IsNotExist(err) {
+		t.Skip("case-sensitive filesystem")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", alias)
+	var prompt strings.Builder
+	tty := NewTerminalPrompter(strings.NewReader("yes\nyes\n"), &prompt, true)
+	in := cli.Invocation{Subcommand: "setup", Agents: []string{"codex", "copilot"}}
+	result, err := RunSkill(t.Context(), in, host, "1", tty)
+	if err != nil || strings.Count(prompt.String(), "[y/N]") != 1 || !strings.Contains(result.Message, "codex, copilot:") {
+		t.Fatalf("setup: %v, %s, %s", err, prompt.String(), result.Message)
+	}
+	for path, want := range map[string]string{file: cli.BundledSkill("1"), file + ".personal": "personal"} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != want {
+			t.Fatalf("%s: %q, %v", path, data, err)
+		}
+	}
+}
+
 func TestPersonalSkillSetup(t *testing.T) {
 	for _, answer := range []string{"\n", "yes\n", "json", "occupied", "piped"} {
 		t.Run(answer, func(t *testing.T) {

@@ -602,6 +602,8 @@ func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectD
 	followup := "To preview a package, replace OWNER/REPO with its GitHub repository:\n" + cli.ProjectCommand(projectDirectory, "acr", "install", "OWNER/REPO", "--dry-run")
 	if result.HasLockedPackages {
 		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
+	} else if result.HasPackages {
+		followup = "To install the declared packages, run " + cli.ProjectCommand(projectDirectory, "acr", "install")
 	}
 	if len(result.Agents) > 1 {
 		verb := "Selected agents"

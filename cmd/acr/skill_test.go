@@ -29,10 +29,14 @@ func runSkillIn(t *testing.T, project string, args ...string) (string, string, i
 func TestSkillProjectSwitchAdvice(t *testing.T) {
 	root := t.TempDir()
 	dir := "owner's project"
-	if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+	child := filepath.Join(root, dir, "child")
+	if err := os.MkdirAll(child, 0700); err != nil {
 		t.Fatal(err)
 	}
-	_, diag, exit := runSkillIn(t, root, "skill", "setup", "--project", dir, "--agent", "cursor")
+	if err := os.Symlink(child, filepath.Join(root, "owner's link")); err != nil {
+		t.Fatal(err)
+	}
+	_, diag, exit := runSkillIn(t, root, "skill", "setup", "--project", "owner's link/..", "--agent", "cursor")
 	_, command, found := strings.Cut(diag, "Run ")
 	if exit != 2 || !found || !strings.Contains(diag, "switch") {
 		t.Fatalf("exit %d: %s", exit, diag)

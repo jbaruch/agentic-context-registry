@@ -1342,6 +1342,20 @@ func TestUnattendedMaintenanceLeavesOptionalAgentSelectionToStatus(t *testing.T)
 	}
 }
 
+func TestInitWithDeclaredPackagesAndNoLock(t *testing.T) {
+	root := configuredProject(t, "schemaVersion: 2\nagents: [codex]\nfreshness: none\ndependencies: [{source: github:example/pkg, requested: local, path: package}]\n")
+	t.Chdir(root)
+	if err := os.Symlink(t.TempDir(), "alias"); err != nil {
+		t.Fatal(err)
+	}
+	app := installedApplication(nil, &recordingPrompter{}, nil, "codex")
+	out, diag, exit := runSetupCLI(t, app, "init", "--agent", "codex", "--freshness", "none", "--project", "alias/..")
+	want := cli.ProjectCommand(root, "acr", "install")
+	if exit != 0 || !strings.HasSuffix(strings.TrimSpace(out), want) || strings.Contains(out, "OWNER/REPO") {
+		t.Fatalf("want %s, exit %d: %s %s", want, exit, out, diag)
+	}
+}
+
 func TestFirstInitInstallPreview(t *testing.T) {
 	root := t.TempDir()
 	app := installedApplication(nil, &recordingPrompter{}, nil, "antigravity")

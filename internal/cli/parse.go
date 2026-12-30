@@ -322,7 +322,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 			if !strings.HasPrefix(dir, "/") && !strings.HasPrefix(dir, "./") && !strings.HasPrefix(dir, "../") {
 				dir = "./" + dir
 			}
-			return Invocation{}, false, usageError("--project is a switch that uses the current directory.\nRun %s && %s", diagnostic.ShellCommand("cd", dir), diagnostic.ShellCommand(words...))
+			return Invocation{}, false, usageError("--project is a switch that uses the current directory.\nRun %s && %s", diagnostic.ShellCommand("cd", "-P", dir), diagnostic.ShellCommand(words...))
 		}
 		show := invocation.Subcommand == "show"
 		if len(positionals) == 2 && (!show || positionals[1] != "reference") ||
@@ -1030,7 +1030,7 @@ func helpFor(command Command, operands ...string) string {
 	}
 	builder.WriteString("  -h, --help          Show command help\n")
 	if command == CommandInstall {
-		builder.WriteString("\nExample:\n  " + InstallPreview("") + "\n")
+		builder.WriteString("\nExample:\n  " + installPreview + "\n")
 	}
 	if command == CommandReview {
 		builder.WriteString("\nEach score has a reason. The review lists ambiguities (conflicting instructions)\n")

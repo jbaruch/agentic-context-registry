@@ -131,7 +131,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		}
 		path := filepath.Join(root, directory, "acr")
 		if !invocation.SkillProject {
-			root = skillConfigRoot(root)
+			root = skillConfigRoot(root, plans)
 		}
 		key := filepath.Join(root, directory, "acr")
 		p := plans[key]
@@ -324,7 +324,15 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 
 // Resolve existing configuration ancestors even before the first install creates
 // the config directory. Unresolvable roots retain their normal inspection errors.
-func skillConfigRoot(root string) string {
+func skillConfigRoot(root string, plans map[string]*skillPlan) string {
+	// EvalSymlinks can preserve different spellings of the same config directory.
+	if info, err := os.Stat(root); err == nil {
+		for _, plan := range plans {
+			if other, err := os.Stat(plan.base); err == nil && os.SameFile(info, other) {
+				return plan.base
+			}
+		}
+	}
 	for path := root; ; path = filepath.Dir(path) {
 		resolved, err := filepath.EvalSymlinks(path)
 		if err == nil {

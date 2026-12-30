@@ -56,3 +56,24 @@ func TestRecoveryAfterInvokingDirectoryIsRemoved(t *testing.T) {
 		t.Fatalf("pasting %q returned %q, %v", command, output, err)
 	}
 }
+
+func TestSetupRecoveryUsesSelectedProject(t *testing.T) {
+	project := t.TempDir()
+	t.Chdir(project)
+	if err := os.Symlink(t.TempDir(), "alias"); err != nil {
+		t.Fatal(err)
+	}
+	app := ApplicationFunc(func(ctx context.Context, in Invocation) (Result, error) {
+		want := ProjectCommand(project, "acr", string(in.Command))
+		if got := RecoveryCommand(ctx, in.Command, nil); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+		return Result{}, nil
+	})
+	for _, command := range []string{"init", "install"} {
+		var stderr bytes.Buffer
+		if exit := New(io.Discard, &stderr, app, Build{}).Run(t.Context(), []string{command, "--project", "alias/.."}); exit != ExitSuccess {
+			t.Fatalf("%s exit %d: %s", command, exit, &stderr)
+		}
+	}
+}

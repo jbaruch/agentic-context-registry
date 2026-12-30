@@ -82,8 +82,8 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		if err == nil {
 			err = root.Close()
 		}
-		if err == nil && command == CommandReview {
-			// Review cleans ".." before following symlinks for both single and project runs.
+		if err == nil && (command == CommandReview || command == CommandInit || command == CommandInstall) {
+			// Match the commands that clean ".." before following symlinks.
 			original.project, err = filepath.Abs(original.project)
 		}
 		if err == nil && !filepath.IsAbs(original.project) {
@@ -407,14 +407,7 @@ func wantsJSON(args []string) bool {
 	return false
 }
 
-// InstallPreview shows a read-only first install in the selected project.
-func InstallPreview(project string) string {
-	const example = "acr install jbaruch/coding-policy --dry-run"
-	if project == "" {
-		return example
-	}
-	return ProjectCommand(project, strings.Fields(example)...)
-}
+const installPreview = "acr install jbaruch/coding-policy --dry-run"
 
 func rootHelp() string {
 	var builder strings.Builder
@@ -434,7 +427,7 @@ func rootHelp() string {
 		spec := commandSpecs[command]
 		fmt.Fprintf(&builder, "  %-19s %s\n", command, spec.summary)
 	}
-	builder.WriteString("\nExample:\n  " + InstallPreview("") + "\n")
+	builder.WriteString("\nExample:\n  " + installPreview + "\n")
 	builder.WriteString("\nAbout acr:\n")
 	for _, meta := range metaCommandOrder {
 		fmt.Fprintf(&builder, "  %-19s %s\n", meta.name, meta.summary)
