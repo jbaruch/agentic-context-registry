@@ -22,6 +22,13 @@ import (
 
 const grokModel = "grok-4.7"
 
+// Grok 1.0.122 advertises these tools even with an empty --tools list.
+// readGrok rejects any judge inventory left after exclusion.
+const grokJudgeExcluded = "run_terminal_command,read_file,search_replace,list_dir,grep,kill_command_or_subagent," +
+	"todo_write,get_command_or_subagent_output,scheduler_create,scheduler_delete,scheduler_list,monitor," +
+	"search_tool,use_tool,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback," +
+	"image_gen,image_edit,image_to_video,reference_to_video,write"
+
 func prepareGrok(ctx context.Context, executable, dir string, rev revision, report *runReport) (runner, []cli.Notice, error) {
 	target := grok.New()
 	prefix := ""
@@ -69,13 +76,13 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 	}
 	report.AgentVersion = version
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
-		args := []string{"--model", grokModel, "--output-format", "stream-json", "--permission-mode", "dontAsk",
+		args := []string{"--model", grokModel, "--output-format", "streaming-messages-json", "--permission-mode", "dontAsk",
 			"--sandbox", "off", "--no-memory", "--no-subagents", "--disable-web-search", "--verbatim",
 			"--deny", "Bash", "--deny", "Edit", "--deny", "Write", "--deny", "MCPTool"}
 		if in.role == judge {
-			args = append(args, "--tools", "", "--deny", "Read", "--deny", "Grep", "--deny", "Skill", "--max-turns", "1")
+			args = append(args, "--disallowed-tools", grokJudgeExcluded, "--max-turns", "1")
 		} else {
-			args = append(args, "--trust", "--tools", "read_file,grep,list_dir,skill", "--max-turns", "10")
+			args = append(args, "--disallowed-tools", "search_tool,use_tool", "--trust", "--tools", "read_file,grep,list_dir,skill", "--max-turns", "10")
 		}
 		env := []string{"GROK_HOME=" + filepath.Join(in.dir, ".tmp", ".grok"), "XAI_API_KEY=" + os.Getenv("XAI_API_KEY")}
 		for _, host := range []string{"CURSOR", "CLAUDE"} {
@@ -91,7 +98,7 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 }
 
 func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationResult, error) {
-	invalid := errors.New("invalid Grok message stream; check grok help and --output-format stream-json")
+	invalid := errors.New("invalid Grok message stream; check grok help and --output-format streaming-messages-json")
 	lines := agentexec.NewStream(r, invalid)
 	out := invocationResult{activated: []string{}}
 	pending := map[string]string{}

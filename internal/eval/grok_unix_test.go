@@ -28,12 +28,13 @@ set -euo pipefail
 echo "$*" >> "$HOME/launch"
 if [[ "$1" == --version ]]; then echo 'grok 1.0.122 (6601fc1d2a9d) [stable]'; exit 0; fi
 [[ "$HOME" == "$PWD/.tmp" && "$GROK_HOME" == "$HOME/.grok" && "$GROK_CLAUDE_SKILLS_ENABLED" == 0 ]]
-expected=(--model grok-4.7 --output-format stream-json --permission-mode dontAsk --sandbox off --no-memory --no-subagents
+expected=(--model grok-4.7 --output-format streaming-messages-json --permission-mode dontAsk --sandbox off --no-memory --no-subagents
           --disable-web-search --verbatim --deny Bash --deny Edit --deny Write --deny MCPTool)
 if [[ -d .git ]]; then
-  expected+=(--trust --tools read_file,grep,list_dir,skill --max-turns 10 -p)
+  expected+=(--disallowed-tools search_tool,use_tool --trust --tools read_file,grep,list_dir,skill --max-turns 10 -p)
 else
-  expected+=(--tools "" --deny Read --deny Grep --deny Skill --max-turns 1 -p)
+  # Inventory captured from Grok 1.0.122 with web, memory and subagents disabled.
+  expected+=(--disallowed-tools run_terminal_command,read_file,search_replace,list_dir,grep,kill_command_or_subagent,todo_write,get_command_or_subagent_output,scheduler_create,scheduler_delete,scheduler_list,monitor,search_tool,use_tool,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,image_gen,image_edit,image_to_video,reference_to_video,write --max-turns 1 -p)
 fi
 [[ "$#" -eq "${#expected[@]}" ]]
 actual=("$@")
@@ -53,7 +54,7 @@ if [[ "$*" == *'--max-turns 1 -p' ]]; then
   answer='{\"criteria\":[{\"id\":\"transfer\",\"met\":'"$met"'}]}'
 else
   [[ "$prompt" == 'Find a route.' && -d .git && "$*" == *'--trust --tools read_file,grep,list_dir,skill --max-turns 10'* ]]
-  tools='["Read","Skill"]'
+  tools='["read_file","list_dir","grep"]'
   if [[ -d .grok ]]; then
     [[ -f .grok/skills/acr__example__routes__helper/SKILL.md ]]
     [[ -f .grok/skills/acr__example__routes__search/SKILL.md && -s .grok/hooks/acr.json ]]
@@ -66,7 +67,7 @@ else
 fi
 printf '{"type":"system","subtype":"init","model":"grok-4.7","tools":%s,"skills":%s,"mcp_servers":[]}\n' "$tools" "$skills"
 if [[ -d .grok ]]; then
-  echo '{"type":"assistant","message":{"model":"grok-4.7","content":[{"type":"tool_use","name":"Skill","input":{"skill":"search"},"id":"1"}]}}'
+  echo '{"type":"assistant","message":{"model":"grok-4.7","content":[{"type":"tool_use","name":"read_file","input":{"path":".grok/skills/acr__example__routes__search/SKILL.md"},"id":"1"}]}}'
   echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1","is_error":false}]}}'
 fi
 echo '{"type":"assistant","message":{"model":"grok-4.7","content":[{"type":"text","text":"done"}]}}'

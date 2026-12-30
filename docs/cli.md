@@ -510,8 +510,10 @@ the required [working-directory write restriction](https://code.claude.com/docs/
 
 For Codex, export `CODEX_API_KEY` and select `--runner codex`. ACR uses a fresh home
 for each invocation and pins the skill review model for both roles. The solver
-can read package files and returns its answer as text. The judge has shell tools
-disabled. ACR rejects judge tool events and model reroutes. Codex uses a wall-clock
+can read package files and returns its answer as text. ACR requests disabled shell tools for the judge.
+On Codex 0.180.0, the offline feature list reports `shell_tool=false` and
+`unified_exec=true` with both disable flags. The effective tool inventory is
+unverified. ACR rejects reported judge tool activity and model reroutes. Codex uses a wall-clock
 deadline for a single judge prompt. Its JSONL omits
 provider model confirmation. The report identifies the requested model. A
 successful direct `cat` of the installed skill descriptor counts as activation.
@@ -520,8 +522,11 @@ trust granted for the disposable project. Use only packages you trust.
 
 For Grok, export `XAI_API_KEY` and select `--runner grok`. Each solve trusts only its
 temporary Git project, uses a fresh Grok home and allows up to ten turns of
-read-only tools. The one-turn judge starts without package files or tools.
-ACR checks the reported skill names, tool inventory, MCP servers and model.
+read-only tools. ACR removes Grok’s search and dispatch meta-tools from the
+solver. The one-turn judge starts without package files. ACR excludes the 24
+tools seen in Grok 1.0.122’s offline inventory by name and stops grading if any
+tool remains. Both roles use `streaming-messages-json` so ACR can check the
+reported skills, tools, MCP servers and model. [Grok headless formats and tool selection](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md).
 It counts a successful skill invocation or descriptor read as activation.
 Grok omits skills with `user-invocable: false` from its inventory. A package
 can include hidden helpers. A scenario targeting a hidden skill stops before
@@ -535,7 +540,7 @@ partial report redacts configured provider keys and recognized credentials in
 bounded native diagnostics. Other private text can appear there.
 
 Preview and execution in a checkout use the same literal Git blobs at local
-HEAD. Commit package and suite changes before either command. Each Claude solve starts
+HEAD. Commit package and suite changes before either command. Claude’s judge requests zero built-in tools and accepts only a session reporting empty tool and MCP inventories. Each Claude solve starts
 in a fresh Git checkout. ACR realizes the selected artifacts through the native Claude adapter
 for the with-package arm. Both solves use the same task, low effort, a ten-turn
 cap and the native approval policy. Shell, MCP and edits to agent configuration
@@ -548,7 +553,9 @@ Hooks and their children running outside the agent’s supervised process group 
 For GitHub Copilot, use `acr eval PATH --run --runner copilot` with Copilot CLI
 1.0.129 or later and a token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`.
 Each prompt gets a fresh home. Both solves and judges request `gpt-5.4`.
-ACR stops if Copilot omits model evidence or fails to confirm the package skills.
+The CLI parser preserves the judge’s empty tool allowlist. ACR rejects reported
+judge tool requests or executions. Copilot’s final model-visible inventory
+has not been observed offline. ACR stops if Copilot omits model evidence or fails to confirm the package skills.
 
 For Cursor, select `--runner cursor` and export `CURSOR_API_KEY`. Both roles use the CLI's
 model in a private home. Cursor exposes no effort flag. The Ask judge receives the same
@@ -561,7 +568,7 @@ Activation requires a completed successful read of a package skill descriptor.
 For Antigravity, select `--runner antigravity` and export `GEMINI_API_KEY`. ACR enables
 the Gemini provider inside each temporary CLI home. Both roles use the CLI default model
 with low effort and an embedded server. The solver can read package files. The judge denies
-file, command, URL and MCP tools and rejects reported tool or subagent activity. A native
+file, command, URL and MCP actions through its permission settings and rejects reported tool or subagent activity. Its parser accepts those settings, but does not report the effective tool inventory. [Antigravity CLI permissions](https://antigravity.google/docs/permissions/?tab=cli). A native
 `WAITING` result excludes that pair. An unclassified failure stops the suite on that call.
 The partial report includes bounded CLI error text with the supplied key and recognizable
 credentials removed. [Antigravity headless protocol](https://antigravity.google/docs/cli/headless/)
