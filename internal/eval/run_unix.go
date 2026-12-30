@@ -125,7 +125,8 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sc
 				}
 				msg := fmt.Sprintf("%s: %v", stage, err)
 				pair.Error = &runError{Code: code, Message: msg}
-				if ctx.Err() != nil || code != "operation_failed" || errors.Is(err, agentexec.ErrCleanup) || errors.Is(err, errWorkspace) {
+				unclassified := (r.Agent == "codex" || r.Agent == "grok") && !errors.Is(err, errRepeatLimit)
+				if ctx.Err() != nil || code != "operation_failed" || unclassified || errors.Is(err, agentexec.ErrCleanup) || errors.Is(err, errWorkspace) {
 					fatal = failure(code, "%s", msg)
 				}
 			}

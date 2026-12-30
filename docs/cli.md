@@ -530,8 +530,11 @@ visible skill is missing.
 
 Both runners use the same ten-minute solve and five-minute judge deadlines as
 Claude Code. Each invocation uses the host write restriction described below.
-ACR stops on recognized login, quota or model access errors. A turn cap or
-failed attempt discards that pair and allows later repeats to run.
+Grok uses ACR’s host write restriction with its native sandbox off.
+A Grok turn cap or an exhausted Codex context window discards that pair and
+allows later repeats to run. Account limits and unrecognized CLI failures
+stop the comparison. The partial report includes a bounded diagnostic with
+API keys and recognized credential fields redacted.
 
 Preview and execution in a checkout use the same literal Git blobs at local
 HEAD. Commit package and suite changes before either command. Each Claude solve starts

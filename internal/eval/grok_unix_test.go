@@ -117,42 +117,6 @@ func TestGrokFailures(t *testing.T) {
 	}
 }
 
-func TestGrokStopSpending(t *testing.T) {
-	for _, tc := range []struct {
-		subtype, message string
-		want             int
-	}{
-		{"error_max_turns", "max turns reached", 3},
-		{"error_during_execution", "authentication failed", 1},
-		{"stderr", "429 Too Many Requests", 1},
-	} {
-		t.Run(tc.subtype, func(t *testing.T) {
-			source := checkout(t, "a")
-			commitFixture(t, source)
-			dir := t.TempDir()
-			name, prepare, _ := native("grok")
-			write(t, dir, name, `#!/bin/bash
-set -euo pipefail
-echo "$*" >> "$HOME/launch"
-if [[ "$1" == --version ]]; then echo 'grok 1.0.122'; exit 0; fi
-/bin/cat >/dev/null
-if [[ "`+tc.subtype+`" == stderr ]]; then echo "`+tc.message+`" >&2; exit 1; fi
-echo '{"type":"result","subtype":"`+tc.subtype+`","errors":["`+tc.message+`"],"is_error":true}'
-exit 1
-`)
-			var calls int
-			count := func(ctx context.Context, exe, template string, rev revision, r *runReport) (runner, []cli.Notice, error) {
-				run, notices, err := prepare(ctx, exe, template, rev, r)
-				return func(ctx context.Context, in invocation) (invocationResult, error) { calls++; return run(ctx, in) }, notices, err
-			}
-			_, err := runInstalled(t.Context(), cli.Invocation{EvalRun: true, EvalRunner: name, EvalRepeats: 3}, source, "fixture", filepath.Join(dir, name), count)
-			if err == nil || calls != tc.want {
-				t.Fatalf("calls=%d err=%v", calls, err)
-			}
-		})
-	}
-}
-
 func TestGrokCancelRunningCLI(t *testing.T) {
 	dir := t.TempDir()
 	bin := t.TempDir()

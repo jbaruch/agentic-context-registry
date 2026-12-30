@@ -111,7 +111,10 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 			Message jsontext.Value   `json:"message"`
 			Errors  []string         `json:"errors"`
 		}
-		if done || json.Unmarshal(lines.Bytes(), &e) != nil {
+		if json.Unmarshal(lines.Bytes(), &e) != nil {
+			return invocationResult{}, fmt.Errorf("%w: %s", invalid, cleanNativeText(lines.Text()))
+		}
+		if done {
 			return invocationResult{}, invalid
 		}
 		switch e.Type {
@@ -213,10 +216,13 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 			init = true
 		case "result":
 			if e.Subtype != "success" || e.Failed == nil || *e.Failed || len(e.Errors) > 0 {
-				if accountDiagnostic(e.Subtype+" "+strings.Join(e.Errors, " ")) || e.Result != nil && accountDiagnostic(*e.Result) {
-					return invocationResult{}, agentexec.ErrAccount
+				if e.Result != nil {
+					e.Errors = append(e.Errors, *e.Result)
 				}
-				return invocationResult{}, errors.New("Grok failed the prompt; check turn count and retry")
+				if len(e.Errors) == 0 && len(e.Message) > 0 {
+					e.Errors = append(e.Errors, e.Message.String())
+				}
+				return invocationResult{}, nativePromptFailure(e.Subtype, strings.Join(e.Errors, " "))
 			}
 			if !init || e.Result == nil || len(*e.Result) > maxFileBytes || e.Stop != "" && e.Stop != "end_turn" {
 				return invocationResult{}, invalid
@@ -227,14 +233,9 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 			out.answer = *e.Result
 			done = true
 		case "error", "retry":
-			if accountDiagnostic(string(lines.Bytes())) {
-				return invocationResult{}, agentexec.ErrAccount
-			}
-			if e.Type == "error" {
-				return invocationResult{}, errors.New("Grok failed; inspect the repeat and retry")
-			}
+			return invocationResult{}, nativePromptFailure(e.Type, lines.Text())
 		default:
-			return invocationResult{}, invalid
+			return invocationResult{}, fmt.Errorf("%w: %s", invalid, cleanNativeText(lines.Text()))
 		}
 	}
 	if err := lines.Err(); err != nil {

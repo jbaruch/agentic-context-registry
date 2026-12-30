@@ -11,10 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 func isolatedEnv(dir string) []string {
@@ -71,42 +73,71 @@ func runIsolated(ctx context.Context, executable string, in invocation, args, en
 	if ctx.Err() != nil || errors.Is(err, agentexec.ErrCleanup) {
 		return out, err
 	}
-	if stderr.account {
-		return out, agentexec.ErrAccount
-	}
 	if stderr.Failure != "" {
 		return out, fmt.Errorf("%s: %w", stderr.Failure, agentexec.ErrAccount)
+	}
+	if err == nil || errors.Is(err, agentexec.ErrAccount) || errors.Is(err, errRepeatLimit) {
+		return out, err
+	}
+	if detail := stderr.message(); detail != "" {
+		err = fmt.Errorf("%w: %s", err, cleanNativeText(detail))
 	}
 	return out, err
 }
 
-// Provider errors can span writes. Keep only enough text to match a split code.
+// Preserve a bounded diagnostic on failure while scanning all stderr for account limits.
 type evalStderr struct {
 	agentexec.Stderr
-	tail    string
-	account bool
+	detail []byte
 }
 
+const maxStderrDetail = 4096
+
 func (s *evalStderr) Write(p []byte) (int, error) {
-	if !s.account {
-		message := s.tail + string(p)
-		s.account = accountDiagnostic(message)
-		s.tail = strings.Clone(message[max(0, len(message)-32):])
-	}
+	n := min(len(p), maxStderrDetail+1-len(s.detail))
+	s.detail = append(s.detail, p[:n]...)
 	return s.Stderr.Write(p)
 }
 
-func accountDiagnostic(message string) bool {
-	var diagnostic agentexec.Stderr
-	diagnostic.Write([]byte(message))
-	if diagnostic.Failure != "" {
-		return true
+func (s *evalStderr) message() string {
+	if len(s.detail) <= maxStderrDetail {
+		return string(s.detail)
 	}
-	message = strings.ToLower(message)
-	for _, term := range []string{"usage limit", "usage_limit", "authentication_failed", "quota_exceeded", "insufficient_quota", "rate limit exceeded", "rate limit reached", "rate_limit", "billing_error", "invalid_api_key", "invalid api key", "authentication_error", "too many requests", "insufficient credits", "credit balance", "401 unauthorized", "403 forbidden", "429 too many"} {
-		if strings.Contains(message, term) {
-			return true
+	// Drop the unfinished line so truncation cannot expose a partial credential.
+	end := bytes.LastIndexByte(s.detail[:maxStderrDetail], '\n') + 1
+	return string(s.detail[:end]) + "[truncated]"
+}
+
+var errRepeatLimit = errors.New("prompt exceeded its limit")
+
+func nativePromptFailure(subtype, message string) error {
+	var account agentexec.Stderr
+	account.Write([]byte(subtype + " " + message))
+	if account.Failure != "" {
+		return agentexec.ErrAccount
+	}
+	const contextLimit = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying."
+	switch {
+	case subtype == "error_max_turns":
+		return fmt.Errorf("%w: maximum turns reached", errRepeatLimit)
+	case strings.TrimSpace(message) == contextLimit:
+		return fmt.Errorf("%w: %s", errRepeatLimit, contextLimit)
+	}
+	return fmt.Errorf("native CLI failure: %s", cleanNativeText(subtype+" "+message))
+}
+
+var nativeCredential = regexp.MustCompile(`(?i)` +
+	`\b(?:sk-|xai-)[a-z0-9_.-]+` +
+	`|\b(?:bearer|basic)\s+[^\s"',;]+` +
+	`|\b(?:[a-z0-9_]*(?:api[_-]?key|token|password|secret)|authorization)["']?\s*[:=]\s*` +
+	`(?:"[^"]*"|'[^']*'|(?:(?:bearer|basic)\s+)?[^\s,;&}]+)`)
+
+func cleanNativeText(message string) string {
+	for _, name := range []string{"CODEX_API_KEY", "XAI_API_KEY"} {
+		if key := os.Getenv(name); key != "" {
+			message = strings.ReplaceAll(message, key, "[redacted]")
 		}
 	}
-	return false
+	message = nativeCredential.ReplaceAllString(message, "[redacted]")
+	return diagnostic.Escape(diagnostic.BoundedText(strings.TrimSpace(message)))
 }
