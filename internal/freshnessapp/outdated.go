@@ -12,7 +12,7 @@ import (
 // outdatedChecker is deliberately read-only: outdated mode cannot reach a
 // dependency mutator through this interface.
 type outdatedChecker interface {
-	Outdated(context.Context, string) ([]dependency.OutdatedDependency, error)
+	OutdatedReport(context.Context, string) (dependency.OutdatedReport, error)
 }
 
 type outdatedExecutor struct {
@@ -20,22 +20,22 @@ type outdatedExecutor struct {
 }
 
 func (executor outdatedExecutor) execute(ctx context.Context, root string) (Result, error) {
-	outdated, err := executor.checker.Outdated(ctx, root)
+	report, err := executor.checker.OutdatedReport(ctx, root)
 	if err != nil {
 		return Result{}, err
+	}
+	if report.Recovery != "" {
+		return Result{Notices: []Notice{{Code: "dependency_needs_attention", Message: report.Recovery}}}, nil
 	}
 	// A held steady state is not a session-start finding: the barrier is
 	// working as declared, so only actionable rows reach the hook.
 	result := Result{Outdated: []dependency.OutdatedDependency{}}
-	for _, item := range outdated {
-		if item.Actionable() {
-			if item.ResumeCommand != "" {
-				item.ResumeCommand = cli.ProjectCommand(root, "acr", "resume", item.Source)
-			}
-			result.Outdated = append(result.Outdated, item)
+	for _, item := range report.Dependencies {
+		command := item.ActionCommand(root)
+		if command == "" {
+			continue
 		}
-	}
-	for _, item := range result.Outdated {
+		result.Outdated = append(result.Outdated, item)
 		if item.Notice != "" {
 			result.Notices = append(result.Notices, Notice{Code: cli.CodeDependencyHoldResumable, Message: item.Notice, TextMessage: item.NoticeText()})
 			continue
@@ -50,7 +50,6 @@ func (executor outdatedExecutor) execute(ctx context.Context, root string) (Resu
 		if current == "" {
 			current = "not locked"
 		}
-		command := cli.ProjectCommand(root, "acr", "update", item.Source)
 		result.Notices = append(result.Notices, noticef(CodeOutdated, "%s is outdated: %s -> %s\nrun `%s` to update this plugin.", item.Source, current, latest, command))
 	}
 	return result, nil

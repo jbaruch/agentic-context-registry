@@ -305,9 +305,17 @@ func (item *OutdatedDependency) describeResume(project string) {
 	item.noticeText = headline + ". " + newer + "\n" + advice
 }
 
+// ActionCommand names the action for an actionable row in a healthy project.
+func (item OutdatedDependency) ActionCommand(project string) string {
+	if item.Status == OutdatedUpdate {
+		return cli.ProjectCommand(project, "acr", "update", item.Source)
+	}
+	return item.ResumeCommand
+}
+
 func outdatedMessage(report OutdatedReport, project string) string {
-	if report.recovery != "" {
-		return report.recovery
+	if report.Recovery != "" {
+		return report.Recovery
 	}
 	actionable := 0
 	var vendored, local, rows []string
@@ -330,7 +338,7 @@ func outdatedMessage(report OutdatedReport, project string) string {
 				}
 			}
 			row := fmt.Sprintf("%s %s -> %s", diagnostic.Escape(item.Source), current, latest)
-			row += "\nRun " + cli.ProjectCommand(project, "acr", "update", item.Source)
+			row += "\nRun " + item.ActionCommand(project)
 			rows = append(rows, row)
 		case OutdatedHeld, OutdatedBeyondBarrier:
 			row := item.status.description() + "."
@@ -386,7 +394,11 @@ func RealizeFollowUp(projectDirectory string) string {
 
 func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	if invocation.Command == cli.CommandResume && !result.Changed {
-		return fmt.Sprintf("%s already tracks latest. No rollback hold, nothing to resume.", diagnostic.Escape(invocation.Source))
+		identity := diagnostic.Escape(invocation.Source)
+		if index, ok := findLock(result.Dependencies, invocation.Source); ok {
+			identity += "@" + diagnostic.Escape(result.Dependencies[index].Reference())
+		}
+		return fmt.Sprintf("%s already tracks latest. No rollback hold, nothing to resume.", identity)
 	}
 	if invocation.Command == cli.CommandUpdate && invocation.DryRun && result.Changed {
 		result.Versions = slices.Clone(result.Versions)
@@ -417,6 +429,10 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	}
 	if invocation.Command == cli.CommandInstall && invocation.Source != "" && result.proposed != nil {
 		message = result.installReceipt(invocation) + "\n" + message
+		// The receipt already describes this source's hold. Keep any sibling holds.
+		if index := slices.Index(result.Held, invocation.Source); index >= 0 {
+			result.Held = slices.Delete(slices.Clone(result.Held), index, index+1)
+		}
 	}
 	if details := result.Details(invocation.DryRun); details != "" {
 		message += "\n" + details
@@ -536,6 +552,24 @@ func (status DependencyStatus) description() string {
 	default:
 		return row + " (pinned to " + diagnostic.Escape(d.Requested) + ")"
 	}
+}
+
+// UnavailableLocalDirectories identifies local prerequisites alongside a failed download.
+func UnavailableLocalDirectories(project string, declarations Project) string {
+	var missing []string
+	for _, d := range declarations.Dependencies {
+		if d.Requested == RequestedLocal {
+			if _, err := localRoot(project, d.Path); err != nil {
+				missing = append(missing, diagnostic.Escape(d.Source)+": local directory "+cli.DiagnosticToken(d.Path)+" is unavailable.")
+			}
+		}
+	}
+	return strings.Join(missing, "\n")
+}
+
+// RecoveryAdvice reports the repairs required before acting on the project.
+func RecoveryAdvice(project string, state State) string {
+	return describeDependencies(project, state).recovery
 }
 
 // A targeted action can still resolve siblings. Offer it only when every
