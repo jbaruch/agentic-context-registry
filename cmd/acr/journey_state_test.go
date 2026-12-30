@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/dependencytest"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 )
 
@@ -876,4 +878,83 @@ func journeyArgumentForms(t *testing.T) int {
 		alpha.body(t, "skills/advocate/SKILL.md"), 0o644)
 	project.run(0, "check")
 	return len(locked) + 1
+}
+
+func TestListAndOutdatedRestoreMissingLocks(t *testing.T) {
+	for _, policy := range []string{"exact", "latest", "held"} {
+		t.Run("Tessl "+policy, func(t *testing.T) {
+			registry := newTesslJourneyRegistry(t)
+			registry.pages[""] = tesslStablePage("1.2.3")
+			github := newInProcessJourneyGitHub(t)
+			project := newJourneyProject(t, github)
+			project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			request := tesslFixtureSource + "@latest"
+			if policy == "exact" {
+				request = tesslFixturePin
+				// A targeted Tessl install must also reconstruct an ordinary sibling.
+				pkg := newJourneySmallPackage(t, "example/alpha", "1.0.0")
+				github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+				project.run(0, "install", pkg.source, "--lock-only")
+			}
+			project.run(0, "install", request, "--lock-only")
+			if policy == "held" {
+				registry.seedVersion(t, "1.0.0")
+				project.run(0, "install", tesslFixtureSource+"@1.0.0", "--hold", "--lock-only")
+			}
+			checkPrintedLockRepair(t, project, project.composedClient())
+		})
+	}
+	t.Run("GitHub latest pinned and held", func(t *testing.T) {
+		project, _, _, _ := journeyMixedProject(t, newInProcessJourneyGitHub(t))
+		checkPrintedLockRepair(t, project, project.composedClient())
+	})
+	t.Run("npm and skills-sh", func(t *testing.T) {
+		project := newJourneyProject(t, nil)
+		npm := newJourneyNPMRegistry(t)
+		npm.seed("1.2.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "1.2.0", "support")))
+		remote := &skillFixture{Remote: dependencytest.NewRemote(), t: t, tip: strings.Repeat("a", 40)}
+		ffaRun(t, remote, project.root, 0, "install", skillSource, "--agent", "codex", "--freshness", "none", "--non-interactive")
+		ffaRun(t, remote, project.root, 0, "install", "skills-sh:acme/demo#other@"+remote.tip, "--lock-only")
+		ffaRun(t, remote, project.root, 0, "install", journeyNPMSource+"@1.2.0", "--lock-only")
+		checkPrintedLockRepair(t, project, remote)
+	})
+}
+
+func checkPrintedLockRepair(t *testing.T, project *journeyProject, remote dependency.Remote) {
+	t.Helper()
+	before := loadJourneyState(t, project)
+	if err := os.Remove(project.path(dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	report := ffaRun(t, remote, project.root, 0, "list")
+	if got := ffaRun(t, remote, project.root, 0, "outdated"); got != report {
+		t.Fatalf("list: %s; outdated: %s", report, got)
+	}
+	start := strings.Index(report, "acr install ")
+	if start < 0 {
+		t.Fatal(report)
+	}
+	command, _, _ := strings.Cut(report[start:], "\n")
+	// Use shell quoting from the report and run the resulting argv against fixture registries.
+	args, err := exec.Command("sh", "-c", "acr() { printf '%s\\0' \"$@\"; }; "+command).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	argv := strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")
+	if exit := runWith(remote, strings.NewReader(""), &output, &output, argv); exit != 0 {
+		t.Fatalf("%s exited %d: %s", command, exit, output.String())
+	}
+	after := loadJourneyState(t, project)
+	for _, want := range before.Lock.Dependencies {
+		got := journeyLock(t, after, want.Source)
+		if got.Requested != want.Requested || got.ContentHash != want.ContentHash || !reflect.DeepEqual(got.Hold, want.Hold) {
+			t.Errorf("recovery %q changed %+v to %+v", command, want, got)
+		}
+	}
+	for _, command := range []string{"list", "outdated"} {
+		if got := ffaRun(t, remote, project.root, 0, command); strings.Contains(got, "acr install") || strings.Contains(got, "not locked") {
+			t.Fatalf("after repair: %s", got)
+		}
+	}
 }

@@ -215,7 +215,7 @@ follow the [manual migration steps](preservation.md#migrate-project-instructions
 
 Row commands appear only when every declared package has a recognized lock and local and vendored content matches it. Local directories also need authorization on this machine.
 
-When a package needs attention, both commands name each affected package and its reason. JSON includes the same guidance in a `dependency_needs_attention` notice. Restore a previously reviewed or committed lock first, then run the displayed project-wide install.
+When a package needs attention, both commands name each affected package and its reason. JSON includes the same guidance in a `dependency_needs_attention` notice. Restore a reviewed or committed lock first. For an unlocked Tessl package, the displayed install names its exact request or `@latest` to preserve its policy and any hold. If several packages need incompatible repairs, restore their pins together and resolve local prerequisites before retrying.
 
 In a healthy project, run `acr update --json` for `update` rows. A `held` row has nothing to resume yet. Run `acr resume` only for `beyond-barrier` rows using their `resumeCommand`.
 

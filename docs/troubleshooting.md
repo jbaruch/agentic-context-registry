@@ -216,7 +216,7 @@ The refusal code `git_access_failed` can also accompany a successful `acr init`.
 | `lock_policy_conflict` | Git state ACR does not own contradicts the [lockfile rule](dependencies.md#committing-the-lockfile) for the project's `freshness` policy: an ignore rule, named as `<file>:<line>`, or a lock already in the index. ACR edited neither. Apply the remedy in the message, then run `acr init`. |
 | `gitignored_state` | An ignore rule covers named ACR state; the notice includes its `<file>:<line>` evidence. |
 | `local_dependency` | A local package is user/machine-specific; the message reports its path and authorization. Keep local rows out of commits; run `acr install github:owner/plugin` to switch to a release. |
-| `dependency_needs_attention` | Follow the project install guidance after reviewing the named dependency problems. |
+| `dependency_needs_attention` | Restore a reviewed lock or follow the repair shown for the affected packages. |
 | `applied_evidence_unavailable` | The checkout-local receipt is unusable, so planning uses the committed ledger. A safe successful `acr realize` replaces the receipt; if a pulled lock bump conflicts, use the [generated-only recovery](realization.md#checkout-local-evidence). |
 | `stage_tracked_realization` | Review the recorded paths and stage them yourself. For exact paths Git already ignores, use `git --literal-pathspecs add -f -- PATH` or change your own ignore rules. |
 | `lossy` | Producer or consumer normalization has information with no v1 ACR field. |

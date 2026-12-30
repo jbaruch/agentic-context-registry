@@ -114,7 +114,6 @@ type DependencyStatus struct {
 	Locked             *LockedDependency `json:"locked,omitempty"`
 
 	localAuthorizationText string
-	directoryMissing       bool
 }
 
 // OutdatedStatus classifies one reported latest declaration.

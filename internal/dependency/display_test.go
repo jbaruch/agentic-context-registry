@@ -357,7 +357,11 @@ func TestUnlockedDescriptions(t *testing.T) {
 	} {
 		row := DependencyStatus{Declaration: Declaration{Source: tc.source, Requested: tc.request}}
 		got := describeDependencies("-demo", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).message()
-		if !strings.Contains(got, tc.want) || !strings.Contains(got, "--project=-demo") {
+		advice := "--project=-demo"
+		if tc.request == "vendored" {
+			advice = "Restore the vendored tree"
+		}
+		if !strings.Contains(got, tc.want) || !strings.Contains(got, advice) {
 			t.Errorf("%s: %s", tc.source, got)
 		}
 	}
@@ -511,10 +515,9 @@ func TestInstallAfterLocalReport(t *testing.T) {
 					t.Fatal(err)
 				}
 				reason = "Restore it, or remove the dependency with " + cli.ProjectCommand(project, "acr", "uninstall", "github:owner/plugin")
-				fix = "Restore the local directory"
 			case "unauthorized":
 				t.Setenv("ACR_STATE_HOME", t.TempDir())
-				reason, fix = "not authorized", cli.ProjectCommand(project, "acr", "install", "file:"+source)
+				reason = "not authorized"
 			case "unusable-store":
 				t.Setenv("ACR_STATE_HOME", filepath.Join(project, "state"))
 				reason, fix = "local authorization store is unavailable", "Correct the authorization store location or permissions"
@@ -550,7 +553,7 @@ func TestInstallAfterVendoredReport(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			project, lock := writeVendorFixture(t)
 			state := State{Project: Project{SchemaVersion: VendorSchemaVersion, Agents: []string{"codex"}, Dependencies: []Declaration{{Source: lock.Source, Requested: "vendored"}}}, Lock: Lockfile{SchemaVersion: VendorSchemaVersion, Dependencies: []LockedDependency{lock}}}
-			reason, fix := "vendored content", "restore the vendored tree from version control"
+			reason, fix := "vendored content", "Restore the vendored tree from version control"
 			if strings.HasPrefix(name, "unlocked") {
 				state.Lock.Dependencies = nil
 				reason = "not locked"
@@ -576,21 +579,6 @@ func TestInstallAfterVendoredReport(t *testing.T) {
 	}
 }
 
-func TestInstallAfterTesslReport(t *testing.T) {
-	for _, d := range []Declaration{
-		{Source: "tessl:owner/one", Requested: "1.0.0"},
-		{Source: "tessl:owner/one", Requested: "latest"},
-		{Source: "tessl:owner/one", Requested: "latest", Hold: &Hold{Pin: "1.0.0", Rejected: "2.0.0"}},
-	} {
-		project := t.TempDir()
-		state := State{Project: Project{SchemaVersion: TesslProjectSchemaVersion, Agents: []string{"codex"}, Freshness: "none", Dependencies: []Declaration{d}}, Lock: Lockfile{SchemaVersion: TesslLockSchemaVersion}}
-		if err := WriteState(project, state); err != nil {
-			t.Fatal(err)
-		}
-		checkReportInstall(t, project, "not locked", cli.ProjectCommand(project, "acr", "install", d.Source+"@"+d.Requested))
-	}
-}
-
 func checkReportInstall(t *testing.T, project, reason, fix string) {
 	t.Helper()
 	binary := localCallerBinary(t)
@@ -605,19 +593,26 @@ func checkReportInstall(t *testing.T, project, reason, fix string) {
 		return strings.TrimSpace(string(out)), nil
 	}
 	report, err := run("list")
-	lines := strings.Split(report, "\n")
-	if err != nil || len(lines) != 2 || !strings.Contains(lines[0], reason) || !strings.Contains(lines[1], "was reviewed or committed, restore it first") || !strings.HasSuffix(lines[1], cli.ProjectCommand(project, "acr", "install")) {
+	if err != nil || !strings.Contains(report, reason) || !strings.Contains(report, "restore it first") {
 		t.Fatalf("list: %v, %s", err, report)
 	}
-	got, err := run("install")
+	if other, err := run("outdated"); err != nil || other != report {
+		t.Fatalf("outdated: %v, %s; list: %s", err, other, report)
+	}
 	if fix != "" {
-		if err == nil || !strings.Contains(got, fix) {
-			t.Fatalf("install: %v, %s", err, got)
+		if !strings.Contains(report, fix) || strings.Contains(report, "acr install") {
+			t.Fatalf("expected prerequisite before install: %s", report)
 		}
 		return
 	}
-	if err != nil {
-		t.Fatalf("install: %v, %s", err, got)
+	start := strings.Index(report, "acr ")
+	if start < 0 {
+		t.Fatalf("missing recovery command: %s", report)
+	}
+	command, _, _ := strings.Cut(report[start:], "\n")
+	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if got, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v, %s", command, err, got)
 	}
 	report, err = run("list")
 	if err != nil || strings.Contains(report, "restore it first") {
@@ -659,7 +654,7 @@ func TestReportsNameEveryUnlockedPin(t *testing.T) {
 			t.Fatal(stderr.String())
 		}
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-		if len(lines) != 3 || lines[0] != "tessl:owner/first: not locked" || lines[1] != "tessl:owner/second: not locked" || !strings.HasSuffix(lines[2], cli.ProjectCommand(project, "acr", "install")) {
+		if len(lines) != 3 || lines[0] != "tessl:owner/first: not locked" || lines[1] != "tessl:owner/second: not locked" || strings.Contains(out.String(), "acr install") || !strings.Contains(lines[2], "Restore missing pins together") {
 			t.Fatal(out.String())
 		}
 	}
