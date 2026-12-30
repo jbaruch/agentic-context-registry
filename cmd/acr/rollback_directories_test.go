@@ -3,11 +3,15 @@
 package main
 
 import (
+	"encoding/json"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // packageDirectories lists the native directories ACR named after a package.
@@ -17,7 +21,7 @@ func packageDirectories(t *testing.T, project *journeyProject) []string {
 	for _, host := range []string{".claude", ".codex"} {
 		if err := filepath.WalkDir(project.path(host), func(name string, entry fs.DirEntry, err error) error {
 			if err == nil && entry.IsDir() && strings.Contains(name, "acr__example__alpha__") {
-				found = append(found, strings.TrimPrefix(name, project.path("")))
+				found = append(found, strings.TrimPrefix(name, project.root+string(filepath.Separator)))
 			}
 			return err
 		}); err != nil {
@@ -26,6 +30,22 @@ func packageDirectories(t *testing.T, project *journeyProject) []string {
 	}
 	slices.Sort(found)
 	return found
+}
+
+// The small release retains the hook. Unrecorded directories survive either operation.
+func remainingPackageDirectories(t *testing.T, project *journeyProject, keepHook bool) []string {
+	t.Helper()
+	var receipt realize.AppliedReceipt
+	if err := json.Unmarshal([]byte(readProjectFile(t, project, ".agents/.acr-applied.json")), &receipt); err != nil {
+		t.Fatal(err)
+	}
+	recorded := make(map[string]bool)
+	for _, dir := range receipt.Directories {
+		recorded[dir.Path] = true
+	}
+	return slices.DeleteFunc(packageDirectories(t, project), func(dir string) bool {
+		return recorded[dir] && !(keepHook && strings.Contains(dir, "/hooks/"))
+	})
 }
 
 // TestRollbackLeavesNoDirectoriesOfDroppedArtifacts is issue #522. Uninstall
@@ -40,28 +60,30 @@ func TestRollbackLeavesNoDirectoriesOfDroppedArtifacts(t *testing.T) {
 	install := func() *journeyProject {
 		project := newJourneyProject(t, github)
 		project.run(0, "init", "--agent", "claude-code", "--agent", "codex", "--freshness", "none", "--non-interactive")
-		project.run(0, "install", v2.source, "--non-interactive")
-		if len(packageDirectories(t, project)) == 0 {
-			t.Fatal("the fixture package created no directories")
+		if err := os.MkdirAll(project.path(".codex/skills/acr__example__alpha__advocate/references"), 0o755); err != nil {
+			t.Fatal(err)
 		}
+		project.run(0, "install", v2.source, "--non-interactive")
+		readProjectFile(t, project, ".claude/skills/acr__example__alpha__advocate/SKILL.md")
 		return project
 	}
 
 	control := install()
+	wantControl := remainingPackageDirectories(t, control, false)
 	control.run(0, "uninstall", v2.source)
-	if left := packageDirectories(t, control); len(left) != 0 {
-		t.Fatalf("control: uninstall without a rollback left %v", left)
+	if left := packageDirectories(t, control); !slices.Equal(left, wantControl) {
+		t.Fatalf("control uninstall left %v, want %v", left, wantControl)
 	}
 
 	project := install()
+	wantRollback := remainingPackageDirectories(t, project, true)
+	wantUninstall := remainingPackageDirectories(t, project, false)
 	project.run(0, "install", v1.source+"@"+v1.tag, "--hold", "--non-interactive")
-	for _, directory := range packageDirectories(t, project) {
-		if entries, err := filepath.Glob(project.path(directory) + "/*"); err != nil || len(entries) == 0 {
-			t.Errorf("rollback left empty directory %s (%v)", directory, err)
-		}
+	if left := packageDirectories(t, project); !slices.Equal(left, wantRollback) {
+		t.Errorf("rollback left %v, want %v", left, wantRollback)
 	}
 	project.run(0, "uninstall", v1.source)
-	if left := packageDirectories(t, project); len(left) != 0 {
-		t.Errorf("uninstall after a rollback left %v", left)
+	if left := packageDirectories(t, project); !slices.Equal(left, wantUninstall) {
+		t.Errorf("uninstall after rollback left %v, want %v", left, wantUninstall)
 	}
 }
