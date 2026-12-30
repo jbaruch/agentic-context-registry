@@ -163,9 +163,10 @@ func session(t *testing.T, hook, acr string, policy Policy, env ...string) strin
 
 func TestSessionReportsUnusablePython(t *testing.T) {
 	for name, launcher := range map[string]string{
-		"old":     "echo False",
-		"broken":  "exit 127",
-		"stalled": "exec sleep 30",
+		"old":                "echo False",
+		"broken":             "exit 127",
+		"stalled":            "exec sleep 30",
+		"broken for scripts": `if [ "$2" = -c ]; then echo True; else exit 127; fi`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -174,7 +175,10 @@ func TestSessionReportsUnusablePython(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "python3"), []byte("#!/bin/sh\n"+launcher+"\n"), 0755); err != nil {
 				t.Fatal(err)
 			}
-			out := session(t, hook, "true", PolicyInstall, "PATH="+root+":/usr/bin:/bin")
+			if err := os.Symlink("/bin/sleep", filepath.Join(root, "sleep")); err != nil {
+				t.Fatal(err)
+			}
+			out := session(t, hook, "true", PolicyInstall, "PATH="+root)
 			if !strings.Contains(out, "Python 3.9 or later") {
 				t.Fatalf("unusable interpreter notice: %q", out)
 			}

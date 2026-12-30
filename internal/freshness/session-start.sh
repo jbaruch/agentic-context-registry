@@ -4,8 +4,8 @@ set -euo pipefail
 # A launcher on PATH can be missing, old, broken or stalled. Stop a stalled one.
 usable=
 for python in python3 /usr/bin/python3; do
-  { read -r probe; read -r -t 2 usable || kill "$probe" || true; } 2>/dev/null < <(
-    exec sh -c 'echo $$; exec "$0" -I -c "import sys; print(sys.version_info >= (3, 9))"' "$python" </dev/null 2>/dev/null)
+  { read -r probe && { read -r -t 2 usable || kill "$probe"; }; } 2>/dev/null < <(
+    exec /bin/sh -c 'echo $$; exec "$0" -I -' "$python" 2>/dev/null <<<'import sys; print(sys.version_info >= (3, 9))') || true
   if [[ "$usable" == True ]]; then break; fi
 done
 if [[ "$usable" != True ]]; then
