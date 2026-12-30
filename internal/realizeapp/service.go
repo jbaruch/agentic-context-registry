@@ -1036,9 +1036,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	for _, operation := range plan.Operations {
 		if runErr == nil && !state.Project.SharedSkills && strings.HasPrefix(operation.Path, realize.SharedSurfaceRoot+"/") &&
 			operation.Kind == realize.OperationRemove && !operation.DeletesFile() && operation.OwnershipBefore == realize.OwnershipGenerated {
-			command := "git -C " + diagnostic.ShellQuote(projectDirectory) + " --literal-pathspecs rm -f -- " + diagnostic.ShellQuote(operation.Path)
+			command := "git -C " + diagnostic.ShellQuote(projectDirectory) + " --literal-pathspecs rm --cached -- " + diagnostic.ShellQuote(operation.Path)
 			notices = append(notices, adapter.Notice{Code: "tracked_shared_skill_retained", Path: operation.Path,
-				Message: "Git tracks this file, so ACR leaves it in the shared skills folder. Review the staged and working copies, then remove the shared file with " + command})
+				Message: "Git tracks this file. To stop tracking it and keep the working copy, run:\n" + command +
+					"\nIf Git refuses, save the staged and working versions you want to keep before retrying. Move the reviewed copy outside the skill folders, then run:\n" + cli.ProjectCommand(projectDirectory, "acr", "realize")})
 		}
 		if operation.Path != appliedPath && operation.Path != appliedIgnorePath {
 			operations = append(operations, operation)

@@ -437,9 +437,11 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		if err != nil {
 			return nil, err
 		}
-		// A root created for another reader is also a Codex host on the
-		// next run. Plan its final owner before writing it for the first time.
-		if planned["antigravity"] && !slices.Contains(codexRoots, "AGENTS.md") {
+		// Codex reads its override first. Only another reader can require
+		// a shared root block that displaces Cursor's scoped rules.
+		if planned["cursor"] && slices.Contains(codexRoots, "AGENTS.override.md") {
+			codexRoots = []string{"AGENTS.override.md"}
+		} else if planned["antigravity"] && !slices.Contains(codexRoots, "AGENTS.md") {
 			codexRoots = append(codexRoots, "AGENTS.md")
 		}
 		for _, root := range codexRoots {
