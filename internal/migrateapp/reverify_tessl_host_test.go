@@ -206,7 +206,7 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 // exclusion is scoped to Tessl-owned paths rather than to everything reachable
 // through one. A tessl__ instruction file outside .tessl/ is Tessl-owned and is
 // skipped, but the user rule it includes is deeper, unowned, and must still win
-// host selection for importing agents. Cursor requires the root itself.
+// host selection for an importing agent. Codex and Cursor require the root itself.
 //
 // The include lives on a tessl__ native, the Tessl-owned shape outside .tessl/.
 func TestReverifyUserRuleBehindATesslOwnedFileStaysAHostCandidate(t *testing.T) {
@@ -219,8 +219,11 @@ func TestReverifyUserRuleBehindATesslOwnedFileStaysAHostCandidate(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			project := seedDualManifestConsumer(t)
 			if !cursor {
-				if err := os.RemoveAll(filepath.Join(project, ".cursor")); err != nil {
-					t.Fatal(err)
+				// Codex does not follow imports, so only Claude Code remains.
+				for _, tree := range []string{".cursor", ".codex"} {
+					if err := os.RemoveAll(filepath.Join(project, tree)); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			writeFile(t, project, "AGENTS.md",

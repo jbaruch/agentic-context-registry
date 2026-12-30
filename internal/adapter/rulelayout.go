@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -183,7 +182,6 @@ func sharedRuleHosts(project Snapshot, planned map[string]bool, provider Include
 			break
 		}
 	}
-	var claude []byte
 	agentsPath, claudePath := "AGENTS.md", "CLAUDE.md"
 	for i, name := range names {
 		f, err := readRuleInstructionRoot(project, name)
@@ -200,7 +198,7 @@ func sharedRuleHosts(project Snapshot, planned map[string]bool, provider Include
 		}
 		names[i] = f.Path
 		if name == "CLAUDE.md" {
-			claude, claudePath = f.Content, f.Path
+			claudePath = f.Path
 		} else {
 			agentsPath = f.Path
 		}
@@ -222,7 +220,9 @@ func sharedRuleHosts(project Snapshot, planned map[string]bool, provider Include
 		if proposed == nil {
 			proposed = map[string][]byte{}
 		}
-		proposed[claudePath] = bytes.Join([][]byte{claude, []byte("@" + agentsPath)}, []byte("\n"))
+		// The user's imports were validated above. Claude loads a file once
+		// even if CLAUDE.md and AGENTS.md both import it.
+		proposed[claudePath] = []byte("@" + agentsPath + "\n")
 		graph, err := provider.DiscoverIncludeGraph(project, paths, proposed)
 		if err != nil {
 			return nil, err
