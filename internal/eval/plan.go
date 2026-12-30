@@ -38,12 +38,17 @@ type hook struct {
 	Event manifest.HookEvent `json:"event"`
 }
 
+func workload(scenarios, repeats int) (calls, minutes int) {
+	pairs := scenarios * repeats
+	return pairs * 4, pairs * 2 * (10 + 5)
+}
+
 func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli.Result {
-	pairs := len(scenarios) * input.EvalRepeats
+	calls, minutes := workload(len(scenarios), input.EvalRepeats)
 	p := preview{
 		Package: pkg.Name, Version: pkg.Version, Repeats: input.EvalRepeats,
-		Invocations:     pairs * 4,
-		MaxAgentMinutes: pairs * 2 * (10 + 5),
+		Invocations:     calls,
+		MaxAgentMinutes: minutes,
 		Scenarios:       scenarios, Runners: setup.InstalledExecutables(),
 		Hooks: []hook{},
 	}

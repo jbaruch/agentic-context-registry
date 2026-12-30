@@ -43,7 +43,10 @@ lists objects with `id` and `event`, and `notices` carries code and message pair
 `id`, `skill` (null for package scenarios) and `criteria` with string `id` and
 integer `weight`. Preview sets `run: false` and omits runs and scores.
 
-Execution sets `run: true`. Each scenario adds `runs` and mean `score`
+Execution sets `run: true`. The report counts started calls in `invocations`
+and the original budget in `plannedInvocations`. The `results` object gives the
+absolute `path`, `status` (`written` or `unchanged`) and `reason`. Each scenario
+adds `completePairs`, `plannedPairs`, `runs` and mean `score`
 (`baseline`, `withPackage`, `lift`). Criteria add `baselineRate`, `withPackageRate`
 and signed `lift`. Repeats carry an ordinal, baseline and with-package grades
 (`score`, `met`) and a nullable `error`. The with-package grade includes

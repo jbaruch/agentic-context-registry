@@ -952,9 +952,9 @@ func helpFor(command Command) string {
 	}
 	if command == CommandEval {
 		builder.WriteString("  PATH                Package checkout (default: project directory)\n")
-		builder.WriteString("  --run               Execute with an explicit runner and write eval results\n")
+		builder.WriteString("  --run               Run with an explicit runner. Only whole-package runs write results\n")
 		builder.WriteString("  --skill NAME        Select scenarios for one declared skill\n")
-		builder.WriteString("  --runner AGENT      Select claude-code, codex, cursor, antigravity, grok or copilot\n")
+		builder.WriteString("  --runner AGENT      Select claude-code (alias claude), codex, cursor, antigravity, grok or copilot\n")
 		builder.WriteString("  --repeats N         Plan 3, 4 or 5 repeats per scenario (default: 3)\n")
 	}
 	if command == CommandReview {

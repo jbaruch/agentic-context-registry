@@ -5,6 +5,7 @@ package eval
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
@@ -92,9 +94,18 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 		}
 	}
 	template := filepath.Join(workspace, "installed")
-	report := &runReport{Package: rev.pkg.Name, Version: rev.pkg.Version, Agent: input.EvalRunner, Repeats: input.EvalRepeats, Run: true}
+	report := &runReport{
+		Package: rev.pkg.Name, Version: rev.pkg.Version, Agent: input.EvalRunner,
+		Repeats: input.EvalRepeats, Run: true, progress: input.Progress,
+	}
+	path, err := filepath.Abs(filepath.Join(dir, rev.suite, "results.json"))
+	if err != nil {
+		return result, err
+	}
+	report.Results = resultFile{Path: path, Status: "unchanged", Reason: "Run stopped before saving."}
 	if input.EvalSkill != "" {
 		report.Skill = &input.EvalSkill
+		report.Results.Reason = "Single-skill runs are display-only."
 	}
 	run, notices, err := prepare(ctx, executable, template, rev, report)
 	if err != nil {
@@ -125,9 +136,12 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 				message += "\n" + report.droppedResults
 				notices = append(notices, cli.Notice{Code: "eval_results_dropped", Message: report.droppedResults, JSONOnly: true})
 			}
-			message += "\nResults written to " + filepath.Join(rev.suite, "results.json") + "."
+			report.Results.Status, report.Results.Reason = "written", "Whole-package run graded."
+		} else {
+			report.Results.Reason = "Could not save scores."
 		}
 	}
+	message += fmt.Sprintf("\nResults %s: %s. %s", report.Results.Status, diagnostic.Escape(path), report.Results.Reason)
 	return cli.Result{Value: report, Message: message, Notices: notices}, err
 }
 

@@ -80,10 +80,20 @@ type criterion struct {
 
 // Open each component separately so a suite cannot lead through a symlink.
 func openSuite(root *os.Root, dir string) (*os.Root, error) {
+	return openComponent(root, dir, dir)
+}
+
+type missingSuite struct{ path string }
+
+func (e *missingSuite) Error() string {
+	return fmt.Sprintf("Add a scenario directory under %s with task.md and criteria.json", e.path)
+}
+
+func openComponent(root *os.Root, dir, full string) (*os.Root, error) {
 	component, rest, more := strings.Cut(dir, "/")
 	info, err := root.Lstat(component)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("add at least one scenario under %s", dir)
+		return nil, &missingSuite{full}
 	}
 	if err != nil {
 		return nil, err
@@ -96,7 +106,7 @@ func openSuite(root *os.Root, dir string) (*os.Root, error) {
 		return child, err
 	}
 	defer child.Close()
-	return openSuite(child, rest)
+	return openComponent(child, rest, full)
 }
 
 func discover(root *os.Root, pkg manifest.Manifest, skill string) ([]scenario, error) {
@@ -160,7 +170,7 @@ func discover(root *os.Root, pkg manifest.Manifest, skill string) ([]scenario, e
 		}
 	}
 	if len(scenarios) == 0 {
-		return nil, fmt.Errorf("add at least one scenario under %s", dir)
+		return nil, &missingSuite{dir}
 	}
 	slices.SortFunc(scenarios, func(a, b scenario) int { return strings.Compare(a.ID, b.ID) })
 	return scenarios, nil

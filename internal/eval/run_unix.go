@@ -45,28 +45,39 @@ type invocationResult struct {
 type runner func(context.Context, invocation) (invocationResult, error)
 
 type runReport struct {
-	Package      string           `json:"package"`
-	Version      string           `json:"version"`
-	Agent        string           `json:"agent"`
-	AgentVersion string           `json:"agentVersion"`
-	Model        *string          `json:"model"`
-	JudgeModel   *string          `json:"judgeModel"`
-	Skill        *string          `json:"skill"`
-	Repeats      int              `json:"repeats"`
-	Run          bool             `json:"run"`
-	Invocations  int              `json:"invocations"`
-	Scenarios    []scenarioReport `json:"scenarios"`
+	Package            string           `json:"package"`
+	Version            string           `json:"version"`
+	Agent              string           `json:"agent"`
+	AgentVersion       string           `json:"agentVersion"`
+	Model              *string          `json:"model"`
+	JudgeModel         *string          `json:"judgeModel"`
+	Skill              *string          `json:"skill"`
+	Repeats            int              `json:"repeats"`
+	Run                bool             `json:"run"`
+	Invocations        int              `json:"invocations"`
+	PlannedInvocations int              `json:"plannedInvocations"`
+	Results            resultFile       `json:"results"`
+	Scenarios          []scenarioReport `json:"scenarios"`
 
+	progress             func(string) error
 	models               map[invocationRole]agentexec.Models
 	droppedResults       string
 	activationUnverified bool
 }
+type resultFile struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
 type scenarioReport struct {
-	ID       string            `json:"id"`
-	Skill    *string           `json:"skill"`
-	Criteria []criterionReport `json:"criteria"`
-	Runs     []repeatReport    `json:"runs"`
-	Score    scores            `json:"score"`
+	CompletePairs int               `json:"completePairs"`
+	PlannedPairs  int               `json:"plannedPairs"`
+	ID            string            `json:"id"`
+	Skill         *string           `json:"skill"`
+	Criteria      []criterionReport `json:"criteria"`
+	Runs          []repeatReport    `json:"runs"`
+	Score         scores            `json:"score"`
 }
 type scores struct {
 	Baseline    *float64 `json:"baseline"`
@@ -100,7 +111,17 @@ type runError struct {
 }
 
 func (r *runReport) evaluate(ctx context.Context, workspace, template string, scenarios []scenario, invoke runner) error {
-	r.Invocations = 4 * r.Repeats * len(scenarios)
+	planned, minutes := workload(len(scenarios), r.Repeats)
+	r.PlannedInvocations = planned
+	if r.progress != nil {
+		intent := "Write results.json on success."
+		if r.Skill != nil {
+			intent = "Skill only. Leave results.json unchanged."
+		}
+		if err := r.progress(fmt.Sprintf("Plan: %d calls (%d solves, %d judges), up to %d minutes of agent time. %s", planned, planned/2, planned/2, minutes, intent)); err != nil {
+			return fmt.Errorf("write eval plan: %w", err)
+		}
+	}
 	r.models = map[invocationRole]agentexec.Models{solve: {}, judge: {}}
 	defer func() { r.Model = singleModel(r.models[solve]); r.JudgeModel = singleModel(r.models[judge]) }()
 	var incomplete bool
@@ -109,10 +130,22 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sc
 		// the first solve leaves the judge on its CLI default.
 		var judgeModel string
 		var chosen bool
+		var stage string
+		var repeat int
 		call := func(ctx context.Context, in invocation) (invocationResult, error) {
 			if in.role == judge {
 				in.model = judgeModel
 			}
+			if err := ctx.Err(); err != nil {
+				return invocationResult{}, err
+			}
+			if r.progress != nil {
+				line := fmt.Sprintf("Call %d/%d · %s · repeat %d/%d · %s %s", r.Invocations+1, planned, diagnostic.Escape(s.ID), repeat, r.Repeats, stage, in.role)
+				if err := r.progress(line); err != nil {
+					return invocationResult{}, fmt.Errorf("write eval progress: %w", err)
+				}
+			}
+			r.Invocations++
 			out, err := invoke(ctx, in)
 			if err != nil {
 				return out, err
@@ -127,18 +160,18 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sc
 			}
 			return out, nil
 		}
-		row := scenarioReport{ID: s.ID, Skill: s.Skill}
+		row := scenarioReport{ID: s.ID, Skill: s.Skill, PlannedPairs: r.Repeats}
 		for _, c := range s.Criteria {
 			row.Criteria = append(row.Criteria, criterionReport{criterion: c})
 		}
 		var fatal error
-		for n := 1; n <= r.Repeats; n++ {
-			pair := repeatReport{Repeat: n}
+		for repeat = 1; repeat <= r.Repeats; repeat++ {
+			pair := repeatReport{Repeat: repeat}
+			stage = "baseline"
 			base, err := gradeArm(ctx, workspace, "", s, call)
 			if base != nil {
 				pair.Baseline = &base.grade
 			}
-			stage := "baseline"
 			if err == nil {
 				stage = "with-package"
 				pair.WithPackage, err = gradeArm(ctx, workspace, template, s, call)
@@ -160,6 +193,8 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sc
 				if !retry || ctx.Err() != nil || code != "operation_failed" || errors.Is(err, agentexec.ErrCleanup) || errors.Is(err, errWorkspace) {
 					fatal = failure(code, "%s", msg)
 				}
+			} else {
+				row.CompletePairs++
 			}
 			row.Runs = append(row.Runs, pair)
 			if fatal != nil {
@@ -176,7 +211,7 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sc
 		}
 	}
 	if incomplete {
-		return failure("operation_failed", "At least one scenario has no complete pair. Inspect repeat errors and rerun.")
+		return failure("operation_failed", "At least one scenario has no complete pair. Inspect repeat errors.")
 	}
 	return nil
 }
@@ -294,10 +329,10 @@ func modelList(models agentexec.Models) string {
 
 func (r runReport) text(models string) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "%s %s · %s %s · %d repeats\n", r.Package, r.Version, r.Agent, r.AgentVersion, r.Repeats)
+	fmt.Fprintf(&out, "%s %s · %s %s · %d of %d calls started\n", r.Package, r.Version, r.Agent, r.AgentVersion, r.Invocations, r.PlannedInvocations)
 	fmt.Fprintln(&out, models)
 	for _, s := range r.Scenarios {
-		fmt.Fprintln(&out, diagnostic.Escape(s.ID))
+		fmt.Fprintf(&out, "%s · %d of %d complete pairs\n", diagnostic.Escape(s.ID), s.CompletePairs, s.PlannedPairs)
 		if s.Score.Lift != nil {
 			fmt.Fprintf(&out, "  Baseline %.1f%%, with package %.1f%%, lift %+.1f points\n", 100**s.Score.Baseline, 100**s.Score.WithPackage, 100**s.Score.Lift)
 			for _, c := range s.Criteria {

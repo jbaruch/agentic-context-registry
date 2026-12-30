@@ -70,7 +70,7 @@ const (
 type Invocation struct {
 	explicitDefaultProject bool
 	explicitDefaultRepeats bool
-	// Progress streams human status to an interactive terminal before a long operation.
+	// Progress streams status to stderr during a long operation.
 	Progress              func(string) error
 	Command               Command
 	Subcommand            string

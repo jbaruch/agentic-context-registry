@@ -3,6 +3,7 @@
 package eval
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -112,7 +113,12 @@ func TestRunCommittedPackage(t *testing.T) {
 	}
 	write(t, source, "evals/skills/search/b/task.md", "dirty working tree")
 	bin := t.TempDir()
-	input := cli.Invocation{Command: cli.CommandEval, EvalRun: true, EvalRunner: "claude-code", EvalRepeats: 3}
+	input := cli.Invocation{Command: cli.CommandEval, ValidationPath: source, ProjectDirectory: ".", EvalRun: true, EvalRunner: "claude-code", EvalRepeats: 3}
+	var progress []string
+	input.Progress = func(line string) error {
+		progress = append(progress, line)
+		return nil
+	}
 	run := func() (cli.Result, error) {
 		return runInstalled(t.Context(), input, source, "acr-fixture", filepath.Join(bin, "claude"), prepareClaude)
 	}
@@ -159,6 +165,11 @@ func TestRunCommittedPackage(t *testing.T) {
 	}
 	path := filepath.Join(source, "evals", "results.json")
 	data := read(path)
+	if len(progress) != 13 || !strings.Contains(progress[0], "12 calls") || !strings.Contains(progress[0], "90 minutes") || !strings.Contains(progress[0], "Write results") ||
+		!strings.Contains(progress[6], "Call 6/12") || !strings.Contains(progress[6], "repeat 2/3 · baseline judge") ||
+		report.Results.Path != path || report.Results.Status != "written" || !strings.Contains(result.Message, path) || !strings.Contains(result.Message, "3 of 3 complete pairs") {
+		t.Fatalf("progress %q, report %s", progress, result.Message)
+	}
 	var file resultsFile
 	if err = json.Unmarshal([]byte(data), &file); err != nil || file.ContentHash == "" || file.SchemaVersion != 1 || len(file.Agents) != 1 || len(file.Agents[0].Scenarios) != 1 || file.Agents[0].ACRVersion != "acr-fixture" || strings.Contains(data, source) {
 		t.Fatalf("results %s (%v)", data, err)
@@ -171,16 +182,17 @@ func TestRunCommittedPackage(t *testing.T) {
 	if code, _, diag := invoke(t, source, "--json"); code != 0 {
 		t.Fatalf("preview after writing results: %s", diag)
 	}
+	progress = nil
 	input.EvalSkill = "search"
 	filtered, err := run()
-	if err != nil || filtered.Value.(*runReport).Skill == nil || read(path) != data || strings.Contains(filtered.Message, "Results written") {
+	if err != nil || len(progress) == 0 || filtered.Value.(*runReport).Skill == nil || read(path) != data || !strings.Contains(filtered.Message, "Results unchanged") || !strings.Contains(progress[0], "Skill only") || filtered.Value.(*runReport).Results.Status != "unchanged" {
 		t.Fatalf("filtered run: %v %s", err, filtered.Message)
 	}
 	input.EvalSkill = ""
 	write(t, bin, "bad", "")
 	result, err = run()
 	var failure *cli.Error
-	if !errors.As(err, &failure) || failure.Code != "eval_response_invalid" || len(result.Value.(*runReport).Scenarios[0].Runs) != 1 || read(path) != data {
+	if !errors.As(err, &failure) || failure.Code != "eval_response_invalid" || result.Value.(*runReport).Invocations != 2 || result.Value.(*runReport).Results.Status != "unchanged" || len(result.Value.(*runReport).Scenarios[0].Runs) != 1 || read(path) != data {
 		t.Fatalf("invalid judge: %+v %v", result, err)
 	}
 	write(t, bin, "claude", "#!/bin/sh\necho '2.1.313 (Claude Code)'\n")
@@ -189,6 +201,71 @@ func TestRunCommittedPackage(t *testing.T) {
 		t.Fatalf("unsupported native policy: %v", err)
 	}
 
+}
+
+func TestInterruptedEvalFromParent(t *testing.T) {
+	parent := t.TempDir()
+	source := filepath.Join(parent, "routes")
+	if err := os.Rename(checkout(t, "skills/search/b"), source); err != nil {
+		t.Fatal(err)
+	}
+	commitFixture(t, parent)
+	t.Chdir(parent)
+	bin := t.TempDir()
+	write(t, bin, "claude", fakeCLI)
+	input := cli.Invocation{Command: cli.CommandEval, ValidationPath: "routes", ProjectDirectory: ".", EvalRun: true, EvalRunner: "claude-code", EvalRepeats: 3}
+	path := filepath.Join(source, "evals", "results.json")
+	if result, err := runInstalled(t.Context(), input, "routes", "fixture", filepath.Join(bin, "claude"), prepareClaude); err != nil || !strings.Contains(result.Message, path) {
+		t.Fatalf("parent run: %v %s", err, result.Message)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	interrupt := func(ctx context.Context, exe, template string, rev revision, report *runReport) (runner, []cli.Notice, error) {
+		run, notices, err := prepareClaude(ctx, exe, template, rev, report)
+		calls := 0
+		return func(ctx context.Context, in invocation) (invocationResult, error) {
+			calls++
+			out, err := run(ctx, in)
+			if calls == 6 && err == nil {
+				cancel()
+				return invocationResult{}, ctx.Err()
+			}
+			return out, err
+		}, notices, err
+	}
+	var stdout, stderr bytes.Buffer
+	app := cli.ApplicationFunc(func(ctx context.Context, in cli.Invocation) (cli.Result, error) {
+		result, err := runInstalled(runCtx, in, in.ValidationPath, "fixture", filepath.Join(bin, "claude"), interrupt)
+		return runOutcome(in, result, err)
+	})
+	code := cli.New(&stdout, &stderr, app, cli.Build{Version: "fixture"}).Run(t.Context(), []string{"eval", "routes", "--run", "--runner", "claude-code", "--json"})
+	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+	if code != 1 || stdout.Len() != 0 || len(lines) != 8 || !strings.Contains(lines[6], "Call 6/12") ||
+		strings.Count(lines[7], "context canceled") != 1 || !strings.Contains(lines[7], "acr eval routes --runner claude-code") || strings.Contains(lines[7], "--run ") {
+		t.Fatalf("exit %d stdout %s stderr %s", code, stdout.String(), stderr.String())
+	}
+	var body struct {
+		Result struct {
+			Invocations, PlannedInvocations int
+			Scenarios                       []struct{ CompletePairs, PlannedPairs int }
+			Results                         struct{ Status, Reason, Path string }
+		}
+	}
+	if err := json.Unmarshal([]byte(lines[7]), &body); err != nil {
+		t.Fatal(err)
+	}
+	r := body.Result
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) ||
+		r.Invocations != 6 || r.PlannedInvocations != 12 || len(r.Scenarios) != 1 ||
+		r.Scenarios[0].CompletePairs != 1 || r.Scenarios[0].PlannedPairs != 3 ||
+		r.Results.Status != "unchanged" || r.Results.Path != path || r.Results.Reason == "" {
+		t.Fatalf("%v %s", err, stderr.String())
+	}
 }
 
 func TestScenarioJudgeModel(t *testing.T) {
@@ -506,6 +583,9 @@ exec sleep 2
 		return got, err
 	})
 	runs := report.Scenarios[0].Runs
+	if report.Invocations != 9 || !strings.Contains(report.text(""), "2 of 3 complete pairs") {
+		t.Fatalf("%s", report.text(""))
+	}
 	if err != nil || calls != 9 || len(runs) != 3 || runs[0].Error == nil || !strings.Contains(runs[0].Error.Message, "turn cap") || runs[1].Error != nil || runs[2].Error != nil {
 		t.Fatalf("calls=%d runs=%+v err=%v", calls, runs, err)
 	}

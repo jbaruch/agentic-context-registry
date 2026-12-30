@@ -16,13 +16,12 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
 )
 
-var errDirty = errors.New("Commit changes to the eval package and suite before running.")
-
-func dirtyFile(name string) error { return fmt.Errorf("%w File: %q", errDirty, name) }
+var errDirty = errors.New("eval inputs differ from HEAD")
 
 var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
@@ -94,6 +93,16 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 			return revision{}, errors.New("Unset Git repository redirects before evaluating a checkout.")
 		}
 	}
+	dirtyFile := func(name string) error {
+		args := []string{"git"}
+		if source != "." {
+			args = append(args, "-C", source)
+		}
+		check := diagnostic.ShellCommand(append(args, "diff", "HEAD", "--", name)...)
+		return cli.Error{ExitCode: cli.ExitOperational, Code: "operation_failed", Cause: errDirty, Actionable: true}.
+			WithMessage("Eval requires committed inputs. Check %q. No calls started or results written.\n%s\nAfter resolving changes, preview with %s",
+				name, check, diagnostic.ShellCommand("acr", "eval", source))
+	}
 	id, err := head(ctx, source)
 	if err != nil {
 		return revision{}, err
@@ -119,7 +128,7 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 	}
 	live, err := openSuite(root, suite)
 	if err != nil {
-		return revision{}, failure("invalid_evals", "Check the live suite: %v", err)
+		return revision{}, cli.Error{ExitCode: cli.ExitOperational, Code: "invalid_evals", Cause: err, Actionable: true}.WithMessage("Check the live suite: %v", err)
 	}
 	defer live.Close()
 	if skill == "" {

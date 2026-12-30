@@ -202,10 +202,16 @@ func TestEvalExplainsAmbiguousCursorCommand(t *testing.T) {
 
 func TestEvalRunnerSelection(t *testing.T) {
 	dir := checkout(t, "a")
-	env := []string{"PATH=" + t.TempDir()}
+	bin := t.TempDir()
+	env := []string{"PATH=" + bin}
 	code, out, errout := invokeWithEnv(t, env, dir, "--runner", "claude")
-	if code != cli.ExitUsage || !strings.Contains(errout, "--runner claude-code") {
-		t.Fatalf("review alias: %d %s %s", code, out, errout)
+	if code != 0 || !strings.Contains(out, "claude-code is unavailable") {
+		t.Fatalf("runner alias: %d %s %s", code, out, errout)
+	}
+	write(t, bin, "claude", "#!/bin/sh\nexit 1\n")
+	code, _, errout = invokeWithEnv(t, env, dir, "--run", "--runner", "unknown")
+	if code != cli.ExitUsage || !strings.Contains(errout, "claude-code codex cursor antigravity grok copilot") || !strings.Contains(errout, "acr eval "+dir+" --runner claude-code") || strings.Contains(errout, "--run ") {
+		t.Fatalf("unknown runner: %d %s", code, errout)
 	}
 	code, out, errout = invokeWithEnv(t, env, dir, "--runner", "claude-code")
 	if code != 0 || !strings.Contains(out+errout, "User settings and instructions") {
@@ -275,9 +281,22 @@ func TestMissingSuiteDirectory(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(dir, "evals")); err != nil {
 		t.Fatal(err)
 	}
-	code, _, stderr := invoke(t, dir)
-	if code != 1 || !strings.Contains(stderr, "add at least one scenario under evals") || strings.Contains(stderr, "no such file") {
-		t.Fatalf("%d %s", code, stderr)
+	body, err := os.ReadFile(filepath.Join(dir, "agent-plugin.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "agent-plugin.yaml", strings.Replace(string(body), "schemaVersion: 2", "schemaVersion: 5\nevals: checks/scenarios", 1))
+	write(t, dir, "checks/README.md", "notes")
+	for _, committed := range []bool{false, true} {
+		if committed {
+			commitFixture(t, dir)
+		}
+		code, _, stderr := invoke(t, dir)
+		for _, want := range []string{"checks/scenarios", "task.md", "criteria.json", "acr eval " + dir, "No calls started or results written"} {
+			if code != 1 || !strings.Contains(stderr, want) || strings.Contains(stderr, "no such file") {
+				t.Fatalf("%d %s", code, stderr)
+			}
+		}
 	}
 }
 

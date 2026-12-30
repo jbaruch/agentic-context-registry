@@ -520,7 +520,7 @@ one declared skill's scenarios after validating the entire suite. Its comparison
 includes that skill and package hooks against an empty baseline. Hooks depending
 on other artifacts may fail. Select `--runner` by adapter ID, one of
 `claude-code`, `codex`, `cursor`, `antigravity`, `grok` and `copilot`.
-Preview reports whether the selected executable is available. It works with
+ACR accepts `claude` as an alias for `claude-code`. Preview reports whether the selected executable is available. It works with
 an absent runner. Human output groups execution risks below the plan.
 JSON preserves individual notices.
 
@@ -642,7 +642,15 @@ weighted scores, signed criterion lift and which package skills activated. A
 handoff reaching the expected skill counts as activation. A routing miss annotates
 the grade. ACR emits `eval_activation_unverified` when a package run lacks
 evidence of the target skill, or of any package skill for an untargeted scenario.
-Failed pairs are excluded from both rates. An invalid judge verdict
+
+Before the first solve, stderr shows the call count, time limit and whether ACR will save scores.
+One stderr line per call identifies the scenario, repeat, arm and role, including
+with `--json`. On failure the last stderr line in JSON mode is the error envelope.
+Preview `invocations` counts planned calls. A run reports calls started in `invocations`
+and the original budget in `plannedInvocations`. Each scenario gives `completePairs` out of `plannedPairs`.
+Only complete pairs contribute to the score and criterion rates. The run report's
+`results` gives the absolute `path`, `status` (`written` or `unchanged`) and `reason`.
+A single-skill run leaves the package file unchanged. An invalid judge verdict
 stops the command and the JSON error includes the partial report. Calibrate the
 judge against human grades before using scores for curation.
 

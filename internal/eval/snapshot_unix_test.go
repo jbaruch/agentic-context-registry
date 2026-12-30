@@ -53,7 +53,7 @@ func TestDirtyPreviewBeforeSpend(t *testing.T) {
 	check := func(path string) {
 		t.Helper()
 		code, _, diag := invoke(t, src)
-		if code != 1 || !strings.Contains(diag, "Commit changes") || !strings.Contains(diag, path) {
+		if code != 1 || !strings.Contains(diag, "diff HEAD -- "+path) || !strings.Contains(diag, "acr eval "+src) || strings.Contains(diag, "github.com") {
 			t.Fatalf("dirty preview: %d %s", code, diag)
 		}
 	}
