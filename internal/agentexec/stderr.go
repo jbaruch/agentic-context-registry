@@ -72,7 +72,7 @@ func NativeFailure(agent, subtype, message string) error {
 	return fmt.Errorf("native CLI failure: %s", CleanDiagnostic(subtype+" "+message))
 }
 
-var credential = regexp.MustCompile(`(?i)[\w.-]*(?:api[_-]?key|token|secret|password|authorization|cookie)["']?\s*[:=]\s*` +
+var credential = regexp.MustCompile(`(?i)[\w.-]*(?:api[_-]?key|token|secret|password|authorization|cookie)(?:\\*["'])?\s*[:=]\s*` +
 	`(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\r\n]*)` +
 	`|(?:bearer|basic)\s+[^\s,;"]+|AIza[\w-]{30,}|(?:sk-|xai-|key_|gh[pousr]_|github_pat_|ya29\.)[\w.-]+`)
 

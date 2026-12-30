@@ -4,6 +4,7 @@ package eval
 
 import (
 	"context"
+	json "encoding/json/v2"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -49,11 +50,12 @@ func TestNativeFailureStopsSpending(t *testing.T) {
 		{"spend limit", "codex", `{"type":"turn.failed","error":{"message":"` + spend + `"}}`, "", "account", 1},
 		{"team rate limit", "grok", `{"type":"result","subtype":"error_during_execution","errors":["` + team + `"],"is_error":true}`, "", "account", 1},
 		{"context limit", "codex", `{"type":"turn.failed","error":{"message":"` + contextLimit + `"}}`, "", "context window", 3},
-		{"unknown turn", "codex", `{"type":"error","message":"unexpected route; Authorization: Bearer privatevalue"}`, "", "unexpected route", 1},
+		{"unknown turn", "codex", `{"type":"error","message":"unexpected route; Authorization: token privatevalue"}`, "", "unexpected route", 1},
 		{"unknown result", "grok", `{"type":"result","subtype":"error_during_execution","result":"unsupported region XAI_API_KEY=privatevalue","is_error":true}`, "", "unsupported region", 1},
 		{"unknown stderr", "codex", "", "invalid deployment sk-privatevalue API_TOKEN=Bearer privatevalue Authorization: Basic privatevalue", "invalid deployment", 1},
 		{"unknown event", "codex", `{"type":"engine.failed","message":"unsupported backend","token":"privatevalue"}`, "", "unsupported backend", 1},
 		{"unknown event", "grok", `{"type":"engine.failed","message":"unsupported backend","token":"privatevalue"}`, "", "unsupported backend", 1},
+		{"escaped credential", "grok", `{"type":"error","message":"unsupported backend {\"access_token\":\"FakeScheme privatevalue\"}"}`, "", "unsupported backend", 1},
 		{"corrupt stream", "grok", "unknown deployment xai-privatevalue", "", "unknown deployment", 1},
 	})
 }
@@ -91,7 +93,11 @@ exit 1
 				return func(ctx context.Context, in invocation) (invocationResult, error) { calls++; return run(ctx, in) }, notices, err
 			}
 			result, err := runInstalled(t.Context(), cli.Invocation{EvalRun: true, EvalRunner: tc.agent, EvalRepeats: 3}, source, "fixture", filepath.Join(dir, name), count)
-			if err == nil || calls != tc.calls || !strings.Contains(result.Message, tc.wantText) || strings.Contains(result.Message+err.Error(), "privatevalue") {
+			body, marshalErr := json.Marshal(result.Value)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			if err == nil || calls != tc.calls || !strings.Contains(result.Message, tc.wantText) || strings.Contains(result.Message+err.Error()+string(body), "privatevalue") {
 				t.Fatalf("calls=%d, error=%v, report=%s", calls, err, result.Message)
 			}
 		})
