@@ -65,6 +65,11 @@ func TestMigrationUsesPersistedAgentSelection(t *testing.T) {
 			if preview.Wrote || !preview.Plan.LedgerChanged || !slices.Contains(preview.Plan.Operations, removal) {
 				t.Fatalf("preview wrote=%t, ledger changed=%t, operations=%v", preview.Wrote, preview.Plan.LedgerChanged, preview.Plan.Operations)
 			}
+			const receipt = ".agents/.acr-applied.json"
+			receiptBefore, err := os.Stat(filepath.Join(root, receipt))
+			if err != nil {
+				t.Fatal(err)
+			}
 			result, err = app.Execute(t.Context(), invocation)
 			if err != nil {
 				t.Fatal(err)
@@ -74,7 +79,16 @@ func TestMigrationUsesPersistedAgentSelection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !applied.Wrote || !reflect.DeepEqual(applied.Plan, preview.Plan) ||
+			// Apply also reports the local receipt refreshed after native writes.
+			receiptAfter, err := os.Stat(filepath.Join(root, receipt))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantPlan := preview.Plan
+			if !os.SameFile(receiptBefore, receiptAfter) || receiptBefore.Mode() != receiptAfter.Mode() || before[receipt] != readVendorContents(t, root, receipt) {
+				wantPlan.Operations = append(slices.Clone(preview.Plan.Operations), migrate.MigrationOperation{Kind: "update", Path: receipt})
+			}
+			if !applied.Wrote || !reflect.DeepEqual(applied.Plan, wantPlan) ||
 				!slices.Equal(preview.Project.Agents, []string{"claude-code"}) || !slices.Equal(state.Project.Agents, preview.Project.Agents) ||
 				!reflect.DeepEqual(state.Lock.Realization, preview.Lock.Realization) {
 				t.Fatalf("preview and apply disagree on the persisted selection or changes: agents=%v, wrote=%t", state.Project.Agents, applied.Wrote)
