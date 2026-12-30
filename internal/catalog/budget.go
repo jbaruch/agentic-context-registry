@@ -83,7 +83,8 @@ type budget struct {
 	searchObserved time.Time
 	firstPageAt    time.Time
 	firstPageUsed  int
-	quotaProbe     bool // allows one additional rate_limit read after the observed search window resets
+	warnings       []string // first run-out warning per resource
+	quotaProbe     bool     // allows one additional rate_limit read after the observed search window resets
 }
 
 func newBudget(clock Clock, limits Limits) *budget {
@@ -291,6 +292,7 @@ func (b *budget) observeSearch(header http.Header) {
 		b.firstPageAt, b.firstPageUsed = now, q.Used
 	}
 	b.search, b.searchObserved = q, now
+	b.project(map[string]int{})
 }
 
 func readQuota(header http.Header, resource string) (quota, bool) {
@@ -320,6 +322,7 @@ func (b *budget) observeCore(q quota) {
 	b.reset = time.Unix(q.Reset, 0)
 	b.remaining, b.used, b.quotaCurrent = q.Remaining, q.Used, true
 	b.pace(b.clock.Now())
+	b.project(map[string]int{})
 }
 
 // room returns how many body bytes the next read may take: what is left of
@@ -383,7 +386,6 @@ func (b *budget) prepareQuotaProbe(forSearch bool) bool {
 func (b *budget) report(counts map[string]int) (string, string, []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := b.clock.Now()
 	for class, count := range b.requests {
 		counts["requests."+class] = count
 	}
@@ -402,6 +404,14 @@ func (b *budget) report(counts map[string]int) (string, string, []string) {
 		}
 		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+advice)
 	}
+	coreOut, searchOut := b.project(counts)
+	return coreOut, searchOut, append(alerts, b.warnings...)
+}
+
+// project estimates when each quota runs out. It keeps the first warning, so
+// a quota window that resets during the pass cannot drop it. The caller holds b.mu.
+func (b *budget) project(counts map[string]int) (string, string) {
+	now := b.clock.Now()
 	coreOut, searchOut := "unavailable", "unavailable"
 	if b.quotaCurrent {
 		rate := float64(b.used) / max(now.Sub(b.reset.Add(-time.Hour)), time.Minute).Seconds()
@@ -425,11 +435,12 @@ func (b *budget) report(counts map[string]int) (string, string, []string) {
 	for _, signal := range []struct{ name, at, reset string }{
 		{"core", coreOut, formatUTC(b.reset)}, {"code_search", searchOut, formatUTC(time.Unix(b.search.Reset, 0))},
 	} {
-		if signal.at != "none" && signal.at != "unavailable" {
-			alerts = append(alerts, fmt.Sprintf("%s quota may run out at %s, before its reset at %s; the estimate includes every tool on this account, so check what else is using it", signal.name, signal.at, signal.reset))
+		warned := slices.ContainsFunc(b.warnings, func(warning string) bool { return strings.HasPrefix(warning, signal.name+" ") })
+		if signal.at != "none" && signal.at != "unavailable" && !warned {
+			b.warnings = append(b.warnings, fmt.Sprintf("%s quota may run out at %s, before its reset at %s; the estimate includes every tool on this account, so check what else is using it", signal.name, signal.at, signal.reset))
 		}
 	}
-	return coreOut, searchOut, alerts
+	return coreOut, searchOut
 }
 
 // quotaSignal provides account-wide estimates for the CLI report only.

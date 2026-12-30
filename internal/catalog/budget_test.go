@@ -521,6 +521,21 @@ func TestRequestTimeoutExcludesPacing(t *testing.T) {
 	})
 }
 
+func TestRunOutWarningSurvivesTheReset(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	b := newBudget(clock, DefaultLimits())
+	search := func(remaining, used int, reset time.Time) http.Header {
+		return coreHeader(remaining, used, "X-RateLimit-Resource", "code_search", "X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+	}
+	b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, quota{Remaining: 10, Reset: fixtureNow.Add(time.Minute).Unix()})
+	b.observeSearch(search(2, 8, fixtureNow.Add(40*time.Second)))
+	clock.now = fixtureNow.Add(time.Minute)
+	_, runOut, alerts := b.report(map[string]int{})
+	if runOut != "unavailable" || len(alerts) != 1 || !strings.HasPrefix(alerts[0], "code_search quota may run out at ") || !strings.Contains(alerts[0], "before its reset at "+formatUTC(fixtureNow.Add(40*time.Second))) {
+		t.Fatalf("runOut=%s alerts=%q", runOut, alerts)
+	}
+}
+
 func TestSustainedSharedUseSlowsThePass(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	b := newBudget(clock, DefaultLimits())
