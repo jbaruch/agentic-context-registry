@@ -290,12 +290,13 @@ func NotDeclaredCLIError(err error) *cli.Error {
 	return &cli.Error{ExitCode: cli.ExitUsage, Code: cli.CodeDependencyNotDeclared, TextMessage: diagnostic.AdviceText(err), Message: diagnostic.Escape(err.Error()), Cause: err}
 }
 
-func dependencyCommand(command, project string, sources ...string) string {
-	line := adapter.ShellJoin(command, sources)
-	if project != "" {
-		line += " --project " + diagnostic.SingleQuote(project)
-	}
-	return line
+func (item *OutdatedDependency) describeResume(project string) {
+	item.ResumeCommand = cli.ProjectCommand(project, cli.CommandResume, item.Source)
+	headline := item.status.description()
+	newer := cli.DiagnosticToken(item.LatestTag) + " is newer than the barrier."
+	advice := "Review it, then run " + item.ResumeCommand + " to resume latest."
+	item.Notice = headline + ". " + newer + " " + advice
+	item.noticeText = headline + ". " + newer + "\n" + advice
 }
 
 func outdatedMessage(report OutdatedReport, project string) string {
@@ -307,27 +308,39 @@ func outdatedMessage(report OutdatedReport, project string) string {
 		}
 		switch item.Status {
 		case OutdatedUpdate:
-			current, latest := item.CurrentTag, item.LatestTag
+			current, latest := item.status.installed(), diagnostic.Escape(item.LatestTag)
 			if latest == "" {
-				current, latest = item.CurrentCommit, item.LatestCommit
+				latest = diagnostic.Escape(item.LatestCommit)
 			}
-			if current == "" {
-				current = "not locked"
+			if item.CurrentTag != "" && item.CurrentTag == item.LatestTag {
+				if item.CurrentCommit != item.LatestCommit {
+					current += " (" + diagnostic.Escape(item.CurrentCommit) + ")"
+					latest += " (" + diagnostic.Escape(item.LatestCommit) + ")"
+				} else {
+					latest += " (republished release)"
+				}
 			}
-			command := dependencyCommand("acr update", project, item.Source)
-			rows = append(rows, fmt.Sprintf("%s %s -> %s\nRun %s", item.Source, current, latest, command))
+			command := cli.ProjectCommand(project, cli.CommandUpdate, item.Source)
+			rows = append(rows, fmt.Sprintf("%s %s -> %s\nRun %s", diagnostic.Escape(item.Source), current, latest, command))
 		case OutdatedHeld, OutdatedBeyondBarrier:
-			row := fmt.Sprintf("%s held at %s after rolling back %s. ", item.Source, item.Hold.Pin, item.Hold.Rejected)
-			if item.Status == OutdatedHeld {
-				rows = append(rows, row+"No newer release is available.")
+			row := item.status.description() + "."
+			if item.Status == OutdatedBeyondBarrier {
+				row += " " + diagnostic.Escape(item.LatestTag) + " is available.\nRun " + item.ResumeCommand
 			} else {
-				command := dependencyCommand("acr resume", project, item.Source)
-				rows = append(rows, row+item.LatestTag+" is available.\nRun "+command)
+				if item.Hold != nil && (item.LatestTag == item.Hold.Rejected || tagProvenNotNewer(item.LatestTag, item.Hold.Rejected)) {
+					row += " No newer release is available."
+				} else {
+					row += " The rollback hold still applies."
+				}
+				if item.status.Locked == nil {
+					row += " " + item.status.lockRemedy(project)
+				}
 			}
+			rows = append(rows, row)
 		case OutdatedLocal:
-			local = append(local, item.noticeText)
+			local = append(local, item.status.listRow(project))
 		case OutdatedVendored:
-			vendored = append(vendored, fmt.Sprintf("%s (%s, %s)\nrun 'acr migrate tessl --map <ws>/<pkg>=github:owner/repo'", item.Source, item.CurrentTag, item.CurrentContentHash))
+			vendored = append(vendored, item.status.listRow(project)+"\nTo track an upstream release, map this vendored package to its published repository during Tessl migration.")
 		}
 	}
 	message := "All dependencies tracking 'latest' are current."
@@ -341,7 +354,7 @@ func outdatedMessage(report OutdatedReport, project string) string {
 	case report.Declared == 0:
 		message = "No dependencies declared.\nNothing to check."
 	case report.LatestTracked == 0 && len(local) != 0:
-		message = "No dependencies track 'latest'.\nLocal paths are not tracked upstream."
+		message = "No dependencies track 'latest'."
 	case report.LatestTracked == 0:
 		message = "No dependencies track 'latest'.\nEvery declaration is pinned or vendored."
 	}
@@ -416,48 +429,86 @@ func listMessage(statuses []DependencyStatus, project string) string {
 	if len(statuses) == 0 {
 		return "No dependencies declared."
 	}
-	var builder strings.Builder
-	for index, status := range statuses {
-		if index != 0 {
-			builder.WriteByte('\n')
-		}
-		declaration, locked := status.Declaration, status.Locked
-		builder.WriteString(declaration.Source)
-		switch {
-		case locked == nil:
-			builder.WriteString(" (not locked)")
-		case locked.Kind == ResolutionVendor:
-			fmt.Fprintf(&builder, " vendored %s %s", locked.PackageVersion, locked.ContentHash)
-			continue
-		case locked.Kind == ResolutionLocal:
-			fmt.Fprintf(&builder, " %s", locked.PackageVersion)
-		case locked.Kind == ResolutionCommit && locked.PackageVersion != "":
-			fmt.Fprintf(&builder, " %s (commit %s)", locked.PackageVersion, locked.Commit)
-		default:
-			fmt.Fprintf(&builder, " %s", locked.Reference())
-		}
-		switch {
-		case declaration.Requested == RequestedLocal:
-			authorization := "authorized on this machine"
-			if !status.localAuthorized {
-				authorization = "not authorized on this machine"
-			}
-			fmt.Fprintf(&builder, " from %s (%s). Keep this machine-specific entry in %s and %s out of commits.",
-				diagnostic.Escape(declaration.Path), authorization, ProjectFilename, LockFilename)
-		case declaration.Hold != nil && locked == nil:
-			fmt.Fprintf(&builder, " (held at %s after rolling back %s)", declaration.Hold.Pin, declaration.Hold.Rejected)
-		case declaration.Hold != nil:
-			fmt.Fprintf(&builder, " (held after rolling back %s)", declaration.Hold.Rejected)
-		case declaration.Requested == "latest":
-			builder.WriteString(" (tracks latest)")
-		case locked != nil && locked.Reference() == declaration.Requested:
-			builder.WriteString(" (pinned)")
-		default:
-			fmt.Fprintf(&builder, " (pinned to %s)", declaration.Requested)
-		}
-		if locked == nil {
-			fmt.Fprintf(&builder, " Run %s", dependencyCommand("acr install", project))
-		}
+	rows := make([]string, 0, len(statuses))
+	for _, status := range statuses {
+		rows = append(rows, status.listRow(project))
 	}
-	return builder.String()
+	return strings.Join(rows, "\n")
+}
+
+func (status DependencyStatus) installed() string {
+	locked := status.Locked
+	switch {
+	case locked == nil:
+		return "not locked"
+	case locked.Kind == ResolutionLocal:
+		return diagnostic.Escape(locked.PackageVersion)
+	case locked.Kind == ResolutionCommit && locked.PackageVersion != "":
+		return fmt.Sprintf("%s (commit %s)", diagnostic.Escape(locked.PackageVersion), diagnostic.Escape(locked.Commit))
+	default:
+		return diagnostic.Escape(locked.Reference())
+	}
+}
+
+func (status DependencyStatus) description() string {
+	d := status.Declaration
+	row := diagnostic.Escape(d.Source) + " "
+	installed := status.installed()
+	if d.Requested == "vendored" {
+		if status.Locked == nil {
+			return row + "vendored (not locked)"
+		}
+		return row + "vendored " + installed + " " + diagnostic.Escape(status.Locked.ContentHash)
+	}
+	if status.Locked == nil {
+		installed = "(" + installed + ")"
+	}
+	row += installed
+	switch {
+	case d.Requested == RequestedLocal:
+		row += " from " + diagnostic.Escape(d.Path)
+		authorization := "authorized on this machine"
+		if status.localAuthErr != nil {
+			authorization = "not authorized on this machine"
+		}
+		row += " (" + authorization + "). Keep this machine-specific entry in " + ProjectFilename + " and " + LockFilename + " out of commits."
+		if status.localAuthErr != nil {
+			row += "\n" + diagnostic.AdviceText(status.localAuthErr)
+		}
+		return row
+	case d.Hold != nil:
+		if status.Locked == nil || !lockMatchesReference(*status.Locked, d.Hold.Pin) {
+			return row + " (requested hold at " + diagnostic.Escape(d.Hold.Pin) + " after rolling back " + diagnostic.Escape(d.Hold.Rejected) + ")"
+		}
+		return row + " (held after rolling back " + diagnostic.Escape(d.Hold.Rejected) + ")"
+	case d.Requested == "latest":
+		return row + " (tracks latest)"
+	case status.Locked != nil && status.Locked.Reference() == d.Requested:
+		return row + " (pinned)"
+	default:
+		return row + " (pinned to " + diagnostic.Escape(d.Requested) + ")"
+	}
+}
+
+func (status DependencyStatus) listRow(project string) string {
+	row := status.description()
+	if status.Locked == nil && status.localAuthErr == nil {
+		row += " " + status.lockRemedy(project)
+	}
+	return row
+}
+
+func (status DependencyStatus) lockRemedy(project string) string {
+	d := status.Declaration
+	if strings.HasPrefix(d.Source, "tessl:") {
+		if d.Hold != nil {
+			return "Restore the reviewed lock to retain the rollback hold."
+		}
+		return "Restore the reviewed lock or run " + cli.ProjectCommand(project, cli.CommandInstall, d.Source+"@"+d.Requested)
+	}
+	command := cli.ProjectCommand(project, cli.CommandInstall)
+	if d.Requested == "vendored" {
+		return "Restore the reviewed vendored tree and lock, or rebuild the lock from the complete tree with " + command
+	}
+	return "Run " + command
 }

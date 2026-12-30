@@ -41,17 +41,29 @@ func RecoveryCommand(ctx context.Context, command Command, agents []string) stri
 	if command == CommandInit && len(agents) > 0 && !slices.Contains(args, "--non-interactive") {
 		args = append(args, "--non-interactive")
 	}
-	projectArg := -1
-	if line.project != "" {
-		args = append(args, "--project", line.project)
-		projectArg = len(args) - 1
-	}
+	var operands []string
 	if command == line.command && len(line.operands) > 0 {
-		args = append(args, "--")
-		args = append(args, line.operands...)
+		operands = append([]string{"--"}, line.operands...)
 	}
+	return formatRecovery(args, line.project, operands)
+}
+
+// ProjectCommand formats a suggested operation for one selected project.
+func ProjectCommand(project string, command Command, operands ...string) string {
+	return formatRecovery(append([]string{"acr", string(command)}, operands...), project, nil)
+}
+
+func formatRecovery(args []string, project string, trailing []string) string {
 	for i, word := range args {
-		args[i] = recoveryWord(word, i == projectArg)
+		args[i] = recoveryWord(word, false)
+	}
+	if strings.HasPrefix(project, "-") {
+		args = append(args, "--project="+recoveryWord(project, false))
+	} else if project != "" {
+		args = append(args, "--project", recoveryWord(project, true))
+	}
+	for _, word := range trailing {
+		args = append(args, recoveryWord(word, false))
 	}
 	return strings.Join(args, " ")
 }

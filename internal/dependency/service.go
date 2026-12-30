@@ -114,7 +114,7 @@ type DependencyStatus struct {
 	Locked             *LockedDependency `json:"locked,omitempty"`
 
 	localAuthorizationText string
-	localAuthorized        bool
+	localAuthErr           error
 }
 
 // OutdatedStatus classifies one reported latest declaration.
@@ -148,6 +148,7 @@ type OutdatedDependency struct {
 	Notice             string         `json:"notice,omitempty"`
 
 	noticeText string
+	status     DependencyStatus
 }
 
 // NoticeText is the text form of Notice, with its advice on separate lines.
@@ -556,17 +557,17 @@ func (service *Service) List(root string) ([]DependencyStatus, error) {
 	}
 	statuses := make([]DependencyStatus, 0, len(state.Project.Dependencies))
 	for _, declaration := range state.Project.Dependencies {
-		status := DependencyStatus{Declaration: declaration}
-		if declaration.Requested == RequestedLocal {
-			status.LocalAuthorization, status.localAuthorizationText, status.localAuthorized = localNotice(root, declaration)
-		}
-		if index, exists := findLock(state.Lock.Dependencies, declaration.Source); exists {
-			locked := state.Lock.Dependencies[index]
-			status.Locked = &locked
-		}
-		statuses = append(statuses, status)
+		statuses = append(statuses, describeDependency(root, state, declaration))
 	}
 	return statuses, nil
+}
+
+func describeDependency(root string, state State, declaration Declaration) DependencyStatus {
+	status := DependencyStatus{Declaration: declaration, Locked: lockFor(state, declaration.Source)}
+	if declaration.Requested == RequestedLocal {
+		status.LocalAuthorization, status.localAuthorizationText, status.localAuthErr = localNotice(root, declaration, status.Locked != nil)
+	}
+	return status
 }
 
 // OutdatedReport carries the rows an update would act on alongside the two
@@ -600,21 +601,18 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 	report := OutdatedReport{Declared: len(state.Project.Dependencies)}
 	var result []OutdatedDependency
 	for _, declaration := range state.Project.Dependencies {
-		if declaration.Requested == RequestedLocal {
-			item := OutdatedDependency{Source: declaration.Source, Path: declaration.Path, Status: OutdatedLocal}
-			item.Notice, item.noticeText = LocalNotice(root, declaration)
-			if locked := lockFor(state, declaration.Source); locked != nil {
-				item.CurrentTag = locked.PackageVersion
-				item.CurrentContentHash = locked.ContentHash
+		status := describeDependency(root, state, declaration)
+		existing := status.Locked
+		item := OutdatedDependency{Source: declaration.Source, status: status}
+		if declaration.Requested == RequestedLocal || declaration.Requested == "vendored" {
+			item.Status = OutdatedVendored
+			if declaration.Requested == RequestedLocal {
+				item.Status = OutdatedLocal
+				item.Path = declaration.Path
+				item.Notice, item.noticeText = status.LocalAuthorization, status.localAuthorizationText
 			}
-			result = append(result, item)
-			continue
-		}
-		if scheme, _ := SourceScheme(declaration.Source); scheme == SchemeVendor {
-			item := OutdatedDependency{Source: declaration.Source, Status: OutdatedVendored}
-			if index, exists := findLock(state.Lock.Dependencies, declaration.Source); exists {
-				item.CurrentTag = state.Lock.Dependencies[index].PackageVersion
-				item.CurrentContentHash = state.Lock.Dependencies[index].ContentHash
+			if existing != nil {
+				item.CurrentTag, item.CurrentContentHash = existing.PackageVersion, existing.ContentHash
 			}
 			result = append(result, item)
 			continue
@@ -627,9 +625,9 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 		if err != nil {
 			return OutdatedReport{}, &ResolutionError{Source: declaration.Source, LatestLookup: true, Err: err}
 		}
-		existing := lockFor(state, declaration.Source)
+		item.Status = OutdatedUpdate
 		if candidate.commit != "" {
-			item := OutdatedDependency{Source: declaration.Source, Status: OutdatedUpdate, LatestCommit: candidate.commit}
+			item.LatestCommit = candidate.commit
 			if existing != nil {
 				if existing.Commit == candidate.commit {
 					continue
@@ -640,7 +638,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			continue
 		}
 		if version := candidate.packageVersion(); version != "" {
-			item := OutdatedDependency{Source: declaration.Source, Status: OutdatedUpdate, LatestTag: version}
+			item.LatestTag = version
 			if existing != nil {
 				item.CurrentTag = existing.PackageVersion
 			}
@@ -648,8 +646,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 				item.Status, item.Hold = OutdatedHeld, cloneHold(hold)
 				if tagStrictlyNewer(version, hold.Rejected) {
 					item.Status = OutdatedBeyondBarrier
-					item.ResumeCommand = "acr resume " + declaration.Source
-					item.Notice, item.noticeText = resumeSuggestion(declaration.Source, hold, version)
+					item.describeResume(root)
 				}
 			} else {
 				if err := checkVersionRegression(existing, version); err != nil {
@@ -663,12 +660,12 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			continue
 		}
 		release := candidate.github
-		outdated := OutdatedDependency{Source: declaration.Source, Status: OutdatedUpdate, LatestTag: release.Tag, LatestCommit: commit}
+		item.LatestTag, item.LatestCommit = release.Tag, commit
 		current := false
 		if existing != nil {
-			outdated.CurrentTag = existing.Tag
-			outdated.CurrentCommit = existing.Commit
-			current = outdated.CurrentCommit == outdated.LatestCommit && outdated.CurrentTag == outdated.LatestTag && existing.ReleaseID == release.ID
+			item.CurrentTag = existing.Tag
+			item.CurrentCommit = existing.Commit
+			current = item.CurrentCommit == item.LatestCommit && item.CurrentTag == item.LatestTag && existing.ReleaseID == release.ID
 		}
 		if current && declaration.Hold == nil {
 			continue
@@ -693,20 +690,22 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			return OutdatedReport{}, fmt.Errorf("resolve hold for %s: decision cannot both skip and pin", declaration.Source)
 		}
 		if decision.Skip || decision.Pin != nil {
-			outdated.Status = OutdatedHeld
-			outdated.Hold = cloneHold(declaration.Hold)
+			item.Status = OutdatedHeld
+			item.Hold = cloneHold(declaration.Hold)
 			if decision.Notice != "" {
-				outdated.Status = OutdatedBeyondBarrier
-				outdated.ResumeCommand = "acr resume " + declaration.Source
-				outdated.Notice, outdated.noticeText = decision.Notice, decision.NoticeText
+				item.Status = OutdatedBeyondBarrier
+				item.describeResume(root)
+				if !projectPolicy {
+					item.Notice, item.noticeText = decision.Notice, decision.NoticeText
+				}
 			}
-			result = append(result, outdated)
+			result = append(result, item)
 			continue
 		}
 		if current {
 			continue
 		}
-		result = append(result, outdated)
+		result = append(result, item)
 	}
 	sort.Slice(result, func(left, right int) bool { return result[left].Source < result[right].Source })
 	report.Dependencies = result
@@ -808,7 +807,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				return State{}, resolveOutcome{}, err
 			}
 			if locked.Source != declaration.Source {
-				return State{}, resolveOutcome{}, localError(cli.CodeLocalSourceChanged, declaration, fmt.Errorf("manifest identifies %s", cli.DiagnosticToken(locked.Source)))
+				return State{}, resolveOutcome{}, localError(root, cli.CodeLocalSourceChanged, declaration, fmt.Errorf("manifest identifies %s", cli.DiagnosticToken(locked.Source)))
 			}
 			locked.Path = declaration.Path
 			locks = append(locks, locked)

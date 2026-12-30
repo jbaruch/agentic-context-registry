@@ -237,7 +237,7 @@ func TestSkillsSHCLI(t *testing.T) {
 	run(0, "install", gitPkg.source, "--lock-only")
 	run(0, "realize")
 	run(0, "check")
-	if output := run(0, "list"); !strings.Contains(output, skillSource+"@latest") || !strings.Contains(output, a) {
+	if output := run(0, "list"); !strings.Contains(output, skillSource+" "+a+" (tracks latest)") {
 		t.Fatal(output)
 	}
 	skillName, err := adapter.NativeArtifactName(skillSource, "advocate")
@@ -480,7 +480,7 @@ func TestSkillsSHNumericIdentityRefusesUninstall(t *testing.T) {
 					if err := dependency.WriteState(root, state); err != nil {
 						t.Fatal(err)
 					}
-					if out := ffaRun(t, remote, root, 0, "list"); !strings.Contains(out, skillSource+"@"+pin.text) {
+					if out := ffaRun(t, remote, root, 0, "list"); !strings.Contains(out, skillSource+" "+pin.text+" (pinned)") {
 						t.Fatal(out)
 					}
 					return

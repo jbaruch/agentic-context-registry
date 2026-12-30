@@ -217,6 +217,6 @@ func semverForm(tag string) string {
 func resumeSuggestion(source string, hold *Hold, candidateTag string) (message, text string) {
 	held := fmt.Sprintf("%s is held at %s after %s was rejected", source, hold.Pin, cli.DiagnosticToken(hold.Rejected))
 	newer := cli.DiagnosticToken(candidateTag) + " is newer than the barrier."
-	advice := fmt.Sprintf("Review it, then run 'acr resume %s' to resume latest.", source)
+	advice := fmt.Sprintf("Review it, then run '%s' to resume latest.", cli.ProjectCommand("", cli.CommandResume, source))
 	return held + "; " + newer + " " + advice, held + "\n" + newer + "\n" + advice
 }

@@ -194,7 +194,7 @@ func TestOutdatedReportsVendoredAsNonActionable(t *testing.T) {
 		t.Fatalf("outdated = %#v", rows)
 	}
 	message := outdatedMessage(report, ".")
-	if !strings.Contains(message, "Vendored (not tracked upstream):") || !strings.Contains(message, "acr migrate tessl --map <ws>/<pkg>=github:owner/repo") {
+	if !strings.Contains(message, "Vendored (not tracked upstream):") || strings.Contains(message, "<ws>") || !strings.Contains(message, "published repository") {
 		t.Fatalf("message = %q", message)
 	}
 }

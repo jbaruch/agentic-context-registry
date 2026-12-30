@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -69,8 +71,8 @@ func TestOutdatedTextSummaryCountsActionableRowsSeparately(t *testing.T) {
 	}
 	for _, want := range []string{
 		siblingSourc + " v2.0.0 -> v2.1.0\nRun acr update " + siblingSourc + " --project '" + root + "'",
-		heldSource + " held at " + heldTag + " after rolling back " + rejectedTag,
-		"github:owner/beyond held at " + heldTag + " after rolling back " + rejectedTag + ". v1.4.1 is available.\nRun acr resume github:owner/beyond --project '" + root + "'",
+		heldSource + " " + heldTag + " (held after rolling back " + rejectedTag + ")",
+		"github:owner/beyond " + heldTag + " (held after rolling back " + rejectedTag + "). v1.4.1 is available.\nRun acr resume github:owner/beyond --project '" + root + "'",
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("outdated = %q, missing %q", output, want)
@@ -111,7 +113,7 @@ func TestOutdatedTextSummaryReportsAHeldOnlyProject(t *testing.T) {
 		t.Fatalf("Run(outdated) exit = %d, stderr = %q", exitCode, stderr.String())
 	}
 	output := stdout.String()
-	want := heldSource + " held at " + heldTag + " after rolling back " + rejectedTag + ". No newer release is available."
+	want := heldSource + " " + heldTag + " (held after rolling back " + rejectedTag + "). No newer release is available."
 	if strings.TrimSpace(output) != want {
 		t.Fatalf("outdated = %q, want %q", output, want)
 	}
@@ -136,6 +138,7 @@ func TestHoldJSONStdoutDistinctFromTextNotices(t *testing.T) {
 				Source        string `json:"source"`
 				Status        string `json:"status"`
 				ResumeCommand string `json:"resumeCommand"`
+				Notice        string `json:"notice"`
 				Hold          *struct {
 					Pin      string `json:"pin"`
 					Rejected string `json:"rejected"`
@@ -160,7 +163,7 @@ func TestHoldJSONStdoutDistinctFromTextNotices(t *testing.T) {
 				t.Fatalf("held row = %#v", row)
 			}
 		case "beyond-barrier":
-			if row.Hold == nil || row.ResumeCommand == "" {
+			if row.Hold == nil || row.ResumeCommand != "acr resume "+row.Source+" --project '"+root+"'" || !strings.Contains(row.Notice, row.ResumeCommand) {
 				t.Fatalf("beyond-barrier row = %#v", row)
 			}
 		default:
@@ -333,4 +336,154 @@ func TestChangeMessagesNameHeldAndResumedDependencies(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestUnlockedDescriptions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ source, request, want string }{
+		{"tessl:owner/plugin", "1.2.3", "acr install tessl:owner/plugin@1.2.3"},
+		{"tessl:owner/plugin", "latest", "acr install tessl:owner/plugin@latest"},
+		{"vendor:owner/plugin", "vendored", "vendored (not locked)"},
+	} {
+		row := DependencyStatus{Declaration: Declaration{Source: tc.source, Requested: tc.request}}
+		got := listMessage([]DependencyStatus{row}, "-demo")
+		if !strings.Contains(got, tc.want) || !strings.Contains(got, "--project=-demo") {
+			t.Errorf("%s: %s", tc.source, got)
+		}
+	}
+}
+
+func TestProjectControlCharactersInRecovery(t *testing.T) {
+	t.Parallel()
+	row := DependencyStatus{Declaration: Declaration{Source: heldSource, Requested: "latest"}}
+	got := listMessage([]DependencyStatus{row}, "-bad\nproj")
+	if strings.Contains(got, "\n") || !strings.Contains(got, "--project=") || !strings.Contains(got, `\012`) {
+		t.Fatal(got)
+	}
+}
+
+func TestReleaseIdentityInReports(t *testing.T) {
+	t.Parallel()
+	root, remote := mixedOutdatedProject(t)
+	state, err := LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, found := findLock(state.Lock.Dependencies, siblingSourc)
+	if !found {
+		t.Fatal("missing sibling lock")
+	}
+	locked := &state.Lock.Dependencies[index]
+	const tag = "v2\nBAD\x1b"
+	locked.Tag = tag
+	if err := WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	remote.latest[siblingSourc] = Release{ID: 6, Tag: tag}
+	for _, commit := range []string{strings.Repeat("2", 40), locked.Commit} {
+		remote.commits[siblingSourc+"@refs/tags/"+tag] = commit
+		for _, cmd := range []string{"list", "outdated"} {
+			var out, stderr bytes.Buffer
+			if exit := cli.New(&out, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(t.Context(), []string{cmd, "--project", root}); exit != 0 {
+				t.Fatal(stderr.String())
+			}
+			got := out.String()
+			if strings.Contains(got, tag) || !strings.Contains(got, `v2\u000aBAD\u001b`) {
+				t.Errorf("%s: %q", cmd, got)
+			}
+			if cmd != "outdated" {
+				continue
+			}
+			want := "(republished release)"
+			if commit != locked.Commit {
+				want = "(" + locked.Commit + ") -> " + `v2\u000aBAD\u001b` + " (" + commit + ")"
+			}
+			if !strings.Contains(got, want) {
+				t.Errorf("identity change: %s", got)
+			}
+		}
+	}
+}
+
+func TestUnlockedHoldWithoutReleaseOrder(t *testing.T) {
+	t.Parallel()
+	root, remote := mixedOutdatedProject(t)
+	state, err := LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range state.Project.Dependencies {
+		if state.Project.Dependencies[i].Source == heldSource {
+			state.Project.Dependencies[i].Hold.Rejected = "stable"
+		}
+	}
+	state.Lock.Dependencies = nil
+	if err := WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	report, err := NewApplication(remote).service.OutdatedReport(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := outdatedMessage(report, root)
+	if !strings.Contains(got, heldSource+" (not locked)") || strings.Contains(got, "No newer release") || !strings.Contains(got, "stable") {
+		t.Fatal(got)
+	}
+}
+
+func TestLocalReportsShareInstalledAndRecoveryDetails(t *testing.T) {
+	project, source, service, remote := localFixture(t)
+	named := filepath.Join(source, "My Plugin")
+	if err := os.Mkdir(named, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExtractPackageArchive(packageArchive(t, "1.0.0", "original\n"), named); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.InstallLocal(t.Context(), project, named, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(named, named+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	statuses, err := service.List(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := listMessage(statuses, project); !strings.Contains(got, "local_source_unavailable") || !strings.Contains(got, "Restore the local directory") {
+		t.Errorf("moved directory: %s", got)
+	}
+	if err := os.Rename(named+".moved", named); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_STATE_HOME", filepath.Join(project, "state"))
+	statuses, err = service.List(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := listMessage(statuses, project); !strings.Contains(got, "ACR_STATE_HOME must be outside the project") || strings.Contains(got, "acr install") {
+		t.Errorf("unusable store: %s", got)
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	for _, version := range []string{"1.0.0", "not locked"} {
+		if version == "not locked" {
+			if err := os.Remove(filepath.Join(project, LockFilename)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, cmd := range []string{"list", "outdated"} {
+			var out, stderr bytes.Buffer
+			if exit := cli.New(&out, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(t.Context(), []string{cmd, "--project", project}); exit != 0 {
+				t.Fatal(stderr.String())
+			}
+			for _, want := range []string{version, "not authorized", "acr install 'file:" + named + "' --project '" + project + "'", "local_source_unauthorized"} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("%s: missing %q in %q", cmd, want, out.String())
+				}
+			}
+		}
+	}
 }
