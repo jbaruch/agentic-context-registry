@@ -102,6 +102,8 @@ func authorizeRootRecovery(root *os.Root, pendingOnly bool) (err error) {
 				if conflict := committed.CommittedLockDecodeConflict(contents, decodeErr); conflict != nil {
 					return conflict
 				}
+			} else {
+				decodeErr = &ProjectDecodeError{contents: contents, err: decodeErr}
 			}
 			return diagnostic.WithAdvice(fmt.Errorf("inspect %s before recovery: %w", name, decodeErr), "for a local plugin run 'acr install file:PATH' to authorize and repair explicitly")
 		}

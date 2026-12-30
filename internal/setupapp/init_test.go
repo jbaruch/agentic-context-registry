@@ -18,7 +18,9 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -124,6 +126,50 @@ func loadedProject(t *testing.T, root string) dependency.Project {
 		t.Fatal(err)
 	}
 	return state.Project
+}
+
+func TestMalformedProjectReportsOneRepair(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"init"}, {"install"}, {"uninstall", "github:example/plugin"}, {"realize"}} {
+		t.Run(args[0], func(t *testing.T) {
+			root := configuredProject(t, "agents: [\n")
+			before := hashTree(t, root)
+			app := lockpolicy.NewApplication(installedApplication(realizeapp.NewApplication(nil), yesPrompter(), nil))
+			_, stderr, exit := runSetupCLI(t, app, append(args, "--project", root)...)
+			if exit != cli.ExitOperational || strings.Count(stderr, "agents.yaml") != 1 ||
+				strings.Count(stderr, "yaml: line") != 1 || !strings.Contains(stderr, "acr "+args[0]+" --project") ||
+				strings.Contains(stderr, "lockfile ignore rule") || strings.Contains(stderr, "Report persistent") {
+				t.Fatalf("exit %d, want one YAML diagnostic and retry: %s", exit, stderr)
+			}
+			if after := hashTree(t, root); !reflect.DeepEqual(before, after) {
+				t.Fatalf("project changed: %v -> %v", before, after)
+			}
+		})
+	}
+}
+
+func TestFirstInitReportsWrittenFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	app := lockpolicy.NewApplication(NewApplication(nil, &recordingPrompter{}, setup.Host{}))
+	args := []string{"init", "--project", root, "--agent", "codex", "--freshness", "none"}
+	stdout, stderr, exit := runSetupCLI(t, app, append(args, "--dry-run")...)
+	if exit != cli.ExitSuccess || strings.Contains(stdout, "Wrote") || len(hashTree(t, root)) != 0 {
+		t.Fatalf("preview changed the project or claimed a write: %s%s", stdout, stderr)
+	}
+	stdout, stderr, exit = runSetupCLI(t, app, args...)
+	if exit != cli.ExitSuccess {
+		t.Fatal(stderr)
+	}
+	for _, name := range []string{dependency.ProjectFilename, dependency.LockFilename, lockpolicy.IgnorePath} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil || !strings.Contains(stdout, name) {
+			t.Errorf("expected %s on disk and in %q, stat error = %v", name, stdout, err)
+		}
+	}
+	stdout, stderr, exit = runSetupCLI(t, app, args...)
+	if exit != cli.ExitSuccess || strings.Contains(stdout, dependency.LockFilename) {
+		t.Fatalf("unchanged init reported a write or failed: %s%s", stdout, stderr)
+	}
 }
 
 func TestInitPreselectsDetectedAgentsOnAFreshProject(t *testing.T) {
@@ -263,6 +309,9 @@ func TestInitFreshnessPromptDefaultsToInstall(t *testing.T) {
 
 			if exitCode != cli.ExitSuccess {
 				t.Fatalf("%s init exit = %d, stderr = %q", name, exitCode, stderr)
+			}
+			if len(test.args) == 0 && !strings.Contains(questions.String(), "download updates and refresh agent files") {
+				t.Errorf("default policy needs a plain explanation: %s", questions.String())
 			}
 			if got := loadedProject(t, root).Freshness; got != "install" {
 				t.Fatalf("%s freshness = %q, want install", name, got)

@@ -56,13 +56,21 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	}
 	defer root.Close()
 	// State the command cannot load is the command's to refuse.
-	before, _, _ := dependency.LoadRootStateFiles(root)
+	before, _, beforeErr := dependency.LoadRootStateFiles(root)
 	result, commandErr := application.inner.Execute(ctx, invocation)
 	if err := realize.VerifyProjectRoot(root); err != nil {
 		return result, applyError(commandErr, err)
 	}
 	after, files, err := dependency.LoadRootStateFiles(root)
 	if err != nil {
+		// Recovery has its own reader. Only collapse failures of the same live
+		// project file, so a new post-command failure still gets reported.
+		var repeated *dependency.ProjectDecodeError
+		failure, ok := errors.AsType[*cli.Error](commandErr)
+		if ok && errors.As(err, &repeated) && errors.Is(beforeErr, repeated) && errors.Is(commandErr, repeated) {
+			retry := cli.RecoveryCommand(ctx, invocation.Command, nil)
+			return result, cli.NewActionableError(*failure).WithMessage("Could not load %s: %s\nFix the YAML, then run %s.", dependency.ProjectFilename, repeated, retry)
+		}
 		return result, applyError(commandErr, err)
 	}
 	// Resolution can now fail before first-install setup is stored. Report an

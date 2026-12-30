@@ -72,8 +72,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		// The command's typed error renders alone, so the kept yes gets a notice.
 		result.Notices = append(result.Notices, application.notRealizedNotice(invocation.ProjectDirectory, accepted))
 	}
+	// A failed offer and the command can both report the same unreadable project.
+	var invalid *dependency.ProjectDecodeError
 	switch {
-	case changed != nil:
+	case changed != nil && !errors.As(err, &invalid):
 		result.Notices = append(result.Notices, changed...)
 	case application.reportsUnselected(invocation) && ((err == nil && result.ExitCode == cli.ExitSuccess) || reportsDrift(err)):
 		contents := result.PackageContents

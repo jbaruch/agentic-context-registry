@@ -38,6 +38,9 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 		return cli.Result{}, setupError(err)
 	}
 	response := cli.Result{Message: initMessage(ctx, result, invocation.DryRun), Value: result}
+	if !configured && result.Changed && !invocation.DryRun {
+		response.Message = "Wrote " + dependency.ProjectFilename + " and " + dependency.LockFilename + ".\n" + response.Message
+	}
 	if result.InstructionNotice != "" {
 		response.Notices = []cli.Notice{{Code: "instruction_migration_skipped", Message: result.InstructionNotice}}
 	}
@@ -551,7 +554,7 @@ func freshnessQuestion() Question {
 		Prompt: "What should ACR do at session start?",
 		Kind:   QuestionSingleChoice,
 		Options: []Option{
-			{Value: string(cli.FreshnessInstall), Label: "install — reconcile latest dependencies and realize them", Selected: true},
+			{Value: string(cli.FreshnessInstall), Label: "install — download updates and refresh agent files", Selected: true},
 			{Value: string(cli.FreshnessOutdated), Label: "outdated — report newer stable releases"},
 			{Value: string(cli.FreshnessNone), Label: "none — install no session-start hook"},
 		},

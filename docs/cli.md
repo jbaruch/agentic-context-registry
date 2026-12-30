@@ -541,9 +541,11 @@ See [Publishing packages](publishing.md) for archive normalization, release asse
 
 `acr init`, and the first `acr install SOURCE` of a project that has no `agents.yaml`, select the agents to realize for and one session-start freshness policy:
 
-1. `install` reconciles dependencies declared as `latest` and is the default.
+1. `install` downloads updates for packages set to `latest` and refreshes agent files. This is the default.
 2. `outdated` checks for updates.
 3. `none` installs no freshness hook.
+
+First-time `acr init` writes `agents.yaml` and `.agents/registry.lock` and reports each file it writes, including `.agents/.gitignore` when the lock policy changes it. If you change agents with packages already locked, run `acr realize` to generate their files. This step can download locked packages.
 
 Only `install` with tracking disabled ignores `.agents/registry.lock`. See [Committing the lockfile](dependencies.md#committing-the-lockfile).
 
