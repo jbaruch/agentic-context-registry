@@ -45,6 +45,9 @@ func evalVersion(ctx context.Context, executable, template, name string) (string
 	}
 	exe, args := scratchCommand(probe, executable, []string{"--version"})
 	env := isolatedEnv(probe)
+	if name == "GitHub Copilot CLI" {
+		env = append(env, copilotEnv(probe)...)
+	}
 	if name == "Claude Code" {
 		env = append(os.Environ(), env...)
 	}

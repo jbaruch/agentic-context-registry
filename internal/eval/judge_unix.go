@@ -27,6 +27,10 @@ func verdict(text string, criteria []criterion) (grade, error) {
 			Met *bool  `json:"met"`
 		} `json:"criteria"`
 	}
+	// Some agents introduce or fence the object. A list or second object still fails.
+	if start, end := strings.Index(text, "{"), strings.LastIndex(text, "}"); start >= 0 && end > start && !strings.ContainsAny(text[:start]+text[end+1:], "[]") {
+		text = text[start : end+1]
+	}
 	if json.Unmarshal([]byte(text), &response, json.RejectUnknownMembers(true)) != nil || len(response.Criteria) != len(criteria) {
 		return grade{}, errVerdict
 	}

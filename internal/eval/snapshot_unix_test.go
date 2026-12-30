@@ -50,14 +50,14 @@ func TestDirtyPreviewBeforeSpend(t *testing.T) {
 		t.Fatalf("stage fixture: %s: %v", out, err)
 	}
 	write(t, src, task, "Find a route.")
-	check := func() {
+	check := func(path string) {
 		t.Helper()
 		code, _, diag := invoke(t, src)
-		if code != 1 || !strings.Contains(diag, "Commit changes") {
+		if code != 1 || !strings.Contains(diag, "Commit changes") || !strings.Contains(diag, path) {
 			t.Fatalf("dirty preview: %d %s", code, diag)
 		}
 	}
-	check()
+	check("evals/a/task.md")
 	cmd = exec.CommandContext(t.Context(), "git", "-C", src, "restore", "--staged", "--", task)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("restore fixture index: %s: %v", out, err)
@@ -70,25 +70,38 @@ func TestDirtyPreviewBeforeSpend(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, src, "hooks/check.sh", strings.ReplaceAll(string(original), "\n", "\r\n"))
-	check()
+	check("hooks/check.sh")
 	write(t, src, "hooks/check.sh", string(original))
 	if err := os.Chmod(hook, 0644); err != nil {
 		t.Fatal(err)
 	}
-	check()
+	check("hooks/check.sh")
 	if err := os.Chmod(hook, 0755); err != nil {
 		t.Fatal(err)
 	}
 	write(t, src, ".git/info/exclude", "skills/search/private.txt\n")
 	write(t, src, "skills/search/private.txt", "untracked")
-	check()
+	check("skills/search/private.txt")
 	if err := os.Remove(filepath.Join(src, "skills/search/private.txt")); err != nil {
 		t.Fatal(err)
 	}
 	write(t, src, ".git/info/exclude", "evals/draft/\n")
 	write(t, src, "evals/draft/task.md", "draft")
 	write(t, src, "evals/draft/criteria.json", rubric)
-	check()
+	check("evals/draft/criteria.json")
+}
+
+func TestCommittedInvalidManifest(t *testing.T) {
+	source := checkout(t, "a")
+	if err := os.RemoveAll(filepath.Join(source, "skills/search")); err != nil {
+		t.Fatal(err)
+	}
+	commitFixture(t, source)
+	_, _, err := previewSuite(t.Context(), cli.Invocation{}, source)
+	var failure *cli.Error
+	if !errors.As(err, &failure) || failure.Field != "artifacts.skills[0].path" || failure.Code != "path_not_found" {
+		t.Fatalf("got %+v", err)
+	}
 }
 
 func TestSnapshotKeepsLiteralGitInputs(t *testing.T) {

@@ -48,7 +48,8 @@ func prepareCursor(ctx context.Context, executable, dir string, rev revision, re
 		models := agentexec.Models{}
 		var init bool
 		return runIsolatedInput(ctx, scratchCommand, executable, in, workspace, args, env, bytes.NewReader(in.prompt), in.role == solve, func(r io.Reader) (invocationResult, error) {
-			err := readNativeStream(r, func(line []byte) (bool, error) {
+			err := readNativeStream(r, &out, func(stream *agentexec.Stream) (bool, error) {
+				line := stream.Bytes()
 				var e struct {
 					Type, Subtype, Model string
 					Message              jsontext.Value
@@ -85,15 +86,19 @@ func prepareCursor(ctx context.Context, executable, dir string, rev revision, re
 						out.recordRead(in, skills, e.Tool.Read.Args.Path)
 					}
 				case "error":
-					return false, agentexec.NativeFailure("cursor", e.Type, string(line))
-				case "user", "thinking", "usage", "connection", "retry":
+					stream.RememberFailure(agentexec.NativeFailure("cursor", e.Type, string(line)))
+				case "retry", "connection":
+					if e.Type == "retry" || e.Subtype == "reconnecting" {
+						stream.RememberFailure(agentexec.NativeFailure("cursor", e.Type, string(line)))
+					}
+				case "user", "thinking", "usage":
 				case "result":
 					if e.Subtype != "success" || e.Failed || e.Result == nil {
 						var message string
 						if e.Result != nil {
 							message = *e.Result
 						}
-						return false, agentexec.NativeFailure("cursor", e.Subtype, message)
+						return false, stream.Failed(agentexec.NativeFailure("cursor", e.Subtype, message))
 					}
 					if !init || len(*e.Result) > maxFileBytes {
 						return false, errRunnerPolicy

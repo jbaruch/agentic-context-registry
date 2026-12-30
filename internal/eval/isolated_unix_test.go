@@ -38,6 +38,14 @@ func TestNativeFailureStopsSpending(t *testing.T) {
 	const team = "You’ve hit your team’s API rate limit. Ask a team admin to purchase more credits for higher limits, or try again later."
 	const contextLimit = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying."
 	testNativeFailures(t, []nativeFailureCase{
+		{"stale answer", "copilot", `{"type":"assistant.message","data":{"content":"obsolete"}}
+{"type":"model.call_failure","data":{"errorMessage":"rate limit exceeded"}}
+{"type":"assistant.turn_retry"}
+{"type":"assistant.message","data":{"phase":"commentary","content":"working"}}
+{"type":"result","exitCode":0}`, "", "account", 1},
+		{"terminal diagnosis", "grok", `{"type":"retry","subtype":"starting"}
+{"type":"result","subtype":"error","is_error":true,"errors":["backend unavailable"]}`, "", "backend unavailable", 1},
+		{"unfinished retry", "grok", `{"type":"retry","subtype":"starting","message":"rate limit exceeded"}`, "", "account", 1},
 		{"rejected rate limit", "claude-code", `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}`, "", "account", 1},
 		{"account result", "claude-code", `{"type":"result","subtype":"error_max_turns","errors":["rate_limit"]}`, "", "account", 1},
 		{"unknown result", "claude-code", `{"type":"result","subtype":"error_during_execution","result":"unmapped route token=privatevalue"}`, "", "unmapped route", 1},

@@ -209,7 +209,7 @@ func readCodex(r io.Reader, paths map[string]string, in invocation) (invocationR
 			}
 			thread = true
 		case "turn.started":
-			if !thread || turn {
+			if !thread || turn && (answer || lines.Pending == nil) {
 				return invocationResult{}, invalid
 			}
 			turn = true
@@ -219,7 +219,8 @@ func readCodex(r io.Reader, paths map[string]string, in invocation) (invocationR
 			}
 			switch e.Item.Type {
 			case "error":
-				return invocationResult{}, agentexec.NativeFailure("codex", "", e.Message)
+				lines.RememberFailure(agentexec.NativeFailure("codex", "", e.Message))
+				out.answer, answer = "", false
 			case "todo_list", "reasoning":
 			case "agent_message":
 				if e.Type == "item.completed" && e.Item.Phase != "commentary" {
@@ -239,10 +240,16 @@ func readCodex(r io.Reader, paths map[string]string, in invocation) (invocationR
 			default:
 				return invocationResult{}, fmt.Errorf("%w: unexpected Codex tool; check CLI permissions", errRunnerPolicy)
 			}
-		case "error", "turn.failed":
-			return invocationResult{}, agentexec.NativeFailure("codex", "", strings.TrimSpace(e.Message+" "+e.Error.Message))
+		case "error":
+			lines.RememberFailure(agentexec.NativeFailure("codex", "", strings.TrimSpace(e.Message+" "+e.Error.Message)))
+			out.answer, answer = "", false
+		case "turn.failed":
+			return invocationResult{}, lines.Failed(agentexec.NativeFailure("codex", "", strings.TrimSpace(e.Message+" "+e.Error.Message)))
 		case "turn.completed":
 			if !turn || !answer {
+				if err := lines.Pending; err != nil {
+					return invocationResult{}, err
+				}
 				return invocationResult{}, invalid
 			}
 			done = true
@@ -250,11 +257,8 @@ func readCodex(r io.Reader, paths map[string]string, in invocation) (invocationR
 			return invocationResult{}, fmt.Errorf("%w: %s", invalid, agentexec.CleanDiagnostic(lines.Text()))
 		}
 	}
-	if err := lines.Err(); err != nil {
+	if err := lines.Finish(done, out.answer); err != nil {
 		return invocationResult{}, err
-	}
-	if !done {
-		return invocationResult{}, io.ErrUnexpectedEOF
 	}
 	out.model = models.Single("")
 	return out, nil

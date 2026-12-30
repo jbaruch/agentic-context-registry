@@ -46,15 +46,7 @@ func prepareCopilot(ctx context.Context, executable, dir string, rev revision, r
 // A fresh home for every prompt keeps sessions, personal skills and settings
 // out of the comparison. Only token authentication crosses this boundary.
 func runCopilot(ctx context.Context, executable string, skills map[string]string, in invocation) (invocationResult, error) {
-	home := filepath.Join(in.dir, ".tmp")
-	env := []string{"COPILOT_HOME=" + home + "/.copilot", "COPILOT_CACHE_HOME=" + home + "/.cache", "COPILOT_AUTO_UPDATE=false",
-		"PATH=/usr/bin:/bin", "COPILOT_PLUGIN_DIR_ONLY=true", "COPILOT_DISABLE_LOGIN_SHELL_ENV=1", "COPILOT_TELEMETRY_DISABLED=true"}
-	for _, key := range []string{"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
-		if token := os.Getenv(key); token != "" {
-			env = append(env, "COPILOT_GITHUB_TOKEN="+token)
-			break
-		}
-	}
+	env := copilotEnv(in.dir)
 	args := []string{"--output-format=json", "--stream=off", "--sync-session=off",
 		"--disable-builtin-mcps", "--no-ask-user", "--disallow-temp-dir", "--no-auto-update"}
 	if in.role == judge {
@@ -75,6 +67,19 @@ func runCopilot(ctx context.Context, executable string, skills map[string]string
 	})
 }
 
+func copilotEnv(dir string) []string {
+	home := filepath.Join(dir, ".tmp")
+	env := []string{"COPILOT_HOME=" + home + "/.copilot", "COPILOT_CACHE_HOME=" + home + "/.cache", "COPILOT_AUTO_UPDATE=false",
+		"COPILOT_PLUGIN_DIR_ONLY=true", "COPILOT_DISABLE_LOGIN_SHELL_ENV=1", "COPILOT_TELEMETRY_DISABLED=true"}
+	for _, key := range []string{"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
+		if token := os.Getenv(key); token != "" {
+			env = append(env, "COPILOT_GITHUB_TOKEN="+token)
+			break
+		}
+	}
+	return env
+}
+
 var errCopilotStream = errors.New("incomplete Copilot JSONL response; check CLI compatibility")
 
 func readCopilot(r io.Reader, skills map[string]string, in invocation) (invocationResult, error) {
@@ -91,14 +96,16 @@ func readCopilot(r io.Reader, skills map[string]string, in invocation) (invocati
 			Type string `json:"type"`
 			Exit *int   `json:"exitCode"`
 			Data struct {
-				Content   string `json:"content"`
-				Model     string `json:"model"`
-				Path      string `json:"path"`
-				Message   string `json:"message"`
-				ErrorType string `json:"errorType"`
-				Status    int    `json:"statusCode"`
-				Tools     []any  `json:"toolRequests"`
-				Skills    []struct {
+				Phase        string `json:"phase"`
+				Content      string `json:"content"`
+				Model        string `json:"model"`
+				Path         string `json:"path"`
+				Message      string `json:"message"`
+				ErrorMessage string `json:"errorMessage"`
+				ErrorType    string `json:"errorType"`
+				Status       int    `json:"statusCode"`
+				Tools        []any  `json:"toolRequests"`
+				Skills       []struct {
 					Source  string `json:"source"`
 					Path    string `json:"path"`
 					Enabled bool   `json:"enabled"`
@@ -112,16 +119,20 @@ func readCopilot(r io.Reader, skills map[string]string, in invocation) (invocati
 			return result, errRunnerPolicy
 		}
 		d := event.Data
-		if event.Type == "session.error" {
-			if d.Status == 401 || d.Status == 402 || d.Status == 403 || d.Status == 429 {
-				return result, agentexec.ErrAccount
-			}
-			return result, agentexec.NativeFailure("copilot", d.ErrorType, d.Message)
-		}
 		if done {
 			return result, errCopilotStream
 		}
 		switch event.Type {
+		case "assistant.turn_retry":
+			result.answer = ""
+			stream.RememberFailure(agentexec.NativeFailure("copilot", event.Type, d.Message))
+		case "session.error", "model.call_failure":
+			result.answer = ""
+			if d.Status == 401 || d.Status == 402 || d.Status == 403 || d.Status == 429 {
+				stream.RememberFailure(agentexec.ErrAccount)
+			} else {
+				stream.RememberFailure(agentexec.NativeFailure("copilot", d.ErrorType, strings.TrimSpace(d.Message+" "+d.ErrorMessage)))
+			}
 		case "session.skills_loaded":
 			clear(loaded)
 			for _, skill := range d.Skills {
@@ -157,19 +168,21 @@ func readCopilot(r io.Reader, skills map[string]string, in invocation) (invocati
 			if event.Type != "assistant.message" {
 				continue
 			}
-			result.answer = d.Content
+			if d.Phase == "" || d.Phase == "final_answer" {
+				result.answer = d.Content
+			}
 		case "result":
 			if event.Exit == nil || *event.Exit != 0 || in.role == judge && result.answer == "" {
+				if err := stream.Pending; err != nil {
+					return result, err
+				}
 				return result, errCopilotStream
 			}
 			done = true
 		}
 	}
-	if err := stream.Err(); err != nil {
+	if err := stream.Finish(done, result.answer); err != nil {
 		return result, err
-	}
-	if !done {
-		return result, io.ErrUnexpectedEOF
 	}
 	if in.role == judge && len(result.answer) > 64<<10 {
 		return result, errVerdict

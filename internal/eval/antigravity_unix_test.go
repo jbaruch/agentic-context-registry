@@ -25,6 +25,7 @@ if [[ -f "${0%/*}/unknown" ]]; then echo '{"event":"result","result":{"status":"
 if [[ -f "${0%/*}/ordinary" ]]; then echo '{"event":"result","result":{"status":"WAITING","error":"waiting for input"}}'; exit 1; fi
 if (echo unexpected > "${0%/*}/outside") 2>/dev/null; then exit 9; fi
 echo '{"event":"init","init":{"model":"gemini-3.8-flash"}}'
+echo '{"event":"retry"}'
 if [[ "$*" == *"--print-timeout 5m"* ]]; then
   [[ ! -e .git && ! -e .agent && ! -e .agents && "$prompt" == *"station"* && "$prompt" != *"acr__example"* && "$*" == *"read_file(*)"* ]]
   echo '{"event":"result","result":{"status":"SUCCESS","response":"{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}"}}'

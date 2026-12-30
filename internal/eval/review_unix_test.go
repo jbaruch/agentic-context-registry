@@ -352,7 +352,7 @@ func TestRestrictedJudgeRejectsSolveEvidence(t *testing.T) {
 	}{
 		{"user", `{"type":"user","message":{"content":"unexpected"}}` + "\n" + ok, errVerdict},
 		{"denial", strings.Replace(ok, `"result":`, `"permission_denials":[{}],"result":`, 1), errVerdict},
-		{"quota", `{"type":"assistant","error":"rate_limit","message":{"content":[]}}` + "\n" + ok, agentexec.ErrAccount},
+		{"quota", `{"type":"assistant","error":"rate_limit","message":{"content":[]}}` + "\n" + strings.Replace(ok, `"{}"`, `"  "`, 1), agentexec.ErrAccount},
 	} {
 		got, err := readClaude(strings.NewReader(init+tc.events), nil, invocation{role: judge})
 		if !errors.Is(err, tc.want) || got.answer != "" {

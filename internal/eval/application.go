@@ -51,13 +51,7 @@ func loadSuite(input cli.Invocation, dir string, pkg manifest.Manifest) (manifes
 		var err error
 		pkg, err = manifest.Load(dir)
 		if err != nil {
-			failure := cli.Error{ExitCode: cli.ExitOperational, Code: "operation_failed", Cause: err}.WithMessage("load eval package: %v\ncheck the package path and agent-plugin.yaml", err)
-			var invalid *manifest.ValidationErrors
-			if errors.As(err, &invalid) && len(invalid.Issues) > 0 {
-				failure.Code = string(invalid.Issues[0].Code)
-				failure.Field = invalid.Issues[0].Field
-			}
-			return pkg, nil, failure
+			return pkg, nil, manifestFailure(err)
 		}
 	}
 	root, err := os.OpenRoot(dir)
@@ -99,4 +93,14 @@ func loadSuite(input cli.Invocation, dir string, pkg manifest.Manifest) (manifes
 		}
 	}
 	return pkg, scenarios, nil
+}
+
+func manifestFailure(err error) error {
+	failure := cli.Error{ExitCode: cli.ExitOperational, Code: "operation_failed", Cause: err}.WithMessage("load eval package: %v\ncheck the package path and agent-plugin.yaml", err)
+	var invalid *manifest.ValidationErrors
+	if errors.As(err, &invalid) && len(invalid.Issues) > 0 {
+		failure.Code = string(invalid.Issues[0].Code)
+		failure.Field = invalid.Issues[0].Field
+	}
+	return failure
 }

@@ -95,7 +95,8 @@ func ReadClaude(stdout io.Reader, invalid error, observe func(ClaudeEvent) error
 			}
 			session = &e
 		case e.Type == "assistant" && e.Error != "":
-			return nil, "", NativeFailure("claude-code", e.Error, "")
+			lines.RememberFailure(NativeFailure("claude-code", e.Error, ""))
+			continue
 		case e.Type == "assistant":
 			if e.Message.Model != "" {
 				models[e.Message.Model] = true
@@ -108,15 +109,17 @@ func ReadClaude(stdout io.Reader, invalid error, observe func(ClaudeEvent) error
 				if e.Result != nil {
 					e.Errors = append(e.Errors, *e.Result)
 				}
-				return nil, "", NativeFailure("claude-code", e.Subtype, strings.Join(e.Errors, " "))
+				return nil, "", lines.Failed(NativeFailure("claude-code", e.Subtype, strings.Join(e.Errors, " ")))
 			}
 			if session == nil || e.Result == nil || e.IsError == nil {
 				return nil, "", invalid
 			}
 			result = e.Result
 		case e.Type == "rate_limit_event" && e.RateLimit.Status == "rejected":
-			return nil, "", ErrAccount
-		case e.Type == "rate_limit_event", e.Type == "system" && (e.Subtype == "thinking_tokens" || e.Subtype == "api_retry"):
+			lines.RememberFailure(ErrAccount)
+		case e.Type == "system" && e.Subtype == "api_retry":
+			lines.RememberFailure(NativeFailure("claude-code", e.Subtype, lines.Text()))
+		case e.Type == "rate_limit_event", e.Type == "system" && e.Subtype == "thinking_tokens":
 		case restricted:
 			return nil, "", fmt.Errorf("%w: unexpected Claude Code activity", invalid)
 		}
@@ -129,12 +132,16 @@ func ReadClaude(stdout io.Reader, invalid error, observe func(ClaudeEvent) error
 			}
 		}
 	}
-	if err := lines.Err(); err != nil {
+	if result != nil {
+		if err := lines.Finish(true, *result); err != nil {
+			return nil, "", err
+		}
+		return []byte(*result), models.Single(session.Model), nil
+	}
+	if err := lines.Finish(false, ""); err != io.ErrUnexpectedEOF {
 		return nil, "", err
 	}
 	switch {
-	case result != nil:
-		return []byte(*result), models.Single(session.Model), nil
 	case restricted:
 		return nil, "", diagnostic.WithAdvice(fmt.Errorf("Claude Code returned no successful result: %w", io.ErrUnexpectedEOF), "check login and restricted mode support")
 	case session == nil:

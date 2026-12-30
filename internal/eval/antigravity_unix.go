@@ -103,7 +103,8 @@ func prepareAntigravity(ctx context.Context, executable, dir string, rev revisio
 func readAntigravity(r io.Reader, in invocation, skills map[string]string) (invocationResult, error) {
 	out := invocationResult{activated: []string{}}
 	var init bool
-	err := readNativeStream(r, func(line []byte) (bool, error) {
+	err := readNativeStream(r, &out, func(stream *agentexec.Stream) (bool, error) {
+		line := stream.Bytes()
 		var e struct {
 			Event string `json:"event"`
 			Init  struct {
@@ -142,6 +143,8 @@ func readAntigravity(r io.Reader, in invocation, skills map[string]string) (invo
 			}
 			init = true
 			out.model = e.Init.Model
+		case "retry", "error":
+			stream.RememberFailure(agentexec.NativeFailure("antigravity", e.Event, string(line)))
 		case "step_update":
 			if !init {
 				return false, errRunnerPolicy
@@ -167,7 +170,7 @@ func readAntigravity(r io.Reader, in invocation, skills map[string]string) (invo
 			}
 		case "result":
 			if e.Result.Status != "SUCCESS" || e.Result.Error != "" {
-				return false, agentexec.NativeFailure("antigravity", e.Result.Status, e.Result.Error)
+				return false, stream.Failed(agentexec.NativeFailure("antigravity", e.Result.Status, e.Result.Error))
 			}
 			if !init || e.Result.Response == nil || len(*e.Result.Response) > maxFileBytes {
 				return false, errRunnerPolicy

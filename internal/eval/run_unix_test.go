@@ -52,6 +52,8 @@ if [[ "$args" == *' --restricted '* ]]; then
   [[ "$input" != *"$skill"* && "$input" != *'skills/search/b'* && "$input" != *'withPackage'* && "$input" != *'secret-setup'* ]]
   echo '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning"}}'
   echo '{"type":"system","subtype":"init","model":"judge","tools":[],"mcp_servers":[]}'
+echo '{"type":"assistant","error":"rate_limit"}'
+echo '{"type":"system","subtype":"api_retry"}'
   if [[ -f "$bin/bad" ]]; then
     echo '{"type":"result","subtype":"success","is_error":false,"result":"invalid verdict"}'
     exit 0
@@ -335,6 +337,20 @@ func TestVerdictRejectsInvalidSets(t *testing.T) {
 	}
 	if _, err := verdict(`{"criteria":[{"id":"a","met":true},{"id":"a","met":false}]}`, []criterion{{"a", 1}, {"b", 1}}); !errors.Is(err, errVerdict) {
 		t.Fatal("accepted duplicate ids")
+	}
+}
+
+func TestVerdictReadsIntroducedObject(t *testing.T) {
+	const object = `{"criteria":[{"id":"a","met":true}]}`
+	for _, text := range []string{object, "I'll grade the answer." + object, "```json\n" + object + "\n```"} {
+		if g, err := verdict(text, []criterion{{"a", 1}}); err != nil || g.Score != 1 {
+			t.Errorf("%q: %+v, %v", text, g, err)
+		}
+	}
+	for _, text := range []string{object + " or " + object, "[" + object + "]"} {
+		if _, err := verdict(text, []criterion{{"a", 1}}); !errors.Is(err, errVerdict) {
+			t.Errorf("accepted %s: %v", text, err)
+		}
 	}
 }
 

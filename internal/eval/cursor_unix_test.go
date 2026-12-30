@@ -20,6 +20,8 @@ if [[ -f "${0%/*}/ordinary" ]]; then echo '{"type":"result","subtype":"error_max
 if (echo unexpected > "${0%/*}/outside") 2>/dev/null; then exit 9; fi
 echo '{"type":"system","subtype":"init","model":"gpt-5"}'
 echo '{"type":"usage","subtype":"model_call"}'
+echo '{"type":"error","message":"temporary outage"}'
+echo '{"type":"connection","subtype":"reconnecting"}'
 if [[ "$*" == *"--mode ask"* ]]; then
   [[ "$PWD" == "${HOME%/.tmp}/evidence" && "$prompt" == *"station"* && "$prompt" != *"acr__example"* ]]
   if [[ -n "$(/bin/ls -A)" ]]; then echo "duplicate judge evidence" >&2; exit 8; fi

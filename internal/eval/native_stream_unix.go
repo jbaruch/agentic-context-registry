@@ -35,7 +35,7 @@ func (out *invocationResult) recordRead(in invocation, paths map[string]string, 
 	}
 }
 
-func readNativeStream(r io.Reader, event func([]byte) (bool, error)) error {
+func readNativeStream(r io.Reader, out *invocationResult, event func(*agentexec.Stream) (bool, error)) error {
 	invalid := errors.New("invalid native event stream; check CLI compatibility")
 	lines := agentexec.NewStream(r, invalid)
 	var done bool
@@ -44,16 +44,10 @@ func readNativeStream(r io.Reader, event func([]byte) (bool, error)) error {
 			return invalid
 		}
 		var err error
-		done, err = event(lines.Bytes())
+		done, err = event(&lines)
 		if err != nil {
 			return err
 		}
 	}
-	if err := lines.Err(); err != nil {
-		return err
-	}
-	if !done {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
+	return lines.Finish(done, out.answer)
 }

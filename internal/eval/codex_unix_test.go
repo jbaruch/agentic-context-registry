@@ -79,6 +79,9 @@ else
   echo '{"type":"thread.started","thread_id":"one","model":"native-solver"}'
 fi
 echo '{"type":"turn.started"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"obsolete"}}'
+echo '{"type":"error","message":"Reconnecting... 1/5"}'
+echo '{"type":"item.completed","item":{"type":"error","message":"retrying"}}'
 if [[ "$*" == *"shell_tool"* ]]; then
   [[ "$input" == *'station'* && "$input" != *'acr__example'* && ! -e .codex && ! -e .git ]]
   echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}"}}'

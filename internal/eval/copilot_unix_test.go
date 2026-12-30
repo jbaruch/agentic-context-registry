@@ -31,6 +31,8 @@ case "$input" in
   *external*) printf '%s\n' '{"type":"external_tool.requested"}' '{"type":"assistant.message","data":{"content":"station"}}' '{"type":"result","exitCode":0}'; exit 0 ;;
   *truncated*) echo '{"type":"assistant.message","data":{"content":"partial"}}'; exit 0 ;;
 esac
+echo '{"type":"session.error","data":{"statusCode":429}}'
+echo '{"type":"assistant.turn_retry"}'
 if [[ "$*" != *'--no-custom-instructions'* ]]; then
   echo '{"type":"session.skills_loaded","data":{"skills":[{"source":"builtin","enabled":true,"path":"/builtin/helper"}]}}'
   echo '{"type":"skill.invoked","data":{"path":"/builtin/helper/SKILL.md"}}'
@@ -64,7 +66,10 @@ func TestCopilotPackage(t *testing.T) {
 	addHiddenHelper(t, src)
 	commitFixture(t, src)
 	bin := t.TempDir()
-	write(t, bin, "copilot", fakeCopilot)
+	// Model an npm launcher with its interpreter installed outside the system PATH.
+	write(t, bin, "copilot", "#!/usr/bin/env node\n"+strings.TrimPrefix(fakeCopilot, "#!/bin/bash\n"))
+	write(t, bin, "node", "#!/bin/bash\nset -euo pipefail\n[[ \"$COPILOT_HOME\" == \"$HOME/.copilot\" ]]\nexec /bin/bash \"$@\"\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	cmd, prepare, _ := native("copilot")
 	args := cli.Invocation{EvalRunner: "copilot", EvalRun: true, EvalRepeats: 3}
 	result, err := runInstalled(t.Context(), args, src, "fixture", filepath.Join(bin, cmd), prepare)

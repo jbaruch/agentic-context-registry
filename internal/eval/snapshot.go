@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"regexp"
@@ -19,6 +21,9 @@ import (
 )
 
 var errDirty = errors.New("Commit changes to the eval package and suite before running.")
+
+func dirtyFile(name string) error { return fmt.Errorf("%w File: %q", errDirty, name) }
+
 var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func gitOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
@@ -102,11 +107,11 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 	objects := publish.GitObjects(gitOutput)
 	contents, err := objects.Blob(ctx, source, id+":./"+manifest.Filename)
 	if err != nil {
-		return revision{}, errDirty
+		return revision{}, fmt.Errorf("read committed %s: %w", manifest.Filename, err)
 	}
 	pkg, files, err := manifest.SelectBoundedContent(root, contents, maxEntries)
 	if err != nil {
-		return revision{}, errDirty
+		return revision{}, manifestFailure(err)
 	}
 	suite, err := pkg.EvalsPath()
 	if err != nil {
@@ -150,7 +155,7 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 		return err
 	})
 	if err != nil {
-		return revision{}, errors.Join(errDirty, err)
+		return revision{}, err
 	}
 	paths := append(pkg.DeclaredFiles(), suite)
 	for _, skill := range pkg.Artifacts.Skills {
@@ -162,12 +167,15 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 	}
 	for name := range strings.SplitSeq(string(staged), "\x00") {
 		if name != "" && !skip(name) {
-			return revision{}, errDirty
+			return revision{}, dirtyFile(name)
 		}
 	}
 	entries, err := objects.Tree(ctx, source, id, true, paths...)
 	if err != nil {
 		return revision{}, err
+	}
+	if len(entries) > maxEntries {
+		return revision{}, fmt.Errorf("committed eval inputs exceed %d entries", maxEntries)
 	}
 	remaining := int64(256 << 20)
 	occupied := manifest.DistributionPaths{}
@@ -176,8 +184,11 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 		if skip(name) {
 			continue
 		}
-		if !wanted[name] || len(entries) > maxEntries || (entry.Mode != "100644" && entry.Mode != "100755") {
-			return revision{}, errDirty
+		if entry.Mode != "100644" && entry.Mode != "100755" {
+			return revision{}, fmt.Errorf("committed eval input %q must be a regular file", name)
+		}
+		if !wanted[name] {
+			return revision{}, dirtyFile(name)
 		}
 		if err := occupied.Add(name, false); err != nil {
 			return revision{}, err
@@ -194,9 +205,19 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 		if remaining < 0 {
 			return revision{}, errors.New("eval inputs exceed 256 MiB")
 		}
+		info, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && (!info.Mode().IsRegular() || info.Size() != int64(len(data))) {
+			return revision{}, dirtyFile(name)
+		}
+		if err != nil {
+			return revision{}, err
+		}
 		local, mode, err := readRegular(root, name, int64(len(data)))
-		if err != nil || !bytes.Equal(local, data) || (mode&0111 != 0) != (entry.Mode == "100755") {
-			return revision{}, errDirty
+		if err != nil {
+			return revision{}, err
+		}
+		if !bytes.Equal(local, data) || (mode&0111 != 0) != (entry.Mode == "100755") {
+			return revision{}, dirtyFile(name)
 		}
 		file := publish.File{Path: name, Mode: mode, Content: data}
 		if err := file.Materialize(dest); err != nil {
@@ -204,7 +225,7 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 		}
 	}
 	if len(wanted) > 0 {
-		return revision{}, errDirty
+		return revision{}, dirtyFile(slices.Sorted(maps.Keys(wanted))[0])
 	}
 	return revision{commit: id, suite: suite, source: dest, skill: skill, pkg: pkg}, nil
 }

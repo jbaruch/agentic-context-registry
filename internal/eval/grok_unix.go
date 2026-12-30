@@ -228,7 +228,7 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 				if len(e.Errors) == 0 && len(e.Message) > 0 {
 					e.Errors = append(e.Errors, e.Message.String())
 				}
-				return invocationResult{}, agentexec.NativeFailure("grok", e.Subtype, strings.Join(e.Errors, " "))
+				return invocationResult{}, lines.Failed(agentexec.NativeFailure("grok", e.Subtype, strings.Join(e.Errors, " ")))
 			}
 			if !init || e.Result == nil || len(*e.Result) > maxFileBytes || e.Stop != "" && e.Stop != "end_turn" {
 				return invocationResult{}, invalid
@@ -239,16 +239,13 @@ func readGrok(r io.Reader, skills map[string]string, in invocation) (invocationR
 			out.answer = *e.Result
 			done = true
 		case "error", "retry":
-			return invocationResult{}, agentexec.NativeFailure("grok", e.Type, lines.Text())
+			lines.RememberFailure(agentexec.NativeFailure("grok", e.Type, lines.Text()))
 		default:
 			return invocationResult{}, fmt.Errorf("%w: %s", invalid, agentexec.CleanDiagnostic(lines.Text()))
 		}
 	}
-	if err := lines.Err(); err != nil {
+	if err := lines.Finish(done, out.answer); err != nil {
 		return invocationResult{}, err
-	}
-	if !done {
-		return invocationResult{}, io.ErrUnexpectedEOF
 	}
 	out.model = models.Single(sessionModel)
 	return out, nil

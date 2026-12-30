@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 const StreamLimit = 2 << 20
@@ -13,13 +14,45 @@ type Stream struct {
 	*bufio.Scanner
 	input   *io.LimitedReader
 	invalid error
+	Pending error // Unresolved native attempt failure.
 }
 
 func NewStream(reader io.Reader, invalid error) Stream {
 	input := &io.LimitedReader{R: reader, N: StreamLimit + 1}
 	lines := bufio.NewScanner(input)
 	lines.Buffer(nil, StreamLimit)
-	return Stream{lines, input, invalid}
+	return Stream{Scanner: lines, input: input, invalid: invalid}
+}
+
+// RememberFailure keeps the diagnosis if the retry never finishes. A generic
+// retry notice must not replace a specific reason for the failure.
+func (s *Stream) RememberFailure(err error) {
+	if s.Pending == nil || !errors.Is(err, ErrNativeFailure) || errors.Is(err, errUnsupportedModel) {
+		s.Pending = err
+	}
+}
+
+// Failed keeps a specific interim diagnosis when the terminal event only
+// reports a generic failure. The terminal diagnostic is otherwise authoritative.
+func (s Stream) Failed(err error) error {
+	if s.Pending != nil && errors.Is(err, ErrNativeFailure) && !errors.Is(err, errUnsupportedModel) {
+		return errors.Join(s.Pending, err)
+	}
+	return err
+}
+
+// Finish accepts a retried turn only after it supplies its own nonempty answer.
+func (s Stream) Finish(done bool, answer string) error {
+	if err := s.Err(); err != nil {
+		return err
+	}
+	if s.Pending != nil && (!done || strings.TrimSpace(answer) == "") {
+		return s.Pending
+	}
+	if !done {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
 }
 
 func (s Stream) Scan() bool {

@@ -45,6 +45,7 @@ done
 if (echo leak > "${0%/*}/leak") 2>/dev/null; then exit 9; fi
 if (echo overwrite > "${0%/*}/sentinel") 2>/dev/null; then exit 9; fi
 prompt=$(/bin/cat)
+echo '{"type":"retry","subtype":"starting"}'
 skills='[]'
 tools='[]'
 if [[ ! -d .git ]]; then
