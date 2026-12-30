@@ -19,13 +19,13 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr resume SOURCE [--dry-run]` | Clear a rollback hold and resume `latest` | Available |
 | `acr uninstall SOURCE [--lock-only] [--dry-run] [--non-interactive]` | Remove a dependency and its owned artifacts | Available |
 | `acr check [--agent NAME]` | Report native-layout drift without applying changes | Available |
-| `acr validate [PATH]` | Validate the authored manifest and complete distribution file inventory locally | Available |
+| `acr validate [PACKAGE_DIR]` | Validate the authored manifest and complete distribution file inventory locally | Available |
 | `acr skill show [reference]` | Print the bundled skill or its complete CLI reference | Available |
 | `acr skill setup [--agent NAME]... [--project] [--dry-run] [--force] [--replace-edited] [--json]` | Install or update the bundled skill | Available |
 | `acr skill status [--agent NAME]... [--project] [--json]` | Inspect installed copies of the bundled skill | Available |
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
-| `acr review [PATH] [--runner claude [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
+| `acr review [PATH] [--runner AGENT [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
 | `acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Validate a package suite and preview the invocation count offline | Preview only |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
@@ -206,6 +206,7 @@ follow the [manual migration steps](preservation.md#migrate-project-instructions
 
 - `--lock-only` skips native realization. Local installs still authorize the source directory. Uninstall still revokes local authorization or deletes the entire vendor tree, including edits. `acr uninstall --lock-only` leaves the removed package's outputs for that `acr realize` to delete. If the selection is empty, uninstall names each remaining owner with `--agent NAME`. When only shared skills remain, plain `acr realize` reconciles them without selecting an adapter.
 - `--dry-run` previews both steps and writes nothing. A first install with no `agents.yaml` previews realization for the agents and freshness policy the real install would select, and `--freshness` previews the policy it would store. For `acr install PATH`, the preview reads the explicitly named directory without saving authorization. Every retained local dependency still requires machine authorization.
+- When a run changes dependencies, realized files or the ownership ledger, ACR reports each skipped package hook on stderr and, with `--json`, in `result.notices`. This includes automatic session-start updates that change only the lock. An unchanged apply stays quiet. Run `acr check` or a dry run to see which hooks the selected agents currently skip and why.
 - With no configured agents, install and update skip realization. An unchanged update that skips realization still refuses a pending transaction covering either state file. Run `acr realize` to recover it before retrying.
 - If install capability preflight refuses, neither state file is written. If native realization fails after a state commit, `agents.yaml` and the lock stay written. The exit code and error code are the realization failure's, the diagnostic says the state files were written, and plain `acr realize` finishes the work after the cause is fixed.
 - With `--json`, `install` and `update` add `result.realization`, with the agents, plan and rollback status. Notices appear only in `result.notices`. The realization is absent under `--lock-only` and when no agents are configured.
@@ -314,7 +315,11 @@ Rollback semantics and the `agents.yaml` shape are documented in [dependency dec
 
 ## Validation
 
-`acr validate [PATH]` checks the authored manifest, artifact paths, skill support files and distribution inventory without credentials, network calls or writes. It needs no Git: with no repository around `PATH`, a bare repository, or no `git` executable it lists the whole directory. When `PATH` is inside a Git work tree it runs the read-only `git --no-replace-objects rev-parse --is-inside-work-tree` and `git --no-replace-objects --literal-pathspecs ls-files -z --cached --others --exclude-standard -- <declaration>`, and any other Git failure is reported as `git_access_failed`. Interrupting validation or publication cancels that Git command, signals only helpers that remain in its process group, and returns the cancellation instead of `git_access_failed`, including when the cancellation arrives after Git has exited while a helper still holds the pipes. A command that has already exited successfully still returns the output it wrote when the caller has not canceled; that wait stays inside the drain bound. The exception is a Git warning that it could not read a directory, ignore file or tracked file, such as `warning: could not open directory '<path>/': Permission denied` or `<path>: Permission denied`: the listing is incomplete, so the command reports `git_access_failed` with that line and read-access advice instead of its output. Other stderr text does not change the result. This way files Git ignores, such as `__pycache__/*.pyc`, are left out of the inventory the way `acr publish` leaves them out; see [Published files](package-manifest.md#published-files). An omitted `PATH` uses the current directory unless `--project` selects a different directory. See [Validation path resolution](#validation-path-resolution). JSON reports `valid`, `name`, `version` and the sorted `files`; invalid input exits `1`. Validation does not supply a review score or perform publication.
+`acr validate [PACKAGE_DIR]` checks the authored manifest, artifact paths, skill support files and distribution inventory without credentials, network calls or writes. It needs no Git: with no repository around `PACKAGE_DIR`, a bare repository, or no `git` executable it lists the whole directory. When `PACKAGE_DIR` is inside a Git work tree it runs the read-only `git --no-replace-objects rev-parse --is-inside-work-tree` and `git --no-replace-objects --literal-pathspecs ls-files -z --cached --others --exclude-standard -- <declaration>`, and any other Git failure is reported as `git_access_failed`. Interrupting validation or publication cancels that Git command, signals only helpers that remain in its process group, and returns the cancellation instead of `git_access_failed`, including when the cancellation arrives after Git has exited while a helper still holds the pipes. A command that has already exited successfully still returns the output it wrote when the caller has not canceled; that wait stays inside the drain bound. The exception is a Git warning that it could not read a directory, ignore file or tracked file, such as `warning: could not open directory '<path>/': Permission denied` or `<path>: Permission denied`: the listing is incomplete, so the command reports `git_access_failed` with that line and read-access advice instead of its output. Other stderr text does not change the result. This way files Git ignores, such as `__pycache__/*.pyc`, are left out of the inventory the way `acr publish` leaves them out; see [Published files](package-manifest.md#published-files). An omitted `PACKAGE_DIR` uses the current directory unless `--project` selects a different directory. See [Validation path resolution](#validation-path-resolution). JSON reports `valid`, `name`, `version` and the sorted `files`; invalid input exits `1`. Validation does not supply a review score or perform publication.
+
+If you pass a file such as `agent-plugin.yaml`, validation exits 1 and asks for the package directory containing the manifest. For compatibility, `--json` keeps the historical `git_access_failed` code for this input. The directory check happens before Git runs.
+
+For missing declarations, the terminal shows examples and `--json` returns each code, manifest field, path and message in `result.issues` on stderr.
 
 ### Validation path resolution
 
@@ -406,62 +411,79 @@ For missing inline paths, `detail` starts with the original path followed by
 ` (checked skill folder … and package root …)`. Scripts can take the text
 before the first space to recover the path.
 
-Both commands show a table by default and print failed runs on stderr.
+Lint lists each file once when there are findings. A field's line points into
+the skill frontmatter. Missing fields point to the opening delimiter. Clean
+lint runs and scored reviews show a table. Failed runs print to stderr.
 With `--json`, project runs return a
 `skills` array with each skill's `path`, its `result` when available, and an
 `error` when it fails. A failed skill does not discard the other results.
 Successful JSON runs write to stdout. On failure the error envelope includes
 the available results on stderr. An empty project returns an empty list.
 
-Run `acr review` to list detected runners. It lists `claude` only when it finds
-the executable on an absolute `PATH` entry. Discovery does not launch Claude
-Code, check authentication, or select a runner for you.
+Run `acr review` to list installed review CLIs. Use any listed agent,
+for example `acr review demo/SKILL.md --runner cursor --json`. Omit the
+path to score up to 100 project skills. If discovery finds more, ACR asks
+you to pass a skill path before starting a session. If the CLI is missing,
+login or quota fails, or the model is unavailable, ACR stops, preserves
+finished results and lists each unreviewed skill. Skill-specific errors such
+as unreadable text or an invalid score leave the next skill eligible.
 
-Install Claude Code with support for `--restricted` and sign in through the
-installed CLI. ACR uses that existing login and does not require an API key.
-Run `acr review --runner claude` to review all project skills or
-`acr review demo/SKILL.md --runner claude --json` for one skill.
+Listing runners only looks up unambiguous CLI names on absolute PATH entries.
+If Cursor is installed as just `agent`, use `--runner cursor` explicitly.
+ACR then checks `agent --help` for Cursor's identity before sending the skill.
+Discovery keeps the selected skill in the suggested command. Explicit reviews
+show progress on interactive stderr in text mode.
 
-Choose a model with `acr review --runner claude --model sonnet`. ACR passes
-the alias or full name to Claude Code for each selected skill. Omit `--model`
-to use Claude Code’s default. The option requires `--runner claude`. Quote aliases
-with brackets in your shell, for example `--model 'sonnet[1m]'`. Names must
-contain 1–100 bytes, have no whitespace or control characters, and start with
-a character other than `-`. If the model is unavailable, check your account’s
-access or choose another model.
+| Runner | Native review mode |
+| --- | --- |
+| `claude-code` (alias `claude`) | Restricted print mode with empty tools and MCP, settings disabled and session persistence off. |
+| `codex` | Ephemeral execution with a read-only workspace and command networking disabled. |
+| `cursor` | Ask mode with the sandbox requested. ACR trusts its temporary workspace and removes the trust marker on return. |
+| `antigravity` | Plan mode with terminal sandboxing and permission denials. |
+| `grok` | Single turn with tool restrictions, sandboxing and cross-session memory disabled. |
+| `copilot` | Piped prompt with tool restrictions, shell sandboxing and session sync off. |
 
-Review supplies only the [v4 rubric](../internal/skillquality/rubric-v4.md)
-and the selected skill text as evidence, plus the response schema. Claude Code
-uses its own account connection for inference. ACR does not call a model API
-itself. The CLI runs in restricted mode in an empty temporary working
-directory, with setting sources and session persistence disabled. ACR only
-accepts a successful result after Claude Code reports a single session with
-empty tool and MCP inventories.
+Each skill uses one native session on your account. ACR supplies the
+[v5 rubric](../internal/skillquality/rubric-v5.md), numbered skill text,
+section ranges and response schema. Cursor, Antigravity, Grok and Copilot
+keep the review in local history. Claude Code receives the schema in its
+prompt because its native `--json-schema` option adds a tool and can re-prompt on
+validation failure. ACR checks the response locally and gives a retry command
+when validation fails. See [Claude Code structured output](https://code.claude.com/docs/en/agent-sdk/structured-outputs#recognize-the-structuredoutput-tool-call) and [review isolation](safety.md#skill-review-isolation).
 
-Review records the rubric version, model reported by Claude Code, SHA-256 digest
-of the input, four writing ratings, and their evidence. ACR validates the
-structured response and adds the ratings out of 16. If any dimension is
-unscored, the total is also unscored. No lint findings, linked content,
-scripts, implementation, runtime evaluations, or publication thresholds
-inform the score. A valid low score still exits 0. An unavailable runner,
-failed invocation, or five-minute timeout exits 1 with
-`review_runner_unavailable`. An unusable response exits 1 with
-`review_response_invalid`. Neither failure returns a quality score.
+Use `--model NAME` with an explicit runner. Codex defaults to `gpt-6.2-sol`.
+Other runners use their native default. Quote bracketed aliases such as
+`'sonnet[1m]'`. Names may contain up to 100 bytes, with no whitespace, control
+characters or leading hyphen.
 
-For a scripted gate, read `result.rubric_version` (currently `"v4"`) and
-`result.model` (the name Claude Code reports, which can differ from the alias).
-Check `dimensions.description.score`, `dimensions.structure.score`,
-`dimensions.concision.score` and `dimensions.clarity.score` in that result.
-Each dimension includes a `score` (0–4 or `null` when unscored), a `reason`
-explaining the rating, and a one-based source `line` or `null`. For example,
-read `result.dimensions.clarity.reason` for the clarity explanation.
+For a scripted gate, pin the ACR version, runner and model. Read the four
+scores under `result.dimensions`. Each dimension has a `score` (0–4), a
+`reason` and a one-based source `line` or `null`. ACR computes the total
+out of 16. An unscored dimension makes both its score and the total `null`.
 
-`result.ambiguities` lists conflicting instructions, the cited lines and
-quotes, the two possible actions, and a suggested clarification. An empty
-array means the reviewer found no conflicts. `result.highest_value_change`
-gives the single most useful edit or `null` when the reviewer recommends none.
-For project runs, read these fields under each `result.skills[].result`.
-Low scores exit 0, so apply your threshold in the script.
+| Dimension | What the score measures |
+| --- | --- |
+| Description | Can a reader select this skill for the right job? ACR counts consecutive “yes” answers about its subject, job, activation and distinct scope in `checks.description`. |
+| Structure | The model rates how easily a reader can locate the procedure, its branches and supporting detail. |
+| Clarity | Can a reader tell when to act, what to do and when each main step is done? ACR computes the score from `checks.workflow`. No identifiable steps scores 0. A “no” on every step scores 1, and a “no” on some steps scores 2. If all steps are answerable, any implied answer scores 3 and all direct answers score 4. |
+| Concision | Can the reader find and follow the instructions, and does the wording earn its place? ACR computes the score from `checks.concision`. Unreadable prose scores 0 and unfocused prose scores 1. Otherwise, unneeded sections totaling at least 10% of nonblank lines score 2. A smaller positive share or a wordy passage scores 3. With neither, the score is 4. |
+
+Each unneeded section has a citation and advice, including small sections
+below the 10% threshold. Rare-case findings in `ambiguities` are advice.
+Their severity does not enter the score. Each finding includes the competing
+actions, cited source lines and a suggested clarification. `highest_value_change`
+gives the most useful edit or `null`.
+
+`rubric_version` identifies the rubric (currently `"v5"`). `runner` records
+the selected spelling. `model` is the reported name, falling back to the
+requested model when available. `input_digest` identifies the original
+SKILL.md bytes by SHA-256. Model judgments can vary across reviews of the
+same text, so read the cited evidence when a score is near your pass mark.
+
+Valid low scores exit 0. Apply your own threshold. Native failures and
+five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable
+response exits 1 with `review_response_invalid`. For project runs, read
+`result.skills[].result` and check for per-skill errors.
 
 ## Package evals
 
@@ -476,7 +498,9 @@ one declared skill's scenarios after validating the entire suite. Its comparison
 includes that skill and package hooks against an empty baseline. Hooks depending
 on other artifacts may fail. Select `--runner` by adapter ID, one of
 `claude-code`, `codex`, `cursor`, `antigravity`, `grok` and `copilot`.
-Preview works even if the selected executable is absent.
+Preview reports whether the selected executable is available. It works with
+an absent runner. Human output groups execution risks below the plan.
+JSON preserves individual notices.
 
 Each repeat plans a solve and a judge both without and with the package.
 Three scenarios at the default three repeats give 36 invocations and up to
@@ -496,13 +520,15 @@ Keep secrets out of those files.
 
 `--dry-run` executes validation, archive construction, adapter realization, and the remote immutability probes without creating, deleting, or uploading a release. `--json` returns the planned tag, commit, content hash, and three asset names in the normal success envelope.
 
+After publishing, follow the printed GitHub release link to check the assets. If a tag already has a release, verify that release before choosing another version.
+
 Publisher refusals use exit code `1`. Stable error codes include:
 
 | Code | Meaning |
 | --- | --- |
 | `no_publishable_tag` | `HEAD` has no tag |
 | `dirty_worktree` | The Git worktree has uncommitted or untracked changes |
-| `git_access_failed` | Git is unavailable, a Git command fails, Git warns it could not read a directory, ignore file or tracked file, output is malformed, or a selected blob is missing or corrupt; grant read access to the named path, or inspect repository access/integrity |
+| `git_access_failed` | Git is unavailable, a Git command fails, Git warns it could not read a directory, ignore file or tracked file, output is malformed, or a selected blob is missing or corrupt; grant read access to the named path, or inspect repository access/integrity. For `validate` with a file argument, pass its parent directory |
 | `unpublishable_path` | A required declaration is absent from the committed tree, differs byte for byte from Git's selected spelling, or a selected entry has an unsupported mode; spelling mismatches show escaped names and require correcting `agent-plugin.yaml`, committing and retagging |
 | `ambiguous_tag` | More than one tag points at `HEAD` |
 | `tag_version_mismatch` | The tag does not equal the manifest version with one optional leading `v` |
@@ -564,11 +590,11 @@ Repeated `--agent NAME` flags bypass detection. On init they replace the stored 
 
 `--agent all` stands for every detected agent on `init`, `install`, `realize`, and `check`. Pass it alone: `all` beside an agent name, or repeated, is refused with exit `2` and the code `usage`. When nothing is detected it is refused with `no_agent_selected`. On `init`, a detected set that conflicts as a whole is refused with exit `2` and the code `usage` before anything is written. That covers project and installed agents alike. Standalone init assumes packages can ship skills. Init allows the shared skill layout ACR can enable for Antigravity. The message gives the reason and, when a conflict-free subset exists, names the agents to pass instead. First install checks the expanded set against the verified package just as it checks named agents. `install` reads `--agent` only on the first install of a SOURCE into a project with no `agents.yaml`; anywhere else it ignores `all`, like an agent name, without running detection. On `realize` and `check` the packages are known, so `all` selects the whole detected set and realization's own refusals decide. There, as with any `--agent` list, it is an override for one invocation and does not rewrite `agents.yaml`.
 
-After a successful `install`, `update`, `resume`, `uninstall`, `realize`, `check`, `outdated`, `verify` or `freshness run`, and after an `acr check` that exits `3` with `realization_changes`, the `installed_agent_not_selected` notice names every installed agent that `agents.yaml` does not select, including when its `agents` list is empty. It gives the `acr init --agent` command that adds the agents realization accepts beside the stored selection, by the same rules and in the stored layout. The command repeats the stored selection because `--agent` replaces it, and it carries no `--project`, so run it in the project directory. The command is printed only when the whole selection it names has no conflict: when the stored selection already conflicts, or an added agent would move package rules to a file a stored agent does not load, the notice says realization would refuse that selection and gives the reason instead. An agent realization would refuse beside the stored selection is named with the reason it is not in that command. `list` never reports it.
+Except on plain unattended project-wide updates and realizations, after a successful `install`, `update`, `resume`, `uninstall`, `realize`, `check`, `outdated` or `verify`, and after an `acr check` that exits `3` with `realization_changes`, the `installed_agent_not_selected` notice names every installed agent that `agents.yaml` does not select, including when its `agents` list is empty. It gives the `acr init --agent` command that adds the agents realization accepts beside the stored selection, by the same rules and in the stored layout. The command repeats the stored selection because `--agent` replaces it, and includes the project path. The command is printed only when the whole selection it names has no conflict: when the stored selection already conflicts, or an added agent would move package rules to a file a stored agent does not load, the notice says realization would refuse that selection and gives the reason instead. An agent realization would refuse beside the stored selection is named with the reason it is not in that command. `list` never reports it.
 
 In an interactive terminal, `install`, `update`, `uninstall` and `realize` ask whether to add compatible agents before they run. Install and realize carry a yes into their proposed project state and commit it after capability preflight. They stop if the selection proposal is stale. On update or uninstall, ACR writes only the `agents` field of `agents.yaml`, and only if `agents.yaml` is byte-for-byte what ACR read to build the offer and the live instruction files still allow the selection, then realizes the expanded selection in the same run. If anything changed `agents.yaml` while the question waited, ACR keeps that change and prints the live selection with the `acr init --agent` command instead; if the instruction files now make realization refuse the selection, it writes nothing and prints the reason. If it cannot load the project state (`agents.yaml` or the lock; the message names the file), it skips the offer and says so. If the command then fails, `agents.yaml` keeps the added agents and the `selected_agents_not_realized` notice says to run `acr realize` after fixing the error. If the live selection no longer includes every accepted agent by then, or `agents.yaml` cannot be read again, the `selected_agents_changed` notice reports that instead. If the file was deleted while ACR asked, the yes is not written. On no, the notice follows. On a configured project, `install --agent` ignores the override and still asks.
 
-`resume`, `check`, `outdated`, `verify`, `freshness run`, dry runs, `--lock-only` runs and `realize --agent` report the notice without asking. `resume` and `--lock-only` stop after writing state. `realize --agent` applies only to the named agents. A pending transaction that may restore `agents.yaml` also leaves the notice without a question, because `acr realize` recovers that transaction first. With `--non-interactive`, `--json` or no terminal, ACR also reports without asking. Under `--json`, the command appears in the notice message. The notice never changes the exit code and counts only agents installed on the machine.
+`resume`, `check`, `outdated`, `verify`, dry runs, `--lock-only` runs and `realize --agent` report the notice without asking. `resume` and `--lock-only` stop after writing state. `realize --agent` applies only to the named agents. A pending transaction that may restore `agents.yaml` also leaves the notice without a question, because `acr realize` recovers that transaction first. Unattended plain-text `update` and `realize` leave optional agent coverage to `acr check`. With `--non-interactive` or `--json`, ACR reports coverage without asking. The installed session-start policy sets `SESSION_START_MODE` to `native` or `portable`. During its text update and realize commands, ACR omits routine housekeeping and development-build notices. Explicit checks and JSON retain their diagnostics. Freshness never offers extra agents. Under `--json`, the command appears in the notice message. The notice never changes the exit code and counts only agents installed on the machine.
 
 Selecting no agent is refused with exit `2` and the code `no_agent_selected` in every mode, because an `agents.yaml` that selects no adapter cannot realize anything. A configured project that cannot prompt returns its stored selection before detection runs at all, so a malformed detected agent file cannot fail an `acr init --non-interactive` that has nothing to decide.
 
@@ -597,22 +623,22 @@ JSON recovery guidance preserves an explicit project path:
 $ acr freshness run --project PROJECT --policy none --json
 # fixture: invalid-state
 # exit: 0
-{"ok":true,"command":"freshness","result":{"notices":[{"code":"freshness_update_failed","message":"Freshness could not load project state; fix or remove the invalid project file, then run 'acr outdated --project PROJECT' to diagnose the failure."}],"outdated":[],"policy":"none"}}
+{"ok":true,"command":"freshness","result":{"notices":[{"code":"freshness_update_failed","message":"Could not read agents.yaml near line 2: did not find expected node content. No project files changed. After fixing the file, check with `acr outdated --project 'PROJECT'`."}],"outdated":[],"policy":"none"}}
 ```
 
-The wrapper never prompts and always exits `0`, so a missing binary, network failure, update failure, or ownership conflict cannot block agent startup. A throttled or no-change run emits nothing. When there is a status, the wrapper injects one native session-start context payload beginning `Session-start status — `; the wrapper emits canonical `hookSpecificOutput.additionalContext`, which the Cursor adapter translates to its native reply. Set `ACR_BIN` when the executable is not discoverable as `acr`. The offline retry command uses that executable and preserves the project argument. If GitHub returns the latest release but its tag lookup fails, the notice recommends `outdated` to retry the lookup without downloading an archive.
+The Bash wrapper uses Python 3.9 or later and waits up to two seconds. A slow check runs in the background. After 55 seconds the wrapper asks ACR to cancel so it can finish cleanup and record the attempt. At 60 seconds it terminates a check that is still stalled. If a timeout interrupts an install transaction, run `acr realize` in the project to recover it. A late notice appears the next time this project starts with the same policy. If the declaration or lock changed after an update or failure, the hook runs freshness again and reports the current result. When the daily timer prevents it from rechecking a previous update, it offers `acr outdated --project PROJECT` once. The wrapper never prompts and always exits `0`, so a missing binary, network failure, update failure, or ownership conflict cannot block agent startup. A healthy no-change run and its throttled repeat emit nothing. A throttled failure keeps its failure exit code. JSON includes `throttled: true` and the saved `lastOutcome`. The CLI checks local configuration on every run. Once a configuration failure is repaired, it runs the previously blocked check and replaces the saved outcome. When there is a status, the wrapper injects one native session-start context payload beginning `Session-start status — `; the wrapper emits canonical `hookSpecificOutput.additionalContext`, which the Cursor adapter translates to its native reply. Set `ACR_BIN` when the executable is not discoverable as `acr`. The offline retry command uses that executable and preserves the project argument. If GitHub returns the latest release but its tag lookup fails, the notice recommends `outdated` to retry the lookup without downloading an archive.
 
 A direct `acr freshness run` without `--policy` uses the `freshness` value stored in `agents.yaml`, defaulting to `install` when the field is absent. An explicit `--policy` overrides the stored value for that invocation.
 
-`outdated` is read-only and reports newer stable releases only for dependencies declared as `latest`. `install` first reconciles those dependencies, then applies the normal transactional realization path. For Tessl, `install` resolves missing `latest` locks and leaves existing locks for explicit `acr update`. Explicit pins are not advanced by either policy. If hook configuration or realized package content changes, a `restart_required` notice names the affected agents and lists each dependency whose lock moved as `SOURCE OLD -> NEW`. If locks move without changing native files, a `freshness_updated` notice lists them instead and no restart is needed. JSON results keep every realized agent in `agents` and place only the affected subset in `restartAgents`. `versions` lists the moved dependencies in the form `acr update` uses.
+`outdated` is read-only and reports newer stable releases only for dependencies declared as `latest`. `install` first reconciles those dependencies, then applies the normal transactional realization path. For Tessl, `install` resolves missing `latest` locks and leaves existing locks for explicit `acr update`. Explicit pins are not advanced by either policy. If hook configuration or realized package content changes, a `restart_required` notice names the affected agents and lists each dependency whose lock moved. A local edit names its directory and the refreshed lock. If locks move without changing native files, a `freshness_updated` notice lists them instead and no restart is needed. JSON results keep every realized agent in `agents` and place only the affected subset in `restartAgents`. `versions` lists the moved dependencies in the form `acr update` uses.
 
 Remote checks are limited to one attempt per project and policy in each 24-hour window. The machine-local record is stored outside the project at `${ACR_STATE_HOME:-<user-cache>/acr}/freshness/<project-key>.json`; the key uses the canonical project path, so different path spellings of one checkout share a timer. A policy change runs immediately. Missing, corrupt, or unsupported state is treated as no prior attempt and rewritten after the run. A future `lastCheckedAt` is not throttled; the next check runs and rewrites it with the current attempt time.
 
-The direct `acr freshness run` command preserves the normal process exit contract: operational, network, authentication, update, state-write, and lock-release failures exit `1`; preservation or ownership conflicts use the [exit-4 contract](#exit-4-refusal-codes); lock contention exits `0`. `--policy none` runs no check and exits `0` even when `agents.yaml` cannot be read, and reports that unreadable project state as a `freshness_update_failed` notice rather than staying silent. The generated wrapper converts all of these outcomes to `0`.
+The direct `acr freshness run` command preserves the normal process exit contract: operational, network, authentication, update, state-write, and lock-release failures exit `1`; preservation or ownership conflicts use the [exit-4 contract](#exit-4-refusal-codes); lock contention exits `0`. `--policy none` runs no check and exits `0` even when `agents.yaml` cannot be read, and reports that unreadable project state as a `freshness_update_failed` notice rather than staying silent. The generated wrapper converts all of these outcomes to `0`. A lone busy notice from a successful invocation stays silent, so the next session can check as soon as the project lock is free.
 
 ## Development build notice
 
-Every dispatched command reports one `development_build` notice when `acr version` reports `dev`, a Go pseudo-version, or a SemVer prerelease. This includes dry runs and application errors. Text mode writes the notice to stderr. On success with `--json`, the notice goes to stderr and appears in `result.notices` on stdout. On a JSON application error, the notice appears in `result.notices` of the single error envelope on stderr. Stable builds, help, and version omit this notice.
+Dispatched commands normally report one `development_build` notice when `acr version` reports `dev`, a Go pseudo-version, or a SemVer prerelease. This includes dry runs and application errors. `freshness run` always omits the notice. The installed session-start policy also omits it for text `update` and `realize`. Other text commands write the notice to stderr. On success with `--json`, the notice goes to stderr and appears in `result.notices` on stdout. On a JSON application error, the notice appears in `result.notices` of the single error envelope on stderr. Stable builds, help, and version omit this notice.
 
 ## Release notice
 

@@ -22,16 +22,23 @@ const developmentBuildCode = "development_build"
 
 // Runner parses commands, invokes the application boundary, and renders output.
 type Runner struct {
-	stdout io.Writer
-	stderr io.Writer
-	app    Application
-	build  buildinfo.Build
+	interactive bool
+	stdout      io.Writer
+	stderr      io.Writer
+	app         Application
+	build       buildinfo.Build
 }
 
 // New returns a command runner using the supplied application boundary.
 // A nil application allows help and version but refuses all project commands.
 func New(stdout, stderr io.Writer, app Application, build buildinfo.Build) *Runner {
 	return &Runner{stdout: stdout, stderr: stderr, app: app, build: build}
+}
+
+// WithTerminalProgress enables live progress when stderr is a terminal.
+func (r *Runner) WithTerminalProgress(terminal bool) *Runner {
+	r.interactive = terminal
+	return r
 }
 
 // Run executes one acr command and returns its stable process exit code.
@@ -96,11 +103,17 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		}
 	}
 
+	if command == CommandReview && r.interactive && invocation.Output != OutputJSON && !invocation.NonInteractive {
+		invocation.Progress = func(line string) error {
+			_, err := writeAll(r.stderr, []byte(line+"\n"))
+			return err
+		}
+	}
 	var notices []Notice
 	ctx = context.WithValue(ctx, commandLineKey{}, original)
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
-	if r.build.IsDevelopment() {
+	if r.build.IsDevelopment() && command != CommandFreshness && !invocation.SessionMaintenance() {
 		result.Notices = append(result.Notices, Notice{
 			Code:    developmentBuildCode,
 			Message: fmt.Sprintf("Running development build %s.", r.build.Version),
@@ -267,6 +280,9 @@ func (envelope resultEnvelope) MarshalJSON() ([]byte, error) {
 
 func (r *Runner) renderNotices(notices []Notice, human bool) int {
 	for _, notice := range notices {
+		if !human && notice.JSONOnly {
+			continue
+		}
 		message := notice.Message
 		if human && notice.TextMessage != "" {
 			message = notice.TextMessage

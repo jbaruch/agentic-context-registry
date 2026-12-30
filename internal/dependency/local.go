@@ -39,15 +39,15 @@ func LocalCLIError(err error) *cli.Error {
 }
 
 func localError(project, code string, declaration Declaration, err error) error {
-	advice := "To authorize and refresh the local directory, run " + cli.ProjectCommand(project, cli.CommandInstall, localInstallArgument(declaration.Path))
+	advice := "To authorize and refresh the local directory, run " + cli.ProjectCommand(project, "acr", "install", localInstallArgument(declaration.Path))
 	if code == cli.CodeLocalSourceUnavailable {
 		advice = "Restore the local directory first. " + advice
 	}
 	detail := fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)
 	cause := diagnostic.WithAdvice(detail, advice)
 	if declaration.Source != "" {
-		cause = diagnostic.WithAdvice(cause, "To use a release, run "+cli.ProjectCommand(project, cli.CommandInstall, declaration.Source))
-		cause = diagnostic.WithAdvice(cause, "To remove the declaration, run "+cli.ProjectCommand(project, cli.CommandUninstall, declaration.Source))
+		cause = diagnostic.WithAdvice(cause, "To use a release, run "+cli.ProjectCommand(project, "acr", "install", declaration.Source))
+		cause = diagnostic.WithAdvice(cause, "To remove the declaration, run "+cli.ProjectCommand(project, "acr", "uninstall", declaration.Source))
 	}
 	return &LocalSourceError{Code: code, Err: cause, cause: detail}
 }

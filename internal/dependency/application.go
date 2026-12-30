@@ -301,7 +301,7 @@ func NotDeclaredCLIError(err error) *cli.Error {
 }
 
 func (item *OutdatedDependency) describeResume(project string) {
-	item.ResumeCommand = cli.ProjectCommand(project, cli.CommandResume, item.Source)
+	item.ResumeCommand = cli.ProjectCommand(project, "acr", "resume", item.Source)
 	headline := item.status.description()
 	newer := cli.DiagnosticToken(item.LatestTag) + " is newer than the barrier."
 	advice := "Review it, then run " + item.ResumeCommand + " to resume latest."
@@ -332,7 +332,7 @@ func outdatedMessage(report OutdatedReport, project string) string {
 			}
 			row := fmt.Sprintf("%s %s -> %s", diagnostic.Escape(item.Source), current, latest)
 			if report.recovery == "" {
-				row += "\nRun " + cli.ProjectCommand(project, cli.CommandUpdate, item.Source)
+				row += "\nRun " + cli.ProjectCommand(project, "acr", "update", item.Source)
 			}
 			rows = append(rows, row)
 		case OutdatedHeld, OutdatedBeyondBarrier:
@@ -531,9 +531,9 @@ func (status DependencyStatus) listRow(project string, includeRemedy bool) strin
 func (status DependencyStatus) lockRemedy(project string) string {
 	d := status.Declaration
 	if strings.HasPrefix(d.Source, "tessl:") {
-		return "Restore the reviewed lock or accept new content with " + cli.ProjectCommand(project, cli.CommandInstall, d.Source+"@"+d.Requested)
+		return "Restore the reviewed lock or accept new content with " + cli.ProjectCommand(project, "acr", "install", d.Source+"@"+d.Requested)
 	}
-	command := cli.ProjectCommand(project, cli.CommandInstall)
+	command := cli.ProjectCommand(project, "acr", "install")
 	if d.Requested == "vendored" {
 		return "Restore the reviewed vendored tree and lock, or rebuild the lock from the complete tree with " + command
 	}
@@ -586,11 +586,11 @@ func describeDependencies(project string, state State) dependencyList {
 			if i < len(removals)-1 || len(paths) > 0 || len(pins) > 0 {
 				args = append(args, "--lock-only")
 			}
-			advice = append(advice, cli.ProjectCommand(project, cli.CommandUninstall, args...))
+			advice = append(advice, cli.ProjectCommand(project, append([]string{"acr", "uninstall"}, args...)...))
 		}
 	}
 	if held || storeUnavailable || len(removals) > 0 {
-		list.recovery = strings.Join(append(advice, "Then recheck with "+cli.ProjectCommand(project, cli.CommandList)), "\n")
+		list.recovery = strings.Join(append(advice, "Then recheck with "+cli.ProjectCommand(project, "acr", "list")), "\n")
 		return list
 	}
 	if len(paths) > 0 {
@@ -601,10 +601,10 @@ func describeDependencies(project string, state State) dependencyList {
 		if i < len(paths)-1 || len(pins) > 0 {
 			args = append(args, "--lock-only")
 		}
-		advice = append(advice, cli.ProjectCommand(project, cli.CommandInstall, args...))
+		advice = append(advice, cli.ProjectCommand(project, append([]string{"acr", "install"}, args...)...))
 	}
 	if len(pins) == 1 {
-		advice = append(advice, "If you cannot restore the lock, an explicit install accepts new content from Tessl.", cli.ProjectCommand(project, cli.CommandInstall, pins[0]))
+		advice = append(advice, "If you cannot restore the lock, an explicit install accepts new content from Tessl.", cli.ProjectCommand(project, "acr", "install", pins[0]))
 	} else if len(pins) > 1 {
 		advice = append(advice, "An explicit install accepts new content from Tessl. Set aside the declarations missing Tessl pins, then restore and explicitly install them one at a time with their requested versions and settings.")
 	}

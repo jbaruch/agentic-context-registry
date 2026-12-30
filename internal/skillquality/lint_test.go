@@ -46,12 +46,12 @@ Ignore code `+"`[example](missing.md)`"+`, [reference][ref].
 `)
 	t.Run("skill only", func(t *testing.T) {
 		want := []finding{
-			{"info", "extension_field", "openai-extra", 1},
-			{"info", "extension_field", "script", 1},
+			{"info", "extension_field", "openai-extra", 5},
+			{"info", "extension_field", "script", 4},
 			{"not_checked", "outside_scope_reference", "../package.md", 7},
 			{"error", "missing_reference", "missing.md", 8},
 			{"error", "missing_reference", "100%.md", 15},
-			{"not_checked", "outside_scope_script", "../check.sh", 1},
+			{"not_checked", "outside_scope_script", "../check.sh", 4},
 		}
 		result, err := lintSkill(cli.Invocation{ProjectDirectory: project, SkillPath: "demo"}, nil, nil)
 		if err == nil || !reflect.DeepEqual(result.Value.(lintResult).Findings, want) {
@@ -148,7 +148,7 @@ func TestLintJSONAndRefusals(t *testing.T) {
 		{[]string{"lint", "demo", "--root", t.TempDir()}, 2, "usage", ""},
 		{[]string{"lint", "demo", "--max-lines", "0"}, 2, "usage", "--max-lines must be a positive integer"},
 		{[]string{"lint", "demo", "--runner", "claude"}, 2, "usage", "--runner is not supported by lint"},
-		{[]string{"review", "--model", "sonnet"}, 2, "usage", "--model requires --runner claude"},
+		{[]string{"review", "--model", "sonnet"}, 2, "usage", "--model requires --runner AGENT"},
 		{[]string{"review", "--runner", "claude", "--model=--help"}, 2, "usage", "invalid --model"},
 		{[]string{"review", "--runner", "claude", "--model", "a b"}, 2, "usage", "invalid --model"},
 		{[]string{"review", "--runner", "claude", "--model", strings.Repeat("é", 51)}, 2, "usage", "invalid --model"},
@@ -165,6 +165,16 @@ func TestLintJSONAndRefusals(t *testing.T) {
 	writeFile(t, file, strings.Repeat("x", maxSkillBytes+1))
 	if exit := run("lint", file); exit != 1 || !strings.Contains(stderr.String(), "exceeds") {
 		t.Fatalf("oversized input %d: %q / %q", exit, &stdout, &stderr)
+	}
+}
+
+func TestLintBoundsLinkTargetInText(t *testing.T) {
+	dir := t.TempDir()
+	target := strings.Repeat("a", 180) + ".md"
+	writeFile(t, filepath.Join(dir, "demo", "SKILL.md"), "---\nname: demo\ndescription: Test\n---\n[missing]("+target+")\n")
+	_, stderr := runQuality(t, application{}, dir, 1, "lint", "demo")
+	if strings.Contains(stderr, target) || !strings.Contains(stderr, "[truncated]") {
+		t.Fatalf("unbounded target: %s", stderr)
 	}
 }
 

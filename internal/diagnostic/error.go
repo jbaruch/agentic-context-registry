@@ -37,6 +37,11 @@ func OpaqueError(err error) error {
 }
 
 func boundOpaqueError(err error, detail string) error {
+	return &opaqueError{display: BoundedText(detail), original: err}
+}
+
+// BoundedText limits external diagnostic detail at a UTF-8 boundary.
+func BoundedText(detail string) string {
 	display := strings.ToValidUTF8(detail, "\ufffd")
 	const limit = 16384
 	if len(display) > limit {
@@ -46,7 +51,7 @@ func boundOpaqueError(err error, detail string) error {
 		}
 		display = display[:end] + "...[truncated]"
 	}
-	return &opaqueError{display: display, original: err}
+	return display
 }
 
 // Token bounds and quotes one untrusted operand. It lives here for the
@@ -119,13 +124,19 @@ type displayError struct {
 func (e *displayError) Unwrap() error       { return e.error }
 func (e *displayError) TextMessage() string { return e.text }
 
+// AdviceError retains the diagnosis separately for callers that own recovery.
+type AdviceError struct {
+	*displayError
+	Diagnosis error
+}
+
 // WithAdvice adds a remedy while retaining the original cause.
 func WithAdvice(cause error, remedy string) error {
 	text := AdviceText(cause)
 	if text == "" {
 		text = Escape(cause.Error())
 	}
-	return &displayError{fmt.Errorf("%w; %s", cause, remedy), text + "\n" + Escape(remedy)}
+	return &AdviceError{&displayError{fmt.Errorf("%w; %s", cause, remedy), text + "\n" + Escape(remedy)}, cause}
 }
 
 // WithContext adds operation context to both forms of the diagnostic.
@@ -205,7 +216,11 @@ func Messagef(human bool, format string, args ...any) string {
 func Textf(format string, args ...any) string {
 	operands := make([]any, len(args))
 	for i, arg := range args {
-		operands[i] = textOperand{arg}
+		if command, ok := arg.(CommandLine); ok {
+			operands[i] = command
+		} else {
+			operands[i] = textOperand{arg}
+		}
 	}
 	return fmt.Sprintf(format, operands...)
 }

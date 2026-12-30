@@ -9,11 +9,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 const maxSkillBytes = 256 << 10
@@ -33,10 +35,10 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	case cli.CommandReview:
 		switch invocation.SkillReviewRunner {
 		case "":
-			return listReviewRunners(), nil
-		case "claude":
+			return listReviewRunners(ctx, invocation), nil
+		case "claude", "claude-code", "codex", "cursor", "antigravity", "grok", "copilot":
 		default:
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nuse --runner claude")
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nchoose a runner listed by acr review")
 		}
 	case cli.CommandLint:
 	default:
@@ -45,7 +47,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	if invocation.SkillPath == "" {
 		return app.executeProject(ctx, invocation)
 	}
-	result, err := app.executeSkill(ctx, invocation, nil)
+	result, err := app.executeSkill(ctx, invocation, nil, 1, 1, nil)
 	if failure, ok := err.(*cli.Error); ok && invocation.Command == cli.CommandReview && !errors.Is(err, context.Canceled) {
 		retry := "after resolving the error, retry: " + cli.RecoveryCommand(ctx, cli.CommandReview, nil)
 		if failure.TextMessage == "" {
@@ -63,7 +65,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 	return result, err
 }
 
-func (app application) executeSkill(ctx context.Context, invocation cli.Invocation, project *os.Root) (cli.Result, error) {
+func (app application) executeSkill(ctx context.Context, invocation cli.Invocation, project *os.Root, index, total int, stopped error) (cli.Result, error) {
 	var scoped *os.Root
 	if project != nil {
 		var err error
@@ -76,24 +78,32 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 	if invocation.Command == cli.CommandLint {
 		return lintSkill(invocation, scoped, project)
 	}
-	runner := app.runner
-	if runner == nil {
-		runner = claudeRunner{input: &invocation}
-	}
-	return reviewOne(ctx, invocation, runner, scoped)
+	return reviewOne(ctx, invocation, app.runner, scoped, index, total, stopped)
 }
 
-func listReviewRunners() cli.Result {
-	const selection = "Select a runner explicitly with acr review --runner claude (add PATH to review one skill)."
-	instructions := "No supported runners detected. Install Claude Code on an absolute PATH entry. " + selection
+func listReviewRunners(ctx context.Context, input cli.Invocation) cli.Result {
 	runners := []string{}
-	message := instructions
-	if _, err := newClaudeRunner(); err == nil {
-		runners = append(runners, "claude")
-		instructions = selection
-		message = "Detected review runners: claude\n" + selection
+	for _, agent := range setup.SupportedAgents() {
+		if _, err := lookupReviewExecutable(agent); err == nil {
+			runners = append(runners, agent)
+		}
 	}
-	return cli.Result{Message: message, Value: struct {
+	instructions := "No review ran. Install a supported CLI such as claude and add its directory to PATH using an absolute path."
+	message := "No supported runners detected. "
+	if len(runners) > 0 {
+		target := "all project skills"
+		if input.SkillPath != "" {
+			target = "only " + cli.DiagnosticToken(input.SkillPath)
+		}
+		instructions = fmt.Sprintf("No review ran. To review %s, run %s", target, cli.ReviewSelectionCommand(ctx, runners[0]))
+		message = "Detected review runners: " + strings.Join(runners, ", ") + "\n"
+	}
+	if !slices.Contains(runners, "cursor") {
+		if _, err := absoluteExecutable("agent"); err == nil {
+			instructions += "\nIf agent is your Cursor CLI, select --runner cursor."
+		}
+	}
+	return cli.Result{Message: message + instructions, Value: struct {
 		Runners      []string `json:"runners"`
 		Instructions string   `json:"instructions"`
 	}{runners, instructions}}

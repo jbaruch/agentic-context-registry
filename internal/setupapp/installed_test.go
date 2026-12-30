@@ -324,13 +324,13 @@ func TestAgentAllSurfacesAFailedProjectDetection(t *testing.T) {
 	assertNoProjectFile(t, root)
 }
 
-// TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization passes the grok
-// and claude-code pair through: those commands know the packages, so their
+// TestAgentAllOnCheckLeavesConflictsToRealization passes the grok
+// and claude-code pair through: check knows the packages, so its
 // own refusal decides whether a hook makes the pair unusable.
-func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
+func TestAgentAllOnCheckLeavesConflictsToRealization(t *testing.T) {
 	t.Parallel()
 
-	for _, command := range []string{"realize"} {
+	for _, command := range []string{"check"} {
 		command := command
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
@@ -353,7 +353,7 @@ func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 // The notice wording shared by the rows below.
 const (
 	noticeLead          = "installed_agent_not_selected: Unselected in agents.yaml:\n%s"
-	noticeAdd           = "\nTo add %s, run in the project directory:\nacr init %s\nacr realize"
+	noticeAdd           = "\nTo also save %s in agents.yaml and write their files:\nacr init %s --non-interactive --project PROJECT\nacr realize --project PROJECT"
 	noticeGrok          = "\n%s: would load duplicate package skills in Grok if a package ships skills."
 	noticeGrokRules     = "\n%s: does not load this project's package rule file exactly once."
 	noticeAgy           = "\nantigravity: needs sharedSkills and a root AGENTS.md from codex or claude-code."
@@ -364,8 +364,8 @@ const (
 )
 
 // Every installed agent the project omits is named. The ones one acr init can
-// add get the command, which never mentions --project, so it says where to run.
-func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
+// add get project-scoped commands that save the selection and write the files.
+func TestCheckNamesInstalledAgentsTheProjectOmits(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
@@ -435,8 +435,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 			files:      map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project notes.\n"},
 			wantReason: "would load duplicate package skills in Grok",
 		},
-		// realize --agent codex succeeds here, and every installed agent is
-		// missing from the stored selection.
+		// Every installed agent is missing from the stored selection.
 		"an agents.yaml that selects nothing": {
 			stored: "schemaVersion: 2\nagents: []\nfreshness: outdated\n", commands: []string{"claude", "codex"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, codex", "claude-code, codex", "--agent claude-code --agent codex"),
@@ -444,7 +443,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 	}
 	for name, test := range tests {
 		test := test
-		for _, command := range []string{"realize"} {
+		for _, command := range []string{"check"} {
 			command := command
 			t.Run(name+"/"+command, func(t *testing.T) {
 				t.Parallel()
@@ -485,7 +484,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 					}
 					return
 				}
-				if stderr != test.wantNotice {
+				if stderr != strings.ReplaceAll(test.wantNotice, "PROJECT", "'"+root+"'") {
 					t.Fatalf("%s stderr = %q, want %q", command, stderr, test.wantNotice)
 				}
 			})
@@ -594,7 +593,7 @@ func TestInstalledAgentNoticeIsEchoedInJSON(t *testing.T) {
 	if exitCode != cli.ExitSuccess || !strings.Contains(stdout, `"notices":[{"code":"installed_agent_not_selected"`) {
 		t.Fatalf("check exit = %d, stdout = %q, want the notice in the envelope", exitCode, stdout)
 	}
-	if !strings.Contains(stdout, "run 'acr init --agent claude-code --agent codex'") {
+	if !strings.Contains(stdout, "acr init --agent claude-code --agent codex --json") {
 		t.Fatalf("stdout = %q, want the exact command in the JSON notice", stdout)
 	}
 }
@@ -640,7 +639,7 @@ func TestCommandsReportUnselectedAgentsOnce(t *testing.T) {
 		"resume owner/repo":    {1, false},
 		"install --lock-only":  {1, false},
 		"check":                {1, false},
-		"freshness run":        {1, false},
+		"freshness run":        {},
 		"outdated":             {1, false},
 		"verify":               {1, false},
 		"list":                 {},
@@ -805,15 +804,15 @@ func TestOfferIsNeverAskedUnderJSON(t *testing.T) {
 	}
 }
 
-// A prompter that cannot ask is never asked; the notice still reports.
+// A plain unattended realization must not prompt or advertise other agents.
 func TestOfferIsNeverAskedWithoutATerminal(t *testing.T) {
 	t.Parallel()
 
 	prompter := &recordingPrompter{}
 	_, stderr, _ := runSetupCLI(t, installedApplication(succeeding(), prompter, nil, "claude"), "realize", "--project", storedProject(t))
 
-	if len(prompter.asked) != 0 || !strings.Contains(stderr, "installed_agent_not_selected") {
-		t.Fatalf("asked %#v, stderr = %q, want no question and the notice", prompter.asked, stderr)
+	if len(prompter.asked) != 0 || stderr != "" {
+		t.Fatalf("asked %#v, stderr = %q, want silence", prompter.asked, stderr)
 	}
 }
 
@@ -1175,5 +1174,31 @@ func TestLocalFirstInstallUsesPromptedSnapshot(t *testing.T) {
 	_, stderr, exit = runSetupCLI(t, app, "realize", "--project", root, "--non-interactive", "--json")
 	if exit != cli.ExitOperational || !strings.Contains(stderr, cli.CodeLocalSourceChanged) {
 		t.Fatalf("next run must check the live source, exit %d: %s", exit, stderr)
+	}
+}
+
+func TestUnattendedMaintenanceLeavesOptionalAgentSelectionToStatus(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	for _, command := range []string{"update", "realize"} {
+		app := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
+		_, stderr, exit := runSetupCLI(t, app, command, "--project", root)
+		if exit != 0 || stderr != "" {
+			t.Errorf("%s exit %d: %s", command, exit, stderr)
+		}
+	}
+}
+
+func TestPreviewOffersCommandsThatSaveTheOptionalAgents(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	app := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
+	_, notice, exit := runSetupCLI(t, app, "realize", "--dry-run", "--project", root)
+	want := fmt.Sprintf("\nacr init --agent claude-code --agent codex --non-interactive --project '%s'\nacr realize --project '%s'\n", root, root)
+	if exit != cli.ExitSuccess || !strings.Contains(notice, want) || strings.Contains(notice, "--dry-run") {
+		t.Fatalf("preview exit %d: %s", exit, notice)
+	}
+	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
+		t.Fatalf("preview wrote selection %v", got)
 	}
 }

@@ -97,7 +97,7 @@ func runComposedContext(parent context.Context, remote dependency.Remote, stdin 
 		}
 		return app.Execute(ctx, invocation)
 	})
-	exitCode := cli.New(stdout, stderr, dispatch, build).Run(ctx, args)
+	exitCode := cli.New(stdout, stderr, dispatch, build).WithTerminalProgress(terminalWriter(stderr)).Run(ctx, args)
 	if eligible {
 		check.Refresh(ctx)
 	}

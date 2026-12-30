@@ -86,11 +86,17 @@ var skillName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // CheckFields reports Agent Skills frontmatter findings.
 func CheckFields(fields map[string]*yaml.Node, folder string, add func(string, string, string, int)) {
+	line := func(key string) int {
+		if node := fields[key]; node != nil {
+			return node.Line + 1
+		}
+		return 1
+	}
 	name, ok := String(fields["name"])
 	if !ok || len(name) > 64 || !skillName.MatchString(name) {
-		add("error", "name", "expected a lowercase hyphenated name of 1–64 characters", 1)
+		add("error", "name", "expected a lowercase hyphenated name of 1–64 characters", line("name"))
 	} else if name != folder {
-		add("error", "directory_name", "name must equal parent directory", 1)
+		add("error", "directory_name", "name must equal parent directory", line("name"))
 	}
 	for _, field := range []struct {
 		key   string
@@ -98,18 +104,20 @@ func CheckFields(fields map[string]*yaml.Node, folder string, add func(string, s
 	}{{"description", 1024}, {"compatibility", 500}} {
 		if node, present := fields[field.key]; present || field.key == "description" {
 			value, ok := String(node)
-			if !ok || strings.TrimSpace(value) == "" || utf8.RuneCountInString(value) > field.limit {
-				add("error", field.key, fmt.Sprintf("expected a nonempty string up to %d characters", field.limit), 1)
+			if field.key == "description" && (!present || node.ShortTag() == "!!null" || ok && strings.TrimSpace(value) == "") {
+				add("error", field.key, "Add a sentence explaining what this skill does and when to use it.", line(field.key))
+			} else if !ok || strings.TrimSpace(value) == "" || utf8.RuneCountInString(value) > field.limit {
+				add("error", field.key, fmt.Sprintf("expected a nonempty string up to %d characters", field.limit), line(field.key))
 			}
 		}
 	}
 	if node, present := fields["metadata"]; present && !validMetadata(resolve(node)) {
-		add("error", "metadata", "expected a mapping of strings to strings", 1)
+		add("error", "metadata", "expected a mapping of strings to strings", line("metadata"))
 	}
 	for _, key := range []string{"license", "allowed-tools"} {
 		if node, present := fields[key]; present {
 			if _, ok := String(node); !ok {
-				add("error", key, "expected a string", 1)
+				add("error", key, "expected a string", line(key))
 			}
 		}
 	}
@@ -123,7 +131,7 @@ func CheckFields(fields map[string]*yaml.Node, folder string, add func(string, s
 	}
 	sort.Strings(extensions)
 	for _, key := range extensions {
-		add("info", "extension_field", key, 1)
+		add("info", "extension_field", key, line(key))
 	}
 }
 

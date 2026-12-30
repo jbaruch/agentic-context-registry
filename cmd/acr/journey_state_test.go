@@ -18,6 +18,71 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 )
 
+func TestDeferredUpdateNoticeAfterProjectChange(t *testing.T) {
+	github := newJourneyGitHub(t)
+	project := newJourneyProject(t, github)
+	v1 := newJourneySmallPackage(t, "example/design", "1.0.0")
+	v2 := newJourneySmallPackage(t, "example/design", "2.0.0")
+	github.SeedRelease(v1.fullName, v1.tag, v1.commit, v1.archive)
+	project.run(0, "install", v1.source, "--agent", "codex", "--freshness", "outdated", "--non-interactive")
+	github.SeedRelease(v2.fullName, v2.tag, v2.commit, v2.archive)
+	bin := t.TempDir()
+	reverify2Put(t, bin, "acr", "#!/usr/bin/env bash\nset -euo pipefail\nexec "+adapter.SingleQuote(os.Args[0])+" -- \"$@\"\n", 0755)
+	t.Setenv("ACR_BIN", filepath.Join(bin, "acr"))
+	t.Setenv(journeySubprocessEndpoint, github.Endpoint())
+	hook := nativeHookExecutable(".codex", "jbaruch/agentic-context-registry", "freshness-session-start", "session-start.sh")
+	body := readProjectFile(t, project, hook)
+	// Inject the closed host pipe at publication, after the real CLI saves its attempt.
+	// Run the worker synchronously so each session observes the previous completion.
+	worker, _, ok := strings.Cut(body, "if IFS= read -r -t 2 reply")
+	if !ok {
+		t.Fatal("cannot locate session host deadline")
+	}
+	worker += "run_check \"$@\"\n"
+	runSession := func(script string) string {
+		t.Helper()
+		reverify2Put(t, project.root, hook, script, 0755)
+		out, detail, status := runACR(t, "/bin/bash", []string{project.path(hook), "--policy", "outdated"}, os.Environ())
+		if status != 0 || detail != "" {
+			t.Fatalf("session exited %d: %s, %s", status, out, detail)
+		}
+		return out
+	}
+	if out := runSession(strings.Replace(worker, "sys.stdout.buffer.write(payload)", "raise BrokenPipeError()", 1)); out != "" {
+		t.Fatalf("opening session = %q", out)
+	}
+	throttle := project.run(0, "freshness", "run", "--policy", "outdated", "--json")
+	if result := journeyResult(t, throttle.stdout); result["throttled"] != true || result["lastOutcome"] != "ok" {
+		t.Fatalf("first session did not save a successful check: %s", throttle.output())
+	}
+	// An ordinary edit makes the earlier version list unsafe to replay.
+	declaration := readProjectFile(t, project, dependency.ProjectFilename)
+	reverify2Put(t, project.root, dependency.ProjectFilename, declaration+"\n# project edit\n", 0644)
+	github.ResetRequests()
+	// A concurrent ACR operation postpones the recheck without consuming the notice.
+	store := freshness.Store{BaseDirectory: project.stateHome}
+	lock, err := store.TryLock(project.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := runSession(worker)
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if busy != "" {
+		t.Fatalf("busy session = %q", busy)
+	}
+	if out := runSession(worker); !strings.Contains(out, "outdated --project") || strings.Contains(out, "acr update ") {
+		t.Fatalf("session with a stale update notice = %q", out)
+	}
+	if out := runSession(worker); out != "" {
+		t.Fatalf("repeat session = %q", out)
+	}
+	if requests := github.Requests(); len(requests) != 0 {
+		t.Fatalf("sessions within the throttle window fetched %v", requests)
+	}
+}
+
 func TestCLIGitHubOfflineRetry(t *testing.T) {
 	const projectName = "#design"
 	github := newJourneyGitHub(t)

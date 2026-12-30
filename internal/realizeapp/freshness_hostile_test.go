@@ -128,7 +128,7 @@ func TestHostileRenderedWrapperNeverPromptsWithStdinClosed(t *testing.T) {
 	}
 	if !strings.HasPrefix(output.HookSpecificOutput.AdditionalContext, "Session-start status — ") ||
 		!strings.Contains(output.HookSpecificOutput.AdditionalContext, "nested freshness failure") ||
-		!strings.Contains(output.HookSpecificOutput.AdditionalContext, "failed open") {
+		strings.Contains(output.HookSpecificOutput.AdditionalContext, "failed open") {
 		t.Fatalf("wrapper additionalContext = %q", output.HookSpecificOutput.AdditionalContext)
 	}
 	if stderr.Len() != 0 {

@@ -23,14 +23,17 @@ if ! command -v "$acr" >/dev/null 2>&1; then
   exit 0
 fi
 
-if output=$("$acr" freshness run --project "$root" "$@" 2>&1); then
+if output=$("$acr" freshness run --project "$root" "$@" </dev/null 2>&1); then
   if [[ -n "$output" ]]; then
     emit_status "Session-start status — freshness:"$'\n'"$output"
   fi
-elif [[ $'\n'"$output" == *$'\nfreshness_offline: '* ]]; then
-  emit_status "Session-start status — freshness:"$'\n'"$output"
 else
-  emit_status "Session-start status — freshness:"$'\n'"$output"$'\n'"ACR freshness check failed open; run \`acr freshness run --project $root $*\` to diagnose it."
+  status=$?
+  if [[ -z "$output" ]]; then
+    printf -v retry '%q ' "$acr" freshness run --project "$root" "$@"
+    output="The update check exited $status without details. Retry with \`${retry% }\`."
+  fi
+  emit_status "Session-start status — freshness:"$'\n'"$output"
 fi
 
 exit 0

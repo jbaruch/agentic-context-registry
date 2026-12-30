@@ -567,8 +567,8 @@ func TestRecoveryForTwoUnauthorizedLocals(t *testing.T) {
 	check := func(context.Context, *os.Root, *Project, []adapter.Package, cli.Command) error { return nil }
 	runner := cli.New(&out, &stderr, NewApplicationWithPreflight(remote, check), cli.Build{})
 	var recovery string
-	firstStep := cli.ProjectCommand(project, cli.CommandInstall, "file:"+first, "--lock-only")
-	secondStep := cli.ProjectCommand(project, cli.CommandInstall, "file:"+second)
+	firstStep := cli.ProjectCommand(project, "acr", "install", "file:"+first, "--lock-only")
+	secondStep := cli.ProjectCommand(project, "acr", "install", "file:"+second)
 	// The sibling checkout now contains a different package. Follow the
 	// identity check and restore the right checkout before authorizing it.
 	if err := os.Rename(second, second+".saved"); err != nil {
