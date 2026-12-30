@@ -16,7 +16,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
-const claudeInit = `{"type":"system","subtype":"init","model":"fixture-model","tools":[],"mcp_servers":[]}`
+const claudeInit = `{"type":"system","subtype":"init","model":"fixture-model","tools":["StructuredOutput"],"mcp_servers":[]}`
 
 func fakeClaude(t *testing.T, body string) (claudeRunner, string) {
 	t.Helper()
@@ -35,7 +35,7 @@ func claudeScript(t *testing.T, body string) string {
 
 func TestClaudeNativeReview(t *testing.T) {
 	result, err := json.Marshal(map[string]any{
-		"type": "result", "subtype": "success", "is_error": false, "result": goodAnswer,
+		"type": "result", "subtype": "success", "is_error": false, "result": "metadata only", "structured_output": json.RawMessage(goodAnswer),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -43,11 +43,12 @@ func TestClaudeNativeReview(t *testing.T) {
 	r, path := fakeClaude(t, `
 shopt -s nullglob dotglob
 files=(*)
+[[ $MAX_STRUCTURED_OUTPUT_RETRIES == 1 ]]
 [[ ${#files[@]} -eq 0 ]]
 printf '%s' "$PWD" > "$0.cwd"
 printf '%s\0' "$@" > "$0.args"
 /bin/cat > "$0.stdin"
-printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt":1,"error_status":429}' '{"type":"assistant","message":{"model":"native-scorer"}}'
+printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt":1,"error_status":429}' '{"type":"assistant","message":{"model":"native-scorer","content":[{"type":"tool_use","id":"out1","name":"StructuredOutput"}]}}' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"out1"}]}}'
 /bin/cat "$0.result"
 `)
 	writeFile(t, path+".result", string(result))
@@ -55,10 +56,10 @@ printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt"
 	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
 	r.input = &cli.Invocation{ProjectDirectory: project, SkillPath: "demo"}
 	response, model, err := r.run(t.Context(), []byte(reviewSkill))
-	if err != nil || string(response) != goodAnswer || model != "native-scorer" {
+	if err != nil || !json.Valid(response) || model != "native-scorer" {
 		t.Fatalf("native review failed: model=%q err=%v", model, err)
 	}
-	if _, _, err := parseReview(response, normalizedLines([]byte(reviewSkill))); err != nil {
+	if _, _, err := parseReview(response, normalizedLines([]byte(reviewSkill)), false); err != nil {
 		t.Fatal(err)
 	}
 	read := func(suffix string) []byte {
@@ -70,11 +71,11 @@ printf '%s\n' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt"
 		return data
 	}
 	args := strings.Split(strings.TrimSuffix(string(read(".args")), "\x00"), "\x00")
-	want := []string{"-p", "--restricted", "--safe-mode", "--settings", `{"disableAllHooks":true}`, "--include-hook-events", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "", "--no-session-persistence", "--output-format", "stream-json", "--verbose"}
+	want := []string{"-p", "--restricted", "--safe-mode", "--settings", `{"disableAllHooks":true}`, "--include-hook-events", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "", "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--json-schema", string(reviewSchema)}
 	if !slices.Equal(args, want) {
 		t.Fatalf("args = %q", args)
 	}
-	if stdin := read(".stdin"); !bytes.Contains(stdin, reviewSchema) || !bytes.HasSuffix(stdin, []byte(reviewSkill)) {
+	if stdin := read(".stdin"); !bytes.HasSuffix(stdin, []byte(reviewSkill)) {
 		t.Fatal("stdin missing schema or skill prompt")
 	}
 	if _, err := os.Stat(string(read(".cwd"))); !errors.Is(err, os.ErrNotExist) {
@@ -99,19 +100,21 @@ func TestClaudeStderrOnlyFailure(t *testing.T) {
 }
 
 func TestClaudeNativeFailures(t *testing.T) {
-	const success = `{"type":"result","subtype":"success","is_error":false,"result":"{}"}`
+	const success = `{"type":"result","subtype":"success","is_error":false,"structured_output":{}}`
 	for _, tc := range []struct {
 		name, stream string
 		exit         string
 		canceled     bool
 	}{
 		{"tool attempt", claudeInit + "\n" + `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write"}]}}` + "\n" + success, "0", false},
+		{"foreign tool result", claudeInit + "\n" + `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"foreign"}]}}` + "\n" + success, "0", false},
+		{"missing structured output", claudeInit + "\n" + strings.Replace(success, `"structured_output":{}`, `"result":"{}"`, 1), "0", false},
 		{"missing login", `{"type":"result","subtype":"error_during_execution","is_error":true}`, "1", false},
 		{"unknown model", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true,"result":"private-output"}`, "1", false},
 		{"missing init", success, "0", false},
-		{"missing inventory", strings.Replace(claudeInit, `"tools":[]`, `"other":[]`, 1) + "\n" + success, "0", false},
+		{"missing inventory", strings.Replace(claudeInit, `"tools":["StructuredOutput"]`, `"other":[]`, 1) + "\n" + success, "0", false},
 		{"null MCP", strings.Replace(claudeInit, `"mcp_servers":[]`, `"mcp_servers":null`, 1) + "\n" + success, "0", false},
-		{"tool enabled", strings.Replace(claudeInit, `"tools":[]`, `"tools":["Read"]`, 1) + "\n" + success, "0", false},
+		{"tool enabled", strings.Replace(claudeInit, `"tools":["StructuredOutput"]`, `"tools":["Read"]`, 1) + "\n" + success, "0", false},
 		{"MCP enabled", strings.Replace(claudeInit, `"mcp_servers":[]`, `"mcp_servers":[{}]`, 1) + "\n" + success, "0", false},
 		{"invalid model", strings.Replace(claudeInit, "fixture-model", "bad model", 1) + "\n" + success, "0", false},
 		{"duplicate init", claudeInit + "\n" + claudeInit + "\n" + success, "0", false},
@@ -144,7 +147,7 @@ func TestClaudeNativeFailures(t *testing.T) {
 	}
 }
 
-func TestClaudeInvalidReviewDiagnostics(t *testing.T) {
+func TestInvalidReviewDiagnostics(t *testing.T) {
 	for _, tc := range []struct{ name, response, rule string }{
 		{"not JSON", "private-output", "not JSON"},
 		{"truncated", `{"description":"private-output`, "truncated"},
@@ -168,15 +171,19 @@ func TestClaudeInvalidReviewDiagnostics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			project := t.TempDir()
 			writeFile(t, filepath.Join(project, "my skill", "SKILL.md"), reviewSkill)
-			path := claudeScript(t, "/bin/cat >/dev/null\nprintf '%s\\n' '"+claudeInit+"'\n/bin/cat \"$0.events\"\n")
-			result, err := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": tc.response})
+			path := filepath.Join(t.TempDir(), "codex")
+			if err := os.WriteFile(path, []byte("#!/bin/bash\nset -euo pipefail\n/bin/cat >/dev/null\n/bin/cat \"$0.events\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			answer, err := json.Marshal(tc.response)
 			if err != nil {
 				t.Fatal(err)
 			}
-			writeFile(t, path+".events", string(result))
-			exit, stdout, stderr := runReviewFixture(t, filepath.Dir(path), project, "", "my skill", "--runner", "claude", "--model", "fixture")
+			writeFile(t, path+".events", "{\"type\":\"thread.started\"}\n{\"type\":\"turn.started\"}\n"+
+				`{"type":"item.completed","item":{"type":"agent_message","text":`+string(answer)+`}}`+"\n"+`{"type":"turn.completed"}`)
+			exit, stdout, stderr := runReviewFixture(t, filepath.Dir(path), project, "", "my skill", "--runner", "codex", "--model", "fixture")
 			failure := decodeQuality(t, stderr).Error
-			retry := "acr review --json --runner claude --model fixture --project '" + project + "' -- 'my skill'"
+			retry := "acr review --json --runner codex --model fixture --project '" + project + "' -- 'my skill'"
 			if exit != 1 || stdout != "" || failure == nil || failure.Code != "review_response_invalid" ||
 				!strings.Contains(failure.Message, tc.rule) || !strings.HasSuffix(failure.Message, retry) ||
 				strings.Contains(stderr, "private-output") {

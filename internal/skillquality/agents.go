@@ -140,11 +140,11 @@ func (r agentRunner) run(ctx context.Context, prompt []byte) ([]byte, string, er
 			"--disable-project-configs", "--disable-indexing", "--disable-codebase-ref", "--output-format", "stream-json"}
 		parse = cursorOrGrokEvent
 	case "antigravity":
-		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox", "--no-server", "--settings",
+		args = []string{"--json-schema", string(reviewSchema), "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox", "--no-server", "--settings",
 			`{"disableSlashCommands":false,"toolPermission":"strict","permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}`}
 		parse = antigravityEvent
 	case "grok":
-		args = []string{"-p", "--tools", "", "--deny", "Read", "--deny", "Grep", "--deny", "Edit",
+		args = []string{"-p", "--json-schema", string(reviewSchema), "--tools", "", "--deny", "Read", "--deny", "Grep", "--deny", "Edit",
 			"--deny", "Bash", "--deny", "WebFetch", "--deny", "WebSearch", "--deny", "MCPTool", "--permission-mode", "dontAsk",
 			"--sandbox", "strict", "--disable-web-search", "--no-subagents", "--no-memory",
 			"--max-turns", "1", "--output-format", "stream-json"}

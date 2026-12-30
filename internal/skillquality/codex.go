@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
+	"sync"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -117,4 +120,26 @@ func readCodexReview(reader io.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %w", invalid, io.ErrUnexpectedEOF)
 	}
 	return answer, nil
+}
+
+// Codex requires every object property to be required. The base schema
+// admits null for fields skipped after the decisive answer.
+var codexOutputSchema = sync.OnceValues(func() ([]byte, error) {
+	var schema map[string]any
+	if err := json.Unmarshal(reviewSchema, &schema); err != nil {
+		return nil, err
+	}
+	requireSchemaProperties(schema)
+	return json.Marshal(schema, json.Deterministic(true))
+})
+
+func requireSchemaProperties(node map[string]any) {
+	if props, ok := node["properties"].(map[string]any); ok {
+		node["required"] = slices.Sorted(maps.Keys(props))
+	}
+	for _, value := range node {
+		if child, ok := value.(map[string]any); ok {
+			requireSchemaProperties(child)
+		}
+	}
 }

@@ -84,8 +84,9 @@ func cursorOrGrokEvent(line []byte, review *agentReview) error {
 				Type string `json:"type"`
 			} `json:"content"`
 		} `json:"message"`
-		Result string `json:"result"`
-		Error  bool   `json:"is_error"`
+		Result string         `json:"result"`
+		Output jsontext.Value `json:"structured_output"`
+		Error  bool           `json:"is_error"`
 	}
 	if json.Unmarshal(line, &e) != nil || e.Type == "" {
 		return errInvalidResponse
@@ -118,6 +119,9 @@ func cursorOrGrokEvent(line []byte, review *agentReview) error {
 			return errAgentFailed
 		}
 		review.text, review.done = e.Result, true
+		if review.runner == "grok" {
+			review.text = string(e.Output)
+		}
 	case "error":
 		return errAgentFailed
 	default:
@@ -145,8 +149,8 @@ func antigravityEvent(line []byte, review *agentReview) error {
 			Subagent jsontext.Value `json:"subagent_info"`
 		} `json:"step_update"`
 		Result struct {
-			Status   string `json:"status"`
-			Response string `json:"response"`
+			Status string         `json:"status"`
+			Output jsontext.Value `json:"structured_output"`
 		} `json:"result"`
 	}
 	if json.Unmarshal(line, &e) != nil || e.Event == "" {
@@ -168,7 +172,7 @@ func antigravityEvent(line []byte, review *agentReview) error {
 		if e.Result.Status != "SUCCESS" {
 			return errAgentFailed
 		}
-		review.text, review.done = e.Result.Response, true
+		review.text, review.done = string(e.Result.Output), true
 	default:
 		return errAgentActivity
 	}

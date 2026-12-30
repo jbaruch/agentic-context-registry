@@ -38,7 +38,7 @@ func diagnosticField(name string) string {
 	return "<redacted>"
 }
 
-func decodeReview(response []byte, dest any) error {
+func decodeReview(response []byte, dest any, allowExtra bool, ignored *bool) error {
 	if len(response) > maxResponseBytes {
 		return fmt.Errorf("review too large (limit %d bytes)", maxResponseBytes)
 	}
@@ -61,9 +61,13 @@ func decodeReview(response []byte, dest any) error {
 	}
 	if err := schema.Validate(value); err != nil {
 		if issue, ok := errors.AsType[*jsonschema.ValidationError](err); ok {
-			return errors.New(schemaFailure(issue))
+			if !allowExtra || !onlyAdditionalProperties(issue) {
+				return errors.New(schemaFailure(issue))
+			}
+			*ignored = true
+		} else {
+			return errors.New("cannot validate review object")
 		}
-		return errors.New("cannot validate review object")
 	}
 	if err := json.Unmarshal(response, dest); err != nil {
 		// A schema integer can still exceed the Go field's range.
@@ -108,4 +112,19 @@ func schemaFailure(issue *jsonschema.ValidationError) string {
 		return "invalid field " + path + ": must be at least " + k.Want.RatString()
 	}
 	return "invalid field " + path
+}
+
+// Unknown members are discarded by the typed decoder. Every other schema
+// failure, including a misspelling that leaves a required member absent, binds.
+func onlyAdditionalProperties(issue *jsonschema.ValidationError) bool {
+	if len(issue.Causes) == 0 {
+		_, ok := issue.ErrorKind.(*kind.AdditionalProperties)
+		return ok
+	}
+	for _, cause := range issue.Causes {
+		if !onlyAdditionalProperties(cause) {
+			return false
+		}
+	}
+	return true
 }

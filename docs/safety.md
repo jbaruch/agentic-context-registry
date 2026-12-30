@@ -102,8 +102,8 @@ Finalization requires tracked Tessl evidence so the original tool can be restore
 
 ## Skill review isolation
 
-ACR passes the selected SKILL.md, rubric and response schema to the native
-review CLI over stdin. The runner starts in a private empty directory outside
+ACR passes the selected SKILL.md and rubric to the native CLI over stdin.
+Codex reads its response schema from a private file outside the working directory. The runner starts in a private empty directory outside
 the project, skill and Git checkouts. ACR checks the 100-skill project limit
 before starting a session. Runner-wide failures stop the project review. ACR
 bounds time and output, rejects reported tool activity and removes the directory
@@ -111,7 +111,7 @@ on return.
 
 | Native CLI | Isolation and limits |
 | --- | --- |
-| Claude Code | Restricted print mode disables user and project settings. ACR requests empty tools and strict empty MCP, disables session persistence and checks the native inventory. Administrator-managed policies still apply. [CLI reference](https://code.claude.com/docs/en/cli-reference) |
+| Claude Code | Restricted print mode disables user and project settings. ACR requests empty built-ins and strict empty MCP, disables session persistence and checks that the schema output tool is the only tool in the native inventory. ACR accepts its correlated tool result. Administrator-managed policies still apply. [CLI reference](https://code.claude.com/docs/en/cli-reference) |
 | Codex | Ephemeral `exec` skips user config and rules. A custom permission profile grants only the empty workspace read access and disables command networking. Hooks, shell, apps, plugins, web search and subagents are disabled. Codex has additional built-ins and does not attest to an empty tool inventory. ACR rejects unexpected stream activity, including any tool item. Enterprise policy can constrain the effective settings. [Noninteractive execution](https://learn.chatgpt.com/docs/non-interactive-mode) · [Permissions](https://learn.chatgpt.com/docs/permissions) |
 | Cursor | ACR passes `--trust` for its own empty workspace in sandboxed Ask mode. Cursor stores the workspace trust marker in a temporary `CURSOR_DATA_DIR` alongside the workspace. ACR points `CURSOR_CONFIG_DIR` there too so the user’s unrestricted CLI approval mode cannot override the requested sandbox. The temporary CLI configuration copies only `authInfo.activeTeamId` so the review uses the selected team’s policies. ACR removes it with the trust data on return. It requests no tool or MCP approvals and disables project CLI settings, indexing and codebase references. Read tools remain available. Native policies, global hooks and MCP configuration can still apply. [Cursor CLI distribution](https://downloads.cursor.com/lab/2026.12.23-045d656/darwin/arm64/agent-cli-package.tar.gz) |
 | Antigravity | Plan mode with the terminal sandbox. Session settings request strict tool permission and deny files, commands, URLs and MCP tools. The CLI still advertises built-ins. [Permissions](https://antigravity.google/docs/permissions/) · [Headless events](https://antigravity.google/docs/cli/headless/) |
@@ -120,7 +120,7 @@ on return.
 
 Cursor, Antigravity, Grok and Copilot save the review in their native local
 history. ACR keeps the user's login and adds no review database. ACR discards
-a score if the stream reports a tool attempt. This check cannot undo an action
+a score if the stream reports any tool attempt beyond Claude’s schema output. This check cannot undo an action
 the native CLI already allowed.
 
 Global hooks can run before the model sees the skill or outside the model's

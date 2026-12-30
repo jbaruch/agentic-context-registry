@@ -104,15 +104,15 @@ func TestAgentReviews(t *testing.T) {
 		},
 		{
 			name: "grok", exe: "grok",
-			header: `{"type":"system","subtype":"init","model":"reported"}`, finish: result,
+			header: `{"type":"system","subtype":"init","model":"reported"}`, finish: `{"type":"result","subtype":"success","structured_output":%s}`,
 			tool: `{"type":"tool_call"}`, failed: `{"type":"result","subtype":"error","is_error":true}`,
-			flags: []string{"--tools\n", "--deny\nMCPTool", "--deny\nBash", "--deny\nRead", "--deny\nGrep", "--deny\nEdit", "--deny\nWebFetch", "--deny\nWebSearch", "--sandbox\nstrict", "--no-memory", "--no-subagents"},
+			flags: []string{"--json-schema\n" + string(reviewSchema), "--tools\n", "--deny\nMCPTool", "--deny\nBash", "--deny\nRead", "--deny\nGrep", "--deny\nEdit", "--deny\nWebFetch", "--deny\nWebSearch", "--sandbox\nstrict", "--no-memory", "--no-subagents"},
 		},
 		{
 			name: "antigravity", exe: "agy", header: `{"event":"init","init":{"model":"reported"}}`,
-			finish: `{"event":"result","result":{"status":"SUCCESS","response":%s}}`,
+			finish: `{"event":"result","result":{"status":"SUCCESS","structured_output":%s}}`,
 			tool:   `{"event":"step_update","step_update":{"step_type":"tool"}}`, failed: `{"event":"result","result":{"status":"ERROR"}}`,
-			flags: []string{"--mode\nplan", "--sandbox", "--settings", "--no-server"},
+			flags: []string{"--json-schema\n" + string(reviewSchema), "--mode\nplan", "--sandbox", "--settings", "--no-server"},
 		},
 		{
 			name: "copilot", exe: "copilot",
@@ -147,7 +147,15 @@ func TestAgentReviews(t *testing.T) {
 				if scenario == "requested model" || scenario == "unreported model" {
 					header = strings.ReplaceAll(header, `"reported"`, `""`)
 				}
-				stream := header + "\n" + fmt.Sprintf(agent.finish, answer) + "\n"
+				payload := answer
+				if agent.name == "grok" || agent.name == "antigravity" {
+					var err error
+					payload, err = json.Marshal(json.RawMessage(goodAnswer))
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				stream := header + "\n" + fmt.Sprintf(agent.finish, payload) + "\n"
 				body := `#!/bin/bash
 set -euo pipefail
 shopt -s dotglob nullglob
@@ -496,13 +504,18 @@ func TestProjectStopsWhenRunnerUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := fmt.Sprintf(`{"type":"result","subtype":"success","is_error":false,"result":%s}`, answer)
+	compact, err := json.Marshal(json.RawMessage(goodAnswer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	structured := `{"type":"result","subtype":"success","is_error":false,"structured_output":` + string(compact) + `}`
 	for _, tc := range []struct{ runner, exe, success, failure string }{
-		{"claude", "claude", claudeInit + "\n" + result, `{"type":"result","subtype":"error","is_error":true}`},
-		{"claude-code", "claude", claudeInit + "\n" + result, `{"type":"result","subtype":"error","is_error":true}`},
+		{"claude", "claude", claudeInit + "\n" + structured, `{"type":"result","subtype":"error","is_error":true}`},
+		{"claude-code", "claude", claudeInit + "\n" + structured, `{"type":"result","subtype":"error","is_error":true}`},
 		{"codex", "codex", fmt.Sprintf("{\"type\":\"thread.started\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":%s}}\n{\"type\":\"turn.completed\"}", answer), `{"type":"turn.failed"}`},
 		{"copilot", "copilot", fmt.Sprintf("{\"type\":\"assistant.message\",\"data\":{\"content\":%s}}\n{\"type\":\"result\",\"exitCode\":0}", answer), `{"type":"session.error","data":{"errorType":"quota"}}`},
-		{"grok", "grok", result, `{"type":"system","subtype":"init"}`},
-		{"antigravity", "agy", fmt.Sprintf(`{"event":"result","result":{"status":"SUCCESS","response":%s}}`, answer), `{"event":"result","result":{"status":"ERROR"}}`},
+		{"grok", "grok", structured, `{"type":"system","subtype":"init"}`},
+		{"antigravity", "agy", `{"event":"result","result":{"status":"SUCCESS","structured_output":` + string(compact) + `}}`, `{"event":"result","result":{"status":"ERROR"}}`},
 		{"cursor", "cursor-agent", result, ""},
 	} {
 		t.Run(tc.runner, func(t *testing.T) {

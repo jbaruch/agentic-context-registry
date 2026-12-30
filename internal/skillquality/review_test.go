@@ -123,13 +123,13 @@ func TestReviewResponseRejections(t *testing.T) {
 		{"oversized response", goodAnswer + strings.Repeat(" ", maxResponseBytes)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, err := parseReview([]byte(tc.response), normalizedLines([]byte(reviewSkill))); err == nil {
+			if _, _, err := parseReview([]byte(tc.response), normalizedLines([]byte(reviewSkill)), false); err == nil {
 				t.Fatal("malformed response accepted")
 			}
 		})
 	}
 	unscored := strings.Replace(goodAnswer, `"score":3`, `"score":null`, 1)
-	if out, total, err := parseReview([]byte(unscored), normalizedLines([]byte(reviewSkill))); err != nil || total != nil ||
+	if out, total, err := parseReview([]byte(unscored), normalizedLines([]byte(reviewSkill)), false); err != nil || total != nil ||
 		string(out.Dimensions.Structure.Score) != "null" {
 		t.Fatalf("unscored review produced a total or failed: total=%v, err=%v", total, err)
 	}
@@ -146,13 +146,13 @@ func withSections(sections string) string {
 func TestAmbiguityQuoteResolution(t *testing.T) {
 	line := " \t**Café** " + strings.Repeat("exact ", 50) + "  "
 	lines := []string{line, line, "Other instruction."}
-	got, total, err := parseReview([]byte(withClauses(`[{"line":2},{"line":1},{"line":2}]`)), lines)
+	got, total, err := parseReview([]byte(withClauses(`[{"line":2},{"line":1},{"line":2}]`)), lines, false)
 	if err != nil || total == nil || *total != 9 || len(got.Ambiguities) != 1 ||
 		!slices.Equal(got.Ambiguities[0].Clauses, []clause{{2, line}, {1, line}}) {
 		t.Fatalf("review did not retain exact evidence and citation order: %+v, total=%v, err=%v", got, total, err)
 	}
 	single := "On approval, publish immediately. On approval, wait for sign-off."
-	got, _, err = parseReview([]byte(goodAnswer), []string{"# Review", single})
+	got, _, err = parseReview([]byte(goodAnswer), []string{"# Review", single}, false)
 	if err != nil || len(got.Ambiguities) != 1 || !slices.Equal(got.Ambiguities[0].Clauses, []clause{{2, single}}) {
 		t.Fatalf("one citation should quote both clauses verbatim: %+v, err=%v", got, err)
 	}
@@ -266,7 +266,7 @@ func TestMeasuredClarity(t *testing.T) {
 		if tc.both {
 			raw = strings.Replace(raw, `"action":{"answer":"yes"`, `"action":{"answer":"no"`, 1)
 		}
-		out, _, err := parseReview([]byte(raw), normalizedLines([]byte(reviewSkill)))
+		out, _, err := parseReview([]byte(raw), normalizedLines([]byte(reviewSkill)), false)
 		if err != nil || string(out.Dimensions.Clarity.Score) != tc.want || !strings.Contains(out.Dimensions.Clarity.Reason, tc.why) {
 			t.Errorf("want clarity %s with %q, got %+v, %v", tc.want, tc.why, out.Dimensions.Clarity, err)
 		}
@@ -297,7 +297,7 @@ func TestReviewChecklistBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, total, err := parseReview(raw, normalizedLines([]byte(reviewSkill)))
+			out, total, err := parseReview(raw, normalizedLines([]byte(reviewSkill)), false)
 			if tc.valid {
 				if err != nil || string(out.Dimensions.Clarity.Score) != "0" || total == nil || *total != 7 {
 					t.Fatalf("empty workflow: %+v, %v, %v", out.Dimensions.Clarity, total, err)
@@ -392,7 +392,7 @@ func TestNeededSectionDropsBadCitation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sections := `[{"start":1,"needed":"yes","line":` + tc.line + `},{"start":4,"needed":"yes"}]`
-			out, total, err := parseReview([]byte(withSections(sections)), lines)
+			out, total, err := parseReview([]byte(withSections(sections)), lines, false)
 			raw, merr := json.Marshal(out.Checks.Concision.Sections)
 			if err != nil || merr != nil || total == nil || *total != 9 || string(raw) != tc.want {
 				t.Fatalf("sections %s, total %v, err %v", raw, total, err)
@@ -424,5 +424,30 @@ func TestConcisionRejectsInvalidSectionAdvice(t *testing.T) {
 				t.Fatal("accepted invalid section review despite early readability decision")
 			}
 		})
+	}
+}
+
+func TestPromptOnlyReviewIgnoresExtraProperties(t *testing.T) {
+	project := t.TempDir()
+	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
+	for _, runner := range []string{"cursor", "copilot"} {
+		for _, needed := range []string{"yes", "invalid", ""} {
+			section := `{"start":1,"private-extra":true}`
+			if needed != "" {
+				section = strings.Replace(section, "}", `,"needed":"`+needed+`"}`, 1)
+			}
+			fake := fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+				return []byte(withSections("[" + section + "]")), "", nil
+			})
+			var stdout, stderr bytes.Buffer
+			exit := cli.New(&stdout, &stderr, application{runner: fake}, cli.Build{}).Run(t.Context(), []string{"review", "--project", project, "--runner", runner, "--json", "demo"})
+			if needed == "yes" {
+				if exit != 0 || !strings.Contains(stdout.String(), `"total":9`) || !strings.Contains(stdout.String(), `"ignored_extra_properties":true`) || strings.Contains(stdout.String(), "private-extra") {
+					t.Fatalf("%s: %d %s %s", runner, exit, &stdout, &stderr)
+				}
+			} else if exit != 1 || !strings.Contains(stderr.String(), "review_response_invalid") {
+				t.Fatalf("accepted invalid or missing verdict: %s", &stdout)
+			}
+		}
 	}
 }

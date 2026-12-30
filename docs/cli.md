@@ -423,7 +423,7 @@ ACR then checks `agent --help` for Cursor's identity before sending the skill.
 
 | Runner | Native review mode |
 | --- | --- |
-| `claude-code` (alias `claude`) | Restricted print mode with empty tools and MCP, settings disabled and session persistence off. |
+| `claude-code` (alias `claude`) | Restricted print mode with the output tool alone, empty MCP and session persistence off. |
 | `codex` | Ephemeral execution with a read-only workspace and command networking disabled. |
 | `cursor` | Ask mode with the sandbox requested. ACR trusts its temporary workspace and removes the trust marker on return. |
 | `antigravity` | Plan mode with terminal sandboxing and permission denials. |
@@ -433,10 +433,19 @@ ACR then checks `agent --help` for Cursor's identity before sending the skill.
 Each skill uses one native session on your account. ACR supplies the
 [v5 rubric](../internal/skillquality/rubric-v5.md), numbered skill text,
 section ranges and response schema. Cursor, Antigravity, Grok and Copilot
-keep the review in local history. Claude Code receives the schema in its
-prompt because its native `--json-schema` option adds a tool and can re-prompt on
-validation failure. ACR checks the response locally and gives a retry command
-when validation fails. See [Claude Code structured output](https://code.claude.com/docs/en/agent-sdk/structured-outputs#recognize-the-structuredoutput-tool-call) and [review isolation](safety.md#skill-review-isolation).
+keep the review in local history. ACR validates every answer locally, including
+citations and the questions required to calculate each score. Cursor and
+Copilot can return extra properties. An otherwise complete review keeps its
+score and reports `ignored_extra_properties: true` when ACR discards them.
+
+| Runner and offline help checked | Review answer format |
+| --- | --- |
+| Claude Code 2.1.352, `claude --help` | `--json-schema` with one schema attempt. ACR reads the terminal `structured_output`. [Structured output](https://code.claude.com/docs/en/agent-sdk/structured-outputs) · [Attempt limit](https://code.claude.com/docs/en/env-vars) |
+| Codex 0.180.0, `codex exec --help` | `--output-schema FILE`. The private file makes all keys required and allows null for skipped answers. [Noninteractive execution](https://learn.chatgpt.com/docs/non-interactive-mode) · [Schema requirements](https://developers.openai.com/api/docs/guides/structured-outputs) |
+| Antigravity 1.6.6, `agy --help` | `--json-schema` with the parsed object in the terminal result. [Headless mode](https://antigravity.google/docs/cli/headless/) |
+| Grok 1.0.122, `grok --help` | `--json-schema` with the parsed object in the terminal result. [CLI reference](https://docs.grok.com/build/cli/reference) · [Schema argument](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/src/headless/cli.rs) |
+| Cursor 2026.12.23-045d656, `cursor-agent --help` | Prompt schema. The installed CLI offers text, JSON and streaming JSON envelopes. [Cursor CLI distribution and built-in help](https://downloads.cursor.com/lab/2026.12.23-045d656/darwin/arm64/agent-cli-package.tar.gz) |
+| Copilot 1.0.129, `copilot --help` | Prompt schema. JSONL formats the event stream. The decision option supports scalar decisions. [CLI command reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) |
 
 Use `--model NAME` with an explicit runner. Codex defaults to `gpt-6.2-sol`.
 Other runners use their native default. Quote bracketed aliases such as
