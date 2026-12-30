@@ -80,7 +80,8 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 	rows := make([]skillRow, 0, len(paths))
 	failed := false
 	var stopped error
-	var firstMissing error
+	var missing error
+	onlyReadOrLookupFailures := true
 	for i, skill := range paths {
 		invocation.SkillPath = skill
 		var result cli.Result
@@ -89,22 +90,28 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 			err = cli.Error{ExitCode: cli.ExitOperational, Code: "skill_operation_cancelled", Cause: ctx.Err(), Actionable: true}.WithMessage("not processed after interruption\nrerun to process this skill")
 		} else {
 			result, err = app.executeSkill(ctx, invocation, root, i+1, len(paths), stopped)
-			if errors.Is(err, errExecutableUnavailable) && !slices.ContainsFunc(rows, func(row skillRow) bool { return row.Error == nil }) {
-				firstMissing = err
-			}
-			// A single skill can time out or provoke a tool attempt on a working runner.
-			if issue, ok := errors.AsType[*cli.Error](err); stopped == nil && ok && issue.Code == "review_runner_unavailable" &&
+			// A timeout or tool attempt can belong to one skill. Anything else that
+			// makes the runner unavailable would repeat for every skill.
+			if errors.Is(err, errExecutableUnavailable) {
+				stopped = err
+			} else if issue, ok := errors.AsType[*cli.Error](err); stopped == nil && ok && issue.Code == "review_runner_unavailable" &&
 				!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errCodexActivity) {
 				stopped = refusal(cli.ExitOperational, "review_runner_unavailable", "not reviewed because the selected runner failed for "+cli.DiagnosticToken(skill), nil)
 			}
 		}
-		rows = append(rows, newSkillRow(skill, result, err))
+		row := newSkillRow(skill, result, err)
+		if errors.Is(err, errExecutableUnavailable) {
+			missing = err
+		} else if row.Error == nil || row.Error.Code != "skill_read_failed" {
+			onlyReadOrLookupFailures = false
+		}
+		rows = append(rows, row)
 		failed = failed || err != nil
 	}
 	result := cli.Result{Message: renderSkillRows(rows), Value: struct {
 		Skills []skillRow `json:"skills"`
 	}{rows}}
-	if firstMissing != nil && ctx.Err() == nil {
+	if missing != nil && onlyReadOrLookupFailures && ctx.Err() == nil {
 		var repairs strings.Builder
 		for _, row := range rows {
 			if row.Error != nil && row.Error.Code == "skill_read_failed" {
@@ -114,7 +121,7 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 			}
 		}
 		result.Message = repairs.String()
-		return result, refusal(cli.ExitOperational, "skill_review_failed", fmt.Sprintf("0 of %d skills reviewed. %s, then retry: %s", len(rows), firstMissing, cli.RecoveryCommand(ctx, cli.CommandReview, nil)), nil)
+		return result, refusal(cli.ExitOperational, "skill_review_failed", fmt.Sprintf("0 of %d skills reviewed. %s, then retry: %s", len(rows), missing, cli.RecoveryCommand(ctx, cli.CommandReview, nil)), nil)
 	}
 	if !failed {
 		return result, nil
