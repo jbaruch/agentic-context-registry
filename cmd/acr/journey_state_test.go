@@ -934,6 +934,7 @@ func TestListAndOutdatedRestoreMissingLocks(t *testing.T) {
 
 func checkPrintedLockRepair(t *testing.T, project *journeyProject, remote dependency.Remote) {
 	t.Helper()
+	t.Chdir(t.TempDir())
 	before := loadJourneyState(t, project)
 	if err := os.Remove(project.path(dependency.LockFilename)); err != nil {
 		t.Fatal(err)
@@ -942,6 +943,9 @@ func checkPrintedLockRepair(t *testing.T, project *journeyProject, remote depend
 	if got := ffaRun(t, remote, project.root, 0, "outdated"); got != report {
 		t.Fatalf("list: %s; outdated: %s", report, got)
 	}
+	if len(before.Project.Dependencies) == 1 && before.Project.Dependencies[0].Source == tesslFixtureSource && strings.Contains(report, "also updates") {
+		t.Fatal(report)
+	}
 	start := strings.Index(report, "acr install ")
 	if start < 0 {
 		t.Fatal(report)
@@ -949,13 +953,7 @@ func checkPrintedLockRepair(t *testing.T, project *journeyProject, remote depend
 	command, _, _ := strings.Cut(report[start:], "\n")
 	remoteResult, code := runPrintedRepair(t, remote, command)
 	if code != 0 {
-		// Missing Tessl pins require explicit consent to establish a new pin.
-		target, _, _ := strings.Cut(remoteResult, " to establish one")
-		_, target, found := strings.Cut(target, "explicitly run `")
-		if !found {
-			t.Fatalf("%s: %s", command, remoteResult)
-		}
-		if output, code := runPrintedRepair(t, remote, strings.TrimSuffix(target, "`")); code != 0 {
+		if output, exit := runPrintedRepair(t, remote, printedTesslInstall(t, remoteResult)); exit != 0 {
 			t.Fatal(output)
 		}
 	}
@@ -973,6 +971,16 @@ func checkPrintedLockRepair(t *testing.T, project *journeyProject, remote depend
 	}
 }
 
+func printedTesslInstall(t *testing.T, message string) string {
+	t.Helper()
+	_, rest, found := strings.Cut(message, "explicitly run `")
+	command, _, closed := strings.Cut(rest, "` to establish one")
+	if !found || !closed {
+		t.Fatal(message)
+	}
+	return command
+}
+
 // The shell interprets the displayed quoting. Dispatch its argv through the
 // shipped command composition with the fixture registry as its transport.
 func runPrintedRepair(t *testing.T, remote dependency.Remote, command string) (string, int) {
@@ -987,7 +995,7 @@ func runPrintedRepair(t *testing.T, remote dependency.Remote, command string) (s
 }
 
 func TestListOutdatedMixedLocalRepairs(t *testing.T) {
-	for _, scenario := range []string{"fresh machine without lock", "two authorizations", "edited", "renamed"} {
+	for _, scenario := range []string{"fresh machine without lock", "two authorizations", "edited", "renamed", "sibling collision"} {
 		t.Run(scenario, func(t *testing.T) {
 			github := newInProcessJourneyGitHub(t)
 			project, alpha, _, _ := journeyMixedProject(t, github)
@@ -1019,6 +1027,11 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, "rules/sibling.md"), []byte("Edited rule.\n"), 0644); err != nil {
 					t.Fatal(err)
 				}
+			case "sibling collision":
+				if err := os.WriteFile(filepath.Join(dir, "agent-plugin.yaml"), []byte(journeySmallManifest("example/beta", "1.0.0")), 0644); err != nil {
+					t.Fatal(err)
+				}
+				authorizations = 1
 			case "renamed":
 				if err := os.WriteFile(filepath.Join(dir, "agent-plugin.yaml"), []byte(journeySmallManifest("local/renamed", "1.0.0")), 0644); err != nil {
 					t.Fatal(err)
@@ -1058,8 +1071,28 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 				if code != 1 || !ok {
 					t.Fatal(out)
 				}
-				if out, code := runPrintedRepair(t, remote, authorize); code != 0 {
+				if scenario == "sibling collision" {
+					snapshot := project.snapshot()
+					out, code := runPrintedRepair(t, remote, authorize)
+					project.assertUnchanged(snapshot, "manifest name collision")
+					if code != 1 || !strings.Contains(out, "local/first") || !strings.Contains(out, "example/beta") || !strings.Contains(out, "Restore the original package name") {
+						t.Fatal(out)
+					}
+					return
+				}
+				out, code = runPrintedRepair(t, remote, authorize)
+				if code != 0 {
 					t.Fatal(out)
+				}
+				if scenario == "two authorizations" && i == 1 {
+					_, rest, found := strings.Cut(out, "Run `")
+					realize, _, _ := strings.Cut(rest, "`")
+					if !found || !strings.HasPrefix(realize, "acr realize --project ") {
+						t.Fatal(out)
+					}
+					if output, exit := runPrintedRepair(t, remote, realize); exit != 0 {
+						t.Fatal(output)
+					}
 				}
 				state := loadJourneyState(t, project)
 				for _, old := range before.Lock.Dependencies {

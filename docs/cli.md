@@ -215,7 +215,7 @@ follow the [manual migration steps](preservation.md#migrate-project-instructions
 
 Row commands appear only when every declared package has a recognized lock and local and vendored content matches it. Local directories also need authorization on this machine.
 
-When a package needs attention, both commands name the package and describe the problem. A single project-wide `acr install --project PATH` follows the affected rows. This also updates packages tracking latest under the normal install policy. Install reports any decision it needs, such as authorizing a named directory on this machine or restoring a reviewed Tessl pin. JSON includes the repair guidance in a `dependency_needs_attention` notice, including for pins that would otherwise be absent from `outdated`.
+When a package needs attention, both commands name the package and describe the problem. A single project-wide `acr install --project PATH` follows the affected rows. This refreshes packages tracking latest outside Tessl and reuses existing Tessl pins. Install reports any decision it needs, such as authorizing a named directory on this machine or restoring a reviewed Tessl pin. JSON includes the repair guidance in a `dependency_needs_attention` notice, including for pins that would otherwise be absent from `outdated`.
 
 In a healthy project, use the row's `updateCommand` for an update or its `resumeCommand` to resume a release beyond a rollback barrier. A `held` row has nothing to resume yet.
 

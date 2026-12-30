@@ -101,7 +101,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: message, TextMessage: text})
 			}
 		}
-		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: notices}, nil
+		return cli.Result{Message: changeMessage(ctx, invocation, result), Value: result, Notices: notices}, nil
 	case cli.CommandList, cli.CommandOutdated:
 		project := cli.RecoveryProject(ctx, invocation.ProjectDirectory)
 		list, err := loadDependencyList(project)
@@ -156,13 +156,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if preflight.sharingNotice.Code != "" {
 			notices = append(notices, preflight.sharingNotice)
 		}
-		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: notices}, nil
+		return cli.Result{Message: changeMessage(ctx, invocation, result), Value: result, Notices: notices}, nil
 	case cli.CommandResume:
 		result, err := application.service.Resume(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
 		if err != nil {
 			return cli.Result{}, dependencyError(err)
 		}
-		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
+		return cli.Result{Message: changeMessage(ctx, invocation, result), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
@@ -391,9 +391,11 @@ func outdatedMessage(report OutdatedReport, project string) string {
 
 // RealizeFollowUp ends the message of a command that wrote dependency state
 // without realizing it.
-const RealizeFollowUp = ".\nRun 'acr realize' to materialize locked artifacts."
+func RealizeFollowUp(project string) string {
+	return ".\nRun `" + cli.ProjectCommand(project, "acr", "realize") + "` to materialize locked artifacts."
+}
 
-func changeMessage(invocation cli.Invocation, result ChangeResult) string {
+func changeMessage(ctx context.Context, invocation cli.Invocation, result ChangeResult) string {
 	message := "Dependency state is already current"
 	if result.Changed {
 		message = fmt.Sprintf("Dependency state updated in %s and %s", ProjectFilename, LockFilename)
@@ -402,7 +404,12 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 		}
 	}
 	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
-		message += RealizeFollowUp
+		project := cli.RecoveryProject(ctx, invocation.ProjectDirectory)
+		if result.proposed != nil && len(result.proposed.Lock.Dependencies) < len(result.proposed.Project.Dependencies) {
+			message += ".\nRun `" + cli.ProjectCommand(project, "acr", "install") + "` to finish resolving dependencies."
+		} else {
+			message += RealizeFollowUp(project)
+		}
 	} else {
 		message += "."
 	}
@@ -528,7 +535,7 @@ func describeDependencies(project string, state State) dependencyList {
 		if row.Problem != "" {
 			problems = append(problems, diagnostic.Escape(d.Source)+": "+row.Problem)
 		}
-		latest = latest || d.Requested == "latest" && d.Hold == nil
+		latest = latest || d.Requested == "latest" && d.Hold == nil && !strings.HasPrefix(d.Source, "tessl:")
 		list.rows = append(list.rows, row)
 	}
 	if len(problems) > 0 {

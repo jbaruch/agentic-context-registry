@@ -26,7 +26,7 @@ func realizeAfterJourneys() []journeyCase {
 	}
 }
 
-const realizeFollowUp = "Run 'acr realize' to materialize locked artifacts"
+const realizeFollowUp = "Run `acr realize --project "
 
 func journeyInstallRealizes(t *testing.T) int {
 	github := newJourneyGitHub(t)

@@ -55,14 +55,30 @@ func tesslDrift(lock LockedDependency) error {
 type TesslPinRequiredError struct {
 	Source, Requested string
 	project           string
+	lockOnly          bool
+}
+
+func tesslPinRequired(project string, state State, missing Declaration) error {
+	err := &TesslPinRequiredError{Source: missing.Source, Requested: missing.Requested, project: project}
+	for _, d := range state.Project.Dependencies {
+		if d.Source != missing.Source && strings.HasPrefix(d.Source, "tessl:") && lockFor(state, d.Source) == nil {
+			err.lockOnly = true
+			break
+		}
+	}
+	return err
 }
 
 func (err *TesslPinRequiredError) Error() string       { return err.message(false) }
 func (err *TesslPinRequiredError) TextMessage() string { return err.message(true) }
 func (err *TesslPinRequiredError) message(human bool) string {
 	packageRef := err.Source + "@" + err.Requested
+	args := []string{"acr", "install", packageRef}
+	if err.lockOnly {
+		args = append(args, "--lock-only")
+	}
 	const format = "Tessl dependency %s has no content pin\nrestore the reviewed lock or explicitly run `%s` to establish one"
-	return diagnostic.Messagef(human, format, packageRef, cli.ProjectCommand(err.project, "acr", "install", packageRef))
+	return diagnostic.Messagef(human, format, packageRef, cli.ProjectCommand(err.project, args...))
 }
 
 func isStableTesslVersion(version string) bool {

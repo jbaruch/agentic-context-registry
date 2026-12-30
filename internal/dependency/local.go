@@ -37,6 +37,10 @@ func LocalCLIError(err error) *cli.Error {
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: local.Code, Message: diagnostic.Escape(err.Error()), Cause: err}
 }
 
+func localNameMismatch(declaration Declaration, source string) error {
+	return &LocalSourceError{Code: cli.CodeLocalSourceChanged, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: manifest identifies %s", declaration.Source, declaration.Path, source), "Restore the original package name or remove the old declaration before installing the renamed package")}
+}
+
 func localError(project, code string, declaration Declaration, err error) error {
 	install := cli.ProjectCommand(project, "acr", "install", "file:"+declaration.Path, "--lock-only")
 	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`, then retry the project install.", install)
@@ -318,6 +322,11 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		state, beforeFiles, err = LoadRootStateFiles(opened)
 		if err != nil {
 			return err
+		}
+		for _, declared := range state.Project.Dependencies {
+			if declared.Requested == RequestedLocal && declared.Path == localPath && declared.Source != locked.Source {
+				return localNameMismatch(declared, locked.Source)
+			}
 		}
 		before := cloneState(state)
 		if err := ApplyOfferedAgents(&state.Project, beforeFiles[0], invocation); err != nil {

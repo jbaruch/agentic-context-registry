@@ -258,6 +258,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	selection := resolveSelection{installSource: source, ifMissing: ifMissing, explicitHold: choice == DowngradeHold}
+	selection.pinOnly = invocation != nil && invocation.LockOnly && strings.HasPrefix(source, "tessl:") && !ifMissing
 	state, outcome, err := service.resolveState(ctx, root, state, map[string]bool{source: refresh}, selection)
 	if err != nil {
 		return ChangeResult{}, err
@@ -381,8 +382,11 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 		if declaration.Requested == "latest" || declaration.Requested == RequestedLocal {
 			refresh[declaration.Source] = true
 		} else if strings.HasPrefix(declaration.Source, "tessl:") {
-			if pin := lockFor(state, declaration.Source); pin == nil || pin.Requested != declaration.Requested {
-				return ChangeResult{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested, project: cli.RecoveryProject(ctx, root)}
+			pin := lockFor(state, declaration.Source)
+			if pin == nil && !selection.installLatest && state.Project.Freshness == string(cli.FreshnessInstall) {
+				refresh[declaration.Source] = true
+			} else if pin == nil || pin.Requested != declaration.Requested {
+				return ChangeResult{}, tesslPinRequired(cli.RecoveryProject(ctx, root), state, declaration)
 			}
 		}
 	}
@@ -773,6 +777,7 @@ type resolveOutcome struct {
 type resolveSelection struct {
 	installLatest     bool
 	installSource     string
+	pinOnly           bool
 	ifMissing         bool
 	explicitHold      bool
 	allowTesslUpdates bool // Only explicit update or resume, and only for refresh entries.
@@ -803,8 +808,13 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				continue
 			}
 			installLatest := selection.installLatest || state.Project.Freshness == string(cli.FreshnessInstall)
-			if existing != nil || selection.ifMissing || selection.allowTesslUpdates || declaration.Requested != "latest" || !installLatest {
-				return State{}, resolveOutcome{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested, project: project}
+			canResolve := installLatest && (declaration.Requested == "latest" || refreshRequested)
+			if existing == nil && selection.pinOnly && !canResolve {
+				// Save the selected snapshot without accepting its unreviewed siblings.
+				continue
+			}
+			if existing != nil || selection.ifMissing || selection.allowTesslUpdates || !canResolve {
+				return State{}, resolveOutcome{}, tesslPinRequired(project, state, declaration)
 			}
 		}
 		if declaration.Requested == RequestedLocal {
@@ -825,7 +835,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				return State{}, resolveOutcome{}, err
 			}
 			if locked.Source != declaration.Source {
-				return State{}, resolveOutcome{}, &LocalSourceError{Code: cli.CodeLocalSourceChanged, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: manifest identifies %s", declaration.Source, declaration.Path, locked.Source), "Restore the original package name or remove the old declaration before installing the renamed package")}
+				return State{}, resolveOutcome{}, localNameMismatch(declaration, locked.Source)
 			}
 			locked.Path = declaration.Path
 			locks = append(locks, locked)
