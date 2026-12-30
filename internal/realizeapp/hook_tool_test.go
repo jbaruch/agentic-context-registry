@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -134,41 +135,6 @@ func TestShellToolGuardReplacesUnrestrictedHook(t *testing.T) {
 	}
 }
 
-// Without a ledger, an ACR entry a person edited is not an older release of it.
-func TestShellToolGuardRefusesEditedEntryWithoutLedger(t *testing.T) {
-	t.Parallel()
-	for name, matcher := range shellGuardMatchers {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			project, _, _, shell := shellGuardFixture(t, []string{"claude-code", "codex", "cursor"})
-			requireRealizedAndCurrent(t, shell, project)
-			committed := map[string][]byte{}
-			for file := range projectConfig {
-				committed[file] = readFile(t, filepath.Join(project, file))
-			}
-			edited := bytes.Replace(committed[name], []byte(matcher), []byte(strings.NewReplacer("Bash", "Read", "Shell", "Read").Replace(matcher)), 1)
-			if bytes.Equal(edited, committed[name]) {
-				t.Fatalf("missing matcher %q in %s", matcher, committed[name])
-			}
-			committed[name] = edited
-			project, _, _, _ = shellGuardFixture(t, []string{"claude-code", "codex", "cursor"})
-			for file, content := range committed {
-				writeFixture(t, filepath.Join(project, file), content, 0o644)
-			}
-			for _, action := range []string{"check", "realize"} {
-				if _, stderr, code := runCLI(t, shell, action, "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, "invalid_native_event") {
-					t.Fatalf("%s = %d, %s; want an invalid_native_event conflict", action, code, stderr)
-				}
-				for file, content := range committed {
-					if !bytes.Equal(content, readFile(t, filepath.Join(project, file))) {
-						t.Fatalf("%s changed %s", action, file)
-					}
-				}
-			}
-		})
-	}
-}
-
 var nativeShellGuards = []struct {
 	agent, file, matcher, unrestricted, userConfig string
 }{
@@ -234,8 +200,14 @@ func TestNativeShellGuardLifecycle(t *testing.T) {
 	}
 }
 
+// Without a ledger, an ACR entry a person edited is not an older release of it.
 func TestNativeShellGuardPreservesForeignMatcher(t *testing.T) {
+	type guard struct{ agent, file, matcher string }
+	guards := []guard{{"claude-code", ".claude/settings.json", `"Bash"`}, {"codex", ".codex/config.toml", `"Bash"`}, {"cursor", ".cursor/hooks.json", `"Shell"`}}
 	for _, tc := range nativeShellGuards {
+		guards = append(guards, guard{tc.agent, tc.file, `"matcher":"` + tc.matcher + `"`})
+	}
+	for _, tc := range guards {
 		t.Run(tc.agent, func(t *testing.T) {
 			t.Parallel()
 			project, state, every, shell := shellGuardFixture(t, []string{tc.agent})
@@ -243,7 +215,7 @@ func TestNativeShellGuardPreservesForeignMatcher(t *testing.T) {
 			requireRealizedAndCurrent(t, shell, project)
 			path := filepath.Join(project, tc.file)
 			original := readFile(t, path)
-			edited := bytes.Replace(original, []byte(`"matcher":"`+tc.matcher+`"`), []byte(`"matcher":"Read"`), 1)
+			edited := bytes.Replace(original, []byte(tc.matcher), []byte(regexp.MustCompile(`"[^"]*"$`).ReplaceAllString(tc.matcher, `"Read"`)), 1)
 			if bytes.Equal(original, edited) {
 				t.Fatal("missing shell matcher in generated entry")
 			}
