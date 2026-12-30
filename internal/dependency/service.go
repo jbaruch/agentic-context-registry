@@ -597,24 +597,12 @@ func (service *Service) Outdated(ctx context.Context, root string) ([]OutdatedDe
 	return report.Dependencies, nil
 }
 
-// SessionOutdated checks for updates only when the project can act on them.
-func (service *Service) SessionOutdated(ctx context.Context, root string) (OutdatedReport, error) {
-	return service.readOutdated(ctx, root, false)
-}
-
 // OutdatedReport is Outdated with the declaration counts retained.
 func (service *Service) OutdatedReport(ctx context.Context, root string) (OutdatedReport, error) {
-	return service.readOutdated(ctx, root, true)
-}
-
-func (service *Service) readOutdated(ctx context.Context, root string, includeBlockedRows bool) (OutdatedReport, error) {
 	root = cli.RecoveryProject(ctx, root)
 	list, err := loadDependencyList(root)
 	if err != nil {
 		return OutdatedReport{}, err
-	}
-	if list.recovery != "" && !includeBlockedRows {
-		return OutdatedReport{Recovery: list.recovery}, nil
 	}
 	return service.outdatedReport(ctx, root, list)
 }
