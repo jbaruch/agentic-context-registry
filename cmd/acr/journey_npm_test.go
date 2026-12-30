@@ -198,8 +198,8 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 		name, policy, requested, retry, lookup string
 		missingLock                            bool
 	}{
-		{"outdated latest", "outdated", "latest", "outdated", "look up stable versions", false},
-		{"install latest", "install", "latest", "outdated", "look up stable versions", false},
+		{"outdated latest", "outdated", "latest", "outdated --json", "look up stable versions", false},
+		{"install latest", "install", "latest", "outdated --json", "look up stable versions", false},
 		{"install exact", "install", "1.2.0", "check", "look up exact version", false},
 		{"install unresolved exact", "install", "1.2.0", "install --dry-run", "look up exact version", true},
 	} {
@@ -244,8 +244,23 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			args := []string{"freshness", "run", "--project", project.root, "--json"}
 			if tc.requested != "latest" {
 				stdout, stderr, status := runACR(t, binary, append(args, "--policy", "outdated"), env)
-				if status != 0 || stderr != "" || calls.Load() != 0 || len(journeyResult(t, stdout)["outdated"].([]any)) != 0 {
+				result := journeyResult(t, stdout)
+				if status != 0 || stderr != "" || calls.Load() != 0 || len(result["outdated"].([]any)) != 0 {
 					t.Fatalf("outdated exact pin exit %d, requests %d, stdout %q, stderr %q", status, calls.Load(), stdout, stderr)
+				}
+				notices, _ := result["notices"].([]any)
+				if tc.missingLock {
+					if len(notices) != 1 {
+						t.Fatalf("missing lock notices = %v", notices)
+					}
+					notice := notices[0].(map[string]any)
+					message, _ := notice["message"].(string)
+					if notice["code"] != "dependency_needs_attention" || !strings.Contains(message, journeyNPMSource) ||
+						!strings.Contains(message, cli.ProjectCommand(project.root, "acr", "install")) {
+						t.Fatalf("missing lock repair = %v", notice)
+					}
+				} else if len(notices) != 0 {
+					t.Fatalf("locked exact pin notices = %v", notices)
 				}
 			}
 			stdout, stderr, status := runACR(t, binary, args, env)
@@ -342,10 +357,10 @@ func TestTimedOutSessionRecordsAttempt(t *testing.T) {
 	source := journeySessionScript(t, hook)
 	source = strings.Replace(source, "CHECK_TIMEOUT = 60", "CHECK_TIMEOUT = 0", 1)
 	// Keep only the test's registry signal across detachment.
-	source = strings.Replace(source, "os.closerange(3, done)", "os.closerange(4, done)", 1)
-	source = strings.Replace(source, "start_new_session=True)", "start_new_session=True)\n        select.select([3, check.stdout], [], [])", 1)
+	source = strings.Replace(source, "os.closerange(3, done)", "os.close(3); os.closerange(6, done)", 1)
+	source = strings.Replace(source, "start_new_session=True)", "start_new_session=True)\n        select.select([5, check.stdout], [], [])", 1)
 	command := exec.Command("/bin/bash", "-c", source, hook, "--policy", "outdated")
-	command.ExtraFiles = []*os.File{ready}
+	command.ExtraFiles = []*os.File{nil, nil, ready} // The hook uses 3 and 4.
 	if out, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("session hook: %s, %v", out, err)
 	}
@@ -496,7 +511,6 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("update moved held lock to %+v", held)
 	}
 	project.run(0, "resume", journeyNPMSource)
-	project.run(0, "realize")
 	assertProjectFile(t, project, npmSkillDir+"/references/guide.md", "3.0.0\n", 0o644)
 	project.run(0, "uninstall", journeyNPMSource)
 	checkReceiptVersion(3)

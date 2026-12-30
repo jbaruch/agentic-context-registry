@@ -103,7 +103,7 @@ func TestReverifySessionStartHookPathSurvivesAnUnusableProject(t *testing.T) {
 		}
 
 		environment := environmentWith("ACR_STATE_HOME", stateHome)
-		environment = append(environment, "ACR_BIN="+shim, "ACR_REVERIFY_BIN="+binary, "ACR_REVERIFY_PROJECT="+missing)
+		environment = append(environment, "GROK_HOOK_EVENT=", "ACR_BIN="+shim, "ACR_REVERIFY_BIN="+binary, "ACR_REVERIFY_PROJECT="+missing)
 		devNull, err := os.Open(os.DevNull)
 		if err != nil {
 			t.Fatal(err)

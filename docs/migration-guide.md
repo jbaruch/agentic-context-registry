@@ -284,9 +284,9 @@ For a bad release of a dependency declared as `latest`, rehearse the explicit te
 $ acr install github:example/alpha@v1.0.0 --hold --dry-run
 # fixture: github-newer
 # exit: 0
+Would install github:example/alpha v1.0.0 (held after rolling back v1.0.1).
 install would update dependency state.
 Rerun without --dry-run to write agents.yaml and .agents/registry.lock.
-Held behind a rollback barrier: github:example/alpha.
 Realization would apply 4 change(s) for codex.
 ```
 

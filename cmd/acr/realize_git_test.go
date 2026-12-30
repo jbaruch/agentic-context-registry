@@ -247,7 +247,7 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 			!strings.Contains(refusal.stderr, "preserve the owning worktree, journal and recovery record") ||
 			!strings.Contains(refusal.stderr, "original Git registration and matching authorization") ||
 			!strings.Contains(refusal.stderr, "leave the records intact and escalate") ||
-			strings.Count(refusal.stderr, "retry prepare-exclusion from that verified project") != 1 ||
+			strings.Count(refusal.stderr, "retry 'acr prepare-exclusion' there") != 1 ||
 			strings.Contains(refusal.stderr, "acr install") || strings.Contains(refusal.stderr, "acr uninstall") ||
 			strings.Contains(refusal.stderr, "retry the command") ||
 			strings.Contains(refusal.stderr, "git worktree remove") {

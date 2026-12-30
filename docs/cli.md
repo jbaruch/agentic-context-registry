@@ -182,8 +182,8 @@ Realization would apply 0 change(s) for codex.
 $ acr uninstall github:example/alpha --dry-run
 # fixture: github-installed
 # exit: 0
-Would remove github:example/alpha@v1.0.0.
-Would delete 0 target(s) and splice 0 shared target(s) for codex.
+Would remove github:example/alpha@v1.0.0 from project dependencies.
+No prior ownership record. Review any previously generated files before removing them manually.
 ```
 
 ## Realization
@@ -633,11 +633,11 @@ A late result or a notice the host could not read stays available for the next s
 - A full disk loses that result.
 - A host that accepts the output and then crashes has received it.
 
-A healthy no-change run and its throttled repeat emit nothing. A throttled failure keeps its failure exit code. JSON includes `throttled: true` and the saved `lastOutcome`. The CLI checks local configuration on every run. Once a configuration failure is repaired, it runs the previously blocked check and replaces the saved outcome. The hook returns notices in `hookSpecificOutput.additionalContext` with the prefix `Session-start status — `. Cursor translates this field to its native reply. Set `ACR_BIN` when the executable is not discoverable as `acr`. The offline retry command uses that executable and preserves the project argument. If GitHub returns the latest release but its tag lookup fails, the notice recommends `outdated` to retry the lookup without downloading an archive.
+A healthy no-change run and its throttled repeat emit nothing. A throttled failure keeps its failure exit code. JSON includes `throttled: true` and the saved `lastOutcome`. The CLI checks local configuration on every run. Once a configuration failure is repaired, it runs the previously blocked check and replaces the saved outcome. The hook returns notices in `hookSpecificOutput.additionalContext` with the prefix `Session-start status — `. Cursor translates this field to its native reply. Set `ACR_BIN` when the executable is not discoverable as `acr`. The offline retry command uses that executable and preserves the project argument. If GitHub returns the latest release but its tag lookup fails, the notice recommends `outdated --json` to retry the lookup even when a lock is missing, without downloading an archive.
 
 A direct `acr freshness run` without `--policy` uses the `freshness` value stored in `agents.yaml`, defaulting to `install` when the field is absent. An explicit `--policy` overrides the stored value for that invocation.
 
-`outdated` is read-only. If a release lookup fails, freshness reports the failure. After a successful lookup it reports any prerequisite lock or local checkout repairs before suggesting package updates. On a healthy project it reports newer stable releases for dependencies declared as `latest`. `install` first reconciles those dependencies, then applies the normal transactional realization path. For Tessl, `install` resolves missing `latest` locks and leaves existing locks for explicit `acr update`. Explicit pins are not advanced by either policy. If hook configuration or realized package content changes, a `restart_required` notice names the affected agents and lists each dependency whose lock moved. A local edit names its directory and the refreshed lock. If locks move without changing native files, a `freshness_updated` notice lists them instead and no restart is needed. JSON results keep every realized agent in `agents` and place only the affected subset in `restartAgents`. `versions` lists the moved dependencies in the form `acr update` uses.
+`outdated` is read-only. If a release lookup fails, freshness reports the failure. After a successful lookup it reports any prerequisite lock or local checkout repairs before suggesting package updates. With `--json`, this repair advice appears once in `result.notices` and leaves stderr quiet. On a healthy project it reports newer stable releases for dependencies declared as `latest`. `install` first reconciles those dependencies, then applies the normal transactional realization path. For Tessl, `install` resolves missing `latest` locks and leaves existing locks for explicit `acr update`. Explicit pins are not advanced by either policy. If hook configuration or realized package content changes, a `restart_required` notice names the affected agents and lists each dependency whose lock moved. A local edit names its directory and the refreshed lock. If locks move without changing native files, a `freshness_updated` notice lists them instead and no restart is needed. JSON results keep every realized agent in `agents` and place only the affected subset in `restartAgents`. `versions` lists the moved dependencies in the form `acr update` uses.
 
 Remote checks are limited to one attempt per project and policy in each 24-hour window. The machine-local record is stored outside the project at `${ACR_STATE_HOME:-<user-cache>/acr}/freshness/<project-key>.json`; the key uses the canonical project path, so different path spellings of one checkout share a timer. A policy change runs immediately. Missing, corrupt, or unsupported state is treated as no prior attempt and rewritten after the run. A future `lastCheckedAt` is not throttled; the next check runs and rewrites it with the current attempt time.
 
@@ -723,6 +723,7 @@ Project operations are supported on macOS and Linux. WSL uses the Linux build. O
 $ acr install ./my-plugin --agent codex --freshness none --non-interactive
 # fixture: local-source
 # exit: 0
+Installed github:example/alpha 1.0.0 from my-plugin.
 Dependency state updated in agents.yaml and .agents/registry.lock.
 Applied realization. Native destinations:
 codex: AGENTS.md
