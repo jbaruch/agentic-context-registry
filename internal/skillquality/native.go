@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -172,7 +173,10 @@ func copyCursorTeam(destination string) error {
 	return nil
 }
 
-// Judge whole lines. A failed MCP server login says nothing about the agent's account.
+// The agent's own MCP servers and clients have separate accounts.
+var mcpLog = regexp.MustCompile(`(?i)\bmcp (server|client)\b|\brmcp::`)
+
+// reviewStderr judges whole lines.
 type reviewStderr struct {
 	tail    string
 	failure attemptFailure
@@ -184,7 +188,7 @@ func (s *reviewStderr) Write(p []byte) (int, error) {
 	for _, line := range lines[:last] {
 		s.failure = s.after(line)
 	}
-	s.tail = strings.Clone(lines[last][max(0, len(lines[last])-64<<10):])
+	s.tail = strings.Clone(lines[last][:min(len(lines[last]), reviewStreamLimit)])
 	return len(p), nil
 }
 
@@ -193,8 +197,7 @@ func (s *reviewStderr) diagnosis() attemptFailure { return s.after(s.tail) }
 
 func (s *reviewStderr) after(line string) attemptFailure {
 	cause := classifyNativeFailure(line)
-	login := cause == "authentication failed"
-	if s.failure == "quota exhausted" || cause == errAgentFailed || login && (s.failure != "" || strings.Contains(strings.ToLower(line), "mcp")) {
+	if s.failure == "quota exhausted" || cause == errAgentFailed || cause == "authentication failed" && s.failure != "" || mcpLog.MatchString(line) {
 		return s.failure
 	}
 	return cause
