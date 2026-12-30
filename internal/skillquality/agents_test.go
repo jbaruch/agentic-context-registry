@@ -692,6 +692,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 			{"malformed", "{bad", "", "invalid native review response", crash},
 			{"unterminated", unterminated, mcpWarning, "unexpected EOF", crash},
 			{"partial", prefix + fmt.Sprintf(a.answer, `"{"`) + end, mcpWarning, "truncated JSON review", "truncated JSON review"},
+			{"broken string in a fence", prefix + fmt.Sprintf(a.answer, `"`+"```json\\n{\\\"x\\\":\\\"abc\\n```"+`"`) + end, "", "syntax error", crash},
 			{"partial with quota", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "quota exhausted", "truncated JSON review", "quota exhausted"},
 			{"partial with model", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "unknown model: mcp-review" + strings.Repeat(".", 65<<10), "truncated JSON review", "unknown model"},
 			{"partial with login", prefix + fmt.Sprintf(a.answer, `"{"`) + end, "authentication failed for model mcp-review", "truncated JSON review", "authentication failed"},
@@ -720,7 +721,7 @@ func TestProjectReviewOutcomes(t *testing.T) {
 			tests = append(tests, scenario{"inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "", "inventory", "inventory"})
 		case "copilot":
 			tests = append(tests, scenario{"session error", "malformed\n" + `{"type":"session.error","data":{"message":"service interrupted"}}` + end, "", "native review failed", crash},
-				scenario{"no answer", a.end, "not logged in", "review is not JSON", "authentication failed"})
+				scenario{"no answer", a.end, "not logged in", "review is empty", "authentication failed"})
 		}
 		for _, tc := range tests {
 			for _, status := range []string{"clean", "exit 17", "deadline"} {

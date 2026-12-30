@@ -476,3 +476,26 @@ func TestDelegatedPrecheckReviewPrompt(t *testing.T) {
 		t.Fatalf("review did not reach the fake runner: %v", err)
 	}
 }
+
+func TestReviewFenceAndRejectedAnswers(t *testing.T) {
+	lines := normalizedLines([]byte(reviewSkill))
+	for _, fenced := range []string{"```json\n" + goodAnswer + "\n```\n", "\n```\n" + goodAnswer + "```"} {
+		if _, total, err := parseReview([]byte(fenced), lines); err != nil || total == nil || *total != 9 {
+			t.Errorf("fenced review: %v", err)
+		}
+	}
+	for _, tc := range []struct{ answer, want string }{
+		{" \n", "review is empty"},
+		{"I cannot review private-text", "28 bytes that start with text"},
+		{`{"structure":"a "private-text" b"}`, "syntax error at byte 17 of the 34-byte"},
+		{goodAnswer + " private-text", "text after the object"},
+		{"true private-story {}", "start with text"},
+		{"[1,]", "syntax error at byte 3"},
+		{"{\"x\":\"abc\n", "syntax error"},
+		{"```json\n" + goodAnswer + "\n```\nprivate-text", "start with text"},
+	} {
+		if _, _, err := parseReview([]byte(tc.answer), lines); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
+			t.Errorf("want %q: %v", tc.want, err)
+		}
+	}
+}
