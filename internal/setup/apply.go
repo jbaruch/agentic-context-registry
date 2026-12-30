@@ -27,15 +27,16 @@ type Selection struct {
 
 // Result reports what the project declares after Apply.
 type Result struct {
-	Changed           bool               `json:"changed"`
-	Agents            []string           `json:"agents"`
-	Freshness         string             `json:"freshness"`
-	TrackRealized     bool               `json:"track_realized,omitempty"`
-	InstructionHosts  []string           `json:"instructionHosts,omitempty"`
-	Project           dependency.Project `json:"-"`
-	HasLockedPackages bool               `json:"-"`
-	SharingNotice     cli.Notice         `json:"-"`
-	InstructionNotice string             `json:"-"`
+	Changed           bool       `json:"changed"`
+	Agents            []string   `json:"agents"`
+	Freshness         string     `json:"freshness"`
+	TrackRealized     bool       `json:"track_realized,omitempty"`
+	InstructionHosts  []string   `json:"instructionHosts,omitempty"`
+	HasLockedPackages bool       `json:"-"`
+	SharingNotice     cli.Notice `json:"-"`
+	InstructionNotice string     `json:"-"`
+
+	Project dependency.Project `json:"-"`
 }
 
 // Configured reports whether the project already has an agents.yaml. Absence,

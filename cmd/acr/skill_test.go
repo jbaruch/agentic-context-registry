@@ -48,6 +48,10 @@ func TestSkillProjectSwitchAdvice(t *testing.T) {
 	if exit != 2 || !found || !strings.Contains(diag, "switch") {
 		t.Fatalf("exit %d: %s", exit, diag)
 	}
+	_, missing, exit := runSkillIn(t, root, "skill", "setup", "--project", "owner's link/../missing")
+	if exit != 2 || !strings.Contains(missing, "usage: acr skill") || strings.Contains(missing, "cd ") {
+		t.Fatalf("missing directory: exit %d: %s", exit, missing)
+	}
 	cmd := exec.CommandContext(t.Context(), "sh", "-c", "acr() { \"$binary\" \"$@\"; }\n"+command)
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(cmd.Environ(), "binary="+journeyBuiltBinary(t))

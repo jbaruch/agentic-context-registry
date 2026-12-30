@@ -260,34 +260,13 @@ type parsedFlags struct {
 	evalRepeats       int
 }
 
-// Resolve Unix path components in traversal order, before Abs can collapse "..".
-func projectPath(dir string) (string, error) {
-	if _, err := os.Stat(dir); err != nil {
-		return dir, err
-	}
-	path := dir
-	var err error
-	if os.PathSeparator == '\\' {
-		path, err = filepath.Abs(dir)
-	} else if !filepath.IsAbs(dir) {
-		path, err = os.Getwd()
-		path += "/" + dir
-	}
-	if err != nil {
-		return dir, err
-	}
-	path, err = filepath.EvalSymlinks(path)
-	return cmp.Or(path, dir), err
-}
-
 func parseInvocation(command Command, args []string, capture ...*commandLine) (Invocation, bool, error) {
 	spec := commandSpecs[command]
 	flags, positionals, err := parseFlags(spec, args)
 	if err != nil {
 		return Invocation{}, false, err
 	}
-	line := commandLine{command: command, options: flags.options, operands: positionals}
-	line.project, line.projectErr = projectPath(cmp.Or(flags.projectDirectory, "."))
+	line := commandLine{command: command, project: cmp.Or(flags.projectDirectory, "."), options: flags.options, operands: positionals}
 	if len(capture) != 0 {
 		*capture[0] = line
 	}
@@ -308,7 +287,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 
 	invocation := Invocation{
 		Command:           command,
-		ProjectDirectory:  line.project,
+		ProjectDirectory:  cmp.Or(flags.projectDirectory, "."),
 		Output:            flags.output,
 		DryRun:            flags.dryRun,
 		LockOnly:          flags.lockOnly,
@@ -337,15 +316,20 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	case CommandSkill:
 		invocation.Subcommand = positionals[0]
 		if invocation.Subcommand == "setup" && flags.skillProject && len(positionals) == 2 {
-			dir, err := projectPath(positionals[1])
-			if os.PathSeparator == '\\' || err != nil {
+			if os.PathSeparator == '\\' {
 				return Invocation{}, false, usageError("Run acr skill show to read the bundled skill. For setup, use --project from an existing project directory on macOS or Linux")
 			}
-			words := []string{"acr", "skill", "setup", "--project"}
-			for _, option := range flags.options {
-				words = append(words, option...)
+			// Shell cd processes ".." logically, so give it an existing physical directory.
+			project, err := projectArgument(positionals[1])
+			if err == nil && positionals[1] != "" {
+				if dir, err := filepath.EvalSymlinks(project[1]); err == nil {
+					words := []string{"acr", "skill", "setup", "--project"}
+					for _, option := range flags.options {
+						words = append(words, option...)
+					}
+					return Invocation{}, false, usageError("--project is a switch that uses the current directory.\nRun %s && %s", diagnostic.ShellCommand("cd", dir), diagnostic.ShellCommand(words...))
+				}
 			}
-			return Invocation{}, false, usageError("--project is a switch that uses the current directory.\nRun %s && %s", diagnostic.ShellCommand("cd", dir), diagnostic.ShellCommand(words...))
 		}
 		show := invocation.Subcommand == "show"
 		if len(positionals) == 2 && (!show || positionals[1] != "reference") ||
@@ -433,7 +417,7 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	case CommandMigrate:
 		if len(flags.agents) > 0 {
 			if positionals[0] == "tessl" {
-				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent\nafter migration, select realization agents in agents.yaml or with %s.", ProjectCommand(line.project, "acr", "init", "--agent", "NAME"))
+				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent\nafter migration, select realization agents in agents.yaml or with %s.", ProjectCommand(flags.projectDirectory, "acr", "init", "--agent", "NAME"))
 			}
 			if len(flags.agents) == 1 && (flags.agents[0] == "codex" || flags.agents[0] == "claude") {
 				return Invocation{}, false, usageError("--agent is no longer supported by acr migrate tessl-plugin: ACR no longer runs agents. Rerun without --agent\nfiles that need manual migration are listed in the refusal.")

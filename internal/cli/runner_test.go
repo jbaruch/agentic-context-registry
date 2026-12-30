@@ -18,11 +18,6 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 	t.Parallel()
 	project := t.TempDir()
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	tests := []struct {
 		name string
 		args []string
@@ -47,7 +42,7 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 			args: []string{"install", "github:owner/plugin"},
 			want: Invocation{
 				Command:          CommandInstall,
-				ProjectDirectory: cwd,
+				ProjectDirectory: ".",
 				Output:           OutputText,
 				Source:           "github:owner/plugin",
 				RequestedVersion: "latest",
@@ -58,7 +53,7 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 			args: []string{"install", "github:owner/plugin@v1.2.3", "--freshness=none"},
 			want: Invocation{
 				Command:           CommandInstall,
-				ProjectDirectory:  cwd,
+				ProjectDirectory:  ".",
 				Output:            OutputText,
 				Freshness:         FreshnessNone,
 				FreshnessExplicit: true,
@@ -71,7 +66,7 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 			args: []string{"install", "github:owner/plugin@v1.3.2", "--hold"},
 			want: Invocation{
 				Command:          CommandInstall,
-				ProjectDirectory: cwd,
+				ProjectDirectory: ".",
 				Output:           OutputText,
 				Source:           "github:owner/plugin",
 				RequestedVersion: "v1.3.2",
@@ -83,7 +78,7 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 			args: []string{"install", "github:owner/plugin@v1.3.2", "--pin"},
 			want: Invocation{
 				Command:          CommandInstall,
-				ProjectDirectory: cwd,
+				ProjectDirectory: ".",
 				Output:           OutputText,
 				Source:           "github:owner/plugin",
 				RequestedVersion: "v1.3.2",
@@ -95,7 +90,7 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 			args: []string{"install", "--non-interactive"},
 			want: Invocation{
 				Command:          CommandInstall,
-				ProjectDirectory: cwd,
+				ProjectDirectory: ".",
 				Output:           OutputText,
 				NonInteractive:   true,
 				Reconcile:        true,
@@ -104,7 +99,7 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 		{
 			name: "realize",
 			args: []string{"realize", "--agent", "cursor", "--agent=codex", "--dry-run"},
-			want: Invocation{Command: CommandRealize, ProjectDirectory: cwd, Output: OutputText, DryRun: true, Agents: []string{"cursor", "codex"}},
+			want: Invocation{Command: CommandRealize, ProjectDirectory: ".", Output: OutputText, DryRun: true, Agents: []string{"cursor", "codex"}},
 		},
 		{
 			name: "reconcile-exclusion",
@@ -114,12 +109,12 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 		{
 			name: "list",
 			args: []string{"list", "--json"},
-			want: Invocation{Command: CommandList, ProjectDirectory: cwd, Output: OutputJSON},
+			want: Invocation{Command: CommandList, ProjectDirectory: ".", Output: OutputJSON},
 		},
 		{
 			name: "outdated",
 			args: []string{"outdated"},
-			want: Invocation{Command: CommandOutdated, ProjectDirectory: cwd, Output: OutputText},
+			want: Invocation{Command: CommandOutdated, ProjectDirectory: ".", Output: OutputText},
 		},
 		{
 			name: "freshness",
@@ -132,27 +127,27 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 		{
 			name: "update one",
 			args: []string{"update", "github:owner/plugin", "--dry-run"},
-			want: Invocation{Command: CommandUpdate, ProjectDirectory: cwd, Output: OutputText, DryRun: true, Source: "github:owner/plugin"},
+			want: Invocation{Command: CommandUpdate, ProjectDirectory: ".", Output: OutputText, DryRun: true, Source: "github:owner/plugin"},
 		},
 		{
 			name: "uninstall",
 			args: []string{"uninstall", "github:owner/plugin"},
-			want: Invocation{Command: CommandUninstall, ProjectDirectory: cwd, Output: OutputText, Source: "github:owner/plugin"},
+			want: Invocation{Command: CommandUninstall, ProjectDirectory: ".", Output: OutputText, Source: "github:owner/plugin"},
 		},
 		{
 			name: "install lock only",
 			args: []string{"install", "--lock-only"},
-			want: Invocation{Command: CommandInstall, ProjectDirectory: cwd, Output: OutputText, LockOnly: true, Reconcile: true},
+			want: Invocation{Command: CommandInstall, ProjectDirectory: ".", Output: OutputText, LockOnly: true, Reconcile: true},
 		},
 		{
 			name: "update lock only",
 			args: []string{"update", "--lock-only", "--dry-run"},
-			want: Invocation{Command: CommandUpdate, ProjectDirectory: cwd, Output: OutputText, DryRun: true, LockOnly: true},
+			want: Invocation{Command: CommandUpdate, ProjectDirectory: ".", Output: OutputText, DryRun: true, LockOnly: true},
 		},
 		{
 			name: "uninstall lock only",
 			args: []string{"uninstall", "github:owner/plugin", "--lock-only"},
-			want: Invocation{Command: CommandUninstall, ProjectDirectory: cwd, Output: OutputText, LockOnly: true, Source: "github:owner/plugin"},
+			want: Invocation{Command: CommandUninstall, ProjectDirectory: ".", Output: OutputText, LockOnly: true, Source: "github:owner/plugin"},
 		},
 		{
 			name: "check",
@@ -162,12 +157,12 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 		{
 			name: "publish current directory",
 			args: []string{"publish"},
-			want: Invocation{Command: CommandPublish, ProjectDirectory: cwd, Output: OutputText, PublicationPath: "."},
+			want: Invocation{Command: CommandPublish, ProjectDirectory: ".", Output: OutputText, PublicationPath: "."},
 		},
 		{
 			name: "migrate tessl",
 			args: []string{"migrate", "tessl", "--dry-run", "--non-interactive", "--mapping-file", "map.yaml", "--map", "one/pkg=github:owner/pkg@v1", "--vendor-unmapped", "--finalize"},
-			want: Invocation{Command: CommandMigrate, Subcommand: "tessl", ProjectDirectory: cwd, Output: OutputText, DryRun: true, NonInteractive: true, MappingFile: "map.yaml", Mappings: []string{"one/pkg=github:owner/pkg@v1"}, Finalize: true, VendorUnmapped: true},
+			want: Invocation{Command: CommandMigrate, Subcommand: "tessl", ProjectDirectory: ".", Output: OutputText, DryRun: true, NonInteractive: true, MappingFile: "map.yaml", Mappings: []string{"one/pkg=github:owner/pkg@v1"}, Finalize: true, VendorUnmapped: true},
 		},
 		{
 			name: "migrate tessl-plugin",
@@ -175,7 +170,7 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 			want: Invocation{
 				Command:          CommandMigrate,
 				Subcommand:       "tessl-plugin",
-				ProjectDirectory: cwd,
+				ProjectDirectory: ".",
 				Output:           OutputJSON,
 				DryRun:           true,
 				PublicationPath:  "./pkg",
@@ -185,37 +180,37 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 		{
 			name: "migrate tessl-plugin default path",
 			args: []string{"migrate", "tessl-plugin", "--repository=https://github.com/example/alpha", "--dry-run"},
-			want: Invocation{Command: CommandMigrate, Subcommand: "tessl-plugin", ProjectDirectory: cwd, Output: OutputText, PublicationPath: ".", Repository: "https://github.com/example/alpha", DryRun: true},
+			want: Invocation{Command: CommandMigrate, Subcommand: "tessl-plugin", ProjectDirectory: ".", Output: OutputText, PublicationPath: ".", Repository: "https://github.com/example/alpha", DryRun: true},
 		},
 		{
 			name: "install hold forwards SHA for application validation",
 			args: []string{"install", "github:acme/widget@" + strings.Repeat("ab", 20), "--hold"},
-			want: Invocation{Command: CommandInstall, ProjectDirectory: cwd, Output: OutputText, Source: "github:acme/widget", RequestedVersion: strings.Repeat("ab", 20), Downgrade: DowngradeHold},
+			want: Invocation{Command: CommandInstall, ProjectDirectory: ".", Output: OutputText, Source: "github:acme/widget", RequestedVersion: strings.Repeat("ab", 20), Downgrade: DowngradeHold},
 		},
 		{
 			name: "resume dry run",
 			args: []string{"resume", "github:acme/widget", "--dry-run", "--json"},
-			want: Invocation{Command: CommandResume, ProjectDirectory: cwd, Output: OutputJSON, Source: "github:acme/widget", DryRun: true},
+			want: Invocation{Command: CommandResume, ProjectDirectory: ".", Output: OutputJSON, Source: "github:acme/widget", DryRun: true},
 		},
 		{
 			name: "install if missing",
 			args: []string{"install", "owner/package@v1.0.0", "--if-missing", "--non-interactive"},
-			want: Invocation{Command: CommandInstall, ProjectDirectory: cwd, Output: OutputText, Source: "github:owner/package", RequestedVersion: "v1.0.0", IfMissing: true, NonInteractive: true},
+			want: Invocation{Command: CommandInstall, ProjectDirectory: ".", Output: OutputText, Source: "github:owner/package", RequestedVersion: "v1.0.0", IfMissing: true, NonInteractive: true},
 		},
 		{
 			name: "select all agents",
 			args: []string{"init", "--agent", AllAgents},
-			want: Invocation{Command: CommandInit, ProjectDirectory: cwd, Output: OutputText, Agents: []string{AllAgents}},
+			want: Invocation{Command: CommandInit, ProjectDirectory: ".", Output: OutputText, Agents: []string{AllAgents}},
 		},
 		{
 			name: "validate default path",
 			args: []string{"validate"},
-			want: Invocation{Command: CommandValidate, ProjectDirectory: cwd, Output: OutputText, ValidationPath: "."},
+			want: Invocation{Command: CommandValidate, ProjectDirectory: ".", Output: OutputText, ValidationPath: "."},
 		},
 		{
 			name: "validate explicit path",
 			args: []string{"validate", "package", "--json"},
-			want: Invocation{Command: CommandValidate, ProjectDirectory: cwd, Output: OutputJSON, ValidationPath: "package"},
+			want: Invocation{Command: CommandValidate, ProjectDirectory: ".", Output: OutputJSON, ValidationPath: "package"},
 		},
 	}
 

@@ -131,12 +131,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		}
 		path := filepath.Join(root, directory, "acr")
 		if !invocation.SkillProject {
-			if invocation.Subcommand == "setup" && !invocation.DryRun {
-				if err := os.MkdirAll(root, 0o755); err != nil {
-					return result, err
-				}
-			}
-			root = skillConfigRoot(root, plans)
+			root = skillConfigRoot(root)
 		}
 		key := filepath.Join(root, directory, "acr")
 		p := plans[key]
@@ -151,6 +146,9 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		item := &items[i]
 		p := item.plan
 		if len(p.agents) == 0 {
+			if !invocation.SkillProject {
+				p.shareConfig(items[i+1:])
+			}
 			inspectErr = p.inspect(ctx, invocation, markdown, reference)
 			if invocation.Subcommand == "setup" && inspectErr == nil && p.editedHash != "" && (p.conflictPath == "" || p.conflictPath == "SKILL.md") {
 				edits = append(edits, p)
@@ -275,6 +273,10 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		} else if !preview && p.changes() {
 			opErr = p.apply(ctx, markdown, reference)
 			wrote = wrote || opErr == nil
+			if opErr == nil && !invocation.SkillProject && !p.existed && invocation.Subcommand == "setup" {
+				// A first install makes previously missing aliases comparable.
+				p.shareConfig(items[i+1:])
+			}
 		}
 		if opErr != nil {
 			item.Status = "failed"
@@ -327,17 +329,29 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	return result, opErr
 }
 
-// Resolve existing configuration ancestors even before the first install creates
-// the config directory. Unresolvable roots retain their normal inspection errors.
-func skillConfigRoot(root string, plans map[string]*skillPlan) string {
-	// EvalSymlinks can preserve different spellings of the same config directory.
-	if info, err := os.Stat(root); err == nil {
-		for _, plan := range plans {
-			if other, err := os.Stat(plan.base); err == nil && os.SameFile(info, other) {
-				return plan.base
+// Different spellings can refer to the same configuration directory on disk.
+func (p *skillPlan) shareConfig(remaining []skillItem) {
+	info, err := os.Stat(p.base)
+	if err != nil {
+		return // Inspection reports inaccessible directories.
+	}
+	for i := range remaining {
+		item := &remaining[i]
+		if item.plan == p || item.plan.path != p.path {
+			continue
+		}
+		if other, err := os.Stat(item.plan.base); err == nil && os.SameFile(info, other) {
+			item.plan = p
+			if len(p.agents) != 0 {
+				p.agents = append(p.agents, item.Agent)
 			}
 		}
 	}
+}
+
+// Resolve existing configuration ancestors even before the first install creates
+// the config directory. Unresolvable roots retain their normal inspection errors.
+func skillConfigRoot(root string) string {
 	for path := root; ; path = filepath.Dir(path) {
 		resolved, err := filepath.EvalSymlinks(path)
 		if err == nil {

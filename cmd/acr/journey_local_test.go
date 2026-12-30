@@ -212,6 +212,24 @@ func TestLocalMatchesReleaseNativeOutput(t *testing.T) {
 	}
 }
 
+func TestLocalInstallBesideSymlinkedProject(t *testing.T) {
+	project := newJourneyProject(t, nil)
+	link := filepath.Join(t.TempDir(), "project")
+	if err := os.Symlink(project.root, link); err != nil {
+		t.Fatal(err)
+	}
+	project.root = link
+	pkg := newJourneySmallPackage(t, "local/sibling", "1.0.0")
+	if err := dependency.ExtractPackageArchive(pkg.archive, project.path("../sibling")); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "install", "file:../sibling", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	project.run(0, "install")
+	if got := loadJourneyState(t, project).Lock.Dependencies[0].Path; got != "../sibling" {
+		t.Fatalf("locked path = %q", got)
+	}
+}
+
 func TestLocalDotInstallUsesSelectedProject(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	project := newJourneyProject(t, nil)

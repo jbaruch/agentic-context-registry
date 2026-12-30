@@ -25,6 +25,16 @@ const (
 	testReference = "# Reference\n"
 )
 
+// Skill diagnostics report the physical configuration directory.
+func skillTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // skillProject makes dir the working directory, with an isolated HOME.
 func skillProject(t *testing.T, dir string) {
 	t.Helper()
@@ -225,6 +235,20 @@ func TestSkillReportsEarlierAgentsOnFailure(t *testing.T) {
 	if !strings.Contains(result.Message, "claude-code: installed") {
 		t.Fatalf("message omits the earlier install: %q", result.Message)
 	}
+
+	host := machineWith()
+	host.Home = t.TempDir()
+	writeTestFile(t, filepath.Join(host.Home, "blocked"), "file")
+	t.Setenv("CODEX_HOME", filepath.Join(host.Home, "blocked"))
+	in := cli.Invocation{Subcommand: "setup", Agents: []string{"claude-code", "codex"}}
+	result, err = RunSkill(t.Context(), in, host, "1", nil)
+	items := skillItems(t, result)
+	if err == nil || len(items) != 2 || items[0].Status != "installed" || items[1].Status != "failed" {
+		t.Fatalf("personal setup: %+v, %v", items, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(items[0].Path, "SKILL.md")); err != nil || string(data) != cli.BundledSkill("1") {
+		t.Fatalf("earlier skill: %q, %v", data, err)
+	}
 }
 
 func TestSkillForceRefusesFile(t *testing.T) {
@@ -292,7 +316,7 @@ func TestSkillLifecycleRefusesLinksBelowAgentRoot(t *testing.T) {
 			for _, command := range []string{"setup", "status", "remove"} {
 				t.Run(command, func(t *testing.T) {
 					host := machineWith("claude")
-					host.Home = t.TempDir()
+					host.Home = skillTempDir(t)
 					link := filepath.Join(host.Home, ".claude", relative)
 					if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 						t.Fatal(err)
@@ -892,7 +916,7 @@ func TestSkillConfirmsAllEditedDestinationsOnce(t *testing.T) {
 }
 
 func TestSkillInterruptAtConfirmation(t *testing.T) {
-	project := t.TempDir()
+	project := skillTempDir(t)
 	skillProject(t, project)
 	dir := filepath.Join(project, ".cursor/skills/acr")
 	edited := cli.BundledSkill("1") + "personal"
@@ -1118,7 +1142,7 @@ func TestSkillStatusKeepsBothEditsWithoutReceipt(t *testing.T) {
 
 func TestSkillReportsKeptStagesOnce(t *testing.T) {
 	host := machineWith()
-	host.Home = t.TempDir()
+	host.Home = skillTempDir(t)
 	t.Setenv("CODEX_HOME", "")
 	parent := filepath.Join(host.Home, ".agents", "skills")
 	stages := []string{".acr-ABCDEFGHIJKLMNOPQRSTUVWXYZ", ".acr-skill-schema_version=1-ABCDEFGHIJKLMNOPQRSTUVWXYZ", ".acr-skill-stage-v1-ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
@@ -1367,7 +1391,7 @@ func TestPersonalSkillSecondMoveFails(t *testing.T) {
 	}
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	host := machineWith()
-	host.Home = t.TempDir()
+	host.Home = skillTempDir(t)
 	first := filepath.Join(host.Home, ".claude/skills/acr/SKILL.md")
 	second := filepath.Join(host.Home, ".cursor/skills/acr/SKILL.md")
 	writeTestFile(t, first, "first")
@@ -1438,10 +1462,10 @@ func TestPersonalSkillSharedConfig(t *testing.T) {
 }
 
 func TestPersonalSkillSetup(t *testing.T) {
-	for _, answer := range []string{"\n", "yes\n", "json", "occupied", "piped"} {
+	for _, answer := range []string{"\n", "yes\n", "json", "occupied", "piped", "cancel"} {
 		t.Run(answer, func(t *testing.T) {
 			host := machineWith("cursor")
-			host.Home = t.TempDir()
+			host.Home = skillTempDir(t)
 			if answer == "piped" {
 				host.Home = filepath.Join(host.Home, "tab\tand'quote")
 			}
@@ -1467,6 +1491,15 @@ func TestPersonalSkillSetup(t *testing.T) {
 			args := []string{"skill", "setup", "--agent", "cursor"}
 			if answer == "json" {
 				args = append(args, "--json")
+			}
+			if answer == "cancel" {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				_, diag, exit := runSetupCLIContext(t, ctx, run, append(args, "--agent", "claude-code")...)
+				if _, err := os.Stat(filepath.Join(host.Home, ".claude")); exit != cli.ExitUsage || !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("cancelled setup: exit %d, .claude: %v, %s", exit, err, diag)
+				}
+				return
 			}
 			out, diag, exit := runSetupCLI(t, run, args...)
 			read := func(path string) string {

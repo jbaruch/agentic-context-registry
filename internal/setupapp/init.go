@@ -442,13 +442,14 @@ func (application *Application) unselectedFrom(ctx context.Context, projectDirec
 // unselectedNotices renders the offer as the installed_agent_not_selected
 // notice.
 func (application *Application) unselectedNotices(ctx context.Context, invocation cli.Invocation, contents *cli.PackageContents, pkg *dependency.SetupPackage) []cli.Notice {
-	root, output := invocation.ProjectDirectory, invocation.Output
-	offer, ok := application.unselectedFor(ctx, root, contents, pkg)
+	projectDirectory, output := invocation.ProjectDirectory, invocation.Output
+	offer, ok := application.unselectedFor(ctx, projectDirectory, contents, pkg)
 	if !ok {
 		return nil
 	}
 	omitted, missing, proposed, withheld := offer.omitted, offer.missing, offer.proposed, offer.withheld
 	// Adding agents is a separate opt-in write, even if a preview revealed them.
+	root := cli.RecoveryProject(ctx, projectDirectory)
 	initArgs := []string{"acr", "init"}
 	for _, agent := range proposed {
 		initArgs = append(initArgs, "--agent", agent)
@@ -594,6 +595,7 @@ func setupError(err error) error {
 }
 
 func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectDirectory string) string {
+	projectDirectory = cli.RecoveryProject(ctx, projectDirectory)
 	if len(result.InstructionHosts) != 0 {
 		return instructionMigrationMessage(result, dryRun, projectDirectory)
 	}

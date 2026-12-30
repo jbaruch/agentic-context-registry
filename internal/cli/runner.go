@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -79,7 +80,10 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	if command != CommandSkill {
 		root, err := os.OpenRoot(invocation.ProjectDirectory + string(os.PathSeparator) + ".")
 		if err == nil {
-			err = errors.Join(root.Close(), original.projectErr)
+			err = root.Close()
+		}
+		if err == nil && filepath.Separator == '/' && !filepath.IsAbs(original.project) {
+			original.cwd, err = os.Getwd()
 		}
 		if err != nil {
 			const fix = "restore directory access or verify --project"
