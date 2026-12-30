@@ -40,6 +40,8 @@ type skillPlan struct {
 	agents             []string
 	conflictPath       string
 	editSummary        string
+	personalHash       string
+	backupName         string
 	editedHash         string
 	approvedHash       string
 	base, path, status string
@@ -144,6 +146,24 @@ func (p *skillPlan) lockSkills(ctx context.Context, root *os.Root) (func() error
 func (p *skillPlan) inspect(ctx context.Context, inv cli.Invocation, markdown, reference string) (err error) {
 	p.invocation = inv
 	return p.withSkillParent(ctx, func(root *os.Root) error {
+		return p.planAt(root, markdown, reference)
+	})
+}
+
+// Recheck the user's copy under the setup lock and never overwrite a prior backup.
+func (p *skillPlan) savePersonal(ctx context.Context, markdown, reference string) error {
+	return p.withSkillParent(ctx, func(root *os.Root) error {
+		if root == nil {
+			return os.ErrNotExist
+		}
+		entry := filepath.Join(p.path, "SKILL.md")
+		if err := verifySkillFile(root, entry, p.personalHash); err != nil {
+			return err
+		}
+		if err := publishSkillFile(root, entry, filepath.Join(p.path, p.backupName)); err != nil {
+			return diagnostic.WithAdvice(err, "move SKILL.md to an unused path and run acr skill setup again")
+		}
+		*p = skillPlan{base: p.base, path: p.path, agents: p.agents, invocation: p.invocation}
 		return p.planAt(root, markdown, reference)
 	})
 }
@@ -435,6 +455,16 @@ func (p *skillPlan) planFiles(installed *os.Root, entries map[string]installedSk
 	}
 	sort.Slice(p.files, func(i, j int) bool { return p.files[i].Path < p.files[j].Path })
 	if p.conflictPath != "" {
+		if file := entries["SKILL.md"]; p.conflictPath == "SKILL.md" && file.hash != "" && !file.editedEntry {
+			p.personalHash = file.hash
+			p.backupName = "SKILL.md.personal"
+			for n := 2; ; n++ {
+				if _, exists := entries[p.backupName]; !exists {
+					break
+				}
+				p.backupName = fmt.Sprintf("SKILL.md.personal.%d", n)
+			}
+		}
 		p.status = "foreign"
 		return
 	}

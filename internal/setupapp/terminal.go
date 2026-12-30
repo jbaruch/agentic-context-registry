@@ -125,7 +125,11 @@ func (prompter *TerminalPrompter) confirmSkillEdits(ctx context.Context, edits [
 	} else {
 		prompt.WriteString("These files have your edits. Replace all of them with the new version? [y/N] ")
 	}
-	if err := prompter.write(prompt.String()); err != nil {
+	return prompter.confirmSkillChange(ctx, prompt.String(), "check terminal input and retry, or pass --replace-edited to replace your edits")
+}
+
+func (prompter *TerminalPrompter) confirmSkillChange(ctx context.Context, prompt, advice string) (bool, error) {
+	if err := prompter.write(prompt); err != nil {
 		return false, err
 	}
 
@@ -152,7 +156,7 @@ func (prompter *TerminalPrompter) confirmSkillEdits(ctx context.Context, edits [
 			return false, nil
 		}
 		if err != nil {
-			return false, diagnostic.WithAdvice(fmt.Errorf("read skill replacement choice: %w", err), "check terminal input and retry, or pass --replace-edited to replace your edits")
+			return false, diagnostic.WithAdvice(fmt.Errorf("read skill setup choice: %w", err), advice)
 		}
 		answer := strings.ToLower(strings.TrimSpace(line))
 		return answer == "y" || answer == "yes", nil

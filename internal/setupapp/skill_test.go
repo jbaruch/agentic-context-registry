@@ -1360,3 +1360,78 @@ func TestSkillPreviewPreservesStagedPayload(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonalSkillSetup(t *testing.T) {
+	for _, answer := range []string{"\n", "yes\n", "json", "occupied"} {
+		t.Run(answer, func(t *testing.T) {
+			host := machineWith("cursor")
+			host.Home = t.TempDir()
+			file := filepath.Join(host.Home, ".cursor/skills/acr/SKILL.md")
+			writeTestFile(t, file, "my own skill")
+			backup := file + ".personal"
+			if answer == "occupied" {
+				writeTestFile(t, backup, "existing")
+			}
+			var prompt strings.Builder
+			input := answer
+			if answer == "occupied" {
+				input = "yes\n"
+			}
+			tty := NewTerminalPrompter(strings.NewReader(input), &prompt, true)
+			run := cli.ApplicationFunc(func(ctx context.Context, in cli.Invocation) (cli.Result, error) {
+				return RunSkill(ctx, in, host, "1", tty)
+			})
+			args := []string{"skill", "setup", "--agent", "cursor"}
+			if answer == "json" {
+				args = append(args, "--json")
+			}
+			out, diag, exit := runSetupCLI(t, run, args...)
+			read := func(path string) string {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			if answer == "yes\n" || answer == "occupied" {
+				if answer == "occupied" {
+					if read(backup) != "existing" {
+						t.Fatal("overwrote existing backup")
+					}
+					backup += ".2"
+				}
+				if exit != 0 || read(backup) != "my own skill" || read(file) != cli.BundledSkill("1") || !strings.Contains(prompt.String(), "[y/N]") || !strings.Contains(out, backup) {
+					t.Fatalf("exit %d %q %s %s", exit, prompt.String(), out, diag)
+				}
+				return
+			}
+			if exit != cli.ExitConflict || read(file) != "my own skill" || !strings.Contains(diag, "personal skill") || !strings.Contains(diag, "Nothing") || !strings.Contains(diag, "acr skill setup --agent cursor") {
+				t.Fatalf("exit %d %s %s", exit, out, diag)
+			}
+			if answer == "json" {
+				if prompt.Len() != 0 || !strings.Contains(diag, `"code":"skill_conflict"`) || strings.Count(diag, "personal skill") < 2 {
+					t.Fatalf("JSON: %s %s", prompt.String(), diag)
+				}
+				return
+			}
+			if !strings.Contains(prompt.String(), "[y/N]") {
+				t.Fatal(prompt.String())
+			}
+			_, command, ok := strings.Cut(diag, "Run ")
+			command, _, _ = strings.Cut(command, "\n")
+			if !ok {
+				t.Fatal(diag)
+			}
+			move, setup, ok := strings.Cut(command, " && acr ")
+			if !ok {
+				t.Fatal(command)
+			}
+			if err := exec.CommandContext(t.Context(), "sh", "-c", move).Run(); err != nil {
+				t.Fatal(err)
+			}
+			if _, diag, exit := runSetupCLI(t, run, strings.Fields(setup)...); exit != 0 || read(backup) != "my own skill" || read(file) != cli.BundledSkill("1") {
+				t.Fatalf("manual recovery: %s", diag)
+			}
+		})
+	}
+}

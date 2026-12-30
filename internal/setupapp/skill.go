@@ -108,7 +108,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	items := make([]skillItem, 0, len(agents))
 	var message strings.Builder
 	markdown, reference := cli.BundledSkill(version), cli.SkillCLIReference()
-	var edits []*skillPlan
+	var edits, personal []*skillPlan
 	wrote := false
 	for _, agent := range agents {
 		directory, override := skillLocation(agent, invocation.SkillProject)
@@ -148,6 +148,8 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			inspectErr = p.inspect(ctx, invocation, markdown, reference)
 			if invocation.Subcommand == "setup" && inspectErr == nil && p.editedHash != "" && (p.conflictPath == "" || p.conflictPath == "SKILL.md") {
 				edits = append(edits, p)
+			} else if invocation.Subcommand == "setup" && p.personalHash != "" {
+				personal = append(personal, p)
 			}
 		}
 		p.agents = append(p.agents, item.Agent)
@@ -160,7 +162,8 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	cancelled := func(err error) (cli.Result, error) {
 		return result, cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Cause: err, Actionable: true}.WithMessage("Skill operation cancelled. Nothing was written.")
 	}
-	if len(edits) > 0 && !invocation.DryRun && invocation.Output != cli.OutputJSON && prompter != nil && prompter.Interactive() {
+	interactive := inspectErr == nil && !invocation.DryRun && invocation.Output != cli.OutputJSON && prompter != nil && prompter.Interactive()
+	if interactive && len(edits) > 0 {
 		replace, err := prompter.confirmSkillEdits(ctx, edits)
 		if errors.Is(err, context.Canceled) {
 			return cancelled(err)
@@ -176,6 +179,30 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 				}
 				*p = *approved
 			}
+		}
+	}
+	if interactive {
+		var approved []*skillPlan
+		for _, p := range personal {
+			dir := filepath.Join(p.base, p.path)
+			prompt := diagnostic.Textf("%s is a personal skill. Move it to %s and install ACR here? [y/N] ", filepath.Join(dir, "SKILL.md"), filepath.Join(dir, p.backupName))
+			yes, err := prompter.confirmSkillChange(ctx, prompt, "check terminal input and rerun acr skill setup")
+			if errors.Is(err, context.Canceled) {
+				return cancelled(err)
+			}
+			if err != nil {
+				return result, cli.NewActionableError(cli.Error{Message: err.Error(), Cause: err})
+			}
+			if yes {
+				approved = append(approved, p)
+			}
+		}
+		for _, p := range approved {
+			backup := filepath.Join(p.base, p.path, p.backupName)
+			if err := p.savePersonal(ctx, markdown, reference); err != nil {
+				return result, diagnostic.WithContext(fmt.Sprintf("save personal skill at %s", backup), err)
+			}
+			message.WriteString(diagnostic.Textf("Saved your personal skill at %s.\n", backup))
 		}
 	}
 	for i := range items {
@@ -201,6 +228,9 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 				item.Remedy = fmt.Sprintf("Resolve the conflict at %s before retrying %s.", entry, command)
 				if p.status == "blocked" {
 					item.Remedy = fmt.Sprintf("Replace the receipt symlink at %s with a regular file and retry.", entry)
+				} else if p.personalHash != "" {
+					move := diagnostic.ShellCommand("mv", "-n", entry, filepath.Join(item.Path, p.backupName))
+					item.Remedy = fmt.Sprintf("%s is a personal skill. Nothing changed here. Keep it in place to skip setup, or move it aside to an unused name.\nRun %s && %s", entry, move, command)
 				} else if p.conflictPath == "SKILL.md" && p.editedHash != "" {
 					item.Remedy = fmt.Sprintf("Restore %s or run %s --replace-edited to replace it.", entry, command)
 				}
@@ -208,6 +238,9 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		if message.Len() != 0 {
+			return result, diagnostic.WithContext(message.String(), err)
+		}
 		return cancelled(err)
 	}
 	preview := invocation.DryRun
