@@ -41,6 +41,27 @@ func TestPublishExistingReleaseUsesOperationalExit(t *testing.T) {
 	}
 }
 
+func TestMissingManifestCommand(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "new package")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	code, _, diag := authorCLI(t, root, nil, "validate", "new package")
+	_, command, found := strings.Cut(diag, "Run acr ")
+	if code != 1 || !found || !strings.Contains(diag, "new package/agent-plugin.yaml") || strings.Contains(diag, "retry") || strings.Contains(diag, "github.com") {
+		t.Fatalf("exit %d: %s", code, diag)
+	}
+	if err := os.CopyFS(dir, os.DirFS("../../examples/minimal")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "exec \"$1\" author-cli "+command, "sh", os.Args[0])
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "is valid") {
+		t.Fatalf("%s: %v %s", command, err, out)
+	}
+}
+
 func TestValidationProjectPathPrecedence(t *testing.T) {
 	root := t.TempDir()
 	for _, sub := range []string{"cwd", "project", "project/nested", "absolute"} {
