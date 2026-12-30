@@ -1517,7 +1517,7 @@ func TestPersonalSkillSetup(t *testing.T) {
 					}
 					backup += ".2"
 				}
-				if exit != 0 || read(backup) != "my own skill" || read(file) != cli.BundledSkill("1") || !strings.Contains(prompt.String(), "[y/N]") || !strings.Contains(out, backup) {
+				if exit != 0 || read(backup) != "my own skill" || read(file) != cli.BundledSkill("1") || !strings.Contains(prompt.String(), "[y/N]") || !strings.Contains(out, "saved your skill as "+filepath.Base(backup)+". ") {
 					t.Fatalf("exit %d %q %s %s", exit, prompt.String(), out, diag)
 				}
 				// The printed restore command removes ACR's skill, then moves the backup back.

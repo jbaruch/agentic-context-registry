@@ -183,7 +183,7 @@ func freshnessAdvice(ctx context.Context, in cli.Invocation, notices []adapter.N
 		}
 	}
 	if len(names) > 0 {
-		kept = append(kept, adapter.Notice{Code: adapter.CodeHookSkipped, Message: fmt.Sprintf("%s cannot show freshness results at session start. To check, run:\n%s", strings.Join(names, " and "), command)})
+		kept = append(kept, adapter.Notice{Code: adapter.CodeHookSkipped, Message: fmt.Sprintf("%s may not show package updates at session start. To check, run:\n%s", strings.Join(names, " and "), command)})
 	}
 	return kept
 }
