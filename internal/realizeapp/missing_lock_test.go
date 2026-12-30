@@ -3,11 +3,13 @@ package realizeapp
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,7 +20,7 @@ import (
 
 // Restore the actual installed ledger, then exercise the arguments from the
 // diagnostic. A fresh install could resolve a different version or selection.
-func retryUninstallWithRestoredLock(t *testing.T, project string, app *Application, flags ...string) string {
+func retryUninstallWithRestoredLock(t *testing.T, project string, app *Application, wantExit int, flags ...string) string {
 	t.Helper()
 	lock := readProjectFile(t, project, dependency.LockFilename)
 	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
@@ -27,27 +29,51 @@ func retryUninstallWithRestoredLock(t *testing.T, project string, app *Applicati
 	before := hashProjectTree(t, project)
 	args := append([]string{"uninstall", firstSource, "--project", project}, flags...)
 	_, diag, code := runCLI(t, app, args...)
-	lines := strings.Split(strings.TrimSpace(diag), "\n")
 	if code != cli.ExitConflict || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
 		t.Fatalf("%v: exit %d, expected refusal without changes: %s", args, code, diag)
 	}
-	if len(lines) != 2 || !strings.Contains(lines[0], "Nothing was written") || !strings.Contains(lines[0], "Restore the reviewed "+dependency.LockFilename) {
-		t.Fatalf("missing restoration instructions: %q", diag)
+	install := "acr install --project '" + project + "'"
+	if !strings.Contains(diag, install+"\nacr uninstall ") || !strings.Contains(diag, "Restore the reviewed") || !strings.Contains(diag, "offline") {
+		t.Fatalf("missing recovery guidance: %s", diag)
 	}
-	// Capture the pasted command's actual argv, including its quoted project.
-	cmd := exec.Command("sh", "-c", `acr() { printf '%s\0' "$@"; }`+"\n"+lines[1])
+	if slices.Contains(flags, "--lock-only") {
+		_, data, exit := runCLI(t, app, "uninstall", "--json", "--project", project, firstSource)
+		var response struct{ Result struct{ Remaining []string } }
+		if exit != cli.ExitConflict || json.Unmarshal([]byte(data), &response) != nil || !slices.Contains(response.Result.Remaining, "CLAUDE.md") || !strings.Contains(diag, "CLAUDE.md") {
+			t.Fatalf("missing deselected instruction block: %s, %s", diag, data)
+		}
+	}
+	line := strings.Split(strings.Split(diag, install+"\n")[1], "\n")[0]
+	cmd := exec.Command("sh", "-c", `acr() { printf '%s\0' "$@"; }`+"\n"+line)
 	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("parse the printed command %q: %v", lines[1], err)
+		t.Fatal(err)
 	}
 	retry := strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00")
-	if !reflect.DeepEqual(retry, []string{"uninstall", "--project", project, "--", firstSource}) {
-		t.Fatalf("recovery command arguments: %q", retry)
+	expected := append([]string{"uninstall"}, flags...)
+	expected = append(expected, "--project", project, "--", firstSource)
+	if !reflect.DeepEqual(retry, expected) {
+		t.Fatalf("retry = %q, want %q", retry, expected)
 	}
 	writeFixture(t, filepath.Join(project, dependency.LockFilename), lock, 0644)
+	before = hashProjectTree(t, project)
 	stdout, diag, code := runCLI(t, app, retry...)
-	if code != cli.ExitSuccess {
-		t.Fatalf("retry after restoring the installed lock: %d %s", code, diag)
+	if code != wantExit {
+		t.Fatalf("retry: %d %s%s", code, stdout, diag)
+	}
+	if slices.Contains(flags, "--dry-run") {
+		if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+			t.Fatal("preview changed project")
+		}
+		stdout, diag, code = runCLI(t, app, "uninstall", "--project", project, firstSource)
+	} else if slices.Contains(flags, "--lock-only") {
+		if !strings.Contains(stdout, "acr realize --project '"+project+"'") {
+			t.Fatalf("follow-up: %s", stdout)
+		}
+		_, diag, code = runCLI(t, app, "realize", "--project", project)
+	}
+	if code != wantExit {
+		t.Fatal(diag)
 	}
 	return stdout
 }
@@ -69,7 +95,7 @@ func TestMissingLockWithDroppedRuleAndNoReceipt(t *testing.T) {
 	if err := os.Remove(filepath.Join(project, appliedPath)); err != nil {
 		t.Fatal(err)
 	}
-	retryUninstallWithRestoredLock(t, project, app)
+	retryUninstallWithRestoredLock(t, project, app, cli.ExitSuccess, "--dry-run")
 	if len(loadStateForRecovery(t, project).Project.Dependencies) != 0 {
 		t.Fatal("retry retained the declaration")
 	}
@@ -101,57 +127,11 @@ func TestMissingLockWithDeselectedSharedHost(t *testing.T) {
 	if err := dependency.WriteState(project, state); err != nil {
 		t.Fatal(err)
 	}
-	retryUninstallWithRestoredLock(t, project, app, "--lock-only")
+	retryUninstallWithRestoredLock(t, project, app, cli.ExitSuccess, "--lock-only")
 	if got := string(readProjectFile(t, project, "CLAUDE.md")); got != userText {
 		t.Fatalf("Claude instructions after retry: %q", got)
 	}
 	requireExists(t, project, false, rule)
-}
-
-func TestMissingLockUninstall(t *testing.T) {
-	for _, agent := range []string{"claude-code", "codex", "cursor", "antigravity", "grok", "copilot"} {
-		t.Run(agent, func(t *testing.T) {
-			project, loader, app := uninstallFixtureWithHooks(t, []string{agent}, firstSource)
-			initRepository(t, project)
-			state := loadStateForRecovery(t, project)
-			state.Project.Freshness = "none"
-			pkg := loader.packages[firstSource]
-			if agent == "antigravity" {
-				pkg.manifest.Artifacts.Rules = nil
-				state.Project.SharedSkills = true
-			}
-			pkg.manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "demo", Path: "skills/demo"}}
-			writeFixture(t, filepath.Join(pkg.root, "skills/demo/SKILL.md"), []byte("---\nname: demo\ndescription: Demonstrate cleanup\n---\n# Demo\n"), 0644)
-			loader.packages[firstSource] = pkg
-			if err := dependency.WriteState(project, state); err != nil {
-				t.Fatal(err)
-			}
-			realizeProject(t, app, project)
-			ledger := projectLedger(t, project)
-			var skill string
-			for _, target := range ledger.Targets {
-				if strings.HasSuffix(target.Path, "/SKILL.md") {
-					skill = target.Path
-				}
-			}
-			if skill == "" {
-				t.Fatal("missing realized skill")
-			}
-			if err := os.Remove(filepath.Join(project, appliedPath)); err != nil {
-				t.Fatal(err)
-			}
-			stdout := retryUninstallWithRestoredLock(t, project, app, "--dry-run")
-			for _, target := range ledger.Targets {
-				requireExists(t, project, false, target.Path)
-			}
-			if !strings.Contains(stdout, agent) {
-				t.Errorf("uninstall summary: %s", stdout)
-			}
-			if _, stderr, code := runCLI(t, app, "check", "--project", project); code != cli.ExitSuccess {
-				t.Fatalf("check: %s", stderr)
-			}
-		})
-	}
 }
 
 func TestMissingLockKeepsSurvivingPackage(t *testing.T) {
@@ -178,7 +158,12 @@ func TestMissingLockKeepsSurvivingPackage(t *testing.T) {
 			}
 			writeFixture(t, filepath.Join(project, config), []byte(userHooks[agent]), 0644)
 			realizeProject(t, app, project)
-			retryUninstallWithRestoredLock(t, project, app)
+			dir := strings.Split(config, "/")[0] + "/hooks/acr__example__first__session"
+			writeFixture(t, filepath.Join(project, dir, "my-note.txt"), []byte("keep"), 0644)
+			out := retryUninstallWithRestoredLock(t, project, app, cli.ExitChanges)
+			if !strings.Contains(out, dir) || string(readProjectFile(t, project, dir+"/my-note.txt")) != "keep" {
+				t.Fatalf("operator file in retired directory: %s", out)
+			}
 			after := readProjectFile(t, project, config)
 			if bytes.Contains(after, []byte("acr__example__first")) || !bytes.Contains(after, []byte("acr__example__second")) || !bytes.Contains(after, []byte("echo user-hook")) {
 				t.Fatalf("wrong hooks survived: %s", after)
@@ -235,8 +220,108 @@ func TestExistingPinsRemoveLastPackageOffline(t *testing.T) {
 	}
 	loader.failures = map[string]error{firstSource: os.ErrNotExist}
 	calls := loader.calls
-	_, diag, code := runCLI(t, app, "uninstall", "--project", project, "--", firstSource)
-	if code != cli.ExitSuccess || loader.calls != calls || len(loadStateForRecovery(t, project).Project.Dependencies) != 0 {
+	out, diag, code := runCLI(t, app, "uninstall", "--project", project, "--", firstSource)
+	if code != cli.ExitChanges || !strings.Contains(out, ".cursor/rules/acr__example__first__guidance.mdc") || loader.calls != calls || len(loadStateForRecovery(t, project).Project.Dependencies) != 0 {
 		t.Fatalf("exit %d, diagnostic %q, materializations %d", code, diag, loader.calls-calls)
+	}
+}
+
+func TestUninstallReportsUnrecordedHooks(t *testing.T) {
+	for agent, config := range map[string]string{"claude-code": ".claude/settings.json", "codex": ".codex/config.toml", "cursor": ".cursor/hooks.json", "antigravity": ".agent/hooks.json", "grok": ".grok/hooks/acr.json", "copilot": ".github/hooks/acr.json"} {
+		t.Run(agent, func(t *testing.T) {
+			project, loader, app := uninstallFixtureWithHooks(t, []string{agent}, firstSource)
+			initRepository(t, project)
+			pkg := loader.packages[firstSource]
+			pkg.manifest.Artifacts.Rules = nil
+			pkg.manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "demo", Path: "skills/demo"}}
+			writeFixture(t, filepath.Join(pkg.root, "skills/demo/SKILL.md"), []byte("---\nname: demo\ndescription: Demonstrate cleanup\n---\n# Demo\n"), 0644)
+			loader.packages[firstSource] = pkg
+			pins := loadStateForRecovery(t, project)
+			pins.Project.Freshness = "none"
+			pins.Project.SharedSkills = agent == "antigravity"
+			if err := dependency.WriteState(project, pins); err != nil {
+				t.Fatal(err)
+			}
+			realizeProject(t, app, project)
+			skill := ""
+			for _, target := range projectLedger(t, project).Targets {
+				if strings.HasSuffix(target.Path, "/SKILL.md") {
+					skill = strings.TrimSuffix(target.Path, "/SKILL.md")
+				}
+			}
+			if skill == "" {
+				t.Fatal("missing realized skill")
+			}
+			original := readProjectFile(t, project, config)
+			hook := strings.Split(config, "/")[0] + "/hooks/acr__example__first__session"
+			neighbor := strings.Replace(hook, "first__", "first__other__", 1)
+			writeFixture(t, filepath.Join(project, neighbor, "session.sh"), []byte("keep"), 0755)
+			if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+				t.Fatal(err)
+			}
+			before := hashProjectTree(t, project)
+			_, diag, code := runCLI(t, app, "uninstall", "--project", project, firstSource)
+			if code != cli.ExitConflict || !strings.Contains(diag, config) || !strings.Contains(diag, hook) || !strings.Contains(diag, "still run") || strings.Contains(diag, neighbor) || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+				t.Fatalf("missing lock: %d %s", code, diag)
+			}
+			// Rebuilt pins have no original ledger or record of this agent.
+			pins.Project.Agents = nil
+			if err := dependency.WriteState(project, pins); err != nil {
+				t.Fatal(err)
+			}
+			out, diag, code := runCLI(t, app, "uninstall", "--json", "--project", project, firstSource)
+			var envelope struct{ Result struct{ Remaining []string } }
+			want := []string{config, hook, skill}
+			slices.Sort(want)
+			if code != cli.ExitChanges || json.Unmarshal([]byte(out), &envelope) != nil || !slices.Equal(envelope.Result.Remaining, want) || !bytes.Equal(readProjectFile(t, project, config), original) {
+				t.Fatalf("rebuilt lock: %d %s%s", code, out, diag)
+			}
+			requireExists(t, project, true, hook+"/session.sh", neighbor+"/session.sh", skill+"/SKILL.md")
+		})
+	}
+}
+
+func TestUninstallRegistryKeepsCursorRuntimeForSurvivor(t *testing.T) {
+	const registry = "github:jbaruch/agentic-context-registry"
+	project, loader, app := uninstallFixtureWithHooks(t, []string{"cursor"}, registry, secondSource)
+	initRepository(t, project)
+	realizeProject(t, app, project)
+	setOtherUnixOS(loader, secondSource)
+	out, diag, code := runCLI(t, app, "uninstall", "--project", project, registry)
+	if code != 0 {
+		t.Fatalf("%d %s%s", code, out, diag)
+	}
+	requireExists(t, project, true, ".cursor/hooks/acr-hook.py")
+	var config struct{ Version int }
+	if err := json.Unmarshal(readProjectFile(t, project, ".cursor/hooks.json"), &config); err != nil || config.Version != 1 {
+		t.Fatalf("retained hook schema: %+v %v", config, err)
+	}
+}
+
+func TestMissingLockKeepsJournalDiagnosis(t *testing.T) {
+	project, _, app := uninstallFixture(t, nil, firstSource)
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"transaction-one", "transaction-two"} {
+		if err := os.MkdirAll(filepath.Join(project, ".agents/.acr-transactions", id), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := hashProjectTree(t, project)
+	_, diag, exit := runCLI(t, app, "uninstall", "--project", project, firstSource)
+	if exit != cli.ExitOperational || !strings.Contains(diag, "multiple pending journals") || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+		t.Fatalf("journal diagnosis: %d %s", exit, diag)
+	}
+}
+
+func TestMissingLockServicePreviewRetry(t *testing.T) {
+	project, _, app := uninstallFixture(t, nil, firstSource)
+	if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := app.service.Uninstall(t.Context(), project, firstSource, true)
+	if err == nil || !strings.Contains(err.Error(), "acr uninstall --dry-run --project '"+project+"' -- "+firstSource) {
+		t.Fatalf("service retry: %v", err)
 	}
 }

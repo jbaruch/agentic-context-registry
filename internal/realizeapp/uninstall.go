@@ -29,6 +29,7 @@ type UninstallResult struct {
 	Agents            []string                       `json:"agents"`
 	Plan              realize.Plan                   `json:"plan"`
 	VendorTreeRemoval *realize.VendorTreeRemovalPlan `json:"vendorTreeRemoval,omitempty"`
+	Remaining         []string                       `json:"remaining,omitempty"`
 	Notices           []adapter.Notice               `json:"notices,omitempty"`
 
 	// unselected names the ledger's agents when agents.yaml selects none, so
@@ -44,6 +45,7 @@ var errUninstallRolledBack = errors.New("rolled back the interrupted transaction
 type RemainingPackagesError struct {
 	Source    string
 	Remaining int
+	retry     string
 	Err       error
 }
 
@@ -51,8 +53,8 @@ type RemainingPackagesError struct {
 func (err *RemainingPackagesError) Error() string       { return err.message(false) }
 func (err *RemainingPackagesError) TextMessage() string { return err.message(true) }
 func (err *RemainingPackagesError) message(human bool) string {
-	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nre-run 'acr uninstall %s' with access to those sources",
-		err.Remaining, err.Source, err.Err, err.Source)
+	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nwith access to those sources, run %s",
+		err.Remaining, err.Source, err.Err, err.retry)
 }
 
 // Unwrap exposes the materialization failure.
@@ -133,17 +135,7 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 	localSource := state.Project.Dependencies[index].Requested == dependency.RequestedLocal
 	removal := uninstallRecovery{source: source}
 	if !before[1].BeforeExists {
-		if _, err := realize.InspectRootTransactions(root); err != nil {
-			return UninstallResult{}, missingLockRefusal(ctx, err, "Restore the reviewed lock and finish the pending transaction:", "acr realize --project "+diagnostic.SingleQuote(root.Name()))
-		}
-		// The checkout receipt omits shared targets, even when every file it
-		// lists still matches. Only the installed ledger covers all agents.
-		reason := "The lock is missing, so ACR cannot tell which files to remove."
-		if pins := dependency.MissingTesslPins(state); len(pins) > 0 {
-			reason += " Missing reviewed content pins: " + strings.Join(pins, ", ") + "."
-		}
-		return UninstallResult{}, missingLockRefusal(ctx, nil, reason+" Restore the reviewed "+dependency.LockFilename+" for this installation from version control or a backup. To remove the package and its files, run:",
-			cli.UninstallCommand(root.Name(), source))
+		return missingLockUninstall(ctx, root, state, state.Project.Dependencies[index], dryRun, lockOnly)
 	}
 	pruned, removed, err := dependency.PruneDependency(state, source)
 	if err != nil {
@@ -183,20 +175,64 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 			result.Notices = append(result.Notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
 	}
+	if err == nil {
+		deferred := result.Plan.NextLedger
+		if lockOnly || dryRun {
+			deferred, err = realize.DecodeLedger(state.Lock.Realization)
+		}
+		if err == nil {
+			result.Remaining, err = remainingOutputs(root, source, deferred)
+		}
+		if err != nil {
+			status := "Uninstall updated the dependency files."
+			if dryRun {
+				status = "Nothing was written."
+			}
+			err = fmt.Errorf("%s Could not check for remaining native output: %w", status, err)
+		}
+	}
 	return result, err
 }
 
-func missingLockRefusal(ctx context.Context, cause error, reason, command string) error {
-	failure := cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict}
-	if cause != nil {
-		var classified *cli.Error
-		if errors.As(realizationError(ctx, cause, cli.CommandUninstall), &classified) {
-			failure = *classified
-		}
+func missingLockUninstall(ctx context.Context, root *os.Root, state dependency.State, declaration dependency.Declaration, dryRun, lockOnly bool) (UninstallResult, error) {
+	source := declaration.Source
+	result := UninstallResult{Source: source}
+	var err error
+	result.Remaining, err = remainingOutputs(root, source, realize.Ledger{})
+	if err != nil {
+		return result, fmt.Errorf("nothing was written; the lock is missing and ACR could not inspect native outputs: %w", err)
 	}
-	failure.Cause, failure.TextMessage = cause, ""
-	failure.Message = "Nothing was written. " + reason + "\n" + command
-	return cli.NewActionableError(failure)
+	project := cli.RecoveryProject(ctx, root.Name())
+	message := "Nothing was written. The lock is missing." + remainingMessage(result.Remaining)
+	if _, cause := realize.InspectRootTransactions(root); cause != nil {
+		failure := dependency.StateTransactionCLIError(cause)
+		if failure == nil {
+			return result, fmt.Errorf("%s\n%w", message, cause)
+		}
+		failure.Message = message + "\n" + failure.Message
+		var pending *realize.PendingTransactionError
+		if errors.As(cause, &pending) {
+			failure.Message += "\nRestore the reviewed lock before finishing the pending transaction:\n" + cli.ProjectCommand(project, "acr", "realize")
+		}
+		failure.TextMessage = failure.Message
+		return result, failure
+	}
+	retry := cli.UninstallRetry(ctx, root.Name(), source, dryRun, lockOnly)
+	pins := dependency.MissingTesslPins(state)
+	if len(pins) > 1 {
+		message += "\nInstallation cannot rebuild multiple missing reviewed Tessl pins in one pass: " + strings.Join(pins, ", ") + ". Restore the reviewed " + dependency.LockFilename + " from a backup, then run:\n" + retry
+	} else {
+		install := []string{"acr", "install"}
+		if len(pins) == 1 {
+			install = append(install, pins[0])
+		} else if runtime.GOOS == "windows" {
+			install = append(install, source+"@"+declaration.Requested)
+		}
+		message += "\nRebuild the lock, then retry:\n" + cli.ProjectCommand(project, install...) + "\n" + retry
+		message += "\nHave a backup? Restore the reviewed " + dependency.LockFilename + " instead, then retry."
+	}
+	message += "\nIf installation is blocked (offline, missing package, or conflicting files) and no backup is available, remove the declaration from agents.yaml and clean up the matching native items manually."
+	return result, cli.NewActionableError(cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Message: message})
 }
 
 func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme, lockOnly bool) (bool, error) {
@@ -300,7 +336,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {
-			return UninstallResult{}, &RemainingPackagesError{Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err}
+			return UninstallResult{}, &RemainingPackagesError{Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err, retry: cli.UninstallRetry(ctx, root.Name(), source, dryRun, lockOnly)}
 		}
 		return UninstallResult{}, err
 	}
@@ -322,6 +358,23 @@ func removedEntry(entry realize.Entry, source string, sourceMode bool) bool {
 	projectBlock := sourceMode && entry.Source == adapter.ProjectBlockSource &&
 		entry.SourcePath == realize.ProjectInstructionsPath && entry.ArtifactKind == realize.ArtifactManagedBlock &&
 		(entry.ArtifactID == "project-instructions" || entry.ArtifactID == "project-instructions-import")
+	// These runtime entries serve the adapter's retained hook configuration.
+	if entry.Source == adapter.HookTranslatorOwner.Source {
+		switch entry.ArtifactID {
+		case adapter.HookTranslatorOwner.ArtifactID, adapter.WindowsHookTranslatorOwner.ArtifactID:
+			if entry.ArtifactKind == realize.ArtifactFile && entry.SourcePath == adapter.HookTranslatorOwner.SourcePath {
+				return false
+			}
+		case "cursor-hooks-schema":
+			if entry.Adapter == "cursor" && entry.ArtifactKind == realize.ArtifactStructuredEntry && entry.SourcePath == "internal/adapter/cursor/render.go" {
+				return false
+			}
+		case "copilot-hook-config-version":
+			if entry.Adapter == "copilot" && entry.ArtifactKind == realize.ArtifactStructuredEntry && entry.SourcePath == adapter.HookTranslatorOwner.SourcePath {
+				return false
+			}
+		}
+	}
 	return entry.Source == source &&
 		!projectBlock &&
 		!(entry.Source == freshness.Source && entry.ArtifactID == freshness.ArtifactID && entry.SourcePath == freshness.SourcePath)
