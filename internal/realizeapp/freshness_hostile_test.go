@@ -109,7 +109,7 @@ func TestHostileRenderedWrapperNeverPromptsWithStdinClosed(t *testing.T) {
 	}
 	defer stdin.Close()
 	command := exec.Command("bash", hook, "--policy", "outdated")
-	command.Env = append(os.Environ(), "ACR_BIN="+fakeACR, "ACR_TEST_CALL="+callPath)
+	command.Env = append(os.Environ(), "GROK_HOOK_EVENT=", "ACR_BIN="+fakeACR, "ACR_TEST_CALL="+callPath)
 	command.Stdin = stdin
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
