@@ -46,12 +46,18 @@ skills='[]'
 tools='[]'
 if [[ "$*" == *'--max-turns 1 -p' ]]; then
   [[ "$*" != *'--trust'* && "$prompt" == *'station'* && ! -e .git && ! -e .grok && "$prompt" != *'acr__example'* ]]
-  answer='{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}'
+  [[ "$prompt" != *'agents.yaml'* ]]
+  met=false
+  if [[ "$prompt" == *'"hook-answer.txt":"hook\n"'* ]]; then met=true; fi
+  answer='{\"criteria\":[{\"id\":\"transfer\",\"met\":'"$met"'}]}'
 else
   [[ "$prompt" == 'Find a route.' && -d .git && "$*" == *'--trust --tools read_file,grep,list_dir,skill --max-turns 10'* ]]
   tools='["Read","Skill"]'
   if [[ -d .grok ]]; then
     [[ -f .grok/skills/acr__example__routes__search/SKILL.md && -s .grok/hooks/acr.json ]]
+    command=$(python3 -c 'import json; print(json.load(open(".grok/hooks/acr.json"))["hooks"]["Stop"][0]["hooks"][0]["command"])')
+    printf '{"hookEventName":"stop","cwd":"%s","workspaceRoot":"%s","sessionId":"fixture"}' "$PWD" "$PWD" |
+      GROK_WORKSPACE_ROOT="$PWD" STARTED="$PWD/hook-answer.txt" /bin/sh -c "$command" >/dev/null
     skills='["search"]'
   fi
   answer=station
@@ -74,7 +80,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end
 		t.Fatalf("%+v", r)
 	}
 	for _, p := range r.Scenarios[0].Runs {
-		if p.Error != nil || p.WithPackage.Cause != nil || p.WithPackage.Score != 1 {
+		if p.Error != nil || p.WithPackage.Cause != nil || p.Baseline.Score != 0 || p.WithPackage.Score != 1 {
 			t.Fatalf("%+v", p)
 		}
 	}
