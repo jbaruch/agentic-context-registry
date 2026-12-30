@@ -18,27 +18,24 @@ var (
 )
 
 type group struct {
-	started func(int) error
 	stop    func() error
-	finish  func() error
 	release func()
 }
 
 // Run starts a CommandContext constructed with ctx. read must consume stdout
 // to EOF or return an error. An incomplete stream at EOF retains the native exit status.
-func Run(ctx context.Context, cmd *exec.Cmd, read func(io.Reader) error, prepare func(*exec.Cmd) (*group, error)) error {
+func Run(ctx context.Context, cmd *exec.Cmd, read func(io.Reader) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var owned *group
-	if prepare != nil {
-		var err error
-		owned, err = prepare(cmd)
-		if err != nil {
-			return err
-		}
-		defer owned.release()
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("native command requires a deadline")
 	}
+	owned, err := ownGroup(ctx, cmd)
+	if err != nil {
+		return err
+	}
+	defer owned.release()
 	stdout, writer, err := os.Pipe()
 	if err != nil {
 		return ErrPipe
@@ -54,36 +51,23 @@ func Run(ctx context.Context, cmd *exec.Cmd, read func(io.Reader) error, prepare
 		return ErrStart
 	}
 	writer.Close()
-	if owned != nil {
-		if err := owned.started(cmd.Process.Pid); err != nil {
-			stopErr := owned.stop()
-			_ = cmd.Wait()
-			return errors.Join(ErrCleanup, err, stopErr, owned.finish())
-		}
-	}
 	stop := context.AfterFunc(ctx, func() { stdout.Close() })
 	defer stop()
 	drained := make(chan struct{})
-	var waited chan error
-	if owned != nil {
-		// A helper can inherit stdout and keep the reader waiting after its
-		// parent exits. The group's separate leader stays pinned through cleanup.
-		waited = make(chan error, 1)
-		go func() {
-			err := cmd.Wait()
-			if cleanupErr := owned.finish(); cleanupErr != nil {
-				stdout.Close()
-				err = errors.Join(err, cleanupErr)
-			}
-			select {
-			case <-drained:
-			case <-time.After(cmd.WaitDelay):
-				stdout.Close()
-				err = errors.Join(err, ErrCleanup)
-			}
-			waited <- err
-		}()
-	}
+	waited := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		if stopErr := owned.stop(); stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {
+			err = errors.Join(err, ErrCleanup, stopErr)
+		}
+		select {
+		case <-drained:
+		case <-time.After(cmd.WaitDelay):
+			stdout.Close()
+			err = errors.Join(err, ErrCleanup)
+		}
+		waited <- err
+	}()
 	readErr := read(stdout)
 	close(drained)
 	if ctx.Err() != nil {
@@ -91,18 +75,9 @@ func Run(ctx context.Context, cmd *exec.Cmd, read func(io.Reader) error, prepare
 	}
 	rejected := readErr != nil && !errors.Is(readErr, io.ErrUnexpectedEOF)
 	if rejected {
-		if owned != nil {
-			readErr = errors.Join(readErr, owned.stop())
-		} else {
-			_ = cmd.Process.Kill() // Wait below collects the exit, including an already exited process.
-		}
+		readErr = errors.Join(readErr, owned.stop())
 	}
-	var waitErr error
-	if waited == nil {
-		waitErr = cmd.Wait()
-	} else {
-		waitErr = <-waited
-	}
+	waitErr := <-waited
 	if errors.Is(waitErr, ErrCleanup) {
 		return errors.Join(readErr, waitErr)
 	}

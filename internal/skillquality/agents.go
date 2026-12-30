@@ -12,8 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"slices"
-	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -26,14 +26,13 @@ type agentRunner struct {
 func lookupReviewExecutable(agent string) (string, error) {
 	switch agent {
 	case "claude-code", "claude":
-		return absoluteExecutable("claude")
+		agent = "claude"
 	case "antigravity":
-		return absoluteExecutable("agy")
+		agent = "agy"
 	case "cursor":
-		return absoluteExecutable("cursor-agent")
-	default:
-		return absoluteExecutable(agent)
+		agent = "cursor-agent"
 	}
+	return agentexec.AbsoluteExecutable(agent)
 }
 
 // Only explicit Cursor selection may execute an ambiguous binary to identify it.
@@ -43,7 +42,7 @@ func reviewExecutable(ctx context.Context, input cli.Invocation) (string, error)
 	if err == nil || agent != "cursor" {
 		return path, err
 	}
-	if path, err = absoluteExecutable("agent"); err == nil {
+	if path, err = agentexec.AbsoluteExecutable("agent"); err == nil {
 		parent, err := outsideReviewTemp(os.TempDir(), input)
 		if err != nil {
 			return "", err
@@ -56,12 +55,10 @@ func reviewExecutable(ctx context.Context, input cli.Invocation) (string, error)
 			return path, nil
 		}
 	}
-	return "", diagnostic.WithAdvice(fmt.Errorf("Cursor Agent %w", errExecutableUnavailable), "install cursor-agent or the Cursor agent CLI and add its directory to PATH using an absolute path")
+	return "", diagnostic.WithAdvice(fmt.Errorf("Cursor Agent %w", agentexec.ErrExecutableUnavailable), "install cursor-agent or the Cursor agent CLI and add its directory to PATH using an absolute path")
 }
 
 func isCursorAgent(ctx context.Context, parent, path string) (matches bool, err error) {
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	dir, err := os.MkdirTemp(parent, "acr-cursor-help-*")
 	if err != nil {
 		return false, diagnostic.WithAdvice(diagnostic.WithContext("cannot create Cursor probe directory", diagnostic.FilesystemCause(err)), "check the temporary directory and its permissions")
@@ -71,11 +68,11 @@ func isCursorAgent(ctx context.Context, parent, path string) (matches bool, err 
 			err = errors.Join(err, diagnostic.WithAdvice(diagnostic.WithContext("cannot remove Cursor probe directory", diagnostic.FilesystemCause(cleanup)), "check temporary directory permissions"))
 		}
 	}()
-	help, err := nativeMetadata(probe, dir, path, nil, "--help")
+	help, err := agentexec.Capture(ctx, dir, path, nil, 1<<20, "--help")
 	if ctx.Err() != nil {
 		return false, fmt.Errorf("Cursor identity check interrupted: %w", ctx.Err())
 	}
-	if probe.Err() != nil {
+	if errors.Is(err, context.DeadlineExceeded) {
 		return false, diagnostic.WithAdvice(errors.New("Cursor identity check timed out"), "run agent --help and check that the Cursor CLI responds")
 	}
 	if err != nil {
@@ -84,35 +81,8 @@ func isCursorAgent(ctx context.Context, parent, path string) (matches bool, err 
 	return bytes.Contains(help, []byte("Start the Cursor Agent")), nil
 }
 
-// nativeMetadata reads a local help or configuration command without a prompt.
-func nativeMetadata(ctx context.Context, dir, path string, env []string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, time.Second
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	stop := context.AfterFunc(ctx, func() { stdout.Close() })
-	defer stop()
-	const limit = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(stdout, limit+1))
-	stdout.Close()
-	if err := errors.Join(err, cmd.Wait()); err != nil {
-		return nil, err
-	}
-	if len(data) > limit {
-		return nil, errors.New("native CLI metadata exceeds size limit")
-	}
-	return data, nil
-}
-
 func disableCopilotMCP(ctx context.Context, cmd *exec.Cmd) error {
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	data, err := nativeMetadata(probe, cmd.Dir, cmd.Path, cmd.Env, "mcp", "list", "--json")
+	data, err := agentexec.Capture(ctx, cmd.Dir, cmd.Path, cmd.Env, 1<<20, "mcp", "list", "--json")
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

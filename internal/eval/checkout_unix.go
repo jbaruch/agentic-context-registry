@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -153,16 +152,8 @@ func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-func boundedOutput(ctx context.Context, cmd *exec.Cmd, limit int64) (out []byte, err error) {
-	err = agentexec.Run(ctx, cmd, func(r io.Reader) error {
-		var err error
-		out, err = io.ReadAll(io.LimitReader(r, limit+1))
-		if int64(len(out)) > limit {
-			return errors.New("command output exceeds the size limit")
-		}
-		return err
-	}, nil)
-	return out, err
+func boundedOutput(ctx context.Context, cmd *exec.Cmd, limit int64) ([]byte, error) {
+	return agentexec.Capture(ctx, cmd.Dir, cmd.Path, cmd.Env, limit, cmd.Args[1:]...)
 }
 
 func head(ctx context.Context, dir string) (string, error) {

@@ -18,16 +18,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
-var errExecutableUnavailable = errors.New("unavailable")
-
-func absoluteExecutable(name string) (string, error) {
-	path, err := exec.LookPath(name)
-	if err != nil || !filepath.IsAbs(path) {
-		return "", diagnostic.WithAdvice(fmt.Errorf("%s %w", name, errExecutableUnavailable), "install "+name+" and add its directory to PATH using an absolute path")
-	}
-	return path, nil
-}
-
 func runNativeReview(ctx context.Context, input *cli.Invocation, name, executable string, args []string, prompt []byte, read func(io.Reader) ([]byte, string, error)) (response []byte, model string, err error) {
 	parent := os.TempDir()
 	if input != nil {
@@ -96,7 +86,7 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	err = agentexec.Run(ctx, cmd, func(stdout io.Reader) error {
 		response, model, streamErr = read(stdout)
 		return streamErr
-	}, nil)
+	})
 	switch {
 	case ctx.Err() != nil:
 		return nil, "", ctx.Err()
@@ -194,23 +184,7 @@ func copyCursorTeam(destination string) error {
 
 func outsideReviewTemp(parent string, input cli.Invocation) (string, error) {
 	tempError := diagnostic.WithAdvice(errors.New("cannot use the temporary directory for an isolated skill review"), "set TMPDIR (TMP or TEMP on Windows) to an accessible directory outside the project, the skill, and any Git checkout")
-	parent, err := filepath.Abs(parent)
-	if err != nil {
-		return "", tempError
-	}
-	parent, err = filepath.EvalSymlinks(parent)
-	if err != nil {
-		return "", tempError
-	}
-	projectDir, err := filepath.Abs(projectPath(".", input.ProjectDirectory))
-	if err != nil {
-		return "", tempError
-	}
-	projectDir, err = filepath.EvalSymlinks(projectDir)
-	if err != nil {
-		return "", tempError
-	}
-	project, err := os.Stat(projectDir)
+	project, err := os.Stat(projectPath(".", input.ProjectDirectory))
 	if err != nil {
 		return "", tempError
 	}
@@ -222,20 +196,9 @@ func outsideReviewTemp(parent string, input cli.Invocation) (string, error) {
 	if err != nil {
 		return "", tempError
 	}
-	// Compare filesystem identities so aliases and case-insensitive paths
-	// cannot hide an input directory in the temp ancestry.
-	for dir := parent; ; dir = filepath.Dir(dir) {
-		info, err := os.Stat(dir)
-		if err != nil || os.SameFile(info, project) || os.SameFile(info, skillDir) {
-			return "", tempError
-		}
-		// Refuse any marker, including a linked worktree's .git file,
-		// without opening Git metadata.
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
-			return "", tempError
-		}
-		if dir == filepath.Dir(dir) {
-			return parent, nil
-		}
+	parent, err = agentexec.CheckAncestors(parent, true, project, skillDir)
+	if err != nil {
+		return "", tempError
 	}
+	return parent, nil
 }

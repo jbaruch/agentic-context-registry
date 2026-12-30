@@ -73,7 +73,7 @@ func runClaude(ctx context.Context, executable string, in invocation) (invocatio
 		var err error
 		result, err = readClaude(r, in.skills)
 		return err
-	}, agentexec.OwnGroup)
+	})
 	switch {
 	case errors.Is(err, agentexec.ErrCleanup):
 		return invocationResult{}, fmt.Errorf("%w; inspect the invocation directory before starting another run", err)
