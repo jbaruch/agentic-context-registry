@@ -64,9 +64,6 @@ func (u *runnerUsage) observe(snapshot runnerUsage) {
 // Only token counts are additive. Keep model and accounting metadata private.
 func (u *runnerUsage) addTokens(call map[string]jsontext.Value) {
 	for _, key := range []string{"inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"} {
-		if call[key].Kind() != '0' {
-			continue
-		}
 		count, err := strconv.ParseUint(string(call[key]), 10, 64)
 		if err != nil {
 			continue
