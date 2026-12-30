@@ -159,7 +159,7 @@ func stateJourneys() []journeyCase {
 		{leaf: "update", name: "target-all-and-dry-run", kind: journeySuccess, run: journeyUpdateSuccess},
 		{leaf: "update", name: "undeclared-source", kind: journeyRefusal, run: journeyUpdateRefusals},
 		{leaf: "resume", name: "barrier-lifecycle", kind: journeySuccess, run: journeyResumeSuccess},
-		{leaf: "resume", name: "unheld-and-undeclared", kind: journeyRefusal, run: journeyResumeRefusals},
+		{leaf: "resume", name: "pinned-and-undeclared", kind: journeyRefusal, run: journeyResumeRefusals},
 		{leaf: "uninstall", name: "sibling-last-and-repeat", kind: journeySuccess, run: journeyUninstallSuccess},
 		{leaf: "uninstall", name: "repeat-and-modified-output", kind: journeyRefusal, run: journeyUninstallRefusals},
 		{leaf: "prepare-exclusion", name: "matching-owner", kind: journeySuccess, run: journeyReconcileExclusionSuccess},
@@ -465,7 +465,7 @@ func journeyResumeSuccess(t *testing.T) int {
 	}
 
 	dry := project.run(0, "resume", v1.source, "--dry-run")
-	if !strings.Contains(dry.stdout, v1.source) {
+	if !strings.Contains(dry.stdout, v1.source) || !strings.Contains(dry.stdout, "Realization would apply") {
 		t.Fatalf("acr resume --dry-run = %q", dry.stdout)
 	}
 	project.assertUnchanged(settled, "acr resume --dry-run")
@@ -481,11 +481,16 @@ func journeyResumeSuccess(t *testing.T) int {
 	if commit := lockedCommits(t, project)[beta.source]; commit != beta.commit {
 		t.Fatalf("resume moved the pinned sibling to %s", commit)
 	}
-	project.run(0, "realize")
 	assertProjectFile(t, project, nativeSkillDirectory(".codex", v3.fullName, "advocate")+"/references/guide.md",
 		v3.body(t, "skills/advocate/references/guide.md"), 0o644)
 	project.run(0, "check")
-	return 3
+	beforeRepeat := project.snapshot()
+	repeat := project.run(0, "resume", v1.source, "--json")
+	if journeyEnvelope(t, repeat.stdout)["ok"] != true {
+		t.Fatalf("repeat resume: %s", repeat.stdout)
+	}
+	project.assertUnchanged(beforeRepeat, "repeat resume")
+	return 4
 }
 
 func journeyResumeRefusals(t *testing.T) int {
@@ -494,7 +499,7 @@ func journeyResumeRefusals(t *testing.T) int {
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
 	project := newJourneyProject(t, github)
 	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
-	project.run(0, "install", alpha.source, "--non-interactive")
+	project.run(0, "install", alpha.source+"@"+alpha.tag, "--non-interactive")
 	before := project.snapshot()
 
 	undeclared := project.run(2, "resume", "github:example/absent", "--json")

@@ -388,6 +388,24 @@ func RealizeFollowUp(projectDirectory string) string {
 }
 
 func changeMessage(invocation cli.Invocation, result ChangeResult) string {
+	if invocation.Command == cli.CommandResume && !result.Changed {
+		return fmt.Sprintf("%s already tracks latest. No rollback hold, nothing to resume.", diagnostic.Escape(invocation.Source))
+	}
+	if invocation.Command == cli.CommandUpdate && invocation.DryRun && result.Changed {
+		result.Versions = slices.Clone(result.Versions)
+		slices.SortStableFunc(result.Versions, func(a, b VersionChange) int {
+			if a.Changed == b.Changed {
+				return 0
+			}
+			if a.Changed {
+				return -1
+			}
+			return 1
+		})
+		if details := result.Details(true); details != "" {
+			return details + "\nNothing written. Rerun without --dry-run to apply."
+		}
+	}
 	message := "Dependency state is already current"
 	if result.Changed {
 		message = fmt.Sprintf("Dependency state updated in %s and %s", ProjectFilename, LockFilename)
@@ -395,7 +413,7 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 			message = fmt.Sprintf("%s would update dependency state.\nRerun without --dry-run to write %s and %s", invocation.Command, ProjectFilename, LockFilename)
 		}
 	}
-	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
+	if !invocation.DryRun && invocation.LockOnly {
 		message += RealizeFollowUp(invocation.ProjectDirectory)
 	} else {
 		message += "."

@@ -98,10 +98,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandCheck:
 		mode = realize.ModeCheck
 	case cli.CommandVerify:
-		return verify(invocation.ProjectDirectory)
+		return verify(ctx, invocation.ProjectDirectory)
 	case cli.CommandUninstall:
 		return application.uninstall(ctx, invocation)
-	case cli.CommandInstall, cli.CommandUpdate:
+	case cli.CommandInstall, cli.CommandUpdate, cli.CommandResume:
 		return application.resolveThenRealize(ctx, invocation)
 	case cli.CommandPrepareExclusion:
 		authorize := func(projectDirectory string) error {
@@ -200,6 +200,21 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		realized, err = application.service.ApplyResolved(ctx, invocation.ProjectDirectory, change, true)
 	}
 	if err != nil {
+		var local *dependency.LocalSourceError
+		var advice *diagnostic.AdviceError
+		if invocation.Command == cli.CommandUpdate && invocation.Output != cli.OutputJSON &&
+			errors.As(err, &local) && local.Code == cli.CodeLocalSourceChanged && errors.As(local.Err, &advice) {
+			result.Message = ""
+			status := "No dependency changes were written."
+			if change.Changed && !invocation.DryRun {
+				status = "Dependency changes were saved. Agent files still need refreshing."
+			}
+			failure := dependency.LocalCLIError(err)
+			failure.Actionable = true
+			failure.TextMessage = fmt.Sprintf("%s\nUpdate checks published releases. %s\nTo refresh authorized local plugins, run %s",
+				diagnostic.Escape(advice.Diagnosis.Error()), status, cli.RecoveryCommand(ctx, cli.CommandInstall, nil))
+			return result, failure
+		}
 		var concurrent *ConcurrentStateChangeError
 		if !errors.As(err, &concurrent) {
 			result.Message = change.Details(invocation.DryRun)
@@ -217,7 +232,9 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices))
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
-	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
+	if invocation.Command != cli.CommandResume {
+		result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
+	}
 	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changeCount(realized.Plan) != 0 {
 		result.Message += "\n" + message
 	}
@@ -255,6 +272,11 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 	failure := cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
 	if classified := (*cli.Error)(nil); errors.As(realizationError(ctx, err, invocation), &classified) {
 		failure = *classified
+	}
+	var edited *preserve.ConflictError
+	if failure.TextMessage != "" && errors.As(err, &edited) && edited.EditedBlock != nil {
+		failure.TextMessage = status + "\n" + failure.TextMessage
+		return &failure
 	}
 	var conflicts *realize.ConflictError
 	if errors.As(err, &conflicts) {
@@ -503,6 +525,12 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	var mixed *MixedAdapterTargetError
 	var fileConflict *realize.FileTransactionConflictError
 	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) || errors.As(err, &duplicate) || errors.As(err, &native) || errors.As(err, &mixed) || errors.As(err, &fileConflict) {
+		if preserveConflict != nil && preserveConflict.EditedBlock != nil && invocation.Output != cli.OutputJSON {
+			retry := cli.RealizeRecoveryCommand(ctx, invocation.ProjectDirectory, invocation.Agents, false)
+			message := fmt.Sprintf("%q contains an edit inside the %s block. Nothing was overwritten.\n%s",
+				preserveConflict.Path, diagnostic.Escape(preserveConflict.EditedBlock.Source), editRecovery(preserveConflict.Path, preserveConflict.Shared, retry))
+			return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), TextMessage: message, Cause: err, Actionable: true}
+		}
 		// A preservation refusal with its own remedy needs no generic recovery line.
 		actionable := (engineConflict != nil || preserveConflict != nil) && diagnostic.AdviceText(err) != ""
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err, Actionable: actionable}

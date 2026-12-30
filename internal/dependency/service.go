@@ -530,6 +530,9 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 		return ChangeResult{}, &NotDeclaredError{Source: source}
 	}
 	if state.Project.Dependencies[index].Hold == nil {
+		if state.Project.Dependencies[index].Requested == "latest" {
+			return ChangeResult{Dependencies: state.Lock.Dependencies}, nil
+		}
 		return ChangeResult{}, fmt.Errorf("%s has no rollback hold; nothing to resume", source)
 	}
 	before := cloneState(state)
@@ -547,7 +550,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Resumed: []string{source}, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, tesslPins: outcome.tesslPins}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Resumed: []string{source}, proposed: &state, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, tesslPins: outcome.tesslPins}, nil
 }
 
 // List returns stable declaration and lock status without network access.

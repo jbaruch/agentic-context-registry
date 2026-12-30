@@ -778,3 +778,90 @@ func TestSessionUpdateThenRealizeReportsSkippedHookOnChange(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedEditRecovery(t *testing.T) {
+	t.Parallel()
+	project, _, app := uninstallFixture(t, []string{"codex"}, "github:example/all-agents")
+	initRepository(t, project)
+	if _, stderr, code := runCLI(t, app, "realize", "--track", "--project", project); code != 0 {
+		t.Fatal(stderr)
+	}
+	path := filepath.Join(project, "AGENTS.md")
+	original := readFile(t, path)
+	edited := bytes.Replace(original, []byte("# Guidance from"), []byte("# My edit"), 1)
+	writeFixture(t, path, edited, 0644)
+	retry := "acr realize --project '" + project + "'"
+	for _, command := range []string{"realize", "verify"} {
+		want := cli.ExitChanges
+		if command == "realize" {
+			want = cli.ExitConflict
+		}
+		_, stderr, code := runCLI(t, app, command, "--project", project)
+		if code != want ||
+			!strings.Contains(stderr, "AGENTS.md") || !strings.Contains(stderr, "move") ||
+			!strings.Contains(stderr, retry) || !bytes.Equal(readFile(t, path), edited) {
+			t.Errorf("%s exit %d: %s", command, code, stderr)
+		}
+		if command == "realize" && (!strings.Contains(stderr, "github:example/all-agents") || !strings.Contains(stderr, "Nothing was overwritten") ||
+			strings.Contains(stderr, "ledger-owned marker")) {
+			t.Errorf("edited block: %s", stderr)
+		}
+	}
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runCLI(t, app, "verify", "--project", project)
+	if code != cli.ExitChanges || !strings.Contains(stderr, "missing\nRun "+retry) || strings.Contains(stderr, "move") {
+		t.Errorf("missing file exit %d: %s", code, stderr)
+	}
+	if _, stderr, code := runCLI(t, app, "realize", "--project", project); code != 0 || !bytes.Equal(readFile(t, path), original) || !bytes.Equal(readFile(t, path+".saved"), edited) {
+		t.Fatalf("recovery exit %d: %s", code, stderr)
+	}
+}
+
+func TestUpdateChangedLocalRecovery(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	project, source := t.TempDir(), filepath.Join(t.TempDir(), "My Plugin")
+	writeFixture(t, filepath.Join(source, manifest.Filename), []byte("schemaVersion: 1\nname: owner/plugin\nversion: 1.0.0\nsource:\n  repository: https://github.com/owner/plugin\nartifacts:\n  rules:\n    - id: guidance\n      path: guidance.md\n      activation:\n        mode: always\n"), 0644)
+	rule := filepath.Join(source, "guidance.md")
+	writeFixture(t, rule, []byte("original\n"), 0644)
+	app := NewApplication(noRemote{})
+	if err := dependency.WriteState(project, dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex"}, Freshness: "none"},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := runCLI(t, app, "install", "file:"+source, "--project", project); code != 0 {
+		t.Fatal(stderr)
+	}
+	writeFixture(t, rule, []byte("changed\n"), 0644)
+	out, stderr, code := runCLI(t, app, "update", "--project", project)
+	if code != cli.ExitOperational || strings.Contains(out+stderr, "unchanged") || strings.Contains(stderr, "acr realize") ||
+		!strings.Contains(stderr, source) || !strings.Contains(stderr, "acr install --project '"+project+"'") {
+		t.Fatalf("update exit %d: %s%s", code, out, stderr)
+	}
+	for _, cmd := range []string{"install", "check"} {
+		if _, stderr, code := runCLI(t, app, cmd, "--project", project); code != 0 {
+			t.Fatalf("%s: %s", cmd, stderr)
+		}
+	}
+}
+
+func TestSharedEditRecovery(t *testing.T) {
+	t.Parallel()
+	project, _, app := freshCheckout(t, []byte(committedProjectText))
+	initRepository(t, project)
+	if _, stderr, code := runCLI(t, app, "realize", "--track", "--project", project); code != 0 {
+		t.Fatal(stderr)
+	}
+	path := filepath.Join(project, "AGENTS.md")
+	original := readFile(t, path)
+	writeFixture(t, path, bytes.Replace(original, []byte("# Guidance"), []byte("# My edit"), 1), 0644)
+	for _, cmd := range []string{"realize", "verify"} {
+		_, stderr, code := runCLI(t, app, cmd, "--project", project)
+		if code == 0 || strings.Contains(stderr, "move") || !strings.Contains(stderr, "restore the reviewed managed blocks") {
+			t.Errorf("%s exit %d: %s", cmd, code, stderr)
+		}
+	}
+}

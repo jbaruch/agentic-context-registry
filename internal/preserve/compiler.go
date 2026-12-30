@@ -5,14 +5,17 @@ import (
 	"fmt"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // ConflictError reports a preservation boundary that requires user action.
 type ConflictError struct {
-	Code    string
-	Path    string
-	Message string
-	cause   error
+	Code        string
+	Path        string
+	Message     string
+	cause       error
+	EditedBlock *realize.Entry
+	Shared      bool
 }
 
 func (err *ConflictError) Unwrap() error { return err.cause }

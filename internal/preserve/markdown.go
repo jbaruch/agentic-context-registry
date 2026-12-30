@@ -223,7 +223,9 @@ func bindMarkdownOwnership(target adapter.SharedTarget, blocks []markdownBlock, 
 			return nil, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("marker %s attribution does not match the ledger", id))
 		}
 		if hashBytes(block.raw) != entry.ManagedHash {
-			return nil, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("ledger-owned marker %s was edited", id))
+			return nil, &ConflictError{Code: CodeMarkerConflict, Path: target.Path,
+				Message:     fmt.Sprintf("ledger-owned marker %s was edited", id),
+				EditedBlock: &entry, Shared: target.Previous.Ownership == realize.OwnershipShared}
 		}
 		owned[id] = block
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/jbaruch/agentic-context-registry/internal/buildinfo"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -103,11 +104,18 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		}
 	}
 
-	if command == CommandReview && r.interactive && invocation.Output != OutputJSON && !invocation.NonInteractive {
+	interactiveText := r.interactive && invocation.Output != OutputJSON && !invocation.NonInteractive
+	if command == CommandReview && interactiveText {
 		invocation.Progress = func(line string) error {
 			_, err := writeAll(r.stderr, []byte(line+"\n"))
 			return err
 		}
+	}
+	if interactiveText {
+		original.wait = sync.OnceValue(func() error {
+			_, err := writeAll(r.stderr, []byte("Waiting for another ACR command in this project. Press Ctrl-C to stop waiting.\n"))
+			return err
+		})
 	}
 	var notices []Notice
 	ctx = context.WithValue(ctx, commandLineKey{}, original)

@@ -17,6 +17,16 @@ type commandLine struct {
 	project  string
 	options  [][]string
 	operands []string
+	wait     func() error
+}
+
+// ReportLockWait emits at most one terminal notice during a command.
+func ReportLockWait(ctx context.Context) error {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	if line.wait != nil {
+		return line.wait()
+	}
+	return nil
 }
 
 // RecoveryCommand carries the caller's arguments to the recovery step. A new
