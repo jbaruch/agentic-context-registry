@@ -16,6 +16,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 	"github.com/jbaruch/agentic-context-registry/internal/publishapp"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 )
 
@@ -153,6 +154,11 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			return cli.Result{Message: migrate.FormatText(report), Value: report}, nil
 		}
 		return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "not_implemented", Actionable: true}.WithMessage("acr migrate tessl apply is not implemented yet\nrerun with --dry-run to inventory the Tessl installation without writing files, or see https://github.com/jbaruch/agentic-context-registry/issues/2")
+	}
+	if !invocation.DryRun && !invocation.Finalize {
+		if err := realizeapp.CheckMissingLock(invocation.ProjectDirectory); err != nil {
+			return cli.Result{}, err
+		}
 	}
 	fileMappings, err := readMappingFile(invocation.ProjectDirectory, invocation.MappingFile)
 	if err != nil {

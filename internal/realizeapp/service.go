@@ -813,8 +813,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return nil, err
 		}
-		if len(live.Lock.Realization) == 0 {
-			if err := checkReceiptCoverage(appliedBefore, merged); err != nil {
+		// An existing lock can repair stale evidence on an empty project.
+		emptyCheckout := files[1].BeforeExists && len(merged.Targets) == 0 && receiptProblem != ""
+		if len(live.Lock.Realization) == 0 && !emptyCheckout {
+			if err := checkReceiptCoverage(root, appliedBefore, merged); err != nil {
 				return nil, err
 			}
 		}

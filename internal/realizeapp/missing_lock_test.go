@@ -151,16 +151,6 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 			if !strings.Contains(diag, "which files and hooks it owns") || !strings.Contains(diag, "registrations in shared files") || strings.Contains(diag, note) {
 				t.Fatal(diag)
 			}
-			if tc.agent == "antigravity" {
-				original := readProjectFile(t, project, skill)
-				writeFixture(t, filepath.Join(project, skill), []byte("personal edits"), 0644)
-				edited := hashProjectTree(t, project)
-				run(cli.ExitConflict, "install", "--project", project)
-				if !reflect.DeepEqual(edited, hashProjectTree(t, project)) {
-					t.Fatal("install changed the edited shared skill or project state")
-				}
-				writeFixture(t, filepath.Join(project, skill), original, 0644)
-			}
 			for _, command := range []string{"install", "uninstall"} {
 				var line string
 				for _, l := range strings.Split(diag, "\n") {
@@ -176,11 +166,50 @@ func TestUninstallRebuildsLostOwnership(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				run(0, strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")...)
+				argv := strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")
+				if command == "install" {
+					originals := make(map[string][]byte)
+					for _, path := range []string{hook, skill, rule, tc.config} {
+						name := filepath.Join(project, path)
+						original := readProjectFile(t, project, path)
+						originals[path] = original
+						edited := append(bytes.Clone(original), []byte("owner edit\n")...)
+						if path == tc.config {
+							edited = bytes.ReplaceAll(original, []byte("acr__example__first__session"), []byte("edited-session"))
+						} else if path == rule {
+							edited = bytes.Replace(original, []byte("# Package guidance"), []byte("# Owner guidance"), 1)
+						}
+						if err := os.WriteFile(name, edited, 0); err != nil {
+							t.Fatal(err)
+						}
+					}
+					editedTree := hashProjectTree(t, project)
+					refusal := run(cli.ExitConflict, argv...)
+					for path := range originals {
+						if !strings.Contains(refusal, path) {
+							t.Errorf("missing %s in %s", path, refusal)
+						}
+					}
+					if !reflect.DeepEqual(editedTree, hashProjectTree(t, project)) {
+						t.Fatal("refusal changed edited outputs or state")
+					}
+					if !strings.Contains(refusal, "from Git") || !strings.Contains(refusal, "delete the listed files") {
+						t.Fatal(refusal)
+					}
+					for path := range originals {
+						if err := os.Remove(filepath.Join(project, path)); err != nil {
+							t.Fatal(err)
+						}
+					}
+					// Restore the shared config with a personal edit outside the registration.
+					personal := bytes.ReplaceAll(originals[tc.config], []byte("echo user-hook"), []byte("echo user-hook changed"))
+					writeFixture(t, filepath.Join(project, tc.config), personal, 0644)
+				}
+				run(0, argv...)
 			}
 			requireExists(t, project, false, hook, skill, support, rule)
 			config := string(readProjectFile(t, project, tc.config))
-			if strings.Contains(config, "acr__example__first__session") || strings.Count(config, "echo user-hook") != 1 || string(readProjectFile(t, project, note)) != "personal" {
+			if strings.Contains(config, "acr__example__first__session") || strings.Count(config, "echo user-hook changed") != 1 || string(readProjectFile(t, project, note)) != "personal" {
 				t.Fatalf("wrong hook or personal file after recovery: %s", config)
 			}
 			if len(loadStateForRecovery(t, project).Project.Dependencies) != 0 {
@@ -234,8 +263,7 @@ func TestRecoveryRefusesUncoveredCursorHook(t *testing.T) {
 				t.Fatal(diag)
 			}
 			const hook = ".cursor/hooks/acr__example__first__session/session.sh"
-			// A local edit invalidates the receipt's write permission, but it
-			// still names the output the rebuilt lock would forget.
+			// Check every recorded output even when selection or resolution drops it.
 			writeFixture(t, filepath.Join(project, hook), []byte("owner edit\n"), 0755)
 			if scenario == "changed agents" {
 				declaration := filepath.Join(project, dependency.ProjectFilename)
@@ -254,24 +282,25 @@ func TestRecoveryRefusesUncoveredCursorHook(t *testing.T) {
 			if scenario == "lock-only rebuild" {
 				args = append(args, "--lock-only")
 			}
-			_, diag, exit := runCLI(t, app, args...)
-			if scenario == "lock-only rebuild" {
-				if exit != cli.ExitSuccess {
+			for _, command := range [][]string{args, {"install", pkg, "--project", project}, {"update", "--project", project}, {"realize", "--project", project}} {
+				_, diag, exit := runCLI(t, app, command...)
+				if exit != cli.ExitConflict || !strings.Contains(diag, hook) {
+					t.Fatalf("%v: %d %s", command, exit, diag)
+				}
+				if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+					t.Fatalf("%v changed project or native outputs", command)
+				}
+			}
+			if scenario == "dropped hook" {
+				// Move the retired registration and translator aside too.
+				for _, path := range []string{hook, ".cursor/hooks.json", ".cursor/hooks/acr-hook.py"} {
+					if err := os.Rename(filepath.Join(project, path), filepath.Join(t.TempDir(), filepath.Base(path))); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, diag, exit := runCLI(t, app, args...); exit != 0 {
 					t.Fatal(diag)
 				}
-			} else if exit != cli.ExitConflict || !strings.Contains(diag, hook) {
-				t.Fatalf("rebuild: %d %s", exit, diag)
-			}
-			// Dependency resolution can publish its rows before realization.
-			after := hashProjectTree(t, project)
-			delete(after, dependency.LockFilename)
-			if !reflect.DeepEqual(before, after) {
-				t.Fatal("rebuild changed project or native outputs outside the dependency lock")
-			}
-			before = hashProjectTree(t, project)
-			_, diag, exit = runCLI(t, app, "uninstall", "--project", project, firstSource)
-			if exit != cli.ExitConflict || !strings.Contains(diag, hook) || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
-				t.Fatalf("uninstall: %d %s", exit, diag)
 			}
 		})
 	}

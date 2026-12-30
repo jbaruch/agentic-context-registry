@@ -70,6 +70,11 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	// policy probe falls back to the flag/default so that Run can classify the
 	// project-state failure and record it in the throttle state.
 	policy, _ := freshness.Resolve(storedPolicy, string(invocation.Freshness), invocation.FreshnessExplicit)
+	if policy == freshness.PolicyInstall {
+		if err := realizeapp.CheckMissingLock(invocation.ProjectDirectory); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	if application.setupErr != nil {
 		result := Result{
 			Policy:   policy,

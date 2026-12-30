@@ -22,6 +22,26 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
+func TestMissingLockPrecedesMigrationAndFreshnessWrites(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("ACR_STATE_HOME", state)
+	project := t.TempDir()
+	writeProjectFile(t, project, dependency.ProjectFilename, "schemaVersion: 13\nagents: [codex]\nfreshness: install\n")
+	writeProjectFile(t, project, ".agents/.acr-applied.json", "{")
+	app := NewApplication(nil, "test")
+	app.service = newService(vendorPanicRemote{})
+	for _, args := range [][]string{{"migrate", "tessl"}, {"freshness", "run", "--policy", "install"}} {
+		before, local := hashTree(t, project), hashTree(t, state)
+		_, diag, exit := runCLI(t, app, append(args, "--project", project)...)
+		if exit != cli.ExitConflict || !strings.Contains(diag, ".acr-applied.json") {
+			t.Fatalf("%v: %d %s", args, exit, diag)
+		}
+		if !mapsEqual(before, hashTree(t, project)) || !mapsEqual(local, hashTree(t, state)) {
+			t.Fatalf("%v wrote project or local state", args)
+		}
+	}
+}
+
 func TestFinalizeWithoutTesslInstallation(t *testing.T) {
 	for _, tc := range []struct {
 		name, cause string

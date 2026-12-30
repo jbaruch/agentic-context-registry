@@ -10,8 +10,10 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -128,8 +130,42 @@ func appliedIgnore(before realize.StateFile, exists bool) realize.StateFile {
 	return before
 }
 
+// CheckMissingLock rejects edits before dependency resolution can publish a replacement lock.
+// File bindings change on edit, so use recorded hashes even for unbound targets.
+func CheckMissingLock(directory string) error {
+	root, err := realize.OpenProjectRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := root.Lstat(dependency.LockFilename); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
+	if err != nil || !exists {
+		return err
+	}
+	ledger, err := realize.RecoveryLedger(file.Content)
+	conflict := cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true, Cause: err}
+	if err != nil {
+		return conflict.WithMessage("Cannot verify %s: %v\nRestore the original lock from Git or a backup.", appliedPath, err)
+	}
+	configs := priorConfigOptions(ledger)
+	var edited []string
+	for _, target := range ledger.Targets {
+		live, exists, err := realize.ReadRootStateFile(root, target.Path)
+		if err != nil || exists && !preserve.MatchesOutput(target, live.Content, configs[target.Path].ConfigFormat) {
+			edited = append(edited, target.Path)
+		}
+	}
+	if len(edited) == 0 {
+		return nil
+	}
+	return conflict.WithMessage("Nothing was written. Changed or unreadable outputs: %s\nRestore %s from Git or a backup, or move your edits and any personal content elsewhere and delete the listed files. Then run the same command again.", strings.Join(edited, ", "), dependency.LockFilename)
+}
+
 // Receipt-only paths can block a rebuild, but never authorize removing a file.
-func checkReceiptCoverage(file realize.StateFile, next realize.Ledger) error {
+func checkReceiptCoverage(root *os.Root, file realize.StateFile, next realize.Ledger) error {
 	if !file.BeforeExists {
 		return nil
 	}
@@ -151,7 +187,9 @@ func checkReceiptCoverage(file realize.StateFile, next realize.Ledger) error {
 		if covered[target.Path] {
 			continue
 		}
-		paths = append(paths, target.Path)
+		if _, err := root.Lstat(target.Path); !errors.Is(err, os.ErrNotExist) {
+			paths = append(paths, target.Path)
+		}
 	}
 	if len(paths) == 0 {
 		return nil

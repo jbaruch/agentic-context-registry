@@ -87,6 +87,12 @@ func checkWindowsSource(invocation cli.Invocation) error {
 
 // Execute dispatches realization and dependency commands.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	switch invocation.Command {
+	case cli.CommandInstall, cli.CommandUpdate, cli.CommandRealize:
+		if err := CheckMissingLock(invocation.ProjectDirectory); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	var mode realize.Mode
 	switch invocation.Command {
 	case cli.CommandRealize:

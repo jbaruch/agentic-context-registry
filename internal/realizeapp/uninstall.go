@@ -194,7 +194,7 @@ func uninstallLockError(ctx context.Context, root string, project dependency.Pro
 	if cause != nil {
 		lines = append(lines, cause.Error(), "If the lock is damaged, move it aside before rebuilding it.")
 	}
-	lines = append(lines, "The local receipt covers only recorded generated files. It cannot verify earlier registrations in shared files. Without a usable receipt, rebuilding cannot identify old outputs. Restore the original lock if versions or agents changed, and back up edited generated files before rebuilding.")
+	lines = append(lines, "Older receipts can omit registrations in shared files. Restore the original lock if versions or agents changed. Back up edits before rebuilding, especially if the local receipt is missing.")
 	if len(project.Agents) == 0 {
 		lines = append(lines, "No agents are selected. If this package had native outputs, reselect the original agents in agents.yaml before rebuilding the lock.")
 	}
@@ -279,7 +279,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	if err != nil {
 		return UninstallResult{}, err
 	}
-	if err := checkReceiptCoverage(receipt, ledger); err != nil {
+	if err := checkReceiptCoverage(root, receipt, ledger); err != nil {
 		return UninstallResult{}, err
 	}
 	agents, shared := coveredAgents(state, ledger)
