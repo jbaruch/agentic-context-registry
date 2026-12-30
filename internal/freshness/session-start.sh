@@ -78,12 +78,6 @@ def inputs():
         lock_entry = entry(state / "registry.lock") if stat.S_ISDIR(mode) else None
     return [entry(root / "agents.yaml"), directory_mode, lock_entry]
 
-def declarations():
-    try:
-        return (root / "agents.yaml").read_bytes()
-    except OSError:
-        return None
-
 def busy_notice(message):
     # Only the standalone CLI busy code means nothing ran. Keep any other
     # diagnostics that the executable returned alongside it.
@@ -114,7 +108,6 @@ if running(record):
     sys.exit(0)
 outdated = sys.argv[2:] == ["--policy", "outdated"]
 fingerprint = inputs()
-declared = declarations()
 message = record.get("message")
 bound_to_inputs = outdated or "inputs" in record
 observed_inputs = record.get("inputs") if record.get("schema_version") == 3 else None
@@ -166,11 +159,9 @@ if not (isinstance(message, str) and message and not busy_notice(message) and
             message = "The update check timed out.\n" + message
         elif failed and not message:
             message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
-        if failed and not outdated and declarations() == declared:
-            # The install may have rewritten its own files before it failed.
-            # Changed declarations mean someone else edited the project.
-            fingerprint = inputs()
         if timed_out and failed and not outdated:
+            # The install may have updated its own lock before cancellation.
+            fingerprint = inputs()
             message += f"\nIf an install was interrupted, recover with `{shlex.join([acr, 'realize', '--project', str(root)])}`."
     # Outdated advice describes an observation. A successful install reports
     # actions it already took, including any required restart.
