@@ -43,8 +43,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if target == "" {
 			target = "."
 		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(invocation.ProjectDirectory, target)
+		if !filepath.IsAbs(target) && invocation.ProjectDirectory != "" {
+			target = invocation.ProjectDirectory + string(filepath.Separator) + target
 		}
 		result, err := validateAt(ctx, target, invocation)
 		// Text refusals carry only the diagnostic. The ordered issue list belongs to the JSON envelope.

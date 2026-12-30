@@ -62,6 +62,40 @@ func TestMissingManifestCommand(t *testing.T) {
 	}
 }
 
+func TestMissingManifestBehindSymlinkParent(t *testing.T) {
+	root := t.TempDir()
+	leaf := filepath.Join(root, "target", "leaf")
+	if err := os.MkdirAll(leaf, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "via")
+	if err := os.Symlink(leaf, link); err != nil {
+		t.Fatal(err)
+	}
+	code, _, diag := authorCLI(t, root, nil, "validate", link+"/..")
+	_, rest, ok := strings.Cut(diag, "Create ")
+	manifestPath, _, found := strings.Cut(rest, " at the package root.")
+	if code != 1 || !ok || !found {
+		t.Fatal(diag)
+	}
+	dir := strings.TrimSuffix(manifestPath, "/agent-plugin.yaml")
+	if err := os.CopyFS(dir, os.DirFS("../../examples/minimal")); err != nil {
+		t.Fatal(err)
+	}
+	_, command, found := strings.Cut(diag, "Run acr ")
+	if !found {
+		t.Fatal(diag)
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "exec \"$1\" author-cli "+command, "sh", os.Args[0])
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "is valid") {
+		t.Fatalf("%s: %v %s", command, err, out)
+	}
+	if code, out, diag := authorCLI(t, root, nil, "validate", "via/.."); code != 0 || !strings.Contains(out, "is valid") {
+		t.Fatalf("relative symlink operand: %d %s %s", code, out, diag)
+	}
+}
+
 func TestValidationProjectPathPrecedence(t *testing.T) {
 	root := t.TempDir()
 	for _, sub := range []string{"cwd", "project", "project/nested", "absolute"} {
