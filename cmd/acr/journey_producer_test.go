@@ -90,7 +90,7 @@ func journeyReviewRunners(t *testing.T) int {
 	run := project.run(0, "review", "--json")
 	result := journeyResult(t, run.stdout)
 	if runners, ok := result["runners"].([]any); !ok || len(runners) != 0 ||
-		!strings.Contains(run.stdout, "acr review --runner claude") || run.stderr != "" {
+		!strings.Contains(run.stdout, "acr review --runner AGENT") || run.stderr != "" {
 		t.Fatalf("runner discovery did not explain explicit selection: %q / %q", run.stdout, run.stderr)
 	}
 	project.assertUnchanged(before, "acr review without --runner")

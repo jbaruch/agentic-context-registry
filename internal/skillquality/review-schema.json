@@ -1,23 +1,41 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["dimensions", "ambiguities", "highest_value_change"],
+  "required": ["description", "concision", "structure", "workflow", "ambiguities", "highest_value_change"],
   "properties": {
-    "dimensions": {
+    "description": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["description", "structure", "concision", "clarity"],
+      "required": ["related", "line", "reason"],
       "properties": {
-        "description": {"$ref": "#/$defs/rating"},
-        "structure": {"$ref": "#/$defs/rating"},
-        "concision": {"$ref": "#/$defs/rating"},
-        "clarity": {"$ref": "#/$defs/rating"}
+        "related": {"type": "string", "enum": ["yes", "no", "unavailable"]},
+        "job": {"type": "string", "enum": ["yes", "no", "unavailable"]},
+        "selectable": {"type": "string", "enum": ["yes", "no", "unavailable"]},
+        "distinct": {"type": "string", "enum": ["yes", "no", "unavailable"]},
+        "line": {"type": "integer"},
+        "reason": {"type": "string"}
       }
     },
-    "ambiguities": {
-      "type": "array",
-      "items": {"$ref": "#/$defs/ambiguity"}
+    "concision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["readable", "sections", "line", "reason"],
+      "properties": {
+        "readable": {"type": "string", "enum": ["yes", "no", "unavailable"]},
+        "focused": {"type": "string", "enum": ["yes", "no", "unavailable"]},
+        "sections": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+          "required": ["start", "needed"], "properties": {
+            "start": {"type": "integer"}, "needed": {"enum": ["yes", "no"]},
+            "line": {"type": "integer"}, "reason": {"type": "string"}
+          }}},
+        "lean": {"type": "string", "enum": ["yes", "no", "unavailable"]},
+        "line": {"type": "integer"},
+        "reason": {"type": "string"}
+      }
     },
+    "structure": {"$ref": "#/$defs/rating"},
+    "workflow": {"type": "array", "items": {"$ref": "#/$defs/step"}},
+    "ambiguities": {"type": "array", "items": {"$ref": "#/$defs/ambiguity"}},
     "highest_value_change": {"type": ["string", "null"]}
   },
   "$defs": {
@@ -45,14 +63,33 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["line"],
-            "properties": {
-              "line": {"type": "integer"}
-            }
+            "properties": {"line": {"type": "integer"}}
           }
         },
         "first_action": {"type": "string"},
         "second_action": {"type": "string"},
         "clarification": {"type": "string"}
+      }
+    },
+    "stepAnswer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["answer", "line", "reason"],
+      "properties": {
+        "answer": {"type": "string", "enum": ["yes", "implied", "no", "unavailable"]},
+        "line": {"type": "integer", "minimum": 1},
+        "reason": {"type": "string", "maxLength": 480}
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "when", "action", "done"],
+      "properties": {
+        "step": {"type": "string"},
+        "when": {"$ref": "#/$defs/stepAnswer"},
+        "action": {"$ref": "#/$defs/stepAnswer"},
+        "done": {"$ref": "#/$defs/stepAnswer"}
       }
     }
   }

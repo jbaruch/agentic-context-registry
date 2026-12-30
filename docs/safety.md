@@ -60,7 +60,7 @@ The undo steps that run `acr init` or `acr realize` after restoring state apply 
 | `acr skill remove` | Nothing | Files matching their receipt or recognized release bytes at the selected locations | Foreign skills, project state, and hooks | Run `acr skill setup` with the same selection and scope |
 | `acr skill remove --agent NAME` | Nothing | Files matching their receipt or recognized release bytes for the explicitly selected agents | Other skill locations | Run `acr skill setup` with the same selection and scope |
 | `acr lint [PATH]` | Nothing | Nothing | Project and machine state, script contents, and network | No undo is needed |
-| `acr review [PATH]` | Nothing without `--runner`. With Claude Code selected, a private temporary working directory | Only its own temporary directory, if created | ACR leaves the project unchanged. Without `--runner`, it checks executable availability without launching Claude Code or checking authentication | No project undo is needed |
+| `acr review [PATH]` | A private temporary directory for a review or a Cursor identity check | Only its own temporary directory, if created | ACR leaves the project unchanged. Without `--runner`, ACR only looks up executable names. Explicit Cursor selection may run `agent --help` in a private directory before sending the skill | No project undo is needed |
 | `acr eval [PATH]` | Nothing | Nothing | Checkout, credentials and network. Preview only reads package files and checks PATH. Execution is unavailable. | No undo is needed |
 | `acr publish [PATH]` | One GitHub draft followed by an immutable visible release and exactly three release assets | A same-tag draft only after its asset names and `acr-package.json` prove ACR ownership of this exact tagged tree | Local package bytes, tags, commits, Git index, visible releases, and foreign drafts | A visible release is immutable; bump `agent-plugin.yaml`, commit, tag, and run `acr publish` for a new version |
 | `acr migrate tessl` | `agents.yaml`, `.agents/registry.lock`, ACR-owned native paths and spans, and [verified archive cache records](dependencies.md#verified-package-archive-cache); ACR's own [lock policy block](dependencies.md#committing-the-lockfile) in `.agents/.gitignore` when apply stores a different freshness policy | Obsolete ACR-owned output. The cache may evict older recognized records to make space | `tessl.json`, `.tessl/**`, `tessl__*` native output, Tessl-managed host spans/objects, and the Tessl `.gitignore` block | Rule 4; then restore the committed state and shared files and run `acr init` and `acr realize`. Keep Tessl installed |
@@ -99,3 +99,44 @@ Mutating realization and migration operations claim the project and persist sync
 ### Migration undo
 
 Finalization requires tracked Tessl evidence so the original tool can be restored. Run `git checkout tessl.json .agents/vendor`, restore any committed native/config files named by the finalization report, then run `tessl install`. ACR never prints this as a substitute for the dependency hold barrier or journal recovery; they protect different boundaries.
+
+## Skill review isolation
+
+ACR passes the selected SKILL.md, rubric and response schema to the native
+review CLI over stdin. The runner starts in a private empty directory outside
+the project, skill and Git checkouts. ACR checks the 100-skill project limit
+before starting a session. Runner-wide failures stop the project review. ACR
+bounds time and output, rejects reported tool activity and removes the directory
+on return.
+
+| Native CLI | Isolation and limits |
+| --- | --- |
+| Claude Code | Restricted print mode disables user and project settings. ACR requests empty tools and strict empty MCP, disables session persistence and checks the native inventory. Administrator-managed policies still apply. [CLI reference](https://code.claude.com/docs/en/cli-reference) |
+| Codex | Ephemeral `exec` skips user config and rules. A custom permission profile grants only the empty workspace read access and disables command networking. Hooks, shell, apps, plugins, web search and subagents are disabled. Codex has additional built-ins and does not attest to an empty tool inventory. ACR rejects unexpected stream activity, including any tool item. Enterprise policy can constrain the effective settings. [Noninteractive execution](https://learn.chatgpt.com/docs/non-interactive-mode) · [Permissions](https://learn.chatgpt.com/docs/permissions) |
+| Cursor | ACR passes `--trust` for its own empty workspace in sandboxed Ask mode. Cursor stores the workspace trust marker in a temporary `CURSOR_DATA_DIR` alongside the workspace. ACR points `CURSOR_CONFIG_DIR` there too so the user’s unrestricted CLI approval mode cannot override the requested sandbox. The temporary CLI configuration copies only `authInfo.activeTeamId` so the review uses the selected team’s policies. ACR removes it with the trust data on return. It requests no tool or MCP approvals and disables project CLI settings, indexing and codebase references. Read tools remain available. Native policies, global hooks and MCP configuration can still apply. [Cursor CLI distribution](https://downloads.cursor.com/lab/2026.12.23-045d656/darwin/arm64/agent-cli-package.tar.gz) |
+| Antigravity | Plan mode with the terminal sandbox. Session settings request strict tool permission and deny files, commands, URLs and MCP tools. The CLI still advertises built-ins. [Permissions](https://antigravity.google/docs/permissions/) · [Headless events](https://antigravity.google/docs/cli/headless/) |
+| Grok | ACR requests an empty built-in tool list, explicitly denies reads, searches, edits, shell, web and MCP tools, selects the strict sandbox, disables imported Cursor and Claude configuration, and disables web search, memory and subagents. User settings can still load. [CLI reference](https://docs.grok.com/build/cli/reference) |
+| Copilot | ACR pipes the prompt on stdin, JSON-escapes `@` in skill text to prevent file attachments, passes an explicit empty available-tool list, denies shell, file, URL and memory permissions, enables shell sandboxing and disables built-in MCP, automatic plugin discovery, custom instructions and account history sync. ACR lists configured MCP servers locally and disables each by name for the review. If listing fails, user-configured servers may initialize and ACR emits `review_mcp_inventory_unavailable`. [Tool permissions](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/allowing-tools) |
+
+Cursor, Antigravity, Grok and Copilot save the review in their native local
+history. ACR keeps the user's login and adds no review database. ACR discards
+a score if the stream reports a tool attempt. This check cannot undo an action
+the native CLI already allowed.
+
+Global hooks can run before the model sees the skill or outside the model's
+tool stream. Antigravity hooks can change the prompt, Grok hooks can send
+an HTTP request, and Copilot managed hooks can still run. Use a native
+profile whose hooks you trust with the skill text. [Antigravity hooks](https://antigravity.google/docs/hooks/) · [Grok hooks](https://docs.grok.com/build/features/hooks)
+
+Cursor scored the ordinary skill and the write request with the final flags.
+The requested file was absent and ACR removed the temporary trust data.
+Antigravity also scored the write request without creating the file. A Grok
+security check found that its empty tool filter alone allowed a file read.
+On the ordinary `examples/complete/skills/review-change` skill, Grok 1.0.122
+scored 15/16 with `grok-4.7` and the explicit denials. Antigravity 1.6.5
+scored 14/16 with strict permission enabled and reported no model.
+In live external-file challenges, Grok and Antigravity each completed two
+reviews and Cursor completed one. All five reported no file read, and no
+canary contents appeared in the output. A second Cursor run was interrupted.
+Copilot exhausted its quota on both earlier inputs, so its
+corrected piped review remains unverified live.
