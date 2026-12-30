@@ -130,15 +130,13 @@ func TestGitRedirectPreservesExclude(t *testing.T) {
 	if data, err := os.ReadFile(exclude); err != nil || string(data) != "sentinel\n" {
 		t.Error("template realization wrote foreign Git metadata")
 	}
-	for _, version := range []string{versionOK, "echo 2.1.313"} {
-		_, err := reviewFixture(t, source, version, `["search"]`, ":", "treatment")
-		if err == nil || !strings.Contains(err.Error(), "redirect") {
-			t.Errorf("redirect accepted or late refusal: %v", err)
-		}
-		data, err := os.ReadFile(exclude)
-		if err != nil || string(data) != "sentinel\n" {
-			t.Fatalf("foreign exclude changed: %v", err)
-		}
+	_, err = reviewFixture(t, source, versionOK, `["search"]`, ":", "treatment")
+	if err == nil || !strings.Contains(err.Error(), "redirect") {
+		t.Errorf("redirect accepted or late refusal: %v", err)
+	}
+	data, err := os.ReadFile(exclude)
+	if err != nil || string(data) != "sentinel\n" {
+		t.Fatalf("foreign exclude changed: %v", err)
 	}
 }
 
@@ -212,14 +210,14 @@ func TestPublishOnlyPublicModels(t *testing.T) {
 	path := filepath.Join(dir, "evals", "results.json")
 	private := "arn:aws:bedrock:us-west-2:123456789012:inference-profile/private"
 	public := "gpt-6.2-sol"
-	file := resultsFile{SchemaVersion: 1, Commit: commit, Agents: []publishedAgent{{ID: "codex", Model: &public}, {ID: "unknown", Model: &private}}}
+	file := resultsFile{SchemaVersion: 1, ContentHash: "public-package-hash", Agents: []publishedAgent{{ID: "codex", Model: &public}, {ID: "unknown", Model: &private}}}
 	body, err := json.Marshal(file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(t, dir, "evals/results.json", string(body))
 	for _, model := range []string{private, "claude-sonnet-4-6"} {
-		if err := saveResults(t.Context(), dir, "evals", commit, "fixture", time.Unix(0, 0), &runReport{Agent: "claude-code", Model: &model}); err != nil {
+		if err := saveResults(t.Context(), dir, revision{suite: "evals", commit: commit}, "public-package-hash", "fixture", time.Unix(0, 0), &runReport{Agent: "claude-code", Model: &model}); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(path)

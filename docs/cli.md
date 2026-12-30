@@ -503,7 +503,9 @@ per-skill errors.
 `acr eval [PATH] [--run] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
 previews a [package suite](plugin-authoring.md#package-evals) on macOS or Linux.
 Use the package checkout, resolved under `--project` like `acr validate`.
-A Git-backed preview reads the committed package and suite into temporary storage.
+A Git-backed preview or run reads the committed package and suite into temporary storage.
+Selected files must match the committed bytes (including line endings) and executable modes.
+Staged changes and extra files in selected content, including Git-ignored files, require cleanup before a run.
 An unpacked package can still be previewed from its local files. Preview checks
 PATH for executables and runs offline without starting agents or hooks.
 
@@ -676,13 +678,15 @@ each CLI invocation can vary. A successful run cannot reproduce every account fa
 
 After a graded whole-package run, ACR writes author-reported scores to `results.json` in the
 suite directory (default `evals/results.json`). Preview and execution check the suite path and whole-package results file before any agent starts.
-The eval package owns schema version 1. `schema_version` and `commit` identify the format and tested Git
-commit. Each entry in `agents` identifies the runner, solver model, ACR version,
+The eval package owns this file and sets `schema_version` to 1. Its `content_hash` matches
+the tested package’s `contentHash` in release metadata and `acr publish --dry-run --json`.
+Each entry in `agents` identifies the runner, solver model, ACR version,
 and UTC run date. An unknown, mixed or private model identifier is null.
 The `scenarios` and `total` fields report with-package weighted points and
-maximum points. A filtered run returns its own report. Only a whole-package
-run replaces the same agent’s published score for that commit. A new commit starts a fresh file. Authors publish it by committing
-it themselves. See the [JSON contract](compatibility.md#eval-preview).
+maximum points. A filtered run returns its own report. A whole-package run replaces the selected
+agent’s row and retains other agents’ rows across commits with the same package hash.
+A changed hash starts a fresh file.
+Authors can commit the results before tagging a release. The suite is outside the package hash and release archive. See the [JSON contract](compatibility.md#eval-preview).
 
 Only execute packages you trust. Native approval settings may further restrict solver edits.
 The judge receives eligible new answer files, including files hooks write.

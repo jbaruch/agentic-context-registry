@@ -107,7 +107,7 @@ func TestClaudeNativeFailures(t *testing.T) {
 		exit         string
 		canceled     bool
 	}{
-		{"folded credential", `{"type":"result","subtype":"error","result":"Authorization: Bearer\n private-output"}`, "0", false},
+		{"folded credential", claudeInit + "\n" + `{"type":"result","subtype":"error","result":"Authorization: Bearer\n private-output"}`, "0", false},
 		{"system hook activity", claudeInit + "\n" + `{"type":"system","subtype":"hook_started"}` + "\n" + success, "0", false},
 		{"tool attempt", claudeInit + "\n" + `{"type":"assistant","message":{"usage":{"input_tokens":100},"content":[{"type":"tool_use","name":"Write"}]}}` + "\n" + success, "0", false},
 		{"tool in system notification", claudeInit + "\n" + `{"type":"system","subtype":"progress","tool_name":"Read"}` + "\n" + success, "0", false},

@@ -15,12 +15,12 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-func saveResults(ctx context.Context, dir, suite, commit, version string, date time.Time, r *runReport) (err error) {
+func saveResults(ctx context.Context, dir string, rev revision, contentHash, version string, date time.Time, r *runReport) (err error) {
 	current, err := head(ctx, dir)
 	if err != nil {
 		return err
 	}
-	if current != commit {
+	if current != rev.commit {
 		return errors.New("checkout HEAD changed during eval; rerun on the intended release")
 	}
 	root, err := os.OpenRoot(dir)
@@ -28,7 +28,7 @@ func saveResults(ctx context.Context, dir, suite, commit, version string, date t
 		return err
 	}
 	defer root.Close()
-	root, err = openSuite(root, suite)
+	root, err = openSuite(root, rev.suite)
 	if err != nil {
 		return err
 	}
@@ -46,8 +46,8 @@ func saveResults(ctx context.Context, dir, suite, commit, version string, date t
 	if err != nil {
 		return err
 	}
-	if file.Commit != commit {
-		file = resultsFile{SchemaVersion: 1, Commit: commit}
+	if file.ContentHash != contentHash {
+		file = resultsFile{SchemaVersion: 1, ContentHash: contentHash}
 	}
 	a := publishedAgent{ID: r.Agent, Model: r.Model, ACRVersion: version, RunDate: date.UTC().Format(time.RFC3339)}
 	for _, s := range r.Scenarios {

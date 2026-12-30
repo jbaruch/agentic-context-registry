@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +84,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end
 		t.Fatalf("%+v", r)
 	}
 	for _, p := range r.Scenarios[0].Runs {
-		if p.Error != nil || p.WithPackage.Cause != nil || p.Baseline.Score != 0 || p.WithPackage.Score != 1 {
+		if p.Error != nil || !slices.Equal(p.WithPackage.Activated, []string{"search"}) || p.Baseline.Score != 0 || p.WithPackage.Score != 1 {
 			t.Fatalf("%+v", p)
 		}
 	}

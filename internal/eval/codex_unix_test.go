@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,7 +101,7 @@ echo '{"type":"turn.completed","usage":{}}'
 		t.Fatalf("%+v", r)
 	}
 	for _, p := range r.Scenarios[0].Runs {
-		if p.Error != nil || p.WithPackage.Cause != nil || p.WithPackage.Score != 1 {
+		if p.Error != nil || !slices.Equal(p.WithPackage.Activated, []string{"search"}) || p.WithPackage.Score != 1 {
 			t.Fatalf("%+v", p)
 		}
 	}
@@ -149,7 +150,7 @@ func TestCodexFailures(t *testing.T) {
 		{`{"type":"item.started","item":{"type":"todo_list"}}`, errRunnerPolicy},
 		{`{"type":"item.completed","item":{"type":"error","message":"model rerouted: a -> b"}}`, errRunnerPolicy},
 	} {
-		_, err := readCodex(strings.NewReader(start+tc.event), revision{}, invocation{role: judge})
+		_, err := readCodex(strings.NewReader(start+tc.event), nil, invocation{role: judge})
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v", tc.event, err)
 		}

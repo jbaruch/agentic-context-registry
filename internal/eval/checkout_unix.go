@@ -14,6 +14,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/antigravity"
 	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
@@ -43,9 +44,6 @@ func native(id string) (command string, prepare prepareRunner, public []string) 
 
 func runCheckout(ctx context.Context, input cli.Invocation, dir, version string) (result cli.Result, err error) {
 	command, prepare, _ := native(input.EvalRunner)
-	if command == "" {
-		return result, failure("eval_runner_unavailable", "Eval execution for %s is not available yet.", input.EvalRunner)
-	}
 	executable, err := agentexec.AbsoluteExecutable(command)
 	if err != nil && input.EvalRunner == "antigravity" {
 		executable, err = agentexec.AbsoluteExecutable("antigravity")
@@ -86,6 +84,13 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 	if err != nil {
 		return result, err
 	}
+	var contentHash string
+	if input.EvalSkill == "" {
+		contentHash, err = dependency.HashPackageFiles(pinned, rev.pkg)
+		if err != nil {
+			return result, err
+		}
+	}
 	template := filepath.Join(workspace, "installed")
 	report := &runReport{Package: rev.pkg.Name, Version: rev.pkg.Version, Agent: input.EvalRunner, Repeats: input.EvalRepeats, Run: true}
 	if input.EvalSkill != "" {
@@ -103,7 +108,7 @@ func runInstalled(ctx context.Context, input cli.Invocation, dir, version, execu
 		notices = append(notices, cli.Notice{Code: "eval_model_mismatch", Message: mismatch, JSONOnly: true})
 	}
 	if err == nil && report.Skill == nil {
-		err = saveResults(ctx, dir, rev.suite, rev.commit, version, time.Now().UTC(), report)
+		err = saveResults(ctx, dir, rev, contentHash, version, time.Now().UTC(), report)
 		if err == nil {
 			message += "\nResults written to " + filepath.Join(rev.suite, "results.json") + "."
 		}

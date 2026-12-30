@@ -54,7 +54,10 @@ Codex reports the model from JSONL events when present and rejects reroute notic
 Grok uses assistant messages with a session fallback.
 Cursor reports model evidence from initialization or assistant events. Antigravity reports its init model when present. Its default model may be null. Copilot reports a consistent model from assistant or usage events.
 Only whole-package runs update schema-1 suite results. Each agent has one total
-for the tested commit. Published model IDs are limited to recognized public IDs.
+for the package identified by `content_hash`, the same `sha256:` digest as the release’s
+`contentHash`. To associate author scores with a release, read the suite’s `results.json`
+from the tagged checkout and compare those fields. The release archive excludes the suite.
+Published model IDs are limited to recognized public IDs.
 
 ## Schema evolution
 

@@ -77,6 +77,10 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 	if err != nil {
 		return nil, nil, err
 	}
+	paths, err := skillPaths(rev, codex.SkillsRoot)
+	if err != nil {
+		return nil, nil, err
+	}
 	report.AgentVersion = version
 	run := func(ctx context.Context, in invocation) (invocationResult, error) {
 		prefix := []string{"--ask-for-approval", "never", "exec"}
@@ -113,7 +117,7 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 			"-c", "default_permissions='eval'", "-c", codexNetwork, "-c", reads, "--json", "-")
 		env := []string{"CODEX_HOME=" + home, "CODEX_API_KEY=" + os.Getenv("CODEX_API_KEY")}
 		return runIsolatedInput(ctx, codexCommand, executable, in, in.dir, args, env, bytes.NewReader(in.prompt), in.role == solve, func(r io.Reader) (invocationResult, error) {
-			return readCodex(r, rev, in)
+			return readCodex(r, paths, in)
 		})
 	}
 	return run, []cli.Notice{{Code: "eval_activation_unverified", Message: "Codex reports command activity. Only successful reads of package skill descriptors count as activation."}}, nil
@@ -155,7 +159,7 @@ func sandboxCodexHooks(executable, dir string) error {
 	return os.WriteFile(path, data, 0600)
 }
 
-func readCodex(r io.Reader, rev revision, in invocation) (invocationResult, error) {
+func readCodex(r io.Reader, paths map[string]string, in invocation) (invocationResult, error) {
 	invalid := errors.New("invalid Codex event stream; check codex exec --json")
 	lines := agentexec.NewStream(r, invalid)
 	out := invocationResult{activated: []string{}}
@@ -229,17 +233,9 @@ func readCodex(r io.Reader, rev revision, in invocation) (invocationResult, erro
 					return invocationResult{}, errRunnerPolicy
 				}
 				if in.treatment && e.Type == "item.completed" && e.Item.Status == "completed" && e.Item.Exit != nil && *e.Item.Exit == 0 {
-					for _, s := range rev.pkg.Artifacts.Skills {
-						if rev.skill != "" && rev.skill != s.ID {
-							continue
-						}
-						name, err := adapter.NativeArtifactName("github:"+rev.pkg.Name, s.ID)
-						if err != nil {
-							return invocationResult{}, err
-						}
-						path := filepath.Join(codex.SkillsRoot, name, "SKILL.md")
-						if readsCodexSkill(e.Item.Command, path, in.dir) && !slices.Contains(out.activated, s.ID) {
-							out.activated = append(out.activated, s.ID)
+					for path, id := range paths {
+						if readsCodexSkill(e.Item.Command, path, in.dir) && !slices.Contains(out.activated, id) {
+							out.activated = append(out.activated, id)
 						}
 					}
 				}

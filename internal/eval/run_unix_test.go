@@ -151,8 +151,7 @@ func TestRunCommittedPackage(t *testing.T) {
 	path := filepath.Join(source, "evals", "results.json")
 	data := read(path)
 	var file resultsFile
-	id, _ := head(t.Context(), source)
-	if err = json.Unmarshal([]byte(data), &file); err != nil || file.Commit != id || file.SchemaVersion != 1 || len(file.Agents) != 1 || file.Agents[0].Total != (points{0, 2}) || file.Agents[0].ACRVersion != "acr-fixture" || strings.Contains(data, source) {
+	if err = json.Unmarshal([]byte(data), &file); err != nil || file.ContentHash == "" || file.SchemaVersion != 1 || len(file.Agents) != 1 || file.Agents[0].Total != (points{0, 2}) || file.Agents[0].ACRVersion != "acr-fixture" || strings.Contains(data, source) {
 		t.Fatalf("results %s (%v)", data, err)
 	}
 	if code, _, diag := invoke(t, source, "--json"); code != 0 {
@@ -286,15 +285,18 @@ func TestResultsRetainOtherAgents(t *testing.T) {
 	dir := checkout(t, "a")
 	commitFixture(t, dir)
 	id, _ := head(t.Context(), dir)
+	hash := "first hash"
 	r := &runReport{Agent: "one"}
 	now := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	save := func() {
 		t.Helper()
-		if err := saveResults(t.Context(), dir, "evals", id, "version", now, r); err != nil {
+		if err := saveResults(t.Context(), dir, revision{suite: "evals", commit: id}, hash, "version", now, r); err != nil {
 			t.Fatal(err)
 		}
 	}
 	save()
+	commitFixture(t, dir)
+	id, _ = head(t.Context(), dir)
 	r.Agent = "two"
 	save()
 	save()
@@ -307,8 +309,17 @@ func TestResultsRetainOtherAgents(t *testing.T) {
 	if err = json.Unmarshal(body, &got); err != nil || len(got.Agents) != 2 || got.Agents[0].ID != "one" || got.Agents[1].ID != "two" {
 		t.Fatal(string(body), err)
 	}
+	hash = "new hash"
+	save()
+	body, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &got); err != nil || got.ContentHash != hash || len(got.Agents) != 1 || got.Agents[0].ID != "two" {
+		t.Fatal(string(body), err)
+	}
 	write(t, dir, "evals/results.json", `{"schema_version":2}`)
-	if err := saveResults(t.Context(), dir, "evals", id, "version", now, r); err == nil {
+	if err := saveResults(t.Context(), dir, revision{suite: "evals", commit: id}, hash, "version", now, r); err == nil {
 		t.Fatal("overwrote future schema")
 	}
 }

@@ -17,7 +17,7 @@ import (
 
 type resultsFile struct {
 	SchemaVersion int              `json:"schema_version"`
-	Commit        string           `json:"commit"`
+	ContentHash   string           `json:"content_hash"`
 	Agents        []publishedAgent `json:"agents"`
 }
 type publishedAgent struct {

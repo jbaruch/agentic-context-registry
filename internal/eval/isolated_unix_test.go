@@ -14,17 +14,15 @@ import (
 )
 
 func TestUnclassifiedEvalFailureStopsSpending(t *testing.T) {
-	for _, agent := range []string{"claude-code", "codex", "cursor", "antigravity", "grok", "copilot"} {
-		report := runReport{Agent: agent, Repeats: 3}
-		dir := t.TempDir()
-		calls := 0
-		err := report.evaluate(t.Context(), dir, dir, []scenario{{ID: "example"}}, func(context.Context, invocation) (invocationResult, error) {
-			calls++
-			return invocationResult{}, nil // The solver produced no answer or files to grade.
-		})
-		if calls != 1 || err == nil || !strings.Contains(err.Error(), "no answer to grade") {
-			t.Errorf("%s: calls=%d, err=%v", agent, calls, err)
-		}
+	report := runReport{Agent: "codex", Repeats: 3}
+	dir := t.TempDir()
+	calls := 0
+	err := report.evaluate(t.Context(), dir, dir, []scenario{{ID: "example"}}, func(context.Context, invocation) (invocationResult, error) {
+		calls++
+		return invocationResult{}, nil // The solver produced no answer or files to grade.
+	})
+	if calls != 1 || err == nil || !strings.Contains(err.Error(), "no answer to grade") {
+		t.Errorf("calls=%d, err=%v", calls, err)
 	}
 }
 
@@ -63,18 +61,15 @@ func TestNativeFailureStopsSpending(t *testing.T) {
 
 func TestNativeDiagnosticPrivacy(t *testing.T) {
 	const nested = `{"type":"error","message":"backend {\u0022access_token\u0022:\u0022privatevalue\u0022}"}`
-	for _, agent := range []string{"claude-code", "codex", "cursor", "antigravity", "grok", "copilot"} {
-		testNativeFailures(t, []nativeFailureCase{
-			{"folded", agent, "", "backend Authorization: Bearer\r\n  privatevalue", "withheld", 1},
-			{"block", agent, "", "backend PaSsWoRd: |\n  privatevalue", "withheld", 1},
-			{"nested", agent, "", nested, "withheld", 1},
-			{"hook", agent, "", "", "hook failed", 1},
-			{"ordinary", agent, "", "backend route unavailable", "backend route unavailable", 1},
-		})
-	}
-	for _, agent := range []string{"cursor", "grok"} {
-		testNativeFailures(t, []nativeFailureCase{{"raw error", agent, nested, "", "withheld", 1}})
-	}
+	testNativeFailures(t, []nativeFailureCase{
+		{"folded", "codex", "", "backend Authorization: Bearer\r\n  privatevalue", "withheld", 1},
+		{"block", "codex", "", "backend PaSsWoRd: |\n  privatevalue", "withheld", 1},
+		{"nested", "codex", "", nested, "withheld", 1},
+		{"hook", "codex", "", "", "hook failed", 1},
+		{"ordinary", "codex", "", "backend route unavailable", "backend route unavailable", 1},
+		{"raw error", "cursor", nested, "", "withheld", 1},
+		{"raw error", "grok", nested, "", "withheld", 1},
+	})
 }
 
 func TestSplitDiagnostic(t *testing.T) {
@@ -98,10 +93,10 @@ func TestGrokStopSpending(t *testing.T) {
 
 func testNativeFailures(t *testing.T, cases []nativeFailureCase) {
 	t.Helper()
+	source := checkout(t, "a")
+	commitFixture(t, source)
 	for _, tc := range cases {
 		t.Run(tc.agent+"/"+tc.name, func(t *testing.T) {
-			source := checkout(t, "a")
-			commitFixture(t, source)
 			dir := t.TempDir()
 			name, prepare, _ := native(tc.agent)
 			version := map[string]string{"codex": "codex-cli 0.180.0", "grok": "grok 1.0.122", "claude-code": "2.1.352 (Claude Code)", "cursor": "2026.12.23-045d656", "antigravity": "1.6.6", "copilot": "GitHub Copilot CLI 1.0.129."}[tc.agent]

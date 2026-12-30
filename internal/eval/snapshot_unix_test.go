@@ -62,6 +62,29 @@ func TestDirtyPreviewBeforeSpend(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("restore fixture index: %s: %v", out, err)
 	}
+	// Git can consider line-ending conversions and mode changes clean.
+	// Eval compares its selected inputs directly with the commit.
+	hook := filepath.Join(src, "hooks/check.sh")
+	original, err := os.ReadFile(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, src, "hooks/check.sh", strings.ReplaceAll(string(original), "\n", "\r\n"))
+	check()
+	write(t, src, "hooks/check.sh", string(original))
+	if err := os.Chmod(hook, 0644); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if err := os.Chmod(hook, 0755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, src, ".git/info/exclude", "skills/search/private.txt\n")
+	write(t, src, "skills/search/private.txt", "untracked")
+	check()
+	if err := os.Remove(filepath.Join(src, "skills/search/private.txt")); err != nil {
+		t.Fatal(err)
+	}
 	write(t, src, ".git/info/exclude", "evals/draft/\n")
 	write(t, src, "evals/draft/task.md", "draft")
 	write(t, src, "evals/draft/criteria.json", rubric)
