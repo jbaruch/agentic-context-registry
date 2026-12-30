@@ -34,6 +34,10 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
+	notices, err := realizeapp.InitFreshnessNotices(ctx, invocation, selection.Agents, freshness.Policy(selection.Freshness))
+	if err != nil {
+		return cli.Result{}, setupError(err)
+	}
 	result, err := setup.Initialize(ctx, invocation.ProjectDirectory, selection, invocation.DryRun, application.check)
 	if err != nil {
 		return cli.Result{}, setupError(err)
@@ -45,9 +49,7 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if result.SharingNotice.Code != "" {
 		response.Notices = append(response.Notices, result.SharingNotice)
 	}
-	if notice := realizeapp.ManualFreshness(result.Agents, freshness.Policy(result.Freshness), cli.RecoveryProject(ctx, invocation.ProjectDirectory)); notice != nil {
-		response.Notices = append(response.Notices, cli.Notice{Code: notice.Code, Message: notice.Message})
-	}
+	response.Notices = append(response.Notices, notices...)
 	return response, nil
 }
 

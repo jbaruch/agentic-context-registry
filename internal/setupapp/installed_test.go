@@ -16,7 +16,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
-	"github.com/jbaruch/agentic-context-registry/internal/freshnessapp"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
@@ -74,14 +73,17 @@ func TestFirstSetupWithholdsConflictingAgentsAndNamesThem(t *testing.T) {
 			files:      map[string]string{"CLAUDE.md": "Owner instructions.\n"},
 			commands:   []string{"claude", "codex", "cursor-agent", "grok", "copilot", "agy"},
 			wantAgents: []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"},
+			wantNotice: []string{"Grok", "acr outdated"},
 		},
 		"grok beside claude-code and cursor": {
 			files:    map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project rules.\n"},
 			commands: []string{"claude", "cursor-agent", "grok"}, wantAgents: []string{"claude-code", "cursor", "grok"},
+			wantNotice: []string{"Grok", "acr outdated"},
 		},
 		"project grok beside installed claude-code and cursor": {
 			files:   map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project rules.\n"},
 			project: []string{"grok"}, commands: []string{"claude", "cursor-agent"}, wantAgents: []string{"claude-code", "cursor", "grok"},
+			wantNotice: []string{"Grok", "acr outdated"},
 		},
 		"antigravity beside codex and cursor": {
 			commands: []string{"agy", "codex", "cursor-agent"}, wantAgents: []string{"antigravity", "codex", "cursor"},
@@ -110,7 +112,7 @@ func TestFirstSetupWithholdsConflictingAgentsAndNamesThem(t *testing.T) {
 		},
 		"grok beside codex with a root AGENTS.md": {
 			project: []string{"codex"}, commands: []string{"grok"}, files: map[string]string{"AGENTS.md": "Project notes.\n"}, wantAgents: []string{"codex", "grok"},
-			wantNotice: []string{"Grok", "acr freshness run"},
+			wantNotice: []string{"Grok", "acr outdated"},
 		},
 	}
 	for name, test := range tests {
@@ -1342,39 +1344,51 @@ func TestPreviewOffersCommandsThatSaveTheOptionalAgents(t *testing.T) {
 func TestManualFreshnessAtInitAndCheck(t *testing.T) {
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	for _, tc := range []struct {
-		agents []string
-		policy string
-		want   int
+		agents  []string
+		policy  string
+		want    int
+		gitRoot bool
 	}{
-		{[]string{"grok"}, "install", 1},
-		{[]string{"copilot"}, "outdated", 1},
-		{[]string{"copilot", "grok"}, "outdated", 1},
-		{[]string{"claude-code", "copilot", "grok"}, "outdated", 0},
-		{[]string{"copilot"}, "none", 0},
+		{[]string{"grok"}, "install", 1, false},
+		{[]string{"copilot"}, "outdated", 1, false},
+		{[]string{"copilot", "grok"}, "outdated", 1, false},
+		{[]string{"claude-code", "grok"}, "outdated", 1, false},
+		{[]string{"copilot"}, "none", 0, false},
+		{[]string{"copilot"}, "install", 0, true},
+		{[]string{"copilot", "claude-code"}, "install", 1, false},
+		{[]string{"copilot", "claude-code"}, "install", 0, true},
 	} {
-		root := t.TempDir()
-		app := installedApplication(freshnessapp.NewApplication(nil), &recordingPrompter{}, nil)
-		args := []string{"init", "--freshness", tc.policy}
-		for _, agent := range tc.agents {
-			args = append(args, "--agent", agent)
-		}
-		for _, command := range [][]string{args, {"realize"}, {"check"}} {
-			out, diag, code := runSetupCLI(t, app, append(command, "--project", root)...)
-			if command[0] == "realize" && code == 0 {
-				continue
-			}
-			if code != 0 || strings.Count(diag, "acr freshness run") != tc.want || tc.want == 1 && !strings.Contains(diag, "automatically") {
-				t.Fatalf("%v %s %v: exit %d %s %s", tc.agents, tc.policy, command, code, out, diag)
-			}
-			if tc.want == 1 && command[0] == "check" {
-				_, advice, _ := strings.Cut(diag, "acr freshness run")
-				if !strings.Contains(advice, "--project '"+root+"'") {
-					t.Fatalf("unscoped: %s", diag)
-				}
-				if out, diag, code := runSetupCLI(t, app, "freshness", "run", "--project", root); code != 0 {
-					t.Fatalf("manual check: %s %s", out, diag)
+		t.Run(fmt.Sprintf("%s/%s/git=%t", strings.Join(tc.agents, "+"), tc.policy, tc.gitRoot), func(t *testing.T) {
+			root := t.TempDir()
+			if tc.gitRoot {
+				if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
+					t.Fatalf("%v %s", err, out)
 				}
 			}
-		}
+			app := installedApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, nil)
+			args := []string{"init", "--freshness", tc.policy}
+			for _, agent := range tc.agents {
+				args = append(args, "--agent", agent)
+			}
+			for _, command := range [][]string{args, {"realize"}, {"check"}} {
+				out, diag, code := runSetupCLI(t, app, append(command, "--project", root)...)
+				if command[0] == "realize" && code == 0 {
+					continue
+				}
+				if code != 0 || strings.Count(diag, "acr outdated") != tc.want || tc.want == 1 && !strings.Contains(diag, "automatically") {
+					t.Fatalf("%v %s %v: exit %d %s %s", tc.agents, tc.policy, command, code, out, diag)
+				}
+				if tc.want == 1 && command[0] == "check" {
+					_, advice, _ := strings.Cut(diag, "acr outdated")
+					line, _, _ := strings.Cut(advice, "\n")
+					if line != " --project '"+root+"'" {
+						t.Fatalf("unscoped: %s", diag)
+					}
+					if out, diag, code := runSetupCLI(t, app, "outdated", "--project", root); code != 0 {
+						t.Fatalf("manual check: %s %s", out, diag)
+					}
+				}
+			}
+		})
 	}
 }

@@ -603,7 +603,7 @@ Cancelling the agent-selection or freshness question exits `2` with `setup_cance
 
 ## Session-start freshness
 
-For `outdated` and `install`, realization adds one ACR-owned `session-start` hook to every selected native adapter. `none` contributes no hook and removes only the previously owned ACR hook on the next realization. User hooks and Codex `hooks.state` trust data are preserved.
+For `outdated` and `install`, realization adds one ACR-owned `session-start` hook where the selected adapter can deliver the result. At a supported Git root, Copilot uses its native hook or imports the single Claude Code binding when both are selected. Grok ignores session-start output even with Claude Code selected. For Grok and uncovered Copilot projects, init and check print a read-only `acr outdated` command. JSON identifies each skipped hook and agent. `none` contributes no hook and removes only the previously owned ACR hook on the next realization. User hooks and Codex `hooks.state` trust data are preserved.
 
 The generated wrapper runs `acr freshness run --project PROJECT --policy <outdated|install>`.
 For a manual no-op invocation:
@@ -632,7 +632,7 @@ A late result or a notice the host could not read stays available for the next s
 - A full disk loses that result.
 - A host that accepts the output and then crashes has received it.
 
-A healthy no-change run and its throttled repeat emit nothing. A throttled failure keeps its failure exit code. JSON includes `throttled: true` and the saved `lastOutcome`. The CLI checks local configuration on every run. Once a configuration failure is repaired, it runs the previously blocked check and replaces the saved outcome. The hook returns notices in `hookSpecificOutput.additionalContext` with the prefix `Session-start status — `. Cursor translates this field to its native reply. Set `ACR_BIN` when the executable is not discoverable as `acr`. The offline retry command uses that executable and preserves the project argument. If GitHub returns the latest release but its tag lookup fails, the notice recommends `outdated` to retry the lookup without downloading an archive.
+A healthy no-change run and its throttled repeat emit nothing. A throttled failure keeps its failure exit code. JSON includes `throttled: true` and the saved `lastOutcome`. The CLI checks local configuration on every run. Once a configuration failure is repaired, it runs the previously blocked check and replaces the saved outcome. The hook returns notices in `hookSpecificOutput.additionalContext` with the prefix `Session-start status — `. Cursor and standalone Copilot translate this field to their native replies. Set `ACR_BIN` when the executable is not discoverable as `acr`. The offline retry command uses that executable and preserves the project argument. If GitHub returns the latest release but its tag lookup fails, the notice recommends `outdated` to retry the lookup without downloading an archive.
 
 A direct `acr freshness run` without `--policy` uses the `freshness` value stored in `agents.yaml`, defaulting to `install` when the field is absent. An explicit `--policy` overrides the stored value for that invocation.
 

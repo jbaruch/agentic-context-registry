@@ -39,7 +39,7 @@ For skills distributed through npm, use `acr install npm:scope/package@VERSION`.
 | `codex` | `1.1.1` | Yes | Yes | Yes | Yes |
 | `cursor` | `1.2.0` | Yes | Yes | Yes | Yes |
 | `grok` | `1.2.0` | Yes | Yes | No | Six events |
-| GitHub Copilot CLI (`copilot`, tested with 1.0.125) | `1.0.0` | Yes | Yes | No | Six events, with Claude Code hook reuse |
+| GitHub Copilot CLI (`copilot`, tested with 1.0.125) | `1.0.1` | Yes | Yes | No | Six events, with Claude Code hook reuse |
 | Antigravity (`antigravity`) | `1.1.0` | Root `AGENTS.md` | Yes | Shared from a script-producing adapter | Four events |
 
 **Skills** includes reuse of another selected agent’s tree. Cursor and Grok reuse enabled imports (the default). Run `acr realize` after changing imports. When the borrowed tree is unavailable, ACR writes the native copy unless the shared tree already serves the agent. If it cannot read the setting, it uses the shared tree when enabled or the native tree otherwise and reports `skill_layout`.

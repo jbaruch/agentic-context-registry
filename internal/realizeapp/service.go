@@ -128,24 +128,58 @@ type Result struct {
 	dependencyRecovery string
 }
 
-// ManualFreshness names agents that rely on importing Claude Code's startup hook.
-func ManualFreshness(agents []string, policy freshness.Policy, project string) *adapter.Notice {
-	if policy == freshness.PolicyNone || slices.Contains(agents, "claude-code") {
-		return nil
+// InitFreshnessNotices previews the same startup hook coverage that check reports.
+func InitFreshnessNotices(ctx context.Context, in cli.Invocation, agents []string, policy freshness.Policy) ([]cli.Notice, error) {
+	hook, enabled := freshness.HookPackage(policy)
+	if !enabled || !(slices.Contains(agents, "grok") || slices.Contains(agents, "copilot")) {
+		return nil, nil
 	}
+	root, err := realize.OpenProjectRoot(in.ProjectDirectory)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	adapters, ids, err := selectAdapters(agents, adapter.SkillLayout{})
+	if err != nil {
+		return nil, err
+	}
+	packages := []adapter.Package{hook}
+	_, copilotRoot, err := configureNativeHooks(ctx, root, adapters, ids, packages)
+	if err != nil {
+		return nil, err
+	}
+	notices, err := adapter.CheckCapabilities(adapters, packages)
+	if err != nil {
+		return nil, err
+	}
+	return realizationNotices(in, freshnessAdvice(ctx, in, notices, agents, copilotRoot), false), nil
+}
+
+func freshnessAdvice(ctx context.Context, in cli.Invocation, notices []adapter.Notice, agents []string, copilotRoot bool) []adapter.Notice {
+	// Copilot imports Claude's settings from the repository root only.
+	if !copilotRoot && slices.Contains(agents, "claude-code") && slices.Contains(agents, "copilot") {
+		notices = append(notices, adapter.Notice{Code: adapter.CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (session-start): the project is outside a supported Git root.", freshness.Source, freshness.ArtifactID)})
+	}
+	command := cli.ProjectCommand(cli.RecoveryProject(ctx, in.ProjectDirectory), "acr", "outdated")
 	var names []string
-	for _, agent := range agents {
-		switch agent {
-		case "grok":
-			names = append(names, "Grok")
-		case "copilot":
-			names = append(names, "Copilot")
+	kept := notices[:0]
+	for _, n := range notices {
+		if n.Code != adapter.CodeHookSkipped || !freshness.RoutineRealizationNotice(n) {
+			kept = append(kept, n)
+			continue
+		}
+		if in.Output == cli.OutputJSON {
+			n.Message += " To check manually, run " + command
+			kept = append(kept, n)
+		} else {
+			agent, _, _ := strings.Cut(n.Message, " skipped ")
+			names = append(names, agent)
 		}
 	}
-	if len(names) == 0 {
-		return nil
+	if len(names) > 0 {
+		kept = append(kept, adapter.Notice{Code: adapter.CodeHookSkipped, Message: fmt.Sprintf("%s cannot show freshness results automatically at session start. To check manually, run %s", strings.Join(names, " and "), command)})
 	}
-	return &adapter.Notice{Code: adapter.CodeHookSkipped, Message: fmt.Sprintf("ACR cannot check for updates automatically at session start in %s. To check manually, run %s", strings.Join(names, " and "), cli.ProjectCommand(project, "acr", "freshness", "run"))}
+	return kept
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -615,11 +649,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			Message: fmt.Sprintf("uninstall skipped rendering surviving packages and retained their existing ownership: %v", incompatible),
 		})
 	} else {
-		// The generated freshness hook is added after this check: it only
-		// reports stale packages and guards nothing.
-		if err := refuseCopilotOverlap(visible, agentIDs, state.Project.Agents, ownsShared, packages, carried, appliedCarried); err != nil {
-			return Result{}, err
-		}
 		// A subset that keeps another host's hook entries would leave that
 		// binding as it was, so it must select that host too.
 		if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 }) {
@@ -631,6 +660,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 		if err := refuseBorrowedOutputs(agentIDs, state.Project.Agents, projectAgents, state.Project.SharedSkills && ownsShared, packages, carried, skillLayout); err != nil {
+			return Result{}, err
+		}
+		if hookPackage, present := freshness.HookPackage(policy); present {
+			packages = append(packages, hookPackage)
+		}
+		if err := refuseCopilotOverlap(visible, agentIDs, state.Project.Agents, ownsShared, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
 		if !service.publicationLayout {
@@ -665,9 +700,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				engine = engine.WithInputCheck(check)
 			}
 		}
-		if hookPackage, present := freshness.HookPackage(policy); present {
-			packages = append(packages, hookPackage)
-		}
 		if slices.Contains(agentIDs, "grok") {
 			if err := planGrokSkills(packages, skillLayout); err != nil {
 				return Result{}, err
@@ -689,12 +721,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
 		if command == cli.CommandCheck && policy != freshness.PolicyNone {
-			notices = slices.DeleteFunc(notices, func(n adapter.Notice) bool {
-				return n.Code == adapter.CodeHookSkipped && freshness.RoutineRealizationNotice(n)
-			})
-			if notice := ManualFreshness(agentIDs, policy, cli.RecoveryProject(ctx, projectDirectory)); notice != nil {
-				notices = append(notices, *notice)
-			}
+			notices = freshnessAdvice(ctx, *invocation, notices, agentIDs, copilotHookLayout)
 		}
 	}
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
@@ -1090,9 +1117,6 @@ func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter
 				grokHookLayout = true
 			}
 		case copilot.Adapter:
-			if slices.Contains(agentIDs, "claude-code") {
-				continue
-			}
 			if !slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 }) {
 				continue
 			}
@@ -1101,7 +1125,7 @@ func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter
 				return false, false, fmt.Errorf("discover Git root for Copilot hooks: %w", err)
 			}
 			copilotHookLayout = found && prefix == ""
-			native.GitRoot = copilotHookLayout
+			native.GitRoot = copilotHookLayout && !slices.Contains(agentIDs, "claude-code")
 			adapters[i] = native
 		}
 	}
@@ -1486,7 +1510,7 @@ func refuseRetiredSkillTrees(selected []string, ownsSharedSkills bool, carried r
 func hasGrokPackageEvent(packages []adapter.Package) bool {
 	for _, pkg := range packages {
 		for _, hook := range pkg.Manifest.Artifacts.Hooks {
-			if grok.SupportsHookEvent(hook.Event) {
+			if grok.SupportsHookEvent(hook.Event) && !adapter.IsBuiltinFreshnessHook(pkg.Source, hook.ID, hook.Path) {
 				return true
 			}
 		}

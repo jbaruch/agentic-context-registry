@@ -3,6 +3,7 @@
 package realizeapp
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/copilot"
@@ -555,4 +557,125 @@ func TestCopilotSkillOnlyIgnoresInstructionSymlink(t *testing.T) {
 	}
 	realizeGrokSubset(t, app, root)
 	readProjectFile(t, root, ".github/skills/acr__example__all-agents__guide/SKILL.md")
+}
+
+func TestFreshnessJSONNamesSkippedHooks(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	writeFixture(t, filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 13\nagents: [grok, copilot]\nfreshness: outdated\n"), 0600)
+	app := NewApplication(noRemote{})
+	if _, diag, code := runCLI(t, app, "realize", "--project", root); code != 0 {
+		t.Fatal(diag)
+	}
+	out, diag, code := runCLI(t, app, "check", "--project", root, "--json")
+	if code != 0 {
+		t.Fatal(diag)
+	}
+	var agents []string
+	for _, n := range grokNotices(t, out) {
+		if n.Code == adapter.CodeHookSkipped {
+			if !strings.Contains(n.Message, `github:jbaruch/agentic-context-registry hook "freshness-session-start"`) {
+				t.Fatal(n)
+			}
+			agents = append(agents, strings.Fields(n.Message)[0])
+		}
+	}
+	if strings.Join(agents, ",") != "Copilot,Grok" {
+		t.Fatal(agents)
+	}
+}
+
+func TestCopilotFreshnessSessions(t *testing.T) {
+	root := t.TempDir()
+	initRepository(t, root)
+	state := t.TempDir()
+	t.Setenv("ACR_STATE_HOME", state)
+	app := NewApplication(noRemote{})
+	configure := func(agents string) {
+		writeFixture(t, filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 13\nagents: ["+agents+"]\nfreshness: outdated\n"), 0600)
+		if _, diag, code := runCLI(t, app, "realize", "--project", root); code != 0 {
+			t.Fatal(diag)
+		}
+	}
+	configure("copilot")
+	var config struct {
+		Hooks struct{ SessionStart []struct{ Bash string } }
+	}
+	if err := json.Unmarshal(readProjectFile(t, root, copilot.HooksConfig), &config); err != nil {
+		t.Fatal(err)
+	}
+	if len(config.Hooks.SessionStart) != 1 {
+		t.Fatal(config)
+	}
+	bin := filepath.Join(t.TempDir(), "acr")
+	writeFixture(t, bin, []byte(`#!/bin/bash
+set -euo pipefail
+[[ $# == 6 && $1 == freshness && $2 == run && $3 == --project && $4 -ef "$PWD" && $5 == --policy && $6 == outdated ]]
+if [[ "$RESULT" == late ]]; then
+  while [[ ! -f "$ACR_STATE_HOME/release" ]]; do sleep 0.05; done
+fi
+echo "$RESULT"
+`), 0755)
+	session := func(result string) string {
+		cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", config.Hooks.SessionStart[0].Bash)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "ACR_BIN="+bin, "RESULT="+result)
+		payload, err := json.Marshal(map[string]any{"sessionId": "session", "cwd": root, "source": "startup", "timestamp": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stdin = bytes.NewReader(payload)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply struct{ AdditionalContext string }
+		if err := json.Unmarshal(out, &reply); err != nil {
+			t.Fatalf("%v %q", err, out)
+		}
+		return reply.AdditionalContext
+	}
+	if got := session("first"); !strings.HasSuffix(got, "\nfirst") {
+		t.Fatal(got)
+	}
+	if got := session("late"); got != "" {
+		t.Fatal(got)
+	}
+	writeFixture(t, filepath.Join(state, "release"), nil, 0600)
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		matches, err := filepath.Glob(filepath.Join(state, "freshness", "delivery-v4", "*", "notice"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(matches) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("late check never finished")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := session(""); !strings.Contains(got, "earlier session") || !strings.HasSuffix(got, "\nlate") {
+		t.Fatal(got)
+	}
+	if _, diag, code := runCLI(t, app, "realize", "--project", root, "--agent", "claude-code"); code != cli.ExitUsage || !strings.Contains(diag, "--agent copilot") {
+		t.Fatalf("retained native binding: %d %s", code, diag)
+	}
+	configure("claude-code, copilot")
+	assertCopilotAbsent(t, root, copilot.HooksConfig)
+	hooks := ownedClaudeHooks(t, readProjectFile(t, root, ".claude/settings.json"))
+	if len(hooks) != 1 || !strings.Contains(hooks[0].Command, "freshness-session-start") {
+		t.Fatal(hooks)
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", hooks[0].Command)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+root, "COPILOT_PROJECT_DIR="+root, "ACR_BIN="+bin, "RESULT=imported")
+	cmd.Stdin = strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"import","source":"startup"}`)
+	out, err := cmd.Output()
+	var reply struct {
+		HookSpecificOutput struct{ AdditionalContext string }
+	}
+	if err != nil || json.Unmarshal(out, &reply) != nil || !strings.HasSuffix(reply.HookSpecificOutput.AdditionalContext, "\nimported") {
+		t.Fatalf("imported binding: %v %s", err, out)
+	}
 }

@@ -281,7 +281,7 @@ func CheckCapabilities(adapters []Adapter, packages []Package) ([]Notice, error)
 			if claudeHooks {
 				continue
 			}
-			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (%s): ACR writes no Copilot hook for the built-in freshness advisory or outside a Linux or macOS Git root.", c.Source, c.ArtifactID, c.Event)})
+			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (%s): ACR writes no Copilot hook outside a Linux or macOS Git root.", c.Source, c.ArtifactID, c.Event)})
 		case c.AdapterID == "grok" && c.Kind == ArtifactHook:
 			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook for the built-in freshness advisory or outside a POSIX Git checkout.", c.Source, c.ArtifactID, c.Event)})
 		case c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit):
