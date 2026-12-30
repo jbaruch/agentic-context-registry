@@ -394,7 +394,11 @@ func RealizeFollowUp(projectDirectory string) string {
 
 func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	if invocation.Command == cli.CommandResume && !result.Changed {
-		return fmt.Sprintf("%s already tracks latest. No rollback hold, nothing to resume.", diagnostic.Escape(invocation.Source))
+		identity := diagnostic.Escape(invocation.Source)
+		if index, ok := findLock(result.Dependencies, invocation.Source); ok {
+			identity += "@" + diagnostic.Escape(result.Dependencies[index].Reference())
+		}
+		return fmt.Sprintf("%s already tracks latest. No rollback hold, nothing to resume.", identity)
 	}
 	if invocation.Command == cli.CommandUpdate && invocation.DryRun && result.Changed {
 		result.Versions = slices.Clone(result.Versions)

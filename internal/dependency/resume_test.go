@@ -109,7 +109,7 @@ func TestResumeClearsTheHoldTransactionally(t *testing.T) {
 		t.Error("missing committed state for realization")
 	}
 	out, stderr, code := runApplication(t, NewApplication(&fakeGitHub{err: errors.New("unexpected lookup")}), "resume", heldSource, "--project", root)
-	if code != 0 || stderr != "" || !strings.Contains(out, "nothing to resume") {
+	if code != 0 || stderr != "" || !strings.Contains(out, "nothing to resume") || !strings.Contains(out, "v1.4.1") {
 		t.Errorf("repeat exit %d: %s%s", code, out, stderr)
 	}
 	loaded, err := LoadState(root)
