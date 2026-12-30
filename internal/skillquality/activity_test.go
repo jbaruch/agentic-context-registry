@@ -75,6 +75,7 @@ func TestReviewToolCallFields(t *testing.T) {
 		{`{"toolCalls":[],"toolRequests":{},"tool_call_id":"","tool_use_id":null}`, false},
 		{`{"command":"summary","arguments":{"file":"report"},"input":{"tokenCount":17}}`, false},
 		{`{"serverTools":{"provider":"github","items":[]},"containsBuiltInFileEditRequest":false}`, false},
+		{`{"numToolCalls":1}`, true},
 		{`{"numToolCalls":0,"toolDefinitionsTokens":17,"finishReason":"stop"}`, false},
 	} {
 		review := agentReview{runner: "copilot"}
@@ -91,9 +92,5 @@ func TestReviewIgnoresClaudeBackgroundTasks(t *testing.T) {
 		if err := review.consume([]byte(`{"type":"system","subtype":"` + kind + `"}`)); err != nil {
 			t.Errorf("%s: %v", kind, err)
 		}
-	}
-	review := agentReview{runner: "claude"}
-	if err := review.consume([]byte(`{"type":"assistant","error":"rate_limit"}`)); err != nil || review.pending != attemptFailure("quota exhausted") {
-		t.Errorf("rate limit: %v, pending %v", err, review.pending)
 	}
 }

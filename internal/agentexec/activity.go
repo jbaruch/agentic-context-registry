@@ -29,7 +29,7 @@ func IsolatedActivity(value any) bool {
 				}
 			case "toolrequests", "toolcalls", "permissiondenials", "toolname", "toolcall", "toolinput", "toolinfo",
 				"tooluseid", "tooluseresult", "toolcallid", "parenttooluseid", "parenttoolcallid", "permissionrequest", "toolargs", "subagentinfo",
-				"containsbuiltinfileeditrequest":
+				"containsbuiltinfileeditrequest", "numtoolcalls":
 				if nonempty(child) {
 					return true
 				}

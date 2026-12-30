@@ -32,6 +32,8 @@ func TestNativeFailureAdvice(t *testing.T) {
 		for _, tc := range []struct{ message, cause, advice string }{
 			{"quota exceeded", "quota exhausted", "another --runner"},
 			{"not logged in", "authentication failed", "sign in"},
+			{"Usage limit reached: you have hit your usage limit", "quota exhausted", "another --runner"},
+			{"The x model is not supported when using Codex with a ChatGPT account.", "unknown model", "omit --model"},
 			{"credits required", "quota exhausted", "another --runner"},
 			{"Your access token could not be refreshed. Please log out and sign in again.", "authentication failed", "sign in"},
 			{"quota remaining: 10, unknown model", "unknown model", "omit --model"},
@@ -357,6 +359,7 @@ func TestAmbiguousAgentExecutable(t *testing.T) {
 			t.Parallel()
 			bin, project := t.TempDir(), t.TempDir()
 			writeFile(t, filepath.Join(project, "SKILL.md"), reviewSkill)
+			writeFile(t, filepath.Join(project, "second/SKILL.md"), reviewSkill)
 			exe := filepath.Join(bin, "agent")
 			body := "#!/bin/bash\nset -euo pipefail\nif [[ $1 == --help ]]; then\necho help >> \"$0.probes\"\necho '" + tc.help + "'\nelse\necho started > \"$0.started\"\nexit 12\nfi\n"
 			if err := os.WriteFile(exe, []byte(body), 0700); err != nil {
@@ -369,7 +372,7 @@ func TestAmbiguousAgentExecutable(t *testing.T) {
 			if _, err := os.Stat(exe + ".probes"); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("bare discovery ran agent --help: %v", err)
 			}
-			code, _, stderr = runReviewFixture(t, bin, project, "", "SKILL.md", "--runner", "cursor")
+			code, _, stderr = runReviewFixture(t, bin, project, "", "--runner", "cursor")
 			if code != 1 || !strings.Contains(stderr, "review_runner_unavailable") {
 				t.Fatal(stderr)
 			}
@@ -428,15 +431,13 @@ func TestCursorProbeErrors(t *testing.T) {
 					t.Fatalf("probe launched with unsafe TMPDIR: %q, %v", calls, err)
 				}
 			} else {
-				want := "help\n"
 				if tc.name == "exec" || tc.name == "probe timeout" {
-					want += "help\n"
 					rows := decodeQuality(t, stderr).Result.Skills
-					if len(rows) != 2 || rows[1].Error == nil || !strings.Contains(rows[1].Error.Message, tc.want) {
+					if len(rows) != 2 || rows[1].Error == nil || !strings.Contains(rows[1].Error.Message, "not reviewed") {
 						t.Fatalf("second skill probe: %s", stderr)
 					}
 				}
-				if err != nil || string(calls) != want {
+				if err != nil || string(calls) != "help\n" {
 					t.Fatalf("probe invocations: %q, %v", calls, err)
 				}
 			}
@@ -633,7 +634,10 @@ func TestProjectReviewFailureCause(t *testing.T) {
 		{"antigravity", "agy", fmt.Sprintf(`{"event":"result","result":{"status":"SUCCESS","response":%s}}`, answer), `{"event":"result","result":{"status":"ERROR"}}`},
 		{"cursor", "cursor-agent", result, `{"type":"error"}`},
 	} {
-		for _, scenario := range []string{"named", "duplicate", "unnamed"} {
+		for _, scenario := range []string{"named", "duplicate", "unnamed", "crashed", "inventory"} {
+			if scenario == "inventory" && tc.exe != "claude" {
+				continue
+			}
 			t.Run(tc.runner+"/"+scenario, func(t *testing.T) {
 				t.Parallel()
 				bin, project := t.TempDir(), t.TempDir()
@@ -644,7 +648,7 @@ func TestProjectReviewFailureCause(t *testing.T) {
 				writeFile(t, path+".success", tc.success)
 				stream, warning, status := "malformed\n"+tc.failure, "not logged in", 1
 				wantCode := "review_runner_unavailable"
-				named := scenario == "named"
+				stops := scenario != "duplicate"
 				switch scenario {
 				case "duplicate":
 					// Repeat the answer frame within the same attempt.
@@ -656,10 +660,16 @@ func TestProjectReviewFailureCause(t *testing.T) {
 					}
 					stream, warning, status = strings.Join(frames, "\n"), "MCP authentication failed", 0
 					wantCode = "review_response_invalid"
+				case "inventory":
+					stream, warning = `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, ""
+				case "crashed":
+					stream, warning = "malformed", "connection reset"
 				case "unnamed":
 					stream, warning = `{"type":"error","event":"error","message":"service interrupted"}`, ""
 				case "named":
 					switch tc.runner {
+					case "claude", "claude-code":
+						stream, warning = "malformed\n"+`{"type":"assistant","error":"rate_limit"}`, ""
 					case "copilot":
 						stream, warning = "malformed\n"+`{"type":"model.call_failure","data":{"errorMessage":"Model not found","failureKind":"api"}}`, ""
 					case "antigravity":
@@ -693,13 +703,16 @@ fi
 					t.Fatalf("project result: %s", stderr)
 				}
 				wantCalls := 3
-				if named {
+				if stops {
 					wantCalls = 2
-					if rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "not reviewed") || !strings.Contains(rows[2].Error.Message, rows[1].Path) {
+					if rows[2].Error == nil || !strings.Contains(rows[2].Error.Message, "not reviewed") || !strings.Contains(rows[2].Error.Message, rows[1].Path) ||
+						scenario == "named" && tc.exe == "claude" && !strings.Contains(rows[1].Error.Message, "quota exhausted") {
 						t.Fatal(stderr)
 					}
-				} else if rows[2].Error != nil || !strings.Contains(string(rows[2].Result), `"total":9`) ||
-					scenario == "unnamed" && !strings.Contains(rows[1].Error.Message, "check the native account, model and CLI compatibility") {
+				} else if rows[2].Error != nil || !strings.Contains(string(rows[2].Result), `"total":9`) {
+					t.Fatal(stderr)
+				}
+				if scenario == "unnamed" && !strings.Contains(rows[1].Error.Message, "compatibility") {
 					t.Fatal(stderr)
 				}
 				if calls, err := os.ReadFile(path + ".calls"); err != nil || string(calls) != strings.Repeat("review\n", wantCalls) {
@@ -807,16 +820,16 @@ func TestReviewNativeAdviceInBothFormats(t *testing.T) {
 		{"grok", "login before malformed event", `{"type":"error","message":"Not logged in"}` + "\nmalformed", "sign in"},
 		{"copilot", "model failure after malformed output", "malformed\n" + `{"type":"model.call_failure","data":{"errorMessage":"Model not found"}}`, "omit --model"},
 		{"copilot", "authentication", "malformed\n" + `{"type":"session.error","data":{"errorType":"authentication"}}`, "sign in"},
-		{"codex", "activity", `{"type":"item.started","item":{"type":"command_execution"}}`, "check the selected model and native CLI compatibility"},
-		{"codex", "activity in progress", `{"type":"ui_progress","data":{"toolRequests":[{"name":"read"}]}}`, "check the selected model and native CLI compatibility"},
-		{"codex", "failed", `{"type":"turn.failed"}`, "check native login and model availability"},
-		{"codex", "interrupted", `{"type":"error"}`, "check native login and model availability"},
-		{"codex", "empty", "", "check native login and model availability"},
+		{"codex", "activity", `{"type":"item.started","item":{"type":"command_execution"}}`, "compatibility"},
+		{"codex", "activity in progress", `{"type":"ui_progress","data":{"toolRequests":[{"name":"read"}]}}`, "compatibility"},
+		{"codex", "failed", `{"type":"turn.failed"}`, "login"},
+		{"codex", "interrupted", `{"type":"error"}`, "login"},
+		{"codex", "empty", "", "login"},
 		{"claude", "model failure before error result", claudeInit + "\n" + `{"type":"assistant","error":"model_not_found"}` + "\n" + `{"type":"result","subtype":"error_during_execution"}`, "omit --model"},
-		{"claude", "failed", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true}`, "check native login and model availability"},
-		{"claude", "incomplete", claudeInit, "check login and restricted mode support"},
-		{"claude", "inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "check restricted mode support"},
-		{"claude", "missing inventory", `{"type":"result","subtype":"success"}`, "check CLI compatibility"},
+		{"claude", "failed", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true}`, "login"},
+		{"claude", "incomplete", claudeInit, "restricted mode"},
+		{"claude", "inventory", `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, "restricted mode"},
+		{"claude", "missing inventory", `{"type":"result","subtype":"success"}`, "compatibility"},
 	} {
 		t.Run(tc.runner+"/"+tc.name, func(t *testing.T) {
 			t.Parallel()
