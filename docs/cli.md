@@ -25,7 +25,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr skill status [--agent NAME]... [--project] [--json]` | Inspect installed copies of the bundled skill | Available |
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
-| `acr review [PATH] [--runner claude] [--json]` | List detected runners or score project skills with an explicit runner | Available |
+| `acr review [PATH] [--runner AGENT [--model NAME]] [--json]` | List detected runners or score project skills with an explicit runner | Available |
 | `acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Validate a package suite and preview the invocation count offline | Preview only |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
@@ -380,14 +380,28 @@ check the whole file against a positive line budget. There is no default line
 budget.
 
 Lint checks inline Markdown links relative to the skill directory. It skips
-external URLs, absolute paths, images, reference-style links, and code.
-Fragments and queries are not checked. With no `--root`, references outside the
+external URLs, absolute paths, images, and reference-style links.
+Fragments and queries are not checked. With no `--root`, link targets outside the
 skill directory are reported as `not_checked`. Set `--root PATH` to the package
 root to inspect shared files within that boundary. Lint does not follow
-symlinks out of the boundary. A missing in-scope target is an error. The
-`--json` result for one skill contains `lines` and the findings, each with
+symlinks out of the boundary. A missing in-scope target is an error.
+
+Lint also checks inline code spans containing only a literal path such as
+`scripts/check.sh` or `./references/guide.md`. It looks in the skill directory
+and then at the package root (`--root`, defaulting to the project directory).
+A path missing from both now produces `missing_reference`, so previously
+passing skills can fail. Use `scripts/` or `references/` with an optional leading `./`.
+Each component can contain letters, digits and `_ . + @ -`. Lint skips
+ellipsis components (`...`), commands, whitespace, placeholders, globs and
+fenced code blocks.
+
+The `--json` result for one skill contains `lines` and the findings, each with
 `level`, `code`, `detail`, and `line`. Any lint error or unreadable skill
 exits 1. Informational and unchecked findings alone exit 0.
+
+For missing inline paths, `detail` starts with the original path followed by
+` (checked skill folder … and package root …)`. Scripts can take the text
+before the first space to recover the path.
 
 Both commands show a table by default and print failed runs on stderr.
 With `--json`, project runs return a
@@ -396,32 +410,44 @@ With `--json`, project runs return a
 Successful JSON runs write to stdout. On failure the error envelope includes
 the available results on stderr. An empty project returns an empty list.
 
-Run `acr review` to list detected runners. It lists `claude` only when it finds
-the executable on an absolute `PATH` entry. Discovery does not launch Claude
-Code, check authentication, or select a runner for you.
+Run `acr review` to list installed review CLIs. Use any listed agent,
+for example `acr review demo/SKILL.md --runner cursor --json`. Omit the
+path to score up to 100 project skills. If discovery finds more, ACR asks
+you to pass a skill path before starting a session. If the CLI is missing,
+login or quota fails, or the model is unavailable, ACR stops, preserves
+finished results and lists each unreviewed skill. Skill-specific errors such
+as unreadable text or an invalid score leave the next skill eligible.
 
-Install Claude Code with support for `--restricted` and sign in through the
-installed CLI. ACR uses that existing login and does not require an API key.
-Run `acr review --runner claude` to review all project skills or
-`acr review demo/SKILL.md --runner claude --json` for one skill.
+Listing runners only looks up unambiguous CLI names on absolute PATH entries.
+If Cursor is installed as just `agent`, use `--runner cursor` explicitly.
+ACR then checks `agent --help` for Cursor's identity before sending the skill.
 
-Review supplies only the [v4 rubric](../internal/skillquality/rubric-v4.md)
-and the selected skill text as evidence, plus the response schema. Claude Code
-uses its own account connection for inference. ACR does not call a model API
-itself. The CLI runs in restricted mode in an empty temporary working
-directory, with setting sources and session persistence disabled. ACR only
-accepts a successful result after Claude Code reports a single session with
-empty tool and MCP inventories.
+| Runner | Native review mode |
+| --- | --- |
+| `claude-code` (alias `claude`) | Restricted print mode with empty tools and MCP, settings disabled and session persistence off. |
+| `codex` | Ephemeral execution with a read-only workspace and command networking disabled. |
+| `cursor` | Ask mode with the sandbox requested. ACR trusts its temporary workspace and removes the trust marker on return. |
+| `antigravity` | Plan mode with terminal sandboxing and permission denials. |
+| `grok` | Single turn with tool restrictions, sandboxing and cross-session memory disabled. |
+| `copilot` | Piped prompt with tool restrictions, shell sandboxing and session sync off. |
 
-Review records the rubric version, model reported by Claude Code, SHA-256 digest
-of the input, four writing ratings, and their evidence. ACR validates the
-structured response and adds the ratings out of 16. If any dimension is
-unscored, the total is also unscored. No lint findings, linked content,
-scripts, implementation, runtime evaluations, or publication thresholds
-inform the score. A valid low score still exits 0. An unavailable runner,
-failed invocation, or five-minute timeout exits 1 with
-`review_runner_unavailable`. An unusable response exits 1 with
-`review_response_invalid`. Neither failure returns a quality score.
+Each skill uses one native session on your account to score its text against
+the [v4 rubric](../internal/skillquality/rubric-v4.md). Cursor, Antigravity,
+Grok and Copilot keep the review in local history. See [review isolation](safety.md#skill-review-isolation).
+
+Use `--model NAME` with an explicit runner. Codex defaults to `gpt-6.2-sol`.
+Other runners use their native default. Quote bracketed aliases such as
+`'sonnet[1m]'`. Names may contain up to 100 bytes, with no whitespace, control
+characters or leading hyphen.
+
+For a scripting gate, pin the ACR version, runner and model. A single-skill
+response puts the following fields in `result`. For a project, read each
+`result.skills[].result` and check for per-skill errors.
+
+- `rubric_version` identifies the built-in rubric (currently `"v4"`). `runner` records the selected spelling and `model` contains the name the CLI reports, falling back to the requested model. ACR omits `model` when neither is available. `input_digest` is the SHA-256 digest of the original SKILL.md bytes.
+- Each of `dimensions.description`, `dimensions.structure`, `dimensions.concision` and `dimensions.clarity` contains a `score` from 0 to 4, a `reason` and a one-based `line` citation or `null`. A `null` score means unscored and makes `total` null. Otherwise `total` is the sum out of `max_total` (16).
+- `ambiguities` lists competing interpretations with line citations, actions and a clarification. `highest_value_change` is the most valuable suggested edit or `null`.
+- Valid low scores exit 0. Apply your own threshold. Native failures and five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable response exits 1 with `review_response_invalid`. Project runs retain available results when a skill fails.
 
 ## Package evals
 

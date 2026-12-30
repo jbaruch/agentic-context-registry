@@ -273,6 +273,13 @@ func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 			}
 			if len(test.args) == 2 && test.args[1] == "--help" {
 				command := Command(test.args[0])
+				if command == CommandReview {
+					for _, field := range []string{"reason", "ambiguities", "highest_value_change"} {
+						if !strings.Contains(stdout.String(), field) {
+							t.Errorf("review help omits %s", field)
+						}
+					}
+				}
 				if commandSpecs[command].allowFreshness && !strings.Contains(stdout.String(), "Use install, outdated, or none (default install)") {
 					t.Fatalf("Run(%v) stdout = %q, want install as the default", test.args, stdout.String())
 				}

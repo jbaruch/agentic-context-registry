@@ -74,6 +74,10 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		if err == nil {
 			err = root.Close()
 		}
+		if err == nil && command == CommandReview {
+			// Review cleans ".." before following symlinks for both single and project runs.
+			original.project, err = filepath.Abs(original.project)
+		}
 		if err == nil && !filepath.IsAbs(original.project) {
 			var cwd string
 			cwd, err = os.Getwd()
