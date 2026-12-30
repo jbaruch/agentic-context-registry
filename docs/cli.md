@@ -416,7 +416,7 @@ contain 1–100 bytes, have no whitespace or control characters, and start with
 a character other than `-`. If the model is unavailable, check your account’s
 access or choose another model.
 
-Review supplies only the [v4 rubric](../internal/skillquality/rubric-v4.md)
+Review supplies only the [v5 rubric](../internal/skillquality/rubric-v5.md)
 and the selected skill text as evidence, plus the response schema. Claude Code
 uses its own account connection for inference. ACR does not call a model API
 itself. The CLI runs in restricted mode in an empty temporary working
@@ -434,7 +434,7 @@ failed invocation, or five-minute timeout exits 1 with
 `review_runner_unavailable`. An unusable response exits 1 with
 `review_response_invalid`. Neither failure returns a quality score.
 
-For a scripted gate, read `result.rubric_version` (currently `"v4"`) and
+For a scripted gate, read `result.rubric_version` (currently `"v5"`) and
 `result.model` (the name Claude Code reports, which can differ from the alias).
 Check `dimensions.description.score`, `dimensions.structure.score`,
 `dimensions.concision.score` and `dimensions.clarity.score` in that result.
@@ -442,10 +442,24 @@ Each dimension includes a `score` (0–4 or `null` when unscored), a `reason`
 explaining the rating, and a one-based source `line` or `null`. For example,
 read `result.dimensions.clarity.reason` for the clarity explanation.
 
+`result.checks.workflow` lists the main steps of the advertised work. Each
+step records whether the text says when to act, what to do and when the step
+is done, with a reason and source line for each answer. ACR gives clarity 0
+for an empty workflow, 1 if every step has a “no”, and 2 if some steps do.
+Fully answerable steps score 3 if any answer is implied and 4 otherwise.
+An unavailable workflow answer leaves clarity unscored. For description and
+concision, ACR counts consecutive “yes” answers from the start of the four
+ordered questions in the rubric. The first “no” decides the score. An
+unavailable answer before that leaves the dimension unscored. Read the answers in
+`result.checks.description` and `result.checks.concision`. Structure uses
+its direct navigation rating.
+
 `result.ambiguities` lists conflicting instructions, the cited lines and
 quotes, the two possible actions, and a suggested clarification. An empty
-array means the reviewer found no conflicts. `result.highest_value_change`
-gives the single most useful edit or `null` when the reviewer recommends none.
+array means the reviewer found no conflicts. These findings include advice on
+unusual branches. Their severity does not enter the score.
+`result.highest_value_change` gives the single most useful edit or `null`
+when the reviewer recommends none.
 For project runs, read these fields under each `result.skills[].result`.
 Low scores exit 0, so apply your threshold in the script.
 

@@ -17,12 +17,19 @@ import (
 )
 
 const goodAnswer = `{
- "dimensions": {
-   "description": {"score":0,"line":null,"reason":"No description names the job."},
-   "structure": {"score":3,"line":1,"reason":"The main path can be located."},
-   "concision": {"score":4,"line":2,"reason":"The text is brief."},
-   "clarity": {"score":2,"line":2,"reason":"The review branch is ambiguous."}
- },
+ "structure": {"score":3,"line":1,"reason":"The main path can be located."},
+ "description": {"related":"no","job":"no","selectable":"no","distinct":"no","line":1,"reason":"No description names the job."},
+ "concision": {"readable":"yes","focused":"yes","economical":"yes","lean":"yes","line":2,"reason":"The text is brief."},
+ "workflow": [
+     {"step":"Review",
+      "when":{"answer":"yes","line":1,"reason":"The title identifies the job."},
+      "action":{"answer":"yes","line":1,"reason":"Review the draft."},
+      "done":{"answer":"yes","line":2,"reason":"A result is ready."}},
+     {"step":"Deliver",
+      "when":{"answer":"yes","line":2,"reason":"After review."},
+      "action":{"answer":"no","line":2,"reason":"The recipient is unspecified."},
+      "done":{"answer":"yes","line":2,"reason":"The result has been sent."}}
+   ],
  "ambiguities": [{
    "severity":"branch consequential",
    "condition":"When reviewing.",
@@ -85,10 +92,11 @@ func TestReviewUsesOnlySkillAndCanonicalRubric(t *testing.T) {
 	}
 	out := envelope.Result
 	if !envelope.OK || envelope.Command != "review" || out.Total == nil || *out.Total != 9 ||
-		out.Model != "fake-model" || out.Runner != "claude" || out.RubricVersion != "v4" || out.MaxTotal != 16 ||
+		out.Model != "fake-model" || out.Runner != "claude" || out.RubricVersion != "v5" || out.MaxTotal != 16 ||
 		out.InputDigest != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(reviewSkill))) ||
 		len(out.Ambiguities) != 1 || !slices.Equal(out.Ambiguities[0].Clauses, []clause{{2, "Send the result."}}) ||
-		string(out.Dimensions.Description.Score) != "0" {
+		string(out.Dimensions.Description.Score) != "0" || string(out.Dimensions.Clarity.Score) != "2" ||
+		string(out.Dimensions.Clarity.Line) != "2" || len(out.Checks.Workflow) != 2 || out.Dimensions.Clarity.Reason != "The recipient is unspecified." {
 		t.Fatalf("review envelope = %s", &stdout)
 	}
 	if !strings.Contains(renderReview(out), `line 2 — "Send the result."`) {
@@ -99,12 +107,15 @@ func TestReviewUsesOnlySkillAndCanonicalRubric(t *testing.T) {
 func TestReviewResponseRejections(t *testing.T) {
 	for _, tc := range []struct{ name, response string }{
 		{"not JSON", "plain text"},
-		{"duplicate", strings.Replace(goodAnswer, `"score":0`, `"score":0,"score":1`, 1)},
-		{"missing rating", strings.Replace(goodAnswer, `"description": {"score":0,"line":null,"reason":"No description names the job."},`, "", 1)},
-		{"score over limit", strings.Replace(goodAnswer, `"score":0`, `"score":5`, 1)},
+		{"duplicate", strings.Replace(goodAnswer, `"score":3`, `"score":3,"score":1`, 1)},
+		{"missing rating", strings.Replace(goodAnswer, `"structure": {"score":3,"line":1,"reason":"The main path can be located."},`, "", 1)},
+		{"score over limit", strings.Replace(goodAnswer, `"score":3`, `"score":5`, 1)},
 		{"out of range line", strings.Replace(goodAnswer, `"line":2`, `"line":99`, 1)},
-		{"missing line field", strings.Replace(goodAnswer, `"line":2,`, "", 1)},
+		{"missing line field", strings.Replace(goodAnswer, `"line":1,`, "", 1)},
 		{"no clause lines", withClauses(`[]`)},
+		{"uncited failed action", strings.Replace(goodAnswer, `"action":{"answer":"no","line":2,`, `"action":{"answer":"no",`, 1)},
+		{"blank workflow citation", strings.Replace(goodAnswer, `"done":{"answer":"yes","line":2`, `"done":{"answer":"yes","line":3`, 1)},
+		{"invalid checklist answer", strings.Replace(goodAnswer, `"related":"no"`, `"related":"implied"`, 1)},
 		{"blank clause line", withClauses(`[{"line":3}]`)},
 		{"invalid line after valid duplicate", withClauses(`[{"line":2},{"line":4},{"line":5},{"line":2},{"line":99}]`)},
 		{"model quote", withClauses(`[{"line":2,"quote":"Send the result."}]`)},
@@ -117,9 +128,9 @@ func TestReviewResponseRejections(t *testing.T) {
 			}
 		})
 	}
-	unscored := strings.Replace(goodAnswer, `"score":0`, `"score":null`, 1)
+	unscored := strings.Replace(goodAnswer, `"score":3`, `"score":null`, 1)
 	if out, total, err := parseReview([]byte(unscored), normalizedLines([]byte(reviewSkill))); err != nil || total != nil ||
-		string(out.Dimensions.Description.Score) != "null" {
+		string(out.Dimensions.Structure.Score) != "null" {
 		t.Fatalf("unscored review produced a total or failed: total=%v, err=%v", total, err)
 	}
 }
@@ -231,5 +242,77 @@ func TestReviewFailureEnvelopes(t *testing.T) {
 		if !strings.Contains(decodeQuality(t, stderr.String()).Error.Message, want) {
 			t.Errorf("missing retry %q in %s", want, &stderr)
 		}
+	}
+}
+
+func TestMeasuredClarity(t *testing.T) {
+	// Keep the same branch-consequential advice in every run.
+	for _, tc := range []struct {
+		action    string
+		both      bool
+		want, why string
+	}{
+		{"yes", false, "4", "Each main step"},
+		{"implied", false, "3", "recipient"},
+		{"unavailable", false, "null", "recipient"},
+		{"no", false, "2", "recipient"},
+		{"no", true, "1", "Review the draft"},
+	} {
+		raw := strings.Replace(goodAnswer, `"action":{"answer":"no"`, `"action":{"answer":"`+tc.action+`"`, 1)
+		if tc.both {
+			raw = strings.Replace(raw, `"action":{"answer":"yes"`, `"action":{"answer":"no"`, 1)
+		}
+		out, _, err := parseReview([]byte(raw), normalizedLines([]byte(reviewSkill)))
+		if err != nil || string(out.Dimensions.Clarity.Score) != tc.want || !strings.Contains(out.Dimensions.Clarity.Reason, tc.why) {
+			t.Errorf("want clarity %s with %q, got %+v, %v", tc.want, tc.why, out.Dimensions.Clarity, err)
+		}
+	}
+}
+
+func TestReviewChecklistBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		replacement any
+		valid       bool
+	}{
+		{"empty workflow", "workflow", []any{}, true},
+		{"missing workflow", "workflow", nil, false},
+		{"incomplete checklist", "concision", map[string]any{"readable": "yes"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fields map[string]any
+			if err := json.Unmarshal([]byte(goodAnswer), &fields); err != nil {
+				t.Fatal(err)
+			}
+			if tc.replacement == nil {
+				delete(fields, tc.field)
+			} else {
+				fields[tc.field] = tc.replacement
+			}
+			raw, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, total, err := parseReview(raw, normalizedLines([]byte(reviewSkill)))
+			if tc.valid {
+				if err != nil || string(out.Dimensions.Clarity.Score) != "0" || total == nil || *total != 7 {
+					t.Fatalf("empty workflow: %+v, %v, %v", out.Dimensions.Clarity, total, err)
+				}
+			} else if err == nil {
+				t.Fatal("incomplete checks accepted")
+			}
+		})
+	}
+}
+
+func TestChecklistUsesFirstUnmetCriterion(t *testing.T) {
+	checks := concisionChecks{"yes", "yes", "no", "", checkEvidence{2, "The appendix repeats the procedure."}}
+	r, err := checks.rating([]string{"Procedure", "Appendix"})
+	if err != nil || string(r.Score) != "2" || string(r.Line) != "2" || r.Reason != checks.Reason {
+		t.Fatalf("wrong boundary or evidence: %+v, %v", r, err)
+	}
+	checks.Economical = "yes"
+	if _, err := checks.rating([]string{"Procedure", "Appendix"}); err == nil {
+		t.Fatal("missing answer before a decision accepted")
 	}
 }
