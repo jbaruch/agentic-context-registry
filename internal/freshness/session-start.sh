@@ -13,6 +13,10 @@ run_check() {
     printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness needs python3 on the agent PATH. Run acr freshness run directly to check this project."}}'
     exit 0
   fi
+  if ! "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session-start status — Freshness needs Python 3.9 or later. Update python3 on the agent PATH or run acr freshness run directly."}}'
+    exit 0
+  fi
   if ! "$python" -I - "$0" "$@" <<'PY'
 import fcntl
 import hashlib
@@ -21,7 +25,6 @@ import os
 from pathlib import Path
 import shlex
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -59,24 +62,15 @@ def publish(version, **fields):
         staged.write(json.dumps(dict(schema_version=version, **fields)).encode())
     os.replace(staged.name, pending)
 
-def entry(path):
+def deliver(message):
+    payload = (json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+               "additionalContext": "Session-start status — freshness:\n" + message}}) + "\n").encode()
     try:
-        st = path.lstat()
-    except OSError as error:
-        return {"errno": error.errno}
-    return [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
-
-def inputs():
-    state = root / ".agents"
-    try:
-        mode = state.lstat().st_mode
-    except OSError as error:
-        directory_mode = {"errno": error.errno}
-        lock_entry = None
-    else:
-        directory_mode = mode
-        lock_entry = entry(state / "registry.lock") if stat.S_ISDIR(mode) else None
-    return [entry(root / "agents.yaml"), directory_mode, lock_entry]
+        sys.stdout.buffer.write(payload)
+        sys.stdout.buffer.flush()
+    except BrokenPipeError:
+        return False
+    return True
 
 def busy_notice(message):
     # Only the standalone CLI busy code means nothing ran. Keep any other
@@ -106,95 +100,68 @@ fcntl.flock(lock, fcntl.LOCK_EX)
 record = read_record()
 if running(record):
     sys.exit(0)
-outdated = sys.argv[2:] == ["--policy", "outdated"]
-fingerprint = inputs()
-message = record.get("message")
-bound_to_inputs = outdated or "inputs" in record
-observed_inputs = record.get("inputs") if record.get("schema_version") == 3 else None
-if not (isinstance(message, str) and message and not busy_notice(message) and
-        (not bound_to_inputs or observed_inputs == fingerprint)):
-    stale_update = (outdated and observed_inputs is not None and isinstance(message, str) and
-                    message.startswith(("freshness_outdated: ", "dependency_hold_resumable: ")))
-    previous_message = message if stale_update else None
-    # Only the runner knows whether the replacement check was throttled.
-    child_env = dict(os.environ, ACR_FRESHNESS_STALE_UPDATE="1" if stale_update else "")
-    owner = {"pid": os.getpid(), "start": time.clock_gettime_ns(UPTIME_CLOCK)}
-    publish(2, **owner)
-    fcntl.flock(lock, fcntl.LOCK_UN)
-    retry = " ".join(map(shlex.quote, args))
-    failed = True
-    always_deliver = False
+saved = record.get("message")
+replayed = isinstance(saved, str) and saved and not busy_notice(saved)
+if replayed and not deliver("From an earlier session's check. The project may have changed since:\n" + saved):
+    os._exit(0)  # Leave the undelivered notice for the next reader.
+
+owner = {"pid": os.getpid(), "start": time.clock_gettime_ns(UPTIME_CLOCK)}
+publish(2, **owner)
+fcntl.flock(lock, fcntl.LOCK_UN)
+retry = " ".join(map(shlex.quote, args))
+failed = True
+try:
+    check = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+except OSError as error:
+    message = f"Could not run {acr}: {error.strerror}. Please install acr or set ACR_BIN to its executable path."
+else:
+    timed_out = False
     try:
-        check = subprocess.Popen(args, env=child_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, start_new_session=True)
-    except OSError as error:
-        message = f"Could not run {acr}: {error.strerror}. Please install acr or set ACR_BIN to its executable path."
-    else:
-        timed_out = False
+        output, _ = check.communicate(timeout=max(0, CHECK_TIMEOUT - CANCEL_GRACE))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        # Give acr time to finish its transaction and save the throttle
+        # record. The unreaped leader pins the group until cleanup ends.
         try:
-            output, _ = check.communicate(timeout=max(0, CHECK_TIMEOUT - CANCEL_GRACE))
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            # Give acr time to finish its transaction and save the throttle
-            # record. The unreaped leader pins the group until cleanup ends.
+            os.killpg(check.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass  # The group already exited.
+        try:
+            output, _ = check.communicate(timeout=CANCEL_GRACE)
+        except subprocess.TimeoutExpired as timeout:
             try:
-                os.killpg(check.pid, signal.SIGTERM)
+                os.killpg(check.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass  # The group already exited.
-            try:
-                output, _ = check.communicate(timeout=CANCEL_GRACE)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(check.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass  # The group already exited.
+            check.wait()
+            if check.stdout.closed:
+                # communicate reached EOF before timing out on the process.
+                output, _ = check.communicate()
+            else:
+                # An escaped descendant may still hold a copy of the pipe.
+                os.set_blocking(check.stdout.fileno(), False)
+                output = (timeout.output or b"") + (check.stdout.read() or b"")
                 check.stdout.close()
-                check.wait()
-                output = b""
-        failed = check.returncode != 0
-        message = output.decode(errors="replace").rstrip("\n")
-        applied = any(line.startswith(("restart_required: ", "freshness_updated: ")) for line in message.split("\n"))
-        if timed_out and failed and not outdated and not applied:
-            message = ""  # The cause may describe inputs that have since changed.
-        if timed_out and not message:
-            failed = always_deliver = True
-            message = f"The update check timed out. Check now with `{shlex.join([acr, 'outdated', '--project', str(root)])}`."
-        elif timed_out and failed:
-            message = "The update check timed out.\n" + message
-        elif failed and not message:
-            message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
-        if timed_out and failed and not outdated:
-            message += f"\nIf an install was interrupted, recover with `{shlex.join([acr, 'realize', '--project', str(root)])}`."
-        always_deliver = not outdated and (always_deliver or applied)
-    # Changes already made and interrupted installs always need a notice. Any
-    # other result describes the inputs read when the check started.
-    bound_to_inputs = not always_deliver
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    record = read_record()
-    if record.get("pid") != owner["pid"] or record.get("start") != owner["start"]:
-        sys.exit(0)
-    if not failed and busy_notice(message):
-        if previous_message:
-            publish(3, message=previous_message, inputs=observed_inputs)
-            sys.exit(0)
-        message = ""
-    if not message:
-        pending.unlink()
-        sys.exit(0)
-
-payload = (json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-               "additionalContext": "Session-start status — freshness:\n" + message}}) + "\n").encode()
-
-try:
-    sys.stdout.buffer.write(payload)
-    sys.stdout.buffer.flush()
-except BrokenPipeError:
-    # An undelivered notice is already on disk. Keep its original inputs on
-    # delivery retries. Only a new worker needs to replace its claim.
-    if "pid" in record:
-        publish(3, message=message, **({"inputs": fingerprint} if bound_to_inputs else {}))
-    os._exit(0)
-
+    failed = check.returncode != 0
+    message = output.decode(errors="replace").rstrip("\n")
+    if timed_out and (failed or not message):
+        failed = True
+        advice = f"The update check timed out. Check now with `{shlex.join([acr, 'outdated', '--project', str(root)])}`."
+        message = "\n".join(filter(None, (advice, message)))
+    elif failed and not message:
+        message = f"The update check exited {check.returncode} without details. Retry with `{retry}`."
+    if timed_out and failed and sys.argv[2:] != ["--policy", "outdated"]:
+        message += f"\nIf an install was interrupted, recover with `{shlex.join([acr, 'realize', '--project', str(root)])}`."
+fcntl.flock(lock, fcntl.LOCK_EX)
+record = read_record()
+if record.get("pid") != owner["pid"] or record.get("start") != owner["start"]:
+    sys.exit(0)
+if not failed and busy_notice(message):
+    message = ""
+if message and (replayed or not deliver(message)):
+    publish(3, message=message)
+    os._exit(0)  # Avoid flushing a broken pipe again during shutdown.
 pending.unlink()
 PY
   then

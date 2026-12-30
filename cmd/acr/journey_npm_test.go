@@ -343,7 +343,7 @@ func TestTimedOutSessionRecordsAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	source = bytes.Replace(source, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = 0"), 1)
-	source = bytes.Replace(source, []byte("start_new_session=True)"), []byte("start_new_session=True)\n        import select\n        select.select([3, check.stdout], [], [])"), 1)
+	source = bytes.Replace(source, []byte("start_new_session=True)"), []byte("start_new_session=True)\n    import select\n    select.select([3, check.stdout], [], [])"), 1)
 	if err := os.WriteFile(hook, source, 0755); err != nil {
 		t.Fatal(err)
 	}

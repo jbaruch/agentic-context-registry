@@ -55,11 +55,11 @@ func TestDeferredUpdateNoticeAfterProjectChange(t *testing.T) {
 	if result := journeyResult(t, throttle.stdout); result["throttled"] != true || result["lastOutcome"] != "ok" {
 		t.Fatalf("first session did not save a successful check: %s", throttle.output())
 	}
-	// An ordinary edit makes the earlier version list unsafe to replay.
+	// A later edit does not erase what the first check found.
 	declaration := readProjectFile(t, project, dependency.ProjectFilename)
 	reverify2Put(t, project.root, dependency.ProjectFilename, declaration+"\n# project edit\n", 0644)
 	github.ResetRequests()
-	// A concurrent ACR operation postpones the recheck without consuming the notice.
+	// Contention silences only the current check.
 	store := freshness.Store{BaseDirectory: project.stateHome}
 	lock, err := store.TryLock(project.root)
 	if err != nil {
@@ -69,11 +69,8 @@ func TestDeferredUpdateNoticeAfterProjectChange(t *testing.T) {
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if busy != "" {
-		t.Fatalf("busy session = %q", busy)
-	}
-	if out := runSession(worker); !strings.Contains(out, "outdated --project") || strings.Contains(out, "acr update ") {
-		t.Fatalf("session with a stale update notice = %q", out)
+	if !strings.Contains(busy, "From an earlier session's check.") || !strings.Contains(busy, "freshness_outdated:") {
+		t.Fatalf("session with deferred update = %q", busy)
 	}
 	if out := runSession(worker); out != "" {
 		t.Fatalf("repeat session = %q", out)

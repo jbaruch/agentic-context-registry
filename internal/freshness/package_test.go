@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -144,184 +143,66 @@ func decodeSessionStartOutput(t *testing.T, raw []byte) sessionStartOutput {
 	return output
 }
 
-func TestSlowSessionCheckDeliversNextSession(t *testing.T) {
-	for _, changed := range []string{"", "agents.yaml", ".agents/registry.lock"} {
-		t.Run("changed="+changed, func(t *testing.T) {
-			root := t.TempDir()
-			path := installTestHook(t, root, "")
-			if err := os.MkdirAll(filepath.Join(root, ".agents"), 0755); err != nil {
-				t.Fatal(err)
-			}
-			input := changed
-			if input == "" {
-				input = "agents.yaml"
-			}
-			input = filepath.Join(root, input)
-			if err := os.WriteFile(input, []byte("broken"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("ACR_STATE_HOME", t.TempDir())
-			t.Setenv("ACR_TEST_INPUT", input)
-			fake := filepath.Join(root, "acr")
-			const check = `#!/usr/bin/env bash
-set -euo pipefail
-echo run >> "$0.calls"
-if [ "$(cat "$ACR_TEST_INPUT")" = broken ]; then
-    echo 'Invalid project configuration' >&2
-    exit 1
-fi
-`
-			if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("ACR_BIN", fake)
-			deferSessionNotice(t, root, path)
-			wantCalls := "run\n"
-			if changed != "" {
-				if err := os.WriteFile(input, []byte("repaired"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				wantCalls += "run\n"
-			}
-			out, err := exec.Command("/bin/bash", path).CombinedOutput()
-			if err != nil || (changed != "" && len(out) != 0) ||
-				(changed == "" && !strings.Contains(string(out), "Invalid project configuration")) {
-				t.Fatalf("next session: %q, %v", out, err)
-			}
-			if calls, err := os.ReadFile(fake + ".calls"); err != nil || string(calls) != wantCalls {
-				t.Fatalf("freshness calls = %q, %v", calls, err)
-			}
-		})
-	}
-}
-
-func TestDeferredFailureAfterSymlinkRepair(t *testing.T) {
-	for _, name := range []string{"agents.yaml", ".agents"} {
-		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			hook := installTestHook(t, root, "")
-			t.Setenv("ACR_STATE_HOME", t.TempDir())
-			fake := filepath.Join(root, "acr")
-			const check = "#!/usr/bin/env bash\nset -euo pipefail\nif test -L \"$4/$ACR_TEST_ENTRY\"; then echo 'Replace the symlink'; exit 1; fi\n"
-			if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("ACR_BIN", fake)
-			t.Setenv("ACR_TEST_ENTRY", name)
-			link := filepath.Join(root, name)
-			target := filepath.Join(root, "saved")
-			if name == ".agents" {
-				if err := os.Mkdir(target, 0755); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := os.WriteFile(target, []byte("agents: [codex]\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(target, link); err != nil {
-				t.Fatal(err)
-			}
-			deferSessionNotice(t, root, hook, "--policy", "install")
-			// The repair preserves the original target and its contents.
-			if err := os.Remove(link); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Rename(target, link); err != nil {
-				t.Fatal(err)
-			}
-			if out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput(); err != nil || len(out) != 0 {
-				t.Fatalf("session after symlink repair: %q, %v", out, err)
-			}
-		})
-	}
-}
-
-func TestDeferredFailureFromOlderHook(t *testing.T) {
+func TestSessionReportsUnsupportedPython(t *testing.T) {
 	root := t.TempDir()
 	hook := installTestHook(t, root, "")
-	state := t.TempDir()
-	t.Setenv("ACR_STATE_HOME", state)
-	t.Setenv("ACR_BIN", "false")
+	shellEnv := filepath.Join(root, "old-python.sh")
+	// Run the version probe with the version tuple from an older interpreter.
+	const oldPython = `python3() {
+  if [[ "$2" == "-c" ]]; then command python3 -I -c "import sys; sys.version_info = (3, 8); $3"; else return 1; fi
+}
+`
+	if err := os.WriteFile(shellEnv, []byte(oldPython), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASH_ENV", shellEnv)
+	out := completedSession(t, hook)
+	if context := decodeSessionStartOutput(t, out).HookSpecificOutput.AdditionalContext; !strings.Contains(context, "Python 3.9 or later") {
+		t.Fatalf("unsupported interpreter notice: %q", context)
+	}
+}
+
+func TestSavedNoticeAndCurrentCheckReachSuccessiveSessions(t *testing.T) {
+	root := t.TempDir()
+	hook := installTestHook(t, root, "")
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	child := filepath.Join(root, "acr")
+	if err := os.WriteFile(child, []byte("#!/bin/sh\ncat \"$4/agents.yaml\" >&2\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_BIN", child)
 	project := filepath.Join(root, "agents.yaml")
-	if err := os.WriteFile(project, []byte("agents: [codex]\n"), 0600); err != nil {
+	if err := os.WriteFile(project, []byte("first failure"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	deferSessionNotice(t, root, hook)
-	files, err := filepath.Glob(filepath.Join(state, "freshness", "*", "*", "notice"))
-	if err != nil || len(files) != 1 {
-		t.Fatalf("deferred notice = %v, %v", files, err)
-	}
-	raw, err := os.ReadFile(files[0])
-	if err != nil {
+	if err := os.WriteFile(project, []byte("second failure"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var record map[string]any
-	if err := json.Unmarshal(raw, &record); err != nil || record["schema_version"] != float64(3) {
-		t.Fatalf("saved failure = %s, %v", raw, err)
+	// A second closed host must leave the first notice available for delivery.
+	deferSessionNotice(t, root, hook)
+	for _, want := range []string{"first failure", "second failure"} {
+		out := completedSession(t, hook)
+		context := decodeSessionStartOutput(t, out).HookSpecificOutput.AdditionalContext
+		if !strings.HasSuffix(context, "From an earlier session's check. The project may have changed since:\n"+want) {
+			t.Fatalf("session context = %q, want saved %q", context, want)
+		}
+		t.Setenv("ACR_BIN", "true")
 	}
-	info, err := os.Stat(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record["schema_version"] = 2
-	record["inputs"] = []any{[]int64{info.Size(), info.ModTime().UnixNano()}, map[string]int{"errno": 2}}
-	raw, err = json.Marshal(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(files[0], raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ACR_BIN", "/bin/echo")
-	if out, err := exec.Command("/bin/bash", hook).CombinedOutput(); err != nil || !strings.Contains(string(out), "freshness run --project") || strings.Contains(string(out), "exited 1") {
-		t.Fatalf("session after old failure: %q, %v", out, err)
+	if out := completedSession(t, hook); len(out) != 0 {
+		t.Fatalf("silent check left a notice: %s", out)
 	}
 }
 
-func TestDeferredOutdatedFailureAfterLockRepair(t *testing.T) {
-	root := t.TempDir()
-	hook := installTestHook(t, root, "")
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	fake := filepath.Join(root, "acr")
-	const check = "#!/usr/bin/env bash\nset -euo pipefail\nif test ! -e \"$4/.agents/registry.lock\"; then echo 'Could not read the lock' >&2; exit 1; fi\n"
-	if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
-		t.Fatal(err)
+// Keep a copy of the output descriptor until the background worker exits.
+func completedSession(t *testing.T, hook string, args ...string) []byte {
+	t.Helper()
+	cmd := exec.Command("/bin/bash", append([]string{"-c", `exec 4>&1; exec /bin/bash "$@"`, "bash", hook}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("session: %s, %v", out, err)
 	}
-	t.Setenv("ACR_BIN", fake)
-	if err := os.Mkdir(filepath.Join(root, ".agents"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	deferSessionNotice(t, root, hook, "--policy", "outdated")
-	if err := os.WriteFile(filepath.Join(root, ".agents", "registry.lock"), []byte("schemaVersion: 2\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("/bin/bash", hook, "--policy", "outdated").CombinedOutput(); err != nil || len(out) != 0 {
-		t.Fatalf("session after lock update: %q, %v", out, err)
-	}
-}
-
-func TestDeferredUpdateWithStateWriteFailure(t *testing.T) {
-	root := t.TempDir()
-	hook := installTestHook(t, root, "")
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	fake := filepath.Join(root, "acr")
-	const check = `#!/usr/bin/env bash
-set -euo pipefail
-echo 'freshness_outdated: one plugin can be updated'
-echo 'freshness_state_unwritable: fix ACR_STATE_HOME permissions' >&2
-exit 1
-`
-	if err := os.WriteFile(fake, []byte(check), 0755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ACR_BIN", fake)
-	deferSessionNotice(t, root, hook, "--policy", "outdated")
-	if err := os.WriteFile(filepath.Join(root, "agents.yaml"), []byte("agents: [codex]\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command("/bin/bash", hook, "--policy", "outdated").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "fix ACR_STATE_HOME permissions") {
-		t.Fatalf("session after state-write failure: %q, %v", out, err)
-	}
+	return out
 }
 
 func TestSessionRetriesAfterBusyProject(t *testing.T) {
@@ -358,7 +239,7 @@ func installTestHook(t *testing.T, root, cancelGrace string) string {
 		// Expire the check after its child signals that the handler is ready.
 		body = bytes.Replace(body, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = 0"), 1)
 		body = bytes.Replace(body, []byte("CANCEL_GRACE = 5"), []byte("CANCEL_GRACE = "+cancelGrace), 1)
-		body = bytes.Replace(body, []byte("start_new_session=True)"), []byte("start_new_session=True)\n        check.stdout.readline()"), 1)
+		body = bytes.Replace(body, []byte("start_new_session=True)"), []byte("start_new_session=True)\n    os.read(check.stdout.fileno(), 6)"), 1)
 	}
 	if err := os.WriteFile(path, body, 0755); err != nil {
 		t.Fatal(err)
@@ -380,7 +261,7 @@ func deferSessionNotice(t *testing.T, root, path string, args ...string) {
   return 1
 }
 python3() {
-  builtin read -r release <&3
+  if [[ "$2" == "-" ]]; then builtin read -r release <&3; fi
   command python3 "$@"
 }
 `
@@ -419,7 +300,7 @@ func TestStalledCheckReleasesNextSession(t *testing.T) {
 	root := t.TempDir()
 	path := installTestHook(t, root, "0")
 	child := filepath.Join(root, "stalled")
-	const stalled = "#!/usr/bin/env python3\nimport signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint('ready', flush=True)\nsignal.pause()\n"
+	const stalled = "#!/usr/bin/env python3\nimport signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint('ready\\nchild diagnostic', flush=True)\nsignal.pause()\n"
 	if err := os.WriteFile(child, []byte(stalled), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -428,13 +309,11 @@ func TestStalledCheckReleasesNextSession(t *testing.T) {
 	deferSessionNotice(t, root, path)
 	t.Setenv("ACR_BIN", "/bin/echo")
 	installTestHook(t, root, "")
-	out, err := exec.Command("/bin/bash", path).CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "timed out") {
-		t.Fatalf("timeout notice: %q, %v", out, err)
+	if out := completedSession(t, path); !strings.Contains(string(out), "timed out") || !strings.Contains(string(out), "child diagnostic") {
+		t.Fatalf("timeout notice: %q", out)
 	}
-	out, err = exec.Command("/bin/bash", path).CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "freshness run --project") {
-		t.Fatalf("check after timeout: %q, %v", out, err)
+	if out := completedSession(t, path); !strings.Contains(string(out), "freshness run --project") {
+		t.Fatalf("check after timeout: %q", out)
 	}
 }
 
@@ -465,53 +344,16 @@ signal.pause()
 	deferSessionNotice(t, root, hook, "--policy", "install")
 	installTestHook(t, root, "")
 	t.Setenv("ACR_BIN", "true")
-	out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput()
-	if err != nil || strings.Contains(string(out), "Archive download cancelled") ||
-		!strings.Contains(string(out), "timed out") || !strings.Contains(string(out), " realize --project ") {
-		t.Fatalf("session after interrupted install: %q, %v", out, err)
-	}
-}
-
-func TestDeferredInstallNoticeAfterProjectChanges(t *testing.T) {
-	for _, test := range []struct {
-		name, output, exit string
-		kept               bool
-	}{
-		{"applied then state write failed", "restart_required: Restart Codex.\nfreshness_state_unwritable: fix permissions", "1", true},
-		{"failed before applying", "freshness_update_failed: run acr install file:../old", "1", false},
-		{"hold advice only", "dependency_hold_resumable: resume example", "0", false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			hook := installTestHook(t, root, "")
-			child := filepath.Join(root, "acr")
-			install := "#!/usr/bin/env bash\nset -euo pipefail\nmkdir \"$4/.agents\"\necho lock > \"$4/.agents/registry.lock\"\necho '" + test.output + "'\nexit " + test.exit + "\n"
-			if err := os.WriteFile(child, []byte(install), 0755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("ACR_STATE_HOME", t.TempDir())
-			t.Setenv("ACR_BIN", child)
-			deferSessionNotice(t, root, hook, "--policy", "install")
-			t.Setenv("ACR_BIN", "true")
-			out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput()
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, line := range strings.Split(test.output, "\n") {
-				if strings.Contains(string(out), line) != test.kept {
-					t.Errorf("next session kept %q = %t: %s", line, !test.kept, out)
-				}
-			}
-		})
+	out := completedSession(t, hook, "--policy", "install")
+	if !strings.Contains(string(out), "Archive download cancelled") ||
+		!strings.Contains(string(out), " outdated --project ") || !strings.Contains(string(out), " realize --project ") {
+		t.Fatalf("session after interrupted install: %q", out)
 	}
 }
 
 func TestOverlappingSessionPreservesRestartNotice(t *testing.T) {
 	root := t.TempDir()
 	hook := installTestHook(t, root, "")
-	if runtime.GOOS == "darwin" {
-		t.Setenv("PATH", "/usr/bin:"+os.Getenv("PATH"))
-	}
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	t.Setenv("ACR_TEST_HOOK", hook)
 	child := filepath.Join(root, "first-check")
@@ -530,9 +372,9 @@ echo 'restart_required: Restart Codex.'
 		t.Errorf("overlapping session: %q, %v", out, err)
 	}
 	t.Setenv("ACR_BIN", "true")
-	out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "restart_required: Restart Codex.") {
-		t.Fatalf("next session: %q, %v", out, err)
+	out := completedSession(t, hook, "--policy", "install")
+	if !strings.Contains(string(out), "restart_required: Restart Codex.") {
+		t.Fatalf("next session: %q", out)
 	}
 }
 
