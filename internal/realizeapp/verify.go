@@ -49,11 +49,24 @@ func editRecovery(path string, shared bool, command string) string {
 }
 
 func verify(ctx context.Context, projectDirectory string) (cli.Result, error) {
-	state, files, err := dependency.LoadStateFiles(projectDirectory)
+	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
 		return cli.Result{}, err
 	}
-	if !files[0].BeforeExists || !files[1].BeforeExists || !state.Project.TrackRealized ||
+	defer root.Close()
+	state, files, err := dependency.LoadRootStateFiles(root)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	if files[0].BeforeExists && !files[1].BeforeExists {
+		_, _, failure := prepareLocalLock(ctx, root, state)
+		if failure != nil {
+			failure.Code, failure.ExitCode = "tracked_realization_unverified", cli.ExitChanges
+			return cli.Result{}, failure
+		}
+		return cli.Result{}, verifyError(nil, "%s is missing. Run %s", dependency.LockFilename, cli.ProjectCommand(projectDirectory, "acr", "realize"))
+	}
+	if !files[0].BeforeExists || !state.Project.TrackRealized ||
 		state.Lock.Realization == nil || state.Lock.RealizationHash == "" {
 		const cause = "no complete tracked realization was recorded"
 		const checkout = "use a checkout containing agents.yaml, .agents/registry.lock and the realized files"

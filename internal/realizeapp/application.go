@@ -163,6 +163,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return output, failure
 	}
 	message := realizationMessage(mode, result)
+	if result.RebuiltLock {
+		message = "Rebuilt " + dependency.LockFilename + " from verified local sources.\n" + message
+	}
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
@@ -497,6 +500,9 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	command := invocation.Command
 	var usage *cli.Error
 	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_failed" || usage.Code == "realization_conflict") {
+		return usage
+	}
+	if usage != nil && usage.Actionable && dependency.LocalCLIError(usage.Cause) != nil {
 		return usage
 	}
 	if duplicate := duplicateConfigRefusal(ctx, err, command, "Nothing was written."); duplicate != nil {

@@ -186,3 +186,17 @@ func ChangeLocalRemoval(project, source string, operation func() error) error {
 func changeLocalAuthorization(project, source string, next *localAuthorization, operation func() error) error {
 	return changeLocalAuthorizationWith(project, source, next, operation, writeAuthorization)
 }
+
+// UnavailableLocalPaths lists every local directory that cannot be used with
+// this checkout's current grants. Inspecting a declaration never grants access.
+func (project Project) UnavailableLocalPaths(directory string) []string {
+	var missing []string
+	for _, declaration := range project.Dependencies {
+		if declaration.Requested == RequestedLocal {
+			if _, err := authorizeLocal(directory, declaration); err != nil {
+				missing = append(missing, declaration.Path)
+			}
+		}
+	}
+	return missing
+}

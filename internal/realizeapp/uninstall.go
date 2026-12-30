@@ -104,15 +104,15 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 		defer func() { err = errors.Join(err, project.Close()) }()
 	}
 	state, before, loadErr := dependency.LoadRootStateForEdit(root)
-	if loadErr != nil && !dependency.LockMatchesRollbackProject(root) {
-		state.Project, err = dependency.LoadProject(root.Name())
-		if err != nil {
-			return UninstallResult{}, loadErr
+	missingLock := loadErr == nil && !before[1].BeforeExists
+	if missingLock || loadErr != nil && !dependency.LockMatchesRollbackProject(root) {
+		if loadErr != nil {
+			state.Project, err = dependency.LoadProject(root.Name())
+			if err != nil {
+				return UninstallResult{}, loadErr
+			}
 		}
 		return UninstallResult{}, uninstallLockError(ctx, root.Name(), state.Project, source, dryRun, lockOnly, loadErr)
-	}
-	if loadErr == nil && !before[1].BeforeExists {
-		return UninstallResult{}, uninstallLockError(ctx, root.Name(), state.Project, source, dryRun, lockOnly, nil)
 	}
 	if runtime.GOOS == "windows" {
 		if err := dependency.CheckWindowsProjectTransactions(root); err != nil {

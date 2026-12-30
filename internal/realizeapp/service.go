@@ -124,6 +124,7 @@ type Result struct {
 	Agents          []string                     `json:"agents"`
 	Plan            realize.Plan                 `json:"plan"`
 	Notices         []adapter.Notice             `json:"notices,omitempty"`
+	RebuiltLock     bool                         `json:"rebuiltLock,omitempty"`
 	RolledBack      bool                         `json:"rolledBack,omitempty"`
 
 	dependencyRecovery string
@@ -193,7 +194,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			} else if err := dependency.CheckRootStateFiles(root, admitted); err != nil {
 				return Result{}, err
 			}
-		} else {
+		} else if !standaloneLockRecovery(root, invocation) {
 			rolledBack, err = service.recoverForApply(ctx, project, nil, nil)
 			if err != nil {
 				return Result{RolledBack: rolledBack}, err
@@ -247,6 +248,19 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		result.dependencyRecovery = dependency.RecoveryAdvice(root.Name(), state)
 	}
 	return result, err
+}
+
+// A missing-lock rebuild checks all local grants and inputs before the engine
+// may clean staging. A pending journal goes through its own recovery protocol.
+func standaloneLockRecovery(root *os.Root, invocation *cli.Invocation) bool {
+	if invocation == nil || invocation.Command != cli.CommandRealize {
+		return false
+	}
+	if _, err := root.Lstat(dependency.LockFilename); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	_, err := realize.InspectRootTransactions(root)
+	return err == nil
 }
 
 // admitWindows checks exact state and packages before claiming a clean
@@ -384,6 +398,17 @@ func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, proje
 
 func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery, invocation *cli.Invocation) (result Result, err error) {
 	projectDirectory := root.Name()
+	var recoveryHash string
+	if invocation != nil && invocation.Command == cli.CommandRealize && len(expectedFiles) == 2 && !expectedFiles[1].BeforeExists && len(state.Project.Dependencies) > 0 {
+		if len(selected) != 0 || !reflect.DeepEqual(expected.Project, state.Project) {
+			return Result{}, missingLockFailure(root, state.Project, errors.New("Recovery requires the original project selection."), false)
+		}
+		var refusal *cli.Error
+		state, recoveryHash, refusal = prepareLocalLock(ctx, root, state)
+		if refusal != nil {
+			return Result{}, refusal
+		}
+	}
 	tracked := state.Project.TrackRealized
 	if tracked {
 		ctx = realize.WithoutGitExclusion(ctx)
@@ -985,8 +1010,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				return nil, err
 			}
 			if len(live.UnlockedLocalPaths()) != 0 {
-				if err := checkRecoveryReceipt(root, appliedBefore, merged); err != nil {
-					return nil, err
+				if _, _, problem := inspectRecoveryReceipt(root, appliedBefore, merged); problem != nil {
+					return nil, recoveryConflict(problem)
 				}
 			}
 		}
@@ -1025,6 +1050,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			// need not normalize the surviving lock's bytes or permissions.
 			files[1].Content, files[1].Mode = files[1].BeforeContent, files[1].BeforeMode
 		}
+		if recoveryHash != "" {
+			if contentDigest(lockData) != recoveryHash || realize.VerifyLedgerFiles(projectDirectory, merged) != nil {
+				return nil, missingLockFailure(root, state.Project, errors.New("The reconstructed lock differs from the last local realization."), false)
+			}
+		}
 		finalLedger, finalLock = merged, files[1].Content
 		if mode != realize.ModeApply || tracked {
 			return files, nil
@@ -1033,9 +1063,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return nil, err
 		}
+		var localLock []byte
+		if len(selected) == 0 && onlyLocal(state.Project) {
+			localLock = lockData
+		}
 		return append(files,
 			appliedIgnore(ignoreBefore, ignoreExists),
-			realize.AppliedReceiptState(appliedBefore, nextApplied, merged),
+			realize.AppliedReceiptState(appliedBefore, nextApplied, merged, localLock),
 		), nil
 	}
 	var plan realize.Plan
@@ -1079,7 +1113,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, SkillAliases: skillAliases, SkillLayout: skillLayout, EvidenceChanges: evidenceChanges, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
+	return Result{RebuiltLock: recoveryHash != "" && runErr == nil && mode == realize.ModeApply, Agents: agentIDs, SkillAliases: skillAliases, SkillLayout: skillLayout, EvidenceChanges: evidenceChanges, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {

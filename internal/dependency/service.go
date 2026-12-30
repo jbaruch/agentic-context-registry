@@ -746,8 +746,8 @@ func (state State) UnlockedLocalPaths() []string {
 	return paths
 }
 
-// ResolveMissingMigrationLocks fills gaps in a migration plan without refreshing unrelated packages.
-func (service *Service) ResolveMissingMigrationLocks(ctx context.Context, root string, state *State) error {
+// ResolveMissingPins resolves missing local and Tessl pins without refreshing other packages.
+func (service *Service) ResolveMissingPins(ctx context.Context, root string, state *State) error {
 	pending := State{Project: Project{Freshness: state.Project.Freshness}}
 	for _, declaration := range state.Project.Dependencies {
 		if (declaration.Requested == RequestedLocal || strings.HasPrefix(declaration.Source, "tessl:")) && lockFor(*state, declaration.Source) == nil {
