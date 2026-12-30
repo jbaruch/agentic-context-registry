@@ -576,7 +576,8 @@ func loadDependencyList(root string) (dependencyList, error) {
 // declaration counts a renderer needs to tell an empty project from one whose
 // latest dependencies were all checked and found current.
 type OutdatedReport struct {
-	recovery string
+	// Recovery names the prerequisite repair before any package action.
+	Recovery string `json:"-"`
 
 	// Declared counts every dependency in the project file.
 	Declared int
@@ -596,18 +597,30 @@ func (service *Service) Outdated(ctx context.Context, root string) ([]OutdatedDe
 	return report.Dependencies, nil
 }
 
+// SessionOutdated checks for updates only when the project can act on them.
+func (service *Service) SessionOutdated(ctx context.Context, root string) (OutdatedReport, error) {
+	return service.readOutdated(ctx, root, false)
+}
+
 // OutdatedReport is Outdated with the declaration counts retained.
 func (service *Service) OutdatedReport(ctx context.Context, root string) (OutdatedReport, error) {
+	return service.readOutdated(ctx, root, true)
+}
+
+func (service *Service) readOutdated(ctx context.Context, root string, includeBlockedRows bool) (OutdatedReport, error) {
 	root = cli.RecoveryProject(ctx, root)
 	list, err := loadDependencyList(root)
 	if err != nil {
 		return OutdatedReport{}, err
 	}
+	if list.recovery != "" && !includeBlockedRows {
+		return OutdatedReport{Recovery: list.recovery}, nil
+	}
 	return service.outdatedReport(ctx, root, list)
 }
 
 func (service *Service) outdatedReport(ctx context.Context, root string, list dependencyList) (OutdatedReport, error) {
-	report := OutdatedReport{Declared: len(list.rows), recovery: list.recovery}
+	report := OutdatedReport{Declared: len(list.rows), Recovery: list.recovery}
 	var result []OutdatedDependency
 	for _, status := range list.rows {
 		declaration := status.Declaration
@@ -655,7 +668,7 @@ func (service *Service) outdatedReport(ctx context.Context, root string, list de
 				item.Status, item.Hold = OutdatedHeld, cloneHold(hold)
 				if tagStrictlyNewer(version, hold.Rejected) {
 					item.Status = OutdatedBeyondBarrier
-					if report.recovery == "" {
+					if report.Recovery == "" {
 						item.describeResume(root)
 					}
 				}
@@ -705,7 +718,7 @@ func (service *Service) outdatedReport(ctx context.Context, root string, list de
 			item.Hold = cloneHold(declaration.Hold)
 			if decision.Notice != "" {
 				item.Status = OutdatedBeyondBarrier
-				if report.recovery == "" {
+				if report.Recovery == "" {
 					item.describeResume(root)
 					if !projectPolicy {
 						item.Notice, item.noticeText = decision.Notice, decision.NoticeText
