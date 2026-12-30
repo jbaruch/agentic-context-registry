@@ -271,6 +271,9 @@ func FormatCoexistenceText(report MigrationReport) string {
 		return fmt.Sprintf("Tessl finalization skipped, nothing to finalize (%s).\n%s", blocker.Code, diagnostic.AdviceText(advice))
 	}
 	var builder strings.Builder
+	if report.Mode == "coexistence" && len(report.Notes) == 1 && report.Notes[0].Code == CodeTesslNotInstalled {
+		return "Found tessl.json but the .tessl installation is missing. Nothing was written.\nTo migrate this project, restore the Tessl installation and retry.\n"
+	}
 	if report.Mode == "coexistence" && len(report.Project.Agents) == 0 && len(report.Notes)+len(report.Blockers)+len(report.Packages) == 0 {
 		return "No Tessl installation found in this project. Nothing to migrate or write.\n"
 	}

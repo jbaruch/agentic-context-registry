@@ -97,7 +97,8 @@ func TestRootSkillDiagnosticTokens(t *testing.T) {
 							if len(stderr) > 64<<10 || strings.Contains(stderr, "\nFAKE-TRUSTED-GUIDANCE") || strings.ContainsRune(stderr, '\x1b') || strings.Count(stderr, "Ask the publisher") != 1 {
 								t.Fatalf("unsafe coexistence diagnostic (%d bytes)", len(stderr))
 							}
-							for _, want := range []string{migrate.DiagnosticToken(identity), "1 of 2 Tessl packages", "Then run acr migrate tessl"} {
+							requireCommandLine(t, stderr, args...)
+							for _, want := range []string{migrate.DiagnosticToken(identity), "1 of 2 Tessl packages"} {
 								if !strings.Contains(stderr, want) {
 									t.Errorf("coexistence diagnostic missing %q", want)
 								}
@@ -259,6 +260,13 @@ func TestTesslMigrationOutcomes(t *testing.T) {
 	if exit != 0 || !strings.Contains(out, "No Tessl installation") {
 		t.Errorf("empty: %d %s %s", exit, out, stderr)
 	}
+	writeProjectFile(t, root, "tessl.json", `{"dependencies":{}}`)
+	for _, flags := range [][]string{nil, {"--dry-run"}} {
+		out, stderr, exit = runCLI(t, app, append(args, flags...)...)
+		if exit != 0 || !strings.Contains(out, "restore the Tessl installation") || strings.Contains(out, "applied") || strings.Contains(out, "blocked (0)") {
+			t.Errorf("manifest only %v: %d %s %s", flags, exit, out, stderr)
+		}
+	}
 	root = seedRootSkillConsumer(t)
 	args[3] = root
 	_, stderr, exit = runCLI(t, app, args...)
@@ -269,6 +277,14 @@ func TestTesslMigrationOutcomes(t *testing.T) {
 	_, stderr, exit = runCLI(t, app, args...)
 	if exit != 1 || !strings.Contains(stderr, ".agents/.gitignore") || strings.Contains(stderr, "No files changed") {
 		t.Errorf("partial ignore update: %d %s", exit, stderr)
+	}
+	const receipt = ".agents/.acr-applied.json"
+	if err := os.Remove(filepath.Join(root, receipt)); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, exit = runCLI(t, app, append(args, "--json")...)
+	if exit != cli.ExitOperational || !decodeAcceptanceEnvelope(t, stderr).Result.Wrote || readProjectFile(t, root, receipt) == "" {
+		t.Errorf("partial receipt repair: %d %s", exit, stderr)
 	}
 	_, stderr, exit = runCLI(t, app, append(args, "--finalize", "--dry-run")...)
 	if exit != 4 || !strings.Contains(stderr, "Nothing was removed") || strings.Count(stderr, "Ask the publisher") != 1 || strings.Contains(stderr, "blockers[]") {
@@ -282,8 +298,17 @@ func TestTesslMigrationOutcomes(t *testing.T) {
 	}
 	writeFile(t, root, "tessl.json", []byte(`{"dependencies":{"zeta/normal":{"version":"1.0.0"}}}`), 0644)
 	out, stderr, exit = runCLI(t, app, args...)
-	if exit != 0 || !strings.Contains(out, "Already migrated for codex. No files changed.") || !strings.Contains(out, "--finalize --dry-run") {
+	finalize := []string{"migrate", "tessl", "--project", root, "--non-interactive", "--vendor-unmapped", "--finalize"}
+	requireCommandLine(t, out, append(finalize, "--dry-run")...)
+	if exit != 0 || !strings.Contains(out, "Already migrated for codex. No files changed.") {
 		t.Errorf("rerun: %d %s %s", exit, out, stderr)
+	}
+	if err := os.Remove(filepath.Join(root, receipt)); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, exit = runCLI(t, app, args...)
+	if exit != 0 || strings.Contains(out, "No files changed") || readProjectFile(t, root, receipt) == "" {
+		t.Errorf("receipt repair: %d %s %s", exit, out, stderr)
 	}
 	writeFile(t, root, ".agents/.gitignore", []byte("# owner\n/registry.lock\n"), 0644)
 	out, stderr, exit = runCLI(t, app, args...)
@@ -291,6 +316,7 @@ func TestTesslMigrationOutcomes(t *testing.T) {
 		t.Errorf("ignore update: %d %s %s", exit, out, stderr)
 	}
 	out, stderr, exit = runCLI(t, app, append(args, "--finalize", "--dry-run")...)
+	requireCommandLine(t, out, finalize...)
 	if exit != 0 || !strings.Contains(out, "Nothing was written or removed.") || strings.Contains(out, "Removed:") {
 		t.Errorf("preview: %d %s %s", exit, out, stderr)
 	}

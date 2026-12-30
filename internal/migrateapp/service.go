@@ -615,10 +615,10 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		}
 		report.Notes = append(report.Notes, legacyNotes...)
 		report.DryRun = false
-		if op := applied.AppliedIgnoreChange; op.Path != "" {
+		for _, op := range applied.EvidenceChanges {
 			report.Plan.Operations = append(report.Plan.Operations, migrate.MigrationOperation{Kind: string(op.Kind), Path: filepath.ToSlash(op.Path)})
 		}
-		report.Wrote = len(vendors.Installs)+len(vendors.Retirements)+len(vendors.Cleanups) != 0 || applied.Plan.HasChanges() || applied.AppliedIgnoreChange.Path != ""
+		report.Wrote = len(vendors.Installs)+len(vendors.Retirements)+len(vendors.Cleanups)+len(applied.EvidenceChanges) != 0 || applied.Plan.HasChanges()
 	}
 	migrate.SortMigrationReport(&report)
 	return report, nil

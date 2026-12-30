@@ -111,7 +111,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 					}
 					if recorded := refusal.RecordedOptions; recorded.Repository != "" && invocation.Output != cli.OutputJSON {
 						invocation.Repository, invocation.PackageVersion = recorded.Repository, recorded.PackageVersion
-						failure.TextMessage += fmt.Sprintf("\nTo check the original conversion, run %s\nFor a different repository, start from a copy of the original Tessl package.", invocation.AuthorCommand())
+						failure.TextMessage += diagnostic.Textf("\nTo check the original conversion, run\n%s\nFor a different repository, start from a copy of the original Tessl package.", invocation.AuthorCommand())
 						return result, cli.NewActionableError(failure)
 					}
 					if refusal.Code == "unsupported_semantic_conversion" {
@@ -177,7 +177,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		failure := migrateCLIError(err)
 		if report.SchemaVersion == 0 {
 			if failure.Code == cli.CodeLocalSourceUnauthorized {
-				failure.TextMessage += "\nThen run " + string(invocation.AuthorCommand()) + "."
+				failure.TextMessage += diagnostic.Textf("\nThen run\n%s", invocation.AuthorCommand())
 			}
 			return cli.Result{}, failure
 		}
@@ -187,7 +187,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				if unmapped {
 					summary += "\n" + failure.TextMessage
 				} else {
-					summary += "\nThen run " + string(invocation.AuthorCommand()) + "."
+					summary += diagnostic.Textf("\nThen run\n%s", invocation.AuthorCommand())
 				}
 				failure.TextMessage = summary
 				return cli.Result{Value: report}, failure
@@ -203,7 +203,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	alreadyMigrated := !invocation.Finalize && !invocation.DryRun && !report.Wrote
 	if report.FinalizationReady && (previewedRemoval || alreadyMigrated) {
 		invocation.Finalize, invocation.DryRun = true, !invocation.Finalize
-		message += "Run " + string(invocation.AuthorCommand()) + ".\n"
+		message += diagnostic.Textf("Run\n%s\n", invocation.AuthorCommand())
 	}
 	return cli.Result{Message: message, Value: report}, nil
 }

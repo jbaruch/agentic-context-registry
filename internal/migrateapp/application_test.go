@@ -17,6 +17,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -591,16 +592,25 @@ func mapsEqual(left, right map[string]string) bool {
 	return true
 }
 
+func requireCommandLine(t *testing.T, output string, args ...string) {
+	t.Helper()
+	want := string(diagnostic.ShellCommand(append([]string{"acr"}, args...)...))
+	if !strings.Contains(output, "\n"+want+"\n") {
+		t.Errorf("missing standalone command %q in %q", want, output)
+	}
+}
+
 func TestRepositoryRetryKeepsVersion(t *testing.T) {
 	root := seedPlugin(t)
 	app := NewApplication(nil, "test")
 	const repo = "https://github.com/destination/nebula"
-	args := []string{"migrate", "tessl-plugin", "--project", root, "--acr-only", "--repository", repo, "--package-version", "2.1.0"}
+	args := []string{"migrate", "tessl-plugin", ".", "--project", root, "--acr-only", "--repository", repo, "--package-version", "2.1.0"}
 	if _, stderr, exit := runCLI(t, app, args...); exit != 0 {
 		t.Fatal(stderr)
 	}
 	_, stderr, exit := runCLI(t, app, "migrate", "tessl-plugin", "--project", root, "--acr-only", "--repository", "https://github.com/example/changed", "--dry-run")
-	if exit == 0 || !strings.Contains(stderr, "acr migrate tessl-plugin") || !strings.Contains(stderr, "--repository '"+repo+"' --package-version 2.1.0") || !strings.Contains(stderr, "--dry-run") || !strings.Contains(stderr, root) {
+	requireCommandLine(t, stderr, append(args, "--dry-run")...)
+	if exit == 0 {
 		t.Fatalf("retry: %d %s", exit, stderr)
 	}
 }

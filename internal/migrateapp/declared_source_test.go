@@ -115,7 +115,8 @@ func TestMissingLocalLockProtectsEdits(t *testing.T) {
 			t.Setenv("ACR_STATE_HOME", t.TempDir())
 		}
 		_, stderr, exit := runCLI(t, app, args...)
-		if exit != cli.ExitOperational || !strings.Contains(stderr, "acr install ./package --project '"+root+"'") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
+		requireCommandLine(t, stderr, args...)
+		if exit != cli.ExitOperational || !strings.Contains(stderr, "\nacr install ./package --project '"+root+"'\n") || !reflect.DeepEqual(before, hashTreeWithModes(t, root)) {
 			t.Errorf("missing lock %s: %d %s", mode, exit, stderr)
 		}
 	}
