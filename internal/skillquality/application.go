@@ -59,7 +59,8 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 		failure.TextMessage += "\n" + retry
 		failure.Message += "; " + retry
 	}
-	if result.Message != "" {
+	// A failed review can carry only its usage.
+	if result.Value != nil && (err == nil || result.Message != "") {
 		result.Message = renderSkillRows([]skillRow{newSkillRow(invocation.SkillPath, result, err)})
 	}
 	return result, err

@@ -562,7 +562,8 @@ echo '` + tc.event + `'
 				t.Fatalf("invalid fake PIDs %q", data)
 			}
 			for _, pid := range []int{-leader, child} {
-				for deadline := time.Now().Add(time.Second); syscall.Kill(pid, 0) == nil && time.Now().Before(deadline); {
+				// macOS reports EPERM while a killed group waits to be reaped.
+				for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) != syscall.ESRCH && time.Now().Before(deadline); {
 					time.Sleep(time.Millisecond)
 				}
 				if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
@@ -634,8 +635,8 @@ func TestProjectReviewFailureCause(t *testing.T) {
 		{"antigravity", "agy", fmt.Sprintf(`{"event":"result","result":{"status":"SUCCESS","response":%s}}`, answer), `{"event":"result","result":{"status":"ERROR"}}`},
 		{"cursor", "cursor-agent", result, `{"type":"error"}`},
 	} {
-		for _, scenario := range []string{"named", "duplicate", "unnamed", "crashed", "inventory"} {
-			if scenario == "inventory" && tc.exe != "claude" {
+		for _, scenario := range []string{"named", "duplicate", "unnamed", "crashed", "session error", "inventory"} {
+			if scenario == "inventory" && tc.exe != "claude" || scenario == "session error" && tc.exe != "copilot" {
 				continue
 			}
 			t.Run(tc.runner+"/"+scenario, func(t *testing.T) {
@@ -662,6 +663,9 @@ func TestProjectReviewFailureCause(t *testing.T) {
 					wantCode = "review_response_invalid"
 				case "inventory":
 					stream, warning = `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`, ""
+				case "session error":
+					stream = "malformed\n" + `{"type":"session.error","data":{"message":"service interrupted"}}` + "\n" + `{"type":"result","exitCode":0}`
+					warning, status = "", 0
 				case "crashed":
 					stream, warning = "malformed", "connection reset"
 				case "unnamed":
