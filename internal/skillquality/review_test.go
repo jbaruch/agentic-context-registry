@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -364,13 +363,20 @@ func TestConcisionNonblankShare(t *testing.T) {
 
 func TestTooManySectionsStopBeforeTheRunner(t *testing.T) {
 	project := t.TempDir()
-	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), strings.Repeat("# A\n", 3000))
-	launched := filepath.Join(t.TempDir(), "launched")
-	path := claudeScript(t, "echo > '"+launched+"'\n")
-	exit, stdout, stderr := runReviewFixture(t, filepath.Dir(path), project, "", "demo", "--runner", "claude")
-	if _, err := os.Stat(launched); exit != 1 || stdout != "" || !os.IsNotExist(err) ||
-		!strings.Contains(stderr, "3000 headed sections are too many to review; split the skill or merge sections") {
-		t.Fatalf("exit %d, launched %v, stderr %s", exit, err, stderr)
+	skill := filepath.Join(project, "demo", "SKILL.md")
+	calls := 0
+	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
+		calls++
+		return nil, "", errors.New("runner reached")
+	})}
+	writeFile(t, skill, strings.Repeat("# A\n", 1200))
+	_, stderr := runQuality(t, app, project, 1, "review", "demo", "--runner", "claude")
+	if calls != 0 || !strings.Contains(stderr, "1200 headed sections are too many to review; split the skill or merge sections") {
+		t.Fatalf("%d runner calls, stderr %s", calls, stderr)
+	}
+	writeFile(t, skill, strings.Repeat("# A\n", 1000))
+	if _, stderr = runQuality(t, app, project, 1, "review", "demo", "--runner", "claude"); calls != 1 {
+		t.Fatalf("%d runner calls, stderr %s", calls, stderr)
 	}
 }
 

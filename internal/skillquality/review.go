@@ -155,7 +155,7 @@ func reviewPrompt(lines []string) ([]byte, error) {
 	for _, s := range sections {
 		answers += len(fmt.Sprintf(`{"start":%d,"needed":"yes"},`, s.Start))
 	}
-	if answers > maxResponseBytes {
+	if answers > maxResponseBytes/2 { // Leave half for reasons and the other answers.
 		return nil, fmt.Errorf("%d headed sections are too many to review; split the skill or merge sections", len(sections))
 	}
 	numbered := make([]sourceLine, len(lines))
