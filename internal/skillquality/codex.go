@@ -4,19 +4,23 @@ import (
 	"context"
 	json "encoding/json/v2"
 	"errors"
+	"regexp"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 var errCodexActivity = errors.New("Codex reported a tool, error, or unexpected activity")
 
+// Codex can switch models by itself and says so only in this message.
+var codexReroute = regexp.MustCompile(`^model rerouted: \S+ -> (\S+)`)
+
 type codexRunner struct {
 	input *cli.Invocation
 }
 
 func (r codexRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage) ([]byte, string, error) {
-	// exec's thread.started event omits the model. Select one explicitly and
-	// reject reroute notifications so the JSON result identifies the scorer.
+	// exec's thread.started event omits the model. Select one explicitly so the
+	// JSON result identifies the scorer.
 	model := r.input.SkillReviewModel
 	if model == "" {
 		// Recheck availability quarterly and when updating the supported Codex CLI.
@@ -51,13 +55,19 @@ func (r *agentReview) codexEvent(kind string, line []byte) error {
 	case "item.completed":
 		var e struct {
 			Item struct {
-				Type  string `json:"type"`
-				Phase string `json:"phase"`
-				Text  string `json:"text"`
+				Type    string `json:"type"`
+				Phase   string `json:"phase"`
+				Text    string `json:"text"`
+				Message string `json:"message"`
 			} `json:"item"`
 		}
 		if json.Unmarshal(line, &e) != nil {
 			return errInvalidResponse
+		}
+		if e.Item.Type == "error" {
+			if match := codexReroute.FindStringSubmatch(e.Item.Message); match != nil {
+				r.model = match[1]
+			}
 		}
 		if e.Item.Type == "agent_message" && e.Item.Phase != "commentary" {
 			if !r.turn || r.answered || r.done {

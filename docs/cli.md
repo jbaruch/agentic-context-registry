@@ -483,9 +483,9 @@ same text, so read the cited evidence when a score is near your pass mark.
 Valid low scores exit 0. Apply your own threshold. Native failures and
 five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable
 response exits 1 with `review_response_invalid`. On success or failure, JSON
-includes the latest reported `result.usage` and `result.total_cost_usd`,
-even when the CLI never emits a terminal receipt. A failed review can carry
-accounting alone. For project runs, read `result.skills[].result` and check for
+includes the latest `result.usage` and `result.total_cost_usd` the agent
+reported. A run that stops early can cost more than it reported. A failed
+review can carry accounting alone. For project runs, read `result.skills[].result` and check for
 per-skill errors.
 
 ## Package evals

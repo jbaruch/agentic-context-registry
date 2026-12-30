@@ -26,6 +26,7 @@ func TestCodexNativeReview(t *testing.T) {
 		exit         int
 	}{
 		{"success", start + `{"type":"error","message":"Reconnecting... 1/5"}` + "\n" + string(message) + end, 0},
+		{"native reroute", start + `{"type":"item.completed","item":{"type":"error","message":"model rerouted: fixture-model -> fallback-model (HighRiskCyberActivity)"}}` + "\n" + string(message) + end, 0},
 		{"default model", start + string(message) + end + `{"type":"ui_progress"}`, 0},
 		{"invalid answer", start + `{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}` + end, 0},
 		{"malformed", start + "{broken", 0},
@@ -72,7 +73,7 @@ printf '%s\n' "$@" > "$0.args"
 				options = append(options, "--model", model)
 			}
 			code, stdout, stderr := runReviewFixture(t, dir, project, mode, options...)
-			if tc.name != "success" && tc.name != "default model" {
+			if tc.name != "success" && tc.name != "native reroute" && tc.name != "default model" {
 				expected := "review_runner_unavailable"
 				if (tc.name == "invalid answer" || tc.name == "tool attempt") && !strings.Contains(stderr, `"usage":{"cached_input_tokens":7}`) {
 					t.Fatal(stderr)
@@ -88,8 +89,12 @@ printf '%s\n' "$@" > "$0.args"
 				}
 				return
 			}
+			reported := model
+			if tc.name == "native reroute" {
+				reported = "fallback-model"
+			}
 			if code != 0 || len(stderr) != 0 || !strings.Contains(stdout, `"runner":"codex"`) ||
-				!strings.Contains(stdout, `"model":"`+model+`"`) {
+				!strings.Contains(stdout, `"model":"`+reported+`"`) {
 				t.Fatalf("review returned %d: %s %s", code, stdout, stderr)
 			}
 			checkFixtureScores(t, json.RawMessage(stdout))
