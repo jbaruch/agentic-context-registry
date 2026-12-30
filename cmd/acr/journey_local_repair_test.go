@@ -61,7 +61,21 @@ func TestLocalMissingFileStepsConverge(t *testing.T) {
 				if command == "uninstall" {
 					args = append(args, "github:local/sibling")
 				}
+				follow := func(step string, want int) string {
+					t.Helper()
+					fields := strings.Fields(strings.ReplaceAll(step, "'", ""))
+					return project.runExact(want, fields[1:]...).stderr
+				}
 				refusal := project.run(1, args...).stderr
+				steps := printedCommand.FindAllStringSubmatch(refusal, -1)
+				if !authorized {
+					// Only the explicit install it prints may read the directory.
+					if strings.Contains(refusal, "sibling.md") || len(steps) == 0 || !strings.Contains(steps[0][1], "--lock-only") {
+						t.Fatalf("unauthorized refusal does not print only the authorization step:\n%s", refusal)
+					}
+					refusal = follow(steps[0][1], 1)
+					steps = append(printedCommand.FindAllStringSubmatch(refusal, -1), steps[1:]...)
+				}
 				if !strings.Contains(refusal, `rules/sibling.md" does not exist`) || !strings.Contains(refusal, "Nothing was written") {
 					t.Fatalf("refusal does not lead with the cause:\n%s", refusal)
 				}
@@ -71,13 +85,11 @@ func TestLocalMissingFileStepsConverge(t *testing.T) {
 				if err := os.WriteFile(rule, contents, 0o644); err != nil {
 					t.Fatal(err)
 				}
-				steps := printedCommand.FindAllStringSubmatch(refusal, -1)
-				if len(steps) == 0 || !authorized && !strings.Contains(steps[0][1], "--lock-only") {
+				if len(steps) == 0 {
 					t.Fatalf("refusal prints no usable steps:\n%s", refusal)
 				}
 				for _, step := range steps {
-					fields := strings.Fields(strings.ReplaceAll(step[1], "'", ""))
-					project.runExact(0, fields[1:]...)
+					follow(step[1], 0)
 				}
 			})
 		}
@@ -106,4 +118,48 @@ func TestInstallUnusableLocalDirectory(t *testing.T) {
 	reverify2Put(t, source, "agent-plugin.yaml", "x: [\n", 0o644)
 	refuse("yaml: line 2")
 	project.assertUnchanged(before, "refused local installs")
+}
+
+// A committed local row can name any directory on this machine. Until an
+// explicit install authorizes it, no other command may open anything inside it.
+func TestImplicitCommandsLeaveUnauthorizedLocalUnread(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory without permission")
+	}
+	project := newJourneyProject(t, nil)
+	private, sibling := t.TempDir(), t.TempDir()
+	for source, fullName := range map[string]string{private: "local/private", sibling: "local/sibling"} {
+		if err := dependency.ExtractPackageArchive(newJourneySmallPackage(t, fullName, "1.0.0").archive, source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project.run(0, "install", "file:"+private, "--agent", "codex", "--freshness", "none", "--non-interactive")
+	grant := localAuthorizations(t, project.stateHome)
+	project.run(0, "install", "file:"+sibling, "--non-interactive")
+	for record := range grant {
+		if err := os.Remove(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Any read inside the directory now fails; a stat of the directory does not.
+	if err := os.Chmod(private, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(private, 0o755) })
+	for _, args := range [][]string{
+		{"list"}, {"list", "--json"}, {"outdated"}, {"outdated", "--json"}, {"check"}, {"update"},
+		{"freshness", "run", "--policy", "outdated"}, {"uninstall", "github:local/sibling"}, {"uninstall", "github:local/private"},
+	} {
+		var stdout, stderr strings.Builder
+		runWith(project.composedClient(), strings.NewReader(""), &stdout, &stderr, append(args, "--project", project.root), project.freshness...)
+		output := stdout.String() + stderr.String()
+		if strings.Contains(output, "permission denied") || strings.Contains(strings.ToLower(output), "fix the local package") {
+			t.Fatalf("acr %v read the unauthorized directory:\n%s", args, output)
+		}
+		if args[0] != "uninstall" || args[1] != "github:local/private" {
+			if !strings.Contains(output, "not authorized") || !strings.Contains(output, "--lock-only") {
+				t.Fatalf("acr %v does not print the authorization step:\n%s", args, output)
+			}
+		}
+	}
 }

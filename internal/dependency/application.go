@@ -628,11 +628,9 @@ func (status *DependencyStatus) problem(project string) (problem, authorize stri
 				authorize = "To authorize and refresh this directory, run " + repairCommand(project, local)
 			}
 			err = fmt.Errorf("local directory %q is not authorized on this machine", d.Path)
+			// A stat only: nothing inside an unauthorized directory is read.
 			if _, pathErr := localRoot(project, d.Path); pathErr != nil {
 				err = fmt.Errorf("local directory %q is missing or inaccessible. Restore the local directory first", d.Path)
-			} else if broken := localLoadError(project, d.Path); broken != nil {
-				err = fmt.Errorf("fix the local package at %q first: %s", d.Path, diagnostic.Escape(broken.Error()))
-				authorize = strings.Replace(authorize, "To authorize", "After that, to authorize", 1)
 			}
 		}
 		status.LocalAuthorization, status.localAuthorizationText = localNotice(d, status.Locked != nil, err)
