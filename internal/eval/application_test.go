@@ -209,6 +209,10 @@ func TestEvalRunnerSelection(t *testing.T) {
 		t.Fatalf("runner alias: %d %s %s", code, out, errout)
 	}
 	write(t, bin, "claude", "#!/bin/sh\nexit 1\n")
+	code, out, _ = invokeWithEnv(t, env, dir, "--runner", "claude")
+	if code != 0 || !strings.HasSuffix(strings.TrimSpace(out), "calls with acr eval "+dir+" --run --runner claude-code") {
+		t.Errorf("preview must end with the command that starts the run: %d %s", code, out)
+	}
 	code, _, errout = invokeWithEnv(t, env, dir, "--run", "--runner", "unknown")
 	if code != cli.ExitUsage || !strings.Contains(errout, "claude-code codex cursor antigravity grok copilot") || !strings.Contains(errout, "acr eval "+dir+" --runner claude-code") || strings.Contains(errout, "--run ") {
 		t.Fatalf("unknown runner: %d %s", code, errout)

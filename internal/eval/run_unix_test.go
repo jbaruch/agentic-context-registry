@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
@@ -29,7 +30,7 @@ func commitFixture(t *testing.T, dir string) {
 
 const fakeCLI = `#!/bin/bash
 set -euo pipefail
-if [[ "$1" == --version ]]; then echo '2.1.314 (Claude Code)'; exit 0; fi
+if [[ "$1" == --version ]]; then [[ -z "${ANTHROPIC_API_KEY:-}" ]] || exit 9; echo '2.1.314 (Claude Code)'; exit 0; fi
 bin="${0%/*}"
 args=" $* "
 if [[ "$*" == *"--restricted"* ]]; then
@@ -417,6 +418,17 @@ func TestVerdictRejectsInvalidSets(t *testing.T) {
 	}
 }
 
+func TestUnstartedCallIsNotCounted(t *testing.T) {
+	for _, cause := range []error{errWorkspace, agentexec.ErrStart} {
+		r := runReport{Repeats: 3}
+		err := r.evaluate(t.Context(), t.TempDir(), t.TempDir(), []scenario{{ID: "a", Criteria: []criterion{{"a", 1}}}},
+			func(context.Context, invocation) (invocationResult, error) { return invocationResult{}, cause })
+		if err == nil || r.Invocations != 0 {
+			t.Errorf("%v: %d calls started, %v", cause, r.Invocations, err)
+		}
+	}
+}
+
 func TestVerdictReadsIntroducedObject(t *testing.T) {
 	const object = `{"criteria":[{"id":"a","met":true}]}`
 	for _, text := range []string{object, "I'll grade the answer." + object, "```json\n" + object + "\n```"} {
@@ -424,7 +436,7 @@ func TestVerdictReadsIntroducedObject(t *testing.T) {
 			t.Errorf("%q: %+v, %v", text, g, err)
 		}
 	}
-	for _, text := range []string{object + " or " + object, "[" + object + "]", object + "\nCorrection: a is not met."} {
+	for _, text := range []string{object + " or " + object, "[" + object + "]", object + "\nCorrection: a is not met.", object + "`", "```json\n" + object + "\n```\n```"} {
 		if _, err := verdict(text, []criterion{{"a", 1}}); !errors.Is(err, errVerdict) {
 			t.Errorf("accepted %s: %v", text, err)
 		}

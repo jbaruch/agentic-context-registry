@@ -29,7 +29,11 @@ func verdict(text string, criteria []criterion) (grade, error) {
 	}
 	// Some agents introduce or fence the object. Text after it may correct the verdict, so it fails.
 	if start := strings.Index(text, "{"); start >= 0 && !strings.Contains(text[:start], "[") {
-		text = strings.TrimRight(text[start:], "`\n\r\t ")
+		fenced := strings.Contains(text[:start], "```")
+		text = strings.TrimSpace(text[start:])
+		if fenced {
+			text = strings.TrimSuffix(text, "```")
+		}
 	}
 	if json.Unmarshal([]byte(text), &response, json.RejectUnknownMembers(true)) != nil || len(response.Criteria) != len(criteria) {
 		return grade{}, errVerdict

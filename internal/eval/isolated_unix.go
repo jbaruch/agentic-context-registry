@@ -48,9 +48,6 @@ func evalVersion(ctx context.Context, executable, template, name string) (string
 	if name == "GitHub Copilot CLI" {
 		env = append(env, copilotEnv(probe)...)
 	}
-	if name == "Claude Code" {
-		env = append(os.Environ(), env...)
-	}
 	data, err := agentexec.Capture(ctx, probe, exe, env, 1024, args...)
 	version := strings.TrimSpace(string(data))
 	switch name {

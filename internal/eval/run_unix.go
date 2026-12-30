@@ -148,6 +148,9 @@ func (r *runReport) evaluate(ctx context.Context, workspace, template string, sc
 			r.Invocations++
 			out, err := invoke(ctx, in)
 			if err != nil {
+				if errors.Is(err, errWorkspace) || errors.Is(err, agentexec.ErrStart) {
+					r.Invocations-- // No agent started.
+				}
 				return out, err
 			}
 			id := out.model

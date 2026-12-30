@@ -129,6 +129,10 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 			}
 			out.WriteString(n.Message)
 		}
+		if input.EvalRunner != "" && slices.Contains(p.Runners, input.EvalRunner) {
+			input.EvalRun = true
+			fmt.Fprintf(&out, "\n\nStart these %d calls with %s", calls, input.AuthorCommand())
+		}
 		notices = nil
 	}
 	return cli.Result{Message: strings.TrimSpace(out.String()), Value: p, Notices: notices}

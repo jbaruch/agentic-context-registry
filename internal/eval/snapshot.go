@@ -98,7 +98,7 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 		if source != "." {
 			args = append(args, "-C", source)
 		}
-		check := diagnostic.ShellCommand(append(args, "diff", "HEAD", "--", name)...)
+		check := diagnostic.ShellCommand(append(args, "status", "--short", "--", name)...)
 		return cli.Error{ExitCode: cli.ExitOperational, Code: "operation_failed", Cause: errDirty, Actionable: true}.
 			WithMessage("Eval requires committed inputs. Check %q. No calls started or results written.\n%s\nAfter resolving changes, preview with %s",
 				name, check, diagnostic.ShellCommand("acr", "eval", source))

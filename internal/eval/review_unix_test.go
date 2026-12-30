@@ -17,6 +17,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -179,9 +180,7 @@ func TestSetupHelperStoppedOnRefusal(t *testing.T) {
 	commitFixture(t, source)
 	lock := filepath.Join(t.TempDir(), "lifetime")
 	write(t, filepath.Dir(lock), "lifetime", "")
-	t.Setenv("EVAL_HELPER_LOCK", lock)
-	t.Setenv("ACR_FIXTURE_EXE", os.Args[0])
-	_, err := reviewFixture(t, source, `ACR_FIXTURE_HOLD_LOCK=1 "$ACR_FIXTURE_EXE" -test.run=^TestSetupHelperStoppedOnRefusal$ </dev/null >/dev/null 2>&1 &
+	_, err := reviewFixture(t, source, "ACR_FIXTURE_HOLD_LOCK=1 EVAL_HELPER_LOCK="+diagnostic.SingleQuote(lock)+" "+diagnostic.SingleQuote(os.Args[0])+` -test.run=^TestSetupHelperStoppedOnRefusal$ </dev/null >/dev/null 2>&1 &
 until [ -f ready ]; do sleep 0.01; done
 echo 2.1.313`, "[]", ":", "control")
 	if err == nil || !strings.Contains(err.Error(), "2.1.314") {
