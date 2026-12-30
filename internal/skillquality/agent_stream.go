@@ -5,216 +5,293 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"io"
+	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 )
 
 type agentReview struct {
-	runner string
-	model  string
-	text   string
-	done   bool
+	runner, model, text           string
+	started, turn, answered, done bool
+	pending                       error // A native retry can recover before the terminal result.
 }
 
 var (
 	errQuota         = errors.New("quota exhausted")
-	errAgentActivity = fmt.Errorf("%w: native CLI reported a tool or unexpected activity", errInvalidResponse)
+	errAgentActivity = fmt.Errorf("%w: native CLI reported tool or isolated session activity", errInvalidResponse)
 	errAgentFailed   = errors.New("native review failed; check native login, quota and model access")
 )
 
-const reviewStreamLimit = agentexec.StreamLimit
-
-func reviewScanner(reader io.Reader) agentexec.Stream {
-	return agentexec.NewStream(reader, errInvalidResponse)
+// Keep native accounting outside the model answer. Later snapshots supersede
+// earlier ones only when the native CLI supplies the corresponding field.
+func (u *runnerUsage) observe(snapshot runnerUsage) {
+	if len(snapshot.Usage) > 0 {
+		u.Usage = snapshot.Usage
+	}
+	if snapshot.TotalCostUSD != nil {
+		u.TotalCostUSD = snapshot.TotalCostUSD
+	}
 }
 
-func readAgentReview(reader io.Reader, runner string, parse func([]byte, *agentReview) error) ([]byte, string, error) {
-	s := reviewScanner(reader)
-	review := agentReview{runner: runner}
-	for s.Scan() {
-		if review.done {
-			return nil, "", errInvalidResponse
+func (review *agentReview) read(lines agentexec.Stream, usage *runnerUsage) error {
+	var failure error
+	for lines.Scan() {
+		line := jsontext.Value(lines.Bytes())
+		var event struct {
+			runnerUsage
+			Data    jsontext.Value `json:"data"`
+			Type    string         `json:"type"`
+			Event   string         `json:"event"`
+			Message jsontext.Value `json:"message"`
+			Result  jsontext.Value `json:"result"`
 		}
-		if err := parse(s.Bytes(), &review); err != nil {
-			return nil, "", err
-		}
-	}
-	if err := s.Err(); err != nil {
-		return nil, "", err
-	}
-	if s.Empty() {
-		return nil, "", fmt.Errorf("%w: %w", errAgentFailed, io.ErrUnexpectedEOF)
-	}
-	if !review.done {
-		return nil, "", fmt.Errorf("%w: %w", errInvalidResponse, io.ErrUnexpectedEOF)
-	}
-	return []byte(review.text), review.model, nil
-}
-
-func cursorOrGrokEvent(line []byte, review *agentReview) error {
-	var e struct {
-		Type    string `json:"type"`
-		Subtype string `json:"subtype"`
-		Model   string `json:"model"`
-		Message struct {
-			Model   string `json:"model"`
-			Content []struct {
-				Type string `json:"type"`
-			} `json:"content"`
-		} `json:"message"`
-		Result string `json:"result"`
-		Error  bool   `json:"is_error"`
-	}
-	if json.Unmarshal(line, &e) != nil || e.Type == "" {
-		return errInvalidResponse
-	}
-	switch e.Type {
-	case "system":
-		if e.Subtype != "init" {
-			return errAgentActivity
-		}
-	case "user", "assistant":
-		for _, c := range e.Message.Content {
-			switch c.Type {
-			case "text", "thinking":
-			default:
-				return errAgentActivity
+		err := json.Unmarshal(line, &event)
+		if err == nil {
+			var nested runnerUsage
+			switch {
+			case review.runner == "antigravity" && event.Event == "result":
+				err = json.Unmarshal(event.Result, &nested)
+			case event.Type == "assistant" && event.Message.Kind() == '{':
+				err = json.Unmarshal(event.Message, &nested)
+			case review.runner == "copilot" && event.Type == "assistant.usage" && event.Data.Kind() == '{':
+				var data map[string]jsontext.Value
+				err = json.Unmarshal(event.Data, &data)
+				nested.Usage = make(map[string]jsontext.Value)
+				for _, key := range []string{"inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"} {
+					if v := data[key]; v.Kind() == '0' {
+						nested.Usage[key] = v
+					}
+				}
 			}
+			usage.observe(nested)
+			usage.observe(event.runnerUsage)
 		}
-	case "connection":
-		if e.Subtype != "reconnecting" && e.Subtype != "reconnected" {
-			return errAgentActivity
+		if err != nil {
+			if failure == nil {
+				failure = errInvalidResponse
+			}
+			continue
 		}
-	case "usage":
-		if review.runner != "cursor" || e.Subtype != "model_call" {
-			return errAgentActivity
+		if failure == nil {
+			kind := event.Type
+			if review.runner == "antigravity" {
+				kind = event.Event
+			}
+			failure = review.consume(kind, line)
 		}
-		return nil
-	case "thinking", "retry":
-	case "result":
-		if e.Error || e.Subtype != "success" {
-			return errAgentFailed
-		}
-		review.text, review.done = e.Result, true
-	case "error":
-		return errAgentFailed
-	default:
-		return errAgentActivity
 	}
-	if e.Model != "" {
-		review.model = e.Model
-	}
-	if e.Type == "assistant" && e.Message.Model != "" {
-		review.model = e.Message.Model
+	switch {
+	case failure != nil:
+		return failure
+	case review.pending != nil:
+		return review.pending
+	case lines.Empty() || review.runner == "claude" && !review.done:
+		return fmt.Errorf("%w: %w", errAgentFailed, io.ErrUnexpectedEOF)
+	case !review.done:
+		return fmt.Errorf("%w: %w", errInvalidResponse, io.ErrUnexpectedEOF)
 	}
 	return nil
 }
 
-func antigravityEvent(line []byte, review *agentReview) error {
+func (r *agentReview) consume(kind string, line []byte) error {
+	if kind == "" {
+		return errInvalidResponse
+	}
+	var fields map[string]any
+	if json.Unmarshal(line, &fields) != nil {
+		return errInvalidResponse
+	}
+	if isolatedActivity(fields) {
+		if r.runner == "codex" && strings.HasPrefix(kind, "item.") {
+			return errCodexActivity
+		}
+		return errAgentActivity
+	}
+	if kind == "error" {
+		r.pending = errAgentFailed
+		return nil
+	}
+	terminal := "result"
+	if r.runner == "codex" {
+		terminal = "turn.completed"
+	}
+	if kind == terminal {
+		if r.done {
+			return errInvalidResponse
+		}
+		r.done = true
+	}
+	switch r.runner {
+	case "codex":
+		if model, ok := fields["model"].(string); ok && model != "" {
+			r.model = model
+		}
+		return r.codexEvent(kind, line)
+	case "antigravity":
+		return r.antigravityEvent(kind, line)
+	case "copilot":
+		return r.copilotEvent(kind, line)
+	default:
+		return r.messageEvent(kind, line)
+	}
+}
+
+func (r *agentReview) antigravityEvent(kind string, line []byte) error {
 	var e struct {
-		Event string `json:"event"`
-		Init  struct {
+		Init struct {
 			Model string `json:"model"`
 		} `json:"init"`
-		Step struct {
-			Type     string         `json:"step_type"`
-			Tool     string         `json:"tool_name"`
-			Info     jsontext.Value `json:"tool_info"`
-			Subagent jsontext.Value `json:"subagent_info"`
-		} `json:"step_update"`
 		Result struct {
 			Status   string `json:"status"`
 			Response string `json:"response"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(line, &e) != nil || e.Event == "" {
-		return errInvalidResponse
-	}
-	switch e.Event {
-	case "init":
-		review.model = e.Init.Model
-	case "step_update":
-		if e.Step.Tool != "" || len(e.Step.Info) > 0 || len(e.Step.Subagent) > 0 {
-			return errAgentActivity
+	switch kind {
+	case "init", "result":
+		if json.Unmarshal(line, &e) != nil {
+			return errInvalidResponse
 		}
-		switch e.Step.Type {
-		case "user_input", "agent_response", "checkpoint":
-		default:
-			return errAgentActivity
+		if kind == "init" {
+			r.model = e.Init.Model
+			return nil
 		}
-	case "result":
 		if e.Result.Status != "SUCCESS" {
 			return errAgentFailed
 		}
-		review.text, review.done = e.Result.Response, true
-	default:
-		return errAgentActivity
+		r.text, r.pending = e.Result.Response, nil
 	}
 	return nil
 }
 
-func copilotEvent(line []byte, review *agentReview) error {
+// Inspect protocol metadata, never the strings containing prompts or answers.
+func isolatedActivity(value any) bool {
+	switch v := value.(type) {
+	case []any:
+		for _, child := range v {
+			if isolatedActivity(child) {
+				return true
+			}
+		}
+	case map[string]any:
+		for key, child := range v {
+			switch strings.ReplaceAll(strings.ToLower(key), "_", "") {
+			case "usage", "modelusage", "tools", "mcpservers":
+				continue
+			case "toolrequests", "toolcalls", "permissiondenials":
+				if items, ok := child.([]any); child != nil && (!ok || len(items) > 0) {
+					return true
+				}
+			case "servertools":
+				hosted, _ := child.(map[string]any)
+				items, _ := hosted["items"].([]any)
+				blocks, _ := hosted["rawContentBlocks"].([]any)
+				if len(items)+len(blocks) > 0 {
+					return true
+				}
+			case "containsbuiltinfileeditrequest":
+				if child == true {
+					return true
+				}
+			case "numtoolcalls":
+				if count, _ := child.(float64); count > 0 {
+					return true
+				}
+			case "toolname", "tool", "toolcall", "toolinput", "toolinfo", "tooluseid", "toolcallid",
+				"parenttooluseid", "permissionrequest", "toolargs", "subagentinfo", "arguments", "input", "command":
+				if child != nil && child != "" {
+					return true
+				}
+			case "type", "event", "subtype", "steptype", "finishreason", "stopreason":
+				name, _ := child.(string)
+				if activityName(name) {
+					return true
+				}
+			}
+			if isolatedActivity(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Match action names on word boundaries. A permission mode change or tool
+// inventory update can occur without any request or execution.
+var eventSeparators = strings.NewReplacer(".", "_", "/", "_", "-", "_")
+
+func activityName(name string) bool {
+	name = eventSeparators.Replace(strings.ToLower(name))
+	switch name {
+	case "tool", "permission", "can_use_tool", "command_execution", "file_change", "web_search", "apply_patch",
+		"files_persisted", "local_command_output", "plugin_install", "background_tasks_changed":
+		return true
+	}
+	name = "_" + name + "_"
+	for _, action := range []string{"tool_call", "tool_calls", "tool_use", "tool_result", "tool_requests", "tool_request", "tool_execution",
+		"tool_started", "tool_completed", "tool_input", "tool_output", "function_call", "subagent", "sub_agent",
+		"permission_request", "permission_requested", "permission_denied", "request_permission", "request_approval",
+		"approval_request", "approval_requested", "hook", "task_started", "task_progress", "task_notification", "model_reroute", "model_rerouted"} {
+		if strings.Contains(name, "_"+action+"_") {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *agentReview) copilotEvent(kind string, line []byte) error {
 	var e struct {
-		Type string `json:"type"`
 		Data struct {
-			Model        string `json:"model"`
-			NewModel     string `json:"newModel"`
-			FinishReason string `json:"finishReason"`
-			ErrorType    string `json:"errorType"`
-			Content      string `json:"content"`
-			ChosenModel  string `json:"chosenModel"`
-			ServerTools  *struct {
-				Items  []jsontext.Value `json:"items"`
-				Blocks []jsontext.Value `json:"rawContentBlocks"`
-			} `json:"serverTools"`
-			FileEdit bool             `json:"containsBuiltInFileEditRequest"`
-			NumTools int              `json:"numToolCalls"`
-			Tools    []jsontext.Value `json:"toolRequests"`
+			Model       string `json:"model"`
+			NewModel    string `json:"newModel"`
+			ChosenModel string `json:"chosenModel"`
+			Content     string `json:"content"`
+			ErrorType   string `json:"errorType"`
 		} `json:"data"`
 		Exit *int `json:"exitCode"`
 	}
-	if json.Unmarshal(line, &e) != nil || e.Type == "" {
+	switch kind {
+	case "assistant.message", "assistant.usage", "model.call_final_result", "model.call_start", "session.auto_mode_resolved", "session.model_change", "session.error", "result":
+	default:
+		return nil
+	}
+	if json.Unmarshal(line, &e) != nil {
 		return errInvalidResponse
 	}
-	if hosted := e.Data.ServerTools; hosted != nil && (len(hosted.Items) > 0 || len(hosted.Blocks) > 0) {
-		return errAgentActivity
-	}
-	if e.Data.FileEdit || e.Data.NumTools > 0 || len(e.Data.Tools) != 0 || e.Data.FinishReason == "tool_calls" || e.Data.FinishReason == "tool_use" {
-		return errAgentActivity
-	}
-	switch e.Type {
+	d := e.Data
+	switch kind {
 	case "assistant.message":
-		if e.Data.Content != "" {
-			review.text = e.Data.Content
+		if d.Content != "" {
+			if r.answered || r.done {
+				return errInvalidResponse
+			}
+			r.text, r.answered = d.Content, true
+		}
+		fallthrough
+	case "assistant.usage", "model.call_final_result", "model.call_start":
+		if d.Model != "" {
+			r.model = d.Model
 		}
 	case "session.auto_mode_resolved":
-		review.model = e.Data.ChosenModel
+		r.model = d.ChosenModel
 	case "session.model_change":
-		review.model = e.Data.NewModel
-	case "assistant.usage", "assistant.turn_start", "assistant.turn_end", "assistant.message_delta",
-		"assistant.message_start", "assistant.streaming_delta", "assistant.intent", "assistant.reasoning", "assistant.reasoning_delta", "assistant.idle", "user.message",
-		"model.call_start", "model.call_failure", "model.call_finished", "model.call_final_result",
-		"session.title_changed", "session.usage_info", "session.start", "session.usage_checkpoint", "session.shutdown", "session.idle", "session.info",
-		"session.sandbox_state_changed", "session.custom_agents_updated", "session.skills_loaded",
-		"session.mcp_servers_loaded", "session.tools_updated", "instruction.update":
+		r.model = d.NewModel
 	case "session.error":
-		if e.Data.ErrorType == "quota" {
-			return errQuota
+		r.pending = errAgentFailed
+		if d.ErrorType == "quota" {
+			r.pending = errQuota
 		}
-		return errAgentFailed
 	case "result":
 		if e.Exit == nil {
 			return errInvalidResponse
 		}
 		if *e.Exit != 0 {
+			if r.pending != nil {
+				return r.pending
+			}
 			return errAgentFailed
 		}
-		review.done = true
-	default:
-		return errAgentActivity
-	}
-	if e.Data.Model != "" && (e.Type == "assistant.message" || e.Type == "assistant.usage" || e.Type == "model.call_final_result" || e.Type == "model.call_start") {
-		review.model = e.Data.Model
+		r.pending = nil
 	}
 	return nil
 }

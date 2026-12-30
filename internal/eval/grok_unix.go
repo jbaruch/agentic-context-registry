@@ -83,11 +83,7 @@ func prepareGrok(ctx context.Context, executable, dir string, rev revision, repo
 			args = append(args, "--disallowed-tools", "search_tool,use_tool", "--trust", "--tools", "read_file,grep,list_dir,skill", "--max-turns", "10")
 		}
 		env := []string{"GROK_HOME=" + filepath.Join(in.dir, ".tmp", ".grok"), "XAI_API_KEY=" + os.Getenv("XAI_API_KEY")}
-		for _, host := range []string{"CURSOR", "CLAUDE"} {
-			for _, source := range []string{"RULES", "SKILLS", "MCPS", "HOOKS", "AGENTS"} {
-				env = append(env, "GROK_"+host+"_"+source+"_ENABLED=0")
-			}
-		}
+		env = agentexec.DisableGrokIntegrations(env)
 		return runIsolated(ctx, executable, in, append(args, "-p"), env, func(r io.Reader) (invocationResult, error) {
 			return readGrok(r, skills, in)
 		})

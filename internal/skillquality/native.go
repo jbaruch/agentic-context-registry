@@ -18,7 +18,8 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
-func runNativeReview(ctx context.Context, input *cli.Invocation, name, executable string, args []string, prompt []byte, read func(io.Reader) ([]byte, string, error)) (response []byte, model string, err error) {
+func runNativeReview(ctx context.Context, input *cli.Invocation, review agentReview, executable string, args []string, prompt []byte, usage *runnerUsage) (response []byte, model string, err error) {
+	name := review.runner
 	parent := os.TempDir()
 	if input != nil {
 		parent, err = outsideReviewTemp(parent, *input)
@@ -67,12 +68,7 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 		cmd.Stdin = strings.NewReader(message)
 	}
 	if name == "grok" {
-		cmd.Env = cmd.Environ()
-		for _, host := range []string{"CURSOR", "CLAUDE"} {
-			for _, source := range []string{"RULES", "SKILLS", "MCPS", "HOOKS", "AGENTS"} {
-				cmd.Env = append(cmd.Env, "GROK_"+host+"_"+source+"_ENABLED=0")
-			}
-		}
+		cmd.Env = agentexec.DisableGrokIntegrations(cmd.Environ())
 	}
 	if name == "copilot" {
 		cmd.Env = append(cmd.Environ(), "COPILOT_ALLOW_ALL=false", "COPILOT_ASSISTED_APPROVAL=false", "COPILOT_PLUGIN_DIR_ONLY=true")
@@ -82,16 +78,20 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 	}
 	var stderr agentexec.Stderr
 	cmd.Stderr = &stderr
-	var streamErr error
+	var reviewErr error
 	err = agentexec.Run(ctx, cmd, func(stdout io.Reader) error {
-		response, model, streamErr = read(stdout)
-		return streamErr
+		lines := agentexec.NewStream(stdout, errInvalidResponse)
+		reviewErr = review.read(lines, usage)
+		// A fully consumed stream can report failure. Keep the native exit status too.
+		return lines.Err()
 	})
 	switch {
 	case ctx.Err() != nil:
 		return nil, "", ctx.Err()
+	case err == nil && reviewErr == nil:
+		return []byte(review.text), review.model, nil
 	case err == nil:
-		return response, model, nil
+		return nil, "", nativeFailure(name, stderr.Failure, reviewErr, nil)
 	case errors.Is(err, agentexec.ErrPipe):
 		return nil, "", diagnostic.WithAdvice(err, "check available file descriptors")
 	case errors.Is(err, agentexec.ErrStart):
@@ -101,14 +101,14 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 		if errors.As(err, &exit) {
 			err = exit
 		}
-		return nil, "", nativeFailure(name, stderr.Failure, streamErr, err)
+		return nil, "", nativeFailure(name, stderr.Failure, reviewErr, err)
 	default:
-		return nil, "", nativeFailure(name, stderr.Failure, err, nil)
+		return nil, "", err
 	}
 }
 
 func nativeFailure(name, cause string, streamErr, waitErr error) error {
-	if waitErr == nil && (errors.Is(streamErr, errInvalidResponse) || errors.Is(streamErr, errCodexActivity)) {
+	if errors.Is(streamErr, errCodexActivity) || errors.Is(streamErr, errInvalidResponse) && !errors.Is(streamErr, io.ErrUnexpectedEOF) {
 		return streamErr
 	}
 	if errors.Is(streamErr, errQuota) {

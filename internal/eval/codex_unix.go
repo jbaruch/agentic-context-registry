@@ -89,9 +89,6 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 			if runtime.GOOS == "linux" {
 				reads = `permissions.eval.filesystem={":workspace_roots"="read"}`
 			}
-			prefix = append(prefix, "--ignore-user-config", "--disable", "goals", "--disable", "remote_plugin", "--disable", "memories", "--disable", "tool_suggest", "--disable", "hooks", "--disable", "shell_tool", "--disable", "unified_exec",
-				"--disable", "multi_agent_v2", "--disable", "browser_use", "--disable", "computer_use",
-				"--disable", "code_mode", "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false")
 		} else {
 			// Trust only this generated project in a disposable CLI home.
 			config := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", in.dir)
@@ -111,13 +108,11 @@ func prepareCodex(ctx context.Context, executable, dir string, rev revision, rep
 				prefix = append([]string{"--dangerously-bypass-hook-trust"}, prefix...)
 			}
 		}
-		args := []string{"--ephemeral", "--ignore-rules",
-			"--skip-git-repo-check", "--web-search", "disabled", "--no-read-memories", "--no-subagents",
-			"--disable", "apps", "--disable", "plugins", "--disable", "image_generation",
-			"-c", "mcp_servers={}", "-c", "shell_environment_policy.inherit='none'",
-			"-c", "default_permissions='eval'", "-c", codexNetwork, "-c", reads, "--json", "-"}
+		args := agentexec.CodexIsolationArgs(prefix, in.role == judge)
+		args = append(args, "-c", "shell_environment_policy.inherit='none'",
+			"-c", "default_permissions='eval'", "-c", codexNetwork, "-c", reads, "--json", "-")
 		env := []string{"CODEX_HOME=" + home, "CODEX_API_KEY=" + os.Getenv("CODEX_API_KEY")}
-		return runIsolatedInput(ctx, codexCommand, executable, in, in.dir, append(prefix, args...), env, bytes.NewReader(in.prompt), in.role == solve, func(r io.Reader) (invocationResult, error) {
+		return runIsolatedInput(ctx, codexCommand, executable, in, in.dir, args, env, bytes.NewReader(in.prompt), in.role == solve, func(r io.Reader) (invocationResult, error) {
 			return readCodex(r, rev, in)
 		})
 	}

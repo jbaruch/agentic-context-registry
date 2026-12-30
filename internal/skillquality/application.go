@@ -60,7 +60,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 		failure.TextMessage += "\n" + retry
 		failure.Message += "; " + retry
 	}
-	if result.Value != nil {
+	if result.Message != "" {
 		result.Message = renderSkillRows([]skillRow{newSkillRow(invocation.SkillPath, result, err)})
 	}
 	return result, err

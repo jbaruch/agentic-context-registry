@@ -75,3 +75,26 @@ func Capture(ctx context.Context, dir, path string, env []string, limit int64, a
 	})
 	return data, err
 }
+
+// CodexIsolationArgs disables native extensions and, for reviews and judges, model tools.
+func CodexIsolationArgs(args []string, restricted bool) []string {
+	if restricted {
+		args = append(args, "--ignore-user-config", "--disable", "goals", "--disable", "remote_plugin", "--disable", "memories",
+			"--disable", "tool_suggest", "--disable", "hooks", "--disable", "shell_tool", "--disable", "unified_exec",
+			"--disable", "multi_agent_v2", "--disable", "browser_use", "--disable", "computer_use",
+			"--disable", "code_mode", "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false")
+	}
+	return append(args, "--ephemeral", "--ignore-rules",
+		"--skip-git-repo-check", "--web-search", "disabled", "--no-read-memories", "--no-subagents",
+		"--disable", "apps", "--disable", "plugins", "--disable", "image_generation",
+		"-c", "mcp_servers={}")
+}
+
+func DisableGrokIntegrations(env []string) []string {
+	for _, host := range []string{"CURSOR", "CLAUDE"} {
+		for _, source := range []string{"RULES", "SKILLS", "MCPS", "HOOKS", "AGENTS"} {
+			env = append(env, "GROK_"+host+"_"+source+"_ENABLED=0")
+		}
+	}
+	return env
+}

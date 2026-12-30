@@ -20,7 +20,7 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
 	result, err := json.Marshal(map[string]any{
-		"type": "result", "subtype": "success", "is_error": false, "result": goodAnswer,
+		"type": "result", "subtype": "success", "is_error": false, "result": withSections(`[{"start":1,"needed":"yes","end":5}]`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +46,9 @@ func TestExplicitClaudeReviewUsesNativeRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertFixtureScores(t, resultRow)
+	if !strings.Contains(stdout, `"ignored_extra_properties":["end"]`) {
+		t.Fatal(stdout)
+	}
 }
 
 func symlinkProject(t *testing.T) (string, string) {
@@ -130,7 +133,7 @@ printf '%s\n' '`+claudeInit+`' '{"type":"result","subtype":"success","is_error":
 	}
 	defer gate.Close()
 
-	response, model, err := claudeRunner{executable: path}.run(t.Context(), nil)
+	response, model, err := claudeRunner{executable: path}.run(t.Context(), nil, &runnerUsage{})
 	if err != nil || string(response) != "{}" || model != "fixture-model" {
 		t.Fatalf("completed review lost: response=%q model=%q err=%v", response, model, err)
 	}

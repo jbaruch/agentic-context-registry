@@ -48,7 +48,7 @@ exit 29
 						t.Fatal(err)
 					}
 					code, out, stderr := runReviewFixture(t, bin, project, "", "SKILL.md", "--runner", agent.runner)
-					if mode == "empty" && !strings.Contains(stderr, "exit status 29") {
+					if !strings.Contains(stderr, "exit status 29") {
 						t.Fatalf("lost native exit status: %s", stderr)
 					}
 					if code != cli.ExitOperational || out != "" || !strings.Contains(stderr, "review_runner_unavailable") ||
@@ -61,7 +61,7 @@ exit 29
 	}
 }
 
-func checkV5Scores(t *testing.T, data json.RawMessage) {
+func checkFixtureScores(t *testing.T, data json.RawMessage) {
 	t.Helper()
 	var out struct {
 		Result reviewResult `json:"result"`
@@ -75,7 +75,7 @@ func checkV5Scores(t *testing.T, data json.RawMessage) {
 func assertFixtureScores(t *testing.T, result reviewResult) {
 	t.Helper()
 	d := result.Dimensions
-	if result.RubricVersion != "v5" || result.Total == nil || *result.Total != 9 ||
+	if result.RubricVersion != "v6" || result.Total == nil || *result.Total != 9 ||
 		string(d.Description.Score) != "0" || string(d.Structure.Score) != "3" ||
 		string(d.Concision.Score) != "4" || string(d.Clarity.Score) != "2" {
 		t.Fatalf("unexpected %s scores: %+v, total %v", result.RubricVersion, d, result.Total)
@@ -83,18 +83,19 @@ func assertFixtureScores(t *testing.T, result reviewResult) {
 }
 
 func TestAgentReviews(t *testing.T) {
-	answer, err := json.Marshal(goodAnswer)
+	answer, err := json.Marshal(withSections(`[{"start":1,"needed":"yes","end":5}]`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	const result = `{"type":"result","subtype":"success","is_error":false,"result":%s}`
+	const result = `{"type":"result","subtype":"success","is_error":false,"result":%s,"usage":{"inputTokens":17}}`
 	for _, agent := range []struct {
 		name, exe, header, finish, tool, failed string
 		flags                                   []string
 	}{
 		{
 			name: "cursor", exe: "cursor-agent",
-			header: `{"type":"system","subtype":"init","model":"reported"}
+			header: `{"type":"system","subtype":"ui_invalidate"}
+{"type":"system","subtype":"init","model":"reported"}
 {"type":"connection","subtype":"reconnecting","attempt":1}
 {"type":"retry","subtype":"starting","attempt":1}
 {"type":"usage","subtype":"model_call"}
@@ -104,13 +105,14 @@ func TestAgentReviews(t *testing.T) {
 		},
 		{
 			name: "grok", exe: "grok",
-			header: `{"type":"system","subtype":"init","model":"reported"}`, finish: result,
+			header: `{"type":"system","subtype":"ui_invalidate"}
+{"type":"system","subtype":"init","model":"reported"}`, finish: result,
 			tool: `{"type":"tool_call"}`, failed: `{"type":"result","subtype":"error","is_error":true}`,
 			flags: []string{"--tools\n", "--deny\nMCPTool", "--deny\nBash", "--deny\nRead", "--deny\nGrep", "--deny\nEdit", "--deny\nWebFetch", "--deny\nWebSearch", "--sandbox\nstrict", "--no-memory", "--no-subagents"},
 		},
 		{
 			name: "antigravity", exe: "agy", header: `{"event":"init","init":{"model":"reported"}}`,
-			finish: `{"event":"result","result":{"status":"SUCCESS","response":%s}}`,
+			finish: `{"event":"result","result":{"status":"SUCCESS","response":%s,"usage":{"input_tokens":17}}}`,
 			tool:   `{"event":"step_update","step_update":{"step_type":"tool"}}`, failed: `{"event":"result","result":{"status":"ERROR"}}`,
 			flags: []string{"--mode\nplan", "--sandbox", "--settings", "--no-server"},
 		},
@@ -121,17 +123,17 @@ func TestAgentReviews(t *testing.T) {
 {"type":"model.call_start","data":{}}
 {"type":"assistant.usage","data":{"model":"reported"}}`,
 			finish: `{"type":"assistant.message","data":{"content":%s}}
-{"type":"result","exitCode":0}`,
+{"type":"result","exitCode":0,"usage":{"premiumRequests":0.5}}`,
 			tool: `{"type":"assistant.message","data":{"toolRequests":[{"name":"write"}]}}`, failed: `{"type":"session.error"}`,
 			flags: []string{"--available-tools=", "--deny-tool", "--sync-session=off", "--disable-builtin-mcps", "--disable-mcp-server=fixture", "--no-custom-instructions"},
 		},
 	} {
-		scenarios := []string{"success", "requested model", "unreported model", "malformed", "missing login", "unknown model", "exit after init", "interrupt", "tool attempt"}
+		scenarios := []string{"success", "status after result", "unknown event with tool input", "invalid answer", "requested model", "unreported model", "malformed", "missing login", "unknown model", "exit after init", "interrupt", "tool attempt"}
 		if agent.name == "cursor" || agent.name == "grok" {
 			scenarios = append(scenarios, "unknown usage")
 		}
 		if agent.name == "copilot" {
-			scenarios = append(scenarios, "unavailable inventory", "quota")
+			scenarios = append(scenarios, "unavailable inventory", "quota", "recovered", "second answer", "usage before failure")
 		}
 		for _, scenario := range scenarios {
 			t.Run(agent.name+"/"+scenario, func(t *testing.T) {
@@ -179,8 +181,23 @@ fi
 					mode = "interrupt"
 					body += interruptReview + blockReview(t, exe)
 					wantError = "context canceled"
+				case "status after result":
+					stream += `{"type":"session.permission_mode_changed","event":"ui_progress","data":{"content":{"progress":100}}}`
+				case "unknown event with tool input":
+					stream = `{"type":"ui_progress","event":"ui_progress","data":{"toolInput":{"path":"example"}}}` + "\n" + stream
+					wantError = "review_response_invalid"
+				case "usage before failure":
+					stream = `{"type":"assistant.usage","data":{"model":"reported","inputTokens":17,"outputTokens":9}}
+{"type":"session.error"}`
+					wantError = "review_runner_unavailable"
+				case "second answer":
+					stream = `{"type":"assistant.message","data":{"content":"first answer"}}` + "\n" + stream
+					wantError = "review_response_invalid"
+				case "recovered":
+					stream = `{"type":"session.error"}` + "\n" + `{"type":"assistant.turn_retry"}` + "\n" + stream
 				case "quota":
 					stream = `{"type":"session.error","data":{"errorType":"quota","statusCode":"402","message":"You have exceeded your monthly quota (Request ID: private)"}}` + "\n"
+					stream += `{"type":"result","exitCode":1,"usage":{"premiumRequests":0.5}}`
 					wantError = "review_runner_unavailable"
 				case "exit after init":
 					body += "printf '%s\\n' '" + header + "'\necho 'unknown model: private model identifier' >&2\nexit 29\n"
@@ -190,7 +207,13 @@ fi
 					wantError = "review_runner_unavailable"
 				case "unknown model":
 					stream = agent.failed + "\n"
+					if agent.name == "cursor" {
+						stream = `{"type":"usage","subtype":"model_call","usage":{"inputTokens":17,"outputTokens":9}}` + "\n" + stream
+					}
 					wantError = "review_runner_unavailable"
+				case "invalid answer":
+					stream = header + "\n" + fmt.Sprintf(agent.finish, `"{}"`)
+					wantError = "review_response_invalid"
 				case "malformed":
 					stream = "{broken\n"
 					wantError = "review_response_invalid"
@@ -200,7 +223,6 @@ fi
 						subtype = "model_call"
 					}
 					stream = fmt.Sprintf(`{"type":"usage","subtype":%q}`, subtype) + "\n" + stream
-					wantError = "review_response_invalid"
 				case "tool attempt":
 					stream = agent.tool + "\n" + stream
 					wantError = "review_response_invalid"
@@ -224,6 +246,19 @@ fi
 				if scenario == "quota" && (!strings.Contains(stderr, "quota is used up") || !strings.Contains(stderr, "another --runner") || strings.Contains(stderr, "login") || strings.Contains(stderr, "Request ID")) {
 					t.Errorf("unexpected quota diagnostic: %s", stderr)
 				}
+				if (scenario == "usage before failure" || scenario == "unknown model" && agent.name == "cursor") && !strings.Contains(stderr, `"usage":{"inputTokens":17,"outputTokens":9}`) {
+					t.Fatal(stderr)
+				}
+				if scenario == "success" || scenario == "invalid answer" || scenario == "tool attempt" || scenario == "quota" {
+					payload := out
+					if wantError != "" {
+						payload = stderr
+					}
+					var envelope struct{ Result runnerUsage }
+					if err := json.Unmarshal([]byte(payload), &envelope); err != nil || len(envelope.Result.Usage) != 1 {
+						t.Fatalf("missing native accounting: %s", payload)
+					}
+				}
 				if wantError != "" {
 					if code != cli.ExitOperational || out != "" || !strings.Contains(stderr, wantError) || strings.Contains(stderr, "private login") {
 						t.Fatalf("exit %d, stdout %s, stderr %s", code, out, stderr)
@@ -233,7 +268,10 @@ fi
 				if code != 0 {
 					t.Fatalf("exit %d: %s %s", code, out, stderr)
 				}
-				checkV5Scores(t, json.RawMessage(out))
+				checkFixtureScores(t, json.RawMessage(out))
+				if !strings.Contains(out, `"ignored_extra_properties":["end"]`) {
+					t.Fatal(out)
+				}
 				switch scenario {
 				case "unreported model":
 					if strings.Contains(out, `"model":`) {
@@ -251,6 +289,9 @@ fi
 				args, err := os.ReadFile(exe + ".args")
 				if err != nil {
 					t.Fatal(err)
+				}
+				if slices.Contains(strings.Split(string(args), "\n"), "--json-schema") {
+					t.Fatal("native schema validation enabled")
 				}
 				if agent.name == "cursor" {
 					for arg := range strings.SplitSeq(string(args), "\n") {

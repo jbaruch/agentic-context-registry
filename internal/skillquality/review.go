@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -18,19 +19,19 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
-//go:embed rubric-v5.md
+//go:embed rubric-v6.md
 var rubric string
 
 //go:embed review-schema.json
 var reviewSchema []byte
 
 const (
-	rubricVersion    = "v5"
+	rubricVersion    = "v6"
 	maxResponseBytes = 64 << 10
 )
 
 type reviewRunner interface {
-	run(ctx context.Context, prompt []byte) (response []byte, model string, err error)
+	run(ctx context.Context, prompt []byte, usage *runnerUsage) (response []byte, model string, err error)
 }
 
 type rating struct {
@@ -72,13 +73,21 @@ type clauseCitation struct {
 }
 
 type reviewAnswer struct {
+	IgnoredExtra []string       `json:"ignored_extra_properties,omitzero"`
 	Dimensions   dimensions     `json:"dimensions"`
 	Checks       reviewChecks   `json:"checks"`
 	Ambiguities  []ambiguity    `json:"ambiguities"`
 	HighestValue jsontext.Value `json:"highest_value_change"`
 }
 
+// Accounting comes from the native envelope, outside the model answer.
+type runnerUsage struct {
+	Usage        map[string]jsontext.Value `json:"usage,omitempty"`
+	TotalCostUSD *float64                  `json:"total_cost_usd,omitempty"`
+}
+
 type reviewResult struct {
+	runnerUsage
 	RubricVersion string `json:"rubric_version"`
 	Runner        string `json:"runner"`
 	Model         string `json:"model,omitzero"`
@@ -140,22 +149,27 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "output_failed", Cause: err, Actionable: true}.WithMessage("Cannot show review progress: %v\nCheck that stderr is writable.", err)
 		}
 	}
-	response, model, err := runner.run(ctx, prompt)
+	var usage runnerUsage
+	response, model, err := runner.run(ctx, prompt, &usage)
+	var receipt cli.Result
+	if len(usage.Usage) != 0 || usage.TotalCostUSD != nil {
+		receipt.Value = usage
+	}
 	if err != nil {
-		return cli.Result{}, reviewRunnerError(invocation, err)
+		return receipt, reviewRunnerError(invocation, err)
 	}
 	answer, total, err := parseReview(response, lines)
 	if err != nil {
-		return cli.Result{}, invalidReview(err)
+		return receipt, invalidReview(err)
 	}
-	if model == "" {
+	if model == "" && invocation.SkillReviewRunner != "codex" {
 		model = invocation.SkillReviewModel
 	}
 	if model != "" && !brief(model, 100) {
-		return cli.Result{}, invalidReview(errors.New("invalid model name in review"))
+		return receipt, invalidReview(errors.New("invalid model name in review"))
 	}
 	out := reviewResult{
-		RubricVersion: rubricVersion, Runner: invocation.SkillReviewRunner, Model: model,
+		runnerUsage: usage, RubricVersion: rubricVersion, Runner: invocation.SkillReviewRunner, Model: model,
 		InputDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
 		Total:       total, MaxTotal: 16, reviewAnswer: answer,
 	}
@@ -182,7 +196,9 @@ func invalidReview(err error) error {
 
 func reviewPrompt(lines []string) ([]byte, error) {
 	sections, answers := skillSections(lines), 0
-	for _, s := range sections {
+	starts := make([]int, len(sections))
+	for i, s := range sections {
+		starts[i] = s.Start
 		answers += len(fmt.Sprintf(`{"start":%d,"needed":"yes"},`, s.Start))
 	}
 	if answers > maxResponseBytes/2 { // Leave half for reasons and the other answers.
@@ -193,10 +209,10 @@ func reviewPrompt(lines []string) ([]byte, error) {
 		numbered[i] = sourceLine{Line: i + 1, Text: line}
 	}
 	evidence, err := json.Marshal(struct {
-		Rubric   string       `json:"rubric"`
-		Skill    []sourceLine `json:"skill_lines"`
-		Sections []section    `json:"sections"`
-	}{rubric, numbered, sections})
+		Rubric        string       `json:"rubric"`
+		Skill         []sourceLine `json:"skill_lines"`
+		SectionStarts []int        `json:"section_starts"`
+	}{rubric, numbered, starts})
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +224,7 @@ func reviewPrompt(lines []string) ([]byte, error) {
 		"Return only the line labels, not quotes. The CLI quotes the cited lines verbatim. " +
 		"Return description, concision, structure, workflow, ambiguities and highest_value_change as top-level fields. " +
 		"For description answer the named questions in order through the first no or unavailable, with one line and reason for that answer or the full pass. " +
-		"For concision answer every supplied section exactly once using its start label, even when readability or focus fails. Each workflow array item has a step name and three answer objects: when, action, done. Each has answer, line and reason. " +
+		"For concision answer every supplied section exactly once even when readability or focus fails. Return only start and needed for a yes, adding line and reason for a no. Each workflow array item has a step name and three answer objects: when, action, done. Each has answer, line and reason. " +
 		"Use the answer unavailable only for genuinely unavailable evidence. Use null for unavailable structure scores or lines and no highest-value change. ACR calculates the checklist scores and total.\n"
 	return append([]byte(policy), evidence...), nil
 }
@@ -223,7 +239,7 @@ func parseReview(response []byte, lines []string) (reviewAnswer, *int, error) {
 		Ambiguities  []ambiguityFinding[clauseCitation] `json:"ambiguities"`
 		HighestValue jsontext.Value                     `json:"highest_value_change"`
 	}
-	if err := decodeReview(response, &wire); err != nil {
+	if err := decodeReview(response, &wire, &answer.IgnoredExtra); err != nil {
 		return answer, nil, err
 	}
 	answer.Dimensions.Structure, answer.HighestValue = wire.Structure, wire.HighestValue
@@ -348,6 +364,13 @@ func renderReview(result reviewResult) string {
 		model = "model unreported"
 	}
 	fmt.Fprintf(&out, "Skill writing review %s (%s, %s)\nInput %s\n", result.RubricVersion, result.Runner, model, result.InputDigest)
+	if len(result.IgnoredExtra) > 0 {
+		var names []string
+		for _, name := range result.IgnoredExtra {
+			names = append(names, strconv.Quote(name))
+		}
+		fmt.Fprintf(&out, "Ignored extra properties: %s\n", strings.Join(names, ", "))
+	}
 	for _, field := range result.ratings() {
 		score := string(field.rating.Score) + "/4"
 		if string(field.rating.Score) == "null" {

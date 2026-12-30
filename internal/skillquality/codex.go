@@ -4,115 +4,76 @@ import (
 	"context"
 	json "encoding/json/v2"
 	"errors"
-	"fmt"
-	"io"
+	"regexp"
 
 	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 var errCodexActivity = errors.New("Codex reported a tool, error, or unexpected activity")
+
+// Codex can switch models by itself and says so only in this message.
+var codexReroute = regexp.MustCompile(`^model rerouted: \S+ -> (\S+)`)
 
 type codexRunner struct {
 	input      *cli.Invocation
 	executable string
 }
 
-func (r codexRunner) run(ctx context.Context, prompt []byte) ([]byte, string, error) {
-	args := []string{"--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-user-config",
-		"--ignore-rules", "--skip-git-repo-check", "--web-search", "disabled",
-		"--no-read-memories", "--no-subagents", "--disable", "hooks", "--disable", "apps",
-		"--disable", "plugins", "--disable", "shell_tool", "--disable", "unified_exec",
-		"--disable", "multi_agent_v2", "--disable", "tool_suggest", "--disable", "memories",
-		"--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation",
-		"--disable", "goals", "--disable", "code_mode", "--disable", "remote_plugin",
-		"-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false",
-		"-c", `mcp_servers={}`, "-c", `default_permissions="review"`,
+func (r codexRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage) ([]byte, string, error) {
+	args := agentexec.CodexIsolationArgs([]string{"--ask-for-approval", "never", "exec"}, true)
+	args = append(args, "-c", `default_permissions="review"`,
 		"-c", `permissions.review.filesystem={":workspace_roots"="read"}`,
-		"-c", "permissions.review.network.enabled=false"}
+		"-c", "permissions.review.network.enabled=false")
 	if model := r.input.SkillReviewModel; model != "" {
 		args = append(args, "--model", model)
 	}
 	args = append(args, "--json", "-")
-	return runNativeReview(ctx, r.input, "codex", r.executable, args, prompt, readCodexReview)
+	return runNativeReview(ctx, r.input, agentReview{runner: "codex"}, r.executable, args, prompt, usage)
 }
 
-func readCodexReview(reader io.Reader) ([]byte, string, error) {
-	lines := reviewScanner(reader)
-	models := agentexec.Models{}
-	var answer []byte
-	var thread, turn, done, reportedError bool
-	invalid := fmt.Errorf("%w: invalid or incomplete Codex event stream", errInvalidResponse)
-	for lines.Scan() {
-		var event struct {
-			Model string `json:"model"`
-			Type  string `json:"type"`
-			Item  struct {
-				Type  string `json:"type"`
-				Text  string `json:"text"`
-				Phase string `json:"phase"`
+func (r *agentReview) codexEvent(kind string, line []byte) error {
+	switch kind {
+	case "thread.started":
+		if r.started {
+			return errInvalidResponse
+		}
+		r.started = true
+	case "turn.started":
+		if !r.started || r.turn {
+			return errInvalidResponse
+		}
+		r.turn = true
+	case "item.completed":
+		var e struct {
+			Item struct {
+				Type    string `json:"type"`
+				Phase   string `json:"phase"`
+				Text    string `json:"text"`
+				Message string `json:"message"`
 			} `json:"item"`
 		}
-		if done || json.Unmarshal(lines.Bytes(), &event) != nil {
-			return nil, "", invalid
+		if json.Unmarshal(line, &e) != nil {
+			return errInvalidResponse
 		}
-		if event.Model != "" {
-			models[event.Model] = true
+		if e.Item.Type == "error" {
+			if match := codexReroute.FindStringSubmatch(e.Item.Message); match != nil {
+				r.model = match[1]
+			}
 		}
-		switch event.Type {
-		case "thread.started":
-			if thread {
-				return nil, "", invalid
+		if e.Item.Type == "agent_message" && e.Item.Phase != "commentary" {
+			if !r.turn || r.answered || r.done {
+				return errInvalidResponse
 			}
-			thread = true
-		case "turn.started":
-			if !thread || turn {
-				return nil, "", invalid
-			}
-			turn = true
-		case "item.started", "item.updated", "item.completed":
-			if !turn {
-				return nil, "", invalid
-			}
-			switch event.Item.Type {
-			case "reasoning":
-			case "agent_message":
-				if event.Type == "item.completed" && event.Item.Phase != "commentary" {
-					if answer != nil {
-						return nil, "", invalid
-					}
-					answer = []byte(event.Item.Text)
-				}
-			default:
-				return nil, "", diagnostic.WithAdvice(errCodexActivity, "check the selected model and native CLI compatibility")
-			}
-		case "turn.completed":
-			if !turn || answer == nil {
-				return nil, "", invalid
-			}
-			done = true
-		case "error":
-			// exec emits the same notification for a reconnect and a terminal
-			// error. turn.completed and a successful process exit confirm recovery.
-			reportedError = true
-		case "turn.failed":
-			return nil, "", diagnostic.WithAdvice(errors.New("Codex review failed"), "check native login and model availability")
-		default:
-			return nil, "", invalid
+			r.text, r.answered = e.Item.Text, true
 		}
+	case "turn.failed":
+		return errAgentFailed
+	case "turn.completed":
+		if !r.turn || !r.answered {
+			return errInvalidResponse
+		}
+		r.pending = nil
 	}
-	if err := lines.Err(); err != nil {
-		return nil, "", err
-	}
-	if !done && reportedError {
-		return nil, "", diagnostic.WithAdvice(fmt.Errorf("Codex did not complete its review: %w", io.ErrUnexpectedEOF), "check native login and model availability")
-	}
-	if lines.Empty() {
-		return nil, "", diagnostic.WithAdvice(fmt.Errorf("Codex returned no review events: %w", io.ErrUnexpectedEOF), "check native login and model availability")
-	}
-	if !done {
-		return nil, "", fmt.Errorf("%w: %w", invalid, io.ErrUnexpectedEOF)
-	}
-	return answer, models.Single(""), nil
+	return nil
 }

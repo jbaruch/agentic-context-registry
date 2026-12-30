@@ -15,8 +15,10 @@ import (
 // Reported IDs appear verbatim in the terminal, including context suffixes.
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$`)
 
+func ValidIdentifier(id string) bool { return identifier.MatchString(id) }
+
 func SafeIdentifier(id string) bool {
-	return identifier.MatchString(id) && CleanDiagnostic(id) == id
+	return ValidIdentifier(id) && CleanDiagnostic(id) == id
 }
 
 // Models keeps disagreement across assistant messages and across invocations.
