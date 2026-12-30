@@ -107,3 +107,45 @@ func TestHeldSessionRepairCommands(t *testing.T) {
 		t.Fatalf("check after repair: exit %d: %s", code, out)
 	}
 }
+
+func TestOfflineHeldProjectRecovery(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	for _, missing := range []string{"lock", "local directory"} {
+		t.Run(missing, func(t *testing.T) {
+			project := t.TempDir()
+			writeHeldFreshnessProject(t, project, "outdated", strings.Repeat("c", 40))
+			state, err := dependency.LoadState(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Project.Agents = []string{"codex"}
+			if missing == "local directory" {
+				const source = "github:owner/z-local"
+				state.Project.Dependencies = append(state.Project.Dependencies, dependency.Declaration{Source: source, Requested: "local", Path: "absent"})
+				state.Lock.Dependencies = append(state.Lock.Dependencies, dependency.LockedDependency{Source: source, Requested: "local", Kind: dependency.ResolutionLocal, Path: "absent", PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64)})
+				state.Project.SchemaVersion = dependency.CurrentSchemaVersion
+				state.Lock.SchemaVersion = dependency.CurrentSchemaVersion
+			}
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			if missing == "lock" {
+				if err := os.Remove(filepath.Join(project, dependency.LockFilename)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			app := NewApplication(offlineGitHub{})
+			out, stderr, code := runFreshnessCLI(t, app, project, "outdated", true)
+			if code != 1 || !strings.Contains(out, `"ok":false`) || !strings.Contains(out, CodeOffline) {
+				t.Errorf("freshness exit %d: %s %s", code, out, stderr)
+			}
+			if missing == "local directory" {
+				var output bytes.Buffer
+				code := cli.New(&output, &output, app, cli.Build{Version: "test"}).Run(t.Context(), []string{"check", "--project", project})
+				if code != 1 || !strings.Contains(output.String(), "unexpected DownloadArchive") || strings.Contains(output.String(), "acr uninstall") {
+					t.Errorf("check exit %d: %s", code, output.String())
+				}
+			}
+		})
+	}
+}

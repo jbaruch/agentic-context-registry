@@ -227,8 +227,8 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	result, err = service.runRootStateFrom(ctx, root, state, files, desired, selected, mode, project, nil, nil, invocation)
 	result.RolledBack = rolledBack
 	// A healthy check already verified local packages during materialization.
-	var materialization *MaterializationError
-	if mode == realize.ModeCheck && (errors.Is(err, errUnlocked) || errors.As(err, &materialization)) {
+	var local *dependency.LocalSourceError
+	if mode == realize.ModeCheck && (errors.Is(err, errUnlocked) || errors.As(err, &local)) {
 		result.dependencyRecovery = dependency.RecoveryAdvice(root.Name(), state)
 	}
 	return result, err
