@@ -390,6 +390,13 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 			message = fmt.Sprintf("%s would update dependency state.\nRerun without --dry-run to write %s and %s", invocation.Command, ProjectFilename, LockFilename)
 		}
 	}
+	if invocation.Reconcile && len(result.Dependencies) == 0 {
+		if result.Changed {
+			message = "No dependencies declared.\n" + message
+		} else {
+			message = "No dependencies declared"
+		}
+	}
 	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
 		message += RealizeFollowUp
 	} else {

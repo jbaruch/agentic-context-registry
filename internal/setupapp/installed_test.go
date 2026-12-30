@@ -554,22 +554,65 @@ func TestInstallExpandsAgentAllOnBareAndConfiguredInstalls(t *testing.T) {
 	}
 }
 
-func TestInstallRechecksPolicyAfterConfirmation(t *testing.T) {
+func TestInstallProtectsPolicyWithoutAgents(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{nil, {"--agent", "cursor"}} {
+		root := configuredProject(t, "schemaVersion: 2\nagents: []\nfreshness: none\n")
+		app := installedApplication(dependency.NewApplication(nil), &recordingPrompter{}, nil)
+		_, stderr, code := runSetupCLI(t, app, append([]string{"install", "--project", root, "--non-interactive", "--freshness", "outdated"}, args...)...)
+		project := loadedProject(t, root)
+		if code != cli.ExitUsage || !strings.Contains(stderr, "none to outdated") || project.Freshness != "none" || len(project.Agents) != 0 {
+			t.Errorf("unapproved change with %v: %d %s %+v", args, code, stderr, project)
+		}
+	}
+}
+
+func TestInstallConfirmsOneAddition(t *testing.T) {
 	t.Parallel()
 	root := storedProject(t)
-	newer := "schemaVersion: 2\nagents: [cursor]\nfreshness: install\n"
-	prompt := &racingPrompter{
-		recordingPrompter: recordingPrompter{interactive: true, answers: map[string]Answer{"install-setup": {Values: []string{"change"}}}},
-		before: func() {
-			if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(newer), 0644); err != nil {
-				t.Fatal(err)
-			}
-		},
-	}
+	prompt := &recordingPrompter{interactive: true}
 	app := installedApplication(dependency.NewApplication(nil), prompt, nil)
-	_, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--freshness", "none", "--lock-only")
-	if code == 0 || !strings.Contains(stderr, "agents.yaml changed") || loadedProject(t, root).Freshness != "install" {
-		t.Fatalf("stale approval: %d %s", code, stderr)
+	args := []string{"install", "--project", root, "--agent", "cursor", "--agent", "codex"}
+	_, stderr, code := runSetupCLI(t, app, append(args, "--non-interactive")...)
+	if code != cli.ExitUsage || strings.Count(stderr, "acr init ") != 1 || !strings.Contains(stderr, "acr init --agent codex --agent cursor") {
+		t.Errorf("recovery: %d %s", code, stderr)
+	}
+	_, stderr, code = runSetupCLI(t, app, args...)
+	q, ok := prompt.question("install-setup")
+	if code != cli.ExitUsage || !ok || len(q.Options) != 2 || q.Options[0].Value != "add" || q.Options[1].Value != "cancel" {
+		t.Fatalf("confirmation: %+v, %d %s", q, code, stderr)
+	}
+}
+
+func TestInstallPreviewsRequestedAgentsWithoutSetupWrites(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	app := installedApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, nil)
+	out, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--agent", "cursor", "--freshness", "none", "--non-interactive", "--dry-run")
+	project := loadedProject(t, root)
+	if code != 0 || !strings.Contains(out, "for codex, cursor") || project.Freshness != "outdated" || !reflect.DeepEqual(project.Agents, []string{"codex"}) {
+		t.Fatalf("preview: %d %s %s, saved %+v", code, out, stderr, project)
+	}
+}
+
+func TestInstallRechecksPolicyAfterConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, agents := range []string{"[codex]", "[]"} {
+		root := configuredProject(t, "schemaVersion: 2\nagents: "+agents+"\nfreshness: outdated\n")
+		newer := "schemaVersion: 2\nagents: [cursor]\nfreshness: install\n"
+		prompt := &racingPrompter{
+			recordingPrompter: recordingPrompter{interactive: true, answers: map[string]Answer{"install-setup": {Values: []string{"change"}}}},
+			before: func() {
+				if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(newer), 0644); err != nil {
+					t.Fatal(err)
+				}
+			},
+		}
+		app := installedApplication(dependency.NewApplication(nil), prompt, nil)
+		_, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--freshness", "none", "--lock-only")
+		if code == 0 || !strings.Contains(stderr, "agents.yaml changed") || loadedProject(t, root).Freshness != "install" {
+			t.Fatalf("stale approval for %s: %d %s", agents, code, stderr)
+		}
 	}
 }
 

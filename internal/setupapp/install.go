@@ -31,8 +31,11 @@ func (application *Application) installSelection(ctx context.Context, invocation
 	if !add && !change {
 		return nil
 	}
-	if len(stored.Agents) > 0 {
-		prompt := "This project uses " + strings.Join(stored.Agents, ", ") + "."
+	hasAgents := len(stored.Agents) > 0
+	changeSavedPolicy := change && stored.Freshness != ""
+	previewAdditions := invocation.DryRun && !application.interactive(*invocation)
+	if !previewAdditions && (hasAgents || changeSavedPolicy) {
+		prompt := "This project uses " + selectionText(stored.Agents) + "."
 		if add {
 			prompt += " You requested " + strings.Join(requested, ", ") + "."
 		}
@@ -50,26 +53,28 @@ func (application *Application) installSelection(ctx context.Context, invocation
 }
 
 func (application *Application) confirmInstall(ctx context.Context, invocation cli.Invocation, prompt string, requested, combined []string, add bool) ([]string, error) {
+	replace := add && len(combined) > len(requested)
 	if !application.interactive(invocation) {
 		message := prompt + " Nothing was written."
 		if add {
 			message += "\nTo add agents, run\n" + cli.RecoveryCommand(ctx, cli.CommandInit, combined)
-			message += "\nTo replace the selection, run\n" + cli.RecoveryCommand(ctx, cli.CommandInit, requested)
+			if replace {
+				message += "\nTo replace the selection, run\n" + cli.RecoveryCommand(ctx, cli.CommandInit, requested)
+			}
+		} else if len(combined) == 0 {
+			message += "\nTo change the policy without selecting agents, set freshness to " + string(invocation.Freshness) + " in agents.yaml."
 		} else {
 			message += "\nTo keep the current policy, skip this step. To change it, run\n" + cli.RecoveryCommand(ctx, cli.CommandInit, combined)
-		}
-		if invocation.DryRun {
-			message += "\nApply the chosen setup without --dry-run before retrying."
 		}
 		message += "\nInstall using the saved settings\n"
 		return nil, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: message + cli.InstallAfterSetupCommand(ctx)}
 	}
 	question := Question{ID: "install-setup", Kind: QuestionSingleChoice, Cancel: "cancel", Prompt: prompt}
 	if add {
-		question.Prompt += " Which agents should this project use?"
-		question.Options = []Option{
-			{Value: "add", Label: "Add agents and use " + strings.Join(combined, ", ")},
-			{Value: "replace", Label: "Replace the selection with " + strings.Join(requested, ", ")},
+		question.Options = []Option{{Value: "add", Label: "Add agents and use " + strings.Join(combined, ", ")}}
+		if replace {
+			question.Prompt += " Which agents should this project use?"
+			question.Options = append(question.Options, Option{Value: "replace", Label: "Replace the selection with " + strings.Join(requested, ", ")})
 		}
 	} else {
 		question.Options = []Option{{Value: "change", Label: "Change freshness to " + string(invocation.Freshness)}}

@@ -211,6 +211,12 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		return result, afterResolveError(ctx, err, invocation, change.Changed)
 	}
 	message := realizationMessage(mode, realized)
+	if invocation.Command == cli.CommandInstall && len(realized.setupFiles) > 0 {
+		if changeCount(realized.Plan) == 0 {
+			message = "No native changes for " + strings.Join(realized.Agents, ", ") + "."
+		}
+		message += "\nWrote " + strings.Join(realized.setupFiles, " and ") + "."
+	}
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}

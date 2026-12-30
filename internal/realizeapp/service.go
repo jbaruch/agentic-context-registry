@@ -117,6 +117,7 @@ type Result struct {
 	Plan            realize.Plan         `json:"plan"`
 	Notices         []adapter.Notice     `json:"notices,omitempty"`
 	RolledBack      bool                 `json:"rolledBack,omitempty"`
+	setupFiles      []string
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -882,10 +883,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.
+	var setupFiles []string
 	operations := plan.Operations[:0]
 	for _, operation := range plan.Operations {
 		if operation.Path != appliedPath && operation.Path != appliedIgnorePath {
 			operations = append(operations, operation)
+		} else if mode == realize.ModeApply && runErr == nil && operation.Kind != realize.OperationPreserve {
+			setupFiles = append(setupFiles, operation.Path)
 		}
 	}
 	plan.Operations = operations
@@ -909,7 +913,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
+	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents, setupFiles: setupFiles}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {

@@ -131,7 +131,7 @@ func SharedSkillsNotice(original []byte, preview bool) (cli.Notice, error) {
 }
 
 func ApplyOfferedAgents(project *Project, before realize.StateFile, invocation *cli.Invocation) error {
-	if invocation == nil || len(invocation.OfferedAgents) == 0 {
+	if invocation == nil || invocation.OfferedAgents == nil {
 		return nil
 	}
 	if before.BeforeExists != (invocation.OfferedAgainst != nil) || !bytes.Equal(before.BeforeContent, invocation.OfferedAgainst) {

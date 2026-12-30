@@ -47,6 +47,61 @@ func TestCheckReportsChangesAndPackageCleanupFailure(t *testing.T) {
 	}
 }
 
+func TestInstallReportsEmptyLockAndReceiptOnce(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	app := NewApplication(noRemote{})
+	// Supply the selection the setup layer stages on a first bare install.
+	invocation := cli.Invocation{Command: cli.CommandInstall, ProjectDirectory: root, Reconcile: true, OfferedAgents: []string{"codex"}, Freshness: cli.FreshnessNone, FreshnessExplicit: true}
+	result, err := app.Execute(t.Context(), invocation)
+	if err != nil || !strings.Contains(result.Message, "No dependencies") || !strings.Contains(result.Message, appliedPath) || strings.Contains(result.Message, "already current") || !strings.Contains(result.Message, "codex") {
+		t.Errorf("first install: %s, %v", result.Message, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, appliedPath)); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := runCLI(t, app, "install", "--project", root)
+	if code != 0 || strings.Contains(out, appliedPath) {
+		t.Fatalf("repeat install: %d %s %s", code, out, stderr)
+	}
+}
+
+func TestInstallReplacementKeepsUserInstructions(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows realization supports only Codex")
+	}
+	root, pkg, state, value := realizationFixture(t)
+	state.Project.Agents = []string{"codex"}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: dependency.NewApplication(noRemote{})}
+	path := filepath.Join(root, "AGENTS.md")
+	writeFixture(t, path, []byte(committedProjectText), 0644)
+	if _, stderr, code := runCLI(t, app, "realize", "--project", root); code != 0 {
+		t.Fatal(stderr)
+	}
+	if content := readFile(t, path); !bytes.Contains(content, []byte("# Guidance")) {
+		t.Fatalf("missing Codex guidance: %q", content)
+	}
+	before, err := os.ReadFile(filepath.Join(root, dependency.ProjectFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = app.Execute(t.Context(), cli.Invocation{
+		Command: cli.CommandInstall, ProjectDirectory: root, Source: state.Project.Dependencies[0].Source,
+		RequestedVersion: "latest", IfMissing: true, OfferedAgents: []string{"cursor"}, OfferedAgainst: before,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content := readFile(t, path); strings.TrimSpace(string(content)) != strings.TrimSpace(committedProjectText) {
+		t.Fatalf("instructions after replacing Codex with Cursor: %q", content)
+	}
+}
+
 func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	t.Parallel()
 
