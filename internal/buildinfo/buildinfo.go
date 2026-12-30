@@ -16,10 +16,10 @@ type Build struct {
 
 // String returns the human-readable build identifier.
 func (build Build) String() string {
-	if build.Commit == "" {
+	if build.Commit == "" || !build.IsDevelopment() {
 		return build.Version
 	}
-	return build.Version + " (" + build.Commit + ")"
+	return "Version " + build.Version + "\nCommit " + build.Commit
 }
 
 // IsDevelopment recognizes local development markers and SemVer prereleases,

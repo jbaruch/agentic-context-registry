@@ -6,8 +6,8 @@ The executable and shell command are named `acr`. The command layer parses user 
 
 | Command | Contract | Domain implementation |
 | --- | --- | --- |
-| `acr version [--json]` | Report the release version and source commit when known; `--version` and `-v` are aliases | Available |
-| `acr help [COMMAND]` | Show root help or the exact usage and options for one command | Available |
+| `acr version [--json]` | Print the bare version, or labeled Version and Commit lines for development builds with a known commit. `--version` and `-v` are aliases | Available |
+| `acr help [COMMAND] [SUBCOMMAND]` | Show help for a command or subcommand, such as `acr help freshness run` | Available |
 | `acr init [--agent NAME] [--freshness POLICY] [--track] [--non-interactive] [--dry-run]` | Initialize project agent and freshness selections | Available |
 | `acr install [SOURCE[@VERSION] \| PATH] [--hold \| --pin \| --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--lock-only] [--dry-run]` | Resolve one package, or reconcile declared dependencies when no source is supplied | Available |
 | `acr realize [--agent NAME \| --track] [--dry-run] [--non-interactive]` | Verify and reapply locked packages into selected native layouts | Available |
@@ -30,8 +30,8 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
 | `acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]` | Convert a Tessl plugin package to `agent-plugin.yaml` | Available |
-| `acr prepare-exclusion` | Roll back and record retirement in the owning linked worktree [before Git removal](realization.md#retire-a-linked-worktree-with-a-pending-exclusion-fence) | Available |
-| `acr reconcile-exclusion FENCE_DIGEST` | Retire the exact prepared fence after the linked worktree is removed | Available |
+| `acr prepare-exclusion` | Roll back an interrupted update in its linked worktree [before Git removal](realization.md#retire-a-linked-worktree-with-a-pending-exclusion-fence) | Available |
+| `acr reconcile-exclusion DIGEST` | Remove the prepared recovery record from a surviving checkout using the printed digest | Available |
 
 Domain commands outside the [bundled skill lifecycle](#bundled-agent-skill) support `--help`, `--json`, and `--project PATH`. Except for help and usage handling, their selected project must exist and permit directory read and search access before the command runs, even with an absolute package `PATH`. Mutating commands support `--dry-run` except `prepare-exclusion` and `reconcile-exclusion`, which operate on interrupted transactions. `install` accepts the mutually exclusive `--hold` and `--pin` rollback choices described under [rollback holds](#rollback-holds). `init`, `install`, `update`, `uninstall`, `realize`, and `migrate tessl` support `--non-interactive`, which selects the default answer and never stands in for an approval. `migrate tessl --finalize` accepts `--accept-reviewed-changes TOKEN`.
 
@@ -431,23 +431,47 @@ ACR then checks `agent --help` for Cursor's identity before sending the skill.
 | `grok` | Single turn with tool restrictions, sandboxing and cross-session memory disabled. |
 | `copilot` | Piped prompt with tool restrictions, shell sandboxing and session sync off. |
 
-Each skill uses one native session on your account to score its text against
-the [v4 rubric](../internal/skillquality/rubric-v4.md). Cursor, Antigravity,
-Grok and Copilot keep the review in local history. See [review isolation](safety.md#skill-review-isolation).
+Each skill uses one native session on your account. ACR supplies the
+[v5 rubric](../internal/skillquality/rubric-v5.md), numbered skill text,
+section ranges and response schema. Cursor, Antigravity, Grok and Copilot
+keep the review in local history. Claude Code receives the schema in its
+prompt because its native `--json-schema` option adds a tool and can re-prompt on
+validation failure. ACR checks the response locally and gives a retry command
+when validation fails. See [Claude Code structured output](https://code.claude.com/docs/en/agent-sdk/structured-outputs#recognize-the-structuredoutput-tool-call) and [review isolation](safety.md#skill-review-isolation).
 
 Use `--model NAME` with an explicit runner. Codex defaults to `gpt-6.2-sol`.
 Other runners use their native default. Quote bracketed aliases such as
 `'sonnet[1m]'`. Names may contain up to 100 bytes, with no whitespace, control
 characters or leading hyphen.
 
-For a scripting gate, pin the ACR version, runner and model. A single-skill
-response puts the following fields in `result`. For a project, read each
-`result.skills[].result` and check for per-skill errors.
+For a scripted gate, pin the ACR version, runner and model. Read the four
+scores under `result.dimensions`. Each dimension has a `score` (0–4), a
+`reason` and a one-based source `line` or `null`. ACR computes the total
+out of 16. An unscored dimension makes both its score and the total `null`.
 
-- `rubric_version` identifies the built-in rubric (currently `"v4"`). `runner` records the selected spelling and `model` contains the name the CLI reports, falling back to the requested model. ACR omits `model` when neither is available. `input_digest` is the SHA-256 digest of the original SKILL.md bytes.
-- Each of `dimensions.description`, `dimensions.structure`, `dimensions.concision` and `dimensions.clarity` contains a `score` from 0 to 4, a `reason` and a one-based `line` citation or `null`. A `null` score means unscored and makes `total` null. Otherwise `total` is the sum out of `max_total` (16).
-- `ambiguities` lists competing interpretations with line citations, actions and a clarification. `highest_value_change` is the most valuable suggested edit or `null`.
-- Valid low scores exit 0. Apply your own threshold. Native failures and five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable response exits 1 with `review_response_invalid`. Project runs retain available results when a skill fails.
+| Dimension | What the score measures |
+| --- | --- |
+| Description | Can a reader select this skill for the right job? ACR counts consecutive “yes” answers about its subject, job, activation and distinct scope in `checks.description`. |
+| Structure | The model rates how easily a reader can locate the procedure, its branches and supporting detail. |
+| Clarity | Can a reader tell when to act, what to do and when each main step is done? ACR computes the score from `checks.workflow`. No identifiable steps scores 0. A “no” on every step scores 1, and a “no” on some steps scores 2. If all steps are answerable, any implied answer scores 3 and all direct answers score 4. |
+| Concision | Can the reader find and follow the instructions, and does the wording earn its place? ACR computes the score from `checks.concision`. Unreadable prose scores 0 and unfocused prose scores 1. Otherwise, unneeded sections totaling at least 10% of nonblank lines score 2. A smaller positive share or a wordy passage scores 3. With neither, the score is 4. |
+
+Each unneeded section has a citation and advice, including small sections
+below the 10% threshold. Rare-case findings in `ambiguities` are advice.
+Their severity does not enter the score. Each finding includes the competing
+actions, cited source lines and a suggested clarification. `highest_value_change`
+gives the most useful edit or `null`.
+
+`rubric_version` identifies the rubric (currently `"v5"`). `runner` records
+the selected spelling. `model` is the reported name, falling back to the
+requested model when available. `input_digest` identifies the original
+SKILL.md bytes by SHA-256. Model judgments can vary across reviews of the
+same text, so read the cited evidence when a score is near your pass mark.
+
+Valid low scores exit 0. Apply your own threshold. Native failures and
+five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable
+response exits 1 with `review_response_invalid`. For project runs, read
+`result.skills[].result` and check for per-skill errors.
 
 ## Package evals
 

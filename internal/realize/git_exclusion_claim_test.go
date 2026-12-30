@@ -89,7 +89,7 @@ func TestGitExclusionFenceUnknownVersionRemainsIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, snapshot, err := readGitExclusionFence(root)
-	if err == nil || !strings.Contains(err.Error(), "unsupported Git exclusion fence schema_version 99") || !snapshot.exists {
+	if err == nil || !strings.Contains(err.Error(), "unsupported Git recovery record schema_version 99") || !snapshot.exists {
 		t.Fatalf("read unknown fence: exists %t, error %v", snapshot.exists, err)
 	}
 	if got, err := root.ReadFile(gitExclusionJournal); err != nil || !bytes.Equal(got, record) {
@@ -233,7 +233,7 @@ func TestPrimaryGitExclusionRecoveryRequiresOriginalLocation(t *testing.T) {
 			assertGuidance := func(err error) {
 				t.Helper()
 				for _, want := range []string{
-					"acr check --project PATH", "only to diagnose", "Preserve any journal and fence",
+					"acr check --project PATH", "only to diagnose", "Preserve any journal and recovery record",
 					"Return the same checkout and its Git metadata to the original location without overwriting a replacement",
 					"retry the interrupted mutating command there", "run 'acr check' afterward",
 					"preserve both trees and the records",
@@ -275,7 +275,7 @@ func TestPrimaryGitExclusionRecoveryRequiresOriginalLocation(t *testing.T) {
 			}
 			_, err = NewEngine().RunStateFiles(t.Context(), moved, empty, Ledger{}, intents, ModeApply, finalize(nil))
 			var busy *TransactionBusyError
-			if !errors.As(err, &busy) || !strings.Contains(err.Error(), "persistent fence blocks mutations to Git exclusion metadata") {
+			if !errors.As(err, &busy) || !strings.Contains(err.Error(), "pending recovery record blocks changes to Git exclusion metadata") {
 				t.Fatalf("mutating retry at moved owner = %v, want persistent transaction_busy", err)
 			}
 			assertGuidance(err)
@@ -791,7 +791,7 @@ func TestGitExclusionRecoveryPreservesUnprovenAfterState(t *testing.T) {
 			}
 			if exclusionRecoveryState(t, filepath.Join(alpha, target)).exists || readFile(t, alpha, ledgerPath) != string(beforeLedger) ||
 				exclusionRecoveryState(t, journal).exists || exclusionRecoveryState(t, filepath.Join(filepath.Dir(exclude), gitExclusionJournal)).exists {
-				t.Fatal("recovery did not roll back the transaction and retire the journal and fence")
+				t.Fatal("recovery did not roll back the transaction and retire the journal and recovery record")
 			}
 			if err := applySibling(); err != nil {
 				t.Fatalf("sibling retry after owner recovery: %v", err)

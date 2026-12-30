@@ -24,32 +24,51 @@ var (
 
 const reviewStreamLimit = 2 << 20
 
-func reviewScanner(reader io.Reader) (*bufio.Scanner, *io.LimitedReader) {
+type reviewStream struct {
+	*bufio.Scanner
+	input *io.LimitedReader
+}
+
+func reviewScanner(reader io.Reader) reviewStream {
 	input := &io.LimitedReader{R: reader, N: reviewStreamLimit + 1}
 	lines := bufio.NewScanner(input)
 	lines.Buffer(nil, reviewStreamLimit)
-	return lines, input
+	return reviewStream{lines, input}
+}
+
+func (s reviewStream) Scan() bool {
+	return s.Scanner.Scan() && s.input.N > 0
+}
+
+func (s reviewStream) Err() error {
+	if s.input.N == 0 || errors.Is(s.Scanner.Err(), bufio.ErrTooLong) {
+		return fmt.Errorf("%w: review event stream too large", errInvalidResponse)
+	}
+	if s.Scanner.Err() != nil {
+		return fmt.Errorf("%w: could not read complete review event stream", errInvalidResponse)
+	}
+	return nil
 }
 
 func readAgentReview(reader io.Reader, runner string, parse func([]byte, *agentReview) error) ([]byte, string, error) {
-	s, input := reviewScanner(reader)
+	s := reviewScanner(reader)
 	review := agentReview{runner: runner}
 	for s.Scan() {
-		if review.done || input.N == 0 {
+		if review.done {
 			return nil, "", errInvalidResponse
 		}
 		if err := parse(s.Bytes(), &review); err != nil {
 			return nil, "", err
 		}
 	}
-	if input.N == reviewStreamLimit+1 && s.Err() == nil {
+	if err := s.Err(); err != nil {
+		return nil, "", err
+	}
+	if s.input.N == reviewStreamLimit+1 {
 		return nil, "", fmt.Errorf("%w: %w", errAgentFailed, io.ErrUnexpectedEOF)
 	}
-	if !review.done && s.Err() == nil && input.N > 0 {
+	if !review.done {
 		return nil, "", fmt.Errorf("%w: %w", errInvalidResponse, io.ErrUnexpectedEOF)
-	}
-	if s.Err() != nil || input.N == 0 || review.text == "" || len(review.text) > maxResponseBytes {
-		return nil, "", errInvalidResponse
 	}
 	return []byte(review.text), review.model, nil
 }

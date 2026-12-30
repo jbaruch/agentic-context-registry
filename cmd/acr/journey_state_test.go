@@ -165,7 +165,7 @@ func stateJourneys() []journeyCase {
 		{leaf: "prepare-exclusion", name: "matching-owner", kind: journeySuccess, run: journeyReconcileExclusionSuccess},
 		{leaf: "prepare-exclusion", name: "non-owner", kind: journeyRefusal, run: journeyPrepareExclusionRefusal},
 		{leaf: "reconcile-exclusion", name: "removed-owner", kind: journeySuccess, run: journeyReconcileExclusionSuccess},
-		{leaf: "reconcile-exclusion", name: "missing-fence", kind: journeyRefusal, run: journeyReconcileExclusionRefusal},
+		{leaf: "reconcile-exclusion", name: "wrong-digest", kind: journeyRefusal, run: journeyReconcileExclusionRefusal},
 		{leaf: "freshness run", name: "policies-and-throttle", kind: journeySuccess, run: journeyFreshnessSuccess},
 		{leaf: "freshness run", name: "unknown-policy", kind: journeyRefusal, run: journeyFreshnessRefusals},
 	}
