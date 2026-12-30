@@ -1320,7 +1320,7 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 	return nil
 }
 
-var ErrNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters selected"), "set agents in "+dependency.ProjectFilename+" or pass --agent")
+var ErrNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters selected"), "set agents in "+dependency.ProjectFilename+" or run acr realize --agent NAME")
 
 func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Selection) ([]adapter.Adapter, []string, error) {
 	ids := append([]string(nil), agentIDs...)

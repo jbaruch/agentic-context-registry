@@ -370,7 +370,7 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	if lockOnly {
 		message := fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
 		if result.followUp != "" {
-			return message + "\n" + result.followUp
+			message += "\n" + result.followUp
 		}
 		if !dryRun && len(result.unselected) != 0 {
 			message += "\nRun 'acr realize --agent " + strings.Join(result.unselected, " --agent ") + "' to remove its native outputs."

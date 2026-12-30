@@ -184,7 +184,7 @@ func TestMigrationNoAgentsKeepsOtherCommandSelectionGuidance(t *testing.T) {
 				args = append(args, "--dry-run")
 			}
 			_, stderr, exit := runCLI(t, app, args...)
-			if exit != cli.ExitOperational || !strings.Contains(stderr, "no agent adapters selected; set agents in agents.yaml or pass --agent") {
+			if exit != cli.ExitOperational || !strings.Contains(stderr, "no agent adapters selected; set agents in agents.yaml or run acr realize --agent NAME") {
 				t.Fatalf("%s guidance changed: %d %s", command, exit, stderr)
 			}
 			stdout, stderr, exit := runCLI(t, app, append(args, "--agent", "codex")...)
