@@ -435,7 +435,8 @@ numbered lines, section starts and response schema. ACR checks the answer locall
 If the scored fields and citations pass, it returns the scores and names any ignored
 properties on one line and in the JSON array `ignored_extra_properties`.
 A missing required answer, duplicate field, invalid verdict or conflicting section
-verdicts fail validation. Only an explicit rerun sends another review prompt.
+verdicts fail validation. A successful native retry can supply the answer.
+Only an explicit rerun sends another review prompt.
 
 The native CLI controls network attempts within that session, so one ACR request
 can incur usage from multiple attempts. Claude Code can retry failed API requests,
@@ -482,9 +483,10 @@ same text, so read the cited evidence when a score is near your pass mark.
 Valid low scores exit 0. Apply your own threshold. Native failures and
 five-minute timeouts exit 1 with `review_runner_unavailable`. An unusable
 response exits 1 with `review_response_invalid`. On success or failure, JSON
-includes the native terminal event’s `result.usage` and `result.total_cost_usd`
-when reported. A failed review can therefore carry accounting alone. For project runs, read
-`result.skills[].result` and check for per-skill errors.
+includes the latest reported `result.usage` and `result.total_cost_usd`,
+even when the CLI never emits a terminal receipt. A failed review can carry
+accounting alone. For project runs, read `result.skills[].result` and check for
+per-skill errors.
 
 ## Package evals
 

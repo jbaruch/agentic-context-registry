@@ -133,32 +133,25 @@ func (r agentRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage)
 		return nil, "", err
 	}
 	var args []string
-	var parse func([]byte, *agentReview) error
 	switch name {
 	case "cursor":
 		args = []string{"--print", "--trust", "--mode", "ask", "--sandbox", "enabled",
 			"--disable-project-configs", "--disable-indexing", "--disable-codebase-ref", "--output-format", "stream-json"}
-		parse = cursorOrGrokEvent
 	case "antigravity":
 		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox", "--no-server", "--settings",
 			`{"disableSlashCommands":false,"toolPermission":"strict","permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}`}
-		parse = antigravityEvent
 	case "grok":
 		args = []string{"-p", "--tools", "", "--deny", "Read", "--deny", "Grep", "--deny", "Edit",
 			"--deny", "Bash", "--deny", "WebFetch", "--deny", "WebSearch", "--deny", "MCPTool", "--permission-mode", "dontAsk",
 			"--sandbox", "strict", "--disable-web-search", "--no-subagents", "--no-memory",
 			"--max-turns", "1", "--output-format", "stream-json"}
-		parse = cursorOrGrokEvent
 	case "copilot":
 		args = []string{"--available-tools=", "--deny-tool", "shell,write,read,memory,url", "--sandbox",
 			"--disable-builtin-mcps", "--no-custom-instructions", "--no-ask-user",
 			"--disallow-temp-dir", "--sync-session=off", "--output-format", "json", "--stream", "off"}
-		parse = copilotEvent
 	}
 	if model := r.input.SkillReviewModel; model != "" {
 		args = append(args, "--model", model)
 	}
-	return runNativeReview(ctx, r.input, name, path, args, prompt, func(reader io.Reader) ([]byte, string, error) {
-		return readAgentReview(reader, name, parse, usage)
-	})
+	return runNativeReview(ctx, r.input, agentReview{runner: name}, path, args, prompt, usage)
 }

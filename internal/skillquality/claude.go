@@ -5,8 +5,6 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
-	"fmt"
-	"io"
 	"regexp"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -28,75 +26,53 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage
 	if r.input != nil && r.input.SkillReviewModel != "" {
 		args = append(args, "--model", r.input.SkillReviewModel)
 	}
-	return runNativeReview(ctx, r.input, "claude", r.executable, args, prompt, func(stdout io.Reader) ([]byte, string, error) { return readClaudeReview(stdout, usage) })
+	return runNativeReview(ctx, r.input, agentReview{runner: "claude"}, r.executable, args, prompt, usage)
 }
 
-func readClaudeReview(stdout io.Reader, usage *runnerUsage) ([]byte, string, error) {
-	lines := reviewScanner(stdout)
-	var initialized bool
-	var model string
-	var response []byte
-	for lines.Scan() {
-		var event struct {
-			runnerUsage
-			Type    string           `json:"type"`
-			Subtype string           `json:"subtype"`
-			Model   string           `json:"model"`
-			Tools   []jsontext.Value `json:"tools"`
-			MCP     []jsontext.Value `json:"mcp_servers"`
-			IsError *bool            `json:"is_error"`
-			Result  string           `json:"result"`
-			Message struct {
-				Model   string `json:"model"`
-				Content []struct {
-					Type string `json:"type"`
-				} `json:"content"`
-			} `json:"message"`
-			Denials []jsontext.Value `json:"permission_denials"`
-		}
-		if response != nil || json.Unmarshal(lines.Bytes(), &event) != nil || event.Type == "" {
-			return nil, "", fmt.Errorf("%w: malformed Claude Code event stream", errInvalidResponse)
-		}
-		switch {
-		case event.Type == "system" && event.Subtype == "init":
-			if initialized || (event.Model != "" && !reportedModel.MatchString(event.Model)) || event.Tools == nil || len(event.Tools) != 0 || event.MCP == nil || len(event.MCP) != 0 {
-				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory"), "check restricted mode support")
-			}
-			initialized = true
-			model = event.Model
-		case event.Type == "assistant":
-			if event.Message.Model != "" {
-				model = event.Message.Model
-			}
-			for _, block := range event.Message.Content {
-				switch block.Type {
-				case "text", "thinking", "redacted_thinking":
-				default:
-					return nil, "", fmt.Errorf("%w: Claude Code reported a tool or unexpected assistant content", errInvalidResponse)
-				}
-			}
-		case event.Type == "rate_limit_event", event.Type == "system" && !systemActivity(event.Subtype):
-		case event.Type == "result":
-			*usage = event.runnerUsage
-			if len(event.Denials) != 0 {
-				return nil, "", fmt.Errorf("%w: Claude Code attempted a denied tool", errInvalidResponse)
-			}
-			if !initialized {
-				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code omitted its restricted session inventory"), "check CLI compatibility")
-			}
-			if event.Subtype != "success" || event.IsError == nil || *event.IsError {
-				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code reported an unsuccessful review"), "check native login and model availability")
-			}
-			response = []byte(event.Result)
-		default:
-			return nil, "", fmt.Errorf("%w: unexpected Claude Code activity", errInvalidResponse)
-		}
+// Claude, Cursor and Grok use the same message and result envelopes.
+func (r *agentReview) messageEvent(kind string, line []byte) error {
+	var e struct {
+		Subtype string           `json:"subtype"`
+		Model   string           `json:"model"`
+		Tools   []jsontext.Value `json:"tools"`
+		MCP     []jsontext.Value `json:"mcp_servers"`
+		IsError *bool            `json:"is_error"`
+		Result  string           `json:"result"`
+		Message struct {
+			Model string `json:"model"`
+		} `json:"message"`
 	}
-	if err := lines.Err(); err != nil {
-		return nil, "", err
+	switch kind {
+	case "system", "assistant", "result":
+		if json.Unmarshal(line, &e) != nil {
+			return errInvalidResponse
+		}
+	default:
+		return nil
 	}
-	if response == nil {
-		return nil, "", diagnostic.WithAdvice(fmt.Errorf("Claude Code returned no successful result: %w", io.ErrUnexpectedEOF), "check login and restricted mode support")
+	switch kind {
+	case "system":
+		if e.Subtype != "init" {
+			return nil
+		}
+		if r.runner == "claude" && (r.started || (e.Model != "" && !reportedModel.MatchString(e.Model)) || e.Tools == nil || len(e.Tools) != 0 || e.MCP == nil || len(e.MCP) != 0) {
+			return diagnostic.WithAdvice(errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory"), "check restricted mode support")
+		}
+		r.started = true
+	case "result":
+		if r.runner == "claude" && !r.started {
+			return diagnostic.WithAdvice(errors.New("Claude Code omitted its restricted session inventory"), "check CLI compatibility")
+		}
+		if e.Subtype != "success" || (e.IsError == nil && r.runner == "claude") || (e.IsError != nil && *e.IsError) {
+			return errAgentFailed
+		}
+		r.text, r.pending = e.Result, nil
 	}
-	return response, model, nil
+	if e.Model != "" {
+		r.model = e.Model
+	}
+	if kind == "assistant" && e.Message.Model != "" {
+		r.model = e.Message.Model
+	}
+	return nil
 }

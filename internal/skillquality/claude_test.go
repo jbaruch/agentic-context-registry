@@ -48,7 +48,7 @@ files=(*)
 printf '%s' "$PWD" > "$0.cwd"
 printf '%s\0' "$@" > "$0.args"
 /bin/cat > "$0.stdin"
-printf '%s\n' '{"type":"system","subtype":"ui_invalidate"}' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt":1,"error_status":429}' '{"type":"assistant","message":{"model":"native-scorer"}}'
+printf '%s\n' '{"type":"ui_progress"}' '`+claudeInit+`' '{"type":"system","subtype":"api_retry","attempt":1,"error_status":429}' '{"type":"assistant","message":{"model":"native-scorer"}}'
 /bin/cat "$0.result"
 `)
 	writeFile(t, path+".result", string(result))
@@ -107,7 +107,8 @@ func TestClaudeNativeFailures(t *testing.T) {
 		canceled     bool
 	}{
 		{"system hook activity", claudeInit + "\n" + `{"type":"system","subtype":"hook_started"}` + "\n" + success, "0", false},
-		{"tool attempt", claudeInit + "\n" + `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write"}]}}` + "\n" + success, "0", false},
+		{"tool attempt", claudeInit + "\n" + `{"type":"assistant","message":{"usage":{"input_tokens":100},"content":[{"type":"tool_use","name":"Write"}]}}` + "\n" + success, "0", false},
+		{"tool in system notification", claudeInit + "\n" + `{"type":"system","subtype":"progress","tool_name":"Read"}` + "\n" + success, "0", false},
 		{"missing login", `{"type":"result","subtype":"error_during_execution","is_error":true}`, "1", false},
 		{"unknown model", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true,"result":"private-output"}`, "1", false},
 		{"missing init", success, "0", false},
@@ -135,7 +136,11 @@ func TestClaudeNativeFailures(t *testing.T) {
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			response, model, err := r.run(ctx, []byte("fixture"), &runnerUsage{})
+			var usage runnerUsage
+			response, model, err := r.run(ctx, []byte("fixture"), &usage)
+			if tc.name == "tool attempt" && string(usage.Usage["input_tokens"]) != "100" {
+				t.Fatalf("lost reported usage: %+v", usage)
+			}
 			if tc.canceled && !errors.Is(err, context.Canceled) {
 				t.Fatalf("run with canceled context: got %v, want context.Canceled", err)
 			}

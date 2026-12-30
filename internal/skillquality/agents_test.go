@@ -128,12 +128,12 @@ func TestAgentReviews(t *testing.T) {
 			flags: []string{"--available-tools=", "--deny-tool", "--sync-session=off", "--disable-builtin-mcps", "--disable-mcp-server=fixture", "--no-custom-instructions"},
 		},
 	} {
-		scenarios := []string{"success", "invalid answer", "requested model", "unreported model", "malformed", "missing login", "unknown model", "exit after init", "interrupt", "tool attempt"}
+		scenarios := []string{"success", "status after result", "unknown event with tool input", "invalid answer", "requested model", "unreported model", "malformed", "missing login", "unknown model", "exit after init", "interrupt", "tool attempt"}
 		if agent.name == "cursor" || agent.name == "grok" {
 			scenarios = append(scenarios, "unknown usage")
 		}
 		if agent.name == "copilot" {
-			scenarios = append(scenarios, "unavailable inventory", "quota")
+			scenarios = append(scenarios, "unavailable inventory", "quota", "recovered", "second answer", "usage before failure")
 		}
 		for _, scenario := range scenarios {
 			t.Run(agent.name+"/"+scenario, func(t *testing.T) {
@@ -181,8 +181,23 @@ fi
 					mode = "interrupt"
 					body += interruptReview + blockReview(t, exe)
 					wantError = "context canceled"
+				case "status after result":
+					stream += `{"type":"session.permission_mode_changed","event":"ui_progress","data":{"content":{"progress":100}}}`
+				case "unknown event with tool input":
+					stream = `{"type":"ui_progress","event":"ui_progress","data":{"toolInput":{"path":"example"}}}` + "\n" + stream
+					wantError = "review_response_invalid"
+				case "usage before failure":
+					stream = `{"type":"assistant.usage","data":{"model":"reported","inputTokens":17,"outputTokens":9}}
+{"type":"session.error"}`
+					wantError = "review_runner_unavailable"
+				case "second answer":
+					stream = `{"type":"assistant.message","data":{"content":"first answer"}}` + "\n" + stream
+					wantError = "review_response_invalid"
+				case "recovered":
+					stream = `{"type":"session.error"}` + "\n" + `{"type":"assistant.turn_retry"}` + "\n" + stream
 				case "quota":
 					stream = `{"type":"session.error","data":{"errorType":"quota","statusCode":"402","message":"You have exceeded your monthly quota (Request ID: private)"}}` + "\n"
+					stream += `{"type":"result","exitCode":1,"usage":{"premiumRequests":0.5}}`
 					wantError = "review_runner_unavailable"
 				case "exit after init":
 					body += "printf '%s\\n' '" + header + "'\necho 'unknown model: private model identifier' >&2\nexit 29\n"
@@ -192,6 +207,9 @@ fi
 					wantError = "review_runner_unavailable"
 				case "unknown model":
 					stream = agent.failed + "\n"
+					if agent.name == "cursor" {
+						stream = `{"type":"usage","subtype":"model_call","usage":{"inputTokens":17,"outputTokens":9}}` + "\n" + stream
+					}
 					wantError = "review_runner_unavailable"
 				case "invalid answer":
 					stream = header + "\n" + fmt.Sprintf(agent.finish, `"{}"`)
@@ -205,7 +223,6 @@ fi
 						subtype = "model_call"
 					}
 					stream = fmt.Sprintf(`{"type":"usage","subtype":%q}`, subtype) + "\n" + stream
-					wantError = "review_response_invalid"
 				case "tool attempt":
 					stream = agent.tool + "\n" + stream
 					wantError = "review_response_invalid"
@@ -229,9 +246,12 @@ fi
 				if scenario == "quota" && (!strings.Contains(stderr, "quota is used up") || !strings.Contains(stderr, "another --runner") || strings.Contains(stderr, "login") || strings.Contains(stderr, "Request ID")) {
 					t.Errorf("unexpected quota diagnostic: %s", stderr)
 				}
-				if scenario == "success" || scenario == "invalid answer" {
+				if (scenario == "usage before failure" || scenario == "unknown model" && agent.name == "cursor") && !strings.Contains(stderr, `"usage":{"inputTokens":17,"outputTokens":9}`) {
+					t.Fatal(stderr)
+				}
+				if scenario == "success" || scenario == "invalid answer" || scenario == "tool attempt" || scenario == "quota" {
 					payload := out
-					if scenario == "invalid answer" {
+					if wantError != "" {
 						payload = stderr
 					}
 					var envelope struct{ Result runnerUsage }

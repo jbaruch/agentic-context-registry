@@ -80,7 +80,7 @@ type reviewAnswer struct {
 	HighestValue jsontext.Value `json:"highest_value_change"`
 }
 
-// Terminal accounting comes from the native envelope, outside the model answer.
+// Accounting comes from the native envelope, outside the model answer.
 type runnerUsage struct {
 	Usage        map[string]jsontext.Value `json:"usage,omitempty"`
 	TotalCostUSD *float64                  `json:"total_cost_usd,omitempty"`

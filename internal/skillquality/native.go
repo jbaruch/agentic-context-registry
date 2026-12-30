@@ -25,7 +25,8 @@ func absoluteExecutable(name string) (string, error) {
 	return path, nil
 }
 
-func runNativeReview(ctx context.Context, input *cli.Invocation, name, executable string, args []string, prompt []byte, read func(io.Reader) ([]byte, string, error)) (response []byte, model string, err error) {
+func runNativeReview(ctx context.Context, input *cli.Invocation, review agentReview, executable string, args []string, prompt []byte, usage *runnerUsage) (response []byte, model string, err error) {
+	name := review.runner
 	if executable == "" {
 		executable, err = absoluteExecutable(name)
 		if err != nil {
@@ -113,17 +114,12 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 		}
 		return nil, "", diagnostic.WithAdvice(errors.New("cannot start "+name), "check the native installation")
 	}
-	response, model, err = read(stdout)
-	// A parser rejecting activity must stop the process immediately. At clean
-	// EOF, let Wait report the native exit status before classifying the stream.
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		ctxErr := ctx.Err()
+	response, model, err = readAgentReview(stdout, review, usage)
+	// At the size limit stdout may still be open and the writer blocked.
+	if errors.Is(err, errStreamLimit) {
 		cancel()
 		_ = cmd.Wait()
-		if ctxErr != nil {
-			return nil, "", ctxErr
-		}
-		return nil, "", nativeFailure(name, stderr.failure, err, nil)
+		return nil, "", err
 	}
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
@@ -140,7 +136,7 @@ func runNativeReview(ctx context.Context, input *cli.Invocation, name, executabl
 }
 
 func nativeFailure(name, cause string, streamErr, waitErr error) error {
-	if waitErr == nil && (errors.Is(streamErr, errInvalidResponse) || errors.Is(streamErr, errCodexActivity)) {
+	if errors.Is(streamErr, errCodexActivity) || errors.Is(streamErr, errInvalidResponse) && !errors.Is(streamErr, io.ErrUnexpectedEOF) {
 		return streamErr
 	}
 	if errors.Is(streamErr, errQuota) {

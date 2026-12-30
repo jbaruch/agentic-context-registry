@@ -26,12 +26,14 @@ func TestCodexNativeReview(t *testing.T) {
 		exit         int
 	}{
 		{"success", start + `{"type":"error","message":"Reconnecting... 1/5"}` + "\n" + string(message) + end, 0},
-		{"default model", start + string(message) + end, 0},
+		{"default model", start + string(message) + end + `{"type":"ui_progress"}`, 0},
 		{"invalid answer", start + `{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}` + end, 0},
 		{"malformed", start + "{broken", 0},
 		{"missing login", "", 1},
 		{"unknown model", start + `{"type":"turn.failed","error":{"message":"private model detail"}}`, 1},
 		{"tool attempt", start + `{"type":"item.started","item":{"type":"command_execution","command":"touch marker"}}` + "\n" + string(message) + end, 0},
+		{"tool in update", start + `{"type":"item.updated","item":{"type":"reasoning","toolInput":{"file":"example"}}}` + "\n" + string(message) + end, 0},
+		{"reroute", start + `{"type":"model/rerouted"}` + "\n" + string(message) + end, 0},
 		{"interrupt", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,10 +74,10 @@ printf '%s\n' "$@" > "$0.args"
 			code, stdout, stderr := runReviewFixture(t, dir, project, mode, options...)
 			if tc.name != "success" && tc.name != "default model" {
 				expected := "review_runner_unavailable"
-				if tc.name == "invalid answer" && !strings.Contains(stderr, `"usage":{"cached_input_tokens":7}`) {
+				if (tc.name == "invalid answer" || tc.name == "tool attempt") && !strings.Contains(stderr, `"usage":{"cached_input_tokens":7}`) {
 					t.Fatal(stderr)
 				}
-				if tc.name == "malformed" || tc.name == "invalid answer" {
+				if tc.name == "malformed" || tc.name == "invalid answer" || tc.name == "reroute" {
 					expected = "review_response_invalid"
 				}
 				if code != cli.ExitOperational || len(stdout) != 0 || !strings.Contains(stderr, expected) || strings.Contains(stderr, "private") {

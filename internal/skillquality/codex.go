@@ -4,11 +4,8 @@ import (
 	"context"
 	json "encoding/json/v2"
 	"errors"
-	"fmt"
-	"io"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 var errCodexActivity = errors.New("Codex reported a tool, error, or unexpected activity")
@@ -36,87 +33,45 @@ func (r codexRunner) run(ctx context.Context, prompt []byte, usage *runnerUsage)
 		"-c", `mcp_servers={}`, "-c", `default_permissions="review"`,
 		"-c", `permissions.review.filesystem={":workspace_roots"="read"}`,
 		"-c", "permissions.review.network.enabled=false", "--model", model, "--json", "-"}
-	return runNativeReview(ctx, r.input, "codex", "", args, prompt, func(reader io.Reader) ([]byte, string, error) {
-		response, err := readCodexReview(reader, usage)
-		if err != nil {
-			return nil, "", err
-		}
-		return response, model, nil
-	})
+	return runNativeReview(ctx, r.input, agentReview{runner: "codex", model: model}, "", args, prompt, usage)
 }
 
-func readCodexReview(reader io.Reader, usage *runnerUsage) ([]byte, error) {
-	lines := reviewScanner(reader)
-	var answer []byte
-	var thread, turn, done, reportedError bool
-	invalid := fmt.Errorf("%w: invalid or incomplete Codex event stream", errInvalidResponse)
-	for lines.Scan() {
-		var event struct {
-			runnerUsage
-			Type string `json:"type"`
+func (r *agentReview) codexEvent(kind string, line []byte) error {
+	switch kind {
+	case "thread.started":
+		if r.started {
+			return errInvalidResponse
+		}
+		r.started = true
+	case "turn.started":
+		if !r.started || r.turn {
+			return errInvalidResponse
+		}
+		r.turn = true
+	case "item.completed":
+		var e struct {
 			Item struct {
 				Type  string `json:"type"`
-				Text  string `json:"text"`
 				Phase string `json:"phase"`
+				Text  string `json:"text"`
 			} `json:"item"`
 		}
-		if done || json.Unmarshal(lines.Bytes(), &event) != nil {
-			return nil, invalid
+		if json.Unmarshal(line, &e) != nil {
+			return errInvalidResponse
 		}
-		switch event.Type {
-		case "thread.started":
-			if thread {
-				return nil, invalid
+		if e.Item.Type == "agent_message" && e.Item.Phase != "commentary" {
+			if !r.turn || r.answered || r.done {
+				return errInvalidResponse
 			}
-			thread = true
-		case "turn.started":
-			if !thread || turn {
-				return nil, invalid
-			}
-			turn = true
-		case "item.started", "item.updated", "item.completed":
-			if !turn {
-				return nil, invalid
-			}
-			switch event.Item.Type {
-			case "reasoning":
-			case "agent_message":
-				if event.Type == "item.completed" && event.Item.Phase != "commentary" {
-					if answer != nil {
-						return nil, invalid
-					}
-					answer = []byte(event.Item.Text)
-				}
-			default:
-				return nil, diagnostic.WithAdvice(errCodexActivity, "check the selected model and native CLI compatibility")
-			}
-		case "turn.completed":
-			*usage = event.runnerUsage
-			if !turn || answer == nil {
-				return nil, invalid
-			}
-			done = true
-		case "error":
-			// exec emits the same notification for a reconnect and a terminal
-			// error. turn.completed and a successful process exit confirm recovery.
-			reportedError = true
-		case "turn.failed":
-			return nil, diagnostic.WithAdvice(errors.New("Codex review failed"), "check native login and model availability")
-		default:
-			return nil, invalid
+			r.text, r.answered = e.Item.Text, true
 		}
+	case "turn.failed":
+		return errAgentFailed
+	case "turn.completed":
+		if !r.turn || !r.answered {
+			return errInvalidResponse
+		}
+		r.pending = nil
 	}
-	if err := lines.Err(); err != nil {
-		return nil, err
-	}
-	if !done && reportedError {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex did not complete its review: %w", io.ErrUnexpectedEOF), "check native login and model availability")
-	}
-	if lines.input.N == reviewStreamLimit+1 {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("Codex returned no review events: %w", io.ErrUnexpectedEOF), "check native login and model availability")
-	}
-	if !done {
-		return nil, fmt.Errorf("%w: %w", invalid, io.ErrUnexpectedEOF)
-	}
-	return answer, nil
+	return nil
 }
