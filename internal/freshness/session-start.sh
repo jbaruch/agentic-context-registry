@@ -22,7 +22,6 @@ import shlex
 import signal
 import subprocess
 import sys
-import uuid
 
 CHECK_TIMEOUT = 60
 CANCEL_GRACE = 5
@@ -113,29 +112,20 @@ def emit(message):
                                             "additionalContext": context}}), flush=True)
 
 def deliver(earlier):
-    claimed = directory / uuid.uuid4().hex
     try:
-        pending.rename(claimed)
-    except FileNotFoundError:
-        return
-    try:
-        record = json.loads(claimed.read_bytes())
-        if not isinstance(record, dict) or record.get("schema_version") != 4:
-            return
-        message = record.get("message")
-        if not isinstance(message, str) or not message:
-            return
-        if earlier:
-            message = "From an earlier session's check. The project may have changed since:\n" + message
-        emit(message)
-    except (ValueError, RecursionError):
-        return
-    except OSError:
-        # Restore without overwriting a result published during the write.
-        with suppress(FileExistsError):
-            os.link(claimed, pending)
-    finally:
-        claimed.unlink()
+        with pending.open("rb") as notice:
+            record = json.loads(notice.read())
+            message = record.get("message") if isinstance(record, dict) and record.get("schema_version") == 4 else None
+            if not isinstance(message, str) or not message:
+                return
+            if earlier:
+                message = "From an earlier session's check. The project may have changed since:\n" + message
+            emit(message)
+            # A newer result replaces the file. Keep that one.
+            if os.path.samestat(os.fstat(notice.fileno()), pending.stat()):
+                pending.unlink()
+    except (OSError, ValueError, RecursionError):
+        return  # Nothing saved, or not shown: the next session reads it again.
 
 try:
     mask = os.umask(0o077)
