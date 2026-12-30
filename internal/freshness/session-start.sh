@@ -131,14 +131,16 @@ attempted = False
 
 def runs_in_grok():
     env = os.environ.get
-    if hook.parents[2].name not in (".claude", ".cursor") or not env("GROK_HOOK_EVENT"):
+    agent = hook.parents[2].name
+    if agent not in (".claude", ".cursor") or not env("GROK_HOOK_EVENT"):
         return False
     if not (env("CLAUDECODE") or env("CURSOR_VERSION") or env("COPILOT_PROJECT_DIR")):
         return True
-    # One agent started the other. Only Grok sends its own sessionId.
+    # Cursor's translator passes session_id. Grok sends sessionId to Claude hooks.
+    field = "session_id" if agent == ".cursor" else "sessionId"
     try:
         with open(4, "rb") as payload:
-            return json.load(payload)["sessionId"] == env("GROK_SESSION_ID")
+            return json.load(payload)[field] == env("GROK_SESSION_ID")
     except (OSError, ValueError, KeyError, TypeError):
         return False
 

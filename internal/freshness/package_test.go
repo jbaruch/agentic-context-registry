@@ -238,18 +238,20 @@ func TestSavedNoticeAndCurrentCheckReachSuccessiveSessions(t *testing.T) {
 func TestGrokSessionKeepsSavedNotice(t *testing.T) {
 	const grokInput = `{"session_id": "current", "sessionId": "current"}`
 	for _, test := range []struct {
-		name, input string
-		env         []string
-		shown       bool
+		name, agent, input string
+		env                []string
+		shown              bool
 	}{
-		{"Grok", grokInput, []string{"CLAUDECODE=", "CURSOR_VERSION="}, false},
-		{"Grok in Claude Code", grokInput, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, false},
-		{"Grok in Cursor", grokInput, []string{"CLAUDECODE=", "CURSOR_VERSION=3.9"}, false},
-		{"Claude Code in Grok", `{"session_id": "current"}`, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, true},
+		{"Grok", ".claude", grokInput, []string{"CLAUDECODE=", "CURSOR_VERSION="}, false},
+		{"Grok in Claude Code", ".claude", grokInput, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, false},
+		{"Grok in Cursor", ".claude", grokInput, []string{"CLAUDECODE=", "CURSOR_VERSION=3.9"}, false},
+		{"Grok using the Cursor translator", ".cursor", `{"session_id": "current"}`, []string{"CURSOR_VERSION=3.9"}, false},
+		{"Cursor in Grok", ".cursor", `{"session_id": "other"}`, []string{"CURSOR_VERSION=3.9"}, true},
+		{"Claude Code in Grok", ".claude", `{"session_id": "current"}`, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
-			hook := installTestHook(t, root, ".claude", PolicyInstall, "replay")
+			hook := installTestHook(t, root, test.agent, PolicyInstall, "replay")
 			// Save a notice by closing the host's reader.
 			reader, writer, err := os.Pipe()
 			if err != nil {
