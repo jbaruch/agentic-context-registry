@@ -64,7 +64,7 @@ func validateAt(ctx context.Context, root string, in cli.Invocation) (cli.Result
 					return cli.Result{}, failure
 				}
 				failure.Actionable = true
-				return cli.Result{}, failure.WithMessage("Missing package manifest. Create %s at the package root.\nRun %s", filepath.Join(directory, manifest.Filename), in.AuthorCommand())
+				return cli.Result{}, failure.WithMessage("Missing package manifest. Create %s at the package root.\nRun %s", diagnostic.ShellCommand(filepath.Join(directory, manifest.Filename)), in.AuthorCommand())
 			}
 		}
 		var decode *manifest.DecodeError

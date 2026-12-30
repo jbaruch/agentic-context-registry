@@ -64,7 +64,7 @@ func TestMissingManifestCommand(t *testing.T) {
 
 func TestMissingManifestBehindSymlinkParent(t *testing.T) {
 	root := t.TempDir()
-	leaf := filepath.Join(root, "target", "leaf")
+	leaf := filepath.Join(root, "target\tpackage", "leaf")
 	if err := os.MkdirAll(leaf, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +78,11 @@ func TestMissingManifestBehindSymlinkParent(t *testing.T) {
 	if code != 1 || !ok || !found {
 		t.Fatal(diag)
 	}
-	dir := strings.TrimSuffix(manifestPath, "/agent-plugin.yaml")
-	if err := os.CopyFS(dir, os.DirFS("../../examples/minimal")); err != nil {
+	path, err := exec.CommandContext(t.Context(), "sh", "-c", "printf %s "+manifestPath).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Dir(string(path)), os.DirFS("../../examples/minimal")); err != nil {
 		t.Fatal(err)
 	}
 	_, command, found := strings.Cut(diag, "Run acr ")
