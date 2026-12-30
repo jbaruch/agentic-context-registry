@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
@@ -60,6 +61,33 @@ func TestNativeFailureStopsSpending(t *testing.T) {
 	})
 }
 
+func TestNativeDiagnosticPrivacy(t *testing.T) {
+	const nested = `{"type":"error","message":"backend {\u0022access_token\u0022:\u0022privatevalue\u0022}"}`
+	for _, agent := range []string{"claude-code", "codex", "cursor", "antigravity", "grok", "copilot"} {
+		testNativeFailures(t, []nativeFailureCase{
+			{"folded", agent, "", "backend Authorization: Bearer\r\n  privatevalue", "withheld", 1},
+			{"block", agent, "", "backend PaSsWoRd: |\n  privatevalue", "withheld", 1},
+			{"nested", agent, "", nested, "withheld", 1},
+			{"hook", agent, "", "", "hook failed", 1},
+			{"ordinary", agent, "", "backend route unavailable", "backend route unavailable", 1},
+		})
+	}
+	for _, agent := range []string{"cursor", "grok"} {
+		testNativeFailures(t, []nativeFailureCase{{"raw error", agent, nested, "", "withheld", 1}})
+	}
+}
+
+func TestSplitDiagnostic(t *testing.T) {
+	var stderr evalStderr
+	stderr.Write([]byte("backend autho"))
+	stderr.Write([]byte("rization: Bearer\n fake"))
+	stderr.Write([]byte("value\nmore"))
+	got := agentexec.CleanDiagnostic(stderr.message())
+	if !strings.HasPrefix(got, "backend ") || strings.Count(got, "withheld") != 1 || strings.Contains(got, "fakevalue") || strings.Contains(got, "more") {
+		t.Fatal(got)
+	}
+}
+
 func TestGrokStopSpending(t *testing.T) {
 	testNativeFailures(t, []nativeFailureCase{
 		{"authentication", "grok", `{"type":"result","subtype":"error_during_execution","errors":["authentication failed"],"is_error":true}`, "", "account", 1},
@@ -81,10 +109,19 @@ func testNativeFailures(t *testing.T, cases []nativeFailureCase) {
 set -euo pipefail
 if [[ "$1" == --version ]]; then echo "`+version+`"; exit 0; fi
 /bin/cat >/dev/null
+if [[ -x "${0%/*}/hook" ]]; then exec "${0%/*}/hook"; fi
 /bin/cat "${0%/*}/stderr" >&2
 /bin/cat "${0%/*}/event"
 exit 1
 `)
+			if tc.name == "hook" {
+				write(t, dir, "hook", `#!/bin/bash
+set -euo pipefail
+printf 'hook failed: Autho' >&2
+printf 'rization: Bearer\n privatevalue\n' >&2
+exit 2
+`)
+			}
 			write(t, dir, "stderr", tc.stderr)
 			write(t, dir, "event", tc.event)
 			calls := 0
@@ -97,7 +134,8 @@ exit 1
 			if marshalErr != nil {
 				t.Fatal(marshalErr)
 			}
-			if err == nil || calls != tc.calls || !strings.Contains(result.Message, tc.wantText) || strings.Contains(result.Message+err.Error()+string(body), "privatevalue") {
+			if err == nil || calls != tc.calls || !strings.Contains(result.Message, tc.wantText) || !strings.Contains(string(body), tc.wantText) ||
+				tc.calls == 1 && !strings.Contains(err.Error(), tc.wantText) || strings.Contains(result.Message+err.Error()+string(body), "privatevalue") {
 				t.Fatalf("calls=%d, error=%v, report=%s", calls, err, result.Message)
 			}
 		})

@@ -536,8 +536,10 @@ visible skill is missing.
 All six runners use ten-minute solve and five-minute judge deadlines. A per-prompt
 timeout or a recognized turn or context limit excludes that pair and allows later
 repeats. Account failures and unclassified errors stop further launches. The
-partial report redacts configured provider keys and recognized credentials in
-bounded native diagnostics. Other private text can appear there.
+runner classifies failures before redaction. In text, JSON and errors, ACR
+removes configured provider keys and withholds the rest of a native diagnostic
+from the first credential marker, including continuation lines. Other private
+text can still appear before a marker or in unmarked output.
 
 Preview and execution in a checkout use the same literal Git blobs at local
 HEAD. Commit package and suite changes before either command. Claude’s judge requests zero built-in tools and accepts only a session reporting empty tool and MCP inventories. Each Claude solve starts

@@ -46,6 +46,7 @@ func (s *Stderr) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+var ErrNativeFailure = errors.New("native CLI failure")
 var ErrPromptLimit = errors.New("prompt exceeded its limit")
 
 // NativeFailure classifies failed turns only. Normal stream text can mention
@@ -69,19 +70,19 @@ func NativeFailure(agent, subtype, message string) error {
 	case agent == "codex" && strings.TrimSpace(message) == contextLimit:
 		return fmt.Errorf("%w: %s", ErrPromptLimit, contextLimit)
 	}
-	return fmt.Errorf("native CLI failure: %s", CleanDiagnostic(subtype+" "+message))
+	return fmt.Errorf("%w: %s", ErrNativeFailure, CleanDiagnostic(subtype+" "+message))
 }
 
-var credential = regexp.MustCompile(`(?i)[\w.-]*(?:api[_-]?key|token|secret|password|authorization|cookie)(?:\\*["'])?\s*[:=]\s*` +
-	`(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\r\n]*)` +
-	`|(?:bearer|basic)\s+[^\s,;"]+|AIza[\w-]{30,}|(?:sk-|xai-|key_|gh[pousr]_|github_pat_|ya29\.)[\w.-]+`)
+// Discard the entire suffix. Neither quoting nor line breaks delimit a secret.
+var credential = regexp.MustCompile(`(?is)(?:[\w.-]*(?:api[ _-]?key|token(?:\s*[:=]|["'\\])|secret|password|authorization|cookie)|` +
+	`bearer|basic\s|AIza|sk-|xai-|key_|gh[pousr]_|github_pat_|ya29\.).*`)
 
-// CleanDiagnostic redacts credentials before bounding text for a report.
 func CleanDiagnostic(message string) string {
 	for _, name := range []string{"CODEX_API_KEY", "XAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CURSOR_API_KEY", "GEMINI_API_KEY", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
 		if key := os.Getenv(name); key != "" {
 			message = strings.ReplaceAll(message, key, "[redacted]")
 		}
 	}
-	return diagnostic.Escape(diagnostic.BoundedText(strings.TrimSpace(credential.ReplaceAllString(message, "[redacted]"))))
+	message = credential.ReplaceAllString(message, "[rest withheld because it may contain a credential]")
+	return diagnostic.Escape(diagnostic.BoundedText(strings.TrimSpace(message)))
 }

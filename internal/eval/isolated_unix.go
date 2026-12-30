@@ -61,10 +61,10 @@ func evalVersion(ctx context.Context, executable, template, name string) (string
 		}
 	}
 	fields := strings.Fields(version)
-	if name == "" && err == nil && len(fields) == 1 && agentexec.ReportedModel.MatchString(fields[0]) {
+	if name == "" && err == nil && len(fields) == 1 && agentexec.SafeIdentifier(fields[0]) {
 		return fields[0], nil
 	}
-	if err != nil || len(fields) < 2 || fields[0] != name || !agentexec.ReportedModel.MatchString(fields[1]) {
+	if err != nil || len(fields) < 2 || fields[0] != name || !agentexec.SafeIdentifier(fields[1]) {
 		return "", failure("eval_runner_unavailable", "Check %s --version and host sandbox availability.", filepath.Base(executable))
 	}
 	return fields[1], nil

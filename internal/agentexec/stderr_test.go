@@ -13,3 +13,16 @@ func TestSplitProviderLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanDiagnostic(t *testing.T) {
+	t.Setenv("CODEX_API_KEY", "FAKE_CONFIGURED_431")
+	if SafeIdentifier("FAKE_CONFIGURED_431") || SafeIdentifier("ghp_FAKE_431") {
+		t.Fatal("accepted a credential as a model or CLI version")
+	}
+	if got := CleanDiagnostic("FAKE_CONFIGURED_431 token limit exceeded FAKE_CONFIGURED_431"); got != "[redacted] token limit exceeded [redacted]" {
+		t.Fatal(got)
+	}
+	if got := NativeFailure("cursor", "error", "password: fake\nquota exceeded"); got != ErrAccount {
+		t.Fatal(got)
+	}
+}

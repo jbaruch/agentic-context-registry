@@ -13,14 +13,18 @@ import (
 )
 
 // Reported IDs appear verbatim in the terminal, including context suffixes.
-var ReportedModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$`)
+var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$`)
+
+func SafeIdentifier(id string) bool {
+	return identifier.MatchString(id) && CleanDiagnostic(id) == id
+}
 
 // Models keeps disagreement across assistant messages and across invocations.
 type Models map[string]bool
 
 func (m Models) Single(fallback string) string {
 	for id := range m {
-		if len(m) != 1 || !ReportedModel.MatchString(id) {
+		if len(m) != 1 || !SafeIdentifier(id) {
 			return ""
 		}
 		return id
@@ -80,7 +84,7 @@ func ReadClaude(stdout io.Reader, invalid error, observe func(ClaudeEvent) error
 		case result != nil:
 			return nil, "", invalid
 		case e.Type == "system" && e.Subtype == "init":
-			if session != nil || e.Model != "" && !ReportedModel.MatchString(e.Model) ||
+			if session != nil || e.Model != "" && !SafeIdentifier(e.Model) ||
 				restricted && (e.Tools == nil || len(e.Tools) != 0 || e.MCP == nil || len(e.MCP) != 0) {
 				return nil, "", diagnostic.WithAdvice(ErrRestrictedSession, "check restricted mode support and session initialization")
 			}

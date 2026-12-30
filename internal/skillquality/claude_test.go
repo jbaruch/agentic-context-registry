@@ -106,6 +106,7 @@ func TestClaudeNativeFailures(t *testing.T) {
 		canceled     bool
 	}{
 		{"tool attempt", claudeInit + "\n" + `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write"}]}}` + "\n" + success, "0", false},
+		{"folded credential", `{"type":"result","subtype":"error","result":"Authorization: Bearer\n private-output"}`, "0", false},
 		{"missing login", `{"type":"result","subtype":"error_during_execution","is_error":true}`, "1", false},
 		{"unknown model", claudeInit + "\n" + `{"type":"result","subtype":"error","is_error":true,"result":"private-output"}`, "1", false},
 		{"missing init", success, "0", false},
