@@ -12,7 +12,7 @@
 // published. Only an explicit -bootstrap starts from an empty catalog.
 //
 // Set ACR_CATALOG_TOKEN to a read-only token for a dedicated GitHub App
-// installation or a fine-grained token for your GitHub account. In Actions,
+// installation or a fine-grained token for a crawler-only account. In Actions,
 // when using an installation token, also expose github.token as GITHUB_TOKEN
 // so the crawler can reject the shared job credential before making a request.
 // core.used reports the crawler principal's usage in the current quota window.
@@ -68,8 +68,10 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 		}
 		return 2
 	}
-	if *checkPath != "" {
-		if flags.NFlag() != 1 || flags.NArg() != 0 {
+	checking := false
+	flags.Visit(func(given *flag.Flag) { checking = checking || given.Name == "check" })
+	if checking {
+		if *checkPath == "" || flags.NFlag() != 1 || flags.NArg() != 0 {
 			flags.Usage()
 			return 2
 		}
@@ -98,7 +100,7 @@ func run(ctx context.Context, args []string, clock catalog.Clock, network http.R
 		Limits:    catalog.DefaultLimits(),
 	})
 	if errors.Is(err, catalog.ErrCredentials) {
-		fmt.Fprintf(stderr, "error: %v\nSet %s to a read-only token for a dedicated GitHub App installation or a fine-grained token for your GitHub account. In Actions, expose github.token as GITHUB_TOKEN for comparison when using an installation token.\n", err, tokenVariable)
+		fmt.Fprintf(stderr, "error: %v\nSet %s to a read-only token for a dedicated GitHub App installation or a fine-grained token for a crawler-only account. In Actions, expose github.token as GITHUB_TOKEN for comparison when using an installation token.\n", err, tokenVariable)
 		return 1
 	}
 	if err != nil {

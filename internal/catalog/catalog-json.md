@@ -61,7 +61,7 @@ must still:
   The filter above is defence in depth, not sanitization.
 
 Set `ACR_CATALOG_TOKEN` to a read-only token for a dedicated GitHub App
-installation or a fine-grained token on your own account with read access to
+installation or a fine-grained token on a crawler-only account with read access to
 public contents. A separate account isolates the quota. When using an installation
 token in Actions, bind `GITHUB_TOKEN` to `${{ github.token }}` so the crawler
 can reject the job token.
