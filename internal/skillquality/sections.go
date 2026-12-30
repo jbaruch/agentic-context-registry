@@ -24,6 +24,10 @@ type sectionAnswer struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+func citationInSection(line int, s section, lines []string) bool {
+	return line >= s.Start && line <= s.End && strings.TrimSpace(lines[line-1]) != ""
+}
+
 func skillSections(lines []string) []section {
 	// Keep delimited skill metadata in the preamble, outside Markdown.
 	body := 0
@@ -84,10 +88,15 @@ func (c concisionChecks) rating(lines []string) (rating, error) {
 			return rating{}, fmt.Errorf("invalid field sections.%d.start: duplicate or unknown section", i)
 		}
 		delete(remaining, a.Start)
+		// A yes needs no citation, so omit a line that fails the section check instead of rejecting the review.
+		cited := citationInSection(a.Line, s, lines)
 		switch a.Needed {
 		case "yes":
+			if !cited {
+				c.Sections[i].Line = 0
+			}
 		case "no":
-			if a.Line < s.Start || a.Line > s.End || strings.TrimSpace(lines[a.Line-1]) == "" {
+			if !cited {
 				return rating{}, fmt.Errorf("invalid field sections.%d.line: expected a nonblank line in this section", i)
 			}
 			if !brief(a.Reason, 480) {

@@ -154,8 +154,10 @@ func TestClaudeInvalidReviewDiagnostics(t *testing.T) {
 		{"missing", strings.Replace(goodAnswer, `"related":"no",`, "", 1), "missing field review.description.related"},
 		{"extra", withClauses(`[{"line":2,"quote":"private-output"}]`), "extra field review.ambiguities.0.clauses.0.quote"},
 		{"unsafe extra name", withClauses(`[{"line":2,"private-output\ntext":"private-output"}]`), "extra field review.ambiguities.0.clauses.0.<redacted>"},
-		{"wrong type", strings.Replace(goodAnswer, `"line":1`, `"line":"private-output"`, 1), "invalid field review.structure.line"},
-		{"invalid enum", strings.Replace(goodAnswer, `"related":"no"`, `"related":"private-output"`, 1), "invalid field review.description.related"},
+		{"wrong type", strings.Replace(goodAnswer, `"line":1`, `"line":"private-output"`, 1), "invalid field review.structure.line: expected null or integer (wrong type)"},
+		{"invalid enum", strings.Replace(goodAnswer, `"related":"no"`, `"related":"private-output"`, 1), "invalid field review.description.related: not an allowed value"},
+		{"blank enum", strings.Replace(goodAnswer, `"related":"no"`, `"related":""`, 1), "invalid field review.description.related: blank"},
+		{"overlong reason", strings.Replace(goodAnswer, `"reason":"The title identifies the job."`, `"reason":"`+strings.Repeat("private-output", 40)+`"`, 1), "invalid field review.workflow.0.when.reason: too long"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := t.TempDir()

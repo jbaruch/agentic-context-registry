@@ -97,7 +97,15 @@ func schemaFailure(issue *jsonschema.ValidationError) string {
 	case *kind.AdditionalProperties:
 		return "extra field " + path + "." + diagnosticField(slices.Min(k.Properties))
 	case *kind.Type:
-		return "invalid field " + path + ": expected " + strings.Join(k.Want, " or ")
+		return "invalid field " + path + ": expected " + strings.Join(k.Want, " or ") + " (wrong type)"
+	case *kind.Enum:
+		rule := "not an allowed value"
+		if text, ok := k.Got.(string); ok && strings.TrimSpace(text) == "" {
+			rule = "blank"
+		}
+		return "invalid field " + path + ": " + rule
+	case *kind.MaxLength:
+		return "invalid field " + path + ": too long"
 	}
 	return "invalid field " + path
 }

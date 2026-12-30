@@ -139,6 +139,10 @@ func withClauses(clauses string) string {
 	return strings.Replace(goodAnswer, `"clauses":[{"line":2}]`, `"clauses":`+clauses, 1)
 }
 
+func withSections(sections string) string {
+	return strings.Replace(goodAnswer, `"sections":[{"start":1,"needed":"yes"}]`, `"sections":`+sections, 1)
+}
+
 func TestAmbiguityQuoteResolution(t *testing.T) {
 	line := " \t**Café** " + strings.Repeat("exact ", 50) + "  "
 	lines := []string{line, line, "Other instruction."}
@@ -352,6 +356,27 @@ func TestConcisionNonblankShare(t *testing.T) {
 	assertScore("1")
 	c.Readable = "no"
 	assertScore("0")
+}
+
+func TestNeededSectionDropsBadCitation(t *testing.T) {
+	lines := []string{"# One", "Keep.", "", "# Two", "Also."}
+	const kept = `[{"start":1,"needed":"yes","line":2},{"start":4,"needed":"yes"}]`
+	const dropped = `[{"start":1,"needed":"yes"},{"start":4,"needed":"yes"}]`
+	for _, tc := range []struct{ name, line, want string }{
+		{"outside file", "99", dropped},
+		{"other section", "5", dropped},
+		{"blank line", "3", dropped},
+		{"inside section", "2", kept},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sections := `[{"start":1,"needed":"yes","line":` + tc.line + `},{"start":4,"needed":"yes"}]`
+			out, total, err := parseReview([]byte(withSections(sections)), lines)
+			raw, merr := json.Marshal(out.Checks.Concision.Sections)
+			if err != nil || merr != nil || total == nil || *total != 9 || string(raw) != tc.want {
+				t.Fatalf("sections %s, total %v, err %v", raw, total, err)
+			}
+		})
+	}
 }
 
 func TestConcisionRejectsInvalidSectionAdvice(t *testing.T) {
